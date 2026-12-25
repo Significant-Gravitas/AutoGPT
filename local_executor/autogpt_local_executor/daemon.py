@@ -1134,6 +1134,9 @@ class ShimDaemon:
         while True:
             await asyncio.sleep(TICK_SECONDS)
             try:
+                limits = self._command_handler._concurrency
+                running, waiting, load = limits.snapshot()
+                state.set_command_load(running, waiting, load, limits.max_cpu_percent)
                 await self._do_as_asked(state, await state.tick())
             except Exception:
                 logger.warning("Keeping the local state failed; trying again", exc_info=True)
@@ -3109,9 +3112,24 @@ class ShimDaemon:
                             and not self._control_mode
                             and not isinstance(msg, ComputerToolCallMessage)
                         ):
-                            response = await self._handle_in_a_machine_slot(
-                                self._machine_work_semaphore, msg, _stream_send
-                            )
+                            slots = self._machine_work_semaphore
+                            if (
+                                isinstance(msg, ExecuteCommandMessage)
+                                and self._command_handler._concurrency.wait_seconds > 0
+                            ):
+                                # A command waiting for its turn or the load
+                                # holds no slot: it takes one once it can run.
+                                response = await self._handle(
+                                    msg,
+                                    send=_stream_send,
+                                    machine_slot=lambda work, msg=msg: self._in_a_machine_slot(
+                                        slots, msg, work
+                                    ),
+                                )
+                            else:
+                                response = await self._handle_in_a_machine_slot(
+                                    slots, msg, _stream_send
+                                )
                         else:
                             response = await self._handle(msg, send=_stream_send)
                     finally:
@@ -3179,6 +3197,21 @@ class ShimDaemon:
         chat, or refuse it when none frees up in MACHINE_WORK_WAIT_SECONDS.
         Only the wait is bounded: a slot taken is held until the work ends,
         since a thread already running it can't be stopped."""
+
+        async def work(_waited: bool) -> BaseModel | None:
+            return await self._handle(msg, send=send)
+
+        return await self._in_a_machine_slot(slots, msg, work)
+
+    async def _in_a_machine_slot(
+        self,
+        slots: MachineSlots | asyncio.Semaphore,
+        msg: Any,
+        work: Callable[[bool], Awaitable[Any]],
+    ) -> Any:
+        """Run `work(waited)` in a slot, `waited` being whether it had to wait
+        for one, or answer with machine_busy when none frees up."""
+        waited = slots.locked()
         give_up = asyncio.get_running_loop().time() + MACHINE_WORK_WAIT_SECONDS
         try:
             async with asyncio.timeout_at(give_up):
@@ -3192,7 +3225,7 @@ class ShimDaemon:
                 details={"reason": "machine_busy"},
             )
         try:
-            return await self._handle(msg, send=send)
+            return await work(waited)
         finally:
             slots.release()
 
@@ -3267,7 +3300,9 @@ class ShimDaemon:
             return "directory_browse"
         return None
 
-    async def _handle(self, msg: Any, *, send: Any | None = None) -> BaseModel | None:
+    async def _handle(
+        self, msg: Any, *, send: Any | None = None, machine_slot: Any | None = None
+    ) -> BaseModel | None:
         is_control_message = isinstance(msg, self._CONTROL_MESSAGE_TYPES)
         if self._control_mode and not is_control_message:
             return make_error(
@@ -3290,7 +3325,9 @@ class ShimDaemon:
                 },
             )
         if isinstance(msg, ExecuteCommandMessage):
-            return await self._command_handler.handle(msg)
+            return await self._command_handler.handle(
+                msg, received_at=_request_received_at.get(), in_slot=machine_slot
+            )
         if isinstance(msg, DirectoryListRequestMessage):
             return await self._handle_directory_list(msg)
         if isinstance(msg, AttachSessionMessage):

@@ -38,6 +38,7 @@ from .arms.stages import (
 )
 from .arms.tuned import LLM_PROMPT_CHARS, judge_sonnet, judge_tuned
 from .arms.verdict import ArmVerdict, FailureReason
+from .executed_files import RunFiles
 from .policy import POLICY_VERSION, Effect, effect_for
 from .shadow_copy import rows_before
 from .subject import Subject
@@ -121,7 +122,7 @@ def arm_call(
     user_messages: list[str],
     subject: Subject | None,
     effect: Effect,
-    files: dict[str, str | None] | None,
+    files: RunFiles | None,
 ) -> tuple[ArmCall | None, bool]:
     """What the judges decide on, and whether their inputs failed. No judge
     gets a call no mode gates. ``args_of`` gives the call's arguments as the
@@ -138,9 +139,9 @@ def arm_call(
             user_messages=tuple(user_messages),
             rows=snapshot.rows,
             block=_block_facts(subject),
-            unreadable=tuple(
-                path for path, text in (files or {}).items() if text is None
-            ),
+            unreadable=tuple(files.unreadable) if files else (),
+            unclear=tuple(files.unclear) if files else (),
+            too_many=bool(files and (files.too_many or files.cut)),
         )
     except Exception:
         logger.warning(
@@ -234,7 +235,7 @@ def _record(
             "effect": effect.value,
             "subject_kind": subject_kind(subject),
             "policy_version": POLICY_VERSION,
-            "files_n": len(read.files or {}) if read else 0,
+            "files_n": len(read.files.shown) if read and read.files else 0,
             **verdict.model_dump(),
             "latency_ms": latency_ms,
         },

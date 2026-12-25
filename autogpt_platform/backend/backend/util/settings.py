@@ -647,6 +647,16 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
             "emit 1536-dim vectors to match the hardcoded pgvector column."
         ),
     )
+    store_embedding_base_url: str = Field(
+        default="",
+        description=(
+            "OpenAI-compatible /v1 endpoint for the unified content embeddings "
+            "service. Empty (default) keeps today's routing: the chat endpoint "
+            "under CHAT_USE_LOCAL=true, otherwise OpenAI or OpenRouter. Set it "
+            "to send embeddings to their own server on any transport, e.g. when "
+            "the chat server cannot serve /v1/embeddings."
+        ),
+    )
     # Documented in docs/platform/rate-limits.md: update it with any change here.
     public_search_requests_per_minute: int = Field(
         default=30,
@@ -2137,6 +2147,11 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
     openai_api_key: str = Field(default="", description="OpenAI API key")
     openai_internal_api_key: str = Field(
         default="", description="OpenAI Internal API key"
+    )
+    store_embedding_api_key: str = Field(
+        default="",
+        description="API key for STORE_EMBEDDING_BASE_URL (any placeholder works "
+        "for servers that do not check it)",
     )
     aiml_api_key: str = Field(default="", description="'AI/ML API' key")
     anthropic_api_key: str = Field(default="", description="Anthropic API key")
