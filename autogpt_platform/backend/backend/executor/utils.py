@@ -46,7 +46,7 @@ from backend.data.credit import UsageTransactionMetadata, get_user_credit_model
 from backend.data.db import prisma
 from backend.data.db_accessors import credit_db
 from backend.data.db_accessors import experts_db as get_experts_db
-from backend.data.db_accessors import spend_approval_db
+from backend.data.db_accessors import spend_approval_db, team_expert_chats_db
 from backend.data.dynamic_fields import apply_input_defaults, merge_execution_input
 from backend.data.entitlement import require_entitlement
 from backend.data.execution import (
@@ -116,6 +116,7 @@ from backend.util.exceptions import (
     ExpertNotFoundError,
     ExpertPrivateTenancyNotFoundError,
     ExpertRunPausedError,
+    GraphNotAccessibleError,
     GraphNotFoundError,
     GraphNotInLibraryError,
     GraphValidationError,
@@ -2381,8 +2382,11 @@ async def _add_graph_execution(
             )
             # Nested runs too: other members' work may have passed the threshold
             # since the run around this one started.
-            if spends and acting_team_expert() is not None:
-                await _refuse_unapproved_spend(user_id, expert_id)
+            if acting_team_expert() is not None:
+                if parent_exec_id is None:
+                    await _refuse_workflow_not_given(user_id, expert_id, graph_id)
+                if spends:
+                    await _refuse_unapproved_spend(user_id, expert_id)
 
         if not organization_id and team_id is None:
             if parent_exec_id is not None:
@@ -2854,6 +2858,19 @@ async def _keep_nesting_safe_modes(
         )
         hitl = hitl or settings.human_in_the_loop_safe_mode
     return execution_context.model_copy(update={"human_in_the_loop_safe_mode": hitl})
+
+
+async def _refuse_workflow_not_given(
+    user_id: str, expert_id: str, graph_id: str
+) -> None:
+    """A team's expert starts only the workflows its team gave it, whoever asks. The
+    ones inside a workflow come with it."""
+    expert = await team_expert_chats_db().team_expert_with_workflows(user_id, expert_id)
+    given = {workflow.graph_id for workflow in expert.workflows} if expert else set()
+    if graph_id not in given:
+        raise GraphNotAccessibleError(
+            f"Workflow #{graph_id} is not one of those the expert's team gave it"
+        )
 
 
 async def _refuse_unapproved_spend(user_id: str, expert_id: str) -> None:

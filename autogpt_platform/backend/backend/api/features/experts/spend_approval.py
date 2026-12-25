@@ -67,7 +67,7 @@ class SpendApprovalNeeded(BaseModel):
         return (
             f"{self.expert_name} has used {self.spent} credits {self.period}, and "
             f"needs approval to go past {self.threshold}, so nothing was run. "
-            "Someone who manages the team's experts can approve more on its page."
+            "Someone who manages the team's experts can approve more."
         )
 
     @property

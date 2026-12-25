@@ -1736,10 +1736,11 @@ async def _agent_graph(
         return graph, library_agent
     scope = await session_workflow_scope(user_id, session)
     given = scope.entry_of_graph.get(graph.id) if scope else None
-    if given is None or (
-        library_agent and scope and library_agent.id in scope.library_agent_ids
-    ):
+    if scope is None or given is None:
         return graph, library_agent
+    if library_agent and library_agent.id in scope.library_agent_ids:
+        return graph, library_agent
+    # Again, by the entry it was given: that one says which version it runs.
     return await _named_graph(
         user_id, session, params.model_copy(update={"library_agent_id": given})
     )

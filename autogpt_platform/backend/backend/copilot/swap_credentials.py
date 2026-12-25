@@ -133,6 +133,13 @@ async def _team_expert_chats_on(user_id: str) -> bool:
                 _flag_client_builder, get_flag_client
             )
             return await team_expert_chats_enabled(user_id)
+    except TimeoutError:
+        # One that hangs keeps its thread, so the next ones wait for it too.
+        logger.error(
+            f"Whether team expert chats are on took over {_CHATS_ON_TIMEOUT_SECONDS} s "
+            "to read; the credential swap refuses their computers until it answers"
+        )
+        return False
     except Exception:
         logger.warning("Could not read whether team expert chats are on", exc_info=True)
         return False

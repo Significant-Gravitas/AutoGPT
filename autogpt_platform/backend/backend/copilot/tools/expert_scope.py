@@ -129,8 +129,7 @@ async def session_workflow_scope(
 
 TEAM_WORKFLOW_NOT_GIVEN = (
     "'{name}' is not one of the workflows this expert's team gave it, so it can't "
-    "run it. Say so plainly. Someone who manages the team's experts can add it on "
-    "the expert's page."
+    "run it. Say so plainly. Someone who manages the team's experts can add it."
 )
 
 

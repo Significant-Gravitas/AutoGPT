@@ -259,8 +259,8 @@ async def _team_expert_session_context(
         expert = await team_expert_chats_db().team_expert_with_workflows(
             user_id, expert_id
         )
-    except Exception as e:
-        logger.warning(f"Failed to build a team expert's context: {e}")
+    except Exception:
+        logger.warning("Failed to build a team expert's context", exc_info=True)
         expert = None
     return _present(
         render_team_expert_workflows_block(expert) if expert else None,

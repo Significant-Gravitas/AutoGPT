@@ -144,8 +144,7 @@ def _post_run_result(
                 "organization_id": organization_id,
                 "team_id": team_id,
             },
-            # Into the chat a team's expert ran it from. Sent only then, so a
-            # database manager from before this takes every other post.
+            # Into the chat a team's expert ran it from. Other runs name no chat.
             **(
                 {"session_id": context.files_session_id}
                 if context.files_session_id

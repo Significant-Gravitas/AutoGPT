@@ -15,6 +15,7 @@ import pytest
 import pytest_asyncio
 from prisma.enums import (
     AgentExecutionStatus,
+    OrgMemberStatus,
     OwnerType,
     ResourceVisibility,
     ReviewStatus,
@@ -59,7 +60,11 @@ from backend.executor import utils as execution_utils
 from backend.integrations.credential_scope import acting_as, acting_team_expert
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.expert_connections import team_expert_actor
-from backend.util.exceptions import ExpertNotFoundError, ExpertRunPausedError
+from backend.util.exceptions import (
+    ExpertNotFoundError,
+    ExpertRunPausedError,
+    GraphNotAccessibleError,
+)
 from backend.util.file import separate_exec_files, store_media_file
 from backend.util.json import SafeJson, loads
 from backend.util.testing import cancel_left_running, sql_statements
@@ -259,14 +264,34 @@ async def test_the_teams_library_shows_the_workflow_to_its_members(
     assert (await api.get(opened, headers=outside)).status_code == 404
 
 
-async def test_someone_who_left_the_team_neither_opens_nor_runs_it(
-    scene: Scene,
+@pytest.mark.parametrize(
+    "how",
+    [
+        "removed from the team",
+        "suspended in the team",
+        "suspended in the organization",
+        "team archived",
+    ],
+)
+async def test_someone_out_of_the_team_neither_opens_nor_runs_it(
+    scene: Scene, how: str
 ) -> None:
     chat = await _chat(scene, scene.member)
     assert await _readable(scene, scene.member)
-    await db.teammember.delete_many(
-        where={"teamId": scene.squad, "userId": scene.member.user_id}
-    )
+    person = {"userId": scene.member.user_id}
+    suspended = {"status": OrgMemberStatus.SUSPENDED}
+    if how == "removed from the team":
+        await db.teammember.delete_many(where={"teamId": scene.squad, **person})
+    elif how == "suspended in the team":
+        await db.teammember.update_many(
+            where={"teamId": scene.squad, **person}, data=suspended
+        )
+    elif how == "suspended in the organization":
+        await db.orgmember.update_many(
+            where={"orgId": scene.org_id, **person}, data=suspended
+        )
+    else:
+        await db.team.update(where={"id": scene.squad}, data={"archivedAt": MID_WINDOW})
 
     assert not await _readable(scene, scene.member)
     assert (await _run(scene, chat))["error"] == "expert_unavailable"
@@ -312,7 +337,16 @@ async def test_a_workflow_the_team_didnt_give_it_isnt_run(
     chat = await _chat(scene, scene.member)
     answer = await _tool(chat, "run_agent", library_agent_id=entry.id)
     assert answer["error"] == "workflow_not_installed"
-    assert "expert's page" in answer["message"]
+    assert "Someone who manages the team's experts can add it" in answer["message"]
+    assert not queue.entries
+    # Nor where a run is added, whoever asks.
+    with pytest.raises(GraphNotAccessibleError, match="team gave it"):
+        await execution_utils.add_graph_execution(
+            graph_id=graph_id,
+            graph_version=1,
+            user_id=scene.member.user_id,
+            expert_id=scene.expert_id,
+        )
     assert not queue.entries
 
 
@@ -683,7 +717,7 @@ async def test_one_approval_by_a_manager_lets_every_member_spend_on(
     for chat in chats:
         refused = await _run(scene, chat)
         assert refused["error"] == "expert_paused"
-        assert "can approve more on its page" in refused["message"]
+        assert "manages the team's experts can approve more" in refused["message"]
     # Nobody is asked for an answer they can't give, and no run waits for one.
     assert not await db.pendinghumanreview.count(where={"organizationId": scene.org_id})
     assert not await db.agentgraphexecution.count(where={"expertId": scene.expert_id})
@@ -829,7 +863,7 @@ async def test_a_paid_step_in_the_chat_waits_for_the_managers_too(
     await add_weekly_spend(scene.expert_id, 50)
     refused = await paid()
     assert refused["error"] == "spend_approval_needed"
-    assert "can approve more on its page" in refused["message"]
+    assert "manages the team's experts can approve more" in refused["message"]
     assert ran.await_count == 1
     assert not await db.pendinghumanreview.count(where={"organizationId": scene.org_id})
 
@@ -1016,6 +1050,7 @@ async def test_the_result_lands_in_the_chat_the_run_was_started_from(
 async def test_entries_made_hidden_before_are_shown(
     accounts: Accounts, scene: Scene
 ) -> None:
+    """Only those one of the team's experts has."""
     another = await accounts.workflow(scene.admin, scene.org_id, scene.squad)
     theirs = {"teamId": scene.squad, "userId": None}
     await db.libraryagent.update_many(where=theirs, data={"isHidden": True})
@@ -1030,14 +1065,33 @@ async def test_entries_made_hidden_before_are_shown(
             "teamId": scene.squad,
         }
     )
-    async with db.tx() as tx:
-        for statement in sql_statements(MIGRATION.read_text(encoding="utf-8")):
-            await tx.execute_raw(statement)
-    entries = await db.libraryagent.find_many(where=theirs)
-    assert {e.id: e.isHidden for e in entries if e.isHidden} == {
-        made_by_the_team.id: True
+    unused, _ = await _published(scene.publisher)
+    no_experts = await db.libraryagent.create(
+        data={
+            "ownerType": OwnerType.TEAM,
+            "isHidden": True,
+            "agentGraphId": unused,
+            "agentGraphVersion": 1,
+            "organizationId": scene.org_id,
+            "teamId": scene.squad,
+        }
+    )
+    # Taken back at the end: it reaches every team in the database.
+    with pytest.raises(_TakenBack):
+        async with db.tx() as tx:
+            for statement in sql_statements(MIGRATION.read_text(encoding="utf-8")):
+                await tx.execute_raw(statement)
+            entries = await tx.libraryagent.find_many(where=theirs)
+            raise _TakenBack
+    assert {entry.id for entry in entries if entry.isHidden} == {
+        made_by_the_team.id,
+        no_experts.id,
     }
-    assert len(entries) == 2
+    assert len(entries) == 3
+
+
+class _TakenBack(Exception):
+    pass
 
 
 async def _published(publisher: Account) -> tuple[str, str]:
