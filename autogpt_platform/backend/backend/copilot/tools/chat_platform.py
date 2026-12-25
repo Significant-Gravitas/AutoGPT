@@ -21,7 +21,7 @@ bot via their DM link — enforced bridge-side.
 
 import logging
 from functools import lru_cache
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 from backend.copilot.model import ChatSession
 from backend.platform_linking.models import Platform
@@ -225,6 +225,10 @@ def _resolve_platform(value: str | None) -> tuple[Platform | None, str]:
     return Platform(name.upper()), name
 
 
+# A validated post or edit's platform, its name and its target.
+_PlatformTarget = tuple[Platform, str, Literal["channel", "dm"]]
+
+
 class PostToChatPlatformTool(BaseTool):
     """Post a message or open a thread in a linked chat-platform channel."""
 
@@ -304,22 +308,14 @@ class PostToChatPlatformTool(BaseTool):
         }
 
     @staticmethod
-    def _validate_params(session_id: str | None, **kwargs) -> ErrorResponse | None:
-        """Return an ``ErrorResponse`` for the first invalid param, else None."""
-        _platform, platform_name = _resolve_platform(kwargs.get("platform"))
-        if _platform is None:
-            return ErrorResponse(
-                message=f"Unsupported platform '{platform_name}'.",
-                error="unsupported_platform",
-                session_id=session_id,
-            )
-        target: str = kwargs.get("target") or _default_target(platform_name)
-        if target not in ("channel", "dm"):
-            return ErrorResponse(
-                message="`target` must be 'channel' or 'dm'.",
-                error="invalid_target",
-                session_id=session_id,
-            )
+    def _validate_params(
+        session_id: str | None, **kwargs
+    ) -> _PlatformTarget | ErrorResponse:
+        """The call's platform and target, or the first invalid param's error."""
+        resolved = _resolve_platform_target(session_id, **kwargs)
+        if isinstance(resolved, ErrorResponse):
+            return resolved
+        _platform, platform_name, target = resolved
         if platform_name == "teams" and target != "dm":
             return ErrorResponse(
                 message=_TEAMS_TARGETING_HINT,
@@ -361,7 +357,7 @@ class PostToChatPlatformTool(BaseTool):
                     error="missing_thread_name",
                     session_id=session_id,
                 )
-        return None
+        return resolved
 
     async def _execute(
         self,
@@ -376,18 +372,11 @@ class PostToChatPlatformTool(BaseTool):
                 error="auth_required",
                 session_id=session_id,
             )
-        invalid = self._validate_params(session_id, **kwargs)
-        if invalid is not None:
-            return invalid
+        resolved = self._validate_params(session_id, **kwargs)
+        if isinstance(resolved, ErrorResponse):
+            return resolved
 
-        platform, platform_name = _resolve_platform(kwargs.get("platform"))
-        if platform is None:  # already validated; narrows the type
-            return ErrorResponse(
-                message=f"Unsupported platform '{platform_name}'.",
-                error="unsupported_platform",
-                session_id=session_id,
-            )
-        target: str = kwargs.get("target") or _default_target(platform_name)
+        platform, platform_name, target = resolved
         channel: str = kwargs.get("channel") or ""
         content: str = kwargs["content"]
         mode: str = kwargs.get("mode") or "message"
@@ -508,21 +497,12 @@ class EditChatPlatformMessageTool(BaseTool):
         }
 
     @staticmethod
-    def _validate_params(session_id: str | None, **kwargs) -> ErrorResponse | None:
-        _platform, platform_name = _resolve_platform(kwargs.get("platform"))
-        if _platform is None:
-            return ErrorResponse(
-                message=f"Unsupported platform '{platform_name}'.",
-                error="unsupported_platform",
-                session_id=session_id,
-            )
-        target: str = kwargs.get("target") or _default_target(platform_name)
-        if target not in ("channel", "dm"):
-            return ErrorResponse(
-                message="`target` must be 'channel' or 'dm'.",
-                error="invalid_target",
-                session_id=session_id,
-            )
+    def _validate_params(
+        session_id: str | None, **kwargs
+    ) -> _PlatformTarget | ErrorResponse:
+        resolved = _resolve_platform_target(session_id, **kwargs)
+        if isinstance(resolved, ErrorResponse):
+            return resolved
         channel_id = kwargs.get("channel_id")
         if not channel_id or not str(channel_id).strip():
             return ErrorResponse(
@@ -544,7 +524,7 @@ class EditChatPlatformMessageTool(BaseTool):
                 error="missing_content",
                 session_id=session_id,
             )
-        return None
+        return resolved
 
     async def _execute(
         self,
@@ -559,20 +539,11 @@ class EditChatPlatformMessageTool(BaseTool):
                 error="auth_required",
                 session_id=session_id,
             )
-        invalid = self._validate_params(session_id, **kwargs)
-        if invalid is not None:
-            return invalid
+        resolved = self._validate_params(session_id, **kwargs)
+        if isinstance(resolved, ErrorResponse):
+            return resolved
 
-        platform, platform_name = _resolve_platform(kwargs.get("platform"))
-        if platform is None:  # already validated; narrows the type
-            return ErrorResponse(
-                message=f"Unsupported platform '{platform_name}'.",
-                error="unsupported_platform",
-                session_id=session_id,
-            )
-        target_value: str = kwargs.get("target") or _default_target(platform_name)
-        # Already validated to be one of these two literals above.
-        target = cast(Literal["channel", "dm"], target_value)
+        platform, platform_name, target = resolved
         channel_id = str(kwargs["channel_id"])
         ref_id = str(kwargs["ref_id"])
         content: str = kwargs["content"]
@@ -689,3 +660,23 @@ class ListChatPlatformChannelsTool(BaseTool):
             count=len(summaries),
             session_id=session_id,
         )
+
+
+def _resolve_platform_target(
+    session_id: str | None, **kwargs
+) -> _PlatformTarget | ErrorResponse:
+    platform, platform_name = _resolve_platform(kwargs.get("platform"))
+    if platform is None:
+        return ErrorResponse(
+            message=f"Unsupported platform '{platform_name}'.",
+            error="unsupported_platform",
+            session_id=session_id,
+        )
+    target: str = kwargs.get("target") or _default_target(platform_name)
+    if target not in ("channel", "dm"):
+        return ErrorResponse(
+            message="`target` must be 'channel' or 'dm'.",
+            error="invalid_target",
+            session_id=session_id,
+        )
+    return platform, platform_name, target

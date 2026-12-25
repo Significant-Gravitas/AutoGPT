@@ -129,7 +129,9 @@ def skip_notice(
 ) -> ScheduledChatNotice | None:
     """What to tell the owner about a run *refusal* stopped, or None when
     there is nothing for them to do (a banned account, or an outage on our
-    side). Times are in *user_timezone*, the one the schedule was made in, else
+    side) or the organization already says it (one whose plan has ended shows
+    a banner, and its schedules run again by themselves once it's renewed).
+    Times are in *user_timezone*, the one the schedule was made in, else
     UTC. *crons* are the schedule's, for offering to run it less often."""
     if refusal.kind == "usage" and refusal.window in ("daily", "weekly"):
         notice = _usage_notice(
@@ -266,14 +268,18 @@ async def post_notice(
     title: str,
     session_id: str | None,
     expert_id: str | None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> bool:
     """Post *notice* where its owner will see it, and say whether it posted.
 
     Into the scheduled chat's own thread when it has one. A run that would
     have opened a fresh chat has none yet, so the note goes to the expert's
     latest thread, or for an AutoPilot schedule into a new chat named for the
-    schedule, where its run would have gone. The message id keeps that to one
-    chat per window.
+    schedule, where its run would have gone: both in the schedule's
+    organization and team. An expert's threads only exist inside an
+    organization, so an expert schedule without one gets no note. The message
+    id keeps that to one chat per window.
     """
     message_id = notice_message_id(
         user_id=user_id, schedule_key=schedule_key, window_key=notice.window_key
@@ -289,11 +295,15 @@ async def post_notice(
             metadata=metadata,
         )
     if expert_id is not None:
+        if organization_id is None:
+            return False
         posted_in = await db.append_expert_run_message(
             user_id=user_id,
             expert_id=expert_id,
             content=notice.content,
             message_id=message_id,
+            organization_id=organization_id,
+            team_id=team_id,
             metadata=metadata,
         )
     else:
@@ -303,6 +313,8 @@ async def post_notice(
             message_id=message_id,
             metadata=metadata,
             title=title,
+            organization_id=organization_id,
+            team_id=team_id,
         )
     return posted_in is not None
 

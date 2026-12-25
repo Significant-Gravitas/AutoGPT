@@ -15,7 +15,10 @@ from backend.data.credit import (
     get_subscription_price_id,
     sync_tier_from_checkout_session,
 )
-from backend.data.stripe_client import stripe_call, stripe_list_items
+from backend.data.stripe_client import stripe_call, stripe_dict, stripe_list_items
+from backend.data.subscription_checkout import (
+    CLASSIC_BILLING_MODE,
+)
 from backend.data.subscription_checkout import (
     SubscriptionCheckoutUnavailable as TrialUnavailable,
 )
@@ -42,6 +45,7 @@ from backend.data.subscription_trial_config import (
 from backend.data.subscription_trial_eligibility import (
     verify_trial_eligibility as _verify_eligibility,
 )
+from backend.data.subscription_trial_payment import REFUSES_PREPAID_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +63,7 @@ async def confirm_trial_checkout(user_id: str) -> None:
         raise TrialUnavailable("Card setup is not complete yet")
     if session.customer != trial.customer_id or session.mode != "subscription":
         raise TrialUnavailable("Checkout does not match the trial enrollment")
-    await sync_tier_from_checkout_session(dict(session))
+    await sync_tier_from_checkout_session(stripe_dict(session))
 
 
 async def create_trial_checkout(
@@ -191,7 +195,7 @@ async def _find_checkout(trial: TrialState) -> stripe.checkout.Session | None:
         stripe.checkout.Session.list_async, customer=trial.customer_id, limit=100
     )
     async for session in stripe_list_items(sessions):
-        metadata = session.metadata or {}
+        metadata = stripe_dict(session.metadata)
         if metadata.get("trial_enrollment_id") == trial.id and metadata.get(
             "trial_checkout_attempt"
         ) == str(trial.checkout_attempt):
@@ -242,6 +246,7 @@ def trial_checkout_params(trial: TrialState, *, no_charge_copy: bool) -> dict:
         "trial_enrollment_id": trial.id,
         "trial_offer_version": trial.offer.version,
         "trial_checkout_attempt": str(trial.checkout_attempt),
+        REFUSES_PREPAID_KEY: "true",
     }
     params: dict[str, Any] = {
         "customer": trial.customer_id,
@@ -249,12 +254,16 @@ def trial_checkout_params(trial: TrialState, *, no_charge_copy: bool) -> dict:
         "line_items": [{"price": trial.offer.price_id, "quantity": 1}],
         "success_url": trial.success_url,
         "cancel_url": trial.cancel_url,
-        "payment_method_types": ["card"],
+        "allowed_payment_method_types": ["card"],
+        "payment_method_options": {
+            "card": {"restrictions": {"funding_types_blocked": ["prepaid"]}}
+        },
         "payment_method_collection": "always",
         "subscription_data": {
             "trial_period_days": trial.offer.duration_days,
             "trial_settings": {"end_behavior": {"missing_payment_method": "cancel"}},
             "metadata": metadata,
+            "billing_mode": CLASSIC_BILLING_MODE,
         },
         "allow_promotion_codes": False,
         "automatic_tax": {"enabled": True},

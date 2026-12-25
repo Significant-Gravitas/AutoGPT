@@ -1,3 +1,10 @@
+---
+description: Search Google Maps Platform docs and code samples, and load Google's coding instructions for AI assistants, through the Maps Code Assist MCP server.
+layout:
+  description:
+    visible: false
+---
+
 # Google Maps Platform Docs
 <!-- MANUAL: file_description -->
 Blocks for Google Maps Platform documentation, sample code and coding guidance, backed by Google's Maps Code Assist MCP server. Maps Code Assist is experimental: it needs no credentials and costs nothing for now, but Google may change it. Its terms require showing results with their source links, and using them only with AI models that don't train on your inputs.

@@ -320,6 +320,23 @@ class TestGeneralizePattern:
         assert result == "unknown_cmd(**)"
 
 
+def test_allowed_commands_come_from_both_allow_lists(
+    permission_manager: CommandPermissionManager,
+) -> None:
+    permission_manager.agent_permissions.permissions.allow = [
+        "web_search(**)",
+        "read_file(/tmp/a.txt)",
+    ]
+
+    assert permission_manager.get_allowed_commands() == [
+        "finish",
+        "list_folder",
+        "read_file",
+        "web_search",
+        "write_file",
+    ]
+
+
 class TestCheckCommand:
     """Tests for check_command() method."""
 
@@ -794,14 +811,12 @@ class TestWorkspaceSettings:
 
         # Create custom settings file
         settings_file = autogpt_dir / "autogpt.yaml"
-        settings_file.write_text(
-            """
+        settings_file.write_text("""
 permissions:
   allow:
     - custom_command(*)
   deny: []
-"""
-        )
+""")
 
         settings = WorkspaceSettings.load_or_create(workspace)
 
@@ -845,15 +860,13 @@ class TestAgentPermissions:
 
         # Create custom permissions file
         perm_file = agent_dir / "permissions.yaml"
-        perm_file.write_text(
-            """
+        perm_file.write_text("""
 permissions:
   allow:
     - agent_specific(*)
   deny:
     - agent_denied(*)
-"""
-        )
+""")
 
         permissions = AgentPermissions.load_or_create(agent_dir)
 

@@ -1,15 +1,20 @@
 """Tests for per-expert credential grants and the enforcement they drive."""
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock
 
+import prisma.models
 import pytest
 import pytest_mock
 from pydantic import SecretStr
 
 from backend.api.features.experts.credentials import (
     _derive_from_workflows,
+    _seed_if_needed,
     _to_refs,
+    expert_allowed_credential_ids,
     filter_credentials_for_expert,
     settle_credential_seed,
 )
@@ -163,6 +168,7 @@ async def test_derivation_reports_incomplete_when_a_workflow_fails(
     mocker.patch("backend.data.graph.get_graph", side_effect=RuntimeError("db is down"))
     expert = SimpleNamespace(
         id="expert-1",
+        organizationId="expert-org",
         Workflows=[
             SimpleNamespace(
                 id="wf-1",
@@ -186,6 +192,7 @@ async def test_a_workflow_whose_graph_is_gone_still_counts_as_complete(
     mocker.patch("backend.data.graph.get_graph", return_value=None)
     expert = SimpleNamespace(
         id="expert-1",
+        organizationId="expert-org",
         Workflows=[
             SimpleNamespace(
                 id="wf-1",
@@ -197,6 +204,47 @@ async def test_a_workflow_whose_graph_is_gone_still_counts_as_complete(
     derived, is_complete = await _derive_from_workflows("user-1", expert)  # type: ignore[arg-type]
 
     assert derived == {}
+    assert is_complete is True
+
+
+@pytest.mark.asyncio
+async def test_derivation_reads_each_graph_in_the_experts_organization(
+    mocker: pytest_mock.MockFixture,
+):
+    """The hire installs a marketplace workflow in the expert's organization,
+    and a read outside it finds no graph: that seeded nothing and stamped the
+    seed complete, so the expert never got the keys its workflows match."""
+    graph = SimpleNamespace(nodes=[], sub_graphs=[])
+
+    async def get_graph(*_args, organization_id: str | None = None, **_kwargs):
+        return graph if organization_id == "expert-org" else None
+
+    mocker.patch("backend.data.graph.get_graph", new=get_graph)
+    mocker.patch(
+        "backend.copilot.tools.utils.match_user_credentials_to_graph",
+        AsyncMock(
+            return_value=(
+                {"notion": SimpleNamespace(id="cred-notion", provider="notion")},
+                {},
+            )
+        ),
+    )
+    expert = SimpleNamespace(
+        id="expert-1",
+        organizationId="expert-org",
+        Workflows=[
+            SimpleNamespace(
+                id="wf-1",
+                LibraryAgent=SimpleNamespace(agentGraphId="g1", agentGraphVersion=1),
+            )
+        ],
+    )
+
+    derived, is_complete = await _derive_from_workflows(
+        "user-1", cast(prisma.models.Expert, expert)
+    )
+
+    assert derived == {"cred-notion": "notion"}
     assert is_complete is True
 
 
@@ -326,6 +374,7 @@ async def test_derivation_includes_picker_credentials_the_user_owns(
     )
     expert = SimpleNamespace(
         id="expert-1",
+        organizationId="expert-org",
         Workflows=[
             SimpleNamespace(
                 id="wf-1",
@@ -371,6 +420,7 @@ async def test_a_failed_credential_read_leaves_the_seed_pending(
     )
     expert = SimpleNamespace(
         id="expert-1",
+        organizationId="expert-org",
         Workflows=[
             SimpleNamespace(
                 id="wf-1",
@@ -405,6 +455,103 @@ async def test_settling_the_seed_stamps_even_when_derivation_was_incomplete(
 
     seed.assert_awaited_once_with("user-1", expert)
     stamp.assert_awaited_once_with("expert-1")
+
+
+@pytest.mark.asyncio
+async def test_a_seeded_expert_is_looked_up_without_its_workflows(
+    mocker: pytest_mock.MockFixture,
+):
+    """Enforcement runs on every expert run, block and MCP call. Once the seed
+    is stamped nothing reads the workflows, so loading them there is waste that
+    grows with every workflow the expert installs."""
+    expert = prisma.models.Expert.model_construct(
+        id="expert-1", credentialsSeededAt=datetime.now(timezone.utc)
+    )
+    find_expert = AsyncMock(return_value=expert)
+    mocker.patch.object(
+        prisma.models.Expert,
+        "prisma",
+        return_value=SimpleNamespace(find_first=find_expert),
+    )
+    mocker.patch.object(
+        prisma.models.ExpertCredential,
+        "prisma",
+        return_value=SimpleNamespace(
+            find_many=AsyncMock(return_value=[_Grant("cred-1", "notion")])
+        ),
+    )
+
+    allowed = await expert_allowed_credential_ids("user-1", "expert-1")
+
+    assert allowed == ["cred-1"]
+    find_expert.assert_awaited_once()
+    assert "include" not in find_expert.await_args.kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workflows_loaded", [True, False])
+async def test_a_pending_seed_derives_from_the_expert_workflows(
+    mocker: pytest_mock.MockFixture, workflows_loaded: bool
+):
+    """A pending seed reads the workflows whether or not the caller loaded them:
+    the roster loads them itself, an ownership lookup does not."""
+    workflow = prisma.models.ExpertWorkflow.model_construct(id="wf-1")
+    expert = prisma.models.Expert.model_construct(
+        id="expert-1",
+        credentialsSeededAt=None,
+        Workflows=[workflow] if workflows_loaded else None,
+    )
+    reread = AsyncMock(return_value=expert.model_copy(update={"Workflows": [workflow]}))
+    mocker.patch.object(
+        prisma.models.Expert,
+        "prisma",
+        return_value=SimpleNamespace(find_first=reread),
+    )
+    derive = mocker.patch(
+        "backend.api.features.experts.credentials._derive_from_workflows",
+        AsyncMock(return_value=({}, True)),
+    )
+    mocker.patch("backend.api.features.experts.credentials._stamp_seeded", AsyncMock())
+
+    await _seed_if_needed("user-1", expert)
+
+    assert derive.await_args.args[1].Workflows == [workflow]
+    assert reread.await_count == (0 if workflows_loaded else 1)
+    if not workflows_loaded:
+        # Without the nested LibraryAgent every workflow derives nothing.
+        assert reread.await_args.kwargs["include"] == {
+            "Workflows": {"include": {"LibraryAgent": True}}
+        }
+
+
+@pytest.mark.asyncio
+async def test_a_seed_stamped_since_the_lookup_derives_nothing(
+    mocker: pytest_mock.MockFixture,
+):
+    """``settle_credential_seed`` stamps before the expert installs a workflow.
+    A seed that read the expert as pending just before that must not then load
+    the newly installed workflow and grant what it needs."""
+    expert = prisma.models.Expert.model_construct(
+        id="expert-1", credentialsSeededAt=None
+    )
+    reread = AsyncMock(return_value=None)
+    mocker.patch.object(
+        prisma.models.Expert,
+        "prisma",
+        return_value=SimpleNamespace(find_first=reread),
+    )
+    derive = mocker.patch(
+        "backend.api.features.experts.credentials._derive_from_workflows",
+        AsyncMock(return_value=({}, True)),
+    )
+
+    await _seed_if_needed("user-1", expert)
+
+    assert reread.await_args.kwargs["where"] == {
+        "id": "expert-1",
+        "credentialsSeededAt": None,
+    }
+    derive.assert_not_awaited()
 
 
 def test_refs_carry_the_service_behind_an_mcp_credential():

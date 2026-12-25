@@ -1,4 +1,6 @@
-import { act, renderHook } from "@/tests/integrations/test-utils";
+import { act, renderHook, waitFor } from "@/tests/integrations/test-utils";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const flags = vi.hoisted(() => ({ localPC: true }));
@@ -6,6 +8,10 @@ const chatSessionCalls = vi.hoisted(
   () => [] as { executionTarget?: unknown }[],
 );
 
+const sentWith = vi.hoisted(() => ({ model: undefined as string | undefined }));
+const chat = vi.hoisted(() => ({
+  status: "idle" as string | undefined,
+}));
 const streamState = vi.hoisted(() => ({
   status: "ready" as "ready" | "submitted" | "streaming" | "error",
 }));
@@ -77,28 +83,31 @@ vi.mock("../useChatSession", () => ({
       isCreatingSession: false,
       refetchSession: vi.fn(),
       sessionDryRun: false,
-      sessionChatStatus: "idle",
+      sessionChatStatus: chat.status,
     };
   },
 }));
 
 vi.mock("../useCopilotStream", () => ({
-  useCopilotStream: () => ({
-    messages: [],
-    setMessages: vi.fn(),
-    sendMessage: vi.fn(),
-    stop: vi.fn(),
-    status: streamState.status,
-    error: undefined,
-    isReconnecting: false,
-    isFinishProbing: false,
-    isRestoringActiveSession: false,
-    isSyncing: false,
-    isUserStoppingRef: { current: false },
-    isUserStopping: false,
-    rateLimitMessage: null,
-    dismissRateLimit: vi.fn(),
-  }),
+  useCopilotStream: ({ copilotModel }: { copilotModel?: string }) => {
+    sentWith.model = copilotModel;
+    return {
+      messages: [],
+      setMessages: vi.fn(),
+      sendMessage: vi.fn(),
+      stop: vi.fn(),
+      status: streamState.status,
+      error: undefined,
+      isReconnecting: false,
+      isFinishProbing: false,
+      isRestoringActiveSession: false,
+      isSyncing: false,
+      isUserStoppingRef: { current: false },
+      isUserStopping: false,
+      rateLimitMessage: null,
+      dismissRateLimit: vi.fn(),
+    };
+  },
 }));
 
 vi.mock("../useSendMessage", async (importOriginal) => {
@@ -138,6 +147,9 @@ vi.mock("../useExpertKickoff", () => ({
 }));
 vi.mock("../helpers/queueFollowUpMessage", () => ({ queueFollowUpMessage }));
 
+import { getGetV2ListChatConnectionsMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { server } from "@/mocks/mock-server";
+import { mockMaxUpgrade } from "../components/ChatInput/components/__tests__/maxUpgradeFixtures";
 import { DEFAULT_PANEL_WIDTH, useCopilotUIStore } from "../store";
 import { useCopilotPage } from "../useCopilotPage";
 
@@ -154,7 +166,9 @@ const LOCAL_TARGET = {
 };
 
 beforeEach(() => {
+  server.use(getGetV2ListChatConnectionsMockHandler200({ offers: [] }));
   streamState.status = "ready";
+  chat.status = "idle";
   sendNewMessage.mockResolvedValue(undefined);
   chatSessionCalls.length = 0;
 });
@@ -166,9 +180,9 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-// The page hook reads four UI store fields, newChatExecutionTarget among them.
-// A write to any other field (a panel drag writes `contextPanelWidth` every
-// frame) must not re-render it, because it re-renders the whole chat host.
+// The page hook reads only a few UI store fields. A write to any other (a panel
+// drag writes `contextPanelWidth` every frame) must not re-render it, because
+// it re-renders the whole chat host.
 describe("useCopilotPage — copilot UI store reads", () => {
   beforeEach(() => {
     flags.localPC = false;
@@ -180,9 +194,51 @@ describe("useCopilotPage — copilot UI store reads", () => {
     });
   });
 
+  it("sends on Balanced where Advanced is locked, without changing the choice", async () => {
+    mockMaxUpgrade();
+    useCopilotUIStore.setState({ copilotLlmModel: "advanced" });
+    renderCountedPage();
+
+    await waitFor(() => expect(sentWith.model).toBe("standard"));
+    expect(useCopilotUIStore.getState().copilotLlmModel).toBe("advanced");
+  });
+
+  // The status is undefined while the chat is fetched again.
+  it.each([
+    ["leaves the queue", ["idle"], 1],
+    ["leaves the queue during a refetch", [undefined, "idle"], 1],
+    ["is still queued after a refetch", [undefined, "queued"], 0],
+  ])(
+    "asks what the picker may offer again only when a turn %s",
+    async (_case, statuses, times) => {
+      const asked = vi.fn();
+      server.use(
+        getGetV2ListChatConnectionsMockHandler200(() => {
+          asked();
+          return { offers: [] };
+        }),
+      );
+      chat.status = "queued";
+      const { rerender, client } = renderCountedPage();
+      await waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+
+      for (const status of statuses) {
+        // Nothing is asked before the status is known again.
+        expect(client.isFetching()).toBe(0);
+        chat.status = status;
+        rerender();
+      }
+
+      expect(client.isFetching()).toBe(times);
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(asked).toHaveBeenCalledTimes(1 + times);
+    },
+  );
+
   it("does not re-render for writes to fields it does not read", async () => {
-    const { counter } = renderCountedPage();
-    await act(async () => {});
+    const { counter, client } = renderCountedPage();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
     const before = counter.renders;
 
     act(() => {
@@ -197,8 +253,8 @@ describe("useCopilotPage — copilot UI store reads", () => {
   });
 
   it("still re-renders when the model or dry-run setting changes", async () => {
-    const { counter } = renderCountedPage();
-    await act(async () => {});
+    const { counter, client } = renderCountedPage();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
     const before = counter.renders;
 
     act(() => useCopilotUIStore.getState().setCopilotLlmModel("advanced"));
@@ -221,7 +277,7 @@ describe("useCopilotPage — new chat execution target", () => {
   it("sends a picked Local PC target while Local PC is on", async () => {
     useCopilotUIStore.getState().setNewChatExecutionTarget(LOCAL_TARGET);
 
-    renderHook(() => useCopilotPage());
+    renderCountedPage();
     await act(async () => {});
 
     expect(chatSessionCalls.at(-1)?.executionTarget).toEqual(LOCAL_TARGET);
@@ -231,7 +287,7 @@ describe("useCopilotPage — new chat execution target", () => {
     useCopilotUIStore.getState().setNewChatExecutionTarget(LOCAL_TARGET);
     flags.localPC = false;
 
-    renderHook(() => useCopilotPage());
+    renderCountedPage();
     await act(async () => {});
 
     expect(chatSessionCalls.at(-1)?.executionTarget).toBeUndefined();
@@ -240,9 +296,19 @@ describe("useCopilotPage — new chat execution target", () => {
 
 function renderCountedPage() {
   const counter = { renders: 0 };
-  const view = renderHook(() => {
-    counter.renders++;
-    return useCopilotPage();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
   });
-  return { ...view, counter };
+  const view = renderHook(
+    () => {
+      counter.renders++;
+      return useCopilotPage();
+    },
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    },
+  );
+  return { ...view, counter, client };
 }

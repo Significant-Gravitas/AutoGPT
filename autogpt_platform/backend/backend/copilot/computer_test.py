@@ -14,7 +14,6 @@ from backend.blocks.desktop._common import SHARED_PATH, WORKSPACE_PATH
 from backend.copilot.computer import (
     ComputerInfo,
     DesktopRefused,
-    computer_owner,
     describe_computer,
     mounts_for,
     open_desktop,
@@ -81,26 +80,21 @@ def _LIVE_STREAM(sandbox_id: str) -> DesktopStream:
 def _owner_bound_links():
     with patch(
         f"{_C}.create_preview_link",
-        side_effect=lambda user_id, url: f"preview://{user_id}/token",
+        side_effect=lambda user_id, url, **_: f"preview://{user_id}/token",
     ) as link:
         yield link
 
 
 class TestComputerOwner:
-    def test_expert_session_is_the_experts_computer(self):
-        assert computer_owner(_SESSION, _EXPERT) == SandboxOwner(
-            kind="expert", id=_EXPERT
-        )
-        assert computer_owner(_SESSION, None) == SandboxOwner(
-            kind="session", id=_SESSION
-        )
-
     def test_mounts_follow_the_shells_rule(self):
         # An expert always has its home; the shared volume needs a user.
-        assert set(mounts_for(None, _EXPERT)) == {WORKSPACE_PATH}
-        assert set(mounts_for(_USER, _EXPERT)) == {WORKSPACE_PATH, SHARED_PATH}
-        assert set(mounts_for(_USER, None)) == {WORKSPACE_PATH}
-        assert mounts_for(None, None) == {}
+        assert set(mounts_for(None, _EXPERT, team_expert=False)) == {WORKSPACE_PATH}
+        assert set(mounts_for(_USER, _EXPERT, team_expert=False)) == {
+            WORKSPACE_PATH,
+            SHARED_PATH,
+        }
+        assert set(mounts_for(_USER, None, team_expert=False)) == {WORKSPACE_PATH}
+        assert mounts_for(None, None, team_expert=False) == {}
 
 
 class TestDescribeComputer:
@@ -117,7 +111,9 @@ class TestDescribeComputer:
             patch(f"{_C}.DesktopSession") as desktop_cls,
         ):
             cfg.active_e2b_api_key = "k"
-            info = await describe_computer(owner, mounts_for(_USER, _EXPERT))
+            info = await describe_computer(
+                owner, mounts_for(_USER, _EXPERT, team_expert=False)
+            )
 
         assert isinstance(info, ComputerInfo)
         assert info.owner_kind == "expert" and info.e2b_active
@@ -125,7 +121,7 @@ class TestDescribeComputer:
         assert info.box.cpu_count == 1 and info.box.memory_mb == 2048
         assert info.screen_on is True
         assert info.mounts[SHARED_PATH].startswith("autogpt-user-")
-        list_mock.assert_awaited_once_with(owner, "k")
+        list_mock.assert_awaited_once_with(owner, "k", user_id=None)
         # Describing must never resume a paused box.
         desktop_cls.assert_not_called()
 
@@ -202,7 +198,7 @@ class TestOpenDesktopFromUI:
                 await open_desktop_from_ui(
                     owner, {}, "e2b-key", user_id=_USER, session_id=_SESSION
                 )
-        allowance.assert_awaited_once_with(_USER, surface="chat")
+        allowance.assert_awaited_once_with(_USER, None, surface="chat")
         opened.assert_not_awaited()
         charged.assert_not_awaited()
 
@@ -271,6 +267,36 @@ class TestOpenDesktopFromUI:
         charged.assert_awaited_once()
         assert charged.await_args.kwargs["chat_session_id_override"] == owner.id
 
+    async def test_desktop_allowance_and_charge_use_saved_organization(self):
+        owner = SandboxOwner(kind="session", id=f"sess-{uuid4().hex}")
+        try:
+            with (
+                patch(
+                    f"{_C}.platform_spend_refusal", AsyncMock(return_value=None)
+                ) as allowance,
+                patch(f"{_C}.open_desktop", AsyncMock(return_value="stream")),
+                patch(f"{_C}.persist_and_record_usage", AsyncMock()) as charged,
+                patch(
+                    "backend.copilot.org_cost_context.team_org_id_for",
+                    AsyncMock(return_value="saved-org"),
+                ) as attribution,
+            ):
+                await open_desktop_from_ui(
+                    owner,
+                    {},
+                    "fixture",
+                    user_id=_USER,
+                    session_id=owner.id,
+                    organization_id="saved-org",
+                )
+            allowance.assert_awaited_once_with(_USER, "saved-org", surface="chat")
+            attribution.assert_awaited_once_with(_USER, "saved-org")
+            assert charged.await_args.kwargs["org_id"] == "saved-org"
+        finally:
+            await (await get_redis_async()).delete(
+                f"{self.prefix}{owner.kind}:{owner.id}"
+            )
+
     async def test_a_start_the_sandbox_limits_refuse_is_not_charged(self):
         """The limits refuse before any box is started or woken, so nothing ran."""
         owner = SandboxOwner(kind="session", id=f"sess-{uuid4().hex}")
@@ -310,7 +336,7 @@ class TestOpenDesktop:
     @pytest.mark.asyncio
     async def test_turns_the_screen_on_in_the_owners_own_box(self):
         owner = SandboxOwner(kind="expert", id=_EXPERT)
-        mounts = mounts_for(_USER, _EXPERT)
+        mounts = mounts_for(_USER, _EXPERT, team_expert=False)
         redis, sandbox, desktop = _redis(None), _sandbox("sb-1"), _desktop("sb-1")
         redis_p, get_p, cls_p, cfg_p = self._patches(redis, sandbox, desktop)
         with redis_p, get_p as get_mock, cls_p as desktop_cls, cfg_p as cfg:
@@ -359,7 +385,15 @@ class TestOpenDesktop:
             stream, _, _ = await open_desktop(owner, {}, "k", user_id=_USER)
         # The live URL went into the link for this user, and only the link
         # comes out.
-        _owner_bound_links.assert_called_once_with(_USER, _LIVE_STREAM("sb-1").url)
+        # The link also names the stream, so it stops redirecting once the
+        # stream is stopped.
+        _owner_bound_links.assert_called_once_with(
+            _USER,
+            _LIVE_STREAM("sb-1").url,
+            stream_key=owner.stream_key(),
+            password="secret",
+            team_chat=None,
+        )
         assert stream.url == f"preview://{_USER}/token"
         assert stream.requires_auth is True
         assert "secret" not in stream.model_dump_json()

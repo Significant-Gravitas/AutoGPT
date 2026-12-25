@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, SystemMessage
-from mcp.types import ListToolsRequest
+from mcp.client import Client
 
 from .env import build_sdk_env, config
 from .launch_env import launch_options
@@ -99,19 +99,18 @@ async def test_mcp_advertises_bash_only_with_a_supported_sandbox(
     use_e2b: bool, bash_available: bool
 ):
     server = create_copilot_mcp_server(use_e2b=use_e2b)["instance"]
-    result = await server.request_handlers[ListToolsRequest](
-        ListToolsRequest(method="tools/list")
-    )
-    offered = {f"mcp__copilot__{t.name}" for t in result.root.tools}
+    async with Client(server) as client:
+        result = await client.list_tools()
+    offered = {f"mcp__copilot__{t.name}" for t in result.tools}
 
     assert ("mcp__copilot__bash_exec" in offered) is bash_available
     assert offered <= set(get_copilot_tool_names(use_e2b=use_e2b))
     assert "Bash" in get_sdk_disallowed_tools()
     assert "Bash" not in get_copilot_tool_names(use_e2b=use_e2b)
     if bash_available:
-        bash_tool = next(t for t in result.root.tools if t.name == "bash_exec")
+        bash_tool = next(t for t in result.tools if t.name == "bash_exec")
         assert bash_tool.annotations is not None
-        assert bash_tool.annotations.readOnlyHint is False
+        assert bash_tool.annotations.read_only_hint is False
 
 
 async def _cli_offered_tools(
