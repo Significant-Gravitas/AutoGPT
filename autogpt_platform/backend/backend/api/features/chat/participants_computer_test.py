@@ -14,6 +14,7 @@ from backend.api.features.chat import participants_test
 from backend.api.features.chat.participants_test import Chat, _call
 from backend.copilot import db as chat_db
 from backend.copilot import participants_db
+from backend.copilot.constants import ANOTHER_PERSONS_COMPUTER
 from backend.copilot.model import (
     ChatSessionMetadata,
     LocalExecutionTargetMetadata,
@@ -32,10 +33,6 @@ pytestmark = pytest.mark.asyncio
 chat = participants_test.chat
 
 FOLDER = "/Users/alice/Projects"
-CREATOR_ONLY = (
-    "This chat runs on the computer of the person who started it, so only they "
-    "can send messages in it."
-)
 # Only stops a hung test.
 _HANG_SECONDS = 30
 
@@ -107,6 +104,17 @@ async def test_only_the_creator_sees_the_folder(chat: Chat, with_bob_in_it: str)
     assert FOLDER not in his.text
 
 
+@pytest.mark.parametrize("path", ["stream", "messages/pending"])
+async def test_only_the_creator_can_send(chat: Chat, with_bob_in_it: str, path: str):
+    sent = await _call(
+        "POST", f"/sessions/{with_bob_in_it}/{path}", chat.bob, {"message": "hello"}
+    )
+
+    assert (sent.status_code, sent.json()["detail"]) == (409, ANOTHER_PERSONS_COMPUTER)
+    shown = await _call("GET", f"/sessions/{with_bob_in_it}", chat.alice)
+    assert (shown.json()["messages"], shown.json()["chat_status"]) == ([], "idle")
+
+
 async def test_only_the_creators_messages_run_on_the_computer(
     chat: Chat, with_bob_in_it: str, monkeypatch: pytest.MonkeyPatch
 ):
@@ -119,7 +127,7 @@ async def test_only_the_creators_messages_run_on_the_computer(
         _, hers_went_on = await _turn(with_bob_in_it, chat.alice, manager)
 
     assert [(e.code, e.errorText) for e in his] == [
-        ("local_pc_is_the_creators", CREATOR_ONLY)
+        ("local_pc_is_the_creators", ANOTHER_PERSONS_COMPUTER)
     ]
     assert (his_went_on, asked_by_his, still_open) == (False, 0, True)
     assert hers_went_on

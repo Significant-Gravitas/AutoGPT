@@ -7424,11 +7424,12 @@ def test_start_session_desktop_without_e2b_is_503(
 
 
 def test_start_session_desktop_is_refused_for_a_local_pc_chat(
-    mocker: pytest_mock.MockerFixture,
+    mocker: pytest_mock.MockerFixture, test_user_id: str
 ) -> None:
     """A Local PC chat's commands run on the user's computer, so the panel must
     not start a cloud box and show it as that chat's machine."""
     session = _session_like(None)
+    session.user_id = test_user_id
     session.metadata.execution_target = chat_routes.LocalExecutionTargetMetadata(
         machine_id="machine-1",
         directory_ref="directory-1",

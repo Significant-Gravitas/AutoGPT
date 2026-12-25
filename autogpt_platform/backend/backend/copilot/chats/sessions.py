@@ -5,6 +5,7 @@ from fastapi import HTTPException
 from backend.api.features.experts import experts_db
 from backend.copilot.chats.models import ChatScope
 from backend.copilot.chats.team_expert import require_team_expert
+from backend.copilot.constants import ANOTHER_PERSONS_COMPUTER
 from backend.copilot.model import ChatSessionInfo, get_chat_session_metadata
 from backend.data.tenancy import ResourceAccess, has_live_resource_access
 from backend.util.exceptions import NotFoundError
@@ -69,7 +70,8 @@ async def get_writable_chat(
     """The user's chat, if they may still send to it.
 
     A chat of a reset expert is archived and closed. An expert's chat is
-    writable only while the user still owns the expert and has it hired.
+    writable only while the user still owns the expert and has it hired. A chat
+    on someone's computer is writable by the person who started it only.
     *scope* and *participants* as in :func:`get_owned_chat`; sending needs
     ``execute`` access.
     """
@@ -77,6 +79,8 @@ async def get_writable_chat(
         session_id, user_id, scope, access="execute", participants=participants
     )
     _refuse_archived(session)
+    if session.metadata.execution_target.kind == "local" and session.user_id != user_id:
+        raise HTTPException(status_code=409, detail=ANOTHER_PERSONS_COMPUTER)
     await _refuse_unwritable_expert(session, user_id)
     return session
 

@@ -126,6 +126,7 @@ from backend.util.sandbox_limits import SandboxLimitError
 
 from ..config import ChatConfig, CopilotLLMModel
 from ..constants import (
+    ANOTHER_PERSONS_COMPUTER,
     AUTOPILOT_NAME,
     COPILOT_ERROR_PREFIX,
     COPILOT_RETRYABLE_ERROR_PREFIX,
@@ -5008,12 +5009,6 @@ _LOCAL_PC_FOLDER_CHANGED = (
 )
 
 
-_LOCAL_PC_IS_THE_CREATORS = (
-    "This chat runs on the computer of the person who started it, so only they "
-    "can send messages in it."
-)
-
-
 async def _setup_local_pc_executor(
     session_id: str,
     user_id: str | None,
@@ -5899,9 +5894,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 errorText=str(e2b_refusal), code=e2b_refusal.code
             )
         elif is_on_someone_elses_pc:
-            _append_error_marker(session, _LOCAL_PC_IS_THE_CREATORS)
+            _append_error_marker(session, ANOTHER_PERSONS_COMPUTER)
             setup_failure = StreamError(
-                errorText=_LOCAL_PC_IS_THE_CREATORS, code="local_pc_is_the_creators"
+                errorText=ANOTHER_PERSONS_COMPUTER, code="local_pc_is_the_creators"
             )
         elif local_pc_folder_refused:
             # The computer is connected, and a folder attaches only when a

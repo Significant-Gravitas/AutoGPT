@@ -229,3 +229,10 @@ def is_transient_assistant_error(category: str, content: str) -> bool:
     if is_request_too_large_text(content):
         return False
     return category in _TRANSIENT_ERROR_CATEGORIES or is_transient_api_error(content)
+
+
+# A chat on someone's computer is for the person who started it.
+ANOTHER_PERSONS_COMPUTER = (
+    "This chat runs on the computer of the person who started it, so only they "
+    "can send messages in it."
+)
