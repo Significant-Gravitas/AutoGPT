@@ -546,6 +546,15 @@ async def _experts_and_newer(scene: Scene) -> list[str]:
     experts = await db.libraryagent.find_first_or_raise(
         where={"agentGraphId": scene.graph_id, "teamId": scene.squad}
     )
+    await db.agentgraph.create(
+        data={
+            "id": scene.graph_id,
+            "version": 2,
+            "userId": scene.publisher.user_id,
+            "organizationId": scene.publisher.org_id,
+            "teamId": scene.publisher.team_id,
+        }
+    )
     newer = await db.libraryagent.create(
         data={
             "ownerType": OwnerType.TEAM,

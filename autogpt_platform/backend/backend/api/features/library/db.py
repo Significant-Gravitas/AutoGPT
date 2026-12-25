@@ -2355,7 +2355,7 @@ async def update_library_agent(
             or is_hidden not in (None, current.isHidden)
             or auto_update_version not in (None, current.useGraphIsActiveVersion)
             or graph_version not in (None, current.agentGraphVersion)
-            or (settings is not None and _changes_settings(current, settings))
+            or _changes_settings(current, settings)
         ):
             await shared_entries.require_may_change(current, user_id)
         elif ownership.is_shared(current.ownerType):
@@ -2475,9 +2475,10 @@ async def save_graph_settings(
 
 
 def _changes_settings(
-    entry: prisma.models.LibraryAgent, settings: GraphSettings
+    entry: prisma.models.LibraryAgent, settings: GraphSettings | None
 ) -> bool:
-    return _with_sent(entry, settings) != library_model.parse_settings(entry.settings)
+    kept = library_model.parse_settings(entry.settings)
+    return settings is not None and _with_sent(entry, settings) != kept
 
 
 async def _settings_to_write(
