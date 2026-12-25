@@ -15,6 +15,7 @@ async def test_team_execution_reads_keep_expert_runs_owner_private(mocker, surfa
         find_first=AsyncMock(return_value=None),
     )
     mocker.patch.object(execution.AgentGraphExecution, "prisma", return_value=client)
+    mocker.patch.object(execution.GraphExecutionListRow, "prisma", return_value=client)
     kwargs = {"organization_id": "org", "team_id_restriction": "team"}
     if surface == "list":
         result = await execution.get_graph_executions_paginated(

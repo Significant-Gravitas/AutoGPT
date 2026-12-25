@@ -746,7 +746,7 @@ async def test_add_agent_to_library(mocker):
 
     # Check include parameter
     assert create_call_args.kwargs["include"] == library_agent_include(
-        "test-user", include_nodes=False, include_executions=False
+        include_nodes=False
     )
 
 
@@ -1078,6 +1078,7 @@ async def test_update_agent_version_isolated_to_exact_library_scope(mocker):
     mocker.patch.object(db.graph_db, "get_sub_graphs", AsyncMock(return_value=[]))
     mocker.patch.object(db, "schedule_library_agent_embedding")
     mocker.patch.object(db, "_fetch_schedule_info", AsyncMock(return_value=[]))
+    mocker.patch.object(db, "attach_latest_runs", AsyncMock())
     result = MagicMock()
     mocker.patch.object(library_model.LibraryAgent, "from_db", return_value=result)
 
@@ -1321,6 +1322,7 @@ async def test_get_library_agent_by_graph_id_resolves_granted_source_row(mocker)
     expected.model_copy.return_value = sanitized
     mocker.patch.object(db.library_model.LibraryAgent, "from_db", return_value=expected)
     mocker.patch.object(db, "_fetch_schedule_info", new=AsyncMock(return_value={}))
+    mocker.patch.object(db, "attach_latest_runs", AsyncMock())
 
     result = await db.get_library_agent_by_graph_id(
         "viewer-user",
@@ -1952,6 +1954,7 @@ async def test_get_library_agent_exposes_matching_store_version_id(mocker):
     mocker.patch.object(
         db.graph_db, "get_sub_graphs", new=mocker.AsyncMock(return_value=[])
     )
+    mocker.patch.object(db, "attach_latest_runs", AsyncMock())
     converted = MagicMock()
     mock_from_db = mocker.patch.object(
         library_model.LibraryAgent, "from_db", return_value=converted
@@ -2073,6 +2076,7 @@ async def test_get_library_agent_loads_the_graphs_store_listing(mocker):
     mocker.patch.object(
         db.graph_db, "get_sub_graphs", mocker.AsyncMock(return_value=[])
     )
+    mocker.patch.object(db, "attach_latest_runs", mocker.AsyncMock())
     mock_from_db = mocker.patch.object(library_model.LibraryAgent, "from_db")
 
     await db.get_library_agent("library-id", "test-user")
@@ -4583,6 +4587,8 @@ def library_rows(mocker):
         "backend.api.features.library.db.library_model.LibraryAgent.from_db",
         return_value=MagicMock(id="entry-a"),
     )
+    rows.attach_latest_runs = AsyncMock()
+    mocker.patch.object(db, "attach_latest_runs", rows.attach_latest_runs)
     mocker.patch("backend.api.features.library.db.schedule_library_agent_embedding")
     return rows
 
@@ -4604,6 +4610,12 @@ async def test_a_version_moves_only_the_named_entry_in_the_callers_organizations
     where = library_rows.find_first_or_raise.await_args.kwargs["where"]
     assert where["id"] == "entry-a"
     assert where["AND"] == [{"organizationId": {"in": ["org-a"]}}]
+    entry = library_rows.find_first_or_raise.return_value
+    library_rows.attach_latest_runs.assert_awaited_once_with(
+        "test-user",
+        [library_rows.update.return_value],
+        execution_scope=(entry.organizationId, entry.teamId),
+    )
 
 
 @pytest.mark.asyncio

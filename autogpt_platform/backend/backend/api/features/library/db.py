@@ -1,7 +1,7 @@
 import asyncio
 import itertools
 import logging
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Literal, LiteralString, Optional, cast
 
@@ -32,13 +32,17 @@ from backend.api.utils.validation_errors import bounded_validation_errors
 from backend.data.checked_calls import after_the_check
 from backend.data.db import get_database_schema, transaction
 from backend.data.db_accessors import credit_db
-from backend.data.execution import get_graph_execution
+from backend.data.execution import (
+    get_graph_execution,
+    get_latest_executions_without_inputs,
+)
 from backend.data.expert_attribution import resolve_attributable_expert
 from backend.data.grants import grant_covers_version, resolve_graph_grants
 from backend.data.graph import GraphSettings
 from backend.data.includes import (
     AGENT_PRESET_INCLUDE,
     LIBRARY_FOLDER_INCLUDE,
+    MAX_LIBRARY_AGENT_EXECUTIONS_FETCH,
     MAX_NODE_INPUT_OUTPUT_FETCH,
     library_agent_include,
 )
@@ -412,15 +416,13 @@ async def list_library_agents(
         page."""
         agents = await prisma.models.LibraryAgent.prisma().find_many(
             where=where_clause,
-            include=library_agent_include(
-                user_id,
-                include_nodes=include_nodes,
-                include_executions=include_executions,
-            ),
+            include=library_agent_include(include_nodes=include_nodes),
             order=order_by,
             skip=(page - 1) * page_size,
             take=page_size,
         )
+        if include_executions:
+            await attach_latest_runs(user_id, agents)
         execution_counts, store_version_ids, deletable = await asyncio.gather(
             _fetch_execution_counts(user_id, agents),
             _fetch_matching_store_version_ids(agents),
@@ -626,10 +628,7 @@ async def _get_checked_library_agent(
             "teamId": team_id,
             "agentGraphId": candidate.agentGraphId,
         },
-        include=library_agent_include(
-            user_id,
-            execution_scope=(organization_id, team_id),
-        ),
+        include=library_agent_include(),
     )
 
     if not library_agent:
@@ -644,12 +643,16 @@ async def _get_checked_library_agent(
         sub_graphs,
         deletable,
         settings,
+        _,
     ) = await asyncio.gather(
         _fetch_store_listing(library_agent.AgentGraph.id),
         _fetch_matching_store_version_ids([library_agent]),
         graph_db.get_sub_graphs(library_agent.AgentGraph),
         shared_entries.deletable_entries([library_agent], user_id),
         settings_if_archived(library_agent, user_id),
+        attach_latest_runs(
+            user_id, [library_agent], execution_scope=(organization_id, team_id)
+        ),
     )
 
     def with_schedules(
@@ -737,17 +740,45 @@ async def get_library_agent_by_store_version_id(
         where["teamId"] = team_id_restriction
     agent = await prisma.models.LibraryAgent.prisma().find_first(
         where=where,
-        include=library_agent_include(
-            user_id,
-            execution_scope=(organization_id, team_id_restriction),
-        ),
+        include=library_agent_include(),
     )
     if not agent:
         return None
-    schedule_info = await _fetch_schedule_info(
-        user_id, graph_id=agent.agentGraphId, exact_scope=True
+    schedule_info, _ = await asyncio.gather(
+        _fetch_schedule_info(user_id, graph_id=agent.agentGraphId, exact_scope=True),
+        attach_latest_runs(
+            user_id, [agent], execution_scope=(organization_id, team_id_restriction)
+        ),
     )
     return library_model.LibraryAgent.from_db(agent, schedule_info=schedule_info)
+
+
+# How many agents' latest runs are read at once.
+_RUN_LOAD_CONCURRENCY = 10
+
+
+async def attach_latest_runs(
+    user_id: str,
+    agents: Sequence[prisma.models.LibraryAgent],
+    execution_scope: tuple[str | None, str | None] | None = None,
+) -> None:
+    """Put each agent's latest runs, without the inputs they were started with,
+    on ``AgentGraph.Executions``, where ``LibraryAgent.from_db`` reads its
+    status. ``execution_scope`` keeps to the runs of exactly that organization
+    and team."""
+    limit = asyncio.Semaphore(_RUN_LOAD_CONCURRENCY)
+
+    async def attach(graph: prisma.models.AgentGraph) -> None:
+        async with limit:
+            graph.Executions = await get_latest_executions_without_inputs(
+                user_id,
+                graph.id,
+                graph.version,
+                MAX_LIBRARY_AGENT_EXECUTIONS_FETCH,
+                execution_scope=execution_scope,
+            )
+
+    await asyncio.gather(*(attach(a.AgentGraph) for a in agents if a.AgentGraph))
 
 
 async def get_library_agent_scopes(
@@ -1085,7 +1116,7 @@ async def get_library_agent_by_graph_id(
             granted_filter["isArchived"] = False
         agent = await prisma.models.LibraryAgent.prisma().find_first(
             where=granted_filter,
-            include=library_agent_include(user_id, include_executions=False),
+            include=library_agent_include(),
         )
     if not agent:
         return None
@@ -1097,19 +1128,19 @@ async def get_library_agent_by_graph_id(
             "teamId": agent.teamId,
             "isDeleted": False,
         },
-        include=library_agent_include(
-            user_id,
-            execution_scope=(agent.organizationId, agent.teamId),
-        ),
+        include=library_agent_include(),
     )
     if not agent:
         return None
 
     assert agent.AgentGraph  # make type checker happy
     # Include sub-graphs so we can make a full credentials input schema
-    sub_graphs, schedule_info = await asyncio.gather(
+    sub_graphs, schedule_info, _ = await asyncio.gather(
         graph_db.get_sub_graphs(agent.AgentGraph),
         _fetch_schedule_info(user_id, graph_id=agent.agentGraphId, exact_scope=True),
+        attach_latest_runs(
+            user_id, [agent], execution_scope=(agent.organizationId, agent.teamId)
+        ),
     )
     result = library_model.LibraryAgent.from_db(
         agent, sub_graphs=sub_graphs, schedule_info=schedule_info
@@ -1321,9 +1352,7 @@ async def _create_library_agent_locked(
         settings = GraphSettings(
             human_in_the_loop_safe_mode=hitl_safe_mode,
         ).model_dump()
-        include = library_agent_include(
-            user_id, include_nodes=False, include_executions=False
-        )
+        include = library_agent_include(include_nodes=False)
         library_agents = await asyncio.gather(
             *(
                 (
@@ -1576,7 +1605,7 @@ async def update_agent_version_in_library(
                 },
                 **moved,
             },
-            include=library_agent_include(user_id, execution_scope=tenancy),
+            include=library_agent_include(),
         )
 
     if lib is None:
@@ -1587,6 +1616,7 @@ async def update_agent_version_in_library(
     sub_graphs = (
         await graph_db.get_sub_graphs(lib.AgentGraph) if lib.AgentGraph else None
     )
+    await attach_latest_runs(user_id, [lib], execution_scope=tenancy)
     schedule_info = await _fetch_schedule_info(
         user_id, graph_id=agent_graph_id, exact_scope=True
     )
@@ -4237,9 +4267,7 @@ async def bulk_move_agents_to_folder(
         )
         agents = await prisma.models.LibraryAgent.prisma(tx).find_many(
             where=scope,
-            include=library_agent_include(
-                user_id, include_nodes=False, include_executions=False
-            ),
+            include=library_agent_include(include_nodes=False),
         )
 
     schedule_info = await _fetch_schedule_info(user_id, exact_scope=True)
@@ -5607,9 +5635,7 @@ async def list_trigger_agents(
                 team_id,
                 enforce_scope,
             ),
-            include=library_agent_include(
-                user_id, include_nodes=False, include_executions=False
-            ),
+            include=library_agent_include(include_nodes=False),
         ),
         _fetch_schedule_info(user_id, exact_scope=True),
     )

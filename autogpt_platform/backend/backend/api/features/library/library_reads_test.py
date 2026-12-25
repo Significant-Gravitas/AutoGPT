@@ -127,6 +127,7 @@ async def test_a_library_agents_sub_graphs_and_schedule_are_read_side_by_side() 
         patch.object(
             library_db, "_fetch_schedule_info", meeting.returning({"g1": "soon"})
         ),
+        patch.object(library_db, "attach_latest_runs", AsyncMock()),
         patch.object(library_model.LibraryAgent, "from_db", from_db),
     ):
         agent = await library_db.get_library_agent_by_graph_id(USER_ID, "g1")
@@ -168,7 +169,7 @@ async def test_a_failed_role_read_leaves_can_delete_unchecked_not_the_read_faile
             organizationId="org-1",
             teamId=team_id,
             isArchived=False,
-            AgentGraph=SimpleNamespace(id="g1"),
+            AgentGraph=SimpleNamespace(id="g1", version=2),
         )
 
     # Only the one in a team needs the person's role there.
@@ -191,6 +192,8 @@ async def test_a_failed_role_read_leaves_can_delete_unchecked_not_the_read_faile
         patch.object(_get_many, "_fetch_schedule_info", AsyncMock(return_value={})),
         patch.object(library_db, "_fetch_execution_counts", AsyncMock(return_value={})),
         patch.object(_get_many, "_fetch_execution_counts", AsyncMock(return_value={})),
+        patch.object(library_db, "attach_latest_runs", AsyncMock()),
+        patch.object(_get_many, "attach_latest_runs", AsyncMock()),
         patch.object(
             library_db, "_fetch_matching_store_version_ids", AsyncMock(return_value={})
         ),

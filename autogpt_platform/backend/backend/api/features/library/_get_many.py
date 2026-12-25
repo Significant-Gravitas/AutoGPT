@@ -15,6 +15,7 @@ from .db import (
     _fetch_execution_counts,
     _fetch_store_listing,
     _library_agent_scope_key,
+    attach_latest_runs,
     settings_if_archived,
 )
 from .shared_entries import deletable_entries
@@ -49,19 +50,20 @@ async def get_library_agents_by_ids(
         return []
     rows = await prisma.models.LibraryAgent.prisma().find_many(
         where={"id": {"in": unique_ids}, "userId": user_id, "isDeleted": False},
-        include=library_agent_include(user_id),
+        include=library_agent_include(),
     )
     places = {(row.organizationId, row.teamId) for row in rows}
     open_places = await places_open_to(user_id, places, "view")
     rows = [row for row in rows if (row.organizationId, row.teamId) in open_places]
     limit = asyncio.Semaphore(_DETAIL_LOAD_CONCURRENCY)
-    schedule_info, execution_counts, details, deletable = await asyncio.gather(
+    schedule_info, execution_counts, details, deletable, _ = await asyncio.gather(
         _fetch_schedule_info(user_id, exact_scope=True),
-        # The include loads only the latest few executions; cards show the
-        # total, counted per graph version and tenant scope.
+        # Only the latest few runs are attached; cards show the total, counted
+        # per graph version and tenant scope.
         _fetch_execution_counts(user_id, rows),
         asyncio.gather(*(_load_details(row, user_id, limit) for row in rows)),
         deletable_entries(rows, user_id),
+        attach_latest_runs(user_id, rows),
     )
 
     by_id: dict[str, library_model.LibraryAgent] = {}

@@ -168,7 +168,11 @@ async def list_runs(
     page: PageRequest = Depends(page_request),
     auth: TenantContext = Security(require_permission(APIKeyPermission.READ_RUN)),
 ) -> Page[AgentGraphRun]:
-    """List agent runs, optionally filtered by graph, status and creation time."""
+    """List agent runs, optionally filtered by graph, status and creation time.
+
+    A run's `inputs` and `credentials_inputs` are listed when they total at most
+    16 KiB; `GET /api/v2/runs/{run_id}` always returns them.
+    """
     result = await execution_db.get_graph_executions_paginated(
         user_id=auth.user_id,
         graph_id=graph_id,
@@ -179,6 +183,7 @@ async def list_runs(
         page_size=page.limit,
         organization_id=auth.organization_id,
         team_id_restriction=auth.team_id_restriction,
+        include_inputs=True,
     )
 
     return page.paged(

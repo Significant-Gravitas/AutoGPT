@@ -6,7 +6,6 @@ import pytest
 from backend.api.features.library import db
 from backend.api.features.library._schedule_info import _fetch_schedule_info
 from backend.api.features.library.model import ScheduleInfo
-from backend.data.includes import library_agent_include
 
 
 def _agent(team_id: str | None):
@@ -84,11 +83,20 @@ async def test_schedule_info_is_keyed_by_exact_agent_scope(mocker) -> None:
     )
 
 
-def test_library_agent_execution_include_is_exact_scope() -> None:
-    include = library_agent_include("user-1", execution_scope=("org-1", None))
+@pytest.mark.asyncio
+async def test_latest_runs_are_read_in_exact_scope(mocker) -> None:
+    client = MagicMock(find_many=AsyncMock(return_value=[]))
+    mocker.patch(
+        "backend.data.execution.GraphExecutionListRow.prisma", return_value=client
+    )
+    agent = SimpleNamespace(AgentGraph=SimpleNamespace(id="graph-1", version=3))
 
-    assert include["AgentGraph"]["include"]["Executions"]["where"] == {
+    await db.attach_latest_runs("user-1", [agent], execution_scope=("org-1", None))
+
+    assert client.find_many.await_args.kwargs["where"] == {
         "userId": "user-1",
+        "agentGraphId": "graph-1",
+        "agentGraphVersion": 3,
         "organizationId": "org-1",
         "teamId": None,
     }

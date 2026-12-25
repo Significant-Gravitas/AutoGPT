@@ -202,9 +202,7 @@ async def restore_existing_library_agent(
             **marketplace_metadata(store_listing_version),
             **tenancy_update,
         },
-        include=library_agent_include(
-            user_id, include_nodes=False, include_executions=False
-        ),
+        include=library_agent_include(include_nodes=False),
     )
     if restored is None:
         return None
@@ -235,9 +233,7 @@ async def add_graph_to_library(
     PostgreSQL's transaction would leave that transaction aborted.
     """
     settings_json = SafeJson(GraphSettings().model_dump())
-    _include = library_agent_include(
-        user_id, include_nodes=False, include_executions=False
-    )
+    _include = library_agent_include(include_nodes=False)
     marketplace = marketplace_metadata(store_listing_version)
     # Only an explicit tenancy re-tags an existing entry; the default one
     # merely picks the scope to add to.
