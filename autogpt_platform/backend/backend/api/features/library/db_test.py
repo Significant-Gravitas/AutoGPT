@@ -1360,6 +1360,32 @@ async def test_get_library_agent_by_graph_id_resolves_granted_source_row(mocker)
 
 
 @pytest.mark.asyncio
+async def test_a_teammates_entry_is_left_out_through_a_grant_too(mocker):
+    library_client = mocker.patch("prisma.models.LibraryAgent.prisma")
+    library_client.return_value.find_many = AsyncMock(return_value=[])
+    grant = MagicMock(organizationId="org-1", followLatest=False, agentGraphVersion=7)
+    mocker.patch.object(db, "resolve_graph_grants", AsyncMock(return_value=[grant]))
+    graph_client = mocker.patch("prisma.models.AgentGraph.prisma")
+    graph_client.return_value.find_first = AsyncMock(
+        return_value=MagicMock(version=7, userId="teammate", organizationId="org-1")
+    )
+
+    result = await db.get_library_agent_by_graph_id(
+        "viewer-user",
+        "agent1",
+        7,
+        organization_id="org-1",
+        team_id_restriction="viewer-team",
+        exact_scope=True,
+        include_granted=True,
+        leave_out_teammates=True,
+    )
+
+    assert result is None
+    library_client.return_value.find_first.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_get_library_agent_by_graph_id_conceals_ungranted_source_row(mocker):
     mocker.patch.object(
         db, "get_user_team_ids", new=AsyncMock(return_value=["viewer-team"])
@@ -1453,6 +1479,7 @@ async def test_update_graph_in_library_allows_archived_library_agent(mocker):
         organization_id=None,
         team_id_restriction=None,
         exact_scope=True,
+        owner_of_version=1,
     )
     # The entry goes with the version, into the personal org a pre-org
     # workflow's new version is saved in.

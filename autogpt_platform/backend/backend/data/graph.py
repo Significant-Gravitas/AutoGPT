@@ -3308,42 +3308,40 @@ async def get_graph_settings(
     organization_id: str | None = None,
     team_id: str | None = None,
 ) -> GraphSettings:
-    """Settings of the library entry for the version being run.
+    """Settings of the library entry for the version being run: the user's own, or
+    without one the entry their team or organization keeps, as the builder saves
+    them (`get_library_agent_by_graph_id`). A teammate's never counts.
 
-    Falls back to the user's other live entries when that version has none,
+    Falls back to the same owner's other live entries when that version has none,
     which is how an owner running a version they never added to their library
     still gets their own safe-mode settings instead of the defaults.
     """
-    # Archived entries stay eligible -- an archived agent still runs -- but the
-    # running version's own entry wins, so a hidden version can never turn the
-    # user's human_in_the_loop_safe_mode back off.
     if organization_id is None:
         # Every entry carries an organization: a caller naming none reads the
         # personal one's.
         organization_id, team_id = await tenancy_for_new_row(user_id, None)
-    lib = None
-    if graph_version is not None:
-        lib = await LibraryAgent.prisma().find_first(
-            where={
-                "userId": user_id,
-                "agentGraphId": graph_id,
-                "agentGraphVersion": graph_version,
-                "isDeleted": False,
-                "organizationId": organization_id,
-                "teamId": team_id,
-            },
-        )
-    if lib is None:
-        lib = await LibraryAgent.prisma().find_first(
-            where={
-                "userId": user_id,
-                "agentGraphId": graph_id,
-                "isDeleted": False,
-                "organizationId": organization_id,
-                "teamId": team_id,
-            },
-            order=[{"isArchived": "asc"}, {"agentGraphVersion": "desc"}],
-        )
+    entries = await LibraryAgent.prisma().find_many(
+        where={
+            "OR": [{"userId": user_id}, {"userId": None}],
+            "agentGraphId": graph_id,
+            "isDeleted": False,
+            "organizationId": organization_id,
+            "teamId": team_id,
+        },
+    )
+    # Archived entries stay eligible -- an archived agent still runs -- but the
+    # running version's entry wins, so a hidden version can never turn the user's
+    # human_in_the_loop_safe_mode back off.
+    lib = min(
+        entries,
+        key=lambda entry: (
+            entry.userId != user_id,
+            entry.agentGraphVersion != graph_version,
+            entry.isArchived,
+            -entry.agentGraphVersion,
+        ),
+        default=None,
+    )
     if not lib or not lib.settings:
         return GraphSettings()
 

@@ -15,14 +15,18 @@ from prisma.enums import OwnerType, SubmissionStatus
 from pydantic import BaseModel
 from pytest_mock import MockerFixture
 
+from backend.api.external.v2 import graphs as v2_graphs
+from backend.api.external.v2.tenancy import TenantContext
 from backend.api.features.library import db as library_db
 from backend.api.request_path.conftest import Account, Accounts
 from backend.blocks.io import AgentInputBlock
+from backend.blocks.time_blocks import GetCurrentTimeBlock
 from backend.copilot import tools
-from backend.copilot.model import create_chat_session
+from backend.copilot.model import create_chat_session, get_or_create_builder_session
 from backend.copilot.tools import run_agent
 from backend.data import graph as graph_db
 from backend.data.db import prisma
+from backend.data.execution import GraphExecutionEntry
 from backend.data.org_credit import OrgCreditModel
 from backend.data.profile import ensure_profile
 from backend.executor import utils as execution_utils
@@ -73,6 +77,19 @@ async def scene(
         await prisma.storelisting.delete_many(where={"owningUserId": publisher.user_id})
 
 
+@pytest.fixture
+def queue(mocker: MockerFixture) -> AsyncMock:
+    """Where a run is handed to the executor."""
+    mocker.patch.object(OrgCreditModel, "get_credits", AsyncMock(return_value=1000))
+    publish = AsyncMock()
+    mocker.patch.object(
+        execution_utils,
+        "get_async_execution_queue",
+        AsyncMock(return_value=MagicMock(publish_message=publish)),
+    )
+    return publish
+
+
 @pytest.mark.parametrize(
     ("added", "bens"),
     [
@@ -98,53 +115,186 @@ async def test_the_nearest_entry_answers_for_the_workflow(
     assert found.json()["id"] == entries[bens]
 
 
-async def test_the_builder_changes_the_settings_of_the_nearest_entry(
-    api: httpx.AsyncClient, accounts: Accounts, scene: Scene
+@pytest.mark.parametrize("way", ["builder", "external API"])
+async def test_a_run_asks_as_the_person_saved_it(
+    api: httpx.AsyncClient, scene: Scene, queue: AsyncMock, way: str
 ) -> None:
-    """The team's workflow, which Ann has an entry of her own for."""
-    made = await accounts.workflow(scene.ann, scene.org_id, scene.team_id)
-    teams = await prisma.libraryagent.create(
+    """The team's workflow, which Ann has an entry of her own for. Ben, who has none,
+    saves the team's setting, and it doesn't count for her."""
+    made = await _anns_too(scene)
+
+    async def save(person: Account, asks: bool) -> None:
+        if way == "builder":
+            answer = await api.patch(
+                f"/api/graphs/{made.graph_id}/settings",
+                json={"human_in_the_loop_safe_mode": asks},
+                headers=scene.headers(person),
+            )
+            assert answer.status_code == 200, answer.text
+            return
+        saved = await v2_graphs.update_graph_settings(
+            made.graph_id,
+            v2_graphs.GraphSettings(human_in_the_loop_safe_mode=asks),
+            TenantContext(
+                user_id=person.user_id,
+                scopes=[],
+                type="api_key",
+                organization_id=scene.org_id,
+                team_id=scene.team_id,
+                team_id_restriction=scene.team_id,
+            ),
+        )
+        assert saved.human_in_the_loop_safe_mode is asks
+
+    async def saved() -> dict[str, bool]:
+        rows = await prisma.libraryagent.find_many(
+            where={"agentGraphId": made.graph_id}
+        )
+        return {
+            row.id: graph_db.GraphSettings.model_validate(
+                row.settings
+            ).human_in_the_loop_safe_mode
+            for row in rows
+        }
+
+    async def runs_ask() -> tuple[bool, bool]:
+        asked: list[bool] = []
+        for person in (scene.ben, scene.ann):
+            started = await api.post(
+                f"/api/graphs/{made.graph_id}/execute/1",
+                json={"inputs": {}, "credentials_inputs": {}},
+                headers=scene.headers(person),
+            )
+            assert started.status_code == 200, started.text
+            message = queue.await_args.kwargs["message"]
+            entry = GraphExecutionEntry.model_validate_json(message)
+            asked.append(entry.execution_context.human_in_the_loop_safe_mode)
+        return asked[0], asked[1]
+
+    assert await runs_ask() == (True, True)
+    await save(scene.ben, False)
+    assert await saved() == {made.teams: False, made.anns: True}
+    assert await runs_ask() == (False, True)
+    await save(scene.ann, False)
+    await save(scene.ben, True)
+    assert await runs_ask() == (True, False)
+
+
+async def test_a_save_moves_the_entry_of_the_workflows_owner(scene: Scene) -> None:
+    """As Otto saves a change. The workflow is the team's, and Ann, who saves it, has
+    an entry of her own for it too."""
+    made = await _anns_too(scene)
+
+    saved, entry = await library_db.update_graph_in_library(
+        _clock(made.graph_id), scene.ann.user_id, scene.org_id, scene.team_id
+    )
+
+    assert (saved.version, entry.id, entry.graph_version) == (2, made.teams, 2)
+    own = await prisma.libraryagent.find_unique_or_raise(where={"id": made.anns})
+    assert own.agentGraphVersion == 1
+
+
+async def test_a_save_moves_the_persons_own_entry_of_their_own_workflow(
+    accounts: Accounts, scene: Scene
+) -> None:
+    """From before a team owned new work, with another member's entry for it."""
+    graph_id = await accounts.own_workflow(scene.ann, scene.org_id, scene.team_id)
+    own = await prisma.libraryagent.find_first_or_raise(
+        where={"agentGraphId": graph_id}
+    )
+    bens = await prisma.libraryagent.create(
         data={
-            "ownerType": OwnerType.TEAM,
-            "agentGraphId": made.graph_id,
+            "userId": scene.ben.user_id,
+            "agentGraphId": graph_id,
             "agentGraphVersion": 1,
             "organizationId": scene.org_id,
             "teamId": scene.team_id,
         }
     )
 
-    async def changed_by(person: Account) -> set[str]:
-        answer = await api.patch(
-            f"/api/graphs/{made.graph_id}/settings",
-            json={"human_in_the_loop_safe_mode": False},
-            headers=scene.headers(person),
+    _, entry = await library_db.update_graph_in_library(
+        _clock(graph_id), scene.ann.user_id, scene.org_id, scene.team_id
+    )
+
+    assert (entry.id, entry.graph_version) == (own.id, 2)
+    left = await prisma.libraryagent.find_unique_or_raise(where={"id": bens.id})
+    assert left.agentGraphVersion == 1
+
+
+async def test_a_create_sent_again_adds_the_entry_of_the_workflows_owner(
+    scene: Scene, mocker: MockerFixture
+) -> None:
+    """The first send stopped before it added the team's, and Ann has kept one of her
+    own since."""
+    mocker.patch.object(library_db, "add_generated_agent_image", AsyncMock())
+    mocker.patch.object(library_db, "schedule_library_agent_embedding")
+    key = str(uuid.uuid4())
+
+    async def create() -> str:
+        _, entry = await library_db.create_graph_in_library(
+            _clock(),
+            scene.ann.user_id,
+            organization_id=scene.org_id,
+            team_id=scene.team_id,
+            new_graph_id=key,
         )
-        assert answer.status_code == 200, answer.text
-        rows = await prisma.libraryagent.find_many(
+        return entry.id
+
+    first = await create()
+    await prisma.libraryagent.delete(where={"id": first})
+    anns = await prisma.libraryagent.create(
+        data={
+            "userId": scene.ann.user_id,
+            "agentGraphId": key,
+            "agentGraphVersion": 1,
+            "organizationId": scene.org_id,
+            "teamId": scene.team_id,
+        }
+    )
+
+    again = await create()
+
+    assert again != anns.id
+    entry = await prisma.libraryagent.find_unique_or_raise(where={"id": again})
+    assert (entry.userId, entry.ownerType) == (None, OwnerType.TEAM)
+
+
+async def test_the_builders_chat_is_noted_in_the_persons_own_entry_only(
+    scene: Scene,
+) -> None:
+    made = await _anns_too(scene)
+    place = (scene.org_id, scene.team_id)
+    chats = {
+        person.user_id: await get_or_create_builder_session(
+            person.user_id, made.graph_id, *place
+        )
+        for person in (scene.ann, scene.ben)
+    }
+
+    noted = {
+        row.id: graph_db.GraphSettings.model_validate(
+            row.settings
+        ).builder_chat_session_id
+        for row in await prisma.libraryagent.find_many(
             where={"agentGraphId": made.graph_id}
         )
-        return {
-            row.id
-            for row in rows
-            if isinstance(row.settings, dict)
-            and row.settings.get("human_in_the_loop_safe_mode") is False
-        }
-
-    assert await changed_by(scene.ben) == {teams.id}
-    assert await changed_by(scene.ann) == {teams.id, made.library_agent_id}
+    }
+    assert noted == {made.anns: chats[scene.ann.user_id].session_id, made.teams: None}
+    for person in (scene.ann, scene.ben):
+        found = await get_or_create_builder_session(
+            person.user_id, made.graph_id, *place
+        )
+        assert found.session_id == chats[person.user_id].session_id
 
 
 async def test_a_workflow_a_teammate_added_too_runs_from_the_persons_own_entry(
-    scene: Scene, mocker: MockerFixture
+    scene: Scene, mocker: MockerFixture, queue: AsyncMock
 ) -> None:
     """Asked for in a chat, by its listing. The first run adds it."""
-    mocker.patch.object(OrgCreditModel, "get_credits", AsyncMock(return_value=1000))
     mocker.patch.object(run_agent, "_safe_link_to_chat_share", AsyncMock())
-    mocker.patch.object(
-        execution_utils,
-        "get_async_execution_queue",
-        AsyncMock(return_value=MagicMock(publish_message=AsyncMock())),
-    )
+    # A new entry gets its picture and its place in the search in the background.
+    mocker.patch.object(library_db, "add_generated_agent_image", AsyncMock())
+    mocker.patch.object(library_db, "schedule_library_agent_embedding")
     await _add(scene, "ann")
     chat = await create_chat_session(
         scene.ben.user_id,
@@ -223,6 +373,46 @@ async def test_in_the_personal_space_each_version_has_its_entry(
 async def _add(scene: Scene, whose: Whose, version: int = 1) -> str:
     person = {"ann": scene.ann, "ben": scene.ben, "team": None}[whose]
     return await _entry(scene, person, scene.org_id, scene.team_id, version)
+
+
+def _clock(graph_id: str | None = None) -> graph_db.Graph:
+    """A workflow that says the time."""
+    step = graph_db.Node(
+        block_id=GetCurrentTimeBlock().id, input_default={"trigger": "now"}
+    )
+    named = {"id": graph_id} if graph_id else {}
+    return graph_db.Graph(name="Clock", description="", nodes=[step], **named)
+
+
+class TeamsWorkflow(BaseModel):
+    """A workflow the team owns, with its entry, and one of Ann's own beside it, as
+    a member may have who kept it before it was given to the team."""
+
+    graph_id: str
+    teams: str
+    anns: str
+
+
+async def _anns_too(scene: Scene) -> TeamsWorkflow:
+    graph = await graph_db.create_graph(
+        graph_db.make_graph_model(_clock(), scene.ben.user_id),
+        scene.ben.user_id,
+        organization_id=scene.org_id,
+        team_id=scene.team_id,
+    )
+    [teams, anns] = [
+        await prisma.libraryagent.create(
+            data={
+                **owner,
+                "agentGraphId": graph.id,
+                "agentGraphVersion": 1,
+                "organizationId": scene.org_id,
+                "teamId": scene.team_id,
+            }
+        )
+        for owner in ({"ownerType": OwnerType.TEAM}, {"userId": scene.ann.user_id})
+    ]
+    return TeamsWorkflow(graph_id=graph.id, teams=teams.id, anns=anns.id)
 
 
 async def _entry(

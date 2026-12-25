@@ -947,6 +947,7 @@ async def get_library_agent_by_graph_id(
     include_granted: bool = False,
     exact_scope: bool = False,
     leave_out_teammates: bool = False,
+    owner_of_version: Optional[int] = None,
 ) -> library_model.LibraryAgent | None:
     """The library entry for the workflow, the nearest one when several are in the
     organization and team (`_nearest_entry`).
@@ -955,6 +956,10 @@ async def get_library_agent_by_graph_id(
         leave_out_teammates: Never answer with a teammate's own entry: for a
             caller that runs the workflow, which nobody does through another
             person's entry.
+        owner_of_version: Only the entry of whoever owns this version of the
+            workflow (`_version_entry_owner`), at whatever version it is: the
+            one that a save moves. The nearest one is what the user sees, and
+            can be their own for a workflow that is the team's.
     """
     resolved_via_grant = False
     granted_graph: prisma.models.AgentGraph | None = None
@@ -986,6 +991,11 @@ async def get_library_agent_by_graph_id(
         filter["agentGraphVersion"] = graph_version
     if leave_out_teammates:
         filter["OR"] = [{"userId": user_id}, {"userId": None}]
+    if owner_of_version is not None:
+        owner = await _version_entry_owner(
+            user_id, graph_id, owner_of_version, organization_id, team_id_restriction
+        )
+        filter = {**filter, **owner}
 
     agent = _nearest_entry(
         await prisma.models.LibraryAgent.prisma().find_many(where=filter), user_id
@@ -1021,6 +1031,8 @@ async def get_library_agent_by_graph_id(
                 break
 
         if granted_graph is None:
+            return None
+        if leave_out_teammates and granted_graph.userId not in (user_id, None):
             return None
 
         resolved_via_grant = True
@@ -1666,6 +1678,7 @@ async def _library_entry_of_made_graph(
         organization_id=stored_org,
         team_id_restriction=stored_team,
         exact_scope=True,
+        owner_of_version=graph.version,
     )
     if entry is not None:
         return entry
@@ -1995,6 +2008,7 @@ async def _update_graph_in_library_locked(
         team_id=team_id,
     )
 
+    newest = max((v.version for v in existing_versions), default=None)
     target_library_agent = await get_library_agent_by_graph_id(
         user_id,
         graph_model.id,
@@ -2002,15 +2016,13 @@ async def _update_graph_in_library_locked(
         organization_id=organization_id,
         team_id_restriction=team_id,
         exact_scope=True,
+        owner_of_version=newest,
     )
     if target_library_agent is None:
         raise NotFoundError(f"Library agent not found for graph {graph_model.id}")
 
     if saved is None:
-        _numbered(
-            graph_model,
-            max(v.version for v in existing_versions) + 1 if existing_versions else 1,
-        )
+        _numbered(graph_model, newest + 1 if newest is not None else 1)
         created_graph = await graph_db.create_graph(
             graph_model,
             user_id,
