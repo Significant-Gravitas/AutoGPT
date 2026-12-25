@@ -23,6 +23,7 @@ import backend.data.llm_registry
 from backend.blocks import get_blocks
 from backend.copilot import after_turn, engine_switch, stream_registry
 from backend.copilot.executor.utils import schedule_turn
+from backend.copilot.graphiti.health import log_startup_problem
 from backend.copilot.turn_metrics import turns_counter
 from backend.data import redis_client as redis
 from backend.data.rabbitmq import (
@@ -151,6 +152,8 @@ class CoPilotExecutor(AppProcess):
 
         _load_catalog()
         start_cli_warmup()
+        # A missing memory key is otherwise found by the first user to ask.
+        log_startup_problem()
         # Load the block registry before taking turns. A turn's first tool call
         # loads it otherwise, and the collections over the grown heap stall every turn.
         load_started = time.monotonic()

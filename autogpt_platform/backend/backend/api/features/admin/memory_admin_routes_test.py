@@ -1287,3 +1287,69 @@ class TestAdminGating:
             assert resp.status_code == 403, path
         resp = client.post("/admin/memory/abc/communities/rebuild")
         assert resp.status_code == 403
+
+
+class TestMemoryHealth:
+    """``GET /admin/memory/health``: can memory save and search right now."""
+
+    @staticmethod
+    def _probe(status: str, message: str | None = None) -> MagicMock:
+        return MagicMock(status=status, message=message)
+
+    def _get(self, *, database=None, embedder=None, llm=None):
+        embedder = embedder or self._probe("ok")
+        extractor = llm if llm is not None else self._probe("ok")
+        if isinstance(extractor, str):
+            extractor = self._probe("missing_key", extractor)
+        with (
+            patch(f"{_MOCK_MODULE}.probe_database", AsyncMock(return_value=database)),
+            patch(f"{_MOCK_MODULE}.probe_embedder", AsyncMock(return_value=embedder)),
+            patch(f"{_MOCK_MODULE}.probe_llm", AsyncMock(return_value=extractor)),
+        ):
+            return client.get("/admin/memory/health")
+
+    def test_everything_working_is_healthy(self):
+        response = self._get()
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["healthy"] is True
+        assert [c["ok"] for c in body["checks"]] == [True, True, True]
+
+    def test_a_missing_embeddings_key_is_unhealthy_and_named(self):
+        response = self._get(embedder=self._probe("missing_key", "Set OPENAI_API_KEY"))
+
+        body = response.json()
+        assert body["healthy"] is False
+        embeddings = next(c for c in body["checks"] if c["name"].startswith("Embed"))
+        assert embeddings == {
+            "name": embeddings["name"],
+            "ok": False,
+            "message": "Set OPENAI_API_KEY",
+        }
+
+    def test_a_down_database_is_unhealthy(self):
+        body = self._get(database="FalkorDB did not answer").json()
+
+        assert body["healthy"] is False
+        assert body["checks"][0]["message"] == "FalkorDB did not answer"
+
+    def test_a_missing_extraction_key_is_unhealthy(self):
+        body = self._get(llm="Set OPEN_ROUTER_API_KEY").json()
+
+        assert body["healthy"] is False
+        assert body["checks"][2]["message"] == "Set OPEN_ROUTER_API_KEY"
+
+    def test_refresh_asks_the_probes_to_skip_their_cache(self):
+        embedder = AsyncMock(return_value=self._probe("ok"))
+        extractor = AsyncMock(return_value=self._probe("ok"))
+        with (
+            patch(f"{_MOCK_MODULE}.probe_database", AsyncMock(return_value=None)),
+            patch(f"{_MOCK_MODULE}.probe_embedder", embedder),
+            patch(f"{_MOCK_MODULE}.probe_llm", extractor),
+        ):
+            response = client.get("/admin/memory/health?refresh=true")
+
+        assert response.status_code == 200
+        embedder.assert_awaited_once_with(force=True)
+        extractor.assert_awaited_once_with(force=True)
