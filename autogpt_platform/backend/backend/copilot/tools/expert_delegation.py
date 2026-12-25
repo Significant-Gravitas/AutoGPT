@@ -22,6 +22,7 @@ from backend.copilot.expert_reach import (
     OWN_TEAM_ONLY_KEY,
     own_team_only,
     reaches_expert,
+    why_own_team_only,
 )
 from backend.copilot.model import ChatSession, get_chat_session, get_user_sessions
 from backend.copilot.tree import MAX_DEPTH
@@ -209,11 +210,11 @@ async def unknown_target_message(
     another failed call.
     """
     unknown = f"No active expert matching {reference!r} you can work with here."
-    if own_team_only(session):
+    if why := why_own_team_only(session):
         unknown += (
-            " This chat can only work with its own team's experts, because "
-            f"{_why_own_team_only(session)}. The user can ask the others in a chat "
-            "of their own in the AutoGPT app."
+            f" This chat can only work with its own team's experts, because {why}. "
+            "If the user has such an expert elsewhere, they can ask it in a chat of "
+            "their own in the AutoGPT app."
         )
     fallback = f"{unknown} Pick a teammate from your team context."
     try:
@@ -239,14 +240,6 @@ async def unknown_target_message(
         return fallback
     roster = "; ".join(f"{e.name} (expert_id: {e.id})" for e in teammates)
     return f"{unknown} Use one of these expert_ids: {roster}."
-
-
-def _why_own_team_only(session: ChatSession) -> str:
-    if session.external_team_id_restriction is not None:
-        return "the access it was opened with is limited to that team"
-    if session.is_multiplayer:
-        return "more people than the user read it"
-    return "it works for a chat with that limit"
 
 
 async def _which_one(user_id: str, name: str, twins: list[Expert]) -> str:

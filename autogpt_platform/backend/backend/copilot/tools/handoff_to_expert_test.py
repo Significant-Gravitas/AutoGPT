@@ -52,6 +52,7 @@ def _session(
     # delegator id would send the chain walk off reading ancestors.
     sess.metadata.origin = origin
     sess.metadata.delegated_by_session_id = None
+    sess.metadata.team_expert = False
     sess.metadata.autopilot_mode = None
     sess.metadata.source_platform = source_platform
     sess.expert_id = expert_id
