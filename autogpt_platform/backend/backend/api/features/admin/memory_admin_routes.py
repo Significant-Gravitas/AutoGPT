@@ -790,8 +790,10 @@ async def _get_graph_impl(
     driver = open_driver(memory_scope)
     nodes: list[GraphNode] = []
     edges: list[GraphEdge] = []
-    # FalkorDB scans membership lists linearly. Bucket by internal node ID
-    # to keep each lookup small, but compare UUIDs because IDs can be reused.
+    # FalkorDB scans membership lists linearly, and one list of 10,000 UUIDs
+    # runs past its one-second read limit on a large graph. Bucket by internal
+    # node ID to keep each lookup small, but compare UUIDs because IDs can be
+    # reused.
     node_uuid_buckets: list[list[str]] = [[] for _ in range(256)]
     truncated = False
 
