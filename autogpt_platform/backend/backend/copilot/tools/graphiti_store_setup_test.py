@@ -117,7 +117,7 @@ async def test_store_with_a_rejected_extraction_key_says_so_and_queues_nothing()
 )
 async def test_store_says_why_when_a_refusal_would_lose_the_memory(probe, code, says):
     mock_enqueue = AsyncMock(return_value=True)
-    refused = ProbeResult("refused", "for the admin", 0.0, http_status=code)
+    refused = ProbeResult("refused", "for the admin", 0.0, lasting_refusal=code)
     with (
         patch(
             f"backend.copilot.tools.graphiti_store.{probe}",
@@ -134,10 +134,9 @@ async def test_store_says_why_when_a_refusal_would_lose_the_memory(probe, code, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("probe", ["probe_embedder", "probe_llm"])
-@pytest.mark.parametrize("code", [400, 429, 500, 503])
-async def test_store_still_queues_on_a_refusal_that_may_pass(probe, code):
+async def test_store_still_queues_on_a_refusal_that_may_pass(probe):
     mock_enqueue = AsyncMock(return_value=True)
-    refused = ProbeResult("refused", "for the admin", 0.0, http_status=code)
+    refused = ProbeResult("refused", "for the admin", 0.0)
     with (
         patch(
             f"backend.copilot.tools.graphiti_store.{probe}",

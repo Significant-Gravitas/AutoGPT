@@ -28,7 +28,7 @@ import logging
 import weakref
 from collections.abc import Awaitable, Callable, Iterator
 from time import monotonic
-from typing import Any, Literal, TypeVar
+from typing import Literal, TypeVar
 
 import openai
 
@@ -36,7 +36,6 @@ from backend.util.clients import OPENROUTER_BASE_URL
 from backend.util.llm.provider_billing import is_provider_out_of_credits
 
 from .config import graphiti_config
-from .models import is_luna_model
 
 logger = logging.getLogger(__name__)
 
@@ -124,17 +123,18 @@ _REFUSALS = {
     429: "there were too many requests, or the quota is used up",
 }
 # The refusals that waiting does not fix: the ingest worker would drop the
-# memory, so a save says so instead. The others may pass, and are queued. So is
-# a 400: the extraction check sends other fields than extraction does
-# (``max_tokens``, which some models refuse), so it can fail alone.
+# memory, so a save says so instead. The others may pass, or like a 400 do not
+# say what is wrong, and are queued.
 _LASTING_REFUSALS = {
     402: USER_NO_CREDIT,
     403: USER_MODEL_NOT_ALLOWED,
     404: USER_MODEL_NOT_FOUND,
 }
-# The same for the ingest log, which can name the settings. A 402 is read with
-# ``is_provider_out_of_credits``.
-_LOGGED_REFUSALS = {403: REQUEST_REFUSED, 404: MODEL_NOT_FOUND}
+# The same for the ingest log, which can name the settings.
+_LOGGED_REFUSALS = {402: NO_CREDIT, 403: REQUEST_REFUSED, 404: MODEL_NOT_FOUND}
+# OpenRouter's 402 for too many requests at once on a small balance. It clears
+# as they finish. https://openrouter.ai/docs/api_reference/limits
+_IN_FLIGHT_BUDGET = "openrouter_in_flight_budget"
 
 
 def embedder_setup_problem() -> str | None:
@@ -184,15 +184,31 @@ def _chain(exc: BaseException) -> Iterator[BaseException]:
         current = current.__cause__ or current.__context__
 
 
+def _is_in_flight_budget(exc: openai.APIStatusError) -> bool:
+    metadata = exc.body.get("metadata") if isinstance(exc.body, dict) else None
+    return (
+        isinstance(metadata, dict) and metadata.get("limit_source") == _IN_FLIGHT_BUDGET
+    )
+
+
+def _lasting_refusal(exc: openai.APIStatusError) -> int | None:
+    """The HTTP status that names a refusal waiting does not fix, or None. An
+    empty account is a 402, also when OpenAI sends it as a 429."""
+    if _is_in_flight_budget(exc):
+        return None
+    if is_provider_out_of_credits(exc):
+        return 402
+    return exc.status_code if exc.status_code in _LASTING_REFUSALS else None
+
+
 def _logged_refusal(exc: BaseException) -> str | None:
     """The operator line for a refusal waiting does not fix, or None."""
     if is_rejected_key(exc):
         return REJECTED_KEY
-    if is_provider_out_of_credits(exc):
-        return NO_CREDIT
     for error in _chain(exc):
         if isinstance(error, openai.APIStatusError):
-            return _LOGGED_REFUSALS.get(error.status_code)
+            code = _lasting_refusal(error)
+            return None if code is None else _LOGGED_REFUSALS[code]
     return None
 
 
@@ -256,21 +272,19 @@ def log_startup_problem() -> None:
 
 
 class ProbeResult:
-    __slots__ = ("status", "message", "checked_at", "http_status", "no_credit")
+    __slots__ = ("status", "message", "checked_at", "lasting_refusal")
 
     def __init__(
         self,
         status: ProbeStatus,
         message: str | None,
         checked_at: float,
-        http_status: int | None = None,
-        no_credit: bool = False,
+        lasting_refusal: int | None = None,
     ):
         self.status = status
         self.message = message
         self.checked_at = checked_at
-        self.http_status = http_status
-        self.no_credit = no_credit
+        self.lasting_refusal = lasting_refusal
 
 
 def user_save_problem(result: ProbeResult) -> str | None:
@@ -278,11 +292,9 @@ def user_save_problem(result: ProbeResult) -> str | None:
     None."""
     if result.status == "rejected":
         return USER_KEY_REJECTED
-    if result.status != "refused" or result.http_status is None:
+    if result.status != "refused" or result.lasting_refusal is None:
         return None
-    if result.no_credit:
-        return USER_NO_CREDIT
-    return _LASTING_REFUSALS.get(result.http_status)
+    return _LASTING_REFUSALS[result.lasting_refusal]
 
 
 _probe_cache: ProbeResult | None = None
@@ -368,17 +380,18 @@ def _reusable_probe(
 
 def _probe_refused(service: str, exc: openai.APIStatusError, now: float) -> ProbeResult:
     code = exc.status_code
-    # OpenAI sends an empty account as a 429, like a rate limit that passes.
-    no_credit = is_provider_out_of_credits(exc)
-    reason = _REFUSALS.get(402 if no_credit else code) or (
-        "it has a problem of its own" if code >= 500 else "it refused the request"
-    )
+    lasting = _lasting_refusal(exc)
+    if _is_in_flight_budget(exc):
+        reason = "too many requests are running at once for the account's balance"
+    else:
+        reason = _REFUSALS.get(lasting or code) or (
+            "it has a problem of its own" if code >= 500 else "it refused the request"
+        )
     return ProbeResult(
         "refused",
         f"{service} answered a test request with HTTP {code}: {reason}.",
         now,
-        http_status=code,
-        no_credit=no_credit,
+        lasting_refusal=lasting,
     )
 
 
@@ -416,9 +429,9 @@ async def probe_embedder(*, force: bool = False) -> ProbeResult:
 
 
 async def probe_llm(*, force: bool = False) -> ProbeResult:
-    """Ask the extraction model for one token, to see that the key works.
+    """Send the extraction model a tiny extraction request, to see that it works.
 
-    Costs one tiny completion; the result is reused for a minute.
+    Costs one answer of at most 16 tokens; the result is reused for a minute.
     Concurrent callers share one in-flight request. ``force`` skips a cached
     result written before this call, and reuses a probe already running.
     The eight-second budget includes time spent waiting for that probe.
@@ -486,6 +499,11 @@ async def _run_llm_probe(now: float, deadline: float) -> ProbeResult:
     problem = llm_setup_problem()
     if problem is not None:
         return ProbeResult("missing_key", problem, now)
+    # Imported here: graphiti-core is heavy, and most of this module needs none.
+    from graphiti_core.llm_client import LLMConfig
+
+    from .llm_client import GraphitiOpenAIClient
+
     client: openai.AsyncOpenAI | None = None
     try:
         client = openai.AsyncOpenAI(
@@ -494,22 +512,12 @@ async def _run_llm_probe(now: float, deadline: float) -> ProbeResult:
             timeout=max(_remaining(deadline), 0.001),
             max_retries=0,
         )
-        model = graphiti_config.llm_model
-        # The request fields the extraction client (`llm_client._create_completion`)
-        # sends this model: a provider that does not know the Luna ones answers 400.
-        params: dict[str, Any] = (
-            {"max_completion_tokens": 16, "extra_body": {"reasoning_effort": "none"}}
-            if is_luna_model(model)
-            else {"max_tokens": 16}
+        # Asked through extraction's own client, so the check cannot fail on a
+        # request extraction never sends.
+        llm = GraphitiOpenAIClient(
+            config=LLMConfig(model=graphiti_config.llm_model), client=client
         )
-        await _await_before(
-            client.chat.completions.create(
-                model=model,
-                messages=[{"role": "user", "content": "memory health check"}],
-                **params,
-            ),
-            deadline,
-        )
+        await _await_before(llm.ask_smallest(), deadline)
         return ProbeResult("ok", None, now)
     except openai.AuthenticationError:
         return ProbeResult("rejected", REJECTED_KEY, now)

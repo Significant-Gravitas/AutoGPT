@@ -353,6 +353,8 @@ class TestWriteLock:
             (404, {}, health.MODEL_NOT_FOUND),
             (429, {"type": "insufficient_quota"}, health.NO_CREDIT),
             (429, {"code": "rate_limit_exceeded"}, None),
+            # From OpenRouter's docs only, never seen live.
+            (402, {"metadata": {"limit_source": "openrouter_in_flight_budget"}}, None),
             (400, {}, None),
             (503, {}, None),
         ],

@@ -4,10 +4,17 @@ from graphiti_core.llm_client import OpenAIClient
 from graphiti_core.llm_client.config import ModelSize
 from graphiti_core.prompts.models import Message
 from openai.types.chat import ChatCompletionMessageParam
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from .extraction_prompts import prepare_extraction_messages
 from .models import bare_model, is_luna_model, is_reasoning_model
+
+# The fewest output tokens the Responses API takes.
+_SMALLEST_ANSWER_TOKENS = 16
+
+
+class _Ready(BaseModel):
+    ok: bool
 
 
 class GraphitiOpenAIClient(OpenAIClient):
@@ -69,6 +76,23 @@ class GraphitiOpenAIClient(OpenAIClient):
             prompt_name,
             attribute_extraction=attribute_extraction,
         )
+
+    async def ask_smallest(self) -> None:
+        """Send the request extraction sends, with one field to answer, to see
+        that the provider takes it. Raises what the provider's refusal raises."""
+        try:
+            await self._create_structured_completion(
+                model=self._get_model_for_size(ModelSize.medium),
+                messages=[{"role": "user", "content": "Health check: set ok to true."}],
+                temperature=self.temperature,
+                max_tokens=_SMALLEST_ANSWER_TOKENS,
+                response_model=_Ready,
+                reasoning=self.reasoning,
+                verbosity=self.verbosity,
+            )
+        except ValidationError:
+            # Cut short at the token limit: the model did answer.
+            return
 
     async def _create_structured_completion(
         self,
