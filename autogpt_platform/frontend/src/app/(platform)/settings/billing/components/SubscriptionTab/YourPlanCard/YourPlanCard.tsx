@@ -24,9 +24,14 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 interface Props {
   index?: number;
   showUsage?: boolean;
+  hideUpgradeActions?: boolean;
 }
 
-export function YourPlanCard({ index = 0, showUsage = false }: Props) {
+export function YourPlanCard({
+  index = 0,
+  showUsage = false,
+  hideUpgradeActions = false,
+}: Props) {
   const reduceMotion = useReducedMotion();
   const controller = useYourPlanCard();
   const {
@@ -90,7 +95,7 @@ export function YourPlanCard({ index = 0, showUsage = false }: Props) {
   return (
     <motion.section {...sectionMotion} className="flex w-full flex-col gap-4">
       <div className="sr-only">
-        <Text variant="body-medium" as="span">
+        <Text variant="body" weight="medium" as="span">
           Your plan
         </Text>
       </div>
@@ -98,7 +103,7 @@ export function YourPlanCard({ index = 0, showUsage = false }: Props) {
       <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-3 py-4">
         <div className="flex min-w-0 flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <Text variant="large-semibold" as="h2">
+            <Text variant="large" weight="semibold" as="h2">
               {plan.label}
             </Text>
             {plan.isPendingCancel ||
@@ -138,8 +143,9 @@ export function YourPlanCard({ index = 0, showUsage = false }: Props) {
             </Text>
           ) : plan.isPaidPlan ? (
             <Text variant="body" as="span" tone="body">
-              {formatCents(plan.monthlyCostCents)}
-              {plan.billingCycle === "yearly" ? " / year" : " / month"}
+              {plan.monthlyCostCents
+                ? `${formatCents(plan.monthlyCostCents)} / ${plan.billingCycle === "yearly" ? "year" : "month"}`
+                : "Price unavailable"}
               {plan.isPendingCancel && plan.pendingEffectiveAt
                 ? ` · Ends on ${formatShortDate(plan.pendingEffectiveAt)}`
                 : plan.isPendingDowngrade && plan.pendingEffectiveAt
@@ -203,7 +209,8 @@ export function YourPlanCard({ index = 0, showUsage = false }: Props) {
               Manage subscription
             </Button>
           ) : null}
-          {canUpgrade &&
+          {!hideUpgradeActions &&
+          canUpgrade &&
           plan.nextTierLabel &&
           (!showUsage || !plan.isPaidPlan) ? (
             <Button
@@ -229,9 +236,17 @@ export function YourPlanCard({ index = 0, showUsage = false }: Props) {
       </div>
 
       {showUsage ? (
-        <div className="grid items-stretch gap-4 md:grid-cols-[1.15fr_1fr]">
+        <div
+          className={
+            hideUpgradeActions
+              ? "grid gap-4"
+              : "grid items-stretch gap-4 md:grid-cols-[1.15fr_1fr]"
+          }
+        >
           <AutopilotUsageCard index={1} />
-          <BillingOffer controller={controller} />
+          {!hideUpgradeActions ? (
+            <BillingOffer controller={controller} />
+          ) : null}
         </div>
       ) : null}
 

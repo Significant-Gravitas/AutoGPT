@@ -1,4 +1,4 @@
-"""Sonnet 5.5 is the shipped standard-tier default on both paths.
+"""Sonnet 5.6 is the shipped standard-tier default on both paths.
 
 Mirrors ``opus_5_test.py`` for the advanced tier: the failure this guards
 against is a default that routes but is not catalogued, where
@@ -31,7 +31,7 @@ def isolated_catalog_and_config(monkeypatch):
 
 @pytest.mark.parametrize("path", ["thinking", "fast"])
 @pytest.mark.parametrize("use_openrouter", [True, False])
-async def test_standard_tier_routes_sonnet_5_5_without_catalog_refusal(
+async def test_standard_tier_routes_sonnet_5_6_without_catalog_refusal(
     path, use_openrouter, caplog, mocker
 ):
     cfg = ChatConfig(
@@ -44,19 +44,21 @@ async def test_standard_tier_routes_sonnet_5_5_without_catalog_refusal(
     mocker.patch.object(router, "get_feature_flag_value", return_value=None)
     route = await router.resolve_model_route(path, "standard", "user", config=cfg)
 
-    assert route.model == "anthropic/claude-sonnet-5-5"
+    assert route.model == "anthropic/claude-sonnet-5-6"
     assert route.source == "env"
     assert "refused" not in caplog.text
-    expected = "anthropic/claude-sonnet-5-5" if use_openrouter else "claude-sonnet-5-5"
+    expected = "anthropic/claude-sonnet-5-6" if use_openrouter else "claude-sonnet-5-6"
     assert normalize_model_for_transport(route.model, cfg) == expected
 
 
-def test_sonnet_5_5_has_public_metadata_and_provider_prices():
-    model = router.catalog_lookup("anthropic/claude-sonnet-5-5")
+@pytest.mark.parametrize("version", ["5.5", "5.6"])
+def test_sonnet_5_5_and_5_6_have_public_metadata_and_provider_prices(version: str):
+    slug = f"claude-sonnet-{version.replace('.', '-')}"
+    model = router.catalog_lookup(f"anthropic/{slug}")
     assert model is not None
     assert model.is_enabled
     assert model.visibility == "GA"
-    assert model.display_name == "Claude Sonnet 5.5"
+    assert model.display_name == f"Claude Sonnet {version}"
     assert model.metadata.context_window == 200_000
     assert model.metadata.max_output_tokens == 128_000
     assert model.supports_tools and model.supports_reasoning

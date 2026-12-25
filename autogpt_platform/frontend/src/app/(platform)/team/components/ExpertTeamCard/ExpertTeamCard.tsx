@@ -16,7 +16,6 @@ import {
   PlusSignIcon,
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
-import { creditsToUsdLabel } from "@/lib/credits";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import Link from "next/link";
 import { MouseEvent } from "react";
@@ -30,8 +29,10 @@ import {
   getExpertCover,
   getExpertRosterStatus,
   getWeeklySpend,
+  getWeeklySpendLabel,
 } from "../../helpers";
 import { CardStat, CardStats } from "../CardStats";
+import { EditBudgetDialog } from "../../[expertId]/components/EditBudgetDialog/EditBudgetDialog";
 import { FireExpertDialog } from "../FireExpertDialog/FireExpertDialog";
 import { FireExpertMenu } from "../FireExpertMenu/FireExpertMenu";
 import { useExpertTeamCard } from "./useExpertTeamCard";
@@ -64,6 +65,9 @@ export function ExpertTeamCard({
     isFireOpen,
     openFire,
     closeFire,
+    isBudgetOpen,
+    openBudget,
+    closeBudget,
   } = useExpertTeamCard(expert);
   const isPaused = Boolean(expert.schedules_paused_at);
   const isAutoModeEnabled = useGetFlag(Flag.COPILOT_AUTO_MODE);
@@ -80,10 +84,11 @@ export function ExpertTeamCard({
   return (
     <div className="relative flex flex-col overflow-hidden rounded-2xl bg-surface smooth-shadow-ring-sm">
       {/* Floated over the cover so the whole body stays one link target. */}
-      <div className="absolute top-4 right-4 z-10 flex items-center gap-1.5">
+      <div className="absolute top-4 right-4 z-raised flex items-center gap-1.5">
         <Button
           variant="secondary"
           size="icon-sm"
+          shape="soft"
           aria-label="Edit Soul"
           leadingIcon={PencilEdit02Icon}
           onClick={handleEditSoulClick}
@@ -91,6 +96,7 @@ export function ExpertTeamCard({
         <FireExpertMenu
           expertName={expert.name}
           onFire={openFire}
+          onEditBudget={openBudget}
           testId="expert-card-actions"
         />
       </div>
@@ -107,7 +113,7 @@ export function ExpertTeamCard({
         />
 
         <div className="flex w-full items-start gap-3 px-2">
-          <span className="relative z-10 -mt-12 ml-1 block shrink-0">
+          <span className="relative z-raised -mt-12 ml-1 block shrink-0">
             <ExpertAvatar
               name={expert.name}
               avatarUrl={expert.avatar_url}
@@ -121,13 +127,11 @@ export function ExpertTeamCard({
 
           <div className="mt-2 flex min-w-0 flex-1 flex-col gap-1">
             <div className="flex items-baseline justify-between gap-2 tabular-nums">
-              <Text variant="small-medium" tone="secondary">
+              <Text variant="small" weight="medium" tone="secondary">
                 Budget
               </Text>
-              <Text variant="small-medium" tone="secondary">
-                {weeklySpend
-                  ? `${creditsToUsdLabel(weeklySpend.spent)} / ${creditsToUsdLabel(weeklySpend.budget)}`
-                  : "No budget"}
+              <Text variant="small" weight="medium" tone="secondary">
+                {getWeeklySpendLabel(expert)}
               </Text>
             </div>
             <SpendMeter
@@ -227,6 +231,12 @@ export function ExpertTeamCard({
           Install workflow
         </Button>
       </div>
+
+      <EditBudgetDialog
+        expert={expert}
+        open={isBudgetOpen}
+        onClose={closeBudget}
+      />
 
       <FireExpertDialog
         expertId={expert.id}

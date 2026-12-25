@@ -159,22 +159,21 @@ async def test_run_eval_reports_which_model_produced_the_transcript(
     tmp_path: Path, monkeypatch
 ):
     """A silent fallback must not be able to pass as the gated model."""
+    fallback = "some-other-stt-model"
     (tmp_path / "dump01.webm").write_bytes(b"audio")
     (tmp_path / "dump01.txt").write_text("the quick brown fox", encoding="utf-8")
     monkeypatch.setattr(
         transcription,
         "transcribe",
         AsyncMock(
-            return_value=TranscriptionResult(
-                text="the quick brown fox", model=transcription.FALLBACK_MODEL
-            )
+            return_value=TranscriptionResult(text="the quick brown fox", model=fallback)
         ),
     )
 
     report = await brain_dump_eval.run_eval(tmp_path)
 
-    assert report.files[0].model == transcription.FALLBACK_MODEL
-    assert transcription.FALLBACK_MODEL in brain_dump_eval.render_report(report)
+    assert report.files[0].model == fallback
+    assert fallback in brain_dump_eval.render_report(report)
 
 
 async def test_run_eval_records_pipeline_failures(tmp_path: Path, monkeypatch):

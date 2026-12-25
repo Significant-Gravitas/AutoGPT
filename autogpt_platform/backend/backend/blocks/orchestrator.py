@@ -1,5 +1,6 @@
 import asyncio
 import contextvars
+import copy
 import logging
 import os
 import re
@@ -14,7 +15,7 @@ from enum import Enum
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import backend.blocks.llm as llm
 from backend.blocks._base import (
@@ -26,7 +27,9 @@ from backend.blocks._base import (
     BlockSchemaOutput,
     BlockType,
 )
+from backend.blocks._person import PersonUse
 from backend.blocks.agent import AgentExecutorBlock
+from backend.copilot.sdk.anthropic_key_relay import ANTHROPIC_API_URL, AnthropicKeyRelay
 from backend.copilot.sdk.cli_io import send_user_text
 from backend.copilot.sdk.cli_version import require_verbatim_prompts_cli
 from backend.copilot.sdk.env import DISABLE_SLASH_COMMANDS_FLAG
@@ -34,10 +37,13 @@ from backend.copilot.sdk.env import config as copilot_config
 from backend.copilot.sdk.env import without_url_credentials
 from backend.copilot.sdk.launch_env import launch_options
 from backend.data.dynamic_fields import (
+    apply_input_defaults,
     extract_base_field_name,
     get_dynamic_field_description,
+    get_dynamic_field_schema,
     is_dynamic_field,
     is_tool_pin,
+    merge_execution_input,
 )
 from backend.data.execution import ExecutionContext
 from backend.data.model import NodeExecutionStats, SchemaField
@@ -89,6 +95,23 @@ class ToolInfo(BaseModel):
     tool_def: dict[str, Any]  # The tool definition from tool_functions
     input_data: dict[str, Any]  # Processed input data ready for tool execution
     field_mapping: dict[str, str]  # Field name mapping for the tool
+    # Inputs the model gave no value for, which are None in input_data.
+    left_out: set[str] = Field(default_factory=set)
+
+    def merge_dynamic_pins(self, inputs: dict[str, Any]) -> dict[str, Any]:
+        """A copy of *inputs* with each dynamic pin merged into the input it
+        belongs to, as the executor does for a queued node. One the model left
+        out adds nothing; a null it did send is a value like any other.
+
+        Raises ValueError on an unsafe or oversized dynamic path."""
+        if not any(is_dynamic_field(name) for name in inputs):
+            return dict(inputs)
+        given = {
+            name: value
+            for name, value in inputs.items()
+            if value is not None or name not in self.left_out
+        }
+        return {**inputs, **merge_execution_input(copy.deepcopy(given))}
 
 
 class ExecutionParams(BaseModel):
@@ -468,6 +491,9 @@ class OrchestratorBlock(Block):
     re-raise carve-out for this reason.
     """
 
+    # The steps it runs each answer for themselves.
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     # OrchestratorBlock bills via BlockCostType.TOKENS + compute_token_credits,
     # which aggregates input_token_count / output_token_count / cache_read /
     # cache_creation across every LLM iteration into one post-flight charge.
@@ -656,11 +682,14 @@ class OrchestratorBlock(Block):
         """
         field_mapping = tool_def["function"].get("_field_mapping", {})
         input_data: dict[str, Any] = {}
+        left_out: set[str] = set()
         if "function" in tool_def and "parameters" in tool_def["function"]:
             expected_args = tool_def["function"]["parameters"].get("properties", {})
             for clean_name in expected_args:
                 original = field_mapping.get(clean_name, clean_name)
                 input_data[original] = tool_args.get(clean_name)
+                if clean_name not in tool_args:
+                    left_out.add(original)
 
         mock_tc = types.SimpleNamespace(
             id=tool_call_id,
@@ -675,7 +704,28 @@ class OrchestratorBlock(Block):
             tool_def=tool_def,
             input_data=input_data,
             field_mapping=field_mapping,
+            left_out=left_out,
         )
+
+    @staticmethod
+    def _dynamic_pin_schema(input_schema: Any, field_name: str) -> dict[str, Any]:
+        """Tool parameter schema for a dynamic (`_#_`/`_$_`/`_@_`) sink pin."""
+        description = get_dynamic_field_description(field_name)
+        base_name = extract_base_field_name(field_name)
+        try:
+            base_schema = input_schema.jsonschema().get("properties", {}).get(base_name)
+        except (KeyError, AttributeError, ValueError):
+            base_schema = None
+        leaf = (
+            get_dynamic_field_schema(base_schema, field_name)
+            if isinstance(base_schema, dict)
+            else None
+        )
+        if leaf is None:
+            return {"type": "string", "description": description}
+        if leaf_description := leaf.get("description"):
+            description = f"{description}: {leaf_description}"
+        return {**leaf, "description": description}
 
     @staticmethod
     async def _create_block_function_signature(
@@ -716,11 +766,12 @@ class OrchestratorBlock(Block):
             field_mapping[clean_field_name] = field_name
 
             if is_dynamic:
-                # For dynamic fields, use cleaned name but preserve original in description
-                properties[clean_field_name] = {
-                    "type": "string",
-                    "description": get_dynamic_field_description(field_name),
-                }
+                # For dynamic fields, use cleaned name but preserve original in
+                # description, and take the type from the base field's schema
+                # so the sink block gets the value type it expects.
+                properties[clean_field_name] = OrchestratorBlock._dynamic_pin_schema(
+                    sink_block_input_schema, field_name
+                )
             else:
                 # For regular fields, use the block's schema directly
                 try:
@@ -1172,11 +1223,28 @@ class OrchestratorBlock(Block):
         # The LLM only passes values it decides to fill (e.g., "value"), but
         # static defaults like "name" on Agent Output Blocks must be included
         # so the execution record is complete for from_db() reconstruction.
-        merged_input_data = {**target_node.input_default, **raw_input_data}
+        # A dynamic pin the model left out is None, which would hide its default.
+        merged_input_data = apply_input_defaults(
+            {
+                name: value
+                for name, value in raw_input_data.items()
+                if not (
+                    name in tool_info.left_out
+                    and is_dynamic_field(name)
+                    and name in target_node.input_default
+                )
+            },
+            target_node.input_default,
+        )
 
         # Add all inputs to the execution
         if not merged_input_data:
             raise ValueError(f"Tool call has no input data: {tool_call}")
+
+        # Refuse a call whose own pins can't be merged with the node's defaults
+        # before any row is written. This doesn't cover inputs an interrupted
+        # call left on an unfinished row that this one is then added to.
+        tool_info.merge_dynamic_pins(merged_input_data)
 
         for input_name, input_value in merged_input_data.items():
             node_exec_result, final_input_data = await db_client.upsert_execution_input(
@@ -1217,13 +1285,25 @@ class OrchestratorBlock(Block):
         nodes_input_masks = execution_processor.nodes_input_masks
         if not isinstance(nodes_input_masks, Mapping):
             nodes_input_masks = None
-        if nodes_input_masks and (
-            node_input_mask := nodes_input_masks.get(sink_node_id)
-        ):
-            node_exec_entry.inputs.update(node_input_mask)
 
         # Use the execution manager to execute the tool node
         try:
+            # The model's pins are merged first and the run's mask laid over the
+            # result, whole fields at a time: a pin under a masked field must
+            # neither change the mask's value nor reach the mask, which every
+            # node and later call shares. Before the charge, which prices the
+            # input the block runs on.
+            node_input_mask = copy.deepcopy(
+                (nodes_input_masks or {}).get(sink_node_id) or {}
+            )
+            merged_input = tool_info.merge_dynamic_pins(node_exec_entry.inputs)
+            node_exec_entry.inputs = {**merged_input, **node_input_mask}
+            node_exec_entry.input_to_store = {
+                name: value
+                for name, value in merged_input.items()
+                if name not in node_input_mask
+            }
+
             # Charge the pre-flight cost BEFORE running the tool, as the main
             # execution queue does. Tools spawned by the orchestrator bypass
             # that queue, so we must charge here to avoid free tool execution.
@@ -1293,6 +1373,14 @@ class OrchestratorBlock(Block):
                     nodes_input_masks=nodes_input_masks,
                     graph_stats_pair=graph_stats_pair,
                 )
+                # A stop, or this block's time limit, ends in the tool node's
+                # own task, which takes the cancel and returns: end here too.
+                this_task = asyncio.current_task()
+                if node_exec_future.cancelled() or (
+                    this_task and this_task.cancelling()
+                ):
+                    node_exec_future.cancel()
+                    raise asyncio.CancelledError()
                 if tool_node_stats is None:
                     nil_err = RuntimeError(
                         f"on_node_execution returned None for node {sink_node_id} "
@@ -1734,49 +1822,26 @@ class OrchestratorBlock(Block):
             return
         provider = credentials.provider
         api_key = credentials.api_key.get_secret_value()
+        # The CLI never holds the user's key: a loopback relay puts it on the
+        # CLI's model calls.
         if provider == "open_router":
-            # Route through OpenRouter proxy: point ``ANTHROPIC_BASE_URL`` at
-            # OpenRouter's Anthropic-compat endpoint and set BOTH auth env
-            # vars to the OpenRouter key.  OpenRouter accepts either
-            # ``x-api-key`` (set by ``ANTHROPIC_API_KEY``) or
-            # ``Authorization: Bearer`` (set by ``ANTHROPIC_AUTH_TOKEN``);
-            # whichever the Claude Code CLI happens to send on the wire is
-            # a valid OR credential.
-            #
-            # We MUST explicitly set ``ANTHROPIC_API_KEY`` here rather than
-            # omit it or set it to an empty string.  The Claude Agent SDK
-            # merges ``options.env`` on top of ``os.environ``, so omitting
-            # the key lets any inherited platform ``ANTHROPIC_API_KEY``
-            # (e.g. a deployment's direct-Anthropic key) leak through to
-            # OpenRouter and 401.  Setting it to ``""`` was the previous
-            # approach to "force AUTH_TOKEN usage", but the CLI's HTTP
-            # layer treats the empty string as set and emits
-            # ``x-api-key:`` (empty value), which OpenRouter rejects with
-            # ``invalid x-api-key``.  Using the OR key for both vars
-            # avoids both failure modes.
-            #
-            # NOTE: We use the platform's global OpenRouter base URL from
-            # ChatConfig.  Per-credential base URLs are not yet supported;
-            # if the user's credential targets a custom proxy, the SDK will
-            # still route through the platform's configured endpoint.
+            # The platform's OpenRouter endpoint (per-credential base URLs are
+            # not supported), which takes the key as x-api-key or bearer token.
             or_base = (copilot_config.base_url or "https://openrouter.ai/api").rstrip(
                 "/"
             )
             if or_base.endswith("/v1"):
                 or_base = or_base[:-3]
-            sdk_env = {
-                "ANTHROPIC_BASE_URL": or_base,
-                "ANTHROPIC_AUTH_TOKEN": api_key,
-                "ANTHROPIC_API_KEY": api_key,
-            }
+            key_relay = AnthropicKeyRelay(or_base, api_key, as_bearer_too=True)
         else:
-            # Direct Anthropic key, sent wherever the deployment points
-            # Anthropic traffic: the launch keeps nothing else of the
-            # backend's environment (``launch_env.py``), nor a user name and
-            # password the deployment embedded in that URL.
-            sdk_env = {"ANTHROPIC_API_KEY": api_key}
-            if base_url := os.environ.get("ANTHROPIC_BASE_URL"):
-                sdk_env["ANTHROPIC_BASE_URL"] = without_url_credentials(base_url)
+            # Wherever the deployment points Anthropic traffic, without a user
+            # name and password embedded in that URL.
+            key_relay = AnthropicKeyRelay(
+                without_url_credentials(
+                    os.environ.get("ANTHROPIC_BASE_URL") or ANTHROPIC_API_URL
+                ),
+                api_key,
+            )
 
         # Use an execution-specific working directory to prevent concurrent
         # SDK executions from colliding.  tempfile.mkdtemp() respects TMPDIR
@@ -1811,6 +1876,16 @@ class OrchestratorBlock(Block):
 
         sdk_error: Exception | None = None
         try:
+            # As the copilot's ``build_sdk_env`` does: the CLI's experimental
+            # betas hide MCP tools behind its ToolSearch (the model then sees
+            # none of the graph's tools until it searches) and send the
+            # context-management beta OpenRouter refuses, and its nonessential
+            # traffic turns on built-ins such as DesignSync.
+            sdk_env = {
+                **await key_relay.start(),
+                "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            }
             # Build SDK options
             options = ClaudeAgentOptions(
                 system_prompt=input_data.sys_prompt or "",
@@ -1818,10 +1893,15 @@ class OrchestratorBlock(Block):
                 allowed_tools=allowed_tools,
                 disallowed_tools=disallowed_tools,
                 cwd=sdk_cwd,
-                env=sdk_env,
+                # The CLI writes the step's transcript and logs into these two
+                # dirs; inside sdk_cwd, the rmtree below removes them with it.
+                env={
+                    **sdk_env,
+                    "CLAUDE_CONFIG_DIR": os.path.join(sdk_cwd, ".claude-config"),
+                    "XDG_CACHE_HOME": os.path.join(sdk_cwd, ".cache"),
+                },
                 model=input_data.model.value or None,
-                # No settings files or MCP servers from the CLI's config dir:
-                # every run on this host shares it.
+                # No settings files or MCP servers from any source.
                 setting_sources=[],
                 extra_args={
                     "strict-mcp-config": None,
@@ -1994,6 +2074,7 @@ class OrchestratorBlock(Block):
             # merge_stats below so partial token usage is always recorded.
             sdk_error = e
         finally:
+            await key_relay.close()
             # Always record usage stats, even on error.  The SDK may have
             # made LLM calls (consuming tokens) before the failure; dropping
             # those stats would under-count resource usage.
@@ -2207,7 +2288,7 @@ class OrchestratorBlock(Block):
 
         # One-off mode: single LLM call and yield tool calls for external execution
         current_prompt = list(prompt)
-        max_attempts = max(1, int(input_data.retry))
+        max_attempts = max(1, min(int(input_data.retry), llm.MAX_LLM_RETRIES))
         response = None
 
         last_error = None

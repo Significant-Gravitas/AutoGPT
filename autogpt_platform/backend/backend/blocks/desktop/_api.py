@@ -12,6 +12,7 @@ import contextlib
 import secrets
 import shlex
 import string
+from asyncio import sleep
 from typing import Literal, Mapping, Optional
 
 from e2b import AsyncSandbox, AsyncVolume, SandboxLifecycle
@@ -358,7 +359,7 @@ class DesktopSession:
         for _ in range(_READY_POLL_ATTEMPTS):
             if await self._check(command):
                 return
-            await asyncio.sleep(_READY_POLL_SECONDS)
+            await sleep(_READY_POLL_SECONDS)
         raise TimeoutError(f"Timed out waiting for: {command.split()[0]}")
 
 
@@ -438,7 +439,7 @@ async def _create_sandbox_with_volumes(
         except Exception as exc:
             mount_error = exc
             if attempt < MOUNTED_CREATE_ATTEMPTS:
-                await asyncio.sleep(attempt)
+                await sleep(attempt)
             continue
         return sandbox, PersistenceInfo(
             volume_mounted=WORKSPACE_PATH in volume_mounts,

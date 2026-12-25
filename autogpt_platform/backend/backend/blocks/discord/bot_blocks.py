@@ -1,11 +1,10 @@
-import base64
 import io
 import mimetypes
 from enum import Enum
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
+from urllib.parse import urlparse
 
-import discord
 from pydantic import SecretStr
 
 from backend.blocks._base import (
@@ -16,11 +15,20 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.data.execution import ExecutionContext
 from backend.data.model import APIKeyCredentials, SchemaField
-from backend.util.file import store_media_file
+from backend.util.file import (
+    MAX_FILE_SIZE_BYTES,
+    decode_data_uri,
+    get_exec_file_path,
+    store_media_file,
+)
+from backend.util.filename import sanitize_filename
+from backend.util.lazy_module import LazyModule
 from backend.util.request import Requests
 from backend.util.type import MediaFileType
+from backend.util.virus_scanner import scan_content_safe
 
 from ._auth import (
     TEST_BOT_CREDENTIALS,
@@ -28,6 +36,11 @@ from ._auth import (
     DiscordBotCredentialsField,
     DiscordBotCredentialsInput,
 )
+
+if TYPE_CHECKING:
+    import discord
+else:
+    discord = LazyModule("discord")
 
 # Keep backward compatibility alias
 DiscordCredentials = DiscordBotCredentialsInput
@@ -53,6 +66,8 @@ class ThreadArchiveDuration(str, Enum):
 
 
 class ReadDiscordMessagesBlock(Block):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: DiscordCredentials = DiscordCredentialsField()
 
@@ -154,7 +169,8 @@ class ReadDiscordMessagesBlock(Block):
 
             await client.close()
 
-        await client.start(token.get_secret_value())
+        async with client:
+            await client.start(token.get_secret_value())
 
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
@@ -198,6 +214,8 @@ class ReadDiscordMessagesBlock(Block):
 
 
 class SendDiscordMessageBlock(Block):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: DiscordCredentials = DiscordCredentialsField()
         message_content: str = SchemaField(
@@ -246,7 +264,6 @@ class SendDiscordMessageBlock(Block):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -336,12 +353,17 @@ class SendDiscordMessageBlock(Block):
                 finally:
                     await client.close()
 
-        await client.start(token)
+        async with client:
+            await client.start(token)
         return result
 
-    def chunk_message(self, message: str, limit: int = 2000) -> list:
-        """Splits a message into chunks not exceeding the Discord limit."""
-        return [message[i : i + limit] for i in range(0, len(message), limit)]
+    def chunk_message(self, message: str, limit: int = 2000) -> list[str]:
+        """Splits a message into non-whitespace chunks not exceeding the Discord limit."""
+        return [
+            chunk
+            for i in range(0, len(message), limit)
+            if (chunk := message[i : i + limit]).strip()
+        ]
 
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
@@ -375,6 +397,8 @@ class SendDiscordMessageBlock(Block):
 
 
 class SendDiscordDMBlock(Block):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: DiscordCredentials = DiscordCredentialsField()
         user_id: str = SchemaField(
@@ -411,7 +435,6 @@ class SendDiscordDMBlock(Block):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -442,7 +465,8 @@ class SendDiscordDMBlock(Block):
             finally:
                 await client.close()
 
-        await client.start(token)
+        async with client:
+            await client.start(token)
         return result
 
     async def run(
@@ -466,6 +490,8 @@ class SendDiscordDMBlock(Block):
 
 
 class SendDiscordEmbedBlock(Block):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: DiscordCredentials = DiscordCredentialsField()
         channel_identifier: str = SchemaField(
@@ -532,7 +558,6 @@ class SendDiscordEmbedBlock(Block):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -619,7 +644,8 @@ class SendDiscordEmbedBlock(Block):
             finally:
                 await client.close()
 
-        await client.start(token)
+        async with client:
+            await client.start(token)
         return result
 
     async def run(
@@ -655,6 +681,8 @@ class SendDiscordEmbedBlock(Block):
 
 
 class SendDiscordFileBlock(Block):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: DiscordCredentials = DiscordCredentialsField()
         channel_identifier: str = SchemaField(
@@ -705,7 +733,6 @@ class SendDiscordFileBlock(Block):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -754,16 +781,20 @@ class SendDiscordFileBlock(Block):
                 # Handle MediaFileType - could be data URI, URL, or local path
                 file_bytes = None
                 detected_filename = filename
+                scanned = False
 
                 if file.startswith("data:"):
-                    # Data URI - extract the base64 content
-                    header, encoded = file.split(",", 1)
-                    file_bytes = base64.b64decode(encoded)
+                    decoded = decode_data_uri(file)
+                    if decoded is None:
+                        raise ValueError(
+                            "Invalid data URI format. "
+                            "Expected data:<mime>[;base64],<data>"
+                        )
+                    mime_type, file_bytes = decoded
 
-                    # Try to get MIME type and suggest filename if not provided
-                    if not filename and ";" in header:
-                        mime_match = header.split(":")[1].split(";")[0]
-                        ext = mimetypes.guess_extension(mime_match) or ".bin"
+                    # Suggest a filename from the MIME type if not provided
+                    if not filename:
+                        ext = mimetypes.guess_extension(mime_type) or ".bin"
                         detected_filename = f"file{ext}"
 
                 elif file.startswith(("http://", "https://")):
@@ -773,33 +804,51 @@ class SendDiscordFileBlock(Block):
 
                     # Try to get filename from URL if not provided
                     if not filename:
-                        from urllib.parse import urlparse
-
                         path = urlparse(file).path
                         detected_filename = Path(path).name or "download"
                 else:
-                    # Local file path - read from stored media file
-                    # This would be a path from a previous block's output
-                    stored_file = await store_media_file(
+                    # A workspace://, cloud or local file. store_media_file
+                    # names its local copy after the file itself, which a
+                    # reference such as workspace://<id>#text/csv doesn't
+                    # spell out.
+                    local_path = await store_media_file(
                         file=file,
                         execution_context=execution_context,
-                        return_format="for_external_api",  # Get content to send to Discord
+                        return_format="for_local_processing",
                     )
-                    # Now process as data URI
-                    header, encoded = stored_file.split(",", 1)
-                    file_bytes = base64.b64decode(encoded)
+                    if not execution_context.graph_exec_id:
+                        raise ValueError("execution_context.graph_exec_id is required")
+                    stored = Path(
+                        get_exec_file_path(execution_context.graph_exec_id, local_path)
+                    )
+                    # Read the copy before anything else is awaited. A workflow
+                    # run keeps every node's copies in one folder, so another
+                    # node sending a file of the same name could replace this
+                    # copy while this one waited.
+                    file_bytes = stored.read_bytes()
+                    scanned = True  # And size-checked, by store_media_file.
 
                     if not filename:
-                        detected_filename = Path(file).name or "file"
+                        detected_filename = stored.name
 
                 if not file_bytes:
                     result["status"] = "Error: Could not read file content"
                     await client.close()
                     return
 
+                # Discord file names are kept short.
+                safe_filename = sanitize_filename(detected_filename or "file")
+                if not scanned:
+                    if len(file_bytes) > MAX_FILE_SIZE_BYTES:
+                        raise ValueError(
+                            f"File too large: {len(file_bytes)} bytes > "
+                            f"{MAX_FILE_SIZE_BYTES} bytes"
+                        )
+                    await scan_content_safe(file_bytes, filename=safe_filename)
+
                 # Create Discord file object
                 discord_file = discord.File(
-                    io.BytesIO(file_bytes), filename=detected_filename or "file"
+                    io.BytesIO(file_bytes), filename=safe_filename
                 )
 
                 # Type check - ensure it's a text channel that can send messages
@@ -822,7 +871,8 @@ class SendDiscordFileBlock(Block):
             finally:
                 await client.close()
 
-        await client.start(token)
+        async with client:
+            await client.start(token)
         return result
 
     async def run(
@@ -855,6 +905,8 @@ class SendDiscordFileBlock(Block):
 
 
 class ReplyToDiscordMessageBlock(Block):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: DiscordCredentials = DiscordCredentialsField()
         channel_id: str = SchemaField(
@@ -895,7 +947,6 @@ class ReplyToDiscordMessageBlock(Block):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -956,7 +1007,8 @@ class ReplyToDiscordMessageBlock(Block):
             finally:
                 await client.close()
 
-        await client.start(token)
+        async with client:
+            await client.start(token)
         return result
 
     async def run(
@@ -982,6 +1034,8 @@ class ReplyToDiscordMessageBlock(Block):
 
 
 class DiscordUserInfoBlock(Block):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: DiscordCredentials = DiscordCredentialsField()
         user_id: str = SchemaField(
@@ -1071,7 +1125,8 @@ class DiscordUserInfoBlock(Block):
             finally:
                 await client.close()
 
-        await client.start(token)
+        async with client:
+            await client.start(token)
         return result
 
     async def run(
@@ -1100,6 +1155,8 @@ class DiscordUserInfoBlock(Block):
 
 
 class DiscordChannelInfoBlock(Block):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: DiscordCredentials = DiscordCredentialsField()
         channel_identifier: str = SchemaField(
@@ -1205,7 +1262,8 @@ class DiscordChannelInfoBlock(Block):
             result["error"] = f"Channel not found: {channel_identifier}"
             await client.close()
 
-        await client.start(token)
+        async with client:
+            await client.start(token)
         return result
 
     async def run(
@@ -1234,6 +1292,8 @@ class DiscordChannelInfoBlock(Block):
 
 
 class CreateDiscordThreadBlock(Block):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: DiscordCredentials = DiscordCredentialsField()
         channel_name: str = SchemaField(
@@ -1292,7 +1352,6 @@ class CreateDiscordThreadBlock(Block):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -1416,7 +1475,8 @@ class CreateDiscordThreadBlock(Block):
             finally:
                 await client.close()
 
-        await client.start(token)
+        async with client:
+            await client.start(token)
         return result
 
     async def run(

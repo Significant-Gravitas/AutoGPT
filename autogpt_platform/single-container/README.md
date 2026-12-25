@@ -47,7 +47,10 @@ below). Wait until Docker reports the container as `healthy`, then open
 [http://localhost:3000](http://localhost:3000).
 Registration starts open; the loopback-only port binding above keeps it local.
 If you expose the app to a network, anyone who can reach it can register until
-you close signup.
+you close signup. To let only your own address create an account from the first
+boot, add `-e AUTH_SIGNUP_ALLOWLIST=you@example.com` to the quick-start command.
+The address isn't verified, so keep the port private until you've signed up and
+promoted your account.
 
 After creating your account, promote it to administrator:
 
@@ -131,6 +134,11 @@ lists common settings for `--env-file`. The FalkorDB service always runs, while
 Graphiti memory is enabled by the image's default feature configuration; memory
 extraction also needs a configured chat model and embedding provider.
 
+Organizations (teams of people working together) are off unless turned on.
+Turn them on for every account with `-e FORCE_FLAG_SHOW_ORG_SETTINGS=true` on
+`docker run`, or for one account at a time from **Admin › Organizations**. The
+web app reads the switch from the backend, so no rebuild is needed.
+
 The image supports `linux/amd64` and `linux/arm64`. Test installations used
 about 5–6 GiB of memory during startup and steady-state health checks, though
 actual usage depends on enabled services and workloads. On Docker Desktop, give
@@ -148,6 +156,25 @@ use shared memory.
 - `sha-<git-sha>` — immutable build for the exact source revision of a release.
 
 `canary-sha-*` tags are unsupported pre-release validation artifacts.
+
+Release images carry a signed build provenance attestation. Check one with the
+[GitHub CLI](https://cli.github.com/), signed in with `gh auth login`:
+
+```bash
+gh attestation verify oci://docker.io/significantgravitas/autogpt:vX.Y.Z \
+  --repo Significant-Gravitas/AutoGPT \
+  --signer-workflow Significant-Gravitas/AutoGPT/.github/workflows/platform-single-container-docker.yml \
+  --source-ref refs/tags/autogpt-platform-beta-vX.Y.Z
+```
+
+Use the same version in both places: `--source-ref` accepts only an
+attestation made from that release's tag, not one made from a branch. The
+attestation covers the multi-platform image the tag points to, so check the tag
+or that image's digest, not the digest of one platform's image.
+
+The check shows where and how the image was built, not that its code is safe.
+Images released before attestations were added have none, so the command
+finds nothing for them.
 
 ## Upgrading
 

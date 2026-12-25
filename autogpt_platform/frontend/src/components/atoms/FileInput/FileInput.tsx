@@ -19,12 +19,24 @@ function PreviewButton({
   value,
   title,
   contentType,
+  organizationId,
+  teamId,
 }: {
   value: string;
   title: string;
   contentType?: string;
+  organizationId?: string | null;
+  teamId?: string | null;
 }) {
-  const metadata = contentType ? { mimeType: contentType } : undefined;
+  const metadata: {
+    mimeType?: string;
+    organizationId?: string | null;
+    teamId?: string | null;
+  } = contentType ? { mimeType: contentType } : {};
+  if (organizationId !== undefined || teamId !== undefined) {
+    metadata.organizationId = organizationId ?? null;
+    metadata.teamId = teamId ?? null;
+  }
   const renderer = globalRegistry.getRenderer(value, metadata);
   if (!renderer) return null;
 
@@ -37,7 +49,8 @@ function PreviewButton({
           size="icon-xs"
           shape="pill"
           withTooltip={false}
-          className="flex-shrink-0 text-foreground-tertiary hover:text-info-foreground"
+          tone="quiet-info"
+          className="flex-shrink-0"
           type="button"
           aria-label="Preview file"
         >
@@ -98,6 +111,8 @@ interface BaseProps {
   accept?: string | string[];
   variant?: FileInputVariant;
   showStorageNote?: boolean;
+  organizationId?: string | null;
+  teamId?: string | null;
 }
 
 interface UploadModeProps extends BaseProps {
@@ -126,6 +141,8 @@ export function FileInput(props: Props) {
     variant = "default",
     showStorageNote = true,
     mode = "upload",
+    organizationId,
+    teamId,
   } = props;
 
   const onUploadFile =
@@ -374,7 +391,8 @@ export function FileInput(props: Props) {
 
                 <Text
                   data-slot="file-input-file-name"
-                  variant="small-medium"
+                  variant="small"
+                  weight="medium"
                   className="truncate"
                 >
                   {fileInfo
@@ -400,6 +418,8 @@ export function FileInput(props: Props) {
                       : "Preview"
                   }
                   contentType={fileInfo?.content_type}
+                  organizationId={organizationId}
+                  teamId={teamId}
                 />
               )}
               <Button
@@ -408,7 +428,8 @@ export function FileInput(props: Props) {
                 size="icon-xs"
                 shape="pill"
                 withTooltip={false}
-                className="flex-shrink-0 text-foreground-tertiary hover:text-error-hover"
+                tone="quiet-remove"
+                className="flex-shrink-0"
                 onClick={handleClear}
                 type="button"
                 aria-label="Clear file"
@@ -542,6 +563,8 @@ export function FileInput(props: Props) {
                         : "Preview"
                     }
                     contentType={fileInfo?.content_type}
+                    organizationId={organizationId}
+                    teamId={teamId}
                   />
                 )}
                 <Button
@@ -553,7 +576,8 @@ export function FileInput(props: Props) {
                   type="button"
                   onClick={handleClear}
                   aria-label="Clear file"
-                  className="flex-shrink-0 text-foreground-tertiary hover:text-error-hover"
+                  tone="quiet-remove"
+                  className="flex-shrink-0"
                 >
                   <Icon
                     data-slot="file-input-clear-icon"

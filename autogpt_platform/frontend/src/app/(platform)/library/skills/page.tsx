@@ -1,6 +1,5 @@
 "use client";
 
-import { useEffect } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { SkillsPanel } from "@/components/contextual/SkillsPanel/SkillsPanel";
@@ -9,10 +8,6 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 
 export default function SkillsPage() {
   const router = useRouter();
-
-  useEffect(() => {
-    document.title = "Skills – AutoGPT Platform";
-  }, []);
 
   function handleGuidedPrompt(prompt: string) {
     router.push(`/home#prompt=${encodeURIComponent(prompt)}`);

@@ -9,6 +9,7 @@ answer, optionally as JSON matching your schema.
 from collections.abc import Iterator
 from typing import Any
 
+from backend.blocks._person import PersonUse
 from backend.blocks._platform_credentials import refuse_platform_credentials
 from backend.sdk import (
     APIKeyCredentials,
@@ -77,11 +78,14 @@ class AgentRunOutputs(BlockSchemaOutput):
 class ExaAgentRunBlock(Block):
     """Start an Exa Agent run and (by default) wait for its result."""
 
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     refuses_platform_credentials = True
     # Let the longest polling timeout finish before the executor cancels run().
     execution_timeout_seconds: int | None = execution_timeout_for(
         MAX_AGENT_WAIT_SECONDS
     )
+    direct_run_timeout_seconds = execution_timeout_for(MAX_AGENT_WAIT_SECONDS)
 
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput = exa.credentials_field(

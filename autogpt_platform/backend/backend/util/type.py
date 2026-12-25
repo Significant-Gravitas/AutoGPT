@@ -4,6 +4,9 @@ from typing import Any, Type, TypeVar, Union, cast, get_args, get_origin, overlo
 
 from prisma import Json as PrismaJson
 
+# How many values a JSON text from outside may hold before it is parsed.
+MAX_JSON_VALUES = 500_000
+
 
 def _is_type_or_subclass(origin: Any, target_type: type) -> bool:
     """Check if origin is exactly the target type or a subclass of it."""
@@ -13,7 +16,16 @@ def _is_type_or_subclass(origin: Any, target_type: type) -> bool:
 
 
 class ConversionError(ValueError):
-    pass
+    """*field* names the input that couldn't be converted, when there is one:
+    what a log line may say, as the message quotes the value."""
+
+    def __init__(self, message: str, field: str | None = None):
+        super().__init__(message)
+        self.field = field
+
+
+def _shortened(text: str) -> str:
+    return text if len(text) <= 100 else text[:100] + "..."
 
 
 def __convert_list(value: Any) -> list:
@@ -25,8 +37,8 @@ def __convert_list(value: Any) -> list:
         value = value.strip()
         if value.startswith("[") and value.endswith("]"):
             try:
-                return json.loads(value)
-            except json.JSONDecodeError:
+                return _parse_json_text(value)
+            except ValueError:
                 return [value]
         else:
             return [value]
@@ -37,12 +49,12 @@ def __convert_list(value: Any) -> list:
 def __convert_dict(value: Any) -> dict:
     if isinstance(value, str):
         try:
-            result = json.loads(value)
+            result = _parse_json_text(value)
             if isinstance(result, dict):
                 return result
             else:
                 return {"value": result}
-        except json.JSONDecodeError:
+        except ValueError:
             return {"value": value}  # Fallback conversion
     elif isinstance(value, list):
         return {i: value[i] for i in range(len(value))}
@@ -59,9 +71,9 @@ def __convert_tuple(value: Any) -> tuple:
         value = value.strip()
         if value.startswith("[") and value.endswith("]"):
             try:
-                parsed = json.loads(value)
+                parsed = _parse_json_text(value)
                 return tuple(parsed) if isinstance(parsed, list) else (value,)
-            except json.JSONDecodeError:
+            except ValueError:
                 return (value,)
         return (value,)
     if isinstance(value, (list, set)):
@@ -81,14 +93,14 @@ def __convert_set(value: Any) -> set:
         value = value.strip()
         if value.startswith("[") and value.endswith("]"):
             try:
-                parsed = json.loads(value)
+                parsed = _parse_json_text(value)
                 if isinstance(parsed, list):
                     try:
                         return set(parsed)
                     except TypeError:
                         return {value}
                 return {value}
-            except json.JSONDecodeError:
+            except ValueError:
                 return {value}
         return {value}
     if isinstance(value, (list, tuple)):
@@ -124,7 +136,13 @@ def __convert_num(value: Any, num_type: Type[NUM]) -> NUM:
                 pass
         try:
             return num_type(float(value))
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError) as e:
+            if isinstance(value, str):
+                raise ConversionError(
+                    f"Cannot convert {_shortened(repr(value))} to {num_type.__name__}"
+                ) from None  # The parser's own error quotes the whole value.
+            if isinstance(e, OverflowError):
+                raise
             return num_type(0)  # Fallback conversion
 
 
@@ -190,7 +208,7 @@ def _try_convert(value: Any, target_type: Any, raise_on_mismatch: bool) -> Any:
                 return [convert(v, args[0]) for v in value]
             elif origin is tuple:
                 # Tuples can have multiple types
-                if len(args) == 1:
+                if len(args) == 1 or (len(args) == 2 and args[1] is Ellipsis):
                     return tuple(convert(v, args[0]) for v in value)
                 else:
                     return tuple(convert(v, t) for v, t in zip(value, args))
@@ -224,7 +242,7 @@ def _try_convert(value: Any, target_type: Any, raise_on_mismatch: bool) -> Any:
         elif _is_type_or_subclass(origin, tuple):
             converted_tuple = __convert_tuple(value)
             if args:
-                if len(args) == 1:
+                if len(args) == 1 or (len(args) == 2 and args[1] is Ellipsis):
                     converted_tuple = tuple(
                         convert(v, args[0]) for v in converted_tuple
                     )
@@ -274,7 +292,9 @@ def convert(value: Any, target_type: Any) -> Any:
             value = value.data
         return _try_convert(value, target_type, raise_on_mismatch=False)
     except Exception as e:
-        raise ConversionError(f"Failed to convert {value} to {target_type}") from e
+        raise ConversionError(
+            f"Failed to convert {_shortened(str(value))} to {target_type}"
+        ) from e
 
 
 def _value_satisfies_type(value: Any, target: Any) -> bool:
@@ -369,14 +389,12 @@ def coerce_inputs_to_schema(data: dict[str, Any], schema: type) -> None:
         try:
             data[name] = convert(value, target)
         except ConversionError as e:
-            shown = repr(value)
-            if len(shown) > 100:
-                shown = shown[:100] + "..."
             target_name = getattr(target, "__name__", str(target))
             if first_error is None:
                 first_error = ConversionError(
-                    f"Input `{name}` can't take the value {shown}: "
-                    f"it can't be converted to {target_name}"
+                    f"Input `{name}` can't take the value {_shortened(repr(value))}: "
+                    f"it can't be converted to {target_name}",
+                    field=name,
                 )
                 first_error.__cause__ = e
     if first_error is not None:
@@ -417,3 +435,21 @@ class LongTextType(FormattedStringType):
 
 class ShortTextType(FormattedStringType):
     string_format = "short-text"
+
+
+def _parse_json_text(value: str) -> Any:
+    check_json_value_count(value)
+    return json.loads(value)
+
+
+def check_json_value_count(text: str | bytes) -> None:
+    """Refuses JSON text that may hold more than ``MAX_JSON_VALUES`` values,
+    without parsing it: every value but the first follows a ``[``, ``{`` or
+    ``,``, so counting those bounds the values (ones inside strings count too)."""
+    delimiters = (
+        sum(text.count(c) for c in "[{,")
+        if isinstance(text, str)
+        else sum(text.count(c) for c in (b"[", b"{", b","))
+    )
+    if delimiters >= MAX_JSON_VALUES:
+        raise ValueError(f"The JSON has more than {MAX_JSON_VALUES:,} values.")

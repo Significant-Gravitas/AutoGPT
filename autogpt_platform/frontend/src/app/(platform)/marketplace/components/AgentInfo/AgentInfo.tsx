@@ -1,9 +1,11 @@
 "use client";
 
+import { formatMarketplaceCount } from "@/app/(platform)/marketplace/formatMarketplaceCount";
 import { useGetV2GetSpecificAgent } from "@/app/api/__generated__/endpoints/store/store";
 import type { ChangelogEntry } from "@/app/api/__generated__/models/changelogEntry";
 import type { GetV2GetSpecificAgentParams } from "@/app/api/__generated__/models/getV2GetSpecificAgentParams";
 import type { StoreAgentDetails } from "@/app/api/__generated__/models/storeAgentDetails";
+import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { okData } from "@/app/api/helpers";
 import Avatar, {
   AvatarFallback,
@@ -13,16 +15,18 @@ import { Badge } from "@/components/atoms/Badge/Badge";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
-import { formatTimeAgo } from "@/lib/utils/time";
+import { RelativeTime } from "@/components/atoms/RelativeTime/RelativeTime";
 import type { User } from "@/lib/auth/types";
 import Link from "next/link";
 import { InstallOnExpertButton } from "../InstallOnExpertButton/InstallOnExpertButton";
+import { AddToLibraryButton } from "../AddToLibraryButton/AddToLibraryButton";
 import { useAgentInfo } from "./useAgentInfo";
 import { PlusSignIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
 interface AgentInfoProps {
   user: User | null;
+  agentGraphID: string;
   name: string;
   creator: string;
   creatorAvatar?: string;
@@ -33,13 +37,17 @@ interface AgentInfoProps {
   lastUpdated: string;
   version: string;
   storeListingVersionId: string;
-  isAgentAddedToLibrary: boolean;
+  libraryAgent?: LibraryAgent;
+  // Whether the lookup of this listing in the Library is still to answer:
+  // until it has, adding could make a second copy.
+  libraryAgentPending?: boolean;
   creatorSlug?: string;
   agentSlug?: string;
 }
 
 export const AgentInfo = ({
   user,
+  agentGraphID,
   name,
   creator,
   creatorAvatar,
@@ -50,16 +58,20 @@ export const AgentInfo = ({
   lastUpdated,
   version,
   storeListingVersionId,
-  isAgentAddedToLibrary,
+  libraryAgent,
+  libraryAgentPending = false,
   creatorSlug,
   agentSlug,
 }: AgentInfoProps) => {
   const {
+    organizationsOn,
+    organizationsKnown,
+    isAddingAgentToLibrary,
+    handleAddToLibrary,
+    handleOpenLibraryAgent,
     handleDownload,
     isDownloadingAgent,
-    handleLibraryAction,
-    isAddingAgentToLibrary,
-  } = useAgentInfo({ storeListingVersionId });
+  } = useAgentInfo({ storeListingVersionId, libraryAgent });
 
   // Get store agent data for version history
   const params: GetV2GetSpecificAgentParams = { include_changelog: true };
@@ -103,7 +115,7 @@ export const AgentInfo = ({
         {/* Version Header */}
         <div className="mb-2 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <Text variant="body-semibold" tone="primary">
+            <Text variant="body" weight="semibold" tone="primary">
               Version {versionInfo.version}.0
             </Text>
             {versionInfo.isCurrentVersion && (
@@ -140,7 +152,12 @@ export const AgentInfo = ({
       <div className="mb-8 rounded-2xl bg-gradient-to-r from-info/30 to-indigo/30 p-px">
         <div className="flex flex-col rounded-large bg-surface-muted p-4">
           {/* Title */}
-          <Text variant="h2" data-testid="agent-title" className="mb-3 w-full">
+          <Text
+            variant="h2"
+            as="h1"
+            data-testid="agent-title"
+            className="mb-3 w-full"
+          >
             {name}
           </Text>
 
@@ -171,40 +188,57 @@ export const AgentInfo = ({
 
           {/* Buttons */}
           <div className="mt-6 flex w-full items-center gap-2 lg:mt-8">
-            {user && (
-              <Button
-                variant="primary"
-                /* oxlint-disable design-system/no-restyle -- the purple add button; no Button variant is brand */
-                /* oxlint-disable design-system/no-arbitrary-values -- the hover glow has no shadow token */
-                className="group/add min-w-36 border-brand bg-brand transition-shadow duration-300 hover:border-brand/90 hover:bg-brand/90 hover:shadow-[0_0_20px_rgba(139,92,246,0.4)]"
-                /* oxlint-enable design-system/no-arbitrary-values */
-                /* oxlint-enable design-system/no-restyle */
-                data-testid="agent-add-library-button"
-                disabled={isAddingAgentToLibrary}
-                loading={isAddingAgentToLibrary}
-                leftIcon={
-                  !isAddingAgentToLibrary && !isAgentAddedToLibrary ? (
-                    <Icon
-                      icon={PlusSignIcon}
-                      size={16}
-                      motion="transform"
-                      className="group-hover/add:scale-125 group-hover/add:rotate-90"
-                    />
-                  ) : undefined
-                }
-                onClick={() =>
-                  handleLibraryAction({
-                    isAddingAgentFirstTime: !isAgentAddedToLibrary,
-                  })
-                }
-              >
-                {isAddingAgentToLibrary
-                  ? "Adding..."
-                  : isAgentAddedToLibrary
-                    ? "See runs"
-                    : "Add to library"}
-              </Button>
-            )}
+            {user &&
+              (libraryAgent || (organizationsKnown && !organizationsOn)) && (
+                <Button
+                  variant="primary"
+                  /* oxlint-disable design-system/no-restyle -- the purple add button; no Button variant is brand */
+                  className="group/add min-w-36 border-brand bg-brand transition-shadow duration-300 hover:border-brand/90 hover:bg-brand/90 hover:shadow-glow hover:shadow-brand/40"
+                  /* oxlint-enable design-system/no-restyle */
+                  data-testid="agent-add-library-button"
+                  // Disabled until the Library lookup answers: adding before
+                  // then could make a second copy.
+                  disabled={isAddingAgentToLibrary || libraryAgentPending}
+                  loading={isAddingAgentToLibrary}
+                  leftIcon={
+                    !isAddingAgentToLibrary && !libraryAgent ? (
+                      <Icon
+                        icon={PlusSignIcon}
+                        size={16}
+                        motion="transform"
+                        className="group-hover/add:scale-125 group-hover/add:rotate-90"
+                      />
+                    ) : undefined
+                  }
+                  onClick={
+                    libraryAgent ? handleOpenLibraryAgent : handleAddToLibrary
+                  }
+                >
+                  {isAddingAgentToLibrary
+                    ? "Adding..."
+                    : libraryAgent
+                      ? "See runs"
+                      : "Add to library"}
+                </Button>
+              )}
+            {user &&
+              organizationsKnown &&
+              organizationsOn &&
+              creatorSlug &&
+              agentSlug && (
+                <AddToLibraryButton
+                  creatorSlug={creatorSlug}
+                  agentSlug={agentSlug}
+                  agentName={name}
+                  agentGraphID={agentGraphID}
+                  libraryLookupPending={libraryAgentPending}
+                  variant="primary"
+                  size="large"
+                  /* oxlint-disable design-system/no-arbitrary-values -- the hover glow has no shadow token */
+                  className="group/add min-w-36 border-brand bg-brand transition-shadow duration-300 hover:border-brand/90 hover:bg-brand/90 hover:shadow-[0_0_20px_rgba(139,92,246,0.4)]"
+                  /* oxlint-enable design-system/no-arbitrary-values */
+                />
+              )}
             <InstallOnExpertButton
               storeListingVersionId={storeListingVersionId}
             />
@@ -224,7 +258,9 @@ export const AgentInfo = ({
                 data-testid="agent-download-button"
               >
                 <Text
-                  variant="body-medium-tight"
+                  variant="body"
+                  weight="medium"
+                  leading="5"
                   as="span"
                   tone="inherit"
                   decoration="underline"
@@ -236,7 +272,7 @@ export const AgentInfo = ({
             <Text variant="body" className="shrink-0 whitespace-nowrap">
               {runs === 0
                 ? "No runs"
-                : `${runs.toLocaleString()} run${runs > 1 ? "s" : ""}`}
+                : `${formatMarketplaceCount(runs)} run${runs > 1 ? "s" : ""}`}
             </Text>
           </div>
         </div>
@@ -323,7 +359,7 @@ export const AgentInfo = ({
                 {version}.0
               </Text>
               <Text variant="body" tone="secondary">
-                Last updated {formatTimeAgo(lastUpdated)}
+                Last updated <RelativeTime date={lastUpdated} variant="short" />
               </Text>
             </div>
           </div>

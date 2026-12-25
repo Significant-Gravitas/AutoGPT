@@ -6,16 +6,30 @@ actual logic in db.py / routes.py / team_db.py is exercised.
 """
 
 import inspect
+import json
+import re
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
 import fastapi.testclient
 import pytest
 from autogpt_libs.auth.models import RequestContext
+from prisma import errors as prisma_errors
 from prisma.enums import APIKeyStatus
+from pydantic import ValidationError
 
-from backend.util.exceptions import InsufficientBalanceError, NotFoundError
+from backend.api.features.orgs import general_team, member_removal
+from backend.api.features.orgs.invitation_routes import create_invitation
+from backend.api.features.orgs.model import CreateInvitationRequest
+from backend.data.tenancy import ORG_ROLE_REFUSAL
+from backend.util.exceptions import (
+    InsufficientBalanceError,
+    NotAuthorizedError,
+    NotFoundError,
+)
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Shared helpers
@@ -26,6 +40,10 @@ OTHER_USER_ID = "user-member-2"
 ORG_ID = "org-aaa"
 WS_ID = "ws-default"
 FIXED_NOW = datetime(2025, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+# An org's default team, as both reads of it take it: live, oldest first, as
+# the database picks it (`personal_default_team_id`).
+DEFAULT_TEAM_WHERE = {"isDefault": True, "archivedAt": None}
+DEFAULT_TEAM_ORDER = [{"createdAt": "asc"}, {"id": "asc"}]
 
 
 def _fake_transaction(client):
@@ -40,6 +58,123 @@ def _fake_transaction(client):
         yield client
 
     return _tx
+
+
+def _configure_mock_client_tx(client):
+    tx = MagicMock()
+    tx.__aenter__ = AsyncMock(return_value=client)
+    tx.__aexit__ = AsyncMock(return_value=False)
+    client.tx.return_value = tx
+
+
+@pytest.fixture(autouse=True)
+def _mock_tenancy_advisory_locks(mocker):
+    mocker.patch(
+        "backend.data.tenancy._lock_advisory_scope",
+        new_callable=AsyncMock,
+    )
+
+
+def _configure_member_removal_mocks(mocker, prisma):
+    for model in (
+        prisma.agentgraph,
+        prisma.libraryagent,
+        prisma.libraryfolder,
+        prisma.agentpreset,
+        prisma.apikey,
+        prisma.integrationwebhook,
+        prisma.chatsession,
+        prisma.agentgraphexecution,
+        prisma.expert,
+        prisma.userworkspacefile,
+        prisma.userworkspacefolder,
+    ):
+        model.count = AsyncMock(return_value=0)
+    prisma.user.find_unique = AsyncMock(
+        return_value=MagicMock(email="member@example.com")
+    )
+    prisma.orginvitation.update_many = AsyncMock(return_value=1)
+    prisma.orgmember.update = AsyncMock()
+    prisma.orgmember.update_many = AsyncMock(return_value=1)
+    prisma.teammember.find_many = AsyncMock(return_value=[])
+    prisma.teammember.delete_many = AsyncMock(return_value=1)
+    tx = MagicMock()
+    tx.__aenter__ = AsyncMock(return_value=prisma)
+    tx.__aexit__ = AsyncMock(return_value=False)
+    prisma.tx.return_value = tx
+    mocker.patch(
+        "backend.api.features.orgs.db.execute_raw_with_schema",
+        new_callable=AsyncMock,
+        return_value=1,
+    )
+    mocker.patch(
+        "backend.data.tenancy.get_user_team_ids",
+        new_callable=AsyncMock,
+        return_value=[],
+    )
+    scheduler = MagicMock()
+    scheduler.get_execution_schedules = AsyncMock(return_value=[])
+    mocker.patch("backend.util.clients.get_scheduler_client", return_value=scheduler)
+    _patch_clearing_their_part(mocker)
+
+
+def _patch_clearing_their_part(mocker):
+    """Clearing a member's part of an org or team runs on a real database;
+    its tests are in account_erasure/org_segment_db_test.py."""
+    for step in (
+        "stop_member_work_in_org",
+        "stop_member_runs",
+        "hand_over_in_org",
+        "delete_org_segment",
+    ):
+        mocker.patch(
+            f"backend.api.features.orgs.member_removal.{step}", new_callable=AsyncMock
+        )
+
+
+def _configure_membership_lock(mocker):
+    mocker.patch(
+        "backend.api.features.orgs.db.execute_raw_with_schema",
+        new_callable=AsyncMock,
+        return_value=1,
+    )
+
+
+def _configure_team_removal_mocks(mocker, prisma):
+    tx = MagicMock()
+    tx.__aenter__ = AsyncMock(return_value=prisma)
+    tx.__aexit__ = AsyncMock(return_value=False)
+    prisma.tx.return_value = tx
+    for model in (
+        prisma.agentgraph,
+        prisma.libraryagent,
+        prisma.libraryfolder,
+        prisma.agentpreset,
+        prisma.apikey,
+        prisma.integrationwebhook,
+        prisma.chatsession,
+        prisma.agentgraphexecution,
+        prisma.expert,
+        prisma.userworkspacefile,
+        prisma.userworkspacefolder,
+    ):
+        model.count = AsyncMock(return_value=0)
+    prisma.teammember.update = AsyncMock()
+    prisma.teammember.update_many = AsyncMock(return_value=1)
+    prisma.teammember.delete = AsyncMock()
+    # A team's archive reads its members before it locks them.
+    prisma.teammember.find_many = AsyncMock(return_value=[])
+    prisma.teaminvite.update_many = AsyncMock(return_value=0)
+    _configure_membership_lock(mocker)
+    mocker.patch(
+        "backend.api.features.orgs.team_db.execute_raw_with_schema",
+        new_callable=AsyncMock,
+        return_value=1,
+    )
+    scheduler = MagicMock()
+    scheduler.get_execution_schedules = AsyncMock(return_value=[])
+    mocker.patch("backend.util.clients.get_scheduler_client", return_value=scheduler)
+    _patch_clearing_their_part(mocker)
 
 
 def _make_org(
@@ -113,6 +248,7 @@ def _make_workspace(
     m.description = description
     m.isDefault = isDefault
     m.joinPolicy = joinPolicy
+    m.expertManagers = "ADMINS"
     m.orgId = orgId
     m.createdAt = createdAt
     m.archivedAt = archivedAt
@@ -139,11 +275,21 @@ def _make_ws_member(
     m.isBillingManager = isBillingManager
     m.status = status
     m.joinedAt = joinedAt
+    # No TeamMemberUse row: the team list reads the membership's joinedAt.
+    m.Use = None
     user_mock = MagicMock(email=user_email)
     user_mock.name = user_name
     m.User = user_mock
     m.Team = _make_workspace(id=workspaceId)
     return m
+
+
+def _answer_writes_as_the_list(client, membership=None, member_count: int = 1):
+    """A team write answers with the team as its writer's list shows it
+    (`team_db._team_response_after_write`): their active membership, or
+    none, and the team's active member count."""
+    client.teammember.find_first = AsyncMock(return_value=membership)
+    client.teammember.count = AsyncMock(return_value=member_count)
 
 
 def _owner_ctx(org_id=ORG_ID, user_id=USER_ID, team_id=None) -> RequestContext:
@@ -174,6 +320,20 @@ def _member_ctx(org_id=ORG_ID, user_id=OTHER_USER_ID, team_id=None) -> RequestCo
     )
 
 
+def _billing_ctx(org_id=ORG_ID, user_id=OTHER_USER_ID) -> RequestContext:
+    return RequestContext(
+        user_id=user_id,
+        org_id=org_id,
+        team_id=None,
+        is_org_owner=False,
+        is_org_admin=False,
+        is_org_billing_manager=True,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # 1. ORG CRUD  (db.py)
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -196,6 +356,10 @@ class TestOrgDbCreateOrg:
         self.prisma.organizationprofile.create = AsyncMock()
         self.prisma.organizationseatassignment.create = AsyncMock()
         self.prisma.orgbalance.create = AsyncMock()
+        # The creator holds no admin's grant, so nothing switches the org on,
+        # and no setup waits for them.
+        self.prisma.orgaccessgrant.find_unique = AsyncMock(return_value=None)
+        self.prisma.query_raw = AsyncMock(return_value=[])
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
         mocker.patch(
             "backend.api.features.orgs.db.transaction",
@@ -229,9 +393,9 @@ class TestOrgDbCreateOrg:
         assert member_data["isAdmin"] is True
         assert member_data["userId"] == USER_ID
 
-        # Default workspace was created
+        # Its default team, General, was created
         ws_data = self.prisma.team.create.call_args[1]["data"]
-        assert ws_data["name"] == "Default"
+        assert ws_data["name"] == "General"
         assert ws_data["isDefault"] is True
         assert ws_data["joinPolicy"] == "OPEN"
 
@@ -284,6 +448,7 @@ class TestOrgDbUpdateOrg:
     @pytest.fixture(autouse=True)
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
+        self.prisma.orgmember.count = AsyncMock(return_value=1)
         self.old_org = _make_org(slug="old-slug")
         self.updated_org = _make_org(slug="new-slug")
 
@@ -292,6 +457,11 @@ class TestOrgDbUpdateOrg:
         self.prisma.organizationalias.create = AsyncMock()
         self.prisma.organization.update = AsyncMock()
         self.prisma.organizationprofile.update = AsyncMock()
+        self.prisma.execute_raw = AsyncMock()
+        tx = MagicMock()
+        tx.__aenter__ = AsyncMock(return_value=self.prisma)
+        tx.__aexit__ = AsyncMock(return_value=False)
+        self.prisma.tx.return_value = tx
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
 
     @pytest.mark.asyncio
@@ -352,7 +522,9 @@ class TestOrgDbUpdateOrg:
         from backend.api.features.orgs.model import UpdateOrgData
 
         foreign_alias = MagicMock(aliasSlug="taken", organizationId="other-org")
-        self.prisma.organization.find_unique = AsyncMock(return_value=None)
+        self.prisma.organization.find_unique = AsyncMock(
+            side_effect=[None, self.old_org]
+        )
         self.prisma.organizationalias.find_unique = AsyncMock(
             return_value=foreign_alias
         )
@@ -392,7 +564,20 @@ class TestOrgDbDeleteOrg:
     @pytest.fixture(autouse=True)
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
+        self.prisma.execute_raw = AsyncMock()
+        self.prisma.user.find_unique = AsyncMock(return_value=None)
+        self.prisma.orginvitation.update_many = AsyncMock()
+        self.prisma.execute_raw = AsyncMock()
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
+        tx = MagicMock()
+        tx.__aenter__ = AsyncMock(return_value=self.prisma)
+        tx.__aexit__ = AsyncMock(return_value=False)
+        self.prisma.tx.return_value = tx
+        mocker.patch(
+            "backend.api.features.orgs.db.execute_raw_with_schema",
+            new_callable=AsyncMock,
+            return_value=1,
+        )
 
     @pytest.mark.asyncio
     async def test_delete_personal_org_raises_value_error(self):
@@ -462,7 +647,9 @@ class TestOrgDbConvertOrg:
     @pytest.fixture(autouse=True)
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
+        self.prisma.orgmember.count = AsyncMock(return_value=1)
         self.prisma.organization.update = AsyncMock()
+        _configure_mock_client_tx(self.prisma)
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
         # Org creation is delegated to the shared data-layer helper; its exact
         # record shape is covered by org_migration_test.TestCreatePersonalOrg.
@@ -521,6 +708,8 @@ class TestOrgDbMembers:
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
         self.prisma.execute_raw = AsyncMock()
+        self.prisma.user.find_unique = AsyncMock(return_value=None)
+        self.prisma.orginvitation.update_many = AsyncMock()
         self.prisma.orgmember.count = AsyncMock(return_value=0)
         self.prisma.apikey.update_many = AsyncMock(return_value=0)
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
@@ -528,6 +717,7 @@ class TestOrgDbMembers:
             "backend.api.features.orgs.db.transaction",
             _fake_transaction(self.prisma),
         )
+        _configure_member_removal_mocks(mocker, self.prisma)
 
     @pytest.mark.asyncio
     async def test_add_member_auto_joins_default_workspace(self):
@@ -537,7 +727,7 @@ class TestOrgDbMembers:
         self.prisma.organization.find_first = AsyncMock(return_value=None)
         self.prisma.orgmember.create = AsyncMock(return_value=new_member)
         default_ws = _make_workspace(id="ws-default", isDefault=True)
-        self.prisma.team.find_first = AsyncMock(return_value=default_ws)
+        self.prisma.team.find_many = AsyncMock(return_value=[default_ws])
         self.prisma.teammember.create = AsyncMock()
 
         result = await add_org_member(
@@ -556,6 +746,28 @@ class TestOrgDbMembers:
         wsm_data = self.prisma.teammember.create.call_args[1]["data"]
         assert wsm_data["teamId"] == "ws-default"
         assert wsm_data["userId"] == OTHER_USER_ID
+        assert wsm_data["isBillingManager"] is False
+
+    @pytest.mark.asyncio
+    async def test_add_billing_member_marks_default_workspace_billing_only(self):
+        from backend.api.features.orgs.db import add_org_member
+
+        self.prisma.orgmember.create = AsyncMock(
+            return_value=_make_member(userId=OTHER_USER_ID, isBillingManager=True)
+        )
+        self.prisma.team.find_many = AsyncMock(
+            return_value=[_make_workspace(id="ws-default", isDefault=True)]
+        )
+        self.prisma.teammember.create = AsyncMock()
+
+        await add_org_member(
+            org_id=ORG_ID,
+            user_id=OTHER_USER_ID,
+            is_billing_manager=True,
+        )
+
+        data = self.prisma.teammember.create.call_args.kwargs["data"]
+        assert data["isBillingManager"] is True
 
     @pytest.mark.asyncio
     async def test_add_member_no_default_workspace_skips_ws_join(self):
@@ -564,7 +776,7 @@ class TestOrgDbMembers:
         new_member = _make_member(userId=OTHER_USER_ID)
         self.prisma.organization.find_first = AsyncMock(return_value=None)
         self.prisma.orgmember.create = AsyncMock(return_value=new_member)
-        self.prisma.team.find_first = AsyncMock(return_value=None)
+        self.prisma.team.find_many = AsyncMock(return_value=[])
         self.prisma.teammember.create = AsyncMock()
 
         await add_org_member(org_id=ORG_ID, user_id=OTHER_USER_ID)
@@ -573,9 +785,9 @@ class TestOrgDbMembers:
         self.prisma.teammember.create.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_add_member_to_personal_org_raises_value_error(self):
-        """A personal org bills the owner's own user wallet, so a second
-        member would spend it without holding MANAGE_BILLING anywhere."""
+    async def test_add_member_to_personal_org_adds_the_member(self):
+        """Personal organizations take members; their runs bill the owner's
+        wallet through the org's billing user."""
         from backend.api.features.orgs.db import add_org_member
 
         self.prisma.organization.find_first = AsyncMock(
@@ -584,40 +796,49 @@ class TestOrgDbMembers:
         self.prisma.orgmember.create = AsyncMock(
             return_value=_make_member(userId=OTHER_USER_ID)
         )
-        self.prisma.team.find_first = AsyncMock(return_value=None)
+        self.prisma.team.find_many = AsyncMock(return_value=[])
         self.prisma.teammember.create = AsyncMock()
 
-        with pytest.raises(ValueError, match="Cannot add a member to a personal"):
-            await add_org_member(org_id=ORG_ID, user_id=OTHER_USER_ID)
+        result = await add_org_member(org_id=ORG_ID, user_id=OTHER_USER_ID)
 
-        self.prisma.orgmember.create.assert_not_called()
-        self.prisma.teammember.create.assert_not_called()
+        assert result.user_id == OTHER_USER_ID
+        self.prisma.orgmember.create.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_remove_member_cascades_workspace_memberships(self):
-        from backend.api.features.orgs.db import remove_org_member
+        from backend.api.features.orgs.member_removal import remove_org_member
 
         member = _make_member(userId=OTHER_USER_ID, isOwner=False)
-        self.prisma.orgmember.find_unique = AsyncMock(return_value=member)
+        suspended = _make_member(
+            userId=OTHER_USER_ID, isOwner=False, status="SUSPENDED"
+        )
+        self.prisma.orgmember.find_unique = AsyncMock(side_effect=[member, suspended])
         # User has another org — removal allowed
         self.prisma.orgmember.count = AsyncMock(return_value=1)
 
         ws1 = _make_workspace(id="ws-1")
         ws2 = _make_workspace(id="ws-2")
         self.prisma.team.find_many = AsyncMock(return_value=[ws1, ws2])
-        self.prisma.teammember.delete_many = AsyncMock()
+        self.prisma.teammember.delete_many = AsyncMock(return_value=1)
         self.prisma.orgmember.delete = AsyncMock()
 
         await remove_org_member(ORG_ID, OTHER_USER_ID, requesting_user_id=USER_ID)
 
-        # Should delete workspace memberships for each workspace
-        assert self.prisma.teammember.delete_many.call_count == 2
-        calls = self.prisma.teammember.delete_many.call_args_list
-        ws_ids = [c[1]["where"]["teamId"] for c in calls]
-        assert set(ws_ids) == {"ws-1", "ws-2"}
+        self.prisma.teammember.delete_many.assert_awaited_once_with(
+            where={
+                "teamId": {"in": ["ws-1", "ws-2"]},
+                "userId": OTHER_USER_ID,
+            }
+        )
 
         # Org membership deleted
         self.prisma.orgmember.delete.assert_called_once()
+        invitation_where = self.prisma.orginvitation.update_many.call_args.kwargs[
+            "where"
+        ]
+        assert invitation_where["orgId"] == ORG_ID
+        assert {"targetUserId": OTHER_USER_ID} in invitation_where["OR"]
+        assert any("email" in identity for identity in invitation_where["OR"])
 
         # The keys the member made in this org go with it, and only those.
         revoked = self.prisma.apikey.update_many.await_args.kwargs
@@ -630,7 +851,7 @@ class TestOrgDbMembers:
 
     @pytest.mark.asyncio
     async def test_remove_owner_raises_value_error(self):
-        from backend.api.features.orgs.db import remove_org_member
+        from backend.api.features.orgs.member_removal import remove_org_member
 
         owner = _make_member(userId=USER_ID, isOwner=True)
         self.prisma.orgmember.find_unique = AsyncMock(return_value=owner)
@@ -639,8 +860,30 @@ class TestOrgDbMembers:
             await remove_org_member(ORG_ID, USER_ID, requesting_user_id="admin-user")
 
     @pytest.mark.asyncio
+    async def test_remove_member_made_owner_meanwhile_keeps_everything(self):
+        """The owner check is repeated by the delete itself."""
+        from backend.api.features.orgs.member_removal import remove_org_member
+
+        self.prisma.organization.find_first = AsyncMock(return_value=_make_org())
+        member = _make_member(userId=OTHER_USER_ID, isOwner=False)
+        self.prisma.orgmember.find_unique = AsyncMock(
+            side_effect=[
+                member,
+                _make_member(userId=OTHER_USER_ID, isOwner=True, status="SUSPENDED"),
+            ]
+        )
+        self.prisma.orgmember.count = AsyncMock(return_value=1)
+        self.prisma.orgmember.delete_many = AsyncMock(return_value=0)
+        self.prisma.teammember.delete_many = AsyncMock()
+
+        with pytest.raises(ValueError, match="Cannot remove the org owner"):
+            await remove_org_member(ORG_ID, OTHER_USER_ID, requesting_user_id=USER_ID)
+        self.prisma.teammember.delete_many.assert_not_awaited()
+        self.prisma.apikey.update_many.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_remove_nonexistent_member_raises_not_found(self):
-        from backend.api.features.orgs.db import remove_org_member
+        from backend.api.features.orgs.member_removal import remove_org_member
 
         self.prisma.orgmember.find_unique = AsyncMock(return_value=None)
 
@@ -677,60 +920,97 @@ class TestOrgDbTransferOwnership:
     @pytest.fixture(autouse=True)
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
-        self.prisma.execute_raw = AsyncMock(return_value=2)
+        _configure_mock_client_tx(self.prisma)
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
+        self.mirror = mocker.patch.object(
+            general_team, "mirror_org_roles", new=AsyncMock()
+        )
+        self.prisma.orgmember.find_unique = AsyncMock(
+            side_effect=[
+                _make_member(userId=USER_ID, isOwner=True),
+                _make_member(userId=OTHER_USER_ID, isOwner=False),
+            ]
+        )
+        tx_context = MagicMock()
+        tx_context.__aenter__ = AsyncMock(return_value=self.prisma)
+        tx_context.__aexit__ = AsyncMock(return_value=False)
+        self.prisma.tx.return_value = tx_context
+        self.prisma.execute_raw = AsyncMock()
+        self.execute_raw = mocker.patch(
+            "backend.api.features.orgs.db.execute_raw_with_schema",
+            new_callable=AsyncMock,
+            return_value=2,
+        )
+        self.prisma.organization.find_unique = AsyncMock(
+            return_value=_make_org(isPersonal=False)
+        )
 
     @pytest.mark.asyncio
-    async def test_transfer_ownership_atomic(self):
+    async def test_transfer_releases_only_a_held_ownership_then_promotes(self):
         from backend.api.features.orgs.db import transfer_ownership
-
-        current_owner = _make_member(userId=USER_ID, isOwner=True)
-        new_owner = _make_member(userId=OTHER_USER_ID, isOwner=False)
-
-        self.prisma.orgmember.find_unique = AsyncMock(
-            side_effect=[current_owner, new_owner]
-        )
 
         await transfer_ownership(ORG_ID, USER_ID, OTHER_USER_ID)
 
-        # Raw SQL was executed for atomic transfer
-        self.prisma.execute_raw.assert_called_once()
-        raw_call_args = self.prisma.execute_raw.call_args
-        sql = raw_call_args[0][0]
-        assert "isOwner" in sql
-        # Positional params: current_owner_id, new_owner_id, org_id
-        assert raw_call_args[0][1] == USER_ID
-        assert raw_call_args[0][2] == OTHER_USER_ID
-        assert raw_call_args[0][3] == ORG_ID
+        # The transaction first takes both owners' account locks, in id order.
+        locks = [call.args[1:] for call in self.prisma.execute_raw.await_args_list]
+        assert locks == [
+            (),
+            *sorted(
+                [(f"org-memberships:{USER_ID}",), (f"org-memberships:{OTHER_USER_ID}",)]
+            ),
+        ]
+        # Then it locks the org. In the same transaction the held ownership is
+        # released, the old owner staying an admin, and the new owner promoted,
+        # in that order, so the one-owner index never holds two owners.
+        assert self.execute_raw.await_count == 3
+        release, promote = self.execute_raw.await_args_list[1:]
+        assert '"isOwner" = false, "isAdmin" = true' in release.args[0]
+        assert '"isOwner" = true' in release.args[0]
+        assert release.args[1:] == (ORG_ID, OTHER_USER_ID)
+        assert '"isOwner" = true, "isAdmin" = true' in promote.args[0]
+        assert promote.args[1:] == (ORG_ID, OTHER_USER_ID)
+        assert release.kwargs["client"] is promote.kwargs["client"] is self.prisma
+        # Both hold their new roles in the default team, in the same
+        # transaction and one statement.
+        assert [call.args for call in self.mirror.await_args_list] == [
+            (self.prisma, ORG_ID, [USER_ID, OTHER_USER_ID]),
+        ]
 
     @pytest.mark.asyncio
     async def test_transfer_to_non_member_raises(self):
         from backend.api.features.orgs.db import transfer_ownership
 
-        current_owner = _make_member(userId=USER_ID, isOwner=True)
-        self.prisma.orgmember.find_unique = AsyncMock(side_effect=[current_owner, None])
+        self.prisma.orgmember.find_unique = AsyncMock(
+            side_effect=[_make_member(userId=USER_ID, isOwner=True), None]
+        )
 
         with pytest.raises(NotFoundError, match="not a member"):
             await transfer_ownership(ORG_ID, USER_ID, "stranger")
 
     @pytest.mark.asyncio
-    async def test_transfer_from_non_owner_raises(self):
+    async def test_transfer_by_a_non_owner_promotes_no_one(self):
         from backend.api.features.orgs.db import transfer_ownership
 
-        not_owner = _make_member(userId=USER_ID, isOwner=False)
-        self.prisma.orgmember.find_unique = AsyncMock(side_effect=[not_owner])
+        self.prisma.orgmember.find_unique = AsyncMock(
+            return_value=_make_member(userId=USER_ID, isOwner=False)
+        )
 
         with pytest.raises(ValueError, match="not the org owner"):
             await transfer_ownership(ORG_ID, USER_ID, OTHER_USER_ID)
+        assert self.execute_raw.await_count == 1
 
     @pytest.mark.asyncio
-    async def test_transfer_when_current_not_found_raises(self):
+    async def test_personal_org_ownership_cannot_be_transferred(self):
         from backend.api.features.orgs.db import transfer_ownership
 
-        self.prisma.orgmember.find_unique = AsyncMock(return_value=None)
+        self.prisma.organization.find_unique = AsyncMock(
+            return_value=_make_org(isPersonal=True)
+        )
 
-        with pytest.raises(ValueError, match="not the org owner"):
-            await transfer_ownership(ORG_ID, "no-one", OTHER_USER_ID)
+        with pytest.raises(ValueError, match="personal organization"):
+            await transfer_ownership(ORG_ID, USER_ID, OTHER_USER_ID)
+
+        self.prisma.orgmember.find_unique.assert_not_called()
 
 
 class TestOrgDbAliases:
@@ -739,13 +1019,16 @@ class TestOrgDbAliases:
     @pytest.fixture(autouse=True)
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
+        _configure_mock_client_tx(self.prisma)
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
 
     @pytest.mark.asyncio
     async def test_create_alias_duplicate_raises(self):
         from backend.api.features.orgs.db import create_org_alias
 
-        self.prisma.organization.find_unique = AsyncMock(return_value=None)
+        self.prisma.organization.find_unique = AsyncMock(
+            side_effect=[_make_org(), None]
+        )
         self.prisma.organizationalias.find_unique = AsyncMock(
             return_value=MagicMock(aliasSlug="existing-alias")
         )
@@ -758,7 +1041,7 @@ class TestOrgDbAliases:
         from backend.api.features.orgs.db import create_org_alias
 
         self.prisma.organization.find_unique = AsyncMock(
-            return_value=_make_org(slug="org-slug")
+            side_effect=[_make_org(), _make_org(slug="org-slug")]
         )
 
         with pytest.raises(ValueError, match="already used by an organization"):
@@ -768,7 +1051,9 @@ class TestOrgDbAliases:
     async def test_create_alias_success(self):
         from backend.api.features.orgs.db import create_org_alias
 
-        self.prisma.organization.find_unique = AsyncMock(return_value=None)
+        self.prisma.organization.find_unique = AsyncMock(
+            side_effect=[_make_org(), None]
+        )
         self.prisma.organizationalias.find_unique = AsyncMock(return_value=None)
         alias_mock = MagicMock()
         alias_mock.id = "alias-1"
@@ -890,6 +1175,307 @@ class TestOrgRoutes:
 
         assert exc_info.value.status_code == 403
 
+    def test_billing_manager_can_read_org_members_and_aliases(self):
+        from autogpt_libs.auth import get_request_context
+
+        from backend.api.features.orgs.model import OrgResponse
+
+        self.app.dependency_overrides[get_request_context] = lambda: _billing_ctx(
+            user_id=self._user_id
+        )
+        self.mock_db.get_org = AsyncMock(
+            return_value=OrgResponse(
+                id=ORG_ID,
+                name="Acme",
+                slug="acme",
+                avatar_url=None,
+                description=None,
+                is_personal=False,
+                member_count=1,
+                created_at=FIXED_NOW,
+            )
+        )
+        self.mock_db.list_org_members = AsyncMock(return_value=[])
+        self.mock_db.list_org_aliases = AsyncMock(return_value=[])
+
+        assert self.client.get(f"/orgs/{ORG_ID}").status_code == 200
+        assert self.client.get(f"/orgs/{ORG_ID}/members").status_code == 200
+        assert self.client.get(f"/orgs/{ORG_ID}/aliases").status_code == 200
+
+
+class TestOrgAvatarUpload:
+    """HTTP-level tests for POST /orgs/{org_id}/avatar.
+
+    Storage (store_media.upload_media) and the DB layer are mocked; the
+    permission gate runs for real against an overridden RequestContext.
+    """
+
+    PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, mocker):
+        from backend.api.features.orgs.routes import router as org_router
+
+        self.app = fastapi.FastAPI()
+        self.app.include_router(org_router, prefix="/orgs")
+        self.mocker = mocker
+
+        self.mock_db = mocker.patch("backend.api.features.orgs.routes.org_db")
+        self.mock_upload = mocker.patch(
+            "backend.api.features.orgs.routes.store_media.upload_media",
+            new_callable=AsyncMock,
+            return_value=(
+                f"https://storage.googleapis.com/bucket/orgs/{ORG_ID}/images/av.png"
+            ),
+        )
+
+        self.client = fastapi.testclient.TestClient(self.app)
+        yield
+        self.app.dependency_overrides.clear()
+
+    def _authenticate_as(self, ctx):
+        from autogpt_libs.auth import get_request_context, get_user_id
+        from autogpt_libs.auth.permissions import check_org_permission
+
+        from backend.api.features.orgs import routes
+
+        self.app.dependency_overrides[get_request_context] = lambda: ctx
+        self.app.dependency_overrides[get_user_id] = lambda: ctx.user_id
+
+        @asynccontextmanager
+        async def scoped_access(user_id, org_id, action):
+            yield (
+                user_id == ctx.user_id
+                and org_id == ctx.org_id
+                and check_org_permission(ctx, action)
+            )
+
+        self.mocker.patch.object(routes, "live_org_permission_barrier", scoped_access)
+        self._live_context_is(ctx)
+
+    def _live_context_is(self, live_ctx):
+        """What the upload's live check reads of the caller: *live_ctx*, or
+        None for a membership that is gone."""
+        from backend.api.features.orgs import routes
+
+        @asynccontextmanager
+        async def live_context(*_args, **_kwargs):
+            yield live_ctx
+
+        self.mocker.patch.object(routes, "live_org_context_barrier", live_context)
+
+    def _authenticate_user(self):
+        from autogpt_libs.auth import get_request_context, get_user_id
+
+        from backend.api.features.orgs import routes
+
+        self.app.dependency_overrides[get_request_context] = lambda: _member_ctx(
+            org_id="personal-org", user_id=USER_ID
+        )
+        self.app.dependency_overrides[get_user_id] = lambda: USER_ID
+
+        @asynccontextmanager
+        async def target_membership(*_args, **_kwargs):
+            yield True
+
+        self.mocker.patch.object(
+            routes, "live_org_permission_barrier", target_membership
+        )
+
+    def _post_avatar(
+        self,
+        org_id=ORG_ID,
+        filename="logo.png",
+        content=None,
+        content_type="image/png",
+    ):
+        return self.client.post(
+            f"/orgs/{org_id}/avatar",
+            files={"file": (filename, content or self.PNG_BYTES, content_type)},
+        )
+
+    def test_admin_upload_persists_and_returns_avatar_url(self):
+        from backend.api.features.orgs.model import OrgResponse
+
+        expected_url = self.mock_upload.return_value
+        self.mock_db.update_org = AsyncMock(
+            return_value=OrgResponse(
+                id=ORG_ID,
+                name="Acme",
+                slug="acme",
+                avatar_url=expected_url,
+                description=None,
+                is_personal=False,
+                member_count=1,
+                created_at=FIXED_NOW,
+            )
+        )
+        self._authenticate_as(_owner_ctx())
+
+        resp = self._post_avatar()
+
+        assert resp.status_code == 200
+        assert resp.json()["avatar_url"] == expected_url
+
+        # Storage path is scoped to the verified org id server-side
+        upload_kwargs = self.mock_upload.call_args.kwargs
+        assert upload_kwargs["organization_id"] == ORG_ID
+        assert upload_kwargs["user_id"] == USER_ID
+
+        # URL persisted on the org via the structured update model
+        org_id_arg, update_data = self.mock_db.update_org.call_args.args
+        assert org_id_arg == ORG_ID
+        assert update_data.avatar_url == expected_url
+
+    def test_an_avatar_over_5_mb_is_refused_before_it_is_stored(self):
+        self._authenticate_as(_owner_ctx())
+
+        resp = self._post_avatar(content=self.PNG_BYTES + b"\x00" * (5 * 1024 * 1024))
+
+        assert resp.status_code == 413
+        self.mock_upload.assert_not_awaited()
+
+    def test_plain_member_upload_returns_403(self):
+        self._authenticate_as(_member_ctx())
+
+        resp = self._post_avatar()
+
+        assert resp.status_code == 403
+        assert "Missing org permission" in resp.json()["detail"]
+        self.mock_upload.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "live_ctx, detail",
+        [
+            (None, "Organization access was revoked"),
+            (_member_ctx(user_id=USER_ID), ORG_ROLE_REFUSAL),
+        ],
+        ids=["membership-gone", "role-lacks-it"],
+    )
+    def test_an_upload_refused_live_says_whether_access_or_the_role_refused(
+        self, live_ctx, detail
+    ):
+        """The request's own check passed as the owner; by the live check
+        they have left, or are a plain member now, and are told which."""
+        self._authenticate_as(_owner_ctx())
+        self._live_context_is(live_ctx)
+
+        resp = self._post_avatar()
+
+        assert (resp.status_code, resp.json()["detail"]) == (403, detail)
+        self.mock_upload.assert_not_called()
+
+    def test_upload_targeting_org_outside_context_returns_403(self):
+        """Admin of org-other cannot upload an avatar for ORG_ID via the path."""
+        self._authenticate_as(_owner_ctx(org_id="org-other"))
+
+        resp = self._post_avatar(org_id=ORG_ID)
+
+        assert resp.status_code == 403
+        assert "Not a member" in resp.json()["detail"]
+        self.mock_upload.assert_not_called()
+
+    def test_non_image_content_type_returns_400(self):
+        self._authenticate_as(_owner_ctx())
+
+        resp = self._post_avatar(
+            filename="notes.txt", content=b"hello", content_type="text/plain"
+        )
+
+        assert resp.status_code == 400
+        assert "must be an image" in resp.json()["detail"]
+        self.mock_upload.assert_not_called()
+
+    def test_image_content_type_with_disallowed_extension_returns_400(self):
+        """image/* content type with an extension outside the allowlist (e.g.
+        .svg) is rejected before any storage call."""
+        self._authenticate_as(_owner_ctx())
+
+        resp = self._post_avatar(filename="sneaky.svg")
+
+        assert resp.status_code == 400
+        assert "extension" in resp.json()["detail"]
+        self.mock_upload.assert_not_called()
+
+    def test_image_content_type_must_match_extension(self):
+        self._authenticate_as(_owner_ctx())
+
+        resp = self._post_avatar(filename="logo.png", content_type="image/jpeg")
+
+        assert resp.status_code == 400
+        assert "does not match" in resp.json()["detail"]
+        self.mock_upload.assert_not_called()
+
+    def test_oversized_upload_returns_400_and_persists_nothing(self):
+        from backend.api.features.store import exceptions as store_exceptions
+
+        self.mock_upload.side_effect = store_exceptions.FileSizeTooLargeError(
+            "File too large. Maximum size is 50MB"
+        )
+        self._authenticate_as(_owner_ctx())
+
+        resp = self._post_avatar()
+
+        assert resp.status_code == 400
+        assert "too large" in resp.json()["detail"].lower()
+        self.mock_db.update_org.assert_not_called()
+
+    def test_org_response_carries_avatar_url(self):
+        from backend.api.features.orgs.model import OrgResponse
+
+        org = _make_org(avatarUrl="https://cdn.example.com/logo.png")
+
+        model = OrgResponse.from_db(org, member_count=3)
+
+        assert model.avatar_url == "https://cdn.example.com/logo.png"
+
+    def test_member_can_read_local_avatar(self, tmp_path, mocker):
+        avatar = tmp_path / "orgs" / ORG_ID / "images" / "avatar.png"
+        avatar.parent.mkdir(parents=True)
+        avatar.write_bytes(self.PNG_BYTES)
+        mocker.patch(
+            "backend.api.features.orgs.routes.store_media.get_local_media_root",
+            return_value=str(tmp_path),
+        )
+        self._authenticate_user()
+
+        resp = self.client.get(f"/orgs/{ORG_ID}/avatar/avatar.png")
+
+        assert resp.status_code == 200
+        assert resp.content == self.PNG_BYTES
+        assert resp.headers["content-type"] == "image/png"
+
+    def test_non_member_cannot_read_local_avatar(self):
+        self._authenticate_as(_member_ctx(org_id="org-other"))
+
+        resp = self.client.get(f"/orgs/{ORG_ID}/avatar/avatar.png")
+
+        assert resp.status_code == 403
+
+    def test_unauthenticated_user_cannot_read_local_avatar(self):
+        resp = self.client.get(f"/orgs/{ORG_ID}/avatar/avatar.png")
+
+        assert resp.status_code == 401
+
+    def test_missing_local_avatar_returns_404(self, tmp_path, mocker):
+        mocker.patch(
+            "backend.api.features.orgs.routes.store_media.get_local_media_root",
+            return_value=str(tmp_path),
+        )
+        self._authenticate_user()
+
+        resp = self.client.get(f"/orgs/{ORG_ID}/avatar/missing.png")
+
+        assert resp.status_code == 404
+
+    def test_disallowed_local_avatar_extension_returns_404(self):
+        self.mock_db.is_org_member = AsyncMock(return_value=True)
+        self._authenticate_user()
+
+        resp = self.client.get(f"/orgs/{ORG_ID}/avatar/avatar.svg")
+
+        assert resp.status_code == 404
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # 2. WORKSPACE CRUD (team_db.py)
@@ -900,6 +1486,7 @@ class TestWorkspaceDbCreate:
     @pytest.fixture(autouse=True)
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
+        _configure_mock_client_tx(self.prisma)
         self.prisma.execute_raw = AsyncMock()
         self.prisma.team.count = AsyncMock(return_value=0)
         mocker.patch("backend.api.features.orgs.team_db.prisma", self.prisma)
@@ -913,13 +1500,20 @@ class TestWorkspaceDbCreate:
         from backend.api.features.orgs.team_db import create_team
 
         ws = _make_workspace(id="ws-new", isDefault=False)
+        self.prisma.execute_raw = AsyncMock(return_value=1)
+        self.prisma.orgmember.find_first = AsyncMock(return_value=_make_member())
         self.prisma.team.create = AsyncMock(return_value=ws)
-        self.prisma.teammember.create = AsyncMock()
+        self.prisma.teammember.create = AsyncMock(
+            return_value=_make_ws_member(workspaceId="ws-new", isAdmin=True)
+        )
 
         result = await create_team(org_id=ORG_ID, name="Dev", user_id=USER_ID)
 
         assert result.name == "Default"  # from mock
         assert result.member_count == 1
+        # The creator's answer is the team as their list shows it.
+        assert (result.is_member, result.is_team_admin) == (True, True)
+        assert result.last_used_at == FIXED_NOW
 
         # Verify creator is marked as admin
         wsm_data = self.prisma.teammember.create.call_args[1]["data"]
@@ -927,25 +1521,47 @@ class TestWorkspaceDbCreate:
         assert wsm_data["userId"] == USER_ID
         assert wsm_data["status"] == "ACTIVE"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["Finance", "General"])
+    async def test_a_billing_manager_may_not_create_a_team(self, name: str):
+        """Refused for want of the permission, before any word on the name: a
+        team called General too."""
+        from backend.api.features.orgs.team_db import create_team
+
+        self.prisma.orgmember.find_first = AsyncMock(
+            return_value=_make_member(isBillingManager=True)
+        )
+        self.prisma.team.create = AsyncMock()
+
+        with pytest.raises(
+            NotAuthorizedError, match="^Team creation access was revoked$"
+        ):
+            await create_team(
+                org_id=ORG_ID,
+                name=name,
+                user_id=USER_ID,
+                require_live_permission=True,
+            )
+
+        self.prisma.team.create.assert_not_awaited()
+
 
 class TestWorkspaceDbJoinLeave:
     @pytest.fixture(autouse=True)
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
+        _configure_mock_client_tx(self.prisma)
         self.prisma.execute_raw = AsyncMock()
         self.prisma.teammember.find_unique = AsyncMock(return_value=None)
         self.prisma.apikey.update_many = AsyncMock(return_value=0)
         mocker.patch("backend.api.features.orgs.team_db.prisma", self.prisma)
-        mocker.patch(
-            "backend.api.features.orgs.team_db.transaction",
-            _fake_transaction(self.prisma),
-        )
+        _configure_team_removal_mocks(mocker, self.prisma)
 
     @pytest.mark.asyncio
     async def test_join_open_workspace_success(self):
         from backend.api.features.orgs.team_db import join_team
 
-        open_ws = _make_workspace(joinPolicy="OPEN")
+        open_ws = _make_workspace(joinPolicy="OPEN", isDefault=False)
         self.prisma.team.find_unique = AsyncMock(return_value=open_ws)
         # User is an org member
         self.prisma.orgmember.find_unique = AsyncMock(
@@ -953,6 +1569,9 @@ class TestWorkspaceDbJoinLeave:
         )
         self.prisma.teammember.find_unique = AsyncMock(return_value=None)
         self.prisma.teammember.create = AsyncMock()
+        _answer_writes_as_the_list(
+            self.prisma, _make_ws_member(userId=OTHER_USER_ID), member_count=2
+        )
 
         result = await join_team(WS_ID, OTHER_USER_ID, ORG_ID)
 
@@ -960,6 +1579,9 @@ class TestWorkspaceDbJoinLeave:
         self.prisma.teammember.create.assert_called_once()
         create_data = self.prisma.teammember.create.call_args[1]["data"]
         assert create_data["userId"] == OTHER_USER_ID
+        # The joiner's answer is the team as their list shows it.
+        assert (result.is_member, result.member_count) == (True, 2)
+        assert result.last_used_at == FIXED_NOW
 
     @pytest.mark.asyncio
     async def test_join_open_workspace_already_member_is_idempotent(self):
@@ -972,6 +1594,7 @@ class TestWorkspaceDbJoinLeave:
             return_value=_make_member(userId=USER_ID)
         )
         self.prisma.teammember.find_unique = AsyncMock(return_value=_make_ws_member())
+        _answer_writes_as_the_list(self.prisma, _make_ws_member())
 
         await join_team(WS_ID, USER_ID, ORG_ID)
 
@@ -1000,39 +1623,56 @@ class TestWorkspaceDbJoinLeave:
 
     @pytest.mark.asyncio
     async def test_leave_default_workspace_raises(self):
-        from backend.api.features.orgs.team_db import leave_team
+        from backend.api.features.orgs.member_removal import leave_team
 
         default_ws = _make_workspace(isDefault=True)
         self.prisma.team.find_unique = AsyncMock(return_value=default_ws)
+        self.prisma.organization.find_unique = AsyncMock(
+            return_value=MagicMock(isPersonal=False)
+        )
 
-        with pytest.raises(ValueError, match="Cannot leave the default"):
-            await leave_team(WS_ID, USER_ID)
+        with pytest.raises(ValueError, match="Leave the organization instead"):
+            await leave_team(WS_ID, USER_ID, ORG_ID)
 
     @pytest.mark.asyncio
     async def test_leave_non_default_workspace_success(self):
-        from backend.api.features.orgs.team_db import leave_team
+        from backend.api.features.orgs.member_removal import leave_team
 
         ws = _make_workspace(isDefault=False)
         self.prisma.team.find_unique = AsyncMock(return_value=ws)
-        self.prisma.teammember.delete_many = AsyncMock()
+        member = _make_ws_member(userId=USER_ID)
+        suspended = _make_ws_member(userId=USER_ID, status="SUSPENDED")
+        self.prisma.teammember.find_unique = AsyncMock(side_effect=[member, suspended])
 
-        await leave_team(WS_ID, USER_ID)
+        await leave_team(WS_ID, USER_ID, ORG_ID)
 
-        self.prisma.teammember.delete_many.assert_called_once()
-        revoked = self.prisma.apikey.update_many.await_args.kwargs
-        assert revoked["where"] == {
-            "userId": USER_ID,
-            "teamIdRestriction": WS_ID,
-            "status": {"not": APIKeyStatus.REVOKED},
-        }
+        self.prisma.teammember.delete.assert_awaited_once()
 
 
 class TestWorkspaceDbDelete:
+    # What removing a Team row deletes through its foreign keys.
+    CASCADED = ("TeamMember", "TeamInvite", "APIKey", "IntegrationCredential")
+
     @pytest.fixture(autouse=True)
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
         self.prisma.apikey.update_many = AsyncMock(return_value=0)
         mocker.patch("backend.api.features.orgs.team_db.prisma", self.prisma)
+        tx = MagicMock()
+        tx.__aenter__ = AsyncMock(return_value=self.prisma)
+        tx.__aexit__ = AsyncMock(return_value=False)
+        self.prisma.tx.return_value = tx
+        self.prisma.execute_raw = AsyncMock(return_value=1)
+        for name in (
+            "teammember",
+            "teaminvite",
+            "apikey",
+            "integrationcredential",
+            "expertcredential",
+        ):
+            getattr(self.prisma, name).delete_many = AsyncMock(return_value=0)
+        self.prisma.apikey.update_many = AsyncMock(return_value=0)
+        self.prisma.teammember.find_many = AsyncMock(return_value=[])
 
     @pytest.mark.asyncio
     async def test_delete_default_workspace_raises(self):
@@ -1045,21 +1685,62 @@ class TestWorkspaceDbDelete:
             await delete_team(WS_ID)
 
     @pytest.mark.asyncio
-    async def test_delete_non_default_workspace_success(self):
+    async def test_delete_archives_the_workspace(self):
         from backend.api.features.orgs.team_db import delete_team
 
-        ws = _make_workspace(isDefault=False)
+        ws = _make_workspace(name="Research", isDefault=False)
         self.prisma.team.find_unique = AsyncMock(return_value=ws)
-        self.prisma.team.delete = AsyncMock()
+        self.prisma.team.update = AsyncMock()
+        self.prisma.expert.find_many = AsyncMock(return_value=[])
 
         await delete_team(WS_ID)
 
-        self.prisma.team.delete.assert_called_once_with(where={"id": WS_ID})
-        revoked = self.prisma.apikey.update_many.await_args.kwargs
-        assert revoked["where"] == {
-            "teamIdRestriction": WS_ID,
-            "status": {"not": APIKeyStatus.REVOKED},
+        self.prisma.team.update.assert_awaited_once()
+        update = self.prisma.team.update.await_args.kwargs
+        assert update["where"] == {"id": WS_ID}
+        assert update["data"]["archivedAt"] is not None
+        assert update["data"]["slug"] is None
+
+    def test_the_archive_removes_every_cascade_of_a_delete(self):
+        schema = (Path(__file__).parents[4] / "schema.prisma").read_text()
+        cascading = {
+            model
+            for model, body in re.findall(
+                r"^model (\w+) \{(.*?)^\}", schema, re.M | re.S
+            )
+            if re.search(
+                r"^\s*\w+\s+Team\??\s+@relation\([^)]*onDelete: Cascade", body, re.M
+            )
         }
+
+        assert cascading == set(self.CASCADED)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "call, error",
+        [
+            (lambda db: db.get_team(WS_ID, expected_org_id=ORG_ID), NotFoundError),
+            (lambda db: db.delete_team(WS_ID), NotFoundError),
+            (lambda db: db.join_team(WS_ID, OTHER_USER_ID, ORG_ID), NotFoundError),
+            (
+                lambda db: member_removal.leave_team(WS_ID, OTHER_USER_ID),
+                NotFoundError,
+            ),
+            (lambda db: db.add_team_member(WS_ID, OTHER_USER_ID, ORG_ID), ValueError),
+        ],
+    )
+    async def test_a_deleted_workspace_is_not_found(self, call, error):
+        from backend.api.features.orgs import team_db
+
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(isDefault=False, archivedAt=FIXED_NOW)
+        )
+
+        with pytest.raises(error):
+            await call(team_db)
+
+        self.prisma.teammember.create.assert_not_called()
+        self.prisma.team.update.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_delete_team_not_found_raises(self):
@@ -1114,18 +1795,30 @@ class TestWorkspaceDbMembers:
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
         mocker.patch("backend.api.features.orgs.team_db.prisma", self.prisma)
+        tx = MagicMock()
+        tx.__aenter__ = AsyncMock(return_value=self.prisma)
+        tx.__aexit__ = AsyncMock(return_value=False)
+        self.prisma.tx.return_value = tx
+        _configure_membership_lock(mocker)
+        mocker.patch(
+            "backend.api.features.orgs.team_db.execute_raw_with_schema",
+            new_callable=AsyncMock,
+            return_value=1,
+        )
 
     @pytest.mark.asyncio
     async def test_add_team_member_requires_org_membership(self):
         from backend.api.features.orgs.team_db import add_team_member
 
-        # Workspace belongs to the org
+        # An ordinary team in the org: nobody is added to the default one
         self.prisma.team.find_unique = AsyncMock(
-            return_value=_make_workspace(orgId=ORG_ID)
+            return_value=_make_workspace(orgId=ORG_ID, isDefault=False)
         )
         self.prisma.orgmember.find_unique = AsyncMock(return_value=None)
 
-        with pytest.raises(ValueError, match="not a member of the organization"):
+        with pytest.raises(
+            ValueError, match="not an active member of the organization"
+        ):
             await add_team_member(
                 ws_id=WS_ID,
                 user_id="outsider",
@@ -1136,9 +1829,9 @@ class TestWorkspaceDbMembers:
     async def test_add_team_member_success(self):
         from backend.api.features.orgs.team_db import add_team_member
 
-        # Workspace belongs to the org
+        # An ordinary team in the org: nobody is added to the default one
         self.prisma.team.find_unique = AsyncMock(
-            return_value=_make_workspace(orgId=ORG_ID)
+            return_value=_make_workspace(orgId=ORG_ID, isDefault=False)
         )
         org_mem = _make_member(userId=OTHER_USER_ID)
         self.prisma.orgmember.find_unique = AsyncMock(return_value=org_mem)
@@ -1204,6 +1897,32 @@ class TestWorkspaceRoutes:
 
         assert exc_info.value.status_code == 403
 
+    @pytest.mark.asyncio
+    async def test_billing_manager_can_list_visible_teams(self, mocker):
+        from backend.api.features.orgs import team_routes
+
+        ctx = _billing_ctx()
+
+        @asynccontextmanager
+        async def live_context(*_args, **_kwargs):
+            yield ctx
+
+        mocker.patch.object(team_routes, "live_org_context_barrier", live_context)
+        list_visible = mocker.patch.object(
+            team_routes.team_db,
+            "list_teams",
+            new_callable=AsyncMock,
+            return_value=[],
+        )
+
+        assert await team_routes.list_teams(ORG_ID, ctx) == []
+        list_visible.assert_awaited_once_with(
+            ORG_ID,
+            ctx.user_id,
+            can_manage_workspaces=False,
+            detail_for=None,
+        )
+
     def test_list_team_members_requires_org_membership(self, mocker):
         """list_members raises 403 when ctx.org_id != path org_id."""
         from backend.api.features.orgs.team_routes import list_members
@@ -1253,6 +1972,130 @@ class TestWorkspaceRoutes:
         assert exc_info.value.status_code == 403
 
 
+class TestWorkspaceRouteValueErrorsBecome400:
+    """team_db raises ValueError for user-triggerable rejections; the mutating
+    route handlers must surface those as HTTP 400s carrying the db-layer message
+    as the detail, not as generic 500s. Handlers are called directly (matching
+    TestWorkspaceRoutes) so the route-level translation is exercised without
+    fighting nested FastAPI Security dependency overrides."""
+
+    @pytest.fixture(autouse=True)
+    def _mock_prisma(self, mocker):
+        self.prisma = MagicMock()
+        mocker.patch("backend.api.features.orgs.team_db.prisma", self.prisma)
+        _configure_team_removal_mocks(mocker, self.prisma)
+
+    @pytest.mark.asyncio
+    async def test_delete_default_team_returns_400_with_detail(self):
+        from backend.api.features.orgs.team_routes import delete_team
+
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(isDefault=True, orgId=ORG_ID)
+        )
+        ctx = _owner_ctx(org_id=ORG_ID)
+
+        with pytest.raises(fastapi.HTTPException) as exc_info:
+            await delete_team(org_id=ORG_ID, ws_id=WS_ID, ctx=ctx)
+
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.detail == "Cannot delete the default workspace"
+
+    @pytest.mark.asyncio
+    async def test_update_default_team_join_policy_returns_400(self):
+        from backend.api.features.orgs.team_model import UpdateTeamRequest
+        from backend.api.features.orgs.team_routes import update_team
+
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(isDefault=True, orgId=ORG_ID)
+        )
+        ctx = _owner_ctx(org_id=ORG_ID)
+        request = UpdateTeamRequest(join_policy="PRIVATE")
+
+        with pytest.raises(fastapi.HTTPException) as exc_info:
+            await update_team(org_id=ORG_ID, ws_id=WS_ID, request=request, ctx=ctx)
+
+        assert exc_info.value.status_code == 400
+        assert (
+            exc_info.value.detail == "Cannot change the default workspace's join policy"
+        )
+
+    @pytest.mark.asyncio
+    async def test_remove_last_team_admin_returns_400(self):
+        from backend.api.features.orgs.team_routes import remove_member
+
+        # An ordinary team: nobody is removed from the default one at all.
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(orgId=ORG_ID, isDefault=False)
+        )
+        self.prisma.teammember.find_unique = AsyncMock(
+            return_value=_make_ws_member(userId=OTHER_USER_ID, isAdmin=True)
+        )
+        self.prisma.teammember.count = AsyncMock(return_value=1)
+        ctx = _owner_ctx(org_id=ORG_ID)
+
+        with pytest.raises(fastapi.HTTPException) as exc_info:
+            await remove_member(org_id=ORG_ID, ws_id=WS_ID, uid=OTHER_USER_ID, ctx=ctx)
+
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.detail.startswith("Cannot remove the team's last admin")
+
+    @pytest.mark.asyncio
+    async def test_leave_default_team_returns_400(self):
+        from backend.api.features.orgs.team_routes import leave_team
+
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(isDefault=True, orgId=ORG_ID)
+        )
+        self.prisma.organization.find_unique = AsyncMock(
+            return_value=MagicMock(isPersonal=False)
+        )
+        ctx = _owner_ctx(org_id=ORG_ID)
+
+        with pytest.raises(fastapi.HTTPException) as exc_info:
+            await leave_team(org_id=ORG_ID, ws_id=WS_ID, ctx=ctx)
+
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.detail == (
+            "Everyone in the organization is in Default, so it can't be left on "
+            "its own. Leave the organization instead."
+        )
+
+    @pytest.mark.asyncio
+    async def test_self_join_private_team_returns_400(self):
+        from backend.api.features.orgs.team_routes import join_team
+
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(joinPolicy="PRIVATE", orgId=ORG_ID)
+        )
+        ctx = _member_ctx(org_id=ORG_ID)
+
+        with pytest.raises(fastapi.HTTPException) as exc_info:
+            await join_team(org_id=ORG_ID, ws_id=WS_ID, ctx=ctx)
+
+        assert exc_info.value.status_code == 400
+        assert exc_info.value.detail == (
+            "Cannot self-join a PRIVATE workspace. Request an invite."
+        )
+
+    @pytest.mark.asyncio
+    async def test_add_non_org_member_returns_400(self):
+        from backend.api.features.orgs.team_model import AddTeamMemberRequest
+        from backend.api.features.orgs.team_routes import add_member
+
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(orgId=ORG_ID, isDefault=False)
+        )
+        self.prisma.orgmember.find_unique = AsyncMock(return_value=None)
+        ctx = _owner_ctx(org_id=ORG_ID)
+        request = AddTeamMemberRequest(user_id="outsider")
+
+        with pytest.raises(fastapi.HTTPException) as exc_info:
+            await add_member(org_id=ORG_ID, ws_id=WS_ID, request=request, ctx=ctx)
+
+        assert exc_info.value.status_code == 400
+        assert "not an active member of the organization" in exc_info.value.detail
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # 3. INVITATION (invitation_routes.py)
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1264,14 +2107,36 @@ class TestInvitationAcceptance:
     @pytest.fixture(autouse=True)
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
+        self.prisma.orgmember.find_unique = AsyncMock(return_value=None)
+        self.prisma.orgmember.find_first = AsyncMock(
+            return_value=_make_member(isOwner=True)
+        )
+        # Accepting counts the account's other memberships first.
         self.prisma.execute_raw = AsyncMock()
         self.prisma.orgmember.count = AsyncMock(return_value=0)
         mocker.patch("backend.api.features.orgs.invitation_routes.prisma", self.prisma)
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
         mocker.patch(
+            "backend.api.features.orgs.invitation_routes.transaction",
+            _fake_transaction(self.prisma),
+        )
+        mocker.patch(
             "backend.api.features.orgs.db.transaction",
             _fake_transaction(self.prisma),
         )
+        mocker.patch(
+            "backend.api.features.orgs.invitation_routes.execute_raw_with_schema",
+            new_callable=AsyncMock,
+            return_value=1,
+        )
+        # An admin or billing invitation takes an account that has proved its
+        # address (`owner_only_roles_db_test.py` runs that check for real).
+        mocker.patch(
+            "backend.api.features.orgs.invitation_routes.has_proven_email",
+            new_callable=AsyncMock,
+            return_value=True,
+        )
+        _configure_membership_lock(mocker)
 
     def _make_invitation(
         self,
@@ -1286,6 +2151,7 @@ class TestInvitationAcceptance:
         isBillingManager=False,
         teamIds=None,
         orgDeletedAt=None,
+        orgIsPersonal=False,
     ):
         inv = MagicMock()
         inv.id = "inv-1"
@@ -1300,7 +2166,7 @@ class TestInvitationAcceptance:
         inv.createdAt = FIXED_NOW
         inv.invitedByUserId = USER_ID
         inv.teamIds = teamIds or []
-        inv.Org = _make_org(id=orgId, deletedAt=orgDeletedAt)
+        inv.Org = _make_org(id=orgId, deletedAt=orgDeletedAt, isPersonal=orgIsPersonal)
         return inv
 
     @pytest.fixture
@@ -1325,12 +2191,13 @@ class TestInvitationAcceptance:
         accepting_user = MagicMock(id=test_user_id, email="test@example.com")
         self.prisma.user.find_unique = AsyncMock(return_value=accepting_user)
 
-        # Mock add_org_member chain
-        new_member = _make_member(userId=test_user_id)
-        self.prisma.organization.find_first = AsyncMock(return_value=None)
-        self.prisma.orgmember.create = AsyncMock(return_value=new_member)
-        self.prisma.team.find_first = AsyncMock(return_value=None)
-        self.prisma.orginvitation.update = AsyncMock()
+        self.prisma.organization.find_first = AsyncMock(
+            return_value=_make_org(isPersonal=False)
+        )
+        self.prisma.team.find_many = AsyncMock(return_value=[])
+        self.prisma.orginvitation.update_many = AsyncMock(return_value=1)
+        self.prisma.orgmember.upsert = AsyncMock(return_value=MagicMock())
+        self.prisma.teammember.upsert = AsyncMock(return_value=MagicMock())
 
         resp = client.post("/invitations/tok-abc/accept")
 
@@ -1339,16 +2206,49 @@ class TestInvitationAcceptance:
         assert data["orgId"] == ORG_ID
         assert "accepted" in data["message"].lower()
 
-    @pytest.mark.asyncio
-    async def test_accept_invitation_into_a_personal_org_raises_value_error(
-        self, test_user_id
+    def test_accept_billing_invitation_marks_workspace_billing_only(
+        self, _app_and_client, test_user_id
     ):
-        """Accepting is what creates the OrgMember row, so the personal-org
-        guard has to cover it."""
-        from backend.api.features.orgs.invitation_routes import accept_invitation
+        _, client = _app_and_client
+        invitation = self._make_invitation(
+            email="test@example.com",
+            isBillingManager=True,
+            teamIds=["team-1"],
+        )
+        self.prisma.orginvitation.find_unique = AsyncMock(return_value=invitation)
+        self.prisma.user.find_unique = AsyncMock(
+            return_value=MagicMock(id=test_user_id, email="test@example.com")
+        )
+        self.prisma.organization.find_first = AsyncMock(
+            return_value=_make_org(isPersonal=False)
+        )
+        # An invited team, not the default one, so it takes the invitation's
+        # roles; only the default team takes the organization's (`general_team`).
+        self.prisma.team.find_many = AsyncMock(
+            return_value=[MagicMock(id="team-1", isDefault=False)]
+        )
+        self.prisma.orginvitation.update_many = AsyncMock(return_value=1)
+        self.prisma.orgmember.upsert = AsyncMock(return_value=MagicMock())
+        self.prisma.teammember.upsert = AsyncMock(return_value=MagicMock())
 
+        response = client.post("/invitations/tok-abc/accept")
+
+        assert response.status_code == 200
+        data = self.prisma.teammember.upsert.call_args.kwargs["data"]
+        assert data["create"]["isBillingManager"] is True
+        assert data["update"]["isBillingManager"] is True
+
+    def test_accept_invitation_into_a_personal_org_is_refused_and_kept(
+        self, _app_and_client, test_user_id
+    ):
+        """An invitation created before invitations into a personal org were
+        refused stays pending: it can be accepted if the owner converts the
+        org to a team."""
+        _, client = _app_and_client
         self.prisma.orginvitation.find_unique = AsyncMock(
-            return_value=self._make_invitation(email="test@example.com")
+            return_value=self._make_invitation(
+                email="test@example.com", orgIsPersonal=True
+            )
         )
         self.prisma.user.find_unique = AsyncMock(
             return_value=MagicMock(id=test_user_id, email="test@example.com")
@@ -1356,16 +2256,15 @@ class TestInvitationAcceptance:
         self.prisma.organization.find_first = AsyncMock(
             return_value=_make_org(isPersonal=True)
         )
-        self.prisma.orgmember.create = AsyncMock(
-            return_value=_make_member(userId=test_user_id)
-        )
-        self.prisma.team.find_first = AsyncMock(return_value=None)
+        self.prisma.orgmember.create = AsyncMock()
         self.prisma.orginvitation.update = AsyncMock()
 
-        with pytest.raises(ValueError, match="Cannot add a member to a personal"):
-            await accept_invitation("tok-abc", user_id=test_user_id)
+        resp = client.post("/invitations/tok-abc/accept")
 
+        assert resp.status_code == 409
+        assert "team organization" in resp.json()["detail"]
         self.prisma.orgmember.create.assert_not_called()
+        self.prisma.orginvitation.update.assert_not_called()
 
     def test_accept_expired_invitation_raises(self, _app_and_client):
         _, client = _app_and_client
@@ -1425,6 +2324,29 @@ class TestInvitationAcceptance:
         assert resp.status_code == 403
         assert "different email" in resp.json()["detail"].lower()
 
+    def test_accept_rejects_token_rotated_after_lookup(
+        self, _app_and_client, test_user_id
+    ):
+        _, client = _app_and_client
+        invitation = self._make_invitation(email="test@example.com")
+        self.prisma.orginvitation.find_unique = AsyncMock(return_value=invitation)
+        self.prisma.user.find_unique = AsyncMock(
+            return_value=MagicMock(id=test_user_id, email="test@example.com")
+        )
+        self.prisma.organization.find_first = AsyncMock(
+            return_value=_make_org(isPersonal=False)
+        )
+        self.prisma.team.find_many = AsyncMock(return_value=[])
+        self.prisma.orginvitation.update_many = AsyncMock(return_value=0)
+        self.prisma.orgmember.upsert = AsyncMock()
+
+        resp = client.post("/invitations/tok-abc/accept")
+
+        assert resp.status_code == 409
+        claim_where = self.prisma.orginvitation.update_many.call_args.kwargs["where"]
+        assert claim_where["token"] == "tok-abc"
+        self.prisma.orgmember.upsert.assert_not_awaited()
+
     def test_accept_invitation_not_found_raises_error(self, _app_and_client):
         """When invitation is not found, NotFoundError is raised.  TestClient
         propagates unhandled exceptions, so we catch it directly."""
@@ -1463,16 +2385,18 @@ class TestInvitationAcceptance:
         self.prisma.orginvitation.update.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_accept_invitation_skips_an_archived_team(self, mocker, test_user_id):
+    async def test_accept_invitation_skips_an_archived_team(self, test_user_id):
         from backend.api.features.orgs.invitation_routes import accept_invitation
 
         teams = {"team-live": None, "team-archived": FIXED_NOW}
 
         async def find_teams(where):
+            # The default team, plus each invited team the archive filter keeps.
+            invited = where["OR"][1]["id"]["in"]
             return [
                 MagicMock(id=team_id)
                 for team_id, archived_at in teams.items()
-                if team_id in where["id"]["in"]
+                if team_id in invited
                 and (archived_at is None or "archivedAt" not in where)
             ]
 
@@ -1484,21 +2408,48 @@ class TestInvitationAcceptance:
         self.prisma.user.find_unique = AsyncMock(
             return_value=MagicMock(id=test_user_id, email="test@example.com")
         )
+        self.prisma.organization.find_first = AsyncMock(
+            return_value=_make_org(isPersonal=False)
+        )
         self.prisma.team.find_many = find_teams
-        self.prisma.orginvitation.update = AsyncMock()
-        mocker.patch(
-            "backend.api.features.orgs.invitation_routes.org_db.add_org_member",
-            AsyncMock(),
-        )
-        add_team_member = mocker.patch(
-            "backend.api.features.orgs.team_db.add_team_member", AsyncMock()
-        )
+        self.prisma.orginvitation.update_many = AsyncMock(return_value=1)
+        self.prisma.orgmember.upsert = AsyncMock()
+        self.prisma.teammember.upsert = AsyncMock()
 
         await accept_invitation("tok-abc", user_id=test_user_id)
 
-        assert [c.kwargs["ws_id"] for c in add_team_member.await_args_list] == [
-            "team-live"
+        self.prisma.orgmember.upsert.assert_awaited_once()
+        joined = [
+            c.kwargs["where"]["teamId_userId"]["teamId"]
+            for c in self.prisma.teammember.upsert.await_args_list
         ]
+        assert joined == ["team-live"]
+
+    @pytest.mark.asyncio
+    async def test_accepting_at_the_org_bound_is_refused(self, test_user_id):
+        """Joining through an invitation counts like creating an org."""
+        from backend.api.features.orgs.db import MAX_ORGS_PER_USER
+        from backend.api.features.orgs.invitation_routes import accept_invitation
+
+        self.prisma.orginvitation.find_unique = AsyncMock(
+            return_value=self._make_invitation(email="test@example.com")
+        )
+        self.prisma.user.find_unique = AsyncMock(
+            return_value=MagicMock(id=test_user_id, email="test@example.com")
+        )
+        self.prisma.orgmember.count = AsyncMock(return_value=MAX_ORGS_PER_USER)
+        self.prisma.orgmember.upsert = AsyncMock()
+        self.prisma.orginvitation.update_many = AsyncMock(return_value=1)
+
+        with pytest.raises(ValueError, match="at most 50 organizations"):
+            await accept_invitation("tok-abc", user_id=test_user_id)
+
+        self.prisma.orgmember.upsert.assert_not_awaited()
+        self.prisma.orginvitation.update_many.assert_not_awaited()
+        # The org being joined isn't counted, so a repeat accept stays the
+        # "already a member" it always was.
+        where = self.prisma.orgmember.count.await_args.kwargs["where"]
+        assert where["orgId"] == {"not": ORG_ID}
 
     @pytest.mark.asyncio
     async def test_decline_invitation_to_a_deleted_org_is_not_found(self, test_user_id):
@@ -1524,7 +2475,7 @@ class TestInvitationAcceptance:
 
         invitation = self._make_invitation(email="test@example.com")
         self.prisma.orginvitation.find_unique = AsyncMock(return_value=invitation)
-        self.prisma.orginvitation.update = AsyncMock()
+        self.prisma.orginvitation.update_many = AsyncMock(return_value=1)
         # decline now checks user email matches invitation
         user = MagicMock(id="test-user-id", email="test@example.com")
         self.prisma.user.find_unique = AsyncMock(return_value=user)
@@ -1533,25 +2484,36 @@ class TestInvitationAcceptance:
 
         assert resp.status_code == 204
         # Should have set revokedAt
-        self.prisma.orginvitation.update.assert_called_once()
-        update_data = self.prisma.orginvitation.update.call_args[1]["data"]
+        self.prisma.orginvitation.update_many.assert_called_once()
+        update_data = self.prisma.orginvitation.update_many.call_args[1]["data"]
         assert "revokedAt" in update_data
 
 
 def test_an_org_member_is_added_only_by_their_own_acceptance():
-    """An admin invites; membership starts when the invitee accepts."""
+    """An admin invites; membership starts when the invitee accepts, through
+    the invitation's link or from their own list."""
     from fastapi.routing import APIRoute
 
+    from backend.api.features.orgs.invitation_routes import join_from_invitation
     from backend.api.rest_api import app
 
+    # Accepting writes the OrgMember row itself, inside its claim transaction.
+    member_writes = ("add_org_member", "orgmember.upsert", "orgmember.create")
+    assert "orgmember.upsert" in inspect.getsource(join_from_invitation)
     adders = {
         f"{method} {route.path}"
         for route in app.routes
         if isinstance(route, APIRoute)
-        and "add_org_member" in inspect.getsource(route.endpoint)
+        and any(
+            write in inspect.getsource(route.endpoint)
+            for write in (*member_writes, "join_from_invitation")
+        )
         for method in route.methods
     }
-    assert adders == {"POST /api/invitations/{token}/accept"}
+    assert adders == {
+        "POST /api/invitations/{token}/accept",
+        "POST /api/invitations/by-id/{invitation_id}/accept",
+    }
 
 
 class TestInvitationListPending:
@@ -1561,6 +2523,13 @@ class TestInvitationListPending:
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
         mocker.patch("backend.api.features.orgs.invitation_routes.prisma", self.prisma)
+        self.prisma.user.find_first = AsyncMock(return_value=None)
+        self.prisma.orgmember.find_unique = AsyncMock(return_value=None)
+        self.prisma.orginvitation.find_many = AsyncMock(return_value=[])
+        self.proven = mocker.patch(
+            "backend.api.features.orgs.invitation_routes.has_proven_email",
+            AsyncMock(return_value=True),
+        )
 
     @pytest.fixture
     def _app_and_client(self, mock_jwt_user):
@@ -1588,6 +2557,10 @@ class TestInvitationListPending:
         inv.isAdmin = False
         inv.isBillingManager = False
         inv.token = "tok-1"
+        inv.orgId = "org-1"
+        inv.Org = MagicMock()
+        inv.Org.name = "Acme Org"
+        inv.Org.slug = "acme-org"
         inv.expiresAt = datetime.now(timezone.utc) + timedelta(days=5)
         inv.createdAt = FIXED_NOW
         inv.teamIds = []
@@ -1598,7 +2571,10 @@ class TestInvitationListPending:
         assert resp.status_code == 200
         data = resp.json()
         assert len(data) == 1
-        assert data[0]["email"] == "test@example.com"
+        assert "token" not in data[0]
+        assert data[0]["org_id"] == "org-1"
+        assert data[0]["org_name"] == "Acme Org"
+        assert data[0]["org_slug"] == "acme-org"
 
     def test_list_pending_matches_the_lowercased_email_in_live_orgs(
         self, _app_and_client
@@ -1627,6 +2603,25 @@ class TestInvitationListPending:
         assert resp.status_code == 200
         assert resp.json() == []
 
+    def test_an_unproven_address_sees_no_invitations(
+        self, _app_and_client, test_user_id
+    ):
+        """Anyone can sign up with an address, and the list names each
+        invitation's organization; the emailed link still works."""
+        _, client = _app_and_client
+        self.prisma.user.find_unique = AsyncMock(
+            return_value=MagicMock(email="test@example.com")
+        )
+        self.prisma.orginvitation.find_many = AsyncMock(return_value=[MagicMock()])
+        self.proven.return_value = False
+
+        resp = client.get("/invitations/pending")
+
+        assert resp.status_code == 200
+        assert resp.json() == []
+        self.proven.assert_awaited_once_with(test_user_id, "test@example.com")
+        self.prisma.orginvitation.find_many.assert_not_awaited()
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # 4. CREDITS (org_credit.py)
@@ -1638,6 +2633,9 @@ class TestOrgCreditsSpend:
     def _mock_prisma(self, mocker):
         from backend.data import org_credit
 
+        # The org ledger is only read and written with credits on.
+        mocker.patch.object(org_credit.settings.config, "enable_credit", True)
+
         self.prisma = MagicMock()
         # These classes test the ORG-ledger path: the org must not look
         # personal (a bare MagicMock's isPersonal is truthy → the
@@ -1646,9 +2644,11 @@ class TestOrgCreditsSpend:
         non_personal.isPersonal = False
         self.prisma.organization.find_unique = AsyncMock(return_value=non_personal)
         mocker.patch("backend.data.org_credit.prisma", self.prisma)
-        org_credit._personal_org_owner.cache_clear()
-        yield
-        org_credit._personal_org_owner.cache_clear()
+        mocker.patch.object(
+            org_credit,
+            "_personal_org_owner",
+            new=AsyncMock(return_value=None),
+        )
 
     @pytest.mark.asyncio
     async def test_spend_credits_success(self):
@@ -1661,12 +2661,13 @@ class TestOrgCreditsSpend:
         remaining = await spend_org_credits(org_id=ORG_ID, user_id=USER_ID, amount=10)
 
         assert remaining == 90
-
-        # Transaction recorded with negative amount
-        tx_data = self.prisma.orgcredittransaction.create.call_args[1]["data"]
-        assert tx_data["amount"] == -10
-        assert tx_data["orgId"] == ORG_ID
-        assert tx_data["runningBalance"] == 90
+        # The debit and its row, recorded with the negative amount, are one
+        # statement.
+        statement, amount, org_id, *_ = self.prisma.query_raw.call_args.args
+        assert 'INSERT INTO "OrgCreditTransaction"' in statement
+        assert "-$1::int" in statement
+        assert (amount, org_id) == (10, ORG_ID)
+        self.prisma.orgcredittransaction.create.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_spend_credits_insufficient_balance_raises(self):
@@ -1709,8 +2710,9 @@ class TestOrgCreditsSpend:
         result = await spend_org_credits(org_id=ORG_ID, user_id=USER_ID, amount=-5)
 
         assert result == 105
-        tx_data = self.prisma.orgcredittransaction.create.call_args[1]["data"]
-        assert tx_data["amount"] == 5
+        statement, amount, *_ = self.prisma.query_raw.call_args.args
+        assert 'ON CONFLICT ("orgId")' in statement
+        assert amount == -5
 
     @pytest.mark.asyncio
     async def test_spend_credits_with_metadata_and_workspace(self):
@@ -1727,9 +2729,11 @@ class TestOrgCreditsSpend:
             metadata={"reason": "block execution"},
         )
 
-        tx_data = self.prisma.orgcredittransaction.create.call_args[1]["data"]
-        assert tx_data["teamId"] == "ws-1"
-        assert tx_data["metadata"] is not None
+        *_, team_id, metadata = self.prisma.query_raw.call_args.args
+        assert (team_id, json.loads(metadata)) == (
+            "ws-1",
+            {"reason": "block execution"},
+        )
 
     @pytest.mark.asyncio
     async def test_spend_credits_no_balance_row_returns_zero_in_error(self):
@@ -1759,9 +2763,11 @@ class TestOrgCreditsTopUp:
         non_personal.isPersonal = False
         self.prisma.organization.find_unique = AsyncMock(return_value=non_personal)
         mocker.patch("backend.data.org_credit.prisma", self.prisma)
-        org_credit._personal_org_owner.cache_clear()
-        yield
-        org_credit._personal_org_owner.cache_clear()
+        mocker.patch.object(
+            org_credit,
+            "_personal_org_owner",
+            new=AsyncMock(return_value=None),
+        )
 
     @pytest.mark.asyncio
     async def test_top_up_creates_balance_if_not_exists(self):
@@ -1819,6 +2825,9 @@ class TestOrgCreditsGet:
     def _mock_prisma(self, mocker):
         from backend.data import org_credit
 
+        # The org ledger is only read and written with credits on.
+        mocker.patch.object(org_credit.settings.config, "enable_credit", True)
+
         self.prisma = MagicMock()
         # These classes test the ORG-ledger path: the org must not look
         # personal (a bare MagicMock's isPersonal is truthy → the
@@ -1827,9 +2836,11 @@ class TestOrgCreditsGet:
         non_personal.isPersonal = False
         self.prisma.organization.find_unique = AsyncMock(return_value=non_personal)
         mocker.patch("backend.data.org_credit.prisma", self.prisma)
-        org_credit._personal_org_owner.cache_clear()
-        yield
-        org_credit._personal_org_owner.cache_clear()
+        mocker.patch.object(
+            org_credit,
+            "_personal_org_owner",
+            new=AsyncMock(return_value=None),
+        )
 
     @pytest.mark.asyncio
     async def test_get_credits_returns_balance(self):
@@ -1949,7 +2960,7 @@ class TestMigrationSlugEdgeCases:
 
     @pytest.mark.asyncio
     async def test_resolve_unique_slug_exhaustion_raises_runtime_error(self):
-        """When all 10000 suffixes are taken, RuntimeError should be raised."""
+        """When every candidate is taken, RuntimeError should be raised."""
         from backend.data.org_migration import _resolve_unique_slug
 
         # Every slug is "taken"
@@ -1957,7 +2968,7 @@ class TestMigrationSlugEdgeCases:
             return_value=MagicMock(id="taken")
         )
 
-        with pytest.raises(RuntimeError, match="10000 attempts"):
+        with pytest.raises(RuntimeError, match="after 22 attempts"):
             await _resolve_unique_slug("occupied")
 
 
@@ -1996,6 +3007,7 @@ class TestOrgDbGetOrg:
     @pytest.fixture(autouse=True)
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
+        self.prisma.orgmember.count = AsyncMock(return_value=1)
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
 
     @pytest.mark.asyncio
@@ -2019,17 +3031,19 @@ class TestOrgDbGetOrg:
         assert result.name == "Acme"
 
     @pytest.mark.asyncio
-    async def test_get_org_without_members_count_attr_returns_zero(self):
+    async def test_get_org_counts_its_active_members(self):
         from backend.api.features.orgs.db import get_org
 
-        org = _make_org()
-        # MagicMock will have Members_count as an attribute automatically,
-        # so we need to delete it to simulate the missing attribute
-        del org.Members_count
-        self.prisma.organization.find_unique = AsyncMock(return_value=org)
+        self.prisma.organization.find_unique = AsyncMock(return_value=_make_org())
+        self.prisma.orgmember.count = AsyncMock(return_value=4)
 
         result = await get_org(ORG_ID)
-        assert result.member_count == 0
+
+        assert result.member_count == 4
+        assert self.prisma.orgmember.count.await_args.kwargs["where"] == {
+            "orgId": ORG_ID,
+            "status": "ACTIVE",
+        }
 
 
 class TestOrgDbListUserOrgs:
@@ -2069,11 +3083,31 @@ class TestOrgDbListUserOrgs:
         m2 = _make_member(orgId="org-2")
         m2.Org = _make_org(id="org-2", name="Org 2", slug="org-2")
         self.prisma.orgmember.find_many = AsyncMock(return_value=[m1, m2])
+        self.prisma.orgmember.group_by = AsyncMock(
+            return_value=[{"orgId": "org-1", "_count": {"_all": 3}}]
+        )
 
         result = await list_user_orgs(USER_ID)
         assert len(result) == 2
-        assert result[0].id == "org-1"
-        assert result[1].id == "org-2"
+        assert (result[0].id, result[0].member_count) == ("org-1", 3)
+        assert (result[1].id, result[1].member_count) == ("org-2", 0)
+        # One grouped count for the whole list, not one read per organization.
+        self.prisma.orgmember.group_by.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_member_check_requires_active_non_deleted_org(self):
+        from backend.api.features.orgs.db import is_org_member
+
+        self.prisma.orgmember.find_first = AsyncMock(return_value=None)
+
+        assert await is_org_member(ORG_ID, USER_ID) is False
+        where = self.prisma.orgmember.find_first.call_args.kwargs["where"]
+        assert where == {
+            "orgId": ORG_ID,
+            "userId": USER_ID,
+            "status": "ACTIVE",
+            "Org": {"deletedAt": None},
+        }
 
 
 class TestOrgDbListMembers:
@@ -2127,6 +3161,11 @@ class TestOrgDbUpdateMemberNoop:
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
+        mocker.patch(
+            "backend.api.features.orgs.db.transaction",
+            _fake_transaction(self.prisma),
+        )
+        _configure_membership_lock(mocker)
 
     @pytest.mark.asyncio
     async def test_update_member_no_changes_skips_db_update(self):
@@ -2234,6 +3273,8 @@ class TestConversionSpawnsNewPersonalOrg:
     @pytest.fixture(autouse=True)
     def setup(self, mocker):
         self.prisma = MagicMock()
+        self.prisma.orgmember.count = AsyncMock(return_value=1)
+        _configure_mock_client_tx(self.prisma)
         self.prisma.organization.find_unique = AsyncMock(return_value=None)
         self.prisma.organization.update = AsyncMock()
         self.prisma.user.find_unique = AsyncMock(
@@ -2353,7 +3394,18 @@ class TestSoftDeleteOrg:
     @pytest.fixture(autouse=True)
     def setup(self, mocker):
         self.prisma = MagicMock()
+        self.prisma.user.find_unique = AsyncMock(return_value=None)
+        self.prisma.orginvitation.update_many = AsyncMock()
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
+        tx = MagicMock()
+        tx.__aenter__ = AsyncMock(return_value=self.prisma)
+        tx.__aexit__ = AsyncMock(return_value=False)
+        self.prisma.tx.return_value = tx
+        mocker.patch(
+            "backend.api.features.orgs.db.execute_raw_with_schema",
+            new_callable=AsyncMock,
+            return_value=1,
+        )
 
     @pytest.mark.asyncio
     async def test_delete_org_sets_deleted_at(self):
@@ -2421,17 +3473,18 @@ class TestSoftDeleteOrg:
 
 
 class TestSelfRemovalPrevention:
-    """Tests for preventing users from becoming org-less."""
+    """Who `remove_org_member` refuses: yourself, the owner, a non-member."""
 
     @pytest.fixture(autouse=True)
     def setup(self, mocker):
         self.prisma = MagicMock()
         self.prisma.apikey.update_many = AsyncMock(return_value=0)
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
+        _configure_member_removal_mocks(mocker, self.prisma)
 
     @pytest.mark.asyncio
     async def test_remove_self_blocked(self):
-        from backend.api.features.orgs.db import remove_org_member
+        from backend.api.features.orgs.member_removal import remove_org_member
 
         member = _make_member(userId=USER_ID, isOwner=False, isAdmin=True)
         self.prisma.orgmember.find_unique = AsyncMock(return_value=member)
@@ -2441,7 +3494,7 @@ class TestSelfRemovalPrevention:
 
     @pytest.mark.asyncio
     async def test_remove_member_who_would_become_orgless_blocked(self):
-        from backend.api.features.orgs.db import remove_org_member
+        from backend.api.features.orgs.member_removal import remove_org_member
 
         member = _make_member(userId=OTHER_USER_ID, isOwner=False)
         self.prisma.orgmember.find_unique = AsyncMock(return_value=member)
@@ -2453,10 +3506,13 @@ class TestSelfRemovalPrevention:
 
     @pytest.mark.asyncio
     async def test_remove_member_with_other_orgs_allowed(self):
-        from backend.api.features.orgs.db import remove_org_member
+        from backend.api.features.orgs.member_removal import remove_org_member
 
         member = _make_member(userId=OTHER_USER_ID, isOwner=False)
-        self.prisma.orgmember.find_unique = AsyncMock(return_value=member)
+        suspended = _make_member(
+            userId=OTHER_USER_ID, isOwner=False, status="SUSPENDED"
+        )
+        self.prisma.orgmember.find_unique = AsyncMock(side_effect=[member, suspended])
         # User has 1 other org membership
         self.prisma.orgmember.count = AsyncMock(return_value=1)
         self.prisma.team.find_many = AsyncMock(return_value=[])
@@ -2468,7 +3524,7 @@ class TestSelfRemovalPrevention:
 
     @pytest.mark.asyncio
     async def test_remove_owner_blocked(self):
-        from backend.api.features.orgs.db import remove_org_member
+        from backend.api.features.orgs.member_removal import remove_org_member
 
         member = _make_member(userId=USER_ID, isOwner=True)
         self.prisma.orgmember.find_unique = AsyncMock(return_value=member)
@@ -2478,12 +3534,50 @@ class TestSelfRemovalPrevention:
 
     @pytest.mark.asyncio
     async def test_remove_nonexistent_member_raises(self):
-        from backend.api.features.orgs.db import remove_org_member
+        from backend.api.features.orgs.member_removal import remove_org_member
 
         self.prisma.orgmember.find_unique = AsyncMock(return_value=None)
 
         with pytest.raises(NotFoundError):
             await remove_org_member(ORG_ID, "ghost", requesting_user_id=USER_ID)
+
+    @pytest.mark.parametrize("resource", ["userworkspacefile", "userworkspacefolder"])
+    @pytest.mark.asyncio
+    async def test_remove_member_with_workspace_storage_left_is_blocked_and_restored(
+        self, resource
+    ):
+        """What the removal clears is patched out here, so the member still
+        has storage, as one who made it meanwhile would: the last step
+        refuses, and the membership comes back."""
+        from backend.api.features.orgs.member_removal import remove_org_member
+
+        member = _make_member(userId=OTHER_USER_ID, isOwner=False)
+        suspended = _make_member(
+            userId=OTHER_USER_ID, isOwner=False, status="SUSPENDED"
+        )
+        self.prisma.orgmember.find_unique = AsyncMock(side_effect=[member, suspended])
+        self.prisma.orgmember.count = AsyncMock(return_value=1)
+        self.prisma.organization.find_first = AsyncMock(return_value=_make_org())
+        getattr(self.prisma, resource).count = AsyncMock(return_value=1)
+
+        with pytest.raises(ValueError, match="own active resources"):
+            await remove_org_member(ORG_ID, OTHER_USER_ID, requesting_user_id=USER_ID)
+
+        getattr(self.prisma, resource).count.assert_awaited_once_with(
+            where={
+                "organizationId": ORG_ID,
+                "Workspace": {"is": {"userId": OTHER_USER_ID}},
+                "isDeleted": False,
+            }
+        )
+        self.prisma.orgmember.update_many.assert_awaited_once_with(
+            where={
+                "orgId": ORG_ID,
+                "userId": OTHER_USER_ID,
+                "status": "SUSPENDED",
+            },
+            data={"status": "ACTIVE"},
+        )
 
 
 class TestDefaultWorkspaceProtection:
@@ -2492,6 +3586,7 @@ class TestDefaultWorkspaceProtection:
     @pytest.fixture(autouse=True)
     def setup(self, mocker):
         self.prisma = MagicMock()
+        _configure_mock_client_tx(self.prisma)
         mocker.patch("backend.api.features.orgs.team_db.prisma", self.prisma)
 
     @pytest.mark.asyncio
@@ -2505,15 +3600,20 @@ class TestDefaultWorkspaceProtection:
             await update_team(WS_ID, {"joinPolicy": "PRIVATE"})
 
     @pytest.mark.asyncio
-    async def test_update_default_workspace_name_allowed(self):
+    async def test_renaming_the_default_workspace_is_refused(self):
         from backend.api.features.orgs.team_db import update_team
 
-        default_ws = _make_workspace(isDefault=True)
+        default_ws = _make_workspace(isDefault=True, name="General")
         self.prisma.team.find_unique = AsyncMock(return_value=default_ws)
-        self.prisma.team.update = AsyncMock()
+        self.prisma.team.update = AsyncMock(return_value=default_ws)
+        self.prisma.organization.find_unique = AsyncMock(
+            return_value=MagicMock(isPersonal=False)
+        )
+        _answer_writes_as_the_list(self.prisma)
 
-        await update_team(WS_ID, {"name": "General"})
-        self.prisma.team.update.assert_called_once()
+        with pytest.raises(ValueError, match="its name can't be changed"):
+            await update_team(WS_ID, {"name": "Everyone"})
+        self.prisma.team.update.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_update_non_default_workspace_join_policy_allowed(self):
@@ -2524,14 +3624,47 @@ class TestDefaultWorkspaceProtection:
         self.prisma.team.find_unique = AsyncMock(
             side_effect=[non_default_ws, updated_ws]
         )
-        self.prisma.team.update = AsyncMock()
+        self.prisma.team.update = AsyncMock(return_value=updated_ws)
+        _answer_writes_as_the_list(self.prisma)
 
         await update_team("ws-other", {"joinPolicy": "PRIVATE"})
         self.prisma.team.update.assert_called_once()
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "change, answer",
+        [
+            (
+                {"name": "Ops"},
+                "Another team in this organization is already called Ops.",
+            ),
+            ({"description": "Ops work"}, None),
+        ],
+    )
+    async def test_a_unique_violation_names_the_clash_only_for_a_new_name(
+        self, change: dict[str, str | None], answer: str | None
+    ):
+        """A rename that collides with another team's name says so; a
+        violation of anything else is left as it was raised."""
+        from backend.api.features.orgs.team_db import update_team
+
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(isDefault=False, name="Design")
+        )
+        self.prisma.team.update = AsyncMock(
+            side_effect=prisma_errors.UniqueViolationError({})
+        )
+
+        with pytest.raises(
+            ValueError if answer else prisma_errors.UniqueViolationError
+        ) as raised:
+            await update_team("ws-other", change)
+        if answer:
+            assert str(raised.value) == answer
+
 
 class TestLastAdminGuard:
-    """Tests for preventing removal of the last workspace admin."""
+    """Tests for preventing removal of the team's last admin."""
 
     @pytest.fixture(autouse=True)
     def setup(self, mocker):
@@ -2539,29 +3672,31 @@ class TestLastAdminGuard:
         self.prisma.execute_raw = AsyncMock()
         self.prisma.apikey.update_many = AsyncMock(return_value=0)
         mocker.patch("backend.api.features.orgs.team_db.prisma", self.prisma)
-        mocker.patch(
-            "backend.api.features.orgs.team_db.transaction",
-            _fake_transaction(self.prisma),
+        # An ordinary team: nobody is removed from the default one at all.
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(isDefault=False)
         )
+        _configure_team_removal_mocks(mocker, self.prisma)
 
     @pytest.mark.asyncio
     async def test_remove_last_workspace_admin_blocked(self):
-        from backend.api.features.orgs.team_db import remove_team_member
+        from backend.api.features.orgs.member_removal import remove_team_member
 
         admin = _make_ws_member(isAdmin=True, userId="admin-1")
         self.prisma.teammember.find_unique = AsyncMock(return_value=admin)
         # Only 1 admin exists
         self.prisma.teammember.count = AsyncMock(return_value=1)
 
-        with pytest.raises(ValueError, match="last workspace admin"):
+        with pytest.raises(ValueError, match="team's last admin"):
             await remove_team_member(WS_ID, "admin-1")
 
     @pytest.mark.asyncio
     async def test_remove_workspace_admin_when_others_exist_allowed(self):
-        from backend.api.features.orgs.team_db import remove_team_member
+        from backend.api.features.orgs.member_removal import remove_team_member
 
         admin = _make_ws_member(isAdmin=True, userId="admin-1")
-        self.prisma.teammember.find_unique = AsyncMock(return_value=admin)
+        suspended = _make_ws_member(isAdmin=True, userId="admin-1", status="SUSPENDED")
+        self.prisma.teammember.find_unique = AsyncMock(side_effect=[admin, suspended])
         # 2 admins exist — safe to remove one
         self.prisma.teammember.count = AsyncMock(return_value=2)
         self.prisma.teammember.delete = AsyncMock()
@@ -2571,10 +3706,13 @@ class TestLastAdminGuard:
 
     @pytest.mark.asyncio
     async def test_remove_non_admin_workspace_member_always_allowed(self):
-        from backend.api.features.orgs.team_db import remove_team_member
+        from backend.api.features.orgs.member_removal import remove_team_member
 
         member = _make_ws_member(isAdmin=False, userId="regular-1")
-        self.prisma.teammember.find_unique = AsyncMock(return_value=member)
+        suspended = _make_ws_member(
+            isAdmin=False, userId="regular-1", status="SUSPENDED"
+        )
+        self.prisma.teammember.find_unique = AsyncMock(side_effect=[member, suspended])
         self.prisma.teammember.delete = AsyncMock()
 
         await remove_team_member(WS_ID, "regular-1")
@@ -2588,6 +3726,46 @@ class TestLastAdminGuard:
             "status": {"not": APIKeyStatus.REVOKED},
         }
 
+    @pytest.mark.parametrize("resource", ["userworkspacefile", "userworkspacefolder"])
+    @pytest.mark.asyncio
+    async def test_remove_member_with_workspace_storage_left_is_blocked_and_restored(
+        self, resource
+    ):
+        """What the removal clears is patched out here, so the member still
+        has storage in the team, as one who made it meanwhile would: the last
+        step refuses, and the membership comes back."""
+        from backend.api.features.orgs.member_removal import remove_team_member
+
+        team = _make_workspace(isDefault=False)
+        member = _make_ws_member(isAdmin=False, userId="regular-1")
+        suspended = _make_ws_member(
+            isAdmin=False, userId="regular-1", status="SUSPENDED"
+        )
+        self.prisma.team.find_unique = AsyncMock(return_value=team)
+        self.prisma.teammember.find_unique = AsyncMock(side_effect=[member, suspended])
+        self.prisma.organization.find_first = AsyncMock(return_value=_make_org())
+        getattr(self.prisma, resource).count = AsyncMock(return_value=1)
+
+        with pytest.raises(ValueError, match="own active resources"):
+            await remove_team_member(WS_ID, "regular-1")
+
+        getattr(self.prisma, resource).count.assert_awaited_once_with(
+            where={
+                "organizationId": ORG_ID,
+                "Workspace": {"is": {"userId": "regular-1"}},
+                "isDeleted": False,
+                "teamId": WS_ID,
+            }
+        )
+        self.prisma.teammember.update_many.assert_awaited_once_with(
+            where={
+                "teamId": WS_ID,
+                "userId": "regular-1",
+                "status": "SUSPENDED",
+            },
+            data={"status": "ACTIVE"},
+        )
+
 
 class TestInvitationIdempotency:
     """Tests for invitation acceptance edge cases."""
@@ -2596,7 +3774,6 @@ class TestInvitationIdempotency:
     def setup(self, mocker):
         self.prisma = MagicMock()
         mocker.patch("backend.api.features.orgs.invitation_routes.prisma", self.prisma)
-        mocker.patch("backend.api.features.orgs.invitation_routes.org_db")
 
     @pytest.mark.asyncio
     async def test_accept_already_accepted_raises_400(self):
@@ -2659,6 +3836,8 @@ class TestUpdateOrgTypedModel:
     @pytest.fixture(autouse=True)
     def setup(self, mocker):
         self.prisma = MagicMock()
+        self.prisma.orgmember.count = AsyncMock(return_value=1)
+        _configure_mock_client_tx(self.prisma)
         self.prisma.organizationprofile.update = AsyncMock()
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
 
@@ -2782,30 +3961,96 @@ class TestAuthErrorMessage:
         assert ctx.is_org_owner is True
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "archived_at, expected_team", [(None, "team-1"), (FIXED_NOW, None)]
-    )
-    async def test_an_archived_team_header_falls_back_to_org_home(
-        self, mocker, archived_at, expected_team
+    async def test_explicit_team_header_rejects_nonmember_instead_of_widening(
+        self, mocker
     ):
         from autogpt_libs.auth.dependencies import get_request_context
 
-        team_member = _make_ws_member(workspaceId="team-1", userId=USER_ID)
-        team_member.Team.archivedAt = archived_at
+        member = _make_member(isOwner=False, isAdmin=False)
+        # The team read with the membership comes back without the caller's
+        # membership in it.
+        team = _make_workspace(id="ws-private")
+        team.Members = []
+        member.Org.Teams = [team]
         mock_prisma = MagicMock()
-        mock_prisma.orgmember.find_unique = AsyncMock(
-            return_value=_make_member(userId=USER_ID)
+        mock_prisma.orgmember.find_unique = AsyncMock(return_value=member)
+        mocker.patch("backend.data.db.prisma", mock_prisma)
+
+        mock_request = MagicMock()
+        mock_request.headers = {"X-Org-Id": ORG_ID, "X-Team-Id": "ws-private"}
+
+        with pytest.raises(fastapi.HTTPException) as exc_info:
+            await get_request_context(mock_request, {"sub": USER_ID})
+
+        assert exc_info.value.status_code == 403
+        assert "active member of this workspace" in exc_info.value.detail
+
+    @pytest.mark.asyncio
+    async def test_explicit_team_header_keeps_valid_membership(self, mocker):
+        from autogpt_libs.auth.dependencies import get_request_context
+
+        team_member = _make_ws_member(
+            workspaceId=WS_ID,
+            isAdmin=True,
+            isBillingManager=True,
         )
-        mock_prisma.teammember.find_unique = AsyncMock(return_value=team_member)
+        member = _make_member(isOwner=False, isAdmin=False)
+        # The named team comes with the membership, with the caller's active
+        # membership in it.
+        team = _make_workspace(id=WS_ID)
+        team.Members = [team_member]
+        member.Org.Teams = [team]
+        mock_prisma = MagicMock()
+        mock_prisma.orgmember.find_unique = AsyncMock(return_value=member)
+        mocker.patch("backend.data.db.prisma", mock_prisma)
+
+        mock_request = MagicMock()
+        mock_request.headers = {"X-Org-Id": ORG_ID, "X-Team-Id": WS_ID}
+
+        ctx = await get_request_context(mock_request, {"sub": USER_ID})
+
+        assert ctx.team_id == WS_ID
+        assert ctx.is_team_admin is True
+        assert ctx.is_team_billing_manager is True
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "archived_at, expected_team", [(None, "team-1"), (FIXED_NOW, None)]
+    )
+    async def test_an_archived_team_header_is_rejected_instead_of_widening(
+        self, mocker, archived_at, expected_team
+    ):
+        """An archived team is no longer a usable scope, so the explicit header
+        fails closed (403) rather than widening to org-home. The read asks for
+        the named team only while it is live, so an archived one doesn't come
+        back."""
+        from autogpt_libs.auth.dependencies import get_request_context
+
+        member = _make_member(userId=USER_ID)
+        team = _make_workspace(id="team-1", archivedAt=archived_at)
+        team.Members = [_make_ws_member(workspaceId="team-1", userId=USER_ID)]
+        member.Org.Teams = [team] if archived_at is None else []
+        mock_prisma = MagicMock()
+        mock_prisma.orgmember.find_unique = AsyncMock(return_value=member)
         mocker.patch("backend.data.db.prisma", mock_prisma)
 
         mock_request = MagicMock()
         mock_request.headers = {"X-Org-Id": ORG_ID, "X-Team-Id": "team-1"}
 
-        ctx = await get_request_context(mock_request, {"sub": USER_ID})
-
-        assert ctx.org_id == ORG_ID
-        assert ctx.team_id == expected_team
+        if expected_team is None:
+            with pytest.raises(fastapi.HTTPException) as exc_info:
+                await get_request_context(mock_request, {"sub": USER_ID})
+            assert exc_info.value.status_code == 403
+        else:
+            ctx = await get_request_context(mock_request, {"sub": USER_ID})
+            assert ctx.org_id == ORG_ID
+            assert ctx.team_id == expected_team
+        read = mock_prisma.orgmember.find_unique.await_args
+        assert read is not None
+        assert read.kwargs["include"]["Org"]["include"]["Teams"]["where"] == {
+            "id": "team-1",
+            "archivedAt": None,
+        }
 
 
 # ============================================================================
@@ -2833,12 +4078,22 @@ class TestPRReviewBugs:
             _fake_transaction(self.prisma),
         )
 
+        tx = MagicMock()
+        tx.__aenter__ = AsyncMock(return_value=self.prisma)
+        tx.__aexit__ = AsyncMock(return_value=False)
+        self.prisma.tx.return_value = tx
+        _configure_membership_lock(mocker)
+        mocker.patch(
+            "backend.api.features.orgs.team_db.execute_raw_with_schema",
+            new_callable=AsyncMock,
+            return_value=1,
+        )
+
     # --- Bug: invitation routes missing _verify_org_path ---
 
     @pytest.mark.asyncio
     async def test_create_invitation_rejects_mismatched_org_id(self):
         """create_invitation should reject when ctx.org_id != path org_id."""
-        from backend.api.features.orgs.invitation_routes import create_invitation
 
         ctx = _owner_ctx(org_id="org-A")
         request = MagicMock()
@@ -2902,6 +4157,8 @@ class TestPRReviewBugs:
         self.prisma.organizationprofile.create = AsyncMock()
         self.prisma.organizationseatassignment.create = AsyncMock()
         self.prisma.orgbalance.create = AsyncMock()
+        self.prisma.orgaccessgrant.find_unique = AsyncMock(return_value=None)
+        self.prisma.query_raw = AsyncMock(return_value=[])
 
         await create_org(name="Test", slug="test", user_id=USER_ID)
 
@@ -2925,7 +4182,7 @@ class TestPRReviewBugs:
     # --- Bug: join_team doesn't verify org membership ---
 
     @pytest.mark.asyncio
-    async def test_join_team_requires_org_membership(self):
+    async def test_join_team_requires_org_membership(self, mocker):
         """join_team should verify user is actually an org member."""
         from backend.api.features.orgs.team_db import join_team
 
@@ -2934,8 +4191,12 @@ class TestPRReviewBugs:
         self.prisma.teammember.find_unique = AsyncMock(return_value=None)
         # User is NOT an org member
         self.prisma.orgmember.find_unique = AsyncMock(return_value=None)
+        mocker.patch(
+            "backend.api.features.orgs.team_db.lock_live_org_permission_scope",
+            new=AsyncMock(return_value=None),
+        )
 
-        with pytest.raises(ValueError, match="not a member"):
+        with pytest.raises(ValueError, match="not an active member"):
             await join_team(WS_ID, "non-member-user", ORG_ID)
 
     # --- Bug: workspace create/delete missing org path check ---
@@ -2962,7 +4223,26 @@ class TestPRReviewBugsRound2:
     @pytest.fixture(autouse=True)
     def setup(self, mocker):
         self.prisma = MagicMock()
+        self.prisma.user.find_unique = AsyncMock(return_value=None)
+        self.prisma.orginvitation.update_many = AsyncMock()
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
+        mocker.patch(
+            "backend.api.features.orgs.db.transaction",
+            _fake_transaction(self.prisma),
+        )
+        self.mirror = mocker.patch.object(
+            general_team, "mirror_org_roles", new=AsyncMock()
+        )
+        tx = MagicMock()
+        tx.__aenter__ = AsyncMock(return_value=self.prisma)
+        tx.__aexit__ = AsyncMock(return_value=False)
+        self.prisma.tx.return_value = tx
+        _configure_membership_lock(mocker)
+        mocker.patch(
+            "backend.api.features.orgs.team_db.execute_raw_with_schema",
+            new_callable=AsyncMock,
+            return_value=1,
+        )
         mocker.patch("backend.api.features.orgs.team_db.prisma", self.prisma)
 
     # --- Bug: update_org_member bare next() raises StopIteration ---
@@ -2976,8 +4256,6 @@ class TestPRReviewBugsRound2:
         member = _make_member(userId=OTHER_USER_ID, isOwner=False)
         self.prisma.orgmember.find_unique = AsyncMock(return_value=member)
         self.prisma.orgmember.update = AsyncMock()
-        # Default-workspace admin sync runs before the re-fetch
-        self.prisma.team.find_first = AsyncMock(return_value=None)
         # list_org_members returns empty — member was deleted concurrently
         self.prisma.orgmember.find_many = AsyncMock(return_value=[])
 
@@ -2995,8 +4273,6 @@ class TestPRReviewBugsRound2:
         member = _make_member(userId=OTHER_USER_ID, isOwner=False)
         self.prisma.orgmember.find_unique = AsyncMock(return_value=member)
         self.prisma.orgmember.update = AsyncMock()
-        self.prisma.team.find_first = AsyncMock(return_value=MagicMock(id=WS_ID))
-        self.prisma.teammember.update_many = AsyncMock()
         promoted = _make_member(userId=OTHER_USER_ID, isAdmin=True)
         self.prisma.orgmember.find_many = AsyncMock(return_value=[promoted])
 
@@ -3004,10 +4280,23 @@ class TestPRReviewBugsRound2:
             ORG_ID, OTHER_USER_ID, is_admin=True, is_billing_manager=None
         )
 
-        self.prisma.teammember.update_many.assert_called_once_with(
-            where={"teamId": WS_ID, "userId": OTHER_USER_ID},
-            data={"isAdmin": True},
+        self.mirror.assert_awaited_once_with(self.prisma, ORG_ID, [OTHER_USER_ID])
+
+    @pytest.mark.asyncio
+    async def test_update_org_billing_role_syncs_default_workspace(self):
+        from backend.api.features.orgs.db import update_org_member
+
+        member = _make_member(userId=OTHER_USER_ID, isOwner=False)
+        self.prisma.orgmember.find_unique = AsyncMock(return_value=member)
+        self.prisma.orgmember.update = AsyncMock()
+        updated = _make_member(userId=OTHER_USER_ID, isBillingManager=True)
+        self.prisma.orgmember.find_many = AsyncMock(return_value=[updated])
+
+        await update_org_member(
+            ORG_ID, OTHER_USER_ID, is_admin=False, is_billing_manager=True
         )
+
+        self.mirror.assert_awaited_once_with(self.prisma, ORG_ID, [OTHER_USER_ID])
 
     # --- Bug: test_assign_seat asserts wrong seat type ---
 
@@ -3059,15 +4348,94 @@ class TestInvitationSeeding:
     @pytest.fixture(autouse=True)
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
+        self.prisma.organization.find_unique = AsyncMock(return_value=_make_org())
         mocker.patch("backend.api.features.orgs.invitation_routes.prisma", self.prisma)
+        mocker.patch(
+            "backend.api.features.orgs.invitation_routes.transaction",
+            _fake_transaction(self.prisma),
+        )
+        _configure_membership_lock(mocker)
+        self.prisma.organization.find_unique = AsyncMock(
+            return_value=MagicMock(isPersonal=False)
+        )
+        self.prisma.user.find_first = AsyncMock(return_value=None)
+        self.prisma.orgmember.find_unique = AsyncMock(return_value=None)
+        self.prisma.orginvitation.find_many = AsyncMock(return_value=[])
+
+    @pytest.mark.asyncio
+    async def test_a_personal_organization_cannot_invite(self):
+        """A personal organization bills only its owner, so an invitee could
+        join but never run anything: the invitation is refused instead."""
+        from backend.api.features.orgs.invitation_routes import create_invitation
+        from backend.api.features.orgs.model import CreateInvitationRequest
+
+        self.prisma.organization.find_unique = AsyncMock(
+            return_value=MagicMock(isPersonal=True)
+        )
+        self.prisma.orginvitation.create = AsyncMock()
+
+        with pytest.raises(fastapi.HTTPException) as exc:
+            await create_invitation(
+                org_id=ORG_ID,
+                request=CreateInvitationRequest(email="new@example.com"),
+                ctx=_member_ctx(org_id=ORG_ID),
+            )
+
+        assert exc.value.status_code == 409
+        assert "team organization" in exc.value.detail
+        self.prisma.orginvitation.create.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_create_invitation_into_a_personal_org_is_refused(self):
+        """A personal org bills only its owner, so a member could join it but
+        never run anything there."""
+
+        self.prisma.organization.find_unique = AsyncMock(
+            return_value=_make_org(isPersonal=True)
+        )
+        self.prisma.orginvitation.create = AsyncMock()
+
+        with pytest.raises(fastapi.HTTPException) as exc:
+            await create_invitation(
+                org_id=ORG_ID,
+                request=CreateInvitationRequest(email="new@example.com"),
+                ctx=_member_ctx(org_id=ORG_ID),
+            )
+
+        assert exc.value.status_code == 409
+        assert "team organization" in exc.value.detail
+        self.prisma.orginvitation.create.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_create_invitation_into_a_team_org_is_stored(self):
+        self.prisma.organization.find_unique = AsyncMock(
+            return_value=_make_org(isPersonal=False)
+        )
+        created = MagicMock()
+        created.id = "inv-4"
+        created.token = "tok-team"
+        created.email = "new@example.com"
+        created.isAdmin = False
+        created.isBillingManager = False
+        created.expiresAt = datetime.now(timezone.utc) + timedelta(days=3)
+        created.createdAt = FIXED_NOW
+        created.teamIds = []
+        self.prisma.orginvitation.create = AsyncMock(return_value=created)
+
+        result = await create_invitation(
+            org_id=ORG_ID,
+            request=CreateInvitationRequest(email="new@example.com"),
+            ctx=_member_ctx(org_id=ORG_ID),
+        )
+
+        assert result.token == "tok-team"
+        self.prisma.orginvitation.create.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_create_invitation_rejects_foreign_team_ids(self):
         """An invitation must not be seedable with team IDs from another
         org — otherwise accept-time seeding silently no-ops and the
         inviter never learns the invite was poisoned/wrong."""
-        from backend.api.features.orgs.invitation_routes import create_invitation
-        from backend.api.features.orgs.model import CreateInvitationRequest
 
         foreign_team = MagicMock()
         foreign_team.id = "team-foreign"
@@ -3090,9 +4458,6 @@ class TestInvitationSeeding:
 
     @pytest.mark.asyncio
     async def test_create_invitation_accepts_own_org_teams(self):
-        from backend.api.features.orgs.invitation_routes import create_invitation
-        from backend.api.features.orgs.model import CreateInvitationRequest
-
         own_team = MagicMock()
         own_team.id = "team-own"
         own_team.orgId = ORG_ID
@@ -3130,9 +4495,6 @@ class TestInvitationSeeding:
     async def test_create_invitation_stores_the_email_trimmed_and_lowercased(
         self,
     ):
-        from backend.api.features.orgs.invitation_routes import create_invitation
-        from backend.api.features.orgs.model import CreateInvitationRequest
-
         created = MagicMock()
         created.id = "inv-3"
         created.token = "tok-norm"
@@ -3155,9 +4517,6 @@ class TestInvitationSeeding:
 
     @pytest.mark.asyncio
     async def test_create_invitation_rejects_an_archived_team(self):
-        from backend.api.features.orgs.invitation_routes import create_invitation
-        from backend.api.features.orgs.model import CreateInvitationRequest
-
         archived = MagicMock()
         archived.id = "team-archived"
         archived.orgId = ORG_ID
@@ -3179,10 +4538,6 @@ class TestInvitationSeeding:
 
     @pytest.mark.parametrize("email", ["", "   "])
     def test_create_invitation_rejects_a_blank_email(self, email):
-        from pydantic import ValidationError
-
-        from backend.api.features.orgs.model import CreateInvitationRequest
-
         with pytest.raises(ValidationError):
             CreateInvitationRequest(email=email)
 
@@ -3197,6 +4552,7 @@ class TestPersonalOrgBootstrapOnDemand:
         from backend.api.features.orgs import db as org_db
 
         self.prisma = MagicMock()
+        self.prisma.orgmember.count = AsyncMock(return_value=1)
         mocker.patch("backend.api.features.orgs.db.prisma", self.prisma)
         self.redis = MagicMock()
         self.redis.set = AsyncMock(return_value=True)
@@ -3254,7 +4610,7 @@ class TestPersonalOrgBootstrapOnDemand:
     async def test_lock_loser_waits_for_winner(self, mocker):
         from backend.api.features.orgs.db import get_user_default_team
 
-        mocker.patch("backend.api.features.orgs.db.asyncio.sleep", AsyncMock())
+        mocker.patch("backend.api.features.orgs.db.sleep", AsyncMock())
         self.redis.set = AsyncMock(return_value=None)  # lock not acquired
         member = MagicMock()
         member.orgId = "org-from-winner"
@@ -3269,6 +4625,169 @@ class TestPersonalOrgBootstrapOnDemand:
 
         assert org_id == "org-from-winner"
         self.create_org.assert_not_called()
+
+    @staticmethod
+    def _personal_member(org_id: str, member_ids: list[str]) -> MagicMock:
+        """An owner's membership row with its personal org and that org's
+        default team, whose active members are *member_ids*."""
+        team = MagicMock(
+            id=f"{org_id}-default",
+            slug=None,
+            description=None,
+            isDefault=True,
+            joinPolicy="OPEN",
+            expertManagers="ADMINS",
+            orgId=org_id,
+            createdAt=datetime(2026, 12, 1, tzinfo=timezone.utc),
+            # Active members, none with a use recorded yet (no TeamMemberUse).
+            Members=[
+                MagicMock(
+                    userId=user_id,
+                    isAdmin=index == 0,
+                    joinedAt=datetime(2026, 12, 2, tzinfo=timezone.utc),
+                    Use=None,
+                )
+                for index, user_id in enumerate(member_ids)
+            ],
+        )
+        team.name = "Default"
+        org = MagicMock(
+            id=org_id,
+            slug=org_id,
+            avatarUrl=None,
+            description=None,
+            isPersonal=True,
+            createdAt=datetime(2026, 12, 1, tzinfo=timezone.utc),
+            settings=None,
+            Teams=[team],
+        )
+        org.name = "Me"
+        return MagicMock(orgId=org_id, Org=org)
+
+    @pytest.mark.asyncio
+    async def test_personal_context_reads_the_org_and_its_default_team_at_once(self):
+        from backend.api.features.orgs.db import get_personal_org_context
+
+        self.prisma.orgmember.find_first = AsyncMock(
+            return_value=self._personal_member("org-existing", ["old-user", "other"])
+        )
+
+        context = await get_personal_org_context("old-user")
+
+        assert context is not None
+        org, team = context
+        assert org.id == "org-existing"
+        assert team is not None
+        assert (team.id, team.is_member, team.member_count) == (
+            "org-existing-default",
+            True,
+            2,
+        )
+        # The caller's own row, as the list reads it: their role, and when
+        # they joined, since they haven't used the team yet.
+        assert team.is_team_admin is True
+        assert team.last_used_at == datetime(2026, 12, 2, tzinfo=timezone.utc)
+        # One read, of the canonical personal org: the oldest one the caller
+        # owns, as get_user_default_team finds it.
+        self.prisma.orgmember.find_first.assert_awaited_once()
+        query = self.prisma.orgmember.find_first.await_args.kwargs
+        assert query["where"] == {
+            "userId": "old-user",
+            "isOwner": True,
+            "Org": {"isPersonal": True, "deletedAt": None},
+        }
+        assert query["order"] == {"createdAt": "asc"}
+        # The default team as the workspace list reads it: not archived, and
+        # only its active members count toward is_member and member_count.
+        teams = query["include"]["Org"]["include"]["Teams"]
+        assert teams["where"] == DEFAULT_TEAM_WHERE
+        assert teams["order_by"] == DEFAULT_TEAM_ORDER
+        assert teams["include"] == {
+            "Members": {"where": {"status": "ACTIVE"}, "include": {"Use": True}}
+        }
+        self.create_org.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_default_team_read_matches_the_personal_context_read(self):
+        """`get_user_default_team`, which the request context and credentials
+        fall back on, takes the default team as the read behind
+        ``/api/orgs/default`` does: live, oldest first."""
+        from backend.api.features.orgs.db import get_user_default_team
+
+        self.prisma.orgmember.find_first = AsyncMock(
+            return_value=MagicMock(orgId="org-existing")
+        )
+        self.prisma.team.find_first = AsyncMock(
+            return_value=MagicMock(id="org-existing-default")
+        )
+
+        assert await get_user_default_team("old-user") == (
+            "org-existing",
+            "org-existing-default",
+        )
+        query = self.prisma.team.find_first.await_args.kwargs
+        assert query["where"] == {"orgId": "org-existing", **DEFAULT_TEAM_WHERE}
+        assert query["order"] == DEFAULT_TEAM_ORDER
+
+    @pytest.mark.asyncio
+    async def test_personal_context_says_when_the_caller_is_not_in_the_default_team(
+        self,
+    ):
+        """The web app opens the workspace only from a team the caller is in,
+        so `is_member` has to come from the team's members."""
+        from backend.api.features.orgs.db import get_personal_org_context
+
+        self.prisma.orgmember.find_first = AsyncMock(
+            return_value=self._personal_member("org-existing", ["someone-else"])
+        )
+
+        context = await get_personal_org_context("old-user")
+
+        assert context is not None
+        _, team = context
+        assert team is not None
+        assert (team.is_member, team.member_count) == (False, 1)
+
+    @pytest.mark.asyncio
+    async def test_personal_context_without_a_default_team_has_no_team(self):
+        from backend.api.features.orgs.db import get_personal_org_context
+
+        member = self._personal_member("org-existing", ["old-user"])
+        member.Org.Teams = []
+        self.prisma.orgmember.find_first = AsyncMock(return_value=member)
+
+        context = await get_personal_org_context("old-user")
+
+        assert context is not None
+        org, team = context
+        assert org.id == "org-existing"
+        assert team is None
+
+    @pytest.mark.asyncio
+    async def test_personal_context_bootstraps_a_new_users_org_first(self):
+        from backend.api.features.orgs.db import get_personal_org_context
+
+        user = MagicMock()
+        user.email = "newbie@example.com"
+        user.name = None
+        self.prisma.user.find_unique = AsyncMock(return_value=user)
+        # The first read finds no org, nor does the check under the lock; the
+        # read after the bootstrap does.
+        self.prisma.orgmember.find_first = AsyncMock(
+            side_effect=[None, None, self._personal_member("org-new", ["new-user"])]
+        )
+
+        context = await get_personal_org_context("new-user")
+
+        assert context is not None
+        assert context[0].id == "org-new"
+        self.create_org.assert_awaited_once()
+        # The read after the bootstrap asks for the default team as the first
+        # read does: the stand-in answers any read with the team, so only the
+        # query shows it.
+        first, *_, after = self.prisma.orgmember.find_first.await_args_list
+        assert first.kwargs["include"]["Org"]["include"]["Teams"]
+        assert after.kwargs["include"] == first.kwargs["include"]
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -3310,12 +4829,22 @@ class TestTeamManagementByTeamId:
     def _mock_prisma(self, mocker):
         self.prisma = MagicMock()
         self.prisma.execute_raw = AsyncMock()
+        self.prisma.teammember.group_by = AsyncMock(return_value=[])
+        self.current_ctx = _mgmt_ctx()
+
+        @asynccontextmanager
+        async def live_context(*_args, **_kwargs):
+            yield self.current_ctx
+
+        mocker.patch(
+            "backend.api.features.orgs.team_routes.live_org_context_barrier",
+            live_context,
+        )
         self.prisma.apikey.update_many = AsyncMock(return_value=0)
         mocker.patch("backend.api.features.orgs.team_db.prisma", self.prisma)
-        mocker.patch(
-            "backend.api.features.orgs.team_db.transaction",
-            _fake_transaction(self.prisma),
-        )
+        # Routes team_db's transactions through the mocked client and stubs the
+        # owned-resource checks a removal runs.
+        _configure_team_removal_mocks(mocker, self.prisma)
 
     def _team_rows(self, **rows_by_user):
         """Answer TeamMember lookups per user: the caller's admin check and
@@ -3355,6 +4884,7 @@ class TestTeamManagementByTeamId:
     def _use_ctx(self, ctx: RequestContext):
         from autogpt_libs.auth import get_request_context
 
+        self.current_ctx = ctx
         self.app.dependency_overrides[get_request_context] = lambda: ctx
 
     # --- team settings update (PATCH /{ws_id}) ------------------------------
@@ -3371,7 +4901,13 @@ class TestTeamManagementByTeamId:
                 workspaceId=WS_ID, userId=USER_ID, isAdmin=True
             )
         )
-        self.prisma.team.update = AsyncMock()
+        self.prisma.team.update = AsyncMock(
+            return_value=_make_workspace(id=WS_ID, name="Renamed", isDefault=False)
+        )
+        _answer_writes_as_the_list(
+            self.prisma,
+            _make_ws_member(workspaceId=WS_ID, userId=USER_ID, isAdmin=True),
+        )
         # No active team: team_id is None (no X-Team-Id header).
         self._use_ctx(_mgmt_ctx(user_id=USER_ID, team_id=None, team_admin=False))
 
@@ -3394,7 +4930,10 @@ class TestTeamManagementByTeamId:
         )
         # Org admin is not a member of the target team.
         self.prisma.teammember.find_unique = AsyncMock(return_value=None)
-        self.prisma.team.update = AsyncMock()
+        self.prisma.team.update = AsyncMock(
+            return_value=_make_workspace(id=WS_ID, name="Renamed", isDefault=False)
+        )
+        _answer_writes_as_the_list(self.prisma)
         self._use_ctx(_mgmt_ctx(user_id=USER_ID, org_admin=True))
 
         resp = client.patch(
@@ -3505,7 +5044,8 @@ class TestTeamManagementByTeamId:
         _, client = _app_and_client
         self._stub_member_update()
         self.prisma.teammember.find_unique = AsyncMock(return_value=None)
-        self._use_ctx(_mgmt_ctx(user_id=OTHER_USER_ID))
+        # Acting on someone else: changing your own role is refused first (400).
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID))
 
         resp = client.patch(
             f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members/{OTHER_USER_ID}",
@@ -3519,9 +5059,7 @@ class TestTeamManagementByTeamId:
         _, client = _app_and_client
         self._stub_member_update()
         self.prisma.teammember.find_unique = AsyncMock(return_value=None)
-        self._use_ctx(
-            _mgmt_ctx(user_id=OTHER_USER_ID, team_id="ws-other", team_admin=True)
-        )
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID, team_id="ws-other", team_admin=True))
 
         resp = client.patch(
             f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members/{OTHER_USER_ID}",
@@ -3547,7 +5085,9 @@ class TestTeamManagementByTeamId:
                 )
             }
         )
-        self.prisma.orgmember.find_unique = AsyncMock(return_value=MagicMock())
+        self.prisma.orgmember.find_unique = AsyncMock(
+            return_value=MagicMock(status="ACTIVE")
+        )
         self.prisma.teammember.create = AsyncMock(
             return_value=_make_ws_member(workspaceId=WS_ID, userId=OTHER_USER_ID)
         )
@@ -3587,13 +5127,14 @@ class TestTeamManagementByTeamId:
         self.prisma.team.find_unique = AsyncMock(
             return_value=_make_workspace(id=WS_ID, isDefault=False)
         )
-        # Only remove_team_member's target lookup hits this (org permission
-        # short-circuits before is_admin_of_team); target is not an admin.
-        self.prisma.teammember.find_unique = AsyncMock(
-            return_value=_make_ws_member(
-                workspaceId=WS_ID, userId=OTHER_USER_ID, isAdmin=False
-            )
+        # Only remove_team_member's target lookups hit this (org permission
+        # short-circuits before is_admin_of_team); target is not an admin. The
+        # removal suspends the membership first, then deletes it.
+        active = _make_ws_member(workspaceId=WS_ID, userId=OTHER_USER_ID, isAdmin=False)
+        suspended = _make_ws_member(
+            workspaceId=WS_ID, userId=OTHER_USER_ID, isAdmin=False, status="SUSPENDED"
         )
+        self.prisma.teammember.find_unique = AsyncMock(side_effect=[active, suspended])
         self.prisma.teammember.delete = AsyncMock()
         self._use_ctx(_mgmt_ctx(user_id=USER_ID, org_admin=True))
 
@@ -3710,6 +5251,72 @@ class TestTeamManagementByTeamId:
         assert resp.status_code == 404
         self.prisma.team.update.assert_not_awaited()
 
+    # --- team details and roster (GET /{ws_id}, GET /{ws_id}/members) -------
+
+    @pytest.mark.parametrize("path", ["", "/members"])
+    @pytest.mark.parametrize(
+        "join_policy, caller_status, org_admin, expected",
+        [
+            ("PRIVATE", None, False, 404),
+            ("PRIVATE", "SUSPENDED", False, 404),
+            ("PRIVATE", "ACTIVE", False, 200),
+            ("PRIVATE", None, True, 200),
+            ("OPEN", None, False, 200),
+        ],
+    )
+    def test_team_reads_follow_the_team_list(
+        self, _app_and_client, path, join_policy, caller_status, org_admin, expected
+    ):
+        _, client = _app_and_client
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(
+                id=WS_ID, isDefault=False, joinPolicy=join_policy
+            )
+        )
+        self._team_rows(
+            **(
+                {
+                    OTHER_USER_ID: _make_ws_member(
+                        workspaceId=WS_ID, userId=OTHER_USER_ID, status=caller_status
+                    )
+                }
+                if caller_status
+                else {}
+            )
+        )
+
+        async def memberships(where, **_kwargs):
+            if "userId" in where:
+                assert where["userId"] == OTHER_USER_ID
+                assert where["status"] == "ACTIVE"
+                return (
+                    [_make_ws_member(workspaceId=WS_ID, userId=OTHER_USER_ID)]
+                    if caller_status == "ACTIVE"
+                    else []
+                )
+            return [_make_ws_member(workspaceId=WS_ID, userId=USER_ID)]
+
+        self.prisma.teammember.find_many = AsyncMock(side_effect=memberships)
+        self._use_ctx(_mgmt_ctx(user_id=OTHER_USER_ID, org_admin=org_admin))
+
+        resp = client.get(f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}{path}")
+
+        if (
+            path == "/members"
+            and join_policy == "PRIVATE"
+            and caller_status != "ACTIVE"
+            and org_admin
+        ):
+            expected = 403
+        assert resp.status_code == expected
+        if expected == 404:
+            # The same answer as for an id that does not exist.
+            assert resp.json() == {"detail": f"Workspace {WS_ID} not found"}
+            assert all(
+                call.kwargs["where"].get("userId") == OTHER_USER_ID
+                for call in self.prisma.teammember.find_many.await_args_list
+            )
+
 
 class TestCanonicalPersonalOrgOrdering:
     """The personal-org lookup must agree with auth's oldest-first rule so
@@ -3757,3 +5364,808 @@ class TestResolveDefaultTenancy:
         )
 
         assert await orgs_db.resolve_default_tenancy("u1") == (None, None)
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# SECRT-2453: Manage teams by target ws_id, independent of active-team header
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+def _mgmt_ctx(
+    *,
+    user_id=USER_ID,
+    org_id=ORG_ID,
+    team_id=None,
+    org_owner=False,
+    org_admin=False,
+    team_admin=False,
+) -> RequestContext:
+    return RequestContext(
+        user_id=user_id,
+        org_id=org_id,
+        team_id=team_id,
+        is_org_owner=org_owner,
+        is_org_admin=org_admin,
+        is_org_billing_manager=False,
+        is_team_admin=team_admin,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+
+
+class TestTeamManagementByTeamIdScope:
+    """Mutating team routes authorize against the target team in the URL path.
+
+    Allowed for an admin of that team OR an org admin (MANAGE_WORKSPACES),
+    regardless of the caller's active-team (X-Team-Id) context. Exercises the
+    real ``_authorize_team_management`` helper against a mocked Prisma boundary.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _mock_prisma(self, mocker):
+        self.prisma = MagicMock()
+        self.prisma.apikey.update_many = AsyncMock(return_value=0)
+        _configure_mock_client_tx(self.prisma)
+        mocker.patch("backend.api.features.orgs.team_db.prisma", self.prisma)
+        _configure_team_removal_mocks(mocker, self.prisma)
+        self.current_ctx = _mgmt_ctx()
+        self.target_team_admin = False
+
+        async def authorize(*_args, **_kwargs):
+            if self.current_ctx.is_org_admin or self.current_ctx.is_org_owner:
+                return self.current_ctx
+            return self.current_ctx if self.target_team_admin else None
+
+        mocker.patch(
+            "backend.api.features.orgs.team_db.lock_live_org_or_team_permission_scope",
+            new=AsyncMock(side_effect=authorize),
+        )
+
+    @pytest.fixture
+    def _app_and_client(self):
+        from fastapi.responses import JSONResponse
+
+        from backend.api.features.orgs.team_routes import router
+
+        app = fastapi.FastAPI()
+        app.include_router(router, prefix="/api/orgs/{org_id}/workspaces")
+
+        # Mirror the production mapping of NotFoundError -> 404 (registered on
+        # the real app in rest_api.py) so cross-org lookups surface as 404.
+        async def _not_found(request, exc):
+            return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+        app.add_exception_handler(NotFoundError, _not_found)
+
+        async def _not_authorized(request, exc):
+            return JSONResponse(status_code=403, content={"detail": str(exc)})
+
+        app.add_exception_handler(NotAuthorizedError, _not_authorized)
+        self.app = app
+        client = fastapi.testclient.TestClient(app)
+        yield app, client
+        app.dependency_overrides.clear()
+
+    def _use_ctx(self, ctx: RequestContext, *, target_team_admin: bool = False):
+        from autogpt_libs.auth import get_request_context
+
+        self.current_ctx = ctx
+        self.target_team_admin = target_team_admin
+        self.app.dependency_overrides[get_request_context] = lambda: ctx
+
+    # --- team settings update (PATCH /{ws_id}) ------------------------------
+
+    def test_team_admin_updates_settings_without_active_team_context(
+        self, _app_and_client
+    ):
+        _, client = _app_and_client
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(id=WS_ID, isDefault=False)
+        )
+        self.prisma.teammember.find_unique = AsyncMock(
+            return_value=_make_ws_member(
+                workspaceId=WS_ID, userId=USER_ID, isAdmin=True
+            )
+        )
+        self.prisma.team.update = AsyncMock(
+            return_value=_make_workspace(id=WS_ID, name="Renamed", isDefault=False)
+        )
+        _answer_writes_as_the_list(
+            self.prisma,
+            _make_ws_member(workspaceId=WS_ID, userId=USER_ID, isAdmin=True),
+        )
+        # No active team: team_id is None (no X-Team-Id header).
+        self._use_ctx(
+            _mgmt_ctx(user_id=USER_ID, team_id=None, team_admin=False),
+            target_team_admin=True,
+        )
+
+        resp = client.patch(
+            f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}", json={"name": "Renamed"}
+        )
+
+        assert resp.status_code == 200
+        self.prisma.team.update.assert_awaited_once()
+
+    def test_org_admin_updates_team_they_do_not_belong_to(self, _app_and_client):
+        _, client = _app_and_client
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(id=WS_ID, isDefault=False)
+        )
+        # Org admin is not a member of the target team.
+        self.prisma.teammember.find_unique = AsyncMock(return_value=None)
+        self.prisma.team.update = AsyncMock(
+            return_value=_make_workspace(id=WS_ID, name="Renamed", isDefault=False)
+        )
+        _answer_writes_as_the_list(self.prisma)
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID, org_admin=True))
+
+        resp = client.patch(
+            f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}", json={"name": "Renamed"}
+        )
+
+        assert resp.status_code == 200
+        self.prisma.team.update.assert_awaited_once()
+        # Org permission short-circuits before the team-admin lookup.
+        self.prisma.teammember.find_unique.assert_not_awaited()
+
+    def test_plain_org_member_cannot_update_team(self, _app_and_client):
+        _, client = _app_and_client
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(id=WS_ID, isDefault=False)
+        )
+        self.prisma.teammember.find_unique = AsyncMock(return_value=None)
+        self.prisma.team.update = AsyncMock()
+        self._use_ctx(_mgmt_ctx(user_id=OTHER_USER_ID))
+
+        resp = client.patch(
+            f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}", json={"name": "Renamed"}
+        )
+
+        assert resp.status_code == 403
+        self.prisma.team.update.assert_not_awaited()
+
+    def test_admin_of_different_team_cannot_update_target(self, _app_and_client):
+        _, client = _app_and_client
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(id=WS_ID, isDefault=False)
+        )
+        # No admin row for the *target* team, even though the caller's active
+        # team ("ws-other") has them as admin.
+        self.prisma.teammember.find_unique = AsyncMock(return_value=None)
+        self.prisma.team.update = AsyncMock()
+        self._use_ctx(
+            _mgmt_ctx(user_id=OTHER_USER_ID, team_id="ws-other", team_admin=True)
+        )
+
+        resp = client.patch(
+            f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}", json={"name": "Renamed"}
+        )
+
+        assert resp.status_code == 403
+        self.prisma.team.update.assert_not_awaited()
+
+    # --- member role update (PATCH /{ws_id}/members/{uid}) ------------------
+
+    def _stub_member_update(self):
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(id=WS_ID, isDefault=False)
+        )
+        self.prisma.teammember.update = AsyncMock(
+            return_value=_make_ws_member(
+                workspaceId=WS_ID, userId=OTHER_USER_ID, isAdmin=True
+            )
+        )
+        self.prisma.teammember.find_many = AsyncMock(
+            return_value=[_make_ws_member(workspaceId=WS_ID, userId=OTHER_USER_ID)]
+        )
+
+    def test_team_admin_updates_member_without_active_team_context(
+        self, _app_and_client
+    ):
+        _, client = _app_and_client
+        self._stub_member_update()
+        self.prisma.teammember.find_unique = AsyncMock(
+            side_effect=[
+                _make_ws_member(workspaceId=WS_ID, userId=USER_ID, isAdmin=True),
+                _make_ws_member(workspaceId=WS_ID, userId=OTHER_USER_ID),
+            ]
+        )
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID, team_id=None), target_team_admin=True)
+
+        resp = client.patch(
+            f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members/{OTHER_USER_ID}",
+            json={"is_admin": True},
+        )
+
+        assert resp.status_code == 200
+        self.prisma.teammember.update.assert_awaited_once()
+
+    def test_org_admin_updates_member_of_team_they_do_not_belong_to(
+        self, _app_and_client
+    ):
+        _, client = _app_and_client
+        self._stub_member_update()
+        self.prisma.teammember.find_unique = AsyncMock(
+            return_value=_make_ws_member(workspaceId=WS_ID, userId=OTHER_USER_ID)
+        )
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID, org_admin=True))
+
+        resp = client.patch(
+            f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members/{OTHER_USER_ID}",
+            json={"is_admin": True},
+        )
+
+        assert resp.status_code == 200
+        self.prisma.teammember.update.assert_awaited_once()
+        self.prisma.teammember.find_unique.assert_awaited_once()
+
+    def test_demoting_a_teams_last_admin_is_refused_with_a_400(self, _app_and_client):
+        _, client = _app_and_client
+        self._stub_member_update()
+        self.prisma.teammember.find_unique = AsyncMock(
+            return_value=_make_ws_member(
+                workspaceId=WS_ID, userId=OTHER_USER_ID, isAdmin=True
+            )
+        )
+        self.prisma.teammember.count = AsyncMock(return_value=1)
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID, org_admin=True))
+
+        resp = client.patch(
+            f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members/{OTHER_USER_ID}",
+            json={"is_admin": False},
+        )
+
+        assert resp.status_code == 400
+        assert "team's last admin" in resp.json()["detail"]
+        self.prisma.teammember.update.assert_not_awaited()
+
+    def test_plain_org_member_cannot_update_member(self, _app_and_client):
+        _, client = _app_and_client
+        self._stub_member_update()
+        self.prisma.teammember.find_unique = AsyncMock(return_value=None)
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID))
+
+        resp = client.patch(
+            f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members/{OTHER_USER_ID}",
+            json={"is_admin": True},
+        )
+
+        assert resp.status_code == 403
+        self.prisma.teammember.update.assert_not_awaited()
+
+    def test_admin_of_different_team_cannot_update_member(self, _app_and_client):
+        _, client = _app_and_client
+        self._stub_member_update()
+        self.prisma.teammember.find_unique = AsyncMock(return_value=None)
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID, team_id="ws-other", team_admin=True))
+
+        resp = client.patch(
+            f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members/{OTHER_USER_ID}",
+            json={"is_admin": True},
+        )
+
+        assert resp.status_code == 403
+        self.prisma.teammember.update.assert_not_awaited()
+
+    # --- member add (POST /{ws_id}/members) ---------------------------------
+
+    def test_team_admin_adds_member_without_active_team_context(self, _app_and_client):
+        _, client = _app_and_client
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(id=WS_ID, isDefault=False)
+        )
+        # Caller is an active admin of the target team; no X-Team-Id header.
+        # The new member has no row yet (adding an existing one is a 409).
+        caller = _make_ws_member(workspaceId=WS_ID, userId=USER_ID, isAdmin=True)
+
+        async def team_member(where, include=None):
+            return caller if where["teamId_userId"]["userId"] == USER_ID else None
+
+        self.prisma.teammember.find_unique = AsyncMock(side_effect=team_member)
+        self.prisma.orgmember.find_unique = AsyncMock(
+            return_value=MagicMock(status="ACTIVE")
+        )
+        self.prisma.teammember.create = AsyncMock(
+            return_value=_make_ws_member(workspaceId=WS_ID, userId=OTHER_USER_ID)
+        )
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID, team_id=None), target_team_admin=True)
+
+        resp = client.post(
+            f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members",
+            json={"user_id": OTHER_USER_ID},
+        )
+
+        assert resp.status_code == 200
+        self.prisma.teammember.create.assert_awaited_once()
+
+    def test_plain_org_member_cannot_add_member(self, _app_and_client):
+        _, client = _app_and_client
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(id=WS_ID, isDefault=False)
+        )
+        self.prisma.teammember.find_unique = AsyncMock(return_value=None)
+        self.prisma.teammember.create = AsyncMock()
+        self._use_ctx(_mgmt_ctx(user_id=OTHER_USER_ID))
+
+        resp = client.post(
+            f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members",
+            json={"user_id": "user-new"},
+        )
+
+        assert resp.status_code == 403
+        self.prisma.teammember.create.assert_not_awaited()
+
+    # --- member removal (DELETE /{ws_id}/members/{uid}) ---------------------
+
+    def test_org_admin_removes_member_of_team_they_do_not_belong_to(
+        self, _app_and_client
+    ):
+        _, client = _app_and_client
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(id=WS_ID, isDefault=False)
+        )
+        # Only remove_team_member's target lookup hits this (org permission
+        # short-circuits before is_team_admin); target is not an admin.
+        active = _make_ws_member(workspaceId=WS_ID, userId=OTHER_USER_ID, isAdmin=False)
+        suspended = _make_ws_member(
+            workspaceId=WS_ID,
+            userId=OTHER_USER_ID,
+            isAdmin=False,
+            status="SUSPENDED",
+        )
+        self.prisma.teammember.find_unique = AsyncMock(side_effect=[active, suspended])
+        self.prisma.teammember.delete = AsyncMock()
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID, org_admin=True))
+
+        resp = client.delete(
+            f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members/{OTHER_USER_ID}"
+        )
+
+        assert resp.status_code == 204
+        self.prisma.teammember.delete.assert_awaited_once()
+
+    def test_admin_of_different_team_cannot_remove_member(self, _app_and_client):
+        _, client = _app_and_client
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(id=WS_ID, isDefault=False)
+        )
+        # No membership row for the *target* team despite the caller's active
+        # team ("ws-other") having them as admin.
+        self.prisma.teammember.find_unique = AsyncMock(return_value=None)
+        self.prisma.teammember.delete = AsyncMock()
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID, team_id="ws-other", team_admin=True))
+
+        resp = client.delete(
+            f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members/{OTHER_USER_ID}"
+        )
+
+        assert resp.status_code == 403
+        self.prisma.teammember.delete.assert_not_awaited()
+
+    # --- is_team_admin denial branches --------------------------------------
+
+    def test_active_non_admin_member_cannot_update_team(self, _app_and_client):
+        _, client = _app_and_client
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(id=WS_ID, isDefault=False)
+        )
+        # Caller IS an active member of the target team — but not an admin.
+        self.prisma.teammember.find_unique = AsyncMock(
+            return_value=_make_ws_member(
+                workspaceId=WS_ID, userId=USER_ID, isAdmin=False, status="ACTIVE"
+            )
+        )
+        self.prisma.team.update = AsyncMock()
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID))
+
+        resp = client.patch(
+            f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}", json={"name": "Renamed"}
+        )
+
+        assert resp.status_code == 403
+        self.prisma.team.update.assert_not_awaited()
+
+    @pytest.mark.parametrize("member_status", ["INVITED", "SUSPENDED"])
+    def test_non_active_team_admin_cannot_update_team(
+        self, _app_and_client, member_status
+    ):
+        _, client = _app_and_client
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(id=WS_ID, isDefault=False)
+        )
+        # Caller has an admin row for the target team, but is not ACTIVE.
+        self.prisma.teammember.find_unique = AsyncMock(
+            return_value=_make_ws_member(
+                workspaceId=WS_ID, userId=USER_ID, isAdmin=True, status=member_status
+            )
+        )
+        self.prisma.team.update = AsyncMock()
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID))
+
+        resp = client.patch(
+            f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}", json={"name": "Renamed"}
+        )
+
+        assert resp.status_code == 403
+        self.prisma.team.update.assert_not_awaited()
+
+    # --- cross-org guard ----------------------------------------------------
+
+    def test_caller_from_other_org_is_rejected_before_any_lookup(self, _app_and_client):
+        _, client = _app_and_client
+        self.prisma.team.find_unique = AsyncMock()
+        self.prisma.team.update = AsyncMock()
+        # Caller's header org context differs from the org in the URL path.
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID, org_id="org-bbb", org_admin=True))
+
+        resp = client.patch(
+            f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}", json={"name": "Renamed"}
+        )
+
+        assert resp.status_code == 403
+        self.prisma.team.find_unique.assert_not_awaited()
+        self.prisma.team.update.assert_not_awaited()
+
+    def test_target_team_in_other_org_is_rejected(self, _app_and_client):
+        _, client = _app_and_client
+        # Target team belongs to a different org than the caller's context.
+        self.prisma.team.find_unique = AsyncMock(
+            return_value=_make_workspace(id=WS_ID, orgId="org-other", isDefault=False)
+        )
+        self.prisma.teammember.find_unique = AsyncMock(
+            return_value=_make_ws_member(
+                workspaceId=WS_ID, userId=USER_ID, isAdmin=True
+            )
+        )
+        self.prisma.team.update = AsyncMock()
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID, org_admin=True))
+
+        resp = client.patch(
+            f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}", json={"name": "Renamed"}
+        )
+
+        # get_team raises NotFoundError because the team is not in ORG_ID.
+        assert resp.status_code == 404
+        self.prisma.team.update.assert_not_awaited()
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# SECRT-2464 / SECRT-2447: Private-team list & details visibility
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+def _count_row(team_id: str, n: int) -> dict:
+    """A prisma group_by(count=True) row shape: {team_id, _count._all}."""
+    return {"teamId": team_id, "_count": {"_all": n}}
+
+
+class TestTeamListVisibility:
+    """List/details visibility for PRIVATE teams.
+
+    Org admins (MANAGE_WORKSPACES) see PRIVATE teams they're not in as name +
+    member count only (description redacted); regular members don't see them at
+    all. Every returned row carries a per-caller ``is_member`` flag. Exercises
+    the real routes + team_db against a mocked Prisma boundary.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _mock_prisma(self, mocker):
+        self.prisma = MagicMock()
+        mocker.patch("backend.api.features.orgs.team_db.prisma", self.prisma)
+        self.current_ctx = _mgmt_ctx()
+
+        @asynccontextmanager
+        async def live_context(*_args, **_kwargs):
+            yield self.current_ctx
+
+        mocker.patch(
+            "backend.api.features.orgs.team_routes.live_org_context_barrier",
+            live_context,
+        )
+
+    @pytest.fixture
+    def _app_and_client(self):
+        from fastapi.responses import JSONResponse
+
+        from backend.api.features.orgs.team_routes import router
+
+        app = fastapi.FastAPI()
+        app.include_router(router, prefix="/api/orgs/{org_id}/workspaces")
+
+        # Mirror production's NotFoundError -> 404 mapping (rest_api.py) so a
+        # hidden private team surfaces as 404 rather than a 500.
+        async def _not_found(request, exc):
+            return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+        app.add_exception_handler(NotFoundError, _not_found)
+        self.app = app
+        client = fastapi.testclient.TestClient(app)
+        yield app, client
+        app.dependency_overrides.clear()
+
+    def _use_ctx(self, ctx: RequestContext):
+        from autogpt_libs.auth import get_request_context
+
+        self.current_ctx = ctx
+        self.app.dependency_overrides[get_request_context] = lambda: ctx
+
+    # --- list (GET "") ------------------------------------------------------
+
+    def test_org_admin_list_includes_redacted_private_non_member_team(
+        self, _app_and_client
+    ):
+        _, client = _app_and_client
+        open_ws = _make_workspace(
+            id="ws-open", name="Open", joinPolicy="OPEN", description="open desc"
+        )
+        mine_ws = _make_workspace(
+            id="ws-mine", name="Mine", joinPolicy="PRIVATE", description="mine desc"
+        )
+        secret_ws = _make_workspace(
+            id="ws-secret",
+            name="Secret",
+            joinPolicy="PRIVATE",
+            description="secret desc",
+        )
+        self.prisma.team.find_many = AsyncMock(
+            return_value=[open_ws, mine_ws, secret_ws]
+        )
+        # Admin is an active member of ws-mine only.
+        self.prisma.teammember.find_many = AsyncMock(
+            return_value=[_make_ws_member(workspaceId="ws-mine", userId=USER_ID)]
+        )
+        self.prisma.teammember.group_by = AsyncMock(
+            return_value=[
+                _count_row("ws-open", 5),
+                _count_row("ws-mine", 2),
+                _count_row("ws-secret", 3),
+            ]
+        )
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID, org_admin=True))
+
+        resp = client.get(f"/api/orgs/{ORG_ID}/workspaces")
+
+        assert resp.status_code == 200
+        teams = {t["id"]: t for t in resp.json()}
+        # Admin bypasses the OPEN/member visibility filter.
+        assert "OR" not in self.prisma.team.find_many.call_args[1]["where"]
+
+        secret = teams["ws-secret"]
+        assert secret["is_member"] is False
+        assert secret["description"] is None  # redacted
+        assert secret["name"] == "Secret"  # name still visible
+        assert secret["member_count"] == 3  # count still visible
+        assert secret["join_policy"] == "PRIVATE"
+
+        assert teams["ws-mine"]["is_member"] is True
+        assert teams["ws-mine"]["description"] == "mine desc"
+        assert teams["ws-mine"]["member_count"] == 2
+
+        # OPEN team the admin isn't in: visible and NOT redacted.
+        assert teams["ws-open"]["is_member"] is False
+        assert teams["ws-open"]["description"] == "open desc"
+
+    def test_regular_member_list_excludes_private_non_member_team(
+        self, _app_and_client
+    ):
+        _, client = _app_and_client
+        open_ws = _make_workspace(
+            id="ws-open", name="Open", joinPolicy="OPEN", description="open desc"
+        )
+        mine_ws = _make_workspace(
+            id="ws-mine", name="Mine", joinPolicy="PRIVATE", description="mine desc"
+        )
+        # A non-admin gets the OPEN-or-member filter applied by the query, so
+        # ws-secret is never returned by the DB.
+        self.prisma.team.find_many = AsyncMock(return_value=[open_ws, mine_ws])
+        self.prisma.teammember.find_many = AsyncMock(
+            return_value=[_make_ws_member(workspaceId="ws-mine", userId=OTHER_USER_ID)]
+        )
+        self.prisma.teammember.group_by = AsyncMock(
+            return_value=[_count_row("ws-open", 4), _count_row("ws-mine", 1)]
+        )
+        self._use_ctx(_mgmt_ctx(user_id=OTHER_USER_ID))  # plain member
+
+        resp = client.get(f"/api/orgs/{ORG_ID}/workspaces")
+
+        assert resp.status_code == 200
+        teams = {t["id"]: t for t in resp.json()}
+        assert set(teams) == {"ws-open", "ws-mine"}
+        # Non-admins get the visibility filter applied in the query.
+        assert "OR" in self.prisma.team.find_many.call_args[1]["where"]
+
+        # Own private team is full with is_member true.
+        assert teams["ws-mine"]["is_member"] is True
+        assert teams["ws-mine"]["description"] == "mine desc"
+        # OPEN team the caller isn't in: is_member false, not redacted.
+        assert teams["ws-open"]["is_member"] is False
+        assert teams["ws-open"]["description"] == "open desc"
+
+    def test_open_team_is_member_true_when_caller_belongs(self, _app_and_client):
+        _, client = _app_and_client
+        open_ws = _make_workspace(
+            id="ws-open", name="Open", joinPolicy="OPEN", description="d"
+        )
+        self.prisma.team.find_many = AsyncMock(return_value=[open_ws])
+        self.prisma.teammember.find_many = AsyncMock(
+            return_value=[_make_ws_member(workspaceId="ws-open", userId=OTHER_USER_ID)]
+        )
+        self.prisma.teammember.group_by = AsyncMock(
+            return_value=[_count_row("ws-open", 7)]
+        )
+        self._use_ctx(_mgmt_ctx(user_id=OTHER_USER_ID))
+
+        resp = client.get(f"/api/orgs/{ORG_ID}/workspaces")
+
+        assert resp.status_code == 200
+        row = resp.json()[0]
+        assert row["is_member"] is True
+        assert row["member_count"] == 7
+
+    # --- details (GET "/{ws_id}") -------------------------------------------
+
+    def test_details_org_admin_non_member_gets_redacted_private_team(
+        self, _app_and_client
+    ):
+        _, client = _app_and_client
+        secret_ws = _make_workspace(
+            id=WS_ID,
+            name="Secret",
+            joinPolicy="PRIVATE",
+            description="secret desc",
+            isDefault=False,
+        )
+        self.prisma.team.find_unique = AsyncMock(return_value=secret_ws)
+        self.prisma.teammember.find_many = AsyncMock(return_value=[])  # not a member
+        self.prisma.teammember.group_by = AsyncMock(return_value=[_count_row(WS_ID, 3)])
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID, org_admin=True))
+
+        resp = client.get(f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}")
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["is_member"] is False
+        assert body["description"] is None  # redacted
+        assert body["name"] == "Secret"
+        assert body["member_count"] == 3
+        assert body["join_policy"] == "PRIVATE"
+
+    def test_details_regular_member_cannot_see_private_non_member_team(
+        self, _app_and_client
+    ):
+        _, client = _app_and_client
+        secret_ws = _make_workspace(
+            id=WS_ID,
+            name="Secret",
+            joinPolicy="PRIVATE",
+            description="secret desc",
+            isDefault=False,
+        )
+        self.prisma.team.find_unique = AsyncMock(return_value=secret_ws)
+        self.prisma.teammember.find_many = AsyncMock(return_value=[])
+        self.prisma.teammember.group_by = AsyncMock(return_value=[])
+        self._use_ctx(_mgmt_ctx(user_id=OTHER_USER_ID))  # plain member
+
+        resp = client.get(f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}")
+
+        # Invisible in the list -> invisible by id too (404, not a redacted body).
+        assert resp.status_code == 404
+
+    def test_details_member_sees_full_private_team(self, _app_and_client):
+        _, client = _app_and_client
+        mine_ws = _make_workspace(
+            id=WS_ID,
+            name="Mine",
+            joinPolicy="PRIVATE",
+            description="mine desc",
+            isDefault=False,
+        )
+        self.prisma.team.find_unique = AsyncMock(return_value=mine_ws)
+        self.prisma.teammember.find_many = AsyncMock(
+            return_value=[_make_ws_member(workspaceId=WS_ID, userId=OTHER_USER_ID)]
+        )
+        self.prisma.teammember.group_by = AsyncMock(return_value=[_count_row(WS_ID, 2)])
+        self._use_ctx(_mgmt_ctx(user_id=OTHER_USER_ID))
+
+        resp = client.get(f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}")
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["is_member"] is True
+        assert body["description"] == "mine desc"  # own team -> full
+        assert body["member_count"] == 2
+
+
+class TestTeamMembersVisibility:
+    """The members roster is part of a workspace's contents: members and OPEN
+    workspaces list normally; org admins get 403 on private non-member teams
+    (join to view); regular non-members get the same 404 as everywhere else."""
+
+    @pytest.fixture(autouse=True)
+    def _mock_prisma(self, mocker):
+        self.prisma = MagicMock()
+        mocker.patch("backend.api.features.orgs.team_db.prisma", self.prisma)
+        self.current_ctx = _mgmt_ctx()
+
+        @asynccontextmanager
+        async def live_context(*_args, **_kwargs):
+            yield self.current_ctx
+
+        mocker.patch(
+            "backend.api.features.orgs.team_routes.live_org_context_barrier",
+            live_context,
+        )
+
+    @pytest.fixture
+    def _app_and_client(self):
+        from fastapi.responses import JSONResponse
+
+        from backend.api.features.orgs.team_routes import router
+
+        app = fastapi.FastAPI()
+        app.include_router(router, prefix="/api/orgs/{org_id}/workspaces")
+
+        async def _not_found(request, exc):
+            return JSONResponse(status_code=404, content={"detail": str(exc)})
+
+        app.add_exception_handler(NotFoundError, _not_found)
+        self.app = app
+        client = fastapi.testclient.TestClient(app)
+        yield app, client
+        app.dependency_overrides.clear()
+
+    def _use_ctx(self, ctx: RequestContext):
+        from autogpt_libs.auth import get_request_context
+
+        self.current_ctx = ctx
+        self.app.dependency_overrides[get_request_context] = lambda: ctx
+
+    def _mock_team(self, join_policy: str, caller_is_member: bool):
+        ws = _make_workspace(
+            id=WS_ID, name="Team", joinPolicy=join_policy, description="d"
+        )
+        self.prisma.team.find_unique = AsyncMock(return_value=ws)
+        facts_rows = (
+            [_make_ws_member(workspaceId=WS_ID, userId=USER_ID)]
+            if caller_is_member
+            else []
+        )
+        # First find_many call = _member_facts; second = list_team_members.
+        self.prisma.teammember.find_many = AsyncMock(side_effect=[facts_rows, []])
+        self.prisma.teammember.group_by = AsyncMock(return_value=[_count_row(WS_ID, 1)])
+
+    def test_member_of_private_team_lists_roster(self, _app_and_client):
+        _, client = _app_and_client
+        self._mock_team("PRIVATE", caller_is_member=True)
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID))
+
+        resp = client.get(f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members")
+        assert resp.status_code == 200
+
+    def test_non_member_lists_open_team_roster(self, _app_and_client):
+        _, client = _app_and_client
+        self._mock_team("OPEN", caller_is_member=False)
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID))
+
+        resp = client.get(f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members")
+        assert resp.status_code == 200
+
+    def test_org_admin_gets_403_for_private_non_member_roster(self, _app_and_client):
+        _, client = _app_and_client
+        self._mock_team("PRIVATE", caller_is_member=False)
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID, org_admin=True))
+
+        resp = client.get(f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members")
+        assert resp.status_code == 403
+        assert "Join this workspace" in resp.json()["detail"]
+
+    def test_regular_member_gets_404_for_private_non_member_roster(
+        self, _app_and_client
+    ):
+        _, client = _app_and_client
+        self._mock_team("PRIVATE", caller_is_member=False)
+        self._use_ctx(_mgmt_ctx(user_id=USER_ID))
+
+        resp = client.get(f"/api/orgs/{ORG_ID}/workspaces/{WS_ID}/members")
+        assert resp.status_code == 404

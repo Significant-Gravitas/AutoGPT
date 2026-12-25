@@ -5,25 +5,35 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { IconButton } from "@/components/IconButton";
 import { tapSend } from "@/lib/haptics";
+import { useMountEffect } from "@/lib/useMountEffect";
 import { createStyles, spacing, type, useScheme } from "@/lib/theme";
 
 import { isUploading, type Attachment } from "../attachmentHelpers";
 import { appendDictation } from "../dictationHelpers";
-import { useDictation } from "../useDictation";
+import { flushDrafts, readDraft, saveDraft } from "../drafts";
+import { useDictation, type DictationShortcut } from "../useDictation";
 import { AttachmentChips } from "./AttachmentChips";
 import { ComposerField } from "./ComposerField";
-import { RecordingBar } from "./RecordingBar";
+import { DictationField } from "./DictationField";
 
 interface Props {
   onSend: (text: string) => boolean | Promise<boolean>;
   onStop?: () => void;
   isBusy?: boolean;
   isDisabled?: boolean;
+  isSendDisabled?: boolean;
   placeholder?: string;
   onAttach?: () => void;
   attachments?: Attachment[];
   onRemoveAttachment?: (id: string) => void;
   onRetryAttachment?: (id: string) => void;
+  /** Starts the field with this text, focused, ready to finish and send. */
+  initialText?: string;
+  /** Keeps what is typed as this chat's draft and starts the field with it. */
+  draftID?: string;
+  /** Focus the field on mount; by default only when `initialText` is given. */
+  autoFocus?: boolean;
+  takeDictationShortcut?: () => DictationShortcut | undefined;
 }
 
 export function Composer({
@@ -31,22 +41,40 @@ export function Composer({
   onStop,
   isBusy,
   isDisabled,
-  placeholder = "Ask Otto anything",
+  isSendDisabled,
+  placeholder = "Ask anything",
   onAttach,
   attachments = [],
   onRemoveAttachment,
   onRetryAttachment,
+  initialText,
+  draftID,
+  autoFocus = !!initialText,
+  takeDictationShortcut,
 }: Props) {
   const styles = useStyles();
   const scheme = useScheme();
-  const [text, setText] = useState("");
+  // Read once: later saves never write back into the field.
+  const [text, setText] = useState(
+    () => initialText ?? (draftID ? readDraft(draftID) : ""),
+  );
+  // The latest text, for writes that land after a render (dictation, a send).
+  const textRef = useRef(text);
   const [isSending, setIsSending] = useState(false);
   // State lands a render late; the ref stops a second press in the same frame.
   const isSendingRef = useRef(false);
   const insets = useSafeAreaInsets();
   const dictation = useDictation({
     getDraft: () => text,
-    onText: (dictated) => setText((prev) => appendDictation(prev, dictated)),
+    onText: (dictated) => writeText(appendDictation(textRef.current, dictated)),
+  });
+  useMountEffect(() => {
+    const shortcut = takeDictationShortcut?.();
+    if (shortcut) void dictation.start(shortcut);
+    // Leaving the chat saves at once rather than after the typing pause.
+    return () => {
+      if (draftID) flushDrafts();
+    };
   });
   const hasReadyFile = attachments.some((item) => item.status === "ready");
   // The main button dictates until there is something to send.
@@ -56,7 +84,14 @@ export function Composer({
     !isUploading(attachments) &&
     !isBusy &&
     !isDisabled &&
+    !isSendDisabled &&
     !isSending;
+
+  function writeText(next: string) {
+    textRef.current = next;
+    setText(next);
+    if (draftID) saveDraft(draftID, next);
+  }
 
   // The text stays until the send is accepted, so a failure keeps it.
   async function handleSend() {
@@ -68,7 +103,7 @@ export function Composer({
       if (await onSend(sent)) {
         tapSend();
         // Text typed while the send was being accepted stays in the field.
-        setText((current) => (current.trim() === sent ? "" : current));
+        if (textRef.current.trim() === sent) writeText("");
       }
     } finally {
       isSendingRef.current = false;
@@ -89,7 +124,8 @@ export function Composer({
   }
 
   const body = dictation.isActive ? (
-    <RecordingBar
+    <DictationField
+      text={text}
       recorder={dictation.recorder}
       isTranscribing={dictation.isTranscribing}
       onCancel={handleCancelDictation}
@@ -98,7 +134,8 @@ export function Composer({
   ) : (
     <ComposerField
       text={text}
-      onChangeText={setText}
+      onChangeText={writeText}
+      autoFocus={autoFocus}
       placeholder={placeholder}
       canSend={canSend}
       onSend={handleSend}
@@ -140,9 +177,7 @@ export function Composer({
           onRetry={onRetryAttachment}
         />
       ) : null}
-      <View style={[styles.card, scheme === "light" && styles.shadow]}>
-        {dictation.isActive ? <View style={styles.recording}>{body}</View> : body}
-      </View>
+      <View style={[styles.card, scheme === "light" && styles.shadow]}>{body}</View>
     </View>
   );
 }
@@ -166,8 +201,6 @@ const useStyles = createStyles((colors) => ({
     shadowOffset: { width: 0, height: 6 },
     elevation: 4,
   },
-  // The card keeps its height while the recording bar stands in for the text.
-  recording: { minHeight: 104, justifyContent: "flex-end", padding: spacing.sm },
   error: {
     ...type.small,
     color: colors.error,

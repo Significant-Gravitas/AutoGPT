@@ -66,10 +66,11 @@ from .service import (
     _setup_local_pc_executor,
     _start_follow_up_warm_context,
     _StreamContext,
-    _strip_ephemeral_memory_from_cli_jsonl,
+    _strip_hints_from_failed_send,
     _strip_synthetic_reprompt_from_cli_jsonl,
     _TokenUsage,
 )
+from .usage_meter import UsageMeter
 
 
 class TestCliStderrRedaction:
@@ -1727,10 +1728,10 @@ class TestMoonshotCostOverrideGate:
             prompt_tokens=29564,
             completion_tokens=78,
         )
-        expected = (29564 * 0.60 + 78 * 2.80) / 1_000_000
+        expected = (29564 * 1.125 + 78 * 5.25) / 1_000_000
         assert cost == pytest.approx(expected, rel=1e-9)
-        # Sanity: ~5x cheaper than the CLI's Sonnet-priced number.
-        assert cost < 0.089862 / 4
+        # Sanity: well under the CLI's Sonnet-priced number.
+        assert cost < 0.089862 / 2
 
     def test_observed_model_wins_over_options_primary(self):
         """The whole point of ``observed_model``: a Moonshot-primary
@@ -1758,7 +1759,7 @@ class TestMoonshotCostOverrideGate:
             prompt_tokens=29564,
             completion_tokens=78,
         )
-        expected = (29564 * 0.60 + 78 * 2.80) / 1_000_000
+        expected = (29564 * 1.125 + 78 * 5.25) / 1_000_000
         assert cost == pytest.approx(expected, rel=1e-9)
 
     def test_no_observed_falls_back_to_options_model(self):
@@ -1771,7 +1772,7 @@ class TestMoonshotCostOverrideGate:
             prompt_tokens=100,
             completion_tokens=10,
         )
-        expected = (100 * 0.60 + 10 * 2.80) / 1_000_000
+        expected = (100 * 1.125 + 10 * 5.25) / 1_000_000
         assert cost == pytest.approx(expected, rel=1e-9)
 
     def test_both_none_passes_sdk_cost_through(self):
@@ -2232,6 +2233,99 @@ class TestConsumeSdkUntilDone:
         assert loop_state.stream_error_msg == GATEWAY_REFUSED_MESSAGE
 
     @pytest.mark.asyncio
+    async def test_a_credit_billed_turn_grows_then_is_stopped_at_what_it_holds(
+        self, growing_turn
+    ):
+        """Its CLI backstop sits on the most it may hold, so the stream loop
+        stops it once its spend passes what it holds."""
+        from backend.copilot.response_model import StreamError, StreamTurnPaused
+
+        events, client, governor, seen = await self._drive_growing_turn(
+            growing_turn, calls=5
+        )
+
+        # It takes the dollar its ledger has left at $0.80, lands at $1.60 when
+        # no more is free, and is interrupted once its spend reaches $2.00.
+        assert seen == [
+            (100, False),
+            (200, False),
+            (200, False),
+            (200, False),
+            (200, True),
+        ]
+        assert governor.landing == "daily"
+        client.interrupt.assert_awaited_once()
+        paused = [e for e in events if isinstance(e, StreamTurnPaused)]
+        assert [p.pause["reason"] for p in paused] == ["daily"]
+        assert not any(isinstance(e, StreamError) for e in events)
+
+    @pytest.mark.asyncio
+    async def test_a_tools_cost_brings_a_credit_billed_turns_stop_forward(
+        self, growing_turn
+    ):
+        """Cost a tool records after the turn's last top-up comes out of what
+        the model may still spend."""
+        with patch.object(growing_turn, "_debit", new=AsyncMock()):
+            _, client, _, seen = await self._drive_growing_turn(
+                growing_turn, calls=4, tools={2: 1_200_000}
+            )
+
+        # It holds $2 from $0.80 on; the tool's $1.20 leaves the model $0.80,
+        # so it is stopped at $1.20, not at $1.60 as if the tool spent nothing.
+        assert seen == [(100, False), (200, False), (200, True), (200, True)]
+        client.interrupt.assert_awaited_once()
+
+    async def _drive_growing_turn(
+        self, turn, *, calls: int, tools: dict[int, int] | None = None
+    ):
+        """Run ``calls`` 40-cent model calls of a credit-billed turn through
+        the stream loop, a tool recording ``tools[n]`` microdollars after call
+        n. Returns the events, the client, the governor and, per call, what
+        the turn held and whether the CLI was interrupted."""
+        from claude_agent_sdk import AssistantMessage, TextBlock
+
+        from backend.copilot.sdk.governor import TurnGovernor
+        from backend.copilot.sdk.service import _consume_sdk_until_done
+
+        governor = TurnGovernor(
+            budget=turn.budget,
+            step_checkin=450,
+            grow=turn.grow,
+            room=turn.model_room_usd,
+        )
+        governor.meter = _FortyCentCalls()
+        ctx, state, acc = self._ctx(), self._state(), self._acc()
+        state.governor = state.adapter.governor = governor
+        client = MagicMock()
+        client.interrupt = AsyncMock()
+        seen: list[tuple[int, bool]] = []
+
+        async def fake_iter(client, wake=None, tool_display_wake=None):
+            for call in range(1, calls + 1):
+                yield AssistantMessage(content=[TextBlock(text="x")], model="m")
+                seen.append((turn.held_credits, client.interrupt.called))
+                if tools and call in tools:
+                    await turn.record(tools[call])
+            yield ResultMessage(
+                subtype="error_during_execution",
+                duration_ms=1,
+                duration_api_ms=1,
+                is_error=True,
+                num_turns=calls,
+                session_id="s1",
+                result="",
+            )
+
+        with patch("backend.copilot.sdk.service._iter_sdk_messages", new=fake_iter):
+            events = [
+                ev
+                async for ev in _consume_sdk_until_done(
+                    client, ctx, state, acc, self._loop_state()
+                )
+            ]
+        return events, client, governor, seen
+
+    @pytest.mark.asyncio
     async def test_heartbeat_sentinel_yields_heartbeat_event(self):
         """``None`` from ``_iter_sdk_messages`` is the heartbeat sentinel —
         the helper must refresh the lock and yield ``StreamHeartbeat``
@@ -2672,6 +2766,52 @@ class TestStreamEndedWithoutResultMessage:
         assert STOPPED_BY_USER_MARKER not in contents
 
     @pytest.mark.asyncio
+    async def test_a_hangup_saves_the_running_tool_as_interrupted(self):
+        """The call the CLI died in is sent and saved alike, so the live chat and
+        a reload both show it as cut short rather than as an empty success."""
+        from claude_agent_sdk import AssistantMessage, SystemMessage, ToolUseBlock
+
+        from backend.copilot.response_model import StreamToolOutputAvailable
+        from backend.copilot.sdk.response_adapter import INTERRUPTED_TOOL_OUTPUT
+        from backend.copilot.sdk.service import _run_stream_attempt
+
+        ctx = self._ctx()
+        state = self._state()
+
+        async def hang_up_in_a_tool(_client, wake=None, tool_display_wake=None):
+            yield SystemMessage(subtype="init", data={})
+            yield AssistantMessage(
+                content=[ToolUseBlock(id="t1", name="WebSearch", input={"query": "x"})],
+                model="test",
+            )
+
+        fake_sdk_client = MagicMock()
+        fake_sdk_client.__aenter__ = AsyncMock(
+            return_value=MagicMock(query=AsyncMock())
+        )
+        fake_sdk_client.__aexit__ = AsyncMock(return_value=False)
+        with (
+            patch(
+                "backend.copilot.sdk.service.ClaudeSDKClient",
+                return_value=fake_sdk_client,
+            ),
+            patch(
+                "backend.copilot.sdk.service._iter_sdk_messages",
+                new=hang_up_in_a_tool,
+            ),
+        ):
+            events = [ev async for ev in _run_stream_attempt(ctx, state)]
+
+        sent = [e.output for e in events if isinstance(e, StreamToolOutputAvailable)]
+        saved = [
+            (m.tool_call_id, json.loads(m.content or ""))
+            for m in ctx.session.messages
+            if m.role == "tool"
+        ]
+        assert sent == [INTERRUPTED_TOOL_OUTPUT]
+        assert saved == [("t1", INTERRUPTED_TOOL_OUTPUT)]
+
+    @pytest.mark.asyncio
     async def test_a_hangup_ends_the_turn_failed(self):
         """The notice is all the turn has in place of a reply, so the turn's
         outcome is failed, under the notice's code (``turn_tracing``)."""
@@ -2992,9 +3132,9 @@ class TestHiddenShortNamesForPermissions:
 @pytest.mark.parametrize(
     ("platform", "capabilities", "expected"),
     [
-        ("linux", ["files"], {"bash_exec", "grep", "start_desktop"}),
-        ("windows", ["files", "shell"], {"grep", "start_desktop"}),
-        ("darwin", ["files", "shell"], {"start_desktop"}),
+        ("linux", ["files"], {"bash_exec", "grep", "start_desktop", "desktop_browser"}),
+        ("windows", ["files", "shell"], {"grep", "start_desktop", "desktop_browser"}),
+        ("darwin", ["files", "shell"], {"start_desktop", "desktop_browser"}),
     ],
 )
 def test_local_pc_shell_tools_follow_hello_capabilities(
@@ -3006,8 +3146,8 @@ def test_local_pc_shell_tools_follow_hello_capabilities(
     assert _hidden_short_names_for_local_pc(shim) == expected
 
 
-# SECRT-2378: warm context must not accumulate in the CLI --resume transcript.
-class TestStripEphemeralMemoryFromCliJsonl:
+# A transient retry sends the failed query again with a fresh memory block.
+class TestStripHintsFromFailedSend:
     def _user_line(self, text: str) -> bytes:
         return (
             b'{"type":"user","message":{"role":"user","content":'
@@ -3021,7 +3161,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
             "<temporal_context>\n<FACTS>\n  - stale fact\n</FACTS>\n</temporal_context>"
         )
         line = self._user_line(f"deploy staging now\n\n{block}")
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         assert b"temporal_context" not in result
         assert b"stale fact" not in result
         assert b"deploy staging now" in result
@@ -3031,27 +3171,27 @@ class TestStripEphemeralMemoryFromCliJsonl:
         line = self._user_line(
             "how do I use <temporal_context>? <memory_context>x</memory_context>"
         )
-        assert _strip_ephemeral_memory_from_cli_jsonl(line) == line
+        assert _strip_hints_from_failed_send(line) == line
 
     def test_preserves_user_block_with_forged_marker(self):
         # A user can type the marker attribute with any value; one that is not
-        # this process's nonce leaves their text to survive the upload scrub
-        # verbatim. A pasted matching nonce is the documented limit, pinned in
+        # a 32-hex stamp leaves their text to survive the scrub verbatim. A
+        # pasted stamp is the documented limit, pinned in
         # test_a_user_block_carrying_this_process_nonce_is_scrubbed.
         forged = (
             '<temporal_context data-agpt-injected="1">my own notes'
             "</temporal_context>"
         )
         line = self._user_line(f"remember this\n\n{forged}")
-        assert _strip_ephemeral_memory_from_cli_jsonl(line) == line
+        assert _strip_hints_from_failed_send(line) == line
 
-    def test_preserves_block_marked_with_a_foreign_nonce(self):
-        # Only THIS process's nonce is scrubbed — a stamp from anywhere else
-        # (another process, a replayed transcript) is treated as user content.
+    def test_preserves_a_block_whose_stamp_is_not_32_hex(self):
+        # Any process's stamp is 32 hex characters; a shorter value is the
+        # user's own text.
         foreign = INJECTED_MEMORY_MARKER.replace(INJECTED_MEMORY_NONCE, "deadbeef")
         block = f"<temporal_context {foreign}>stale</temporal_context>"
         line = self._user_line(f"the user turn\n\n{block}")
-        assert _strip_ephemeral_memory_from_cli_jsonl(line) == line
+        assert _strip_hints_from_failed_send(line) == line
 
     def test_marks_an_open_tag_that_carries_attributes(self):
         # The producer (_format_context) lives in another module. If it ever
@@ -3066,7 +3206,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
         assert 'role="memory"' in block, "producer attributes must survive"
 
         line = self._user_line(f"deploy staging now\n\n{block}")
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         assert b"stale fact" not in result
         assert b"deploy staging now" in result
 
@@ -3083,12 +3223,11 @@ class TestStripEphemeralMemoryFromCliJsonl:
         assert "temporal_context" in caplog.text
 
     def test_a_user_block_carrying_this_process_nonce_is_scrubbed(self):
-        # The nonce is not a proof of authorship: the model reads it in the
-        # prompt, and a block carrying it is removed whoever wrote it. The
-        # documented limit of the scrub (``INJECTED_MEMORY_NONCE``).
+        # The stamp is not a proof of authorship: a block carrying one is
+        # removed whoever wrote it, the limit ``context_marker.py`` documents.
         pasted = f"<temporal_context {INJECTED_MEMORY_MARKER}>mine</temporal_context>"
         line = self._user_line(f"my notes\n\n{pasted}")
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         assert b"mine" not in result
         assert b"my notes" in result
 
@@ -3103,7 +3242,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
         # No injected block: the line must come back byte-for-byte, even with
         # trailing whitespace that a naive .strip() would have altered.
         line = self._user_line("hello there   ")
-        assert _strip_ephemeral_memory_from_cli_jsonl(line) == line
+        assert _strip_hints_from_failed_send(line) == line
 
     def test_preserves_user_whitespace_around_removed_block(self):
         # When a block IS removed, the user's own leading/trailing whitespace
@@ -3113,7 +3252,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
         block = mark_injected_memory_block("<temporal_context>x</temporal_context>")
         # Exactly how _append_warm_context builds it: text + "\n\n" + block.
         line = self._user_line(f"{user_text}\n\n{block}")
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         assert b"temporal_context" not in result
         restored = json.loads(result.strip())["message"]["content"][0]["text"]
         assert restored == user_text
@@ -3131,7 +3270,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
             + json.dumps(content).encode()
             + b"}}\n"
         )
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         blocks = json.loads(result.strip())["message"]["content"]
         # The emptied injected block is dropped; the real question survives.
         assert len(blocks) == 1
@@ -3145,7 +3284,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
         )
         assert block is not None
         line = self._user_line(block)
-        assert _strip_ephemeral_memory_from_cli_jsonl(line) == line
+        assert _strip_hints_from_failed_send(line) == line
 
     def _user_line_str(self, text: str) -> bytes:
         """A user entry whose ``content`` is a BARE STRING.
@@ -3167,12 +3306,30 @@ class TestStripEphemeralMemoryFromCliJsonl:
             "<temporal_context>\n  - stale fact\n</temporal_context>"
         )
         line = self._user_line_str(f"deploy staging now\n\n{block}")
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         assert b"temporal_context" not in result
         assert b"stale fact" not in result
         restored = json.loads(result.strip())["message"]["content"]
         # Still a bare string, and the user's own text is byte-identical.
         assert restored == "deploy staging now"
+
+    def test_earlier_queries_keep_their_blocks_as_sent(self):
+        # The provider caches each request's prefix, so an earlier query must
+        # stay byte for byte what was sent (SECRT-4108).
+        earlier = self._user_line(
+            "first question\n\n"
+            + mark_injected_memory_block("<temporal_context>a</temporal_context>")
+        )
+        answer = b'{"type":"assistant","message":{"role":"assistant","content":"ok"}}\n'
+        failed = self._user_line(
+            "second question\n\n"
+            + mark_injected_memory_block("<temporal_context>b</temporal_context>")
+        )
+        result = _strip_hints_from_failed_send(earlier + answer + failed)
+        assert result.startswith(earlier + answer)
+        assert json.loads(result.splitlines()[-1])["message"]["content"] == [
+            {"type": "text", "text": "second question"}
+        ]
 
     def test_bare_string_that_is_only_the_block_is_left_intact(self):
         # Emptying the content is what --resume rejects, so this fails safe
@@ -3182,14 +3339,14 @@ class TestStripEphemeralMemoryFromCliJsonl:
         )
         assert block is not None
         line = self._user_line_str(block)
-        assert _strip_ephemeral_memory_from_cli_jsonl(line) == line
+        assert _strip_hints_from_failed_send(line) == line
 
     def test_round_trips_with_the_injector(self):
         # What _append_warm_context stamps, the stripper removes.
         block = mark_injected_memory_block("<temporal_context>fresh</temporal_context>")
         assert block is not None
         line = self._user_line("the user turn\n\n" + block)
-        result = _strip_ephemeral_memory_from_cli_jsonl(line)
+        result = _strip_hints_from_failed_send(line)
         assert b"temporal_context" not in result
         assert b"the user turn" in result
 
@@ -3216,7 +3373,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
             },
         }
         result = json.loads(
-            _strip_ephemeral_memory_from_cli_jsonl(json.dumps(entry).encode() + b"\n")
+            _strip_hints_from_failed_send(json.dumps(entry).encode() + b"\n")
         )
         assert result["parentUuid"] == "p1"
         assert result["uuid"] == "u1"
@@ -3236,39 +3393,14 @@ class TestStripEphemeralMemoryFromCliJsonl:
             b'[{"type":"image","source":{"data":"AAA"}}]}}\n'
         )
         garbage = b"not-json\n"
-        assert _strip_ephemeral_memory_from_cli_jsonl(image) == image
-        assert _strip_ephemeral_memory_from_cli_jsonl(garbage) == garbage
-        assert _strip_ephemeral_memory_from_cli_jsonl(b"") == b""
-
-    def test_warns_when_a_nonce_line_is_not_valid_json(self, caplog):
-        """The fail-safe branch: a line carries THIS process's nonce but does
-        not parse. It must survive byte-identical (never eat user text) AND
-        warn — the warning is the only signal that the transcript is growing
-        and will replay stale memory on --resume."""
-        line = b'{"type":"user","message":' + INJECTED_MEMORY_NONCE.encode() + b"\n"
-        with caplog.at_level(logging.WARNING):
-            result = _strip_ephemeral_memory_from_cli_jsonl(line)
-        assert result == line
-        assert "survived the transcript scrub" in caplog.text
-
-    def test_warns_when_a_nonce_line_is_not_a_cli_user_entry(self, caplog):
-        """Same fail-safe, other arm: valid JSON carrying the nonce that does
-        not match ``CLIUserEntry`` (e.g. an assistant entry)."""
-        entry = {
-            "type": "assistant",
-            "message": {"role": "assistant", "content": INJECTED_MEMORY_MARKER},
-        }
-        line = json.dumps(entry).encode() + b"\n"
-        with caplog.at_level(logging.WARNING):
-            result = _strip_ephemeral_memory_from_cli_jsonl(line)
-        assert result == line
-        assert "survived the transcript scrub" in caplog.text
+        assert _strip_hints_from_failed_send(image) == image
+        assert _strip_hints_from_failed_send(garbage) == garbage
+        assert _strip_hints_from_failed_send(b"") == b""
 
     def test_rewrites_only_the_marked_line_of_a_long_transcript(self):
-        """The ``marker not in line`` fast path is what keeps the scrub from
-        re-validating every prior line on every turn. Pin that the other lines
-        come back byte-identical, not merely semantically equal — a reformat
-        would rewrite the whole transcript each turn."""
+        """Only the failed send's line is rewritten: the other lines come back
+        byte-identical, not merely semantically equal, or the next request
+        would no longer begin with what the previous ones sent."""
         block = mark_injected_memory_block(
             "<temporal_context>\n  - stale fact\n</temporal_context>"
         )
@@ -3278,7 +3410,7 @@ class TestStripEphemeralMemoryFromCliJsonl:
             self._user_line("second question"),
         ]
         marked = self._user_line(f"deploy staging now\n\n{block}")
-        result = _strip_ephemeral_memory_from_cli_jsonl(b"".join(prior + [marked]))
+        result = _strip_hints_from_failed_send(b"".join(prior + [marked]))
 
         assert result.startswith(b"".join(prior)), "untouched lines must be verbatim"
         assert b"stale fact" not in result
@@ -3651,7 +3783,7 @@ class TestAppendWarmContext:
     @pytest.mark.asyncio
     async def test_first_send_of_a_first_turn_carries_its_fetch_marked(self):
         """The first turn's block, read during setup, goes into the query
-        only, stamped like a refresh's so the upload scrub removes it; it is
+        only, stamped like a refresh's so a later restore can drop it; it is
         not read again."""
         with patch(
             "backend.copilot.graphiti.context_refresh.refresh_warm_context",
@@ -3721,7 +3853,29 @@ class TestAppendWarmContext:
             )
 
         mock_refresh.assert_awaited_once_with(
-            "u1", "hi", expert_id="expert-1", force=True
+            "u1",
+            "hi",
+            expert_id="expert-1",
+            organization_id=None,
+            team_id=None,
+            force=True,
         )
         assert out.endswith("fresh</temporal_context>")
         assert INJECTED_MEMORY_MARKER in out
+
+
+class _FortyCentCalls(UsageMeter):
+    """A meter whose every model call costs 40 cents."""
+
+    spent = 0.0
+
+    def observe(self, message) -> None:
+        self.spent += 0.4
+
+    @property
+    def spent_usd(self) -> float:
+        return self.spent
+
+    @property
+    def last_main_call_usd(self) -> float:
+        return 0.4

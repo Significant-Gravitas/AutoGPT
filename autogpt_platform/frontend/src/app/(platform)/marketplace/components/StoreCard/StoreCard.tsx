@@ -1,5 +1,6 @@
 "use client";
 
+import { formatMarketplaceCount } from "@/app/(platform)/marketplace/formatMarketplaceCount";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { StarFilledGlyph, StarGlyph } from "@/components/atoms/Icon/drawnIcons";
 import Avatar, {
@@ -8,9 +9,9 @@ import Avatar, {
 } from "@/components/atoms/Avatar/Avatar";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import Image from "next/image";
-import { isLocalStoreMediaUrl } from "@/lib/store-media";
 import { useState } from "react";
 import { AddToLibraryButton } from "../AddToLibraryButton/AddToLibraryButton";
+import { shouldBypassImageOptimization } from "@/lib/utils/image";
 import { isKey } from "@/lib/keyboard";
 
 interface Props {
@@ -51,8 +52,7 @@ export function StoreCard({
 
   return (
     <div
-      // oxlint-disable-next-line design-system/no-arbitrary-values -- the card's hover lift shadow has no shadow token
-      className="group relative flex h-[26rem] w-full max-w-md cursor-pointer flex-col items-start rounded-2xl border border-border-base/80 bg-surface p-5 shadow-message-table transition-all duration-200 hover:-translate-y-0.5 hover:border-border-strong hover:shadow-[0_16px_40px_-16px_rgba(16,24,40,0.18)]"
+      className="group relative flex h-[26rem] w-full max-w-md cursor-pointer flex-col items-start rounded-2xl border border-border-base/80 bg-surface p-5 shadow-message-table transition-all duration-200 hover:-translate-y-0.5 hover:border-border-strong hover:shadow-lift"
       onClick={handleClick}
       data-testid="store-card"
       role="button"
@@ -73,9 +73,9 @@ export function StoreCard({
             )}
             <Image
               src={agentImage}
-              unoptimized={isLocalStoreMediaUrl(agentImage)}
               alt={`${agentName} preview image`}
               fill
+              unoptimized={shouldBypassImageOptimization(agentImage)}
               className="object-cover"
               onLoad={() => setImageLoaded(true)}
               onError={() => setImageError(true)}
@@ -116,7 +116,7 @@ export function StoreCard({
 
       <div className="mt-auto flex w-full items-center pt-3">
         <span className="flex items-center gap-2 text-caption text-foreground-tertiary">
-          {runs === 0 ? "No runs" : `${runs.toLocaleString()} runs`}
+          {runs === 0 ? "No runs" : `${formatMarketplaceCount(runs)} runs`}
           {rating >= 1 && (
             <span
               className="inline-flex items-center gap-1 text-foreground-base"

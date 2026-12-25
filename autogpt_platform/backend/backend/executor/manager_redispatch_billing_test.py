@@ -29,6 +29,7 @@ from backend.data.execution import (
 )
 from backend.data.graph import Node
 from backend.data.model import GraphExecutionStats, NodeExecutionStats
+from backend.executor import billing, manager
 from backend.executor.manager import ExecutionProcessor
 from backend.executor.utils import NodeExecutionProgress
 from backend.util.decorator import TimingInfo
@@ -39,8 +40,19 @@ PRE_FLIGHT_ESTIMATE = 10
 PER_RUN_PRICE = 2
 RUN_USD = 15.0  # a COST_USD block at 1 credit per dollar bills 15 for the run
 
+# The harness stubs it; tests that need the real check put this back.
+REAL_HANDLE_LOW_BALANCE = billing.handle_low_balance
+
 PER_RUN = [BlockCost(cost_amount=PER_RUN_PRICE, cost_type=BlockCostType.RUN)]
 USAGE_PRICED = [BlockCost(cost_amount=1, cost_type=BlockCostType.COST_USD)]
+
+
+@pytest.fixture(autouse=True)
+def _credits_enabled(monkeypatch):
+    """With credits off a run is neither gated nor charged
+    (``billing_disabled_test``); the wallet here only sees spends with them on."""
+    for module in (billing, manager):
+        monkeypatch.setattr(module.settings.config, "enable_credit", True)
 
 
 class Wallet:
@@ -84,7 +96,8 @@ class NodeRow:
 
 def _parks_for_review(row: NodeRow):
     """The block writes REVIEW and returns without output, so the run reports
-    COMPLETED (``_base.py`` ``_execute`` returns early on a pending review)."""
+    COMPLETED (``_base.py`` ``_execute`` returns early on a pending review: a
+    Human In The Loop step's, or a resumed step's still waiting)."""
 
     async def run(**_):
         row.status = ExecutionStatus.REVIEW
@@ -151,6 +164,7 @@ def harness(processor: ExecutionProcessor):
     async_db = MagicMock()
     async_db.spend_credits = AsyncMock(side_effect=wallet.spend_async)
     async_db.get_node = AsyncMock(return_value=SimpleNamespace(block=block))
+    async_db.has_live_resource_access = AsyncMock(return_value=True)
 
     original_costs = BLOCK_COSTS.get(StoreValueBlock)
     with (
@@ -333,9 +347,9 @@ def test_a_restart_that_cannot_recheck_the_input_bills_nothing(harness):
 
 async def test_a_parked_block_reports_a_completed_run_with_nothing_to_bill():
     """The premise ``_parks_for_review`` stubs, through the real block run: a
-    block that parks for review yields nothing and its run reports COMPLETED."""
+    step resumed from a review that still waits parks again, yields nothing,
+    and its run reports COMPLETED."""
     block = StoreValueBlock()
-    block.is_irreversible_action = True
     row = NodeRow()
     processor = ExecutionProcessor()
     processor.creds_manager = MagicMock()
@@ -344,6 +358,7 @@ async def test_a_parked_block_reports_a_completed_run_with_nothing_to_bill():
 
     with (
         patch("backend.data.graph.get_block", return_value=block),
+        patch("backend.data.graph.get_block_definition", return_value=block),
         patch("backend.executor.manager.async_update_node_execution_status"),
         patch.object(
             HITLReviewHelper, "handle_review_decision", AsyncMock(return_value=None)
@@ -352,10 +367,8 @@ async def test_a_parked_block_reports_a_completed_run_with_nothing_to_bill():
         _, status = await processor._on_node_execution(
             node=Node(id=row.entry.node_id, block_id=block.id),
             node_exec=row.to_node_execution_entry(
-                ExecutionContext(
-                    graph_exec_id=GRAPH_EXEC_ID, sensitive_action_safe_mode=True
-                )
-            ),
+                ExecutionContext(graph_exec_id=GRAPH_EXEC_ID)
+            ).model_copy(update={"redispatched_from": ExecutionStatus.REVIEW}),
             node_exec_progress=progress,
             stats=stats,
             db_client=MagicMock(
@@ -370,3 +383,29 @@ async def test_a_parked_block_reports_a_completed_run_with_nothing_to_bill():
     assert not progress.output
     assert stats.error is None
     assert stats.provider_cost is None
+
+
+def test_a_failed_low_balance_alert_still_runs_the_node(harness):
+    """The charge crosses the low-balance threshold and raising the alert
+    fails (SECRT-3172). The charge has landed, so the node still runs and the
+    run completes instead of failing with the charge kept, and operators still
+    get one alert about the failed check."""
+    harness.price(PER_RUN)
+    harness.sync_db.raise_alert_condition.side_effect = RuntimeError("db down")
+    harness.sync_db.get_recent_daily_spend.return_value = 0
+
+    with (
+        patch("backend.executor.billing.handle_low_balance", REAL_HANDLE_LOW_BALANCE),
+        patch.object(
+            billing.settings.config, "low_balance_threshold", 1_000 - PER_RUN_PRICE + 1
+        ),
+        patch("backend.executor.manager.send_rate_limited_discord_alert") as alert,
+    ):
+        status = harness.dispatch(_runs(harness.row))
+
+    harness.sync_db.raise_alert_condition.assert_called_once()
+    alert.assert_called_once()
+    assert str(alert.call_args.args[1]) == "db down"
+    assert status == ExecutionStatus.COMPLETED
+    assert harness.row.status == ExecutionStatus.RUNNING
+    assert harness.wallet.total == PER_RUN_PRICE, harness.wallet.spent

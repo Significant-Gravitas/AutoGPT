@@ -215,8 +215,10 @@ class RunCapabilityTool(BaseTool):
         validate_only: bool = False,
         **kwargs,
     ) -> ToolResponseBase:
-        approved = bool(kwargs.pop(GATE_APPROVED, False))
-        decided = bool(kwargs.pop(GATE_DECIDED, False))
+        # The gate's markers are not the model's to set, and nothing a block
+        # runs here asks again after the gate, so they are dropped.
+        kwargs.pop(GATE_APPROVED, None)
+        kwargs.pop(GATE_DECIDED, None)
         bound = bool(kwargs.pop(ARGS_BOUND, False))
         session_id = session.session_id
         if not user_id:
@@ -257,8 +259,6 @@ class RunCapabilityTool(BaseTool):
                 session,
                 payload,
                 validate_only,
-                approved,
-                decided,
                 bound,
             )
         if entry.kind == "tool":
@@ -291,12 +291,10 @@ async def _run_block(
     session: ChatSession,
     payload: dict[str, Any],
     validate_only: bool,
-    approved: bool,
-    decided: bool = False,
     refs_resolved: bool = False,
 ) -> ToolResponseBase:
     if gate_denied(BLOCK_GATE):
-        return gate_denied_error("blocks", session.session_id)
+        return gate_denied_error("blocks", session.session_id, describing=validate_only)
     block_id = next(
         (impl.ref for impl in entry.implementations if impl.kind == "block"), ""
     )
@@ -362,8 +360,6 @@ async def _run_block(
         block_id=block_id,
         input_data=payload,
         validate_only=validate_only,
-        gate_approved=approved,
-        gate_decided=decided,
         refs_resolved=refs_resolved,
     )
 
@@ -393,7 +389,7 @@ async def _describe_tool(
             message=UNKNOWN_ID_HINT, session_id=session.session_id
         ).from_outside()
     if gate_denied(name):
-        return gate_denied_error(name, session.session_id)
+        return gate_denied_error(name, session.session_id, describing=True)
     return CapabilityDetailsResponse(
         message=f"{tool.description} Call again without validate_only to run.",
         capability=entry.listing(),
@@ -412,7 +408,9 @@ async def _run_skill(
     so this answers ``validate_only`` and any engine that did not.
     """
     if gate_denied(SKILL_TOOL):
-        return gate_denied_error(SKILL_TOOL, session.session_id)
+        return gate_denied_error(
+            SKILL_TOOL, session.session_id, describing=validate_only
+        )
     if validate_only:
         return describe_skill(entry, session.session_id)
     return await ReadSkillTool()._execute(
@@ -429,7 +427,9 @@ async def _run_mcp(
     validate_only: bool,
 ) -> ToolResponseBase:
     if gate_denied(MCP_GATE):
-        return gate_denied_error("MCP servers", session.session_id)
+        return gate_denied_error(
+            "MCP servers", session.session_id, describing=validate_only
+        )
     tool_name = str(payload.get("tool") or "").strip()
     arguments = payload.get("arguments")
     if arguments is not None and not isinstance(arguments, dict):
@@ -459,7 +459,9 @@ async def _run_mcp(
     if (
         tool_name
         and not session.dry_run
-        and needs_review(tool_name, catalog_server=catalog_server)
+        and needs_review(
+            tool_name, catalog_server=catalog_server, server_url=server_url
+        )
         and not await gate_active(user_id, session)
     ):
         review = MCPReviewPayload(

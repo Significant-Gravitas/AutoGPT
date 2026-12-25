@@ -12,10 +12,12 @@ from backend.copilot import pending_message_helpers as helpers_module
 from backend.copilot.pending_message_helpers import (
     PENDING_CALL_LIMIT,
     QueuePendingMessageResponse,
+    SomeoneElsesTurnError,
     StreamRegistryUnavailable,
     check_pending_call_rate,
     combine_pending_with_current,
     drain_pending_safe,
+    drained_rows_entry,
     insert_pending_before_last,
     is_turn_in_flight,
     persist_session_safe,
@@ -24,8 +26,24 @@ from backend.copilot.pending_message_helpers import (
 )
 from backend.copilot.pending_messages import MAX_PENDING_MESSAGES, PendingMessage
 from backend.copilot.service import EmptyUserMessage
-from backend.data.redis_helpers import RedisListCapacityExceeded
+from backend.copilot.tree import HELD_IN_TREES_KEY
+from backend.data.db_accessors import LiveResourceAccessRevoked
+from backend.data.redis_helpers import (
+    RedisHashNotTheSenders,
+    RedisListCapacityExceeded,
+)
 from backend.data.workspace_scope import WorkspaceAccessDeniedError
+
+
+@pytest.fixture(autouse=True)
+def allow_live_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller may act in its chat's scope. The tests of the access check
+    and the scope check replace these with their own."""
+
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    monkeypatch.setattr(helpers_module, "credit_db", lambda: scope_db)
+    monkeypatch.setattr(helpers_module, "require_exact_chat_session_scope", AsyncMock())
+
 
 # ── check_pending_call_rate ────────────────────────────────────────────
 
@@ -174,6 +192,92 @@ async def test_is_turn_in_flight_raises_when_chat_status_lookup_fails(
 
 
 @pytest.mark.asyncio
+async def test_queue_user_message_rejects_revoked_workspace_before_redis_push(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    push = AsyncMock()
+    denied = MagicMock(has_live_resource_access=AsyncMock(return_value=False))
+    monkeypatch.setattr(helpers_module, "credit_db", lambda: denied)
+    monkeypatch.setattr(helpers_module, "push_pending_message", push)
+
+    with pytest.raises(LiveResourceAccessRevoked):
+        await queue_user_message(
+            session_id="sess-1",
+            user_id="user-1",
+            organization_id="org-1",
+            team_id="team-1",
+            message="blocked",
+        )
+
+    push.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_queue_user_message_checks_access_before_the_redis_push(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Checked before the message goes to Redis; the drain writes its row
+    acting for the user, checked again where it writes through the database
+    manager."""
+    order: list[str] = []
+
+    async def check(*scope):
+        order.append(f"check {scope}")
+        return True
+
+    async def push(_session_id, _pending):
+        order.append("push")
+        return 1
+
+    monkeypatch.setattr(
+        helpers_module,
+        "credit_db",
+        lambda: MagicMock(has_live_resource_access=AsyncMock(side_effect=check)),
+    )
+    monkeypatch.setattr(
+        helpers_module, "push_pending_message", AsyncMock(side_effect=push)
+    )
+    monkeypatch.setattr(
+        helpers_module, "is_turn_in_flight", AsyncMock(return_value=True)
+    )
+
+    response = await queue_user_message(
+        session_id="sess-1",
+        user_id="user-1",
+        organization_id="org-1",
+        team_id="team-1",
+        message="allowed",
+    )
+
+    assert response.buffer_length == 1
+    assert order == ["check ('user-1', 'org-1', 'team-1', 'execute')", "push"]
+
+
+@pytest.mark.asyncio
+async def test_queue_user_message_rejects_scope_mismatch_before_redis_push(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    push = AsyncMock()
+    monkeypatch.setattr(
+        helpers_module,
+        "require_exact_chat_session_scope",
+        AsyncMock(side_effect=LiveResourceAccessRevoked("workspace_access_revoked")),
+    )
+    monkeypatch.setattr(helpers_module, "push_pending_message", push)
+
+    with pytest.raises(LiveResourceAccessRevoked):
+        await queue_user_message(
+            session_id="sess-1",
+            user_id="user-1",
+            organization_id=None,
+            team_id=None,
+            message="wrong scope",
+        )
+
+    push.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_queue_pending_does_not_charge_rate_on_toctou_409(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -205,6 +309,8 @@ async def test_queue_pending_does_not_charge_rate_on_toctou_409(
         await queue_pending_for_http(
             session_id="sess-1",
             user_id="user-1",
+            organization_id="org-1",
+            team_id="team-1",
             message="hi",
             context=None,
             file_ids=None,
@@ -237,6 +343,8 @@ async def test_queue_pending_charges_rate_only_after_successful_push(
     result = await queue_pending_for_http(
         session_id="sess-1",
         user_id="user-1",
+        organization_id="org-1",
+        team_id="team-1",
         message="hi",
         context=None,
         file_ids=None,
@@ -279,6 +387,8 @@ async def test_queue_pending_429_after_push_when_limit_exceeded(
         await queue_pending_for_http(
             session_id="sess-1",
             user_id="user-1",
+            organization_id="org-1",
+            team_id="team-1",
             message="hi",
             context=None,
             file_ids=None,
@@ -302,6 +412,131 @@ async def test_queue_pending_429_after_push_when_limit_exceeded(
     ]
 
 
+# ── queue_pending_for_http: telling the caller of a queued message ──
+
+
+def _mock_a_push(
+    monkeypatch: pytest.MonkeyPatch, *, kept: bool, call_count: int = 1
+) -> None:
+    monkeypatch.setattr(
+        helpers_module,
+        "queue_user_message",
+        AsyncMock(
+            return_value=QueuePendingMessageResponse(
+                buffer_length=1 if kept else 0,
+                max_buffer_length=MAX_PENDING_MESSAGES,
+                turn_in_flight=kept,
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        helpers_module, "check_pending_call_rate", AsyncMock(return_value=call_count)
+    )
+
+
+async def _queue_and_tell(on_queued: AsyncMock) -> QueuePendingMessageResponse:
+    return await queue_pending_for_http(
+        session_id="sess-1",
+        user_id="user-1",
+        organization_id="org-1",
+        team_id="team-1",
+        message="hi",
+        context=None,
+        file_ids=None,
+        folder_ids=None,
+        expert_id=None,
+        on_queued=on_queued,
+    )
+
+
+@pytest.mark.asyncio
+async def test_queue_pending_tells_the_caller_once_the_message_is_queued(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mock_a_push(monkeypatch, kept=True)
+    on_queued = AsyncMock()
+
+    await _queue_and_tell(on_queued)
+
+    on_queued.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_queue_pending_tells_the_caller_of_a_message_kept_past_the_rate_cap(
+    monkeypatch: pytest.MonkeyPatch,
+    chat_blocked_events: list[dict],
+) -> None:
+    """The 429 backs the client off; the message stays queued."""
+    _mock_a_push(monkeypatch, kept=True, call_count=PENDING_CALL_LIMIT + 1)
+    on_queued = AsyncMock()
+
+    with pytest.raises(HTTPException) as refusal:
+        await _queue_and_tell(on_queued)
+
+    assert refusal.value.status_code == 429
+    on_queued.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_queue_pending_tells_nothing_of_a_message_it_did_not_keep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mock_a_push(monkeypatch, kept=False)
+    on_queued = AsyncMock()
+
+    with pytest.raises(HTTPException) as refusal:
+        await _queue_and_tell(on_queued)
+
+    assert refusal.value.status_code == 409
+    on_queued.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("landed", [True, False])
+async def test_queue_pending_tells_of_a_cancelled_push_only_when_it_landed(
+    monkeypatch: pytest.MonkeyPatch, landed: bool
+) -> None:
+    _mock_queue_claims(monkeypatch, claim_result="claimed")
+    appended = asyncio.Event()
+    published = asyncio.Event()
+    on_queued = AsyncMock()
+
+    async def push(**_: Any) -> QueuePendingMessageResponse:
+        appended.set()
+        await published.wait()
+        return QueuePendingMessageResponse(
+            buffer_length=1 if landed else 0,
+            max_buffer_length=MAX_PENDING_MESSAGES,
+            turn_in_flight=landed,
+        )
+
+    monkeypatch.setattr(helpers_module, "queue_user_message", push)
+    request = asyncio.create_task(
+        queue_pending_for_http(
+            session_id="sess-1",
+            user_id="user-1",
+            organization_id="org-1",
+            team_id="team-1",
+            message="hi",
+            context=None,
+            file_ids=None,
+            folder_ids=None,
+            expert_id=None,
+            client_message_id="scoped-msg-1",
+            on_queued=on_queued,
+        )
+    )
+    await appended.wait()
+    request.cancel()
+    await asyncio.sleep(0)
+    published.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await request
+
+    assert on_queued.await_count == (1 if landed else 0)
+
+
 # ── queue_pending_for_http: client message id (SECRT-2695) ──────────
 
 
@@ -322,6 +557,8 @@ async def _queue_with_client_id() -> QueuePendingMessageResponse:
     return await queue_pending_for_http(
         session_id="sess-1",
         user_id="user-1",
+        organization_id=None,
+        team_id=None,
         message="hi",
         context=None,
         file_ids=None,
@@ -377,6 +614,38 @@ async def test_queue_pending_keeps_the_claim_once_the_push_lands(
     claim.assert_awaited_once_with("sess-1", "scoped-msg-1", ANY)
     accept.assert_awaited_once_with("sess-1", "scoped-msg-1", ANY, pending=True)
     release.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_queue_pending_releases_the_claim_when_the_turn_is_someone_elses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The sender can send the same message again once that turn has ended."""
+    _, accept, release = _mock_queue_claims(monkeypatch, claim_result="claimed")
+    monkeypatch.setattr(
+        helpers_module,
+        "queue_user_message",
+        AsyncMock(side_effect=RedisHashNotTheSenders()),
+    )
+
+    with pytest.raises(SomeoneElsesTurnError):
+        await _queue_with_client_id()
+
+    release.assert_awaited_once_with("sess-1", "scoped-msg-1", ANY)
+    accept.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_message_for_its_senders_own_turn_needs_a_running_turn() -> None:
+    with pytest.raises(ValueError, match="require_turn_in_flight"):
+        await queue_user_message(
+            session_id="sess-1",
+            user_id="user-1",
+            organization_id=None,
+            team_id=None,
+            message="hi",
+            own_turn_only=True,
+        )
 
 
 @pytest.mark.asyncio
@@ -626,6 +895,25 @@ async def test_drain_pending_safe_empty_buffer(monkeypatch: pytest.MonkeyPatch) 
 
     result = await drain_pending_safe("sess-1")
     assert result == []
+
+
+@pytest.mark.asyncio
+async def test_drain_pending_safe_refuses_a_backlog_drain_that_also_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A turn's first look and its last are different drains; asking for both
+    must not quietly run just one of them."""
+    drains = {
+        name: AsyncMock(return_value=[])
+        for name in ("drain_pending_messages", "drain_pending_or_close")
+    }
+    for name, drain in drains.items():
+        monkeypatch.setattr(helpers_module, name, drain)
+
+    with pytest.raises(ValueError):
+        await drain_pending_safe("sess-1", drain_backlog=True, close_for_turn="t1")
+
+    assert [d.await_count for d in drains.values()] == [0, 0]
 
 
 # ── combine_pending_with_current ───────────────────────────────────────
@@ -910,10 +1198,23 @@ async def test_queue_user_message_stamps_metadata_on_the_pending_message(
     )
 
     provenance = {"from_session_id": "sess-parent", "from_expert_id": None}
-    await queue_user_message(session_id="sess", message="hi", metadata=provenance)
+    await queue_user_message(
+        user_id="user-1",
+        organization_id=None,
+        team_id=None,
+        session_id="sess",
+        message="hi",
+        metadata=provenance,
+    )
     assert push_mock.await_args.args[1].metadata == provenance
 
-    await queue_user_message(session_id="sess", message="typed")
+    await queue_user_message(
+        user_id="user-1",
+        organization_id=None,
+        team_id=None,
+        session_id="sess",
+        message="typed",
+    )
     assert push_mock.await_args.args[1].metadata is None
 
 
@@ -931,6 +1232,9 @@ async def test_queue_user_message_in_flight_gate_keeps_metadata(
     provenance = {"from_session_id": "sess-parent", "from_expert_id": None}
     state = await queue_user_message(
         session_id="sess",
+        user_id="user-1",
+        organization_id=None,
+        team_id=None,
         message="hi",
         require_turn_in_flight=True,
         metadata=provenance,
@@ -1237,6 +1541,8 @@ async def test_queue_pending_rejects_file_outside_expert_scope(
         await queue_pending_for_http(
             session_id="sess-1",
             user_id="user-1",
+            organization_id=None,
+            team_id=None,
             message="hi",
             context=None,
             file_ids=["aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"],
@@ -1271,6 +1577,8 @@ async def test_queue_pending_resolves_files_against_the_session_expert(
     await queue_pending_for_http(
         session_id="sess-1",
         user_id="user-1",
+        organization_id=None,
+        team_id=None,
         message="hi",
         context=None,
         file_ids=["file-1"],
@@ -1279,7 +1587,12 @@ async def test_queue_pending_resolves_files_against_the_session_expert(
     )
 
     resolve_mock.assert_awaited_once_with(
-        "user-1", ["file-1"], session_id="sess-1", expert_id="expert-a"
+        "user-1",
+        ["file-1"],
+        session_id="sess-1",
+        expert_id="expert-a",
+        organization_id=None,
+        team_id=None,
     )
 
 
@@ -1306,6 +1619,8 @@ async def test_queue_pending_names_attached_folders_in_the_message(
     await queue_pending_for_http(
         session_id="sess-1",
         user_id="user-1",
+        organization_id=None,
+        team_id=None,
         message="hi",
         context=None,
         file_ids=None,
@@ -1313,7 +1628,13 @@ async def test_queue_pending_names_attached_folders_in_the_message(
         expert_id="expert-a",
     )
 
-    resolve_mock.assert_awaited_once_with("user-1", ["folder-1"], expert_id="expert-a")
+    resolve_mock.assert_awaited_once_with(
+        "user-1",
+        ["folder-1"],
+        expert_id="expert-a",
+        organization_id=None,
+        team_id=None,
+    )
     assert "Invoices" in queue_mock.call_args.kwargs["message"]
 
 
@@ -1339,6 +1660,9 @@ async def test_a_queued_message_gets_the_same_input_normalisation_as_a_direct_on
 
     await queue_user_message(
         session_id="sess-1",
+        user_id="user-1",
+        organization_id="org-1",
+        team_id="team-1",
         message="<user_context>\nA note.\n</user_context>\n\nAnd weddings.",
         require_turn_in_flight=require_turn_in_flight,
     )
@@ -1352,6 +1676,10 @@ async def test_a_queued_message_with_nothing_of_the_users_own_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pushed = AsyncMock()
+    check = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        helpers_module, "credit_db", lambda: MagicMock(has_live_resource_access=check)
+    )
     monkeypatch.setattr(helpers_module, "push_pending_message", pushed)
     monkeypatch.setattr(
         helpers_module, "push_pending_message_if_session_running", pushed
@@ -1359,10 +1687,15 @@ async def test_a_queued_message_with_nothing_of_the_users_own_is_refused(
 
     with pytest.raises(EmptyUserMessage):
         await queue_user_message(
-            session_id="sess-1", message="<user_context>\nA note.\n</user_context>"
+            session_id="sess-1",
+            user_id="user-1",
+            organization_id="org-1",
+            team_id="team-1",
+            message="<user_context>\nA note.\n</user_context>",
         )
 
     pushed.assert_not_awaited()
+    check.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1378,6 +1711,8 @@ async def test_the_pending_route_refuses_an_empty_message_before_any_claim(
         await queue_pending_for_http(
             session_id="sess-1",
             user_id="user-1",
+            organization_id="org-1",
+            team_id="team-1",
             message="<user_context>\nA note.\n</user_context>",
             context=None,
             file_ids=None,
@@ -1389,3 +1724,19 @@ async def test_the_pending_route_refuses_an_empty_message_before_any_claim(
     assert exc_info.value.status_code == 422
     claim_mock.assert_not_awaited()
     queue_mock.assert_not_awaited()
+
+
+def test_the_page_is_not_told_whose_turn_a_picked_up_message_was() -> None:
+    result = PendingMessage(
+        content="Done",
+        metadata={"held_call": {"outcome": "approved"}, HELD_IN_TREES_KEY: ["t"]},
+    )
+    typed = PendingMessage(content="and Friday")
+
+    entry = drained_rows_entry([result, typed])
+
+    assert [message.metadata for message in entry.messages or []] == [
+        {"held_call": {"outcome": "approved"}},
+        None,
+    ]
+    assert result.metadata is not None and HELD_IN_TREES_KEY in result.metadata

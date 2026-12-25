@@ -1,0 +1,142 @@
+import { redis } from "@devvit/web/server";
+
+// The release posts' part of the app's Redis, private to each installation,
+// with nothing about any redditor. Every key starts with "releases:".
+// A later version must still read what these records hold.
+
+// The home subreddit's records, one per release tag.
+// seen: on GitHub, not posted. pending: about to post. unknown: the app
+// can't tell whether it posted. gone: removed because the release went.
+// removed: removed by a moderator, by Reddit or with the Remove menu item.
+export type Status = "seen" | "pending" | "posted" | "unknown" | "gone" | "removed";
+
+export interface ReleaseRecord {
+  releaseId: number;
+  // The release's created_at on GitHub, to tell a release that went from one
+  // that is only older than the newest page.
+  createdAt: string;
+  status: Status;
+  // The post as last sent; for a release not posted, as last rendered.
+  digest: string;
+  postId?: string;
+  postedAt?: number;
+  // Runs in a row the release was missing from GitHub's newest page.
+  missing: number;
+  // The app highlighted this post, and hasn't taken the highlight off.
+  highlighted: boolean;
+  // Reddit's filters held the post, and no moderator has approved it yet. The
+  // app never approves it itself.
+  held: boolean;
+  // The cause of the last note sent to modmail about this release.
+  note?: string;
+}
+
+// Another subreddit's records, one per home post it crossposted.
+// posted: up, or held for a moderator. hidden: taken down because the home
+// post was removed, and put back when it returns. removed: taken down with
+// the Remove menu item, or by someone else, and left down until a sync.
+export interface CrosspostRecord {
+  title: string;
+  crosspost: string;
+  status: "posted" | "hidden" | "removed";
+  postedAt: number;
+  highlighted: boolean;
+  // As for a release's post.
+  held: boolean;
+  // The cause of the last note sent to modmail about this crosspost.
+  note?: string;
+}
+
+export const LOCK = "releases:lock";
+const RECORDS = "releases:records";
+const CROSSPOSTS = "releases:crossposts";
+// When a read of GitHub last worked, with no pause or posting turned off
+// since; when the current run of failed reads began; and when GitHub said to
+// try again.
+const LAST_READ = "releases:github:last-read";
+const FAILING_SINCE = "releases:github:failing-since";
+const WAIT_UNTIL = "releases:github:wait-until";
+// How many reads GitHub answered and refused since the app was installed.
+const READS = "releases:github:reads";
+const REFUSED = "releases:github:refused";
+// Notes modmail hears once, not with every release: the value is what it heard.
+const NOTED = "releases:noted:";
+// The app's account has put on its Bot user flair.
+const BOT_FLAIR_SET = "releases:bot-flair-set";
+
+function parse<T>(stored: Record<string, string>): Map<string, T> {
+  return new Map(Object.entries(stored).map(([key, json]) => [key, JSON.parse(json) as T]));
+}
+
+export async function readRecords(): Promise<Map<string, ReleaseRecord>> {
+  return parse<ReleaseRecord>(await redis.hGetAll(RECORDS));
+}
+
+export async function saveRecord(tag: string, record: ReleaseRecord): Promise<void> {
+  await redis.hSet(RECORDS, { [tag]: JSON.stringify(record) });
+}
+
+// Keyed by the home post's id.
+export async function readCrossposts(): Promise<Map<string, CrosspostRecord>> {
+  return parse<CrosspostRecord>(await redis.hGetAll(CROSSPOSTS));
+}
+
+export async function saveCrosspost(original: string, record: CrosspostRecord): Promise<void> {
+  await redis.hSet(CROSSPOSTS, { [original]: JSON.stringify(record) });
+}
+
+export async function countRead(refused: boolean): Promise<{ reads: number; refused: number }> {
+  const reads = await redis.incrBy(READS, 1);
+  const refusedCount = refused ? await redis.incrBy(REFUSED, 1) : Number((await redis.get(REFUSED)) ?? 0);
+  return { reads, refused: refusedCount };
+}
+
+// A read that worked ends any run of failed reads. Returns when that run
+// began, or null: a release published since then still posts by itself.
+export async function markGoodRead(now: number): Promise<number | null> {
+  const since = await redis.get(FAILING_SINCE);
+  await redis.set(LAST_READ, String(now));
+  await redis.del(FAILING_SINCE);
+  await redis.del(WAIT_UNTIL);
+  return since ? Number(since) : null;
+}
+
+// The first failed read of a run marks when the run began: at the last read
+// that worked, if nothing stopped the app since, or now.
+export async function markFailedRead(now: number): Promise<void> {
+  if (await redis.get(FAILING_SINCE)) return;
+  await redis.set(FAILING_SINCE, (await redis.get(LAST_READ)) ?? String(now));
+}
+
+// A pause, or posting turned off. What comes out before the app runs again
+// wasn't held back by GitHub, so it never posts by itself late.
+export async function forgetReads(): Promise<void> {
+  await redis.del(LAST_READ);
+  await redis.del(FAILING_SINCE);
+}
+
+export async function waitUntil(): Promise<number | null> {
+  const value = await redis.get(WAIT_UNTIL);
+  return value ? Number(value) : null;
+}
+
+export async function setWaitUntil(time: number): Promise<void> {
+  await redis.set(WAIT_UNTIL, String(time));
+}
+
+export async function noted(name: string): Promise<string | null> {
+  return (await redis.get(NOTED + name)) ?? null;
+}
+
+export async function setNoted(name: string, value: string | null): Promise<void> {
+  if (value === null) await redis.del(NOTED + name);
+  else await redis.set(NOTED + name, value);
+}
+
+export async function botFlairSet(): Promise<boolean> {
+  return Boolean(await redis.get(BOT_FLAIR_SET));
+}
+
+export async function markBotFlairSet(): Promise<void> {
+  await redis.set(BOT_FLAIR_SET, "1");
+}

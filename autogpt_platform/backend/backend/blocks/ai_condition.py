@@ -12,6 +12,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.blocks.llm import (
     DEFAULT_LLM_MODEL,
     TEST_CREDENTIALS,
@@ -26,7 +27,11 @@ from backend.blocks.llm import (
 from backend.data.model import APIKeyCredentials, NodeExecutionStats, SchemaField
 
 # Minimum max_output_tokens accepted by OpenAI-compatible APIs.
-# A true/false answer fits comfortably within this budget.
+# A true/false answer fits comfortably within this budget. A model that reasons
+# or thinks before answering would spend it on that, so on a call this small
+# the provider layer asks it for its least reasoning, and raises the cap for a
+# model that still reasons (``small_call_openai_reasoning``,
+# ``small_call_anthropic_thinking``, ``small_call_reasoning``).
 MIN_LLM_OUTPUT_TOKENS = 16
 
 
@@ -62,6 +67,8 @@ class AIConditionBlock(AIBlockBase):
     It provides the same yes/no data pass-through functionality as the standard ConditionBlock.
     """
 
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         input_value: Any = SchemaField(
             description="The input value to evaluate with the AI condition",
@@ -84,7 +91,10 @@ class AIConditionBlock(AIBlockBase):
         model: LLMModel = SchemaField(
             title="LLM Model",
             default=DEFAULT_LLM_MODEL,
-            description="The language model to use for evaluating the condition.",
+            description=(
+                "The language model to use for evaluating the condition. "
+                f"Defaults to `{DEFAULT_LLM_MODEL.value}`."
+            ),
             advanced=False,
         )
         credentials: AICredentials = AICredentialsField()

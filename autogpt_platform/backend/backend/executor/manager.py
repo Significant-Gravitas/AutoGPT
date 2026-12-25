@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import logging
 import os
 import threading
@@ -7,13 +8,23 @@ import uuid
 from collections import defaultdict
 from collections.abc import Coroutine
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import AbstractContextManager, asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Awaitable, Literal, Optional, TypeVar, cast
+from time import sleep
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Awaitable,
+    Callable,
+    Literal,
+    Optional,
+    TypeVar,
+    cast,
+)
 
 from pika.adapters.blocking_connection import BlockingChannel
 from pika.spec import Basic, BasicProperties
-from prometheus_client import Gauge, start_http_server
+from prometheus_client import Counter, Gauge, start_http_server
 from redis.asyncio.lock import Lock as AsyncRedisLock
 from sentry_sdk.api import capture_exception as _sentry_capture_exception
 from sentry_sdk.api import flush as _sentry_flush
@@ -24,12 +35,19 @@ from backend.blocks import get_block, get_blocks
 from backend.blocks._base import BlockSchema
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.mcp.block import MCPToolBlock
-from backend.copilot.rate_limit import platform_spend_refusal
 from backend.data import redis_client as redis
+from backend.data.acting_for import acting_for
 from backend.data.block import BlockInput, BlockOutput, BlockOutputEntry
-from backend.data.db_accessors import experts_db
+from backend.data.db_accessors import (
+    LiveResourceAccessGuard,
+    LiveResourceAccessRevoked,
+    experts_db,
+)
 from backend.data.dynamic_fields import parse_execution_output, sanitize_pin_name
+from backend.data.entitlement_limits import platform_spend_refusal
 from backend.data.execution import (
+    STARTABLE_GRAPH_EXECUTION_STATUSES,
+    TERMINAL_GRAPH_EXECUTION_STATUSES,
     ExecutionContext,
     ExecutionQueue,
     ExecutionStatus,
@@ -42,6 +60,7 @@ from backend.data.execution import (
 )
 from backend.data.graph import Link, Node
 from backend.data.model import (
+    APIKeyCredentials,
     Credentials,
     CredentialsMetaInput,
     GraphExecutionStats,
@@ -58,13 +77,20 @@ from backend.executor.cost_tracking import (
     drain_pending_cost_logs,
     log_system_credential_cost,
 )
+from backend.executor.run_credentials import read_run_credentials
 from backend.integrations.codex.access import enforce_codex_access
-from backend.integrations.credential_lease import CredentialLease
+from backend.integrations.credential_lease import (
+    CredentialLease,
+    iterate_with_credential_lease_guard,
+)
+from backend.integrations.credential_scope import acting_only_as, credential_scope
 from backend.integrations.credentials_store import (
     is_system_credential,
     provider_matches,
+    retired_system_credential_message,
 )
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.expert_connections import team_expert_actor
 from backend.integrations.oauth.refresh_failure import CredentialsNeedReconnectError
 from backend.monitoring.instrumentation import record_graph_run_completion
 from backend.util import json, product_analytics, tracing
@@ -86,10 +112,11 @@ from backend.util.exceptions import (
     InsufficientBalanceError,
     ModerationError,
     NotFoundError,
+    ScopeLocksBusyError,
     UserPaywalledError,
     get_execution_failure_reason,
 )
-from backend.util.file import clean_exec_files
+from backend.util.file import clean_exec_files, remove_staged_copies_on_exit
 from backend.util.llm.saturation import set_executor_id
 from backend.util.logging import TruncatedLogger, configure_logging
 from backend.util.process import AppProcess, freeze_startup_heap, set_service_name
@@ -99,6 +126,7 @@ from backend.util.retry import (
     send_rate_limited_discord_alert,
 )
 from backend.util.settings import Settings
+from backend.util.type import ConversionError
 
 from . import activity_events, billing, expert_posts
 from .activity_status_generator import (
@@ -136,6 +164,7 @@ from .utils import (
     LogMetadata,
     NodeExecutionProgress,
     create_execution_queue_config,
+    credentials_fit_field,
     validate_exec,
 )
 
@@ -150,6 +179,7 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 logger = TruncatedLogger(_logger, prefix="[GraphExecutor]")
 settings = Settings()
+T = TypeVar("T")
 
 
 def _get_execution_credit_balance(
@@ -163,9 +193,186 @@ def _get_execution_credit_balance(
     return db_client.get_credits(graph_exec.user_id)
 
 
+def _has_live_execution_access(
+    db_client: "DatabaseManagerClient", graph_exec: GraphExecutionEntry
+) -> bool:
+    return db_client.has_live_resource_access(
+        graph_exec.user_id,
+        graph_exec.execution_context.organization_id,
+        graph_exec.execution_context.team_id,
+        "execute",
+    )
+
+
+def _bind_persisted_execution_scope(
+    graph_exec: GraphExecutionEntry,
+    exec_meta: GraphExecutionMeta,
+) -> bool:
+    if (
+        graph_exec.graph_exec_id != exec_meta.id
+        or graph_exec.user_id != exec_meta.user_id
+        or graph_exec.graph_id != exec_meta.graph_id
+        or graph_exec.graph_version != exec_meta.graph_version
+    ):
+        return False
+
+    graph_exec.execution_context = graph_exec.execution_context.model_copy(
+        update={
+            "user_id": exec_meta.user_id,
+            "graph_id": exec_meta.graph_id,
+            "graph_exec_id": exec_meta.id,
+            "graph_version": exec_meta.graph_version,
+            "organization_id": exec_meta.organization_id,
+            "team_id": exec_meta.team_id,
+        }
+    )
+    return True
+
+
+async def _run_with_execution_access(
+    graph_exec: GraphExecutionEntry,
+    action: Callable[["DatabaseManagerAsyncClient"], Awaitable[T]],
+) -> T:
+    db_client = get_db_async_client()
+    guard = LiveResourceAccessGuard(
+        db_client,
+        graph_exec.user_id,
+        graph_exec.execution_context.organization_id,
+        graph_exec.execution_context.team_id,
+        "execute",
+    )
+    await guard.validate()
+    return await guard.run(action(db_client))
+
+
+async def _moderate_execution_inputs(
+    graph_exec: GraphExecutionEntry,
+) -> ModerationError | None:
+    return await _run_with_execution_access(
+        graph_exec,
+        lambda db_client: automod_manager.moderate_graph_execution_inputs(
+            db_client=db_client,
+            graph_exec=graph_exec,
+        ),
+    )
+
+
+async def _moderate_execution_outputs(
+    graph_exec: GraphExecutionEntry,
+) -> ModerationError | None:
+    return await _run_with_execution_access(
+        graph_exec,
+        lambda db_client: automod_manager.moderate_graph_execution_outputs(
+            db_client=db_client,
+            graph_exec_id=graph_exec.graph_exec_id,
+            user_id=graph_exec.user_id,
+            graph_id=graph_exec.graph_id,
+        ),
+    )
+
+
+async def _generate_execution_activity(
+    graph_exec: GraphExecutionEntry,
+    execution_stats: GraphExecutionStats,
+    execution_status: ExecutionStatus,
+):
+    return await _run_with_execution_access(
+        graph_exec,
+        lambda db_client: generate_activity_status_for_execution(
+            graph_exec_id=graph_exec.graph_exec_id,
+            graph_id=graph_exec.graph_id,
+            graph_version=graph_exec.graph_version,
+            execution_stats=execution_stats,
+            db_client=db_client,
+            user_id=graph_exec.user_id,
+            execution_status=execution_status,
+        ),
+    )
+
+
+def _handle_completion_communications(
+    db_client: "DatabaseManagerClient",
+    graph_exec: GraphExecutionEntry,
+    execution_status: ExecutionStatus,
+    execution_stats: GraphExecutionStats,
+    execution_meta: GraphExecutionMeta,
+) -> bool:
+    """The run's completion posts. A run whose user no longer has access where
+    it ran posts nothing; otherwise the expert's thread post and the activity
+    entry name the run's scope, so each is checked in the call that writes it
+    and refused if that access ended in between (`backend.data.scoped_writes`).
+    A refusal stops the rest, the analytics event included, as when access is
+    gone before the first: False either way.
+    """
+    if not _has_live_execution_access(db_client, graph_exec):
+        return False
+    try:
+        with _acting_for_the_run(graph_exec.user_id, graph_exec.execution_context):
+            expert_posts.handle_expert_run_post(
+                db_client, graph_exec, execution_status, execution_stats
+            )
+            activity_events.handle_run_completed(
+                db_client, graph_exec, execution_meta, execution_stats
+            )
+    except LiveResourceAccessRevoked:
+        return False
+    product_analytics.handle_run_finished(graph_exec, execution_meta, execution_stats)
+    return True
+
+
+def _acting_for_the_run(
+    user_id: str, context: ExecutionContext
+) -> AbstractContextManager[None]:
+    """The run's scope, sent with the writes made for it: each is checked in
+    its call against *user_id*'s access there, and refused
+    (`LiveResourceAccessRevoked`) once it is gone. The run's close-out writes,
+    its final status, stats and refunds, are sent without it."""
+    return acting_for(user_id, context.organization_id, context.team_id, "execute")
+
+
+def _stored_run(
+    db_client: "DatabaseManagerClient",
+    graph_exec: GraphExecutionEntry,
+) -> GraphExecution | None:
+    """The run as it is stored now, without its node executions."""
+    return db_client.get_graph_execution(
+        user_id=graph_exec.user_id,
+        execution_id=graph_exec.graph_exec_id,
+        include_node_executions=False,
+    )
+
+
+def _write_the_final_state(
+    db_client: "DatabaseManagerClient",
+    graph_exec: GraphExecutionEntry,
+    status: ExecutionStatus,
+    stats: GraphExecutionStats,
+) -> bool:
+    """Write the run's final status and stats, and broadcast them. Returns
+    whether the write was applied.
+
+    A stop that ended the run first left it TERMINATED, which this write can't
+    follow, so the write publishes nothing. The stop publishes on its own
+    connection, so its TERMINATED can reach a page before this executor's
+    RUNNING. The stored terminal state is then broadcast again, after RUNNING
+    on this executor's own bus.
+    """
+    if update_graph_execution_state(
+        db_client=db_client,
+        graph_exec_id=graph_exec.graph_exec_id,
+        status=status,
+        stats=stats,
+    ):
+        return True
+    stored = _stored_run(db_client, graph_exec)
+    if stored is not None and stored.status in TERMINAL_GRAPH_EXECUTION_STATUSES:
+        send_execution_update(stored)
+    return False
+
+
 RUN_OUTSIDE_ITS_ORG_ERROR = (
     "This run was stopped because it was queued in an organization or team "
-    "you aren't a member of. New runs go to your own."
+    "you aren't a member of."
 )
 
 
@@ -219,11 +426,8 @@ def _stop_outside_its_org(
             status=ExecutionStatus.FAILED,
         )
     exec_stats.error = RUN_OUTSIDE_ITS_ORG_ERROR
-    if not update_graph_execution_state(
-        db_client=db_client,
-        graph_exec_id=graph_exec.graph_exec_id,
-        status=ExecutionStatus.FAILED,
-        stats=exec_stats,
+    if not _write_the_final_state(
+        db_client, graph_exec, ExecutionStatus.FAILED, exec_stats
     ):
         return
     exec_meta.status = ExecutionStatus.FAILED
@@ -263,11 +467,20 @@ def _record_execution_failure(
 # Terminal conditions the platform already understands. Anything outside this
 # set is treated as an unexpected failure and pages via Discord, so a known
 # business outcome left out of it produces a spurious "Unknown Graph Execution
-# Error" alert with a stack trace.
+# Error" alert with a stack trace. A run one of these ends bills the requests
+# it cuts off mid-call, as a stop does (see _cleanup_graph_execution).
 KNOWN_GRAPH_EXECUTION_ERRORS = (
     InsufficientBalanceError,
     ModerationError,
     UserPaywalledError,
+)
+
+# What a node says when a change kept its scope's locks held through every try
+# of its pre-flight charge (`BUSY_ANSWER_ATTEMPTS` in backend.util.service).
+# The spend held up never happens, so the run can simply be started again.
+LOCKS_HELD_AT_BILLING = (
+    "This step didn't start because a change to this workspace was still being "
+    "saved. Run the workflow again."
 )
 
 # The statuses a node skipped for missing optional credentials goes through.
@@ -306,6 +519,14 @@ utilization_gauge = Gauge(
     "execution_manager_utilization_ratio",
     "Ratio of active graph runs to max graph workers",
 )
+# A run's access, read once more after its last step, that couldn't be read:
+# the run ends as it would have, since each output was checked as it was
+# written. Counted, and logged at error, so a lasting fault shows.
+final_access_reads_failed = Counter(
+    "execution_manager_final_access_reads_failed",
+    "Reads of a run's access after its last step that failed, so the run "
+    "ended as it would have",
+)
 
 
 # Thread-local storage for ExecutionProcessor instances
@@ -324,7 +545,8 @@ def execute_graph(
     cluster_lock: ClusterLock,
 ):
     """Execute graph using thread-local ExecutionProcessor instance"""
-    processor: ExecutionProcessor = _tls.processor
+    # Each run keeps its state on a copy of its own, sharing the thread's loops.
+    processor: ExecutionProcessor = copy.copy(_tls.processor)
     try:
         return processor.on_graph_execution(
             graph_exec_entry, cancel_event, cluster_lock
@@ -333,8 +555,6 @@ def execute_graph(
         # Until this returns, the run holds this worker and its owner's share
         processor.wait_for_nodes_to_end(cluster_lock)
 
-
-T = TypeVar("T")
 
 # How often a worker held for a stopped node that hasn't ended says so again
 STOPPED_NODE_WARNING_SECONDS = 600
@@ -365,19 +585,20 @@ MODERATION_NODE_UPDATE_SECONDS = 30.0
 
 
 def _await_moderation(
-    moderation: Coroutine[Any, Any, Exception | None],
+    moderation: Coroutine[Any, Any, ModerationError | None],
     loop: asyncio.AbstractEventLoop,
     *,
     moderation_type: Literal["input", "output"],
     graph_exec: GraphExecutionEntry,
     log_metadata: LogMetadata,
 ) -> None:
-    """Run an AutoMod check on *loop* and raise the error it returns, if any.
+    """Run an AutoMod check on *loop* and fail the run if it refuses it.
 
-    A check that outlasts its wait is cancelled and counts as AutoMod failing,
-    so the run only goes on without it when ``automod_fail_open`` is set. A run
-    failed this way has its nodes failed as a refused check of the same kind
-    fails them.
+    The wait bounds the check alone. A check that outlasts it is cancelled and
+    counts as AutoMod failing, so the run only goes on without it when
+    ``automod_fail_open`` is set. A refused run has its nodes failed and
+    masked, with a bound of their own, before the refusal is raised, so the
+    time those writes take can't turn a refusal into a timeout.
     With AutoMod off there is nothing to wait for, so the check is not run.
     """
     if not automod_manager.config.enabled:
@@ -385,7 +606,7 @@ def _await_moderation(
         return
     future = asyncio.run_coroutine_threadsafe(moderation, loop)
     try:
-        moderation_error = future.result(timeout=MODERATION_WAIT_SECONDS)
+        refusal = future.result(timeout=MODERATION_WAIT_SECONDS)
     except TimeoutError:
         future.cancel()
         fail_open = automod_manager.config.fail_open
@@ -396,8 +617,7 @@ def _await_moderation(
         )
         if fail_open:
             return
-        _fail_nodes_for_moderation(loop, graph_exec, moderation_type, log_metadata)
-        raise ModerationError(
+        refusal = ModerationError(
             message=(
                 f"Execution failed due to {moderation_type} content moderation error"
             ),
@@ -405,23 +625,29 @@ def _await_moderation(
             graph_exec_id=graph_exec.graph_exec_id,
             moderation_type=moderation_type,
         )
-    if moderation_error:
-        raise moderation_error
+    if refusal is None:
+        return
+    _fail_nodes_for_moderation(
+        loop, graph_exec, moderation_type, refusal.content_id, log_metadata
+    )
+    raise refusal
 
 
 def _fail_nodes_for_moderation(
     loop: asyncio.AbstractEventLoop,
     graph_exec: GraphExecutionEntry,
     moderation_type: Literal["input", "output"],
+    content_id: str | None,
     log_metadata: LogMetadata,
 ) -> None:
-    """Fail the run's nodes as a refused check of this kind fails them. At the
-    input check the run fails before its queue is filled, so nothing would ever
-    run its nodes, and they would otherwise stay queued in a failed run; at the
-    output check, the nodes whose outputs went unchecked."""
+    """Fail and mask the run's nodes as a refused check of this kind does. At
+    the input check the run fails before its queue is filled, so nothing would
+    ever run its nodes, and they would otherwise stay queued in a failed run; at
+    the output check, the completed nodes whose outputs were refused or went
+    unchecked. The run fails whether or not this finishes in time."""
     update = asyncio.run_coroutine_threadsafe(
         automod_manager.update_failed_nodes_for_moderation(
-            get_db_async_client(), graph_exec.graph_exec_id, moderation_type
+            get_db_async_client(), graph_exec.graph_exec_id, moderation_type, content_id
         ),
         loop,
     )
@@ -431,7 +657,7 @@ def _fail_nodes_for_moderation(
         update.cancel()
         log_metadata.error(
             f"Could not fail the nodes of graph execution {graph_exec.graph_exec_id} "
-            f"after its {moderation_type} moderation timed out: {e!r}"
+            f"after its {moderation_type} moderation refused it: {e!r}"
         )
 
 
@@ -488,7 +714,7 @@ def _validate_queued_input(
             raise_on_mismatch=True,
         )
     except InputMismatchError as e:
-        valid, msg, input_error = e.data, str(e), str(e)
+        valid, msg, input_error = e.data, e.log_message, str(e)
     if valid is not None:
         for name in added:
             valid.pop(name, None)
@@ -496,7 +722,45 @@ def _validate_queued_input(
     return valid, msg, input_error
 
 
+def _for_the_log(error: BaseException) -> str:
+    """What a failed node's log line says: its error, except that an input the
+    node can't use is named without the value its error quotes."""
+    cause = error.__cause__
+    if isinstance(cause, InputMismatchError):
+        return cause.log_message
+    if isinstance(cause, ConversionError):
+        named = f"input `{cause.field}`" if cause.field else "an input"
+        return f"{named} can't be converted"
+    return str(error)
+
+
 async def execute_node(
+    node: Node,
+    data: NodeExecutionEntry,
+    execution_processor: "ExecutionProcessor",
+    execution_stats: NodeExecutionStats | None = None,
+    nodes_input_masks: Optional[NodesInputMasks] = None,
+    nodes_to_skip: Optional[set[str]] = None,
+) -> BlockOutput:
+    context = data.execution_context
+    actor = await team_expert_actor(data.user_id, context.expert_id)
+    with credential_scope(context.organization_id), acting_only_as(actor):
+        iterator = _execute_node_authorized(
+            node,
+            data,
+            execution_processor,
+            execution_stats,
+            nodes_input_masks,
+            nodes_to_skip,
+        )
+        try:
+            async for output in iterator:
+                yield output
+        finally:
+            await iterator.aclose()
+
+
+async def _execute_node_authorized(
     node: Node,
     data: NodeExecutionEntry,
     execution_processor: "ExecutionProcessor",
@@ -523,9 +787,12 @@ async def execute_node(
     graph_version = data.graph_version
     node_exec_id = data.node_exec_id
     node_id = data.node_id
-    node_block = node.block
+    # A run keeps its stats on the instance, so it gets one of its own.
+    node_block = node.new_block()
     execution_context = data.execution_context
-    creds_manager = execution_processor.creds_manager
+    creds_manager = execution_processor.creds_manager.scoped(
+        execution_context.organization_id
+    )
 
     log_metadata = LogMetadata(
         logger=_logger,
@@ -538,10 +805,11 @@ async def execute_node(
     )
 
     if node_block.disabled:
-        raise ValueError(f"Block {node_block.id} is disabled and cannot be executed")
+        raise ValueError(node_block.disabled_message())
 
     input_model = cast(type[BlockSchema], node_block.input_schema)
     credential_fields_info = input_model.get_credentials_fields_info()
+    required_credential_fields = input_model.get_required_fields()
     _drop_unused_credentials(node, data.inputs)
 
     # Sanity check: validate the execution input. A value the node can't use
@@ -555,7 +823,7 @@ async def execute_node(
             raise_on_mismatch=True,
         )
     except InputMismatchError as e:
-        log_metadata.warning(f"Failing node, input it can't use: {e}")
+        log_metadata.warning(f"Failing node, input it can't use: {e.log_message}")
         raise BlockInputError(
             message=str(e), block_name=node_block.name, block_id=node_block.id
         ) from e
@@ -569,8 +837,9 @@ async def execute_node(
     if isinstance(node_block, AgentExecutorBlock):
         _input_data = AgentExecutorBlock.Input(**node.input_default)
         _input_data.inputs = input_data
-        if nodes_input_masks:
-            _input_data.nodes_input_masks = nodes_input_masks
+        # Like user_id, the masks are the run's own: a mask saved on the node
+        # would rewrite the sub-graph's inputs behind every check that reads it.
+        _input_data.nodes_input_masks = nodes_input_masks
         _input_data.user_id = user_id
         input_data = _input_data.model_dump()
     elif isinstance(node_block, MCPToolBlock):
@@ -602,9 +871,7 @@ async def execute_node(
     data.inputs = input_data
 
     # Execute the node
-    input_data_str = json.dumps(input_data)
-    input_size = len(input_data_str)
-    log_metadata.debug("Executed node with input", input=input_data_str)
+    input_size = len(json.dumps(input_data))
 
     # Create node-specific execution context to avoid race conditions
     # (multiple nodes can execute concurrently and would otherwise mutate shared state)
@@ -624,6 +891,14 @@ async def execute_node(
         "execution_context": execution_context,
         "execution_processor": execution_processor,
         "nodes_to_skip": nodes_to_skip or set(),
+        # A named argument of Block._execute, never passed on to run(): a step
+        # dispatched again from REVIEW is held to its stored review, and so is
+        # one dispatched again from RUNNING, since the step is marked RUNNING
+        # before the block reads that review and a crash can fall in between.
+        # A review that can't be read fails the step rather than running it
+        # unreviewed, even a RUNNING replay that never paused: fail closed.
+        "resumed_from_review": data.redispatched_from
+        in (ExecutionStatus.REVIEW, ExecutionStatus.RUNNING),
     }
 
     # For special blocks in dry-run, prepare_dry_run returns a (possibly
@@ -640,10 +915,15 @@ async def execute_node(
     # Check for dry-run platform credentials (OrchestratorBlock uses the
     # platform's OpenRouter key instead of user credentials).
     _dry_run_creds = get_dry_run_credentials(input_data) if _dry_run_input else None
+    # The dry run simulates every other block, which never uses its credentials;
+    # its pre-run check drops credential errors for the same reason.
+    simulate = execution_context.dry_run and _dry_run_input is None
     # A dry run skips credits, so a block it runs for real on the platform's
     # key is bounded by the user's allowance instead.
     if _dry_run_creds is not None and (
-        refusal := await platform_spend_refusal(user_id, surface="block")
+        refusal := await platform_spend_refusal(
+            user_id, execution_context.organization_id, surface="block"
+        )
     ):
         log_metadata.warning(f"Dry-run block not run: {refusal}")
         yield "error", refusal
@@ -653,13 +933,29 @@ async def execute_node(
     # that stops them being refreshed or replaced during execution. ⚠️ This means
     # an OAuth credential can only be used by one (running) block at a time;
     # simultaneous execution of blocks using the same one is not supported.
-    creds_locks: list[AsyncRedisLock] = []
     credential_leases: dict[str, CredentialLease] = {}
     runtime_credential_leases: dict[str, CredentialLease] = {}
     expert_allowed_credentials: set[str] | None = None
+
+    log_metadata.debug("Executed node with input", input=json.dumps(input_data))
+
     try:
         # Handle regular credentials fields
         for field_name, input_type in input_model.get_credentials_fields().items():
+            field_info = credential_fields_info[field_name]
+            if (
+                field_info.discriminator
+                and field_name not in required_credential_fields
+                and not field_info.requires_credentials(
+                    input_data.get(
+                        field_info.discriminator,
+                        node.input_default.get(field_info.discriminator),
+                    )
+                )
+            ):
+                input_data[field_name] = None
+                continue
+
             # Dry-run platform credentials bypass the credential store.
             # Keep the existing credential metadata so _execute's input_schema(**...)
             # doesn't fail on the required field.  If no metadata is present,
@@ -676,6 +972,7 @@ async def execute_node(
                 continue
 
             field_value = input_data.get(field_name)
+
             if not field_value or (
                 isinstance(field_value, dict) and not field_value.get("id")
             ):
@@ -685,6 +982,21 @@ async def execute_node(
                 continue  # Block runs without credentials
 
             credentials_meta = input_type(**field_value)
+            field_info = credential_fields_info[field_name]
+            # A simulated step never runs the block, so it never uses the key.
+            if not simulate and not credentials_fit_field(credentials_meta, field_info):
+                raise ValueError(
+                    f"Credentials #{credentials_meta.id} in field '{field_name}' are "
+                    "not of a provider and type this block takes."
+                )
+            if retired := retired_system_credential_message(credentials_meta.id):
+                if simulate:
+                    # A simulated block never uses its key.
+                    input_data[field_name] = None
+                    continue
+                # A run created before a platform key was retired, then
+                # resumed, skipped the validation that explains it.
+                raise ValueError(retired)
             # An expert run uses only the credentials granted to it.
             if execution_context.expert_id is not None and not is_system_credential(
                 credentials_meta.id
@@ -704,34 +1016,49 @@ async def execute_node(
             # Write normalized values back so JSON schema validation also passes
             # (model_validator may have fixed legacy formats like "ProviderName.MCP")
             input_data[field_name] = credentials_meta.model_dump(mode="json")
-            field_info = credential_fields_info[field_name]
+            # A person's run reads their own store first, then a team's or the
+            # organization's connection they may use there.
             if field_info.credential_reference_only:
-                credentials = await creds_manager.get(
-                    user_id,
-                    credentials_meta.id,
+                credentials, read_key = await read_run_credentials(
+                    lambda manager, key: _get_reference(
+                        manager, key, credentials_meta.id
+                    ),
+                    creds_manager,
+                    user_id=user_id,
+                    organization_id=execution_context.organization_id,
+                    credentials_id=credentials_meta.id,
                 )
+                if read_key != user_id:
+                    input_data[field_name] = _untitled(credentials_meta)
                 if not (
-                    credentials is not None
-                    and provider_matches(
+                    provider_matches(
                         credentials.provider,
                         credentials_meta.provider,
                     )
                     and credentials.type == credentials_meta.type
                 ):
                     raise ValueError(
-                        f"Credentials #{credentials_meta.id} for user #{user_id} not found"
+                        f"Credentials #{credentials_meta.id} for user "
+                        f"#{user_id} not found"
                     )
                 if provider_matches(credentials.provider, "codex"):
                     await enforce_codex_access(user_id)
                 continue
             try:
-                credentials, lease = await _get_node_credentials(
-                    creds_manager, user_id, credentials_meta
+                (credentials, lease), read_key = await read_run_credentials(
+                    lambda manager, key: _get_node_credentials(
+                        manager, key, credentials_meta
+                    ),
+                    creds_manager,
+                    user_id=user_id,
+                    organization_id=execution_context.organization_id,
+                    credentials_id=credentials_meta.id,
                 )
             except ValueError:
                 # Credential was deleted or doesn't exist.
-                # If the field has a default, run without credentials.
-                if input_model.model_fields[field_name].default is not None:
+                # If the field has a default, or the step is simulated, run without.
+                field = input_model.model_fields[field_name]
+                if simulate or (not field.is_required() and field.default is not None):
                     log_metadata.warning(
                         f"Credentials #{credentials_meta.id} not found, "
                         "running without (field has default)"
@@ -739,6 +1066,10 @@ async def execute_node(
                     input_data[field_name] = None
                     continue
                 raise
+            if read_key != user_id:
+                # A team's or the organization's: its title stays out of the
+                # run's record.
+                input_data[field_name] = _untitled(credentials_meta)
             if lease is not None:
                 credential_leases[field_name] = lease
             if not (
@@ -749,8 +1080,17 @@ async def execute_node(
                 and credentials.type == credentials_meta.type
             ):
                 raise ValueError(
-                    f"Credentials #{credentials_meta.id} for user #{user_id} not found"
+                    f"Credentials #{credentials_meta.id} for user "
+                    f"#{user_id} not found"
                 )
+            if (
+                not simulate
+                and isinstance(credentials, APIKeyCredentials)
+                and credentials.is_expired()
+            ):
+                # Outside the `except ValueError` above, so a field with a
+                # default can't fall back to running without the key.
+                raise credentials.expired_error(execution_context.user_timezone)
             if provider_matches(credentials.provider, "codex"):
                 await enforce_codex_access(user_id)
             extra_exec_kwargs[field_name] = credentials
@@ -758,15 +1098,15 @@ async def execute_node(
                 runtime_credential_leases[field_name] = lease
 
         # Handle auto-generated credentials (e.g., from GoogleDriveFileInput)
-        auto_extra_kwargs, auto_locks = await acquire_auto_credentials(
+        auto_extra_kwargs, auto_leases = await acquire_auto_credentials(
             input_model=input_model,
             input_data=input_data,
             creds_manager=creds_manager,
             user_id=user_id,
             expert_id=execution_context.expert_id,
+            organization_id=execution_context.organization_id,
         )
         extra_exec_kwargs.update(auto_extra_kwargs)
-        creds_locks.extend(auto_locks)
     except BaseException:
         await _release_credential_leases(list(credential_leases.values()), log_metadata)
         raise
@@ -793,12 +1133,20 @@ async def execute_node(
         scope.set_tag(f"execution_context.{k}", v)
 
     try:
-        if execution_context.dry_run and _dry_run_input is None:
-            block_iter = simulate_block(node_block, input_data, user_id=user_id)
+        if simulate:
+            block_iter = simulate_block(
+                node_block,
+                input_data,
+                user_id=user_id,
+                org_id=execution_context.organization_id,
+            )
         else:
             block_iter = node_block.execute(input_data, **extra_exec_kwargs)
 
-        async for output_name, output_data in block_iter:
+        async for output_name, output_data in iterate_with_credential_lease_guard(
+            block_iter,
+            [*credential_leases.values(), *auto_leases],
+        ):
             output_data = json.to_dict(output_data)
             output_size += len(json.dumps(output_data))
             log_metadata.debug("Node produced output", **{output_name: output_data})
@@ -828,22 +1176,16 @@ async def execute_node(
 
         # Ensure all credentials are released even if execution fails
         await _release_credential_leases(list(credential_leases.values()), log_metadata)
-        for creds_lock in creds_locks:
-            if (
-                creds_lock
-                and (await creds_lock.locked())
-                and (await creds_lock.owned())
-            ):
-                try:
-                    await creds_lock.release()
-                except Exception as e:
-                    log_metadata.error(f"Failed to release credentials lock: {e}")
+        await _release_credential_leases(auto_leases, log_metadata)
 
         if _dry_run_creds is not None:
             await track_dry_run_block_cost(
                 node_block.execution_stats,
                 user_id=user_id,
-                model=input_data.get("model"),
+                model=node_block.with_retired_models_replaced(
+                    input_data, node_block.execution_stats.resolved_model
+                ).get("model"),
+                org_id=execution_context.organization_id,
             )
 
 
@@ -871,6 +1213,26 @@ async def _get_node_credentials(
             f"Credentials #{credentials_meta.id} for user #{user_id} not found"
         )
     return credentials, None
+
+
+async def _get_reference(
+    creds_manager: IntegrationCredentialsManager, user_id: str, credentials_id: str
+) -> Credentials:
+    """A runtime-managed reference's credentials, read but never leased.
+
+    Raises:
+        ValueError: *user_id*'s store has no such credentials.
+    """
+    credentials = await creds_manager.get(user_id, credentials_id)
+    if credentials is None:
+        raise ValueError(f"Credentials #{credentials_id} for user #{user_id} not found")
+    return credentials
+
+
+def _untitled(credentials_meta: CredentialsMetaInput) -> dict[str, object]:
+    """*credentials_meta* as the run records it when the credentials belong to
+    someone else, its title left out."""
+    return credentials_meta.model_copy(update={"title": None}).model_dump(mode="json")
 
 
 async def _release_credential_leases(
@@ -1144,7 +1506,7 @@ class ExecutionProcessor:
                     f"Couldn't keep the run's lock while holding this worker for "
                     f"stopped nodes {running}"
                 )
-            time.sleep(1)
+            sleep(1)
             # A block that never returns keeps its worker for good: keep saying so
             if time.monotonic() - warned >= STOPPED_NODE_WARNING_SECONDS:
                 warned = time.monotonic()
@@ -1207,45 +1569,59 @@ class ExecutionProcessor:
             block_name=block.name if block else "-",
         )
         db_client = get_db_async_client()
-        node = await db_client.get_node(node_exec.node_id)
-        execution_stats = NodeExecutionStats()
-
-        timing_info, status = await self._on_node_execution(
-            node=node,
-            node_exec=node_exec,
-            node_exec_progress=node_exec_progress,
-            stats=execution_stats,
-            db_client=db_client,
-            log_metadata=log_metadata,
-            nodes_input_masks=nodes_input_masks,
-            nodes_to_skip=nodes_to_skip,
+        organization_id = node_exec.execution_context.organization_id
+        access_guard = LiveResourceAccessGuard(
+            db_client,
+            node_exec.user_id,
+            organization_id,
+            node_exec.execution_context.team_id,
+            "execute",
         )
-        if isinstance(status, BaseException):
-            raise status
 
-        execution_stats.walltime = timing_info.wall_time
-        execution_stats.cputime = timing_info.cpu_time
-        record_node_result(span, status, execution_stats)
+        async def execute_and_settle(node: Node) -> NodeExecutionStats:
+            execution_stats = NodeExecutionStats()
 
-        # A stop cancels this task, even after the block has finished. The
-        # block's charge, its final status and the run's totals must still be
-        # written, so a cancel arriving now waits for them before it is
-        # re-raised. The run's cleanup waits for them too (see wait_for_done):
-        # its terminal sweep would otherwise fail the node first.
-        settle = asyncio.ensure_future(
-            self._settle_node(
+            timing_info, status = await self._on_node_execution(
                 node=node,
                 node_exec=node_exec,
-                status=status,
-                execution_stats=execution_stats,
-                graph_stats_pair=graph_stats_pair,
+                node_exec_progress=node_exec_progress,
+                stats=execution_stats,
                 db_client=db_client,
                 log_metadata=log_metadata,
-                stopped=node_exec_progress.stop_requested,
+                nodes_input_masks=nodes_input_masks,
+                nodes_to_skip=nodes_to_skip,
             )
-        )
-        node_exec_progress.track_settling(node_exec.node_exec_id, settle)
-        return await _finish_despite_cancel(settle)
+            if isinstance(status, BaseException):
+                raise status
+
+            execution_stats.walltime = timing_info.wall_time
+            execution_stats.cputime = timing_info.cpu_time
+            record_node_result(span, status, execution_stats)
+
+            # A stop cancels this task, even after the block has finished. The
+            # block's charge, its final status and the run's totals must still
+            # be written, so a cancel arriving now waits for them before it is
+            # re-raised. The run's cleanup waits for them too (see
+            # wait_for_done): its terminal sweep would otherwise fail the node
+            # first.
+            settle = asyncio.ensure_future(
+                self._settle_node(
+                    node=node,
+                    node_exec=node_exec,
+                    status=status,
+                    execution_stats=execution_stats,
+                    graph_stats_pair=graph_stats_pair,
+                    db_client=db_client,
+                    log_metadata=log_metadata,
+                    stopped=node_exec_progress.stop_requested,
+                )
+            )
+            node_exec_progress.track_settling(node_exec.node_exec_id, settle)
+            return await _finish_despite_cancel(settle)
+
+        await access_guard.validate()
+        node = await db_client.get_node(node_exec.node_id)
+        return await access_guard.run(execute_and_settle(node))
 
     async def _settle_node(
         self,
@@ -1339,6 +1715,9 @@ class ExecutionProcessor:
                 node_exec.graph_id,
                 execution_stats.error,
                 log_metadata,
+                organization_id=node_exec.execution_context.organization_id,
+                team_id=node_exec.execution_context.team_id,
+                source_graph_execution_id=node_exec.graph_exec_id,
             )
 
         return execution_stats
@@ -1361,11 +1740,16 @@ class ExecutionProcessor:
         async def persist_output(output_name: str, output_data: Any) -> None:
             nonlocal outputs
             outputs += 1
-            await db_client.upsert_execution_output(
-                node_exec_id=node_exec.node_exec_id,
-                output_name=output_name,
-                output_data=output_data,
-            )
+            # Checked in its call: refused once the run's user has no access
+            # where it runs. Keyed by an id minted once per output, so a
+            # resend after a lost answer stores it once.
+            with _acting_for_the_run(node_exec.user_id, node_exec.execution_context):
+                await db_client.upsert_execution_output(
+                    node_exec_id=node_exec.node_exec_id,
+                    output_name=output_name,
+                    output_data=output_data,
+                    output_id=str(uuid.uuid4()),
+                )
             if exec_update := await db_client.get_node_execution(
                 node_exec.node_exec_id
             ):
@@ -1381,15 +1765,18 @@ class ExecutionProcessor:
             )
 
         async def _drive_execution() -> None:
-            async for output_name, output_data in execute_node(
-                node=node,
-                data=node_exec,
-                execution_processor=self,
-                execution_stats=stats,
-                nodes_input_masks=nodes_input_masks,
-                nodes_to_skip=nodes_to_skip,
-            ):
-                await persist_output(output_name, output_data)
+            # The local copies the block makes of its input files go when
+            # it's done; the run's folder goes when the run is.
+            with remove_staged_copies_on_exit():
+                async for output_name, output_data in execute_node(
+                    node=node,
+                    data=node_exec,
+                    execution_processor=self,
+                    execution_stats=stats,
+                    nodes_input_masks=nodes_input_masks,
+                    nodes_to_skip=nodes_to_skip,
+                ):
+                    await persist_output(output_name, output_data)
 
         try:
             log_metadata.info(f"Start node execution {node_exec.node_exec_id}")
@@ -1397,6 +1784,7 @@ class ExecutionProcessor:
                 db_client=db_client,
                 exec_id=node_exec.node_exec_id,
                 status=ExecutionStatus.RUNNING,
+                execution_data=node_exec.input_to_store,
             )
 
             # Per-block wall-clock cap on `run`. Leaf compute blocks inherit
@@ -1405,10 +1793,11 @@ class ExecutionProcessor:
             # sub-graphs and inner LLM calls have their own bounds, so the
             # outer cap would false-positive on legitimately long runs.
             block_timeout = node.block.execution_timeout_seconds
+            action = _drive_execution()
             if block_timeout is None:
-                await _drive_execution()
+                await action
             else:
-                await asyncio.wait_for(_drive_execution(), timeout=block_timeout)
+                await asyncio.wait_for(action, timeout=block_timeout)
 
             log_metadata.info(f"Finished node execution {node_exec.node_exec_id}")
             status = ExecutionStatus.COMPLETED
@@ -1433,7 +1822,7 @@ class ExecutionProcessor:
                 # when refused; until the user reconnects it, each run fails
                 # here without contacting the provider.
                 log_metadata.info(
-                    f"Expected failure on node execution {node_exec.node_exec_id}: {type(e).__name__} - {e}"
+                    f"Expected failure on node execution {node_exec.node_exec_id}: {type(e).__name__} - {_for_the_log(e)}"
                 )
                 status = ExecutionStatus.FAILED
             elif isinstance(e, Exception):
@@ -1514,12 +1903,56 @@ class ExecutionProcessor:
             )
             return
 
-        if exec_meta.status in [ExecutionStatus.QUEUED, ExecutionStatus.INCOMPLETE]:
-            log_metadata.info(f"⚙️ Starting graph execution #{graph_exec.graph_exec_id}")
-            exec_meta.status = ExecutionStatus.RUNNING
-            send_execution_update(
-                db_client.update_graph_execution_start_time(graph_exec.graph_exec_id)
+        if not _bind_persisted_execution_scope(graph_exec, exec_meta):
+            log_metadata.warning(
+                "Skipped graph execution because its queued identity did not match the persisted execution."
             )
+            return
+
+        if not _has_live_execution_access(db_client, graph_exec):
+            log_metadata.warning(
+                "Skipped graph execution because its organization access was revoked."
+            )
+            update_graph_execution_state(
+                db_client=db_client,
+                graph_exec_id=graph_exec.graph_exec_id,
+                status=ExecutionStatus.TERMINATED,
+            )
+            return
+
+        if exec_meta.status in STARTABLE_GRAPH_EXECUTION_STATUSES:
+            log_metadata.info(f"⚙️ Starting graph execution #{graph_exec.graph_exec_id}")
+            started = db_client.update_graph_execution_start_time(
+                graph_exec.graph_exec_id
+            )
+            if started is not None:
+                send_execution_update(started)
+            elif (
+                stored := _stored_run(db_client, graph_exec)
+            ) is not None and stored.status == ExecutionStatus.RUNNING:
+                # The database client retries a call that failed, so a start
+                # that committed and lost its answer comes back empty with the
+                # run RUNNING. That run is this executor's to go on with, and
+                # the earlier try's RUNNING update was lost with its answer.
+                log_metadata.info(
+                    f"Graph execution #{graph_exec.graph_exec_id} was already "
+                    "started by an earlier try of its start, going on with it."
+                )
+                send_execution_update(stored)
+            else:
+                # The start only moves a run that is still queued or
+                # incomplete, so the run left that state after the read above:
+                # a stop wrote its status first, or the run is gone.
+                log_metadata.info(
+                    f"Skipped graph execution #{graph_exec.graph_exec_id}, it "
+                    + (
+                        "no longer exists."
+                        if stored is None
+                        else f"became {stored.status.value} before it started."
+                    )
+                )
+                return
+            exec_meta.status = ExecutionStatus.RUNNING
         elif exec_meta.status == ExecutionStatus.RUNNING:
             log_metadata.info(
                 f"⚙️ Graph execution #{graph_exec.graph_exec_id} is already running, continuing where it left off."
@@ -1580,18 +2013,16 @@ class ExecutionProcessor:
             exec_meta.status = status
 
             if status in [ExecutionStatus.COMPLETED, ExecutionStatus.FAILED]:
-                activity_response = asyncio.run_coroutine_threadsafe(
-                    generate_activity_status_for_execution(
-                        graph_exec_id=graph_exec.graph_exec_id,
-                        graph_id=graph_exec.graph_id,
-                        graph_version=graph_exec.graph_version,
-                        execution_stats=exec_stats,
-                        db_client=get_db_async_client(),
-                        user_id=graph_exec.user_id,
-                        execution_status=status,
-                    ),
-                    self.node_execution_loop,
-                ).result(timeout=60.0)
+                try:
+                    activity_response = asyncio.run_coroutine_threadsafe(
+                        _generate_execution_activity(graph_exec, exec_stats, status),
+                        self.node_execution_loop,
+                    ).result(timeout=60.0)
+                except LiveResourceAccessRevoked:
+                    log_metadata.warning(
+                        "Skipped activity generation because execution access was revoked."
+                    )
+                    activity_response = None
             else:
                 activity_response = None
             if activity_response is not None:
@@ -1606,24 +2037,19 @@ class ExecutionProcessor:
                     "Activity status generation disabled, not setting fields"
                 )
         finally:
-            # No per-run email: a successful run is the system working as
-            # designed, and its evidence belongs in the Briefing's highlights
-            # or behind a deep link. The run is scored for the Briefing when
-            # its terminal stats are written, just below.
-            expert_posts.handle_expert_run_post(
-                db_client, graph_exec, exec_meta.status, exec_stats
-            )
-            activity_events.handle_run_completed(
-                db_client, graph_exec, exec_meta, exec_stats
-            )
-            product_analytics.handle_run_finished(graph_exec, exec_meta, exec_stats)
-
-            update_graph_execution_state(
-                db_client=db_client,
-                graph_exec_id=graph_exec.graph_exec_id,
-                status=exec_meta.status,
-                stats=exec_stats,
-            )
+            try:
+                # A post refused in its call comes back as False, as does a
+                # run whose access is gone before the first.
+                if not _handle_completion_communications(
+                    db_client, graph_exec, exec_meta.status, exec_stats, exec_meta
+                ):
+                    log_metadata.warning(
+                        "Skipped the expert run post because access was revoked."
+                    )
+            finally:
+                _write_the_final_state(
+                    db_client, graph_exec, exec_meta.status, exec_stats
+                )
 
     async def charge_node_usage(
         self,
@@ -1681,16 +2107,22 @@ class ExecutionProcessor:
                     )
 
             # Input moderation
-            _await_moderation(
-                automod_manager.moderate_graph_execution_inputs(
-                    db_client=get_db_async_client(),
+            try:
+                _await_moderation(
+                    _moderate_execution_inputs(graph_exec),
+                    self.node_evaluation_loop,
+                    moderation_type="input",
                     graph_exec=graph_exec,
-                ),
-                self.node_evaluation_loop,
-                moderation_type="input",
-                graph_exec=graph_exec,
-                log_metadata=log_metadata,
-            )
+                    log_metadata=log_metadata,
+                )
+            except LiveResourceAccessRevoked:
+                log_metadata.warning(
+                    "Execution access revoked before input moderation."
+                )
+                cancel.set()
+
+            if cancel.is_set():
+                return ExecutionStatus.TERMINATED
 
             # ------------------------------------------------------------
             # Pre‑populate queue ---------------------------------------
@@ -1747,6 +2179,13 @@ class ExecutionProcessor:
                 if cancel.is_set():
                     break
 
+                if not _has_live_execution_access(db_client, graph_exec):
+                    log_metadata.warning(
+                        "Terminating graph execution because organization access was revoked."
+                    )
+                    cancel.set()
+                    break
+
                 queued_node_exec = execution_queue.get()
 
                 # Check if this node should be skipped due to optional credentials
@@ -1772,46 +2211,149 @@ class ExecutionProcessor:
 
                 # Charge usage (may raise) — skipped for dry runs, for
                 # REVIEW/RUNNING re-dispatches that were already charged, and
-                # for a node queued only to fail on an input it can't use.
+                # for a node queued only to fail on an input it can't use. A
+                # charge names the run's scope, so the database manager checks
+                # it in the call that debits, and refuses it once the run's
+                # user has no access there. The node's run checks again as it
+                # starts (`access_guard.validate`). Only the charge and the hold
+                # raise the errors handled below: the rest of the block only
+                # schedules the node, and the low-balance check catches its own.
                 try:
                     if queued_node_exec.redispatched_from is not None:
-                        queued_node_exec.pre_flight_charge = (
-                            billing.redispatch_reconcile_baseline(queued_node_exec)
-                        )
+                        with _acting_for_the_run(
+                            queued_node_exec.user_id,
+                            queued_node_exec.execution_context,
+                        ):
+                            queued_node_exec.pre_flight_charge = (
+                                billing.redispatch_reconcile_baseline(queued_node_exec)
+                            )
                     elif (
                         not graph_exec.execution_context.dry_run
                         and queued_node_exec.input_error is None
                     ):
-                        (
-                            cost,
-                            remaining_balance,
-                            block_pre_flight,
-                        ) = billing.charge_usage(
-                            node_exec=queued_node_exec,
-                            execution_count=increment_execution_count(
-                                graph_exec.user_id
-                            ),
-                        )
+                        execution_count = increment_execution_count(graph_exec.user_id)
+                        with _acting_for_the_run(
+                            queued_node_exec.user_id,
+                            queued_node_exec.execution_context,
+                        ):
+                            (
+                                cost,
+                                remaining_balance,
+                                block_pre_flight,
+                            ) = billing.charge_usage(
+                                node_exec=queued_node_exec,
+                                execution_count=execution_count,
+                            )
                         # Pin the reconciliation baseline to what was just
                         # billed — protects against a hot-swap of the
                         # estimates JSON between charge and reconcile.
                         queued_node_exec.pre_flight_charge = block_pre_flight
                         with execution_stats_lock:
                             execution_stats.cost += cost
-                        # Check if we crossed the low balance threshold
-                        billing.handle_low_balance(
-                            db_client=db_client,
-                            user_id=graph_exec.user_id,
-                            current_balance=remaining_balance,
-                            transaction_cost=cost,
+                        try:
+                            if (
+                                billing.billed_org_id(graph_exec.execution_context)
+                                is None
+                            ):
+                                billing.handle_low_balance(
+                                    db_client=db_client,
+                                    user_id=graph_exec.user_id,
+                                    current_balance=remaining_balance,
+                                    transaction_cost=cost,
+                                )
+                        except Exception as low_balance_error:
+                            log_metadata.exception(
+                                f"Low-balance check failed after charging node "
+                                f"{queued_node_exec.node_exec_id}"
+                            )
+                            send_rate_limited_discord_alert(
+                                "handle_low_balance",
+                                low_balance_error,
+                                "low_balance_check",
+                                f"🚨 **Low-Balance Check Failed**\n"
+                                f"User: {graph_exec.user_id}\n"
+                                f"Graph ID: {graph_exec.graph_id}\n"
+                                f"Execution ID: {graph_exec.graph_exec_id}\n"
+                                f"Node Execution ID: {queued_node_exec.node_exec_id}\n"
+                                f"Error Type: {type(low_balance_error).__name__}\n"
+                                f"Error: {str(low_balance_error)[:200]}\n",
+                            )
+
+                    node_id = queued_node_exec.node_id
+                    if (nodes_input_masks := graph_exec.nodes_input_masks) and (
+                        node_input_mask := nodes_input_masks.get(node_id)
+                    ):
+                        queued_node_exec.inputs.update(node_input_mask)
+
+                    node_execution_task = asyncio.run_coroutine_threadsafe(
+                        self.on_node_execution(
+                            node_exec=queued_node_exec,
+                            node_exec_progress=running_node_execution[node_id],
+                            nodes_input_masks=nodes_input_masks,
+                            graph_stats_pair=(
+                                execution_stats,
+                                execution_stats_lock,
+                            ),
+                            nodes_to_skip=graph_exec.nodes_to_skip,
+                        ),
+                        self.node_execution_loop,
+                    )
+                    running_node_execution[node_id].add_task(
+                        node_exec_id=queued_node_exec.node_exec_id,
+                        task=node_execution_task,
+                    )
+                except LiveResourceAccessRevoked:
+                    log_metadata.warning(
+                        "Terminating at node billing because organization access "
+                        "was revoked."
+                    )
+                    update_node_execution_status(
+                        db_client=db_client,
+                        exec_id=queued_node_exec.node_exec_id,
+                        status=ExecutionStatus.TERMINATED,
+                    )
+                    cancel.set()
+                    break
+                except ScopeLocksBusyError as busy_error:
+                    # A change held the scope's locks through every try of the
+                    # charge. The node fails, and the run with it, as an outcome
+                    # the platform knows: nothing pages, so recording the
+                    # node's failure is best effort, and a write that fails
+                    # here is logged rather than raised into the alerting
+                    # handler.
+                    log_metadata.warning(f"Failing at node billing: {busy_error}")
+                    error = ScopeLocksBusyError(LOCKS_HELD_AT_BILLING)
+                    try:
+                        db_client.upsert_execution_output(
+                            node_exec_id=queued_node_exec.node_exec_id,
+                            output_name="error",
+                            output_data=LOCKS_HELD_AT_BILLING,
+                            output_id=str(uuid.uuid4()),
                         )
+                    except Exception:
+                        log_metadata.exception(
+                            "Could not write the error output of a node whose "
+                            "charge stayed busy"
+                        )
+                    try:
+                        update_node_execution_status(
+                            db_client=db_client,
+                            exec_id=queued_node_exec.node_exec_id,
+                            status=ExecutionStatus.FAILED,
+                        )
+                    except Exception:
+                        log_metadata.exception(
+                            "Could not mark FAILED a node whose charge stayed busy"
+                        )
+                    break
                 except InsufficientBalanceError as balance_error:
-                    error = balance_error  # Set error to trigger FAILED status
+                    error = balance_error
                     node_exec_id = queued_node_exec.node_exec_id
                     db_client.upsert_execution_output(
                         node_exec_id=node_exec_id,
                         output_name="error",
                         output_data=str(error),
+                        output_id=str(uuid.uuid4()),
                     )
                     update_node_execution_status(
                         db_client=db_client,
@@ -1824,35 +2366,11 @@ class ExecutionProcessor:
                         graph_exec.user_id,
                         graph_exec.graph_id,
                         error,
+                        organization_id=graph_exec.execution_context.organization_id,
+                        team_id=graph_exec.execution_context.team_id,
+                        source_graph_execution_id=graph_exec.graph_exec_id,
                     )
-                    # Gracefully stop the execution loop
                     break
-
-                # Add input overrides -----------------------------
-                node_id = queued_node_exec.node_id
-                if (nodes_input_masks := graph_exec.nodes_input_masks) and (
-                    node_input_mask := nodes_input_masks.get(node_id)
-                ):
-                    queued_node_exec.inputs.update(node_input_mask)
-
-                # Kick off async node execution -------------------------
-                node_execution_task = asyncio.run_coroutine_threadsafe(
-                    self.on_node_execution(
-                        node_exec=queued_node_exec,
-                        node_exec_progress=running_node_execution[node_id],
-                        nodes_input_masks=nodes_input_masks,
-                        graph_stats_pair=(
-                            execution_stats,
-                            execution_stats_lock,
-                        ),
-                        nodes_to_skip=graph_exec.nodes_to_skip,
-                    ),
-                    self.node_execution_loop,
-                )
-                running_node_execution[node_id].add_task(
-                    node_exec_id=queued_node_exec.node_exec_id,
-                    task=node_execution_task,
-                )
 
                 # Poll until queue refills or all inflight work done ----
                 while execution_queue.empty() and (
@@ -1905,23 +2423,53 @@ class ExecutionProcessor:
                         and (running_node_execution or running_node_evaluation)
                     ):
                         cluster_lock.refresh()
-                        time.sleep(0.1)
+                        sleep(0.1)
 
             # loop done --------------------------------------------------
 
+            # The run's access, read once more after its last step, so a run
+            # whose user lost access while its last steps ran ends TERMINATED
+            # rather than COMPLETED, AutoMod on or off (with it off, nothing
+            # below reads it). A run that failed, on an error or a typed
+            # failure a node reported, keeps its failure. Each of its outputs
+            # was checked as it was written, so this read only picks the run's
+            # label: one that fails leaves the run ending as it otherwise would.
+            if (
+                not cancel.is_set()
+                and error is None
+                and execution_stats.failure_reason is None
+            ):
+                try:
+                    kept_access = _has_live_execution_access(db_client, graph_exec)
+                except Exception:
+                    final_access_reads_failed.inc()
+                    log_metadata.exception(
+                        "Could not read the run's access after its last step, "
+                        "so it ends as it would have"
+                    )
+                    kept_access = True
+                if not kept_access:
+                    log_metadata.warning(
+                        "Terminating graph execution because organization access "
+                        "was revoked by its last step."
+                    )
+                    cancel.set()
+
             # Output moderation
-            _await_moderation(
-                automod_manager.moderate_graph_execution_outputs(
-                    db_client=get_db_async_client(),
-                    graph_exec_id=graph_exec.graph_exec_id,
-                    user_id=graph_exec.user_id,
-                    graph_id=graph_exec.graph_id,
-                ),
-                self.node_evaluation_loop,
-                moderation_type="output",
-                graph_exec=graph_exec,
-                log_metadata=log_metadata,
-            )
+            if not cancel.is_set():
+                try:
+                    _await_moderation(
+                        _moderate_execution_outputs(graph_exec),
+                        self.node_evaluation_loop,
+                        moderation_type="output",
+                        graph_exec=graph_exec,
+                        log_metadata=log_metadata,
+                    )
+                except LiveResourceAccessRevoked:
+                    log_metadata.warning(
+                        "Execution access revoked before output moderation."
+                    )
+                    cancel.set()
 
             # Determine final execution status based on whether there was an error or termination
             if cancel.is_set():
@@ -2008,10 +2556,11 @@ class ExecutionProcessor:
         This method is decorated with @error_logged(swallow=True) to ensure cleanup
         never fails in the finally block.
         """
-        # Cancel and wait for all node executions to complete. Only a stop
-        # request ends a run TERMINATED, and its nodes are billed for the
-        # requests it cuts off (see billing.bills_stop_estimate).
-        stop_requested = execution_status == ExecutionStatus.TERMINATED
+        # Requests cut off mid-call are billed when the user ended the run: a stop,
+        # or a known error such as an unaffordable node (billing.bills_stop_estimate).
+        stop_requested = execution_status == ExecutionStatus.TERMINATED or isinstance(
+            error, KNOWN_GRAPH_EXECUTION_ERRORS
+        )
         for node_id, inflight_exec in running_node_execution.items():
             if inflight_exec.is_done():
                 continue
@@ -2102,6 +2651,7 @@ class ExecutionManager(AppProcess):
         super().__init__()
         self.pool_size = settings.config.num_graph_workers
         self.active_graph_runs: dict[str, tuple[Future, threading.Event]] = {}
+        self.cancel_events: dict[str, threading.Event] = {}
         # Owner of each active run, for the per-user worker share.
         self._run_owners: dict[str, str] = {}
         self.executor_id = str(uuid.uuid4())
@@ -2195,7 +2745,7 @@ class ExecutionManager(AppProcess):
         self.run_thread.start()
 
         while True:
-            time.sleep(1e5)
+            sleep(1e5)
 
     @continuous_retry()
     def _consume_execution_cancel(self):
@@ -2293,13 +2843,13 @@ class ExecutionManager(AppProcess):
                 f"[{self.service_name}] Cancel message missing 'graph_exec_id'"
             )
             return
-        if graph_exec_id not in self.active_graph_runs:
+        cancel_event = self.cancel_events.get(graph_exec_id)
+        if cancel_event is None:
             logger.debug(
                 f"[{self.service_name}] Cancel received for {graph_exec_id} but not active."
             )
             return
 
-        _, cancel_event = self.active_graph_runs[graph_exec_id]
         logger.info(f"[{self.service_name}] Received cancel for {graph_exec_id}")
         if not cancel_event.is_set():
             cancel_event.set()
@@ -2510,6 +3060,13 @@ class ExecutionManager(AppProcess):
             )
 
             cancel_event = threading.Event()
+            self.cancel_events[graph_exec_id] = cancel_event
+            # The run is registered, with a stand-in for its worker's future,
+            # before the worker exists, so a cancel the other consumer takes
+            # from here on reaches it. A stop's second cancel follows its own
+            # status write, so by then either the run is registered or the
+            # conditional start will skip it.
+            self.active_graph_runs[graph_exec_id] = (Future(), cancel_event)
             future = self.executor.submit(
                 execute_graph, graph_exec_entry, cancel_event, cluster_lock
             )
@@ -2520,10 +3077,12 @@ class ExecutionManager(AppProcess):
             logger.warning(
                 f"[{self.service_name}] Failed to setup execution for {graph_exec_id}: {type(e).__name__}: {e}"
             )
+            self.active_graph_runs.pop(graph_exec_id, None)
             # Release cluster lock before requeue
             cluster_lock.release()
             if graph_exec_id in self._execution_locks:
                 del self._execution_locks[graph_exec_id]
+            self.cancel_events.pop(graph_exec_id, None)
             _ack_message(reject=True, requeue=True)
             return
         self._update_prompt_metrics()
@@ -2565,6 +3124,7 @@ class ExecutionManager(AppProcess):
         for geid in completed_runs:
             logger.info(f"[{self.service_name}] ✅ Cleaned up completed run {geid}")
             self.active_graph_runs.pop(geid, None)
+            self.cancel_events.pop(geid, None)
             self._run_owners.pop(geid, None)
 
         self._update_prompt_metrics()
@@ -2660,7 +3220,7 @@ class ExecutionManager(AppProcess):
                             if lock := self._execution_locks.get(graph_exec_id):
                                 lock.refresh()
 
-                    time.sleep(wait_interval)
+                    sleep(wait_interval)
                     waited += wait_interval
 
                 if self.active_graph_runs:

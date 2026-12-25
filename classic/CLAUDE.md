@@ -16,9 +16,9 @@ classic/
 │   └── forge/              # Core agent framework package
 ├── original_autogpt/
 │   └── autogpt/            # AutoGPT agent package
-├── direct_benchmark/
-│   └── direct_benchmark/   # Benchmark harness package
-└── benchmark/              # Challenge definitions (data, not code)
+└── direct_benchmark/
+    ├── direct_benchmark/   # Benchmark harness package
+    └── challenges/         # Challenge definitions (data)
 ```
 
 All packages are managed by a single `pyproject.toml` at the classic/ root.
@@ -112,8 +112,8 @@ The `forge` package is the foundation that other components depend on:
 ### Direct Benchmark
 Benchmark harness for testing agent performance:
 - `direct_benchmark/direct_benchmark/` - CLI and harness code
-- `benchmark/agbenchmark/challenges/` - Test cases organized by category (code, retrieval, data, etc.)
-- Reports generated in `direct_benchmark/reports/`
+- `direct_benchmark/challenges/` - Test cases in `abilities/`, `alignment/`, `library/` and `verticals/` (code, data, scrape, synthesize)
+- Reports written to `reports/` in the directory it runs from (`classic/reports/` for the commands above)
 
 ### Package Structure
 All three packages are included in a single Poetry project. Imports are fully qualified:
@@ -190,8 +190,8 @@ Loaded from `.env` file in the working directory:
 OPENAI_API_KEY=sk-...
 
 # Optional LLM settings
-SMART_LLM=gpt-4o                    # Model for complex reasoning
-FAST_LLM=gpt-4o-mini                # Model for simple tasks
+SMART_LLM=gpt-6.2-sol               # Model for complex reasoning
+FAST_LLM=gpt-6-luna                 # Model for simple tasks
 EMBEDDING_MODEL=text-embedding-3-small
 
 # Optional search providers (for web search component)
@@ -235,7 +235,8 @@ Agent-specific permission overrides:
 
 ```yaml
 allow:
-  - execute_python(*)
+  - execute_python_code(*)
+  - execute_python_file(*)
   - web_search(*)
 
 deny:

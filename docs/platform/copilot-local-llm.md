@@ -1,3 +1,10 @@
+---
+description: Run AutoPilot chat on a self-hosted AutoGPT without cloud API keys by pointing CHAT_BASE_URL at Ollama, vLLM or another OpenAI-compatible endpoint.
+layout:
+  description:
+    visible: false
+---
+
 # Running AutoPilot on a self-hosted LLM
 
 > **Important**: This page covers the **AutoPilot chat path** — the
@@ -260,6 +267,18 @@ flows to every backend helper that needs an LLM, so a single
 - **Onboarding business-understanding extraction** — the post-signup
   Tally form is extracted into structured suggestions via the LLM.
   Uses `ChatConfig.title_model`.
+- **Onboarding brain dump** — the check on a short answer, the greeting,
+  and the suggested integrations and team. `BRAIN_DUMP_QUALITY_MODEL`,
+  `BRAIN_DUMP_GREETING_MODEL`, `BRAIN_DUMP_GREETING_BACKUP_MODEL` and
+  `BRAIN_DUMP_RECOMMEND_MODEL` default to cloud models, so under local
+  they use `fast_standard_model` unless set to a local model name. So
+  does the store's category backfill (`STORE_CATEGORY_MODEL`). A name
+  that starts with a cloud vendor's prefix (`openai/`, `anthropic/`,
+  `google/`, `meta-llama/`, `mistralai/`, `deepseek/`, `qwen/`, `x-ai/`,
+  `cohere/`) counts as a cloud model and is replaced too, which the
+  backend logs once; to pick such a local model, serve it under another
+  name (vLLM's `--served-model-name`, for example). Any other name with a
+  `/` is sent as set, with a warning in case the server lacks it.
 - **Long-run prompt compression** — the chat / agent loop summarizes
   message history when context grows beyond a threshold.
 - **Marketplace semantic search** — the store generates embeddings for
@@ -280,6 +299,13 @@ any other dim hard-fail.
 # Default — OpenAI text-embedding-3-small (1536 dim):
 STORE_EMBEDDING_MODEL=text-embedding-3-small
 
+# Send embeddings to their own server (any transport). Leave unset to keep the
+# default routing: the chat endpoint under CHAT_USE_LOCAL=true, otherwise
+# OpenAI or OpenRouter. Set it when the chat server cannot serve
+# /v1/embeddings, so embedding calls never reach it.
+# STORE_EMBEDDING_BASE_URL=http://host.docker.internal:8099/v1
+# STORE_EMBEDDING_API_KEY=local   # any non-empty string if the server does not check it
+
 # Example: nomic-embed-text on Ollama emits 768 dims natively, so it
 # DOES NOT fit the existing schema — picking it would break every
 # publish + reindex. Use a 1536-dim model instead, e.g.
@@ -293,6 +319,12 @@ STORE_EMBEDDING_MODEL=text-embedding-3-small
 > at the embedding call and fail at every subsequent `INSERT`. If you
 > need a different dim, you'll need to fork the schema and migrate
 > existing rows — it's not a runtime knob.
+
+> **Changing the server or the model does not redo embeddings that are
+> already stored.** An item gets a new one only when it has none or its
+> text changes. Vectors from two models can't be compared, so after a
+> switch the semantic part of search is unreliable for older content.
+> Choose the server and model before you fill the marketplace.
 
 If you don't configure an embedding backend at all, marketplace
 hybrid search auto-degrades to lexical-only (no semantic ranking) —

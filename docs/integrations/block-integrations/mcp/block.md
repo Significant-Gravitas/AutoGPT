@@ -1,7 +1,16 @@
+---
+description: Connect to MCP (Model Context Protocol) servers and run their tools.
+layout:
+  description:
+    visible: false
+---
+
 # Mcp Block
 <!-- MANUAL: file_description -->
 Blocks for connecting to and executing tools on MCP (Model Context Protocol) servers.
 <!-- END MANUAL -->
+
+[MCP servers on AutoGPT](https://agpt.co/integrations/mcp/)
 
 ## MCP Tool
 
