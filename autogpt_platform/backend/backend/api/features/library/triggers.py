@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from backend.api.features.experts import experts_db
+from backend.api.features.graphs.run_access import runs_as_an_owner
 from backend.api.features.orgs.db import resolve_member_tenancy
 from backend.data import tenancy
 from backend.data.graph import get_graph
@@ -260,15 +261,9 @@ async def _setup_triggered_preset(
             user_id, graph.organization_id, graph.team_id
         )
 
-    # A Marketplace fallback returns the publisher's GraphModel. Tenant IDs
-    # alone cannot identify ownership for personal resources because both the
-    # publisher and consumer have a ``(None, None)`` scope. Require the exact
-    # consumer library wrapper whenever the graph is not caller-owned, even
-    # when those scalar scope values happen to match.
-    if graph.user_id != user_id or (graph.organization_id, graph.team_id) != (
-        organization_id,
-        team_id,
-    ):
+    # As in `create_preset`: a graph that isn't the caller's or their team's there
+    # (a Marketplace or shared one) needs an entry for exactly this version.
+    if not await runs_as_an_owner(graph, user_id, organization_id, team_id):
         scoped_library_agent = await db.get_library_agent_by_graph_id(
             user_id,
             graph.id,

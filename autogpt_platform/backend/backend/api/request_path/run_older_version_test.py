@@ -13,10 +13,14 @@ from prisma.enums import APIKeyPermission, OrgMemberStatus, OwnerType
 from pydantic import BaseModel
 from pytest_mock import MockerFixture
 
+from backend import blocks
 from backend.api.features.graphs.run_access import runs_as_an_owner
 from backend.api.features.library import db as library_db
 from backend.api.features.schedules import routes as schedule_routes
 from backend.api.request_path.conftest import USER_HEADER, Account, Accounts
+from backend.blocks import _base as block_base
+from backend.blocks._base import AnyBlockSchema
+from backend.blocks.generic_webhook.triggers import GenericWebhookTriggerBlock
 from backend.blocks.time_blocks import GetCurrentTimeBlock
 from backend.data import graph as graph_db
 from backend.data.auth.api_key import create_api_key
@@ -26,6 +30,7 @@ from backend.data.includes import AGENT_GRAPH_INCLUDE
 from backend.data.org_credit import OrgCreditModel
 from backend.executor import utils as execution_utils
 from backend.executor.scheduler import GraphExecutionJobInfo
+from backend.integrations.webhooks import _base as webhooks_base
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -74,6 +79,7 @@ async def scene(
         )
     finally:
         await prisma.agentpreset.delete_many(where={"organizationId": org_id})
+        await prisma.integrationwebhook.delete_many(where={"organizationId": org_id})
 
 
 @pytest.fixture(autouse=True)
@@ -114,6 +120,15 @@ def started(mocker: MockerFixture) -> Started:
         return_value=MagicMock(add_execution_schedule=add_execution_schedule),
     )
     return handed
+
+
+@pytest.fixture
+def webhooks_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Trigger blocks need a platform URL, which a test run has none of."""
+    for config in (block_base.app_config, webhooks_base.app_config):
+        monkeypatch.setattr(config, "platform_base_url", "https://example.com")
+    # Those made before, switched off.
+    monkeypatch.setattr(blocks, "_block_definitions", {})
 
 
 @pytest.mark.parametrize("way", WAYS)
@@ -269,6 +284,54 @@ async def test_no_preset_where_the_workflow_isnt_there_to_run(
     assert not await prisma.agentpreset.count(where={"agentGraphId": graph_id})
 
 
+@pytest.mark.usefixtures("webhooks_on")
+@pytest.mark.parametrize("way", ["app", "external API"])
+@pytest.mark.parametrize("version", [1, 2])
+async def test_a_trigger_is_set_up_for_the_version_it_was_asked_for(
+    api: httpx.AsyncClient, scene: Scene, way: str, version: int
+) -> None:
+    graph_id = await _two_versions(
+        api, scene.maker, scene.org_id, scene.team_id, GenericWebhookTriggerBlock()
+    )
+    path, headers = await _presets(scene, scene.teammate, scene.team_id, way)
+
+    made = await api.post(
+        f"{path}/setup-trigger", json=_trigger(graph_id, version), headers=headers
+    )
+
+    assert made.status_code in (200, 201), made.text
+    [preset] = await prisma.agentpreset.find_many(where={"agentGraphId": graph_id})
+    assert (preset.id, preset.agentGraphVersion) == (made.json()["id"], version)
+    assert (preset.organizationId, preset.teamId) == (scene.org_id, scene.team_id)
+    assert preset.webhookId
+
+
+@pytest.mark.usefixtures("webhooks_on")
+@pytest.mark.parametrize("way", ["app", "external API"])
+@pytest.mark.parametrize("where", ["another team", "removed from the library"])
+async def test_no_trigger_where_the_workflow_isnt_there_to_run(
+    api: httpx.AsyncClient, scene: Scene, where: str, way: str
+) -> None:
+    graph_id = await _two_versions(
+        api, scene.maker, scene.org_id, scene.team_id, GenericWebhookTriggerBlock()
+    )
+    team_id = scene.general if where == "another team" else scene.team_id
+    if where == "removed from the library":
+        await prisma.libraryagent.update_many(
+            where={"agentGraphId": graph_id}, data={"isDeleted": True}
+        )
+    path, headers = await _presets(scene, scene.maker, team_id, way)
+
+    refused = await api.post(
+        f"{path}/setup-trigger", json=_trigger(graph_id, 1), headers=headers
+    )
+
+    assert refused.status_code == 404, refused.text
+    assert not await prisma.integrationwebhook.count(
+        where={"userId": scene.maker.user_id}
+    )
+
+
 @pytest.mark.parametrize("version", [1, 2])
 async def test_a_key_from_before_organizations_runs_each_version(
     api: httpx.AsyncClient, scene: Scene, started: Started, version: int
@@ -318,32 +381,41 @@ async def _version(graph_id: str, version: int) -> graph_db.GraphModel:
 
 
 async def _two_versions(
-    api: httpx.AsyncClient, maker: Account, org_id: str, team_id: str
+    api: httpx.AsyncClient,
+    maker: Account,
+    org_id: str,
+    team_id: str,
+    step: AnyBlockSchema | None = None,
 ) -> str:
     """Made and saved again in the builder, whose second version is the active one."""
     headers = maker.headers(org_id, team_id)
     made = await api.post(
         "/api/graphs",
-        json={"graph": _clock("Clock"), "source": "builder"},
+        json={"graph": _workflow("Clock", step), "source": "builder"},
         headers=headers,
     )
     assert made.status_code == 200, made.text
     graph_id = made.json()["id"]
     saved = await api.put(
         f"/api/graphs/{graph_id}",
-        json={**_clock("Clock, newer"), "id": graph_id},
+        json={**_workflow("Clock, newer", step), "id": graph_id},
         headers=headers,
     )
     assert saved.status_code == 200, saved.text
     return graph_id
 
 
-def _clock(name: str) -> dict[str, Any]:
-    step = graph_db.Node(
-        block_id=GetCurrentTimeBlock().id, input_default={"trigger": "now"}
-    )
-    return graph_db.Graph(name=name, description="", nodes=[step]).model_dump(
+def _workflow(name: str, step: AnyBlockSchema | None) -> dict[str, Any]:
+    """Of the one step, by default one that says the time."""
+    node = graph_db.Node(block_id=step.id, input_default={}) if step else _clock()
+    return graph_db.Graph(name=name, description="", nodes=[node]).model_dump(
         mode="json"
+    )
+
+
+def _clock() -> graph_db.Node:
+    return graph_db.Node(
+        block_id=GetCurrentTimeBlock().id, input_default={"trigger": "now"}
     )
 
 
@@ -372,6 +444,15 @@ def _preset(graph_id: str, version: int) -> dict[str, Any]:
         "inputs": {},
         "credentials": {},
         "credentials_inputs": {},
+    }
+
+
+def _trigger(graph_id: str, version: int) -> dict[str, Any]:
+    return {
+        "graph_id": graph_id,
+        "graph_version": version,
+        "name": "On a call",
+        "trigger_config": {"constants": {}},
     }
 
 
