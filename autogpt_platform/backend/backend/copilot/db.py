@@ -2289,17 +2289,6 @@ async def list_recent_chat_sessions(
     return [ChatSessionInfo.from_db(r) for r in rows]
 
 
-async def get_first_user_message_in_session(
-    session_id: str,
-) -> ChatMessage | None:
-    """The earliest user message, even when the loaded window starts later."""
-    row = await PrismaChatMessage.prisma().find_first(
-        where={"sessionId": session_id, "role": "user"},
-        order={"sequence": "asc"},
-    )
-    return ChatMessage.from_db(row) if row else None
-
-
 async def has_message_from_session(session_id: str, from_session_id: str) -> bool:
     """Whether *from_session_id* sent *session_id* a message, by the server's stamp
     on it. Reads the stored messages, so it finds one a long chat no longer loads."""

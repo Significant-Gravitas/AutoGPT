@@ -1717,8 +1717,16 @@ async def add_local_folder(
             target.machine_id,
             expected_connection_id=request.expected_connection_id,
         )
-    except (MachineNotConnectedError, MachineConnectionStaleError) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except MachineNotConnectedError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Your computer isn't connected. Start AutoGPT on it and try again.",
+        ) from exc
+    except MachineConnectionStaleError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Your computer reconnected. Choose the folder again.",
+        ) from exc
 
     folder_id = await reserve_session_folder_id(session_id, user_id, next_folder_id)
     if folder_id is None:
@@ -1745,6 +1753,7 @@ async def add_local_folder(
 
         def add(current: list[LocalFolderGrant]) -> list[LocalFolderGrant]:
             roots = {target.allowed_root, *(f.allowed_root for f in current)}
+            # With the first folder, which *current* leaves out, and this one.
             if len(current) + 2 > MAX_LOCAL_FOLDERS:
                 raise _FolderChangeRefused(
                     f"A conversation holds at most {MAX_LOCAL_FOLDERS} folders"

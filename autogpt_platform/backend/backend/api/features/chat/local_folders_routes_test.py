@@ -21,7 +21,9 @@ from backend.copilot.model import (
     PublicChatSessionMetadata,
 )
 from backend.copilot.tools.local_pc_machine import (
+    MachineConnectionStaleError,
     MachineControlError,
+    MachineNotConnectedError,
     MachineSessionBinding,
 )
 from backend.copilot.tools.local_pc_shim import ShimHello
@@ -360,6 +362,34 @@ async def test_an_error_after_the_folder_is_saved_leaves_it_open_for_a_message(
         )
 
     assert list(world.attached) == [extra]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "gone, told",
+    [
+        (MachineNotConnectedError, "Your computer isn't connected."),
+        (MachineConnectionStaleError, "Your computer reconnected."),
+    ],
+)
+async def test_an_add_says_in_plain_words_that_the_computer_is_away(
+    world: _World, mocker: pytest_mock.MockerFixture, gone, told: str
+):
+    session = await world.create()
+    mocker.patch.object(
+        chat_routes,
+        "get_machine_presence",
+        AsyncMock(side_effect=gone("CODE", "The Local PC executor is not there")),
+    )
+
+    with pytest.raises(HTTPException) as refused:
+        await chat_routes.add_local_folder(
+            session.session_id, world.add_request("dir-2"), "user-1", CTX
+        )
+
+    assert refused.value.status_code == 409
+    assert refused.value.detail.startswith(told)
+    assert world.rows[session.session_id].metadata.local_folders == []
 
 
 @pytest.mark.asyncio

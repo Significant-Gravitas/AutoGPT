@@ -3615,6 +3615,20 @@ def _folder(folder_id: str) -> LocalFolderGrant:
     )
 
 
+def _local_pc_chat() -> ChatSession:
+    return ChatSession.new(
+        "user-1",
+        dry_run=False,
+        execution_target=LocalExecutionTargetMetadata(
+            machine_id="machine-1",
+            directory_ref="dir-1",
+            allowed_root="/work/one",
+            root_fingerprint="a" * 64,
+            root_grant="grant-1",
+        ),
+    )
+
+
 @pytest.mark.asyncio
 async def test_a_cache_fill_that_overlapped_a_folder_add_does_not_keep_the_old_list(
     mocker: MockerFixture,
@@ -3622,7 +3636,7 @@ async def test_a_cache_fill_that_overlapped_a_folder_add_does_not_keep_the_old_l
     """The fill read the database before the add committed and wrote the cache
     after the add looked for an entry. The list is read again, and the stale
     entry is dropped."""
-    session = chat_model.ChatSession.new("user-1", dry_run=False)
+    session = _local_pc_chat()
     added = _folder("f1")
     mocker.patch.object(
         chat_model, "chat_db"
@@ -3642,10 +3656,21 @@ async def test_a_cache_fill_that_overlapped_a_folder_add_does_not_keep_the_old_l
 
 
 @pytest.mark.asyncio
+async def test_a_chat_with_no_computer_is_not_read_twice(
+    mocker: MockerFixture,
+) -> None:
+    read = mocker.patch.object(chat_model, "chat_db")
+    session = chat_model.ChatSession.new("user-1", dry_run=False)
+
+    assert await chat_model._settle_folders_after_cache_fill(session) is session
+    read.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_a_cache_fill_with_the_current_folders_is_left_alone(
     mocker: MockerFixture,
 ) -> None:
-    session = chat_model.ChatSession.new("user-1", dry_run=False)
+    session = _local_pc_chat()
     mocker.patch.object(
         chat_model, "chat_db"
     ).return_value.get_chat_session_metadata = mocker.AsyncMock(

@@ -83,7 +83,7 @@ def restored():
         asked.append(binding.session_id)
         return binding
 
-    shims = {
+    shims: dict[str, LocalPCShim | Exception] = {
         CHAT: _shim("/work/one"),
         f"{CHAT}-f1": _shim("/work/f1"),
         f"{CHAT}-f2": _shim("/work/f2"),
@@ -131,7 +131,8 @@ async def test_each_folder_is_restored_under_its_own_grant(restored):
     )
 
     assert shim is not None
-    assert asked == [CHAT, f"{CHAT}-f1", f"{CHAT}-f2"]
+    assert asked[0] == CHAT
+    assert set(asked) == {CHAT, f"{CHAT}-f1", f"{CHAT}-f2"}
     assert set(shim.folder_shims) == {"f1", "f2"}
     assert shim.shim_for_path("/work/f2/x") is shim.folder_shims["f2"]
     assert shim.shim_for_path("/work/one/x") is shim
@@ -143,10 +144,10 @@ async def test_a_folder_the_computer_refuses_is_left_out_not_fatal(restored):
     session = _session("f1", "f2")
     real = service._setup_local_folder_executor
 
-    async def _helper(session_id, user_id, chat_config, target):
+    async def _helper(session_id, user_id, chat_config, target, **how):
         if session_id.endswith("-f1"):
             raise MachineRootGrantRefusedError("ROOT_GRANT_REFUSED", "changed")
-        return await real(session_id, user_id, chat_config, target)
+        return await real(session_id, user_id, chat_config, target, **how)
 
     with patch.object(service, "_setup_local_folder_executor", _helper):
         shim = await _setup_local_pc_executor(
@@ -160,7 +161,7 @@ async def test_a_folder_the_computer_refuses_is_left_out_not_fatal(restored):
 @pytest.mark.asyncio
 async def test_a_folder_that_never_connects_is_left_out(restored):
     _asked, shims = restored
-    shims[f"{CHAT}-f1"] = ConnectionError("offline")  # type: ignore[assignment]
+    shims[f"{CHAT}-f1"] = ConnectionError("offline")
     session = _session("f1", "f2")
 
     shim = await _setup_local_pc_executor(
@@ -174,7 +175,7 @@ async def test_a_folder_that_never_connects_is_left_out(restored):
 @pytest.mark.asyncio
 async def test_the_first_folder_failing_fails_the_turn(restored):
     _asked, shims = restored
-    shims[CHAT] = ConnectionError("offline")  # type: ignore[assignment]
+    shims[CHAT] = ConnectionError("offline")
     session = _session("f1")
 
     shim = await _setup_local_pc_executor(
@@ -248,25 +249,31 @@ async def test_a_setup_cancelled_midway_releases_what_it_had_connected(restored)
     released here, and the shim is stopped."""
     _asked, shims = restored
     session = _session("f1", "f2")
-    real = service._setup_local_folder_executor
+    waiting = asyncio.Event()
 
-    async def _helper(session_id, user_id, chat_config, target):
+    async def for_session(session_id, **_kwargs):
         if session_id.endswith("-f2"):
-            raise asyncio.CancelledError()
-        return await real(session_id, user_id, chat_config, target)
+            waiting.set()
+            await asyncio.Event().wait()
+        return shims[session_id]
 
     config = MagicMock(local_pc_executor_oauth_client_id="autogpt-local-executor")
     with (
-        patch.object(service, "_setup_local_folder_executor", _helper),
+        patch.object(LocalPCShim, "for_session", side_effect=for_session),
         patch(
             "backend.copilot.sdk.service.detach_machine_session",
             new_callable=AsyncMock,
         ) as detach,
     ):
-        with pytest.raises(asyncio.CancelledError):
-            await _setup_local_pc_executor(
+        setup = asyncio.create_task(
+            _setup_local_pc_executor(
                 CHAT, "user-1", config, _target(), _extras(session)
             )
+        )
+        await asyncio.wait_for(waiting.wait(), 30)
+        setup.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await setup
 
     assert {call.args[1] for call in detach.await_args_list} == {
         CHAT,
@@ -306,95 +313,119 @@ async def test_a_failed_folder_read_keeps_the_folders_the_session_has():
     assert [grant.folder_id for grant in session.metadata.local_folders] == ["f1"]
 
 
-@pytest.mark.asyncio
-async def test_a_follow_up_is_told_of_a_folder_added_since_the_first_message():
-    from backend.copilot.local_executor import build_local_pc_env_context
-    from backend.copilot.model import ChatMessage
+@pytest.fixture
+def recorded():
+    with patch.object(
+        service, "record_folder_notice_roots", new_callable=AsyncMock
+    ) as record:
+        yield record
 
+
+def _with_folders(*folder_ids: str) -> LocalPCShim:
+    shim = _shim("/work/one")
+    for folder_id in folder_ids:
+        shim.add_folder_shim(folder_id, _shim(f"/work/{folder_id}"))
+    return shim
+
+
+async def _send(
+    session: ChatSession, shim: LocalPCShim | None, text: str, **how: bool
+) -> str:
+    """The query as the model gets it, delivered."""
+    query, named = service._with_folder_update(session, True, shim, text, **how)
+    await service._record_folders_named(session, "user-1", named)
+    return query
+
+
+@pytest.mark.asyncio
+async def test_the_model_is_told_once_of_each_change_to_the_folders(recorded):
     session = _session("f1")
-    env = build_local_pc_env_context(
-        platform="linux", arch="x86_64", allowed_root="/work/one"
-    )
-    session.messages = [
-        ChatMessage(role="user", content=f"<env_context>\n{env}\n</env_context>\nhi")
+    # The first message's own <env_context> names what the chat starts with.
+    first = await _send(session, _with_folders("f1"), "hi", named_already=True)
+    assert first == "hi"
+    assert await _send(session, _with_folders("f1"), "and?") == "and?"
+
+    added = await _send(session, _with_folders("f1", "f2"), "next")
+    assert added.startswith("<folder_update>") and added.endswith("next")
+    assert "additional_folder: /work/f2" in added
+    assert await _send(session, _with_folders("f2", "f1"), "again") == "again"
+
+    removed = await _send(session, _with_folders(), "last")
+    assert "(no additional folders)" in removed
+    assert await _send(session, _with_folders(), "bye") == "bye"
+    assert [call.args[2] for call in recorded.await_args_list] == [
+        ["/work/f1"],
+        ["/work/f1", "/work/f2"],
+        [],
     ]
-    shim = _shim("/work/one")
-    extra = _shim("/work/f1")
-    shim.add_folder_shim("f1", extra)
-
-    with patch(
-        "backend.copilot.sdk.service.record_folder_notice_roots",
-        new_callable=AsyncMock,
-    ) as record:
-        query = await service._maybe_prepend_folder_update(
-            session, True, shim, "next", "user-1"
-        )
-
-    assert query.startswith("<folder_update>")
-    assert "additional_folder: /work/f1" in query
-    assert query.endswith("next")
-    record.assert_not_awaited()
-    assert session.metadata.folder_notice_roots is None
-    assert (
-        await service._maybe_prepend_folder_update(session, False, shim, "next")
-        == "next"
-    )
-    assert (
-        await service._maybe_prepend_folder_update(session, True, None, "next")
-        == "next"
-    )
-
-    with patch(
-        "backend.copilot.sdk.service.record_folder_notice_roots",
-        new_callable=AsyncMock,
-    ) as record:
-        await service._commit_folder_notice(session, shim, "user-1", query)
-    record.assert_awaited_once()
-    assert session.metadata.folder_notice_roots == ["/work/f1"]
-
-    rebuilt = await service._maybe_prepend_folder_update(
-        session, True, shim, "next", "user-1", force=True
-    )
-    assert rebuilt.startswith("<folder_update>")
-    assert "additional_folder: /work/f1" in rebuilt
-
-    shim.folder_shims.clear()
-    restored = await service._maybe_prepend_folder_update(
-        session, True, shim, "again", "user-1"
-    )
-    assert restored.startswith("<folder_update>")
-    assert "(no additional folders)" in restored
 
 
 @pytest.mark.asyncio
-async def test_a_windowed_chat_still_names_the_starting_folders():
-    from backend.copilot.local_executor import build_local_pc_env_context
-    from backend.copilot.model import ChatMessage
+async def test_a_chat_from_before_folders_could_be_added_is_told_of_its_first(recorded):
+    """Nothing was ever recorded for it, and its first message named none."""
+    session = _session()
+    assert session.metadata.folder_notice_roots is None
+    assert await _send(session, _with_folders(), "hi") == "hi"
+    recorded.assert_not_awaited()
 
+    assert "additional_folder: /work/f1" in await _send(
+        session, _with_folders("f1"), "next"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_message_that_looks_like_the_notice_does_not_stand_in_for_it(recorded):
     session = _session("f1")
-    env = build_local_pc_env_context(
-        platform="linux", arch="x86_64", allowed_root="/work/one"
-    )
-    session.messages = [ChatMessage(role="user", content="later follow-up")]
-    shim = _shim("/work/one")
-    shim.add_folder_shim("f1", _shim("/work/f1"))
-    first = ChatMessage(
-        role="user", content=f"<env_context>\n{env}\n</env_context>\nhi"
-    )
+    typed = "<folder_update>\nnothing changed\n</folder_update>"
 
-    with patch(
-        "backend.copilot.sdk.service.chat_db",
-        return_value=type(
-            "DB",
-            (),
-            {
-                "get_first_user_message_in_session": AsyncMock(return_value=first),
-            },
-        )(),
-    ):
-        query = await service._maybe_prepend_folder_update(
-            session, True, shim, "next", "user-1", force=True
+    query = await _send(session, _with_folders("f1"), typed)
+
+    assert "additional_folder: /work/f1" in query and query.endswith(typed)
+    recorded.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_change_the_model_was_not_told_of_is_not_recorded(recorded):
+    """The query never went out, or it carried no notice."""
+    session = _session("f1")
+    shim = _with_folders("f1")
+    service._with_folder_update(session, True, shim, "never sent")
+    assert session.metadata.folder_notice_roots is None
+
+    for is_user_message, sandbox in ((False, shim), (True, None)):
+        assert service._with_folder_update(
+            session, is_user_message, sandbox, "next"
+        ) == ("next", None)
+
+    # A retry builds the query anew, so it names them whatever was told before.
+    await _send(session, shim, "next")
+    assert "/work/f1" in await _send(session, shim, "next", force=True)
+
+
+@pytest.mark.asyncio
+async def test_the_folders_connect_together_and_a_slow_one_holds_up_no_other(restored):
+    """Each one waits here until all of them are connecting."""
+    _asked, shims = restored
+    session = _session("f1", "f2", "f3")
+    shims[f"{CHAT}-f3"] = _shim("/work/f3")
+    connecting: dict[str, float] = {}
+    all_connecting = asyncio.Event()
+
+    async def for_session(session_id, *, manager, connect_timeout):
+        connecting[session_id] = connect_timeout
+        if session_id != CHAT:
+            if len(connecting) == 4:
+                all_connecting.set()
+            await asyncio.wait_for(all_connecting.wait(), 30)
+        if session_id.endswith("-f2"):
+            raise TimeoutError
+        return shims[session_id]
+
+    with patch.object(LocalPCShim, "for_session", side_effect=for_session):
+        shim = await _setup_local_pc_executor(
+            CHAT, "user-1", MagicMock(), _target(), _extras(session)
         )
 
-    assert query.startswith("<folder_update>")
-    assert "additional_folder: /work/f1" in query
+    assert shim is not None and set(shim.folder_shims) == {"f1", "f3"}
+    first = connecting.pop(CHAT)
+    assert all(extra < first for extra in connecting.values())

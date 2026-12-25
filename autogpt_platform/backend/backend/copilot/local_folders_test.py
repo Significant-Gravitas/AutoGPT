@@ -3,15 +3,22 @@
 import pytest
 
 from backend.copilot.local_folders import MAX_FOLDER_ID, next_folder_id
-from backend.copilot.model import ChatSessionMetadata
+from backend.copilot.model import ChatSessionMetadata, LocalFolderGrant
 
 
 def _metadata(*ids: int) -> ChatSessionMetadata:
-    metadata = ChatSessionMetadata()
-    metadata.local_folders = [
-        type("F", (), {"folder_id": f"f{n}"})() for n in ids  # type: ignore[misc]
-    ]
-    return metadata
+    return ChatSessionMetadata(
+        local_folders=[
+            LocalFolderGrant(
+                folder_id=f"f{n}",
+                directory_ref=f"dir-{n}",
+                allowed_root=f"/work/{n}",
+                root_fingerprint="a" * 64,
+                root_grant=f"grant-{n}",
+            )
+            for n in ids
+        ]
+    )
 
 
 def test_the_next_id_is_one_above_the_highest():
@@ -22,7 +29,6 @@ def test_the_next_id_is_one_above_the_highest():
 def test_a_removed_highest_id_is_not_handed_back():
     metadata = _metadata(1)
     metadata.last_folder_number = 1
-    assert next_folder_id(_metadata()) == "f1"
     metadata.local_folders = []
     assert next_folder_id(metadata) == "f2"
 

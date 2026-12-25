@@ -386,8 +386,9 @@ def is_sdk_tool_path(path: str) -> bool:
 def resolve_executor_path(path: str, sandbox: ExecutorSandbox | None) -> str:
     """Normalise *path* against the active executor's workdir + allowed dirs.
 
-    For LocalPCShim: resolves relative paths against `shim.allowed_root` and
-    validates against `(shim.allowed_root,)`. Note this is the platform-side
+    For LocalPCShim: resolves relative paths against `shim.allowed_root`, the
+    chat's first folder, and validates against the root of every folder the
+    chat has (`get_allowed_dirs`). Note this is the platform-side
     lexical check only — the shim itself enforces the real path jail per
     autogpt-local-executor/docs/CROSS_PLATFORM.md (realpath + case-fold per FS
     + reserved-name + ADS

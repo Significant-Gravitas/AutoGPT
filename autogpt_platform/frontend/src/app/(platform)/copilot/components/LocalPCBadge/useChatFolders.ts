@@ -73,18 +73,7 @@ export function useChatFolders({ sessionID, machineID }: Props) {
       },
       requestInit,
     )
-      .then((response) => {
-        if (response.status !== 200) {
-          toast({
-            variant: "destructive",
-            title: "Could not add the folder",
-            description: failureText(
-              response.status,
-              "Check that your computer is connected and try again.",
-            ),
-          });
-          return;
-        }
+      .then(() => {
         toast({
           title: "Folder added",
           description: "The expert can use it from your next message.",
@@ -108,17 +97,7 @@ export function useChatFolders({ sessionID, machineID }: Props) {
     if (!sessionID) return Promise.resolve();
     setBusy(true);
     return deleteV2RemoveLocalFolder(sessionID, folderID, requestInit)
-      .then((response) => {
-        if (response.status !== 200) {
-          toast({
-            variant: "destructive",
-            title: "Could not remove the folder",
-            description: "Try again in a moment.",
-          });
-          return;
-        }
-        return refreshSession();
-      })
+      .then(refreshSession)
       .catch((error: unknown) => {
         toast({
           variant: "destructive",
@@ -143,19 +122,12 @@ export function useChatFolders({ sessionID, machineID }: Props) {
   };
 }
 
-// The server's own reason when it refused the request (an ApiError carries
-// the HTTP status), so "already added" or "at the limit" is not reported as a
-// connection problem. A transport failure keeps the generic advice.
+// The server's own reason when it refused the request (every answer but a
+// success is thrown, as an ApiError): the folder is in the chat already, the
+// chat is full, or the computer isn't connected. Any other failure gets the
+// advice in *fallback*.
 function refusalText(error: unknown, fallback: string) {
-  if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
-    return error.message || failureText(error.status, fallback);
-  }
-  return fallback;
-}
-
-function failureText(status: number, fallback: string) {
-  if (status === 409) {
-    return "That folder is already in this chat, or the chat is at its limit of 4 folders.";
-  }
-  return fallback;
+  const isRefusal =
+    error instanceof ApiError && error.status >= 400 && error.status < 500;
+  return (isRefusal && error.message) || fallback;
 }

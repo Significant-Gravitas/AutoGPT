@@ -188,11 +188,10 @@ class PublicCloudExecutionTargetMetadata(BaseModel):
 class PublicLocalExecutionTargetMetadata(BaseModel):
     kind: Literal["local"]
     machine_id: str
-    # The first folder, as before.
+    # The first folder.
     allowed_root: str
     revision: int
-    # Every folder of the chat, the first one first: a chat with one folder
-    # lists one.
+    # Every folder of the chat, the first one first.
     folders: list[PublicLocalFolder] = Field(default_factory=list)
 
 
@@ -238,15 +237,16 @@ class ChatSessionMetadata(BaseModel):
     )
     # The folders added after the first, on a Local PC chat. Unlike the target
     # this changes during the chat (a folder is added or removed), so it is
-    # written on its own key and never round-tripped from a turn's copy. An
-    # empty list is a chat with one folder, as every chat before this field.
+    # written on its own key and never round-tripped from a turn's copy. Empty
+    # for a chat with one folder.
     local_folders: list[LocalFolderGrant] = Field(default_factory=list)
     # The highest folder number ever handed out in this chat. A removed
     # folder's id stays retired, so a stale remove from another tab can never
     # hit a newer folder that took the same id. Written with ``local_folders``.
     last_folder_number: int = 0
-    # Extra-folder roots last named in a ``<folder_update>`` notice. None means
-    # no notice has been sent, so the first-message list is the comparison.
+    # The folders after the first that the model was last told of, by the first
+    # message's ``<env_context>`` or a ``<folder_update>`` notice since. None
+    # until it has been told of any.
     folder_notice_roots: list[str] | None = None
 
     # Builder-panel binding: when set, the session is locked to the given
@@ -1230,8 +1230,11 @@ async def _settle_folders_after_cache_fill(session: ChatSession) -> ChatSession:
     older list in it. The list is read again after the write: the change
     commits to the database before it looks at the cache, so if it missed the
     entry, the new list is already readable here. A list that differs is taken
-    and the cache entry is dropped for the next read to fill.
+    and the cache entry is dropped for the next read to fill. Only a Local PC
+    chat has folders, so no other is read twice.
     """
+    if session.metadata.execution_target.kind != "local":
+        return session
     try:
         stored = await chat_db().get_chat_session_metadata(session.session_id)
     except Exception as e:

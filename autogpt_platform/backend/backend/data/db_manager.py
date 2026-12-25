@@ -1141,7 +1141,6 @@ class DatabaseManager(AppService):
     get_queued_chat_message = _(chat_db.get_queued_chat_message)
     record_chat_session_turn = _(chat_db.record_chat_session_turn)
     get_chat_session_status = _(chat_db.get_chat_session_status)
-    get_first_user_message_in_session = _(chat_db.get_first_user_message_in_session)
     get_latest_user_message_in_session = _(chat_db.get_latest_user_message_in_session)
 
     # ============ Dream Passes ============ #
@@ -1828,7 +1827,6 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_queued_chat_message = d.get_queued_chat_message
     record_chat_session_turn = d.record_chat_session_turn
     get_chat_session_status = d.get_chat_session_status
-    get_first_user_message_in_session = d.get_first_user_message_in_session
     get_latest_user_message_in_session = d.get_latest_user_message_in_session
     add_chat_message = d.add_chat_message
 

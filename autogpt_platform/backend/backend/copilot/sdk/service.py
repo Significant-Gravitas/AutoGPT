@@ -54,7 +54,6 @@ from backend.api.features.local_executor.consent import is_computer_use_approved
 from backend.api.features.local_executor.gating import is_computer_use_enabled
 from backend.copilot.local_executor import (
     build_folder_update_notice,
-    folder_roots_from_first_message,
     build_local_pc_env_context,
 )
 from backend.copilot.sdk.computer_use_policy import guard_scope, local_pc_tool_names
@@ -1547,6 +1546,9 @@ class _RetryState:
     # (``_resend_with_fresh_warm_context``); None once the query sent is not
     # the turn's own (the building-mode continuation).
     warm_context_base: str | None = None
+    # The folders the query tells the model of, recorded once it is delivered;
+    # None when it names none (``_with_folder_update``).
+    folders_named: list[str] | None = None
     # Token budget for history compression on retries (DB-message fallback path).
     # None = model-aware default.  Halved each retry for progressively more
     # aggressive compression (LLM summarize → truncate → middle-out → trim).
@@ -1631,7 +1633,6 @@ class _StreamContext:
     tool_display: SDKToolDisplayBridge | None = None
     # Index in ``session.messages`` of the stream's first row, for checkpoints.
     turn_start: int = 0
-    sandbox: Any | None = None
     # Whose forget record a relaunch checks; without one it keeps no memory.
     user_id: str | None = None
 
@@ -4571,9 +4572,7 @@ async def _run_stream_attempt(
                 {"type": "text", "text": cli_text},
             ]
             await send_user_blocks(client, content_blocks, ctx.session_id)
-            await _commit_folder_notice(
-                ctx.session, ctx.sandbox, ctx.user_id, state.query_message
-            )
+            await _record_folders_named(ctx.session, ctx.user_id, state.folders_named)
             state.transcript_builder.append_user(
                 content=[
                     *ctx.attachments.image_blocks,
@@ -4582,9 +4581,7 @@ async def _run_stream_attempt(
             )
         else:
             await send_user_text(client, state.query_message, ctx.session_id)
-            await _commit_folder_notice(
-                ctx.session, ctx.sandbox, ctx.user_id, state.query_message
-            )
+            await _record_folders_named(ctx.session, ctx.user_id, state.folders_named)
             state.transcript_builder.append_user(content=ctx.current_message)
 
         async for ev in _consume_sdk_until_done(client, ctx, state, acc, loop_state):
@@ -5028,11 +5025,17 @@ _LOCAL_PC_FOLDER_CHANGED = (
 )
 
 
+# How long a turn waits for a folder added after the first to connect. They all
+# connect at once, and one that doesn't is left out of the turn.
+_EXTRA_FOLDER_CONNECT_SECONDS = 10.0
+
+
 async def _setup_local_folder_executor(
     session_id: str,
     user_id: str | None,
     chat_config: ChatConfig,
     execution_target: LocalExecutionTargetMetadata,
+    connect_timeout: float = 30.0,
 ) -> LocalPCShim | None:
     """Connect the turn to the Local PC this chat is bound to, or None.
 
@@ -5089,7 +5092,7 @@ async def _setup_local_folder_executor(
             shim = await LocalPCShim.for_session(
                 session_id,
                 manager=manager,
-                connect_timeout=30.0,
+                connect_timeout=connect_timeout,
             )
             if (
                 shim.machine_id != execution_target.machine_id
@@ -5151,10 +5154,10 @@ async def _setup_local_pc_executor(
     """Connect the turn to the chat's first folder, then to the others.
 
     The first folder is the chat's: without it there is no executor and the
-    turn fails. A folder added later that cannot be reached (the computer
-    refuses its grant, or it never connects) is left out of this turn with a
-    note in the log, so one missing folder does not take the chat's others
-    down.
+    turn fails. The others connect together. One that cannot be reached (the
+    computer refuses its grant, or it doesn't connect in time) is left out of
+    this turn with a note in the log, so a missing folder neither takes the
+    chat's others down nor holds the turn up for long.
     """
     shim = await _setup_local_folder_executor(
         session_id, user_id, chat_config, execution_target
@@ -5162,24 +5165,15 @@ async def _setup_local_pc_executor(
     if shim is None:
         return None
     try:
-        for folder in extra_folders:
-            try:
-                folder_shim = await _setup_local_folder_executor(
-                    folder.session_id,
-                    user_id,
-                    chat_config,
-                    folder_target(execution_target, folder),
+        # A task group, so a turn that is stopped waits for all of them to end
+        # before what they connected is released.
+        async with asyncio.TaskGroup() as connecting:
+            for folder in extra_folders:
+                connecting.create_task(
+                    _add_extra_folder(
+                        shim, folder, user_id, chat_config, execution_target
+                    )
                 )
-            except MachineRootGrantRefusedError:
-                folder_shim = None
-            if folder_shim is None:
-                logger.warning(
-                    "[LocalPC] [%s] Folder %s is unavailable this turn",
-                    session_id[:12],
-                    folder.folder_id,
-                )
-                continue
-            shim.add_folder_shim(folder.folder_id, folder_shim)
     except BaseException:
         # The caller has no shim yet, so its own cleanup cannot release the
         # sessions connected so far: this is the only place that can.
@@ -5198,6 +5192,33 @@ async def _setup_local_pc_executor(
             await cleanup
         raise
     return shim
+
+
+async def _add_extra_folder(
+    shim: LocalPCShim,
+    folder: LocalFolder,
+    user_id: str | None,
+    chat_config: ChatConfig,
+    execution_target: LocalExecutionTargetMetadata,
+) -> None:
+    """Connect one of a chat's folders after the first and add it to *shim*, or
+    leave a note in the log when it is unavailable this turn."""
+    try:
+        folder_shim = await _setup_local_folder_executor(
+            folder.session_id,
+            user_id,
+            chat_config,
+            folder_target(execution_target, folder),
+            connect_timeout=_EXTRA_FOLDER_CONNECT_SECONDS,
+        )
+    except MachineRootGrantRefusedError:
+        folder_shim = None
+    if folder_shim is None:
+        logger.warning(
+            "[LocalPC] Folder session %s is unavailable this turn", folder.session_id
+        )
+        return
+    shim.add_folder_shim(folder.folder_id, folder_shim)
 
 
 async def _release_partial_local_setup(
@@ -5536,97 +5557,53 @@ def _maybe_prepend_seen_capabilities(
     return notice + query_message if notice else query_message
 
 
-async def _maybe_prepend_folder_update(
+def _with_folder_update(
     session: ChatSession,
     is_user_message: bool,
     sandbox: Any | None,
     query_message: str,
-    user_id: str | None = None,
     *,
+    named_already: bool = False,
     force: bool = False,
-) -> str:
-    """Prepend the per-turn ``<folder_update>`` notice, if any.
+) -> tuple[str, list[str] | None]:
+    """The query with the per-turn ``<folder_update>`` notice, if any, and the
+    folders it tells the model of, for ``_record_folders_named`` once it is
+    delivered; None when it names none.
 
     Only a Local PC turn has folders. The first message's ``<env_context>``
-    names the ones granted when the chat started; a follow-up after a folder
-    was added or removed is told the current list. Query-only: never
-    persisted, re-derived every turn. The checkpoint is written only after
-    the query is delivered, so a failed start or a rebuilt retry still
-    carries the current list. ``force`` puts that list on a rebuilt query
-    even when the last delivered notice already named it.
+    names them itself (*named_already*); a follow-up after a folder was added
+    or removed is told the current list. Query-only: never persisted,
+    re-derived every turn. ``force`` puts that list on a rebuilt query even
+    when the last delivered notice already named it.
     """
-    del user_id
     if not is_user_message or not isinstance(sandbox, LocalPCShim):
-        return query_message
-    if query_message.startswith("<folder_update>"):
-        return query_message
-    baseline = await _folder_baseline_message(session)
-    if baseline is None:
-        return query_message
+        return query_message, None
     current = [
         folder.allowed_root
         for folder in sandbox.folder_shims.values()
         if folder.allowed_root
     ]
+    if named_already and not force:
+        return query_message, current or None
     notice = build_folder_update_notice(
-        baseline,
-        current,
-        session.metadata.folder_notice_roots,
-        force=force,
+        current, session.metadata.folder_notice_roots or [], force=force
     )
-    return notice + query_message
+    return notice + query_message, current if notice else None
 
 
-async def _folder_baseline_message(session: ChatSession) -> str | None:
-    """The chat's first user message, which carries the starting folders.
-
-    A long chat loads only its latest messages, so the first user row in
-    that window is not the message whose ``<env_context>`` named them.
-    """
-    first_user = next((m for m in session.messages if m.role == "user"), None)
-    if (
-        first_user is not None
-        and folder_roots_from_first_message(first_user.content) is not None
-    ):
-        return first_user.content
-    try:
-        stored = await chat_db().get_first_user_message_in_session(session.session_id)
-    except Exception:
-        logger.warning(
-            "[LocalPC] [%s] Could not read the first message for the folder notice",
-            session.session_id[:12],
-            exc_info=True,
-        )
-        return first_user.content if first_user is not None else None
-    if stored is not None:
-        return stored.content
-    return first_user.content if first_user is not None else None
-
-
-async def _commit_folder_notice(
-    session: ChatSession,
-    sandbox: Any | None,
-    user_id: str | None,
-    query_message: str,
+async def _record_folders_named(
+    session: ChatSession, user_id: str | None, folders: list[str] | None
 ) -> None:
-    """Record the folder list a delivered query just named."""
-    if (
-        not user_id
-        or not isinstance(sandbox, LocalPCShim)
-        or "<folder_update>" not in query_message
-    ):
+    """Record the folders a delivered query told the model of, so the next one
+    says only what changed since."""
+    if folders is None or not user_id:
         return
-    current = [
-        folder.allowed_root
-        for folder in sandbox.folder_shims.values()
-        if folder.allowed_root
-    ]
-    session.metadata.folder_notice_roots = list(current)
+    session.metadata.folder_notice_roots = folders
     try:
-        await record_folder_notice_roots(session.session_id, user_id, list(current))
+        await record_folder_notice_roots(session.session_id, user_id, folders)
     except Exception:
         logger.warning(
-            "[LocalPC] [%s] Could not record the folder-update notice",
+            "[LocalPC] [%s] Could not record the folders the model was told of",
             session.session_id[:12],
             exc_info=True,
         )
@@ -6750,6 +6727,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             # no turn persists its memory block, and every send carries its own
             # (``_append_warm_context`` below).
             # Only a first turn (no history) started its context reads.
+            env_context_sent = False
             if first_turn_context is not None:
                 # The session block lands in the per-turn user message (after
                 # the last cache breakpoint) so it does NOT bust the
@@ -6786,6 +6764,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 )
                 if prefixed_message is not None:
                     current_message = prefixed_message
+                    env_context_sent = True
 
             # A ``/skill-name arguments`` send carries the skill's instructions
             # into this turn and every later one. Same row as the injection
@@ -6982,8 +6961,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             session, is_user_message, query_message
         )
         # Folder changes since the first message — same query-only contract.
-        query_message = await _maybe_prepend_folder_update(
-            session, is_user_message, e2b_sandbox, query_message, user_id
+        query_message, folders_named = _with_folder_update(
+            session,
+            is_user_message,
+            e2b_sandbox,
+            query_message,
+            named_already=env_context_sent,
         )
 
         # SECRT-2378: warm context goes into the query only, marked, on every
@@ -7039,7 +7022,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             codex_gateway=codex_gateway,
             tool_display=tool_display_bridge,
             turn_start=turn_start,
-            sandbox=e2b_sandbox,
             user_id=user_id,
         )
 
@@ -7063,6 +7045,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             query_message=query_message,
             compaction_stats=compaction_stats,
             warm_context_base=warm_context_base,
+            folders_named=folders_named,
             use_resume=use_resume,
             resume_file=resume_file,
             transcript_msg_count=transcript_msg_count,
@@ -7222,12 +7205,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 state.query_message = _maybe_prepend_seen_capabilities(
                     session, is_user_message, state.query_message
                 )
-                state.query_message = await _maybe_prepend_folder_update(
+                state.query_message, state.folders_named = _with_folder_update(
                     session,
                     is_user_message,
                     e2b_sandbox,
                     state.query_message,
-                    user_id,
                     force=True,
                 )
                 state.warm_context_base = state.query_message
