@@ -1,6 +1,7 @@
 """The benchmark passes a challenge only if the agent has solved it."""
 
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -167,3 +168,19 @@ def test_battleship_is_graded_with_the_tests_it_gave_the_agent() -> None:
         **{"battleship.py": accepts_bad_input, "test_negative.py": "def test_x(): pass"}
     )
     assert passes(**{"test_mine.py": "def test_unfinished(): assert False"})
+
+
+@pytest.mark.parametrize("folder", ["custom_python", "artifacts_in/more"])
+def test_battleship_runs_every_test_of_the_challenge(
+    folder: str, tmp_path: Path
+) -> None:
+    source = CHALLENGES["Battleship"].artifacts_dir
+    shutil.copytree(source, tmp_path, dirs_exist_ok=True)
+    challenge = CHALLENGES["Battleship"].model_copy(update={"artifacts_dir": tmp_path})
+    extra = tmp_path / folder / "test_extra.py"
+    extra.parent.mkdir(parents=True, exist_ok=True)
+
+    extra.write_text("def test_extra(): assert True")
+    assert grade(challenge, **battleship_workspace()).success
+    extra.write_text("def test_extra(): assert False")
+    assert not grade(challenge, **battleship_workspace()).success

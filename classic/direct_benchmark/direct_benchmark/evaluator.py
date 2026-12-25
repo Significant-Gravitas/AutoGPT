@@ -183,13 +183,16 @@ class Evaluator:
                         shutil.copy2(item, tmpdir_path / item.name)
 
             # The agent may have changed or deleted the tests it was given,
-            # or left failing tests of its own: grade with the originals only.
-            tests: list[str] = []
-            artifacts_in = challenge.artifacts_dir / "artifacts_in"
-            if artifacts_in.exists():
-                for item in artifacts_in.glob("test_*.py"):
-                    shutil.copy2(item, tmpdir_path / item.name)
-                    tests.append(item.name)
+            # or left failing tests of its own: grade with the challenge's
+            # own tests only, from every folder they come from.
+            tests: set[str] = set()
+            for folder in ("artifacts_in", "custom_python"):
+                for item in (challenge.artifacts_dir / folder).rglob("test_*.py"):
+                    relative = item.relative_to(challenge.artifacts_dir / folder)
+                    dest = tmpdir_path / relative
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(item, dest)
+                    tests.add(str(relative))
 
             # Run pytest
             try:
