@@ -9,7 +9,9 @@ Ordering is the design, cheapest and most certain first:
    a proposal card's Approve of the id a confirm applies counts as one
 3. what the call acts on: a block, workflow or MCP tool's own effect, or
    the tool's; a call that runs nothing never asks
-4. the user's rule on that subject in this chat -> allow, judge or ask
+4. the user's rule on that subject in this chat -> allow, judge or ask; a
+   shell command they rejected here, or another way to do the same, asks
+   whatever the rule and the mode say (``repeat``)
 5. otherwise the mode's verdict for that effect: run, ask, or the supervisor
 
 The supervisor is last because it is the least trusted step: it can only turn
@@ -19,11 +21,12 @@ a run into a question, never the reverse.
 import logging
 import uuid
 from functools import partial
-from typing import Any, Awaitable, Callable, Literal
+from typing import Any, Awaitable, Callable, Literal, TypeVar
 
 from prisma.enums import ReviewStatus
 from pydantic import BaseModel, ConfigDict
 
+from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.context import get_current_envelope
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
 from backend.copilot.model import ChatSession, chat_of_origin
@@ -32,11 +35,13 @@ from backend.copilot.trial_cost_context import capture_cost_context
 from backend.platform_linking.models import Platform
 from backend.util.feature_flag import Flag, get_flag_variant, read_as_boolean
 
-from . import action_shadow, chat_rules, held
+from . import action_shadow, chat_rules, declined, held, repeat
 from . import review as review_store
 from . import shadow_arms
 from .card_approval import approved_on_card
 from .classifier import DecidedBy, Judgement, supervise
+from .executed_files import RunFiles
+from .file_finder import shortened
 from .headline import Headline
 from .policy import (
     DEFAULT_MODE,
@@ -46,6 +51,8 @@ from .policy import (
     Verdict,
     effect_for,
     estimate_for,
+    is_shell,
+    is_stricter,
     strictest_mode,
     verdict_for_effect,
 )
@@ -53,8 +60,13 @@ from .spent_approval import FoldPass, passing, take_pass, unmatched, use
 from .subject import Subject
 
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 _ALREADY_HELD = "This exact call is already waiting for the user's approval."
+_NOT_ENFORCED = (
+    "This expert acts only while approvals are on for the user, and right now they "
+    "are off or could not be checked. Tell the user and stop."
+)
 _CONSUMED = (
     "This approval was already used by an identical call that ran. "
     "Do not retry; tell the user what ran."
@@ -70,6 +82,10 @@ _UNRECORDABLE = (
 )
 _ASK_FIRST = "Ask First is on for this chat, so this action needs your approval."
 _OUTWARD = "This action reaches outside the platform, so it needs your approval."
+_TOO_MANY_SCRIPTS = (
+    "This command could run too many files for the automatic check to read. "
+    "Approve it yourself, or ask for it in smaller pieces."
+)
 # Where the supervisor reads the content of the files a command runs.
 RUN_FILES_KEY = "files_this_command_runs"
 # Where it reads what a judged outward block is: the call names only its id.
@@ -121,6 +137,8 @@ class Ruling(BaseModel):
     reason: str = ""
     reason_kind: review_store.ReasonKind = "mode"
     by: Literal["rule", "mode", "supervisor"] = "mode"
+    # Set where the command does again what the user rejected, or may.
+    repeat: declined.Repeat | None = None
     decided_by: DecidedBy | None = None
     spend: dict[str, int] | None = None
 
@@ -198,12 +216,12 @@ async def check_action(
     session: ChatSession,
     tool_call_id: str = "",
     subject_of: Callable[[], Awaitable[Subject | None]] | None = None,
-    context_of: Callable[[], Awaitable[dict[str, str | None] | None]] | None = None,
+    context_of: Callable[[], Awaitable[RunFiles | None]] | None = None,
     args_bound: bool = False,
 ) -> Decision:
     """``subject_of`` resolves what the call acts on; it runs only once no
     approval answers the call, so an approved call is never re-derived.
-    ``context_of`` reads the files the call runs, for the supervisor only.
+    ``context_of`` reads the files the call runs, for the judges only.
     ``args_bound``: the tool already resolved ``args``, which a held call keeps
     so its replay does not resolve them again.
 
@@ -218,6 +236,13 @@ async def check_action(
             return await _on_fold_pass(fold_pass, user_id, session)
         unmatched()
     gating = await gate_mode(user_id, session)
+    if gating != "enforce" and session.metadata.team_expert:
+        # How much a team's expert may do without asking is its managers' to say.
+        # Its turn started with approvals enforced (`team_expert_chats_enabled`);
+        # switched off since, or not read just now, they ask nobody.
+        if _never_gated(tool_name):
+            return ALLOW
+        return Decision(allowed=False, reason=_NOT_ENFORCED)
     if gating == "off":
         return ALLOW
     assert user_id is not None
@@ -259,8 +284,7 @@ async def check_action(
     if review is not None and review.status == ReviewStatus.APPROVED:
         # Raises when the spend fails; the tool then refuses, so nothing runs.
         if await review_store.consume(review, user_id):
-            if review_store.is_spend_card(review):
-                await raise_ceiling(CEILING_UNIT_MICRODOLLARS)
+            await _settle(review, user_id, session)
             return Decision(allowed=True, approved=True, decided=True)
         # Lost the race for the card: an identical call spent it. Rarely the
         # card lapsed and another reader discarded it between this read and
@@ -268,12 +292,8 @@ async def check_action(
         return Decision(allowed=False, reason=_CONSUMED)
     if review is not None and review.status == ReviewStatus.REJECTED:
         await review_store.discard(review, user_id)
-        await chat_rules.set_ask(
-            session_id,
-            await held.rule_key(session_id, review_id, tool_name),
-            user_id,
-            session.expert_id,
-        )
+        key = await held.rule_key(session_id, review_id, tool_name)
+        await declined.decline(session, user_id, key, args, review)
         return Decision(allowed=False, reason=_REJECTED)
     if review is not None and review.status == ReviewStatus.WAITING:
         # The first call's card and stored call stand; re-storing would
@@ -293,7 +313,7 @@ async def check_action(
     async def over_ceiling() -> Ruling | None:
         if effect not in METERED or estimate <= 0 or unsupervised:
             return None
-        spend = await spent_past_ceiling(user_id)
+        spend = await spent_past_ceiling(user_id, session.organization_id)
         if spend is None:
             return None
         return Ruling(
@@ -307,11 +327,19 @@ async def check_action(
             spend=_spend_shown(estimate, *spend),
         )
 
+    files_of = _once(context_of) if context_of is not None else None
     judge = partial(
-        _supervisor_judgement, tool_name, args, session, subject, effect, context_of
+        _supervisor_judgement, tool_name, args, session, subject, effect, files_of
     )
     ruling = await rule_on(
-        session, user_id, rule_key, effect, subject, judge, over_ceiling
+        session,
+        user_id,
+        rule_key,
+        effect,
+        subject,
+        judge,
+        over_ceiling,
+        repeat_of=_repeat_check(session, user_id, tool_name, rule_key, args, files_of),
     )
     if ruling.run:
         return DECIDED
@@ -335,7 +363,17 @@ async def check_action(
         subject,
         ruling.decided_by,
         ruling.spend,
+        ruling.repeat,
     )
+
+
+async def _settle(
+    card: PendingHumanReviewModel, user_id: str, session: ChatSession
+) -> None:
+    """What spending an approval also grants, whatever then becomes of its call."""
+    if review_store.is_spend_card(card):
+        await raise_ceiling(CEILING_UNIT_MICRODOLLARS)
+    await declined.approve(session.session_id, user_id, card)
 
 
 async def _on_fold_pass(
@@ -350,8 +388,7 @@ async def _on_fold_pass(
         return Decision(allowed=False, reason=refusal)
     if not active:
         return ALLOW
-    if review_store.is_spend_card(fold_pass.card):
-        await raise_ceiling(CEILING_UNIT_MICRODOLLARS)
+    await _settle(fold_pass.card, user_id, session)
     return Decision(allowed=True, approved=True, decided=True)
 
 
@@ -366,11 +403,16 @@ async def rule_on(
     *,
     mode: AutopilotMode | None = None,
     read_rule: Callable[[], Awaitable[chat_rules.RuleHit | None]] | None = None,
+    repeat_of: Callable[[], Awaitable[declined.Repeat | None]] | None = None,
 ) -> Ruling:
     """The user's rule on the subject in this chat, else the mode's verdict for
     its effect, the supervisor deciding where either says judge. ``mode``
     stands in for the chat's own. ``read_rule`` reads the rule in place of the store, so
-    several rulings can share one reading."""
+    several rulings can share one reading. ``repeat_of`` finds the command the user
+    rejected that this one does again, which asks before any of that.
+
+    In a chat with a team's expert, whoever manages the team's experts set the
+    mode, so a rule counts there only where it is stricter."""
     mode = mode or resolve_mode(session)
     # Only a subject that can be parked can carry a rule, so reads and
     # workspace work skip the Redis round trip.
@@ -379,19 +421,33 @@ async def rule_on(
     elif read_rule is not None:
         hit = await read_rule()
     else:
-        hit = await chat_rules.rule_for(
-            session.session_id, rule_key, user_id, session.expert_id
-        )
+        hit = await _rule_for(session, rule_key, user_id)
     rule = hit.rule if hit else None
+    if rule == "ask" and is_shell(rule_key):
+        # Only a rejection from before it was kept by its command, which held them all.
+        # A rule lasts 90 days, so this can go from April 2027.
+        rule = "judge"
     if hit and rule in ("ask", "unreadable"):
         return Ruling(run=False, reason=hit.reason, reason_kind="rule", by="rule")
+    if repeat_of is not None and (again := await repeat_of()):
+        return Ruling(
+            run=False,
+            reason=again.reason,
+            reason_kind="rule",
+            by="rule",
+            repeat=again,
+        )
     if over_ceiling is not None and (held_for_spend := await over_ceiling()):
         return held_for_spend
     # No supervisor reads a scheduled run, so a judge rule falls back to the mode.
     if rule == "judge" and subject is not None and subject.schedules:
         rule = None
     # A judge rule covers irreversible subjects too: the user chose the supervisor.
-    verdict = _RULE_VERDICTS[rule] if rule else verdict_for_effect(mode, effect)
+    by_mode = verdict_for_effect(mode, effect)
+    if session.metadata.team_expert and rule:
+        if not is_stricter(_RULE_VERDICTS[rule], than=by_mode):
+            rule = None
+    verdict = _RULE_VERDICTS[rule] if rule else by_mode
     by = "rule" if rule else "mode"
     if verdict is Verdict.RUN:
         return Ruling(run=True, by=by)
@@ -413,22 +469,46 @@ async def rule_on(
     )
 
 
+async def _rule_for(
+    session: ChatSession, rule_key: str, user_id: str
+) -> chat_rules.RuleHit | None:
+    return await chat_rules.rule_for(
+        session.session_id,
+        rule_key,
+        user_id,
+        session.expert_id,
+        this_chat_only=session.metadata.team_expert,
+    )
+
+
 async def _supervisor_judgement(
     tool_name: str,
     args: dict[str, Any],
     session: ChatSession,
     subject: Subject | None,
     effect: Effect,
-    context_of: Callable[[], Awaitable[dict[str, str | None] | None]] | None,
+    context_of: Callable[[], Awaitable[RunFiles | None]] | None,
     user_messages: list[str] | None = None,
 ) -> Judgement:
     """``user_messages``: what the user had typed when the call was made, in
     place of the chat as it stands now."""
-    files = await context_of() if context_of is not None else None
-    if unread := [path for path, text in (files or {}).items() if text is None]:
+    read = await context_of() if context_of is not None else None
+    files = read or RunFiles()
+    if files.unclear:
+        unclear = "; ".join(shortened(files.unclear))
         return Judgement(
             allowed=False,
-            reason=f"Could not read {', '.join(unread)}, so this could not be checked.",
+            reason=f"Could not tell what this runs ({unclear}), so this could not be "
+            "checked.",
+            code="script_unclear",
+        )
+    if files.too_many:
+        return Judgement(allowed=False, reason=_TOO_MANY_SCRIPTS, code="too_long")
+    if unread := files.unreadable:
+        return Judgement(
+            allowed=False,
+            reason=f"Could not read {', '.join(shortened(unread))}, so this could not "
+            "be checked.",
             code="files_unreadable",
         )
     outward_judged = effect is Effect.EXTERNAL_JUDGED
@@ -448,6 +528,42 @@ async def _supervisor_judgement(
     )
 
 
+def _repeat_check(
+    session: ChatSession,
+    user_id: str,
+    tool_name: str,
+    rule_key: str,
+    args: dict[str, Any],
+    context_of: Callable[[], Awaitable[RunFiles | None]] | None,
+) -> Callable[[], Awaitable[declined.Repeat | None]] | None:
+    """Compares a shell command with the ones the user rejected in this chat, by the text
+    of the files it runs too. None for any other call: a rule stands for its rejection.
+    """
+    command = args.get("command")
+    if not is_shell(rule_key) or not isinstance(command, str):
+        return None
+
+    async def read() -> tuple[dict[str, Any], RunFiles]:
+        files = await context_of() if context_of is not None else None
+        return _judged_args(args, files, None), files or RunFiles()
+
+    return partial(
+        repeat.of_declined, session.session_id, user_id, tool_name, command, read
+    )
+
+
+def _once(read: Callable[[], Awaitable[_T]]) -> Callable[[], Awaitable[_T]]:
+    """``read``, for several who want what it reads: only the first one reads it."""
+    answers: list[_T] = []
+
+    async def first_or_same() -> _T:
+        if not answers:
+            answers.append(await read())
+        return answers[0]
+
+    return first_or_same
+
+
 def _never_gated(tool_name: str) -> bool:
     """Reads, workspace work and the ungated tools run in every mode, and only
     a paid one can be parked over the spend ceiling. The enforcing gate and
@@ -461,7 +577,7 @@ async def _shadow_inputs(
     user_id: str,
     session: ChatSession,
     subject_of: Callable[[], Awaitable[Subject | None]] | None,
-    context_of: Callable[[], Awaitable[dict[str, str | None] | None]] | None,
+    context_of: Callable[[], Awaitable[RunFiles | None]] | None,
     tool_call_id: str = "",
 ) -> action_shadow.Inputs:
     """What shadow judges a call on that the call's own run could change, read
@@ -485,8 +601,7 @@ async def _shadow_inputs(
     effect = subject.effect if subject is not None else effect
     files = None
     if context_of is not None and effect is not Effect.UNGATED:
-        read = await context_of()
-        files = dict(read) if read is not None else None
+        files = await context_of()
     arm_call, arms_failed = shadow_arms.arm_call(
         chat,
         tool_name=tool_name,
@@ -527,7 +642,7 @@ async def _shadow_finding(
         return action_shadow.unjudged(effect, subject)
     judged: list[Judgement] = []
 
-    async def files_before_the_run() -> dict[str, str | None] | None:
+    async def files_before_the_run() -> RunFiles | None:
         return inputs.files
 
     async def judge_once() -> Judgement:
@@ -552,13 +667,13 @@ async def _shadow_finding(
     async def rule_once() -> chat_rules.RuleHit | None:
         # Every mode is ruled on one reading of the user's rule.
         if not rule_read:
-            rule_read.append(
-                await chat_rules.rule_for(
-                    session.session_id, rule_key, user_id, session.expert_id
-                )
-            )
+            rule_read.append(await _rule_for(session, rule_key, user_id))
         return rule_read[0]
 
+    check = _repeat_check(
+        session, user_id, tool_name, rule_key, args, files_before_the_run
+    )
+    repeat_once = _once(check) if check is not None else None
     rulings: dict[AutopilotMode, Ruling] = {
         mode: await rule_on(
             session,
@@ -569,6 +684,7 @@ async def _shadow_finding(
             judge_once,
             mode=mode,
             read_rule=rule_once,
+            repeat_of=repeat_once,
         )
         for mode in action_shadow.MODES
     }
@@ -579,6 +695,7 @@ async def _shadow_finding(
             by=ruling.by,
             reason_kind=ruling.reason_kind,
             judgement=judgement,
+            code=ruling.repeat.code if ruling.repeat else None,
         )
         for mode, ruling in rulings.items()
     }
@@ -594,6 +711,7 @@ async def _park(
     subject: Subject | None,
     decided_by: DecidedBy | None,
     spend: dict[str, int] | None = None,
+    again: declined.Repeat | None = None,
 ) -> Decision:
     """Cards queue per chat: the call is kept so its answer can finish it,
     under the generation stamped on the card it opens. If an identical call's
@@ -613,6 +731,7 @@ async def _park(
         tool_call_id=call.tool_call_id,
         decided_by=decided_by,
         generation=call.generation,
+        repeat=again.model_dump(mode="json") if again else None,
     )
     if headline is None:
         await held.forget(session.session_id, call)
@@ -654,7 +773,7 @@ def _dollars(microdollars: int) -> str:
 
 
 def _judged_args(
-    args: dict[str, Any], files: dict[str, str | None] | None, runs: str | None
+    args: dict[str, Any], files: RunFiles | None, runs: str | None
 ) -> dict[str, Any]:
     # Dropped first, so a model cannot hand the supervisor a harmless copy.
     judged = {
@@ -662,8 +781,8 @@ def _judged_args(
         for key, value in args.items()
         if key not in (RUN_FILES_KEY, RUNS_KEY)
     }
-    if files:
-        judged[RUN_FILES_KEY] = files
+    if files and files.shown:
+        judged[RUN_FILES_KEY] = files.shown
     if runs:
         judged[RUNS_KEY] = runs
     return judged

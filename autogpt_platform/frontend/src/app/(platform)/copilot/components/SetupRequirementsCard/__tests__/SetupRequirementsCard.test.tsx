@@ -458,9 +458,11 @@ describe("SetupRequirementsCard (trigger mode)", () => {
     await waitFor(() => expect(mockOnSend).toHaveBeenCalledOnce());
     // The pick reaches the backend before the reply that re-runs the tool.
     const record = vi.mocked(putV2RecordCredentialPicksForThisChat);
-    expect(record).toHaveBeenCalledWith(expect.any(String), {
-      selections: { github: "cred-github_credentials" },
-    });
+    expect(record).toHaveBeenCalledWith(
+      expect.any(String),
+      { selections: { github: "cred-github_credentials" } },
+      expect.anything(),
+    );
     expect(record.mock.invocationCallOrder[0]).toBeLessThan(
       mockOnSend.mock.invocationCallOrder[0],
     );

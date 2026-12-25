@@ -185,7 +185,7 @@ async def test_list_schedules_empty(list_tool, session):
 
 @pytest.mark.asyncio
 async def test_list_schedules_by_library_agent(list_tool, session):
-    mock_agent = MagicMock(graph_id="graph-42")
+    mock_agent = MagicMock(graph_id="graph-42", organization_id=None, team_id=None)
     mock_client = AsyncMock()
     mock_client.get_execution_schedules = AsyncMock(return_value=[])
 
@@ -209,7 +209,11 @@ async def test_list_schedules_by_library_agent(list_tool, session):
 
     assert isinstance(result, ScheduleListResponse)
     mock_client.get_execution_schedules.assert_called_once_with(
-        graph_id="graph-42", user_id=_USER, include_paused=True
+        graph_id="graph-42",
+        user_id=_USER,
+        organization_id=None,
+        team_ids=[],
+        include_paused=True,
     )
 
 
@@ -244,7 +248,7 @@ async def test_list_schedules_by_a_graph_id_not_in_the_library_is_an_error(
         patch(
             "backend.copilot.tools.external_scope.library_db",
             return_value=MagicMock(
-                get_library_agent_id_by_graph_id=AsyncMock(
+                get_library_agent_id_in_tenant=AsyncMock(
                     return_value="lib-9" if in_library else None
                 )
             ),
@@ -257,8 +261,13 @@ async def test_list_schedules_by_a_graph_id_not_in_the_library_is_an_error(
 
     if listed:
         assert isinstance(result, ScheduleListResponse)
+        # In the chat's organization and team, which `session` leaves unset.
         mock_client.get_execution_schedules.assert_awaited_once_with(
-            graph_id="graph-9", user_id=_USER, include_paused=True
+            graph_id="graph-9",
+            user_id=_USER,
+            organization_id=None,
+            team_ids=[],
+            include_paused=True,
         )
     else:
         assert isinstance(result, ErrorResponse)
@@ -280,7 +289,7 @@ async def test_list_schedules_by_an_empty_graph_id_is_an_error(
         patch(
             "backend.copilot.tools.external_scope.library_db",
             return_value=MagicMock(
-                get_library_agent_id_by_graph_id=AsyncMock(return_value=None)
+                get_library_agent_id_in_tenant=AsyncMock(return_value=None)
             ),
         ),
         patch(f"{_SCHEDULES_PATH}.get_scheduler_client", return_value=mock_client),
@@ -364,7 +373,10 @@ async def test_delete_schedule_success(delete_tool, session, forget_streak):
     assert isinstance(result, ScheduleDeletedResponse)
     assert result.schedule_id == "sched-1"
     mock_client.delete_schedule.assert_called_once_with(
-        schedule_id="sched-1", user_id=_USER
+        schedule_id="sched-1",
+        user_id=_USER,
+        organization_id=None,
+        team_ids=[],
     )
     # As the delete route does: a paused follow-up leaves no paused ghost.
     forget_streak.assert_awaited_once_with(_USER, "sched-1")
@@ -482,7 +494,10 @@ async def test_delete_schedule_allows_same_expert_job(delete_tool):
 
     assert isinstance(result, ScheduleDeletedResponse)
     mock_client.delete_schedule.assert_awaited_once_with(
-        schedule_id="expert-job", user_id=_USER
+        schedule_id="expert-job",
+        user_id=_USER,
+        organization_id=None,
+        team_ids=[],
     )
 
 
@@ -570,8 +585,10 @@ async def test_an_mcp_call_pauses_or_resumes_only_its_organizations_schedules(
         team_id="team-1",
     )
     mcp_session.external_caller = True
+    # In the call's team: a schedule is reached only in exactly the chat's
+    # organization and team.
     job = _make_graph_info(schedule_id="org-job").model_copy(
-        update={"organization_id": organization_id}
+        update={"organization_id": organization_id, "team_id": "team-1"}
     )
     mock_client = AsyncMock()
     mock_client.get_execution_schedules = AsyncMock(return_value=[job])
@@ -879,7 +896,10 @@ def copilot_executor_db(mocker):
         mocker.patch(f"prisma.models.{model}.prisma", return_value=disconnected)
 
     db_manager = MagicMock()
-    db_manager.get_library_agent = AsyncMock(return_value=MagicMock(graph_id="graph-1"))
+    # The library entry is in the chat's workspace.
+    db_manager.get_library_agent = AsyncMock(
+        return_value=MagicMock(graph_id="graph-1", organization_id=None, team_id=None)
+    )
     db_manager.active_expert_ids = AsyncMock(return_value={"expert-live"})
     mocker.patch(
         "backend.util.clients.get_database_manager_async_client",
@@ -901,11 +921,19 @@ async def test_list_schedules_resolves_the_library_agent_without_prisma(
         )
 
     assert isinstance(result, ScheduleListResponse)
+    # Both read in the chat's organization and team.
     copilot_executor_db.get_library_agent.assert_awaited_once_with(
-        id="lib-agent-1", user_id=_USER
+        id="lib-agent-1",
+        user_id=_USER,
+        organization_id=session.organization_id,
+        team_id_restriction=session.team_id,
     )
     scheduler.get_execution_schedules.assert_awaited_once_with(
-        graph_id="graph-1", user_id=_USER, include_paused=True
+        graph_id="graph-1",
+        user_id=_USER,
+        organization_id=session.organization_id,
+        team_ids=[],
+        include_paused=True,
     )
 
 

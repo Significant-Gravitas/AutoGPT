@@ -6,7 +6,6 @@ from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from google.oauth2.credentials import Credentials
-from googleapiclient.discovery import build
 from pydantic import BaseModel
 
 from backend.blocks._base import (
@@ -17,6 +16,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.data.execution import ExecutionContext
 from backend.data.model import SchemaField
 from backend.util.settings import Settings
@@ -55,6 +55,8 @@ class CalendarEvent(BaseModel):
 
 
 class GoogleCalendarReadEventsBlock(Block):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: GoogleCredentialsInput = GoogleCredentialsField(
             ["https://www.googleapis.com/auth/calendar.readonly"]
@@ -220,6 +222,8 @@ class GoogleCalendarReadEventsBlock(Block):
 
     @staticmethod
     def _build_service(credentials: GoogleCredentials, **kwargs):
+        from googleapiclient.discovery import build
+
         creds = Credentials(
             token=(
                 credentials.access_token.get_secret_value()
@@ -425,6 +429,8 @@ class RecurringEvent(BaseModel):
 
 
 class GoogleCalendarCreateEventBlock(Block):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         credentials: GoogleCredentialsInput = GoogleCredentialsField(
             ["https://www.googleapis.com/auth/calendar"]
@@ -614,6 +620,8 @@ class GoogleCalendarCreateEventBlock(Block):
 
     @staticmethod
     def _build_service(credentials: GoogleCredentials, **kwargs):
+        from googleapiclient.discovery import build
+
         creds = Credentials(
             token=(
                 credentials.access_token.get_secret_value()
@@ -658,7 +666,7 @@ def _user_zone(name: str) -> ZoneInfo:
     """The user's profile time zone, or UTC if it isn't a known zone."""
     try:
         return ZoneInfo(name or "UTC")
-    except (ZoneInfoNotFoundError, ValueError):
+    except (ZoneInfoNotFoundError, ValueError, OSError):
         return ZoneInfo("UTC")
 
 

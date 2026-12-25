@@ -76,6 +76,7 @@ poetry run pytest path/to/test.py --snapshot-update
 - **TOCTOU awareness** — avoid check-then-act patterns for file access and credit charging
 - **`Security()` vs `Depends()`** — use `Security()` for auth deps to get proper OpenAPI security spec
 - **Redis pipelines** — `transaction=True` for atomicity on multi-step operations
+- **A loop stopped by a cancel checks for a dropped one** — a loop that runs until it's cancelled and awaits a network call calls `raise_a_dropped_cancel()` (`backend/util/dropped_cancel.py`) at the top of each turn and runs in its own task, unless whatever stops it cancels it again when it outlives the first cancel, as the voice relay's `waits.stop` does. A call can swallow the cancel that stops it (an httpx request opening a connection on anyio before 4.16, a Redis command on Python 3.11), and a stopper that waits for the loop, as one that frees a lease or lock after it must, then waits for ever
 - **`max(0, value)` guards** — for computed values that should never be negative
 - **SSE protocol** — `data:` lines for frontend-parsed events (must match Zod schema), `: comment` lines for heartbeats/status
 - **File length** — keep files under ~300 lines; if a file grows beyond this, split by responsibility (e.g. extract helpers, models, or a sub-module into a new file). Never keep appending to a long file.
@@ -100,6 +101,7 @@ poetry run pytest path/to/test.py --snapshot-update
 - **Pin the clock for code keyed to a time window** (a rate-limit minute, a daily counter), set mid-window, because a run that crosses the boundary splits the test's calls across two windows.
 - **Never patch `time.sleep`, `asyncio.sleep`, `time.time` or `time.monotonic` on the shared module**, including through `backend.x.y.asyncio.sleep` when `y` does `import asyncio`; patch a name the module bound itself (`from asyncio import sleep`) or inject the clock, because the stub reaches every coroutine in the event loop. `backend/util/architecture_test.py` refuses new ones.
 - **Close what a test opens, and never call `asyncio.run` in a test** — it unsets the thread's event loop, and a client left bound to a closed loop fails a later test with `Event loop is closed`. `backend/conftest.py` fails the test that leaves an OpenAI, Anthropic or Groq client open with connections on a loop that has closed: garbage-collected later, such a client runs `aclose()` on another test's loop.
+- **Test a loop stopped by a cancel with a call that drops it** — stop the loop the way its code does while `DroppedCancel` (`backend/util/testing.py`) is mid-call. Run the stopper in a task of its own and wait for it with a timeout, since a stopper that suppresses `CancelledError` would swallow a `wait_for` timeout's cancel too, and pass that task to `cancel_left_running` in a `finally`, so a regression fails its own test instead of spinning on into later ones.
 - **Test a race by forcing the bad order** — to prove two concurrent calls can't both pass a check-then-act (both read "unclaimed", then both claim), patch the call the check makes so each task then waits on a shared `asyncio.Barrier(2)` before acting, with a timeout, since correct code blocks the second task. `asyncio.gather` alone switches tasks only where they await, so one task can check and act before the other checks, and the test passes with the bug still there.
 
 ### Test-Driven Development (TDD)
@@ -164,7 +166,8 @@ Quick steps:
 4. Implement the async `run` method
 5. Give the block a fixed ID: generate a version 4 UUID once (`python -c "import uuid; print(uuid.uuid4())"`) and paste it in as a string literal. Never compute it in code; a new ID on every start breaks every saved workflow that uses the block
 6. Declare what running the block does with `effect=BlockEffect.…`; `test_block_declares_an_effect` fails a block without one
-7. Test with `poetry run pytest backend/blocks/test/test_block.py -k <YourBlock>`
+7. Declare what it does with the person it runs for with `person_use = PersonUse.…` in the class body. No test fails a block without it, but experts that a team owns can't use the block until it's there
+8. Test with `poetry run pytest backend/blocks/test/test_block.py -k <YourBlock>`
 
 Note: when making many new blocks analyze the interfaces for each of these blocks and picture if they would go well together in a graph-based editor or would they struggle to connect productively?
 ex: do the inputs and outputs tie well together?

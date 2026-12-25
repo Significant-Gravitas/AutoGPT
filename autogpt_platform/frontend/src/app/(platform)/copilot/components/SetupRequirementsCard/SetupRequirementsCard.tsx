@@ -273,28 +273,11 @@ export function SetupRequirementsCard({
     (isRejectionRenewed ||
       !isRejectedCredentialSelected(rejection, inputCredentials));
 
-  // Saves go out one at a time, each after the last: the backend keeps
-  // whichever pick it writes last, so a quick second pick must not land
-  // before the first. A failed save never holds the next one back, and isn't
-  // retried (as on dev): the row then names an account the chat isn't using
-  // until the next pick or send.
-  const lastSave = useRef<Promise<void> | null>(null);
-  const queueSave = useStableCallback(
-    (selection: Record<string, CredentialsMetaInput | undefined>) => {
-      const save = (lastSave.current ?? Promise.resolve())
-        .then(() =>
-          reportCredentialPicks(sessionID, selection, credentialFields),
-        )
-        .catch(() => undefined);
-      lastSave.current = save;
-      return save;
-    },
-  );
   // A reply runs the tool on every account the card names, so a send saves
   // the whole selection first, its picks included.
   const saveSelection = useStableCallback(() => {
     unsavedPicks.current.clear();
-    return queueSave(inputCredentials);
+    return reportCredentialPicks(sessionID, inputCredentials, credentialFields);
   });
   // An earlier answer's chain sends nothing (see ToolChain), but an account
   // picked there must still reach the chat: the row names it, and the tools
@@ -308,7 +291,7 @@ export function SetupRequirementsCard({
       [...unsavedPicks.current].map((key) => [key, inputCredentials[key]]),
     );
     unsavedPicks.current.clear();
-    void queueSave(picked);
+    void reportCredentialPicks(sessionID, picked, credentialFields);
   });
   const savesOwnPicks = chainActions !== null && !chainActions.canSend;
   useEffect(() => {

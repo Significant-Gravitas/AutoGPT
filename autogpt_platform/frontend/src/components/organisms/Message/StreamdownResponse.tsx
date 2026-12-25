@@ -6,12 +6,13 @@ import { escapeLiteralDollars } from "@/lib/markdown-math";
 import { code } from "@/lib/streamdown-code-plugin";
 import { mermaid } from "@/lib/streamdown-mermaid-plugin";
 import { cn } from "@/lib/utils";
+import { OutsidePicturesContext } from "@/providers/known-pictures/known-pictures";
 import { cjk } from "@streamdown/cjk";
 import { createMathPlugin, type MathPlugin } from "@streamdown/math";
 import type { UIMessage } from "ai";
 import { defaultSchema } from "hast-util-sanitize";
 import "katex/dist/katex.min.css";
-import type { ComponentProps } from "react";
+import { type ComponentProps, useContext } from "react";
 import rehypeKatex from "rehype-katex";
 import {
   defaultRehypePlugins,
@@ -22,6 +23,7 @@ import {
 import { remarkAppLinks } from "./app-links";
 import { MessageLink } from "./components/MessageLink/MessageLink";
 import { rehypeLiteralTags } from "./literal-tags";
+import { rehypeMediaSources } from "./media-nodes";
 import {
   createComponentsMerger,
   type StreamdownComponents,
@@ -44,6 +46,9 @@ export function StreamdownResponse({
   const mergedComponents = useReadEveryRender(() =>
     withDefaultComponents(components),
   );
+  const plugins = useContext(OutsidePicturesContext)
+    ? REHYPE_PLUGINS
+    : KNOWN_PICTURES_REHYPE_PLUGINS;
   return (
     <Streamdown
       className={cn(
@@ -75,9 +80,7 @@ export function StreamdownResponse({
       components={mergedComponents}
       plugins={STREAMDOWN_PLUGINS}
       remarkPlugins={REMARK_PLUGINS}
-      rehypePlugins={
-        from === "user" ? USER_REHYPE_PLUGINS : REPLY_REHYPE_PLUGINS
-      }
+      rehypePlugins={from === "user" ? plugins.user : plugins.reply}
       linkSafety={LINK_SAFETY}
       parseMarkdownIntoBlocksFn={parseEscapedBlocks}
       {...props}
@@ -151,18 +154,25 @@ const REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), remarkAppLinks];
 const SERVER_ONLY_TAGS = ["routines", "thinking"];
 
 // The user's bubble shows any tag they typed; Otto's keeps every element the
-// sanitiser keeps. Streamdown's own raw, sanitise and harden steps run after.
-const USER_REHYPE_PLUGINS: Props["rehypePlugins"] = [
-  [rehypeLiteralTags, { keep: SERVER_ONLY_TAGS }],
-  ...Object.values(defaultRehypePlugins),
-];
-const REPLY_REHYPE_PLUGINS: Props["rehypePlugins"] = [
-  [
-    rehypeLiteralTags,
-    { keep: [...(defaultSchema.tagNames ?? []), ...SERVER_ONLY_TAGS] },
-  ],
-  ...Object.values(defaultRehypePlugins),
-];
+// sanitiser keeps. Streamdown's own raw, sanitise and harden steps run after,
+// then images are drawn only from where they may load.
+function rehypePluginsFor(keep: string[], allowOutside: boolean) {
+  const plugins: Props["rehypePlugins"] = [
+    [rehypeLiteralTags, { keep }],
+    ...Object.values(defaultRehypePlugins),
+    [rehypeMediaSources, { allowOutside }],
+  ];
+  return plugins;
+}
+const REPLY_TAGS = [...(defaultSchema.tagNames ?? []), ...SERVER_ONLY_TAGS];
+const REHYPE_PLUGINS = {
+  user: rehypePluginsFor(SERVER_ONLY_TAGS, true),
+  reply: rehypePluginsFor(REPLY_TAGS, true),
+};
+const KNOWN_PICTURES_REHYPE_PLUGINS = {
+  user: rehypePluginsFor(SERVER_ONLY_TAGS, false),
+  reply: rehypePluginsFor(REPLY_TAGS, false),
+};
 
 // MessageLink asks before leaving the site itself; Streamdown's own check
 // would draw every link as a button without an href.

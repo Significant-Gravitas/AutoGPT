@@ -6,6 +6,7 @@ in a thread-local context, following the graph executor pattern.
 
 import asyncio
 import concurrent.futures
+import contextlib
 import functools
 import logging
 import os
@@ -20,8 +21,10 @@ from autogpt_libs.auth.closed_accounts import ACCOUNT_CLOSED_DETAIL
 from autogpt_libs.auth.dependencies import ACCOUNT_BANNED_DETAIL
 
 from backend.api.features.experts.models import CheckedExpert
+from backend.api.features.orgs.rollout import team_expert_chats_enabled
 from backend.copilot import after_turn, stream_registry
 from backend.copilot.ai_spans import set_turn_span, trace_id_for
+from backend.copilot.autopilot_mode import DEFAULT_MODE, is_looser_than_the_teams
 from backend.copilot.background_execution import (
     background_timeout,
     claim_background_execution,
@@ -92,10 +95,18 @@ from backend.copilot.turn_tracing import (
     turn_origin,
     turn_transaction,
 )
+from backend.data.acting_for import acting_for, set_acting_for
+from backend.data.db_accessors import (
+    LiveResourceAccessGuard,
+    credit_db,
+    detached_context,
+)
 from backend.data.user import account_refusal
 from backend.executor.cluster_lock import ClusterLock
 from backend.integrations.codex.transport import CodexCredentialIntegrityError
+from backend.integrations.credential_scope import acting_only_as, credential_scope
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.expert_connections import team_expert_actor
 from backend.integrations.microsoft_365_copilot.service import (
     stream_chat_completion_microsoft_365,
 )
@@ -115,6 +126,7 @@ from backend.util.service import UNANSWERED_CALL_ERRORS
 from backend.util.workspace_storage import shutdown_workspace_storage
 
 from .scheduled_turn_alert import ScheduledTurnWatch
+from .stopped_reply import StoppedReply
 from .utils import CoPilotExecutionEntry, CoPilotLogMetadata
 
 if TYPE_CHECKING:
@@ -157,6 +169,49 @@ _CODEX_CREDENTIAL_ACQUIRE_TIMEOUT_SECONDS = 5.0
 # turn waits this long for the skills and workflows the turn is built from.
 EXPERT_SETUP_WAIT_SECONDS = 60.0
 EXPERT_SETUP_POLL_SECONDS = 1.0
+
+
+async def _guard_stream_with_live_access(
+    stream: AsyncGenerator[StreamBaseResponse, None],
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    on_event: Callable[[StreamBaseResponse], None] | None = None,
+) -> AsyncGenerator[StreamBaseResponse, None]:
+    """*stream*'s events while the user may still run things in the session's
+    workspace: checked before the first, then once a second, and stopped at
+    the first check that says no. Checks, not held locks: a turn can wait on
+    the model and its tools for minutes, and locks held that long would hold
+    up membership changes.
+
+    The stream acts for the user there (`set_acting_for`), its clean-up too: each
+    write it makes on the database manager's list, its messages among them,
+    is checked in the call that makes it, and refused once that access is
+    gone. What it pays for usage already made, its debits, is sent as a
+    close-out (`closing_out`), and lands anyway."""
+    guard = LiveResourceAccessGuard(
+        credit_db(), user_id, organization_id, team_id, "execute"
+    )
+    provider_context = detached_context()
+    set_acting_for(provider_context, user_id, organization_id, team_id, "execute")
+    try:
+        await guard.validate()
+        guard.start_heartbeat()
+        while True:
+            try:
+                event = await guard.run_step(anext(stream), context=provider_context)
+            except StopAsyncIteration:
+                break
+            if on_event is not None:
+                on_event(event)
+            yield event
+    finally:
+        await guard.stop_heartbeat()
+        with (
+            contextlib.suppress(Exception),
+            acting_for(user_id, organization_id, team_id, "execute"),
+        ):
+            await stream.aclose()
 
 
 # Module-level symbol preserved for backward-compat with callers that import
@@ -301,12 +356,17 @@ async def _normalize_private_expert_session_tenancy(
     session: "ChatSession",
 ) -> "ChatSession":
     if session.expert_id is None:
+        if session.metadata.team_expert:
+            # Its expert is gone. It isn't the person's own chat instead.
+            raise ExpertSessionUnavailableError(EXPERT_SESSION_MISSING_MESSAGE)
         return session
 
-    from backend.copilot.model import upsert_chat_session
+    from backend.copilot.model import ChatDeletedError, upsert_chat_session
 
-    check = await _read_private_expert_check(session.user_id, session.expert_id)
+    check = await _read_expert_check(session, session.expert_id)
     remember_expert_check(session.user_id, session.expert_id, check)
+    if session.metadata.team_expert:
+        await _keep_to_the_teams_mode(session, check)
     organization_id, team_id = check.organization_id, check.team_id
     if (session.organization_id, session.team_id) == (organization_id, team_id):
         return session
@@ -314,7 +374,10 @@ async def _normalize_private_expert_session_tenancy(
     session.organization_id = organization_id
     session.team_id = team_id
     session.credentials = {}
-    return await upsert_chat_session(session, persist_tenancy=True)
+    try:
+        return await upsert_chat_session(session, persist_tenancy=True)
+    except ChatDeletedError as error:
+        raise RuntimeError("copilot_session_not_found") from error
 
 
 async def _wait_for_expert_setup(session: "ChatSession") -> bool:
@@ -322,7 +385,8 @@ async def _wait_for_expert_setup(session: "ChatSession") -> bool:
     or give up after ``EXPERT_SETUP_WAIT_SECONDS`` and run without them.
 
     Returns whether the turn waited."""
-    if session.expert_id is None:
+    # A team's hire installs nothing that its chats wait for.
+    if session.expert_id is None or session.metadata.team_expert:
         return False
     # The turn's expert check read the setup status a moment ago.
     check = checked_expert(session.user_id, session.expert_id)
@@ -355,10 +419,42 @@ async def _reauthorize_private_expert_after_setup_wait(
         return
     intended_scope = session.organization_id, session.team_id
     forget_expert_checks()
-    check = await _read_private_expert_check(session.user_id, expert_id)
+    check = await _read_expert_check(session, expert_id)
     if (check.organization_id, check.team_id) != intended_scope:
         raise ExpertSessionUnavailableError(EXPERT_SESSION_TEMPORARY_MESSAGE)
     remember_expert_check(session.user_id, expert_id, check)
+
+
+async def _keep_to_the_teams_mode(session: "ChatSession", check: CheckedExpert) -> None:
+    """The turn runs on the chat's approval mode, or the one the team's managers
+    set by now if that is stricter, which the chat then keeps."""
+    from backend.copilot.model import keep_session_to_the_teams_mode
+
+    teams = check.expert.autopilot_mode
+    if is_looser_than_the_teams(teams, session.metadata.autopilot_mode or DEFAULT_MODE):
+        session.metadata.autopilot_mode = await keep_session_to_the_teams_mode(
+            session.session_id, session.user_id, teams
+        )
+
+
+async def _read_expert_check(session: "ChatSession", expert_id: str) -> CheckedExpert:
+    """By whose expert the chat says it is. A chat that says it wrongly finds no
+    expert, since each read asks for its own kind only.
+
+    Where chats with a team's expert aren't on, none of their turns runs, one that
+    was waiting included."""
+    if not session.metadata.team_expert:
+        return await _read_private_expert_check(session.user_id, expert_id)
+    if not await team_expert_chats_enabled(session.user_id):
+        raise ExpertSessionUnavailableError(EXPERT_SESSION_TEMPORARY_MESSAGE)
+    from backend.data.db_accessors import team_expert_chats_db
+
+    try:
+        return await team_expert_chats_db().check_team_expert(
+            session.user_id, expert_id
+        )
+    except ExpertNotFoundError as error:
+        raise ExpertSessionUnavailableError(EXPERT_SESSION_MISSING_MESSAGE) from error
 
 
 async def _read_private_expert_check(user_id: str, expert_id: str) -> CheckedExpert:
@@ -440,12 +536,19 @@ async def _refuse_turn(
     engines end a landed turn with. A scheduled turn's watch sees it too, so
     its streak counts the run as not run rather than as one that tried
     nothing. PostHog hears of it as ``chat_blocked`` for *surface*.
+
+    The save acts for the user in the chat's scope, as the turn's own writes
+    do (`_guard_stream_with_live_access`), so it is refused once their access
+    there is gone: best effort, as the save always is (`record_refusal`).
     """
     track_turn_pause(entry.user_id, pause, surface=surface)
     maybe_append_user_message(
         session, entry.message or None, entry.is_user_message, entry.message_metadata
     )
-    await record_refusal(session, pause)
+    with acting_for(
+        session.user_id, session.organization_id, session.team_id, "execute"
+    ):
+        await record_refusal(session, pause)
     for chunk in (
         StreamStart(messageId=str(uuid.uuid4()), sessionId=entry.session_id),
         StreamTurnPaused.of(pause),
@@ -542,14 +645,16 @@ async def _tag_load_test_account(
     return engine, True
 
 
-def _is_plain_user_turn(entry: CoPilotExecutionEntry) -> bool:
-    """Whether *entry* is a message its owner sent: not fired by the
-    scheduler, a user message, and not sent from another session."""
+def _is_plain_user_turn(entry: CoPilotExecutionEntry, owner_id: str) -> bool:
+    """Whether *entry* is a message the chat's owner (*owner_id*) sent: not
+    fired by the scheduler, a user message, sent by the owner rather than by
+    someone else in the chat, and not sent from another session."""
     sent_from = (entry.message_metadata or {}).get("from_session_id")
     return (
         entry.scheduled is None
         and not entry.unattended
         and entry.is_user_message
+        and entry.user_id == owner_id
         and not sent_from
     )
 
@@ -821,6 +926,7 @@ class CoPilotProcessor:
         cost_context_stack = AsyncExitStack()
         scheduled_watch = ScheduledTurnWatch.for_entry(entry)
         credit_turn: CreditBilledTurn | None = None
+        stopped_reply: StoppedReply | None = None
 
         try:
             from backend.copilot.model import get_chat_session
@@ -873,7 +979,12 @@ class CoPilotProcessor:
             except Exception:
                 log.warning("Failed to publish setup status chunk")
 
-            session = await get_chat_session(entry.session_id, entry.user_id)
+            # The turn runs as whoever sent it, who in a multiplayer chat may
+            # be someone in it other than its creator. ``participants`` also
+            # takes the multiplayer flag from the database, not a cached copy.
+            session = await get_chat_session(
+                entry.session_id, entry.user_id, participants=True
+            )
             if session is None:
                 raise RuntimeError("copilot_session_not_found")
             # Known once the session is: a workflow's AutoPilot block opens an
@@ -920,7 +1031,7 @@ class CoPilotProcessor:
                 error_code = INTERVIEW_CLOSED
                 scheduled_watch = None
                 return
-            if interview and not _is_plain_user_turn(entry):
+            if interview and not _is_plain_user_turn(entry, session.user_id):
                 log.info(
                     "Turn not started: an onboarding interview takes only "
                     "its owner's own messages"
@@ -929,6 +1040,27 @@ class CoPilotProcessor:
                 error_code = INTERVIEW_PLAIN_USER_TURNS_ONLY
                 scheduled_watch = None
                 return
+            if (entry.organization_id, entry.team_id) != (
+                session.organization_id,
+                session.team_id,
+            ):
+                raise RuntimeError("copilot_session_tenancy_mismatch")
+            # Checked once here, before anything starts; each of the turn's
+            # writes is checked again in the call that makes it
+            # (`_guard_stream_with_live_access`).
+            if not await credit_db().has_live_resource_access(
+                session.user_id,
+                session.organization_id,
+                session.team_id,
+                "execute",
+            ):
+                raise RuntimeError("workspace_access_revoked")
+            cost_context_stack.enter_context(credential_scope(session.organization_id))
+            cost_context_stack.enter_context(
+                acting_only_as(
+                    await team_expert_actor(session.user_id, session.expert_id)
+                )
+            )
             # The allowance, budget and tier checks that set up the turn share
             # one read of the trial and one of the usage state; closed at the
             # model's first output, so tools running after it read afresh.
@@ -939,7 +1071,7 @@ class CoPilotProcessor:
                 # An AutoPilot block turn the allowance can't cover may run on
                 # the credit balance instead (see backend.copilot.credit_billing).
                 try:
-                    pause = await refusal_for(entry.user_id)
+                    pause = await refusal_for(entry.user_id, session.organization_id)
                     if pause is not None:
                         # Billed to the tenancy the turn runs under (as
                         # streamed below), decided when the turn starts.
@@ -1184,23 +1316,26 @@ class CoPilotProcessor:
                 permissions=entry.permissions,
                 envelope=envelope,
                 request_arrival_at=entry.request_arrival_at,
-                organization_id=(
-                    session.organization_id
-                    if session.expert_id is not None
-                    else entry.organization_id
-                ),
-                team_id=(
-                    session.team_id if session.expert_id is not None else entry.team_id
-                ),
+                organization_id=session.organization_id,
+                team_id=session.team_id,
                 credential_lease=credential_lease,
                 session=session,
             )
+            if engine in ("sdk", "baseline"):
+                stopped_reply = StoppedReply(session, entry.turn_id)
             # Surround the driver stream with a silence watchdog so the
             # FE shows escalating ``StreamStatus`` messages during long
             # silent gaps (deep thinking, slow tool execution, inter-tool
             # gaps) instead of looping the generic "Thinking…" phrases.
+            guarded_stream = _guard_stream_with_live_access(
+                raw_stream,
+                session.user_id,
+                session.organization_id,
+                session.team_id,
+                on_event=stopped_reply.observe if stopped_reply else None,
+            )
             heartbeat_stream = wrap_stream_with_heartbeat(
-                _closing_at_model_output(raw_stream, trial_reads)
+                _closing_at_model_output(guarded_stream, trial_reads)
             )
             published_stream = stream_registry.stream_and_publish(
                 session_id=entry.session_id,
@@ -1213,7 +1348,11 @@ class CoPilotProcessor:
             # until GC eventually runs.
             paused_on: set[str] = set()
             try:
-                async for chunk in published_stream:
+                while True:
+                    try:
+                        chunk = await anext(published_stream)
+                    except StopAsyncIteration:
+                        break
                     turn.observe(chunk)
                     if isinstance(chunk, StreamTurnPaused):
                         _track_paused_part(entry.user_id, chunk, surface, paused_on)
@@ -1272,6 +1411,8 @@ class CoPilotProcessor:
             # passed on after the last one.
             deferred = DeferredCancel()
             try:
+                if stopped_reply is not None and cancel.is_set():
+                    await deferred.finish(stopped_reply.save_marker())
                 if credential_lease is not None:
                     try:
                         await deferred.finish(credential_lease.release())

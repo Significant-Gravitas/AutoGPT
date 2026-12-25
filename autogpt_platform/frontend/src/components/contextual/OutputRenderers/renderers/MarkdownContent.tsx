@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { OutputMedia } from "../components/OutputMedia";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -223,16 +224,7 @@ const MARKDOWN_COMPONENTS: Components = {
       return <MarkdownVideoImage src={src} alt={alt} />;
     }
 
-    return (
-      // eslint-disable-next-line @next/next/no-img-element -- remote URL from any host, which next/image would need configured
-      <img
-        src={src}
-        alt={alt}
-        className="my-4 h-auto max-w-full rounded-lg shadow-md"
-        loading="lazy"
-        {...props}
-      />
-    );
+    return <MarkdownImage src={src} alt={alt} {...props} />;
   },
   // Custom paragraph to handle standalone video URLs
   p: ({ children, ...props }) => {
@@ -326,10 +318,35 @@ interface MarkdownVideoImageProps {
 // anchor.
 function MarkdownVideoImage({ src, alt }: MarkdownVideoImageProps) {
   const insideLink = React.useContext(InsideLinkContext);
-  if (insideLink) return <>{alt || src}</>;
+  if (insideLink) return <>{alt || "Video"}</>;
   if (isVideoUrl(src)) return renderVideoEmbed(src);
   // Written without a scheme, the link would resolve against this site.
   return renderPlainLink(getYouTubeWatchUrl(src) ?? src, alt || src);
+}
+
+function MarkdownImage({
+  src = "",
+  alt,
+  ...props
+}: React.JSX.IntrinsicElements["img"]) {
+  const insideLink = React.useContext(InsideLinkContext);
+  return (
+    <OutputMedia
+      src={String(src)}
+      kind="image"
+      label={alt}
+      insideLink={insideLink}
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element -- remote URL from any host, which next/image would need configured */}
+      <img
+        src={src}
+        alt={alt}
+        className="my-4 h-auto max-w-full rounded-lg shadow-md"
+        loading="lazy"
+        {...props}
+      />
+    </OutputMedia>
+  );
 }
 
 function renderVideoEmbed(url: string): React.ReactNode {
@@ -354,16 +371,18 @@ function renderVideoEmbed(url: string): React.ReactNode {
 
   if (videoExtensions.some((ext) => embedUrl.toLowerCase().includes(ext))) {
     return (
-      <div className="my-4">
-        <video
-          controls
-          className="w-full max-w-2xl rounded-lg shadow-md"
-          preload="metadata"
-        >
-          <source src={embedUrl} />
-          Your browser does not support the video tag.
-        </video>
-      </div>
+      <OutputMedia src={embedUrl} kind="video">
+        <div className="my-4">
+          <video
+            controls
+            className="w-full max-w-2xl rounded-lg shadow-md"
+            preload="metadata"
+          >
+            <source src={embedUrl} />
+            Your browser does not support the video tag.
+          </video>
+        </div>
+      </OutputMedia>
     );
   }
 

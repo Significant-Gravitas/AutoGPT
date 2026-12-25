@@ -394,13 +394,18 @@ class TextReplaceBlock(Block):
         yield "output", text.replace(old, new)
 
 
+# As many as Step Through Items takes: each row is an output of its own, which the
+# steps after this one run on.
+MAX_ROW_OUTPUTS = 10_000
+
+
 class FileReadBlock(Block):
     class Input(BlockSchemaInput):
         file_input: MediaFileType = SchemaField(
             description="The file to read from (URL, data URI, or local path)"
         )
         delimiter: str = SchemaField(
-            description="Delimiter to split the content into rows/chunks (e.g., '\\n' for lines)",
+            description="Delimiter to split the content into rows (e.g., '\\n' for lines). Each row is a separate output, up to 10,000 in all",
             default="",
             advanced=True,
         )
@@ -486,6 +491,10 @@ class FileReadBlock(Block):
         items = (
             content.split(input_data.delimiter) if input_data.delimiter else [content]
         )
+        # A delimiter that ends the file, as a final newline does, ends its last
+        # row rather than starting an empty one.
+        if input_data.delimiter and len(items) > 1 and not items[-1]:
+            items.pop()
 
         # Apply skip_rows (item-level skip)
         if input_data.skip_rows > 0:
@@ -508,20 +517,34 @@ class FileReadBlock(Block):
                     chunks.append(chunk)
             return chunks
 
-        # Process items and yield as content chunks
-        if items:
-            full_content = (
-                input_data.delimiter.join(items)
-                if input_data.delimiter
-                else "".join(items)
-            )
-
-            # Create chunks of the full content based on size_limit
-            content_chunks = create_chunks(full_content, input_data.size_limit)
-            for chunk in content_chunks:
+        if not input_data.delimiter:
+            if not items:
+                yield "content", ""
+                return
+            for chunk in create_chunks(items[0], input_data.size_limit):
                 yield "content", chunk
-        else:
-            yield "content", ""
+            return
+
+        # No rows, no output: an empty file, or one with every row skipped, must
+        # not run the next step on nothing.
+        if not content or not items:
+            return
+
+        # One output per row, each cut to size_limit on its own. A blank row is
+        # still a row, with an empty output.
+        size = max(input_data.size_limit, 0)
+        count = sum(-(-len(item) // size) or 1 if size else 1 for item in items)
+        if count > MAX_ROW_OUTPUTS:
+            message = (
+                f"The file would give {count:,} outputs, over the limit of "
+                f"{MAX_ROW_OUTPUTS:,}. Set a row limit to read it in parts"
+            )
+            if size:
+                message += ", or raise the size limit so each row is cut less"
+            raise ValueError(f"{message}.")
+        for item in items:
+            for chunk in create_chunks(item, input_data.size_limit) or [""]:
+                yield "content", chunk
 
 
 def _check_output_length(label: str, length: int) -> None:
