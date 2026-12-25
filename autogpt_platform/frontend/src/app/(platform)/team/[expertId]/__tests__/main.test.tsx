@@ -484,6 +484,53 @@ describe("ExpertDetailPage", () => {
     expect(await screen.findByRole("dialog")).toBeDefined();
   });
 
+  test("says why a workflow that isn't in the library has no Run button", async () => {
+    const user = userEvent.setup();
+    const reason = /couldn't find this workflow in your library/;
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    server.use(
+      getGetV2GetLibraryAgentsByIdsMockHandler200(async () => {
+        await held;
+        return [{ ...ownLibraryAgent, id: "lib-1" } as LibraryAgent];
+      }),
+    );
+    render(<ExpertDetailPage />);
+
+    await openTab("Workflows");
+    expect(screen.getAllByTestId("expert-workflow-row")).toHaveLength(2);
+    expect(screen.queryByText(reason)).toBeNull();
+
+    answer();
+    for (const view of ["List view", "Grid view"]) {
+      await user.click(screen.getByRole("button", { name: view }));
+      expect(await screen.findAllByText(reason)).toHaveLength(1);
+      const [calendar, audit] = screen.getAllByTestId("expert-workflow-row");
+      within(calendar).getByRole("button", { name: "Run" });
+      expect(within(calendar).queryByText(reason)).toBeNull();
+      expect(within(audit).queryByRole("button", { name: "Run" })).toBeNull();
+      within(audit).getByText(reason);
+    }
+  });
+
+  test("gives no reason when the library couldn't be read", async () => {
+    let asked = 0;
+    server.use(
+      http.get("*/api/library/agents/batch", () => {
+        asked += 1;
+        return new HttpResponse(null, { status: 403 });
+      }),
+    );
+    render(<ExpertDetailPage />);
+
+    await openTab("Workflows");
+    await waitFor(() => expect(asked).toBeGreaterThan(0));
+    expect(screen.getAllByTestId("expert-workflow-row")).toHaveLength(2);
+    expect(screen.queryByText(/couldn't find this workflow/)).toBeNull();
+  });
+
   test("removes a workflow from the expert after confirming", async () => {
     const user = userEvent.setup();
     const deleted: string[] = [];
