@@ -64,9 +64,11 @@ async def in_chat(session_id: str, user_id: str) -> dict[str, Declined]:
     be read."""
     redis = await get_redis_async()
     kept: dict[str, Declined] = {}
-    for key, stored in (await redis.hgetall(_key(session_id, user_id))).items():
+    for key, value in (await redis.hgetall(_key(session_id, user_id))).items():
+        field = key.decode() if isinstance(key, bytes) else key
+        stored = value.decode() if isinstance(value, bytes) else value
         try:
-            kept[key] = Declined.model_validate(JSONCryptor().decrypt(stored))
+            kept[field] = Declined.model_validate(JSONCryptor().decrypt(stored))
         except ValidationError:
             # Left out: held against, it would hold every command for months.
             logger.warning(f"Gate could not read a declined command of {session_id}")
