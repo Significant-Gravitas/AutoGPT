@@ -308,10 +308,10 @@ Most of the time you can rely on auto-import by typing the endpoint or operation
 
 **Examples of hook naming patterns:**
 
-- `GET /api/v1/notifications` → `useGetV1GetNotificationPreferences`
-- `POST /api/v2/store/agents` → `usePostV2CreateStoreAgent`
-- `DELETE /api/v2/store/submissions/{id}` → `useDeleteV2DeleteStoreSubmission`
-- `GET /api/v2/library/agents` → `useGetV2ListLibraryAgents`
+- `GET /api/auth/user/preferences` → `useGetV1GetNotificationPreferences`
+- `POST /api/store/submissions` → `usePostV2CreateStoreSubmission`
+- `DELETE /api/store/submissions/{submission_id}` → `useDeleteV2DeleteStoreSubmission`
+- `GET /api/library/agents` → `useGetV2ListLibraryAgents` (and `useGetV2ListLibraryAgentsInfinite` via `useInfinite: true` in `orval.config.ts`)
 
 **Pattern**: `use{Method}{Version}{OperationName}`
 
