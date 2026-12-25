@@ -1652,8 +1652,9 @@ async def test_result_tool_reads_a_background_childs_own_answer(world: World):
     assert response.sub_tool_call_count == 1
 
 
+@pytest.mark.parametrize("include_progress", [False, True])
 async def test_polling_a_running_child_promises_a_wake_only_to_its_launching_chat(
-    world: World,
+    world: World, include_progress: bool
 ):
     """The chat that launched the subtask is woken, so it may end its turn. The
     user's other chats can poll it too, but nothing wakes them."""
@@ -1671,6 +1672,7 @@ async def test_polling_a_running_child_promises_a_wake_only_to_its_launching_cha
             chat,
             sub_session_id=task.child_session_id,
             wait_if_running=0,
+            include_progress=include_progress,
         )
         assert response.status == "running"
         return response.message

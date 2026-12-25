@@ -437,6 +437,11 @@ class GetSubSessionResultTool(BaseTool):
             told.task_id = named or task_name(task)
             return told
 
+        # The sweep wakes the launching chat, not every chat that polls.
+        wakes_chat = (
+            recorded is not None and recorded.parent_session_id == session.session_id
+        )
+
         if outcome == "running" and include_progress and not borrowed:
             # Running + caller wants progress — hand-assemble the response
             # with the progress snapshot attached. response_from_outcome
@@ -446,10 +451,6 @@ class GetSubSessionResultTool(BaseTool):
                 inner_session_id,
                 sub.organization_id,
                 sub.team_id,
-            )
-            wakes_chat = (
-                recorded is not None
-                and recorded.parent_session_id == session.session_id
             )
             return apply_delegated_expert(
                 SubSessionStatusResponse(
@@ -498,11 +499,7 @@ class GetSubSessionResultTool(BaseTool):
                 organization_id=sub.organization_id,
                 team_id=sub.team_id,
                 actor=actor,
-                # The sweep wakes the launching chat, not every chat that polls.
-                wakes_chat=(
-                    recorded is not None
-                    and recorded.parent_session_id == session.session_id
-                ),
+                wakes_chat=wakes_chat,
             ),
             delegate,
         )
