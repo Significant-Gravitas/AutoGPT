@@ -69,9 +69,11 @@ async def test_copilot_times_out_without_releasing_the_lease_holder(
         if sweep is not None:
             sweep.cancel()
         # First, as the sweep waits for it: Python 3.11 can drop the cancel.
-        await lease.release()
-        if sweep is not None:
-            await asyncio.gather(sweep, return_exceptions=True)
+        try:
+            await lease.release()
+        finally:
+            if sweep is not None:
+                await asyncio.gather(sweep, return_exceptions=True)
 
     assert await scenario.redis.exists(*scenario.lock_keys) == 0
     assert (
