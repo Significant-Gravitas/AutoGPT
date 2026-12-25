@@ -15,6 +15,7 @@ from backend.api.features.graphs.model import (
     SetActiveGraphVersionResponse,
     UpdateGraphResponse,
 )
+from backend.api.features.graphs.run_access import runs_as_an_owner
 from backend.api.features.library import db as library_db
 from backend.api.features.library import model as library_model
 from backend.api.live_auth import (
@@ -34,7 +35,6 @@ from backend.data.grants import resolve_graph_grant
 from backend.data.graph import GraphSettings
 from backend.data.model import CredentialsMetaInput
 from backend.data.onboarding import OnboardingStep, complete_onboarding_step
-from backend.data.personal_scope import canonical_personal_scope
 from backend.data.tenancy import (
     agent_graph_attachment_barrier,
     agent_graph_attachment_barriers,
@@ -919,15 +919,11 @@ async def execute_graph(
         )
         execution_team_id = library_agent.team_id if library_agent else None
         authorized_scope = library_agent is not None
-        if (
-            not authorized_scope
-            and graph.user_id == user_id
-            and graph.organization_id == ctx.org_id
+        if not authorized_scope and await runs_as_an_owner(
+            graph, user_id, ctx.org_id, ctx.team_id
         ):
-            _, request_team = await canonical_personal_scope(ctx.org_id, ctx.team_id)
-            if graph.team_id == request_team:
-                execution_team_id = graph.team_id
-                authorized_scope = True
+            execution_team_id = graph.team_id
+            authorized_scope = True
         if not authorized_scope and ctx.team_id is not None:
             grant = await resolve_graph_grant(
                 user_id,
