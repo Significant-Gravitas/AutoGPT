@@ -33,9 +33,7 @@ def how_it_ended(rows: list[ChatMessage]) -> TurnEnding:
     # A turn that ended without an error gets its duration, on its last reply row. What
     # it waits for can follow as the result of a call.
     reply = next((row for row in reversed(_said(rows)) if row.role != "tool"), last)
-    return (
-        "well" if last.role != "user" and reply.duration_ms is not None else "unknown"
-    )
+    return "well" if reply.duration_ms is not None else "unknown"
 
 
 def has_no_answer(ending: TurnEnding) -> bool:

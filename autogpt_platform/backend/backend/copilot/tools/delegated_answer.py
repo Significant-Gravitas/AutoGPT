@@ -308,7 +308,7 @@ async def files_of_the_task(
 ) -> list[WorkspaceFileInfoData] | None:
     """The files the task's *calls* wrote, as they are now: in the thread since the
     message *task*, until it *went_on* without the task, if it did. None when
-    they can't be told: an answer is given without them.
+    the times aren't known, and no files when they can't be looked up.
 
     The outputs of the calls name them. The time alone doesn't tell: the user can go on
     after the rows were read and before the files are."""
