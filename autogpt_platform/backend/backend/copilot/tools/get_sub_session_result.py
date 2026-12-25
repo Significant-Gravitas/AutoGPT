@@ -81,6 +81,7 @@ from .run_sub_session import (
     apply_delegated_expert,
     list_sub_workspace_files,
     response_from_outcome,
+    running_wake_guidance,
 )
 from .stopped_sub_session import stopped_response, stopped_while_waiting, was_stopped
 
@@ -170,11 +171,18 @@ class GetSubSessionResultTool(BaseTool):
         sub_session_id: str | None = "",
         sub_autopilot_session_id: str | None = "",
         task_id: str | None = "",
-        wait_if_running: int = 60,
+        wait_if_running: int | None = None,
+        wait_for_result: int | None = None,
         cancel: bool = False,
         include_progress: bool = False,
         **kwargs,
     ) -> ToolResponseBase:
+        # The tools that start a sub-session call this argument
+        # ``wait_for_result``. A caller reusing that name used to have it
+        # swallowed by ``**kwargs``, silently waiting the 60s default instead
+        # of the time it asked for.
+        if wait_if_running is None:
+            wait_if_running = wait_for_result if wait_for_result is not None else 60
         # The description accepts the name run_sub_session returns the id under.
         inner_session_id = (sub_session_id or "").strip() or (
             sub_autopilot_session_id or ""
@@ -429,6 +437,11 @@ class GetSubSessionResultTool(BaseTool):
             told.task_id = named or task_name(task)
             return told
 
+        # The sweep wakes the launching chat, not every chat that polls.
+        wakes_chat = (
+            recorded is not None and recorded.parent_session_id == session.session_id
+        )
+
         if outcome == "running" and include_progress and not borrowed:
             # Running + caller wants progress — hand-assemble the response
             # with the progress snapshot attached. response_from_outcome
@@ -444,7 +457,8 @@ class GetSubSessionResultTool(BaseTool):
                     message=(
                         f"{actor} still running after {elapsed:.0f}s."
                         f"{f' Watch live at {link}.' if link else ''} "
-                        "Call again to keep waiting, or cancel=true to abort."
+                        "Call again to keep waiting, or cancel=true to abort. "
+                        + running_wake_guidance(wakes_chat)
                     ),
                     session_id=session.session_id,
                     status="running",
@@ -485,6 +499,7 @@ class GetSubSessionResultTool(BaseTool):
                 organization_id=sub.organization_id,
                 team_id=sub.team_id,
                 actor=actor,
+                wakes_chat=wakes_chat,
             ),
             delegate,
         )
