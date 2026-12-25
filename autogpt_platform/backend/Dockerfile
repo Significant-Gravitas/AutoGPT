@@ -64,6 +64,12 @@ COPY autogpt_platform/backend/poetry.lock autogpt_platform/backend/pyproject.tom
 WORKDIR /app/autogpt_platform/backend
 RUN poetry install --no-ansi --no-root
 
+# The vocabulary files tiktoken counts tokens with (5.3 MB). It would download
+# them the first time a chat turn or a search needs one. It checks each against
+# the SHA-256 in its own release, and the build stops if one can't be had.
+COPY autogpt_platform/backend/backend/util/tokenizer.py ./backend/util/
+RUN TIKTOKEN_CACHE_DIR=/opt/tiktoken poetry run python -m backend.util.tokenizer
+
 # Generate Prisma client
 COPY autogpt_platform/backend/schema.prisma ./
 COPY autogpt_platform/backend/backend/data/partial_types.py ./backend/data/partial_types.py
@@ -187,6 +193,9 @@ RUN mkdir -p /etc/chromium/policies/managed \
 
 ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium
 
+COPY --from=builder /opt/tiktoken /opt/tiktoken
+ENV TIKTOKEN_CACHE_DIR=/opt/tiktoken
+
 WORKDIR /app/autogpt_platform/backend
 
 # Copy only the .venv from builder (not the entire /app directory)
@@ -209,6 +218,8 @@ COPY --from=docs-filter /docs /app/docs
 # (e.g., rest, executor, ws, db, scheduler, notification - see [tool.poetry.scripts])
 RUN POETRY_VIRTUALENVS_CREATE=true POETRY_VIRTUALENVS_IN_PROJECT=true \
     poetry install --no-ansi --only-root
+# Fails the build unless every tokenizer file loads with no network.
+RUN --network=none python -B -m backend.util.tokenizer
 
 # The skills catalog publish-skills-catalog publishes, last so an edit to it
 # rebuilds only this layer.
