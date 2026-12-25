@@ -49,11 +49,12 @@ class Budget(BaseModel):
 
 BUDGETS = [
     # The entry, checked, then read in full; no lock, not even the workflow's
-    # (`backend.data.tenancy.view_takes_workflow_locks`).
+    # (`backend.data.tenancy.view_takes_workflow_locks`). Its latest runs are a
+    # read of their own: an include can't leave out their stored inputs.
     Budget(
         path="/api/library/agents/{library_agent_id}",
         scoped=True,
-        round_trips=5,
+        round_trips=6,
         transactions=0,
         lock_statements=0,
     ),
@@ -138,7 +139,7 @@ TEAM_BUDGETS = [
     TeamBudget(
         path="/api/library/agents/{library_agent_id}",
         scoped=True,
-        round_trips=12,
+        round_trips=13,
         transactions=2,
         lock_statements=2,
         workflow_lock_statements=1,
