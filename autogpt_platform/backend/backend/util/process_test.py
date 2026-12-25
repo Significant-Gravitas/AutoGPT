@@ -257,6 +257,7 @@ def unfrozen_heap():
     gc.unfreeze()
     yield
     if was_frozen:
+        gc.collect()
         gc.freeze()
     else:
         gc.unfreeze()

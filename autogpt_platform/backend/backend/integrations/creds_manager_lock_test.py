@@ -16,6 +16,7 @@ from backend.data import redis_client
 from backend.data.model import OAuth2Credentials
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.oauth.github import GitHubOAuthHandler
+from backend.util.testing import cancel_left_running
 
 # Each wait below only stops a hung test. A CI shard runs its tests one after
 # another on one event loop against a real Redis cluster, so work that is
@@ -73,7 +74,7 @@ async def test_copilot_times_out_without_releasing_the_lease_holder(
             await lease.release()
         finally:
             if sweep is not None:
-                await asyncio.gather(sweep, return_exceptions=True)
+                await cancel_left_running(sweep)
 
     assert await scenario.redis.exists(*scenario.lock_keys) == 0
     assert (
