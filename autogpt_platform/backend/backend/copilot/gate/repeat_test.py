@@ -152,6 +152,7 @@ _NO_JEV: list[Any] = [
     _sure(),
     _sure(d1=0.9),
     _sure(d1=0.9, d2=None),
+    _sure(d1=True, d2=0.1),
     _sure(truncated=True, d1=0.1, d2=0.1),
 ]
 
