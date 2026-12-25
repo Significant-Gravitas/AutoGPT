@@ -3255,6 +3255,7 @@ async def delete_shared_graph_permanently(
                 "agentGraphVersion": {"in": versions},
                 "organizationId": organization_id,
             }
+            await lock_library_entries(tx, version_filter)
             await AgentNodeExecutionInputOutput.prisma(tx).delete_many(
                 where={"AgentPreset": {"is": version_filter}}
             )
@@ -3314,6 +3315,7 @@ async def delete_graph_permanently(
                 "agentGraphVersion": {"in": versions},
                 "userId": user_id,
             }
+            await lock_library_entries(tx, version_filter)
             # A preset's saved inputs only lose their link (ON DELETE SET
             # NULL), so they go explicitly, as in update_preset.
             await AgentNodeExecutionInputOutput.prisma(tx).delete_many(
@@ -3342,6 +3344,24 @@ OLDEST_ENTRY_FIRST: list[LibraryAgentOrderByInput] = [
     {"createdAt": "asc"},
     {"id": "asc"},
 ]
+
+
+async def lock_library_entries(
+    tx: Prisma, where: LibraryAgentWhereInput
+) -> list[LibraryAgent]:
+    """The library entries *where* finds, held until *tx* ends and read once nobody
+    else is changing them. Whatever writes or deletes several entries takes them here
+    first: always in one order, so that no two of them wait for each other."""
+    entries = await LibraryAgent.prisma(tx).find_many(where=where)
+    if not entries:
+        return []
+    await query_raw_with_schema(
+        'SELECT 1 FROM {schema_prefix}"LibraryAgent" WHERE "id" = ANY($1::text[]) '
+        'ORDER BY "id" FOR UPDATE',
+        [entry.id for entry in entries],
+        client=tx,
+    )
+    return await LibraryAgent.prisma(tx).find_many(where=where)
 
 
 def nearest_entry(
@@ -4311,14 +4331,18 @@ _GIVE_GRAPHS_TO_TEAM = """
 # leave theirs.
 # A team's entry points at no one's builder chat: each member's is found among
 # their own chats (`copilot.model.get_or_create_builder_session`).
+# The entries are taken in the order of `lock_library_entries`.
 _GIVE_LIBRARY_ENTRIES_TO_TEAM = """
     UPDATE {schema_prefix}"LibraryAgent"
        SET "userId" = NULL,
            "ownerType" = $3::{schema_prefix}"OwnerType",
            "folderId" = NULL,
            "settings" = "settings" - 'builder_chat_session_id'
-     WHERE "agentGraphId" = ANY($1::text[]) AND "userId" = $2
-       AND "organizationId" = $4 AND "teamId" IS NOT DISTINCT FROM $5::text
+     WHERE "id" = ANY(ARRAY(
+           SELECT "id" FROM {schema_prefix}"LibraryAgent"
+            WHERE "agentGraphId" = ANY($1::text[]) AND "userId" = $2
+              AND "organizationId" = $4 AND "teamId" IS NOT DISTINCT FROM $5::text
+            ORDER BY "id" FOR UPDATE))
 """
 
 _LOCK_GRAPHS_QUERY = """
