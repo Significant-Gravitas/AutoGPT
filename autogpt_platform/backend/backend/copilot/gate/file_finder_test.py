@@ -9,6 +9,7 @@ import pytest
 from backend.copilot.gate import file_finder
 from backend.copilot.gate.file_finder import (
     RunTargets,
+    Target,
     run_targets,
     run_targets_in_time,
 )
@@ -99,6 +100,9 @@ _ON_PATH = [
         # What one of them sets is its own, as is what is set for one program.
         ("sudo bash -c 'HOME=/srv; cd a'; ~/x.sh", [f"{_HOME}/x.sh"]),
         ("sudo bash ~/x.sh", [f"{_HOME}/x.sh"]),
+        # A path that only begins as a descriptor's does is a file's.
+        ("cd /dev/fd.d && bash /process/x.sh", ["/process/x.sh"]),
+        ("cd /dev/fd.d && bash ./x.sh", ["/dev/fd.d/x.sh"]),
     ],
 )
 def test_a_direct_run_names_the_file(command, paths):
@@ -107,8 +111,14 @@ def test_a_direct_run_names_the_file(command, paths):
     assert targets.unclear == []
 
 
+def _paths(targets: RunTargets) -> list[str]:
+    """Every place one of its files may be."""
+    places = [[*target.paths, *target.then] for target in targets.targets]
+    return list(dict.fromkeys(path for found in places for path in found))
+
+
 def _off_path(targets: RunTargets) -> list[str]:
-    return [path for path in targets.paths if posixpath.dirname(path) not in _ON_PATH]
+    return [path for path in _paths(targets) if posixpath.dirname(path) not in _ON_PATH]
 
 
 @pytest.mark.parametrize(
@@ -122,15 +132,75 @@ def _off_path(targets: RunTargets) -> list[str]:
     ],
 )
 def test_a_shell_may_find_a_script_given_by_its_name_alone_on_path(command):
-    """`source` looks there first, and one in its folder is then not what runs."""
     paths = [f"{folder}/x.sh" for folder in [_HOME, *_ON_PATH]]
-    assert run_targets(command) == RunTargets(paths=paths)
+    assert _read(command) == (paths, [])
 
 
-def test_only_the_script_is_looked_for_on_path():
-    paths = run_targets("bash --rcfile rc x.sh").paths
-    assert "/usr/bin/x.sh" in paths and f"{_HOME}/rc" in paths
-    assert "/usr/bin/rc" not in paths
+def _places(command: str) -> list[tuple[list[str], list[str]]]:
+    """Where each file it runs is looked for first, and then."""
+    return [(target.paths, target.then) for target in run_targets(command).targets]
+
+
+def _read(command: str) -> tuple[list[str], list[str]]:
+    """Every place a file it runs may be, and the runs that are unclear."""
+    targets = run_targets(command)
+    assert not targets.too_many
+    return _paths(targets), targets.unclear
+
+
+@pytest.mark.parametrize(
+    "command, folders",
+    [
+        ("bash x.sh", [_HOME]),
+        ("sh -e x.sh 1", [_HOME]),
+        ("cd a; sudo bash x.sh", [f"{_HOME}/a", _HOME]),
+    ],
+)
+def test_a_shell_looks_on_path_only_for_a_script_that_is_not_in_its_folder(
+    command, folders
+):
+    """So those places are read only then, and a failed read of one holds no call
+    whose script is where it was looked for first."""
+    (target,) = run_targets(command).targets
+    assert target.paths == [f"{folder}/x.sh" for folder in folders]
+    assert target.then == [f"{folder}/x.sh" for folder in _ON_PATH]
+
+
+@pytest.mark.parametrize("command", ["source x.sh", "builtin . x.sh 1"])
+def test_source_looks_on_path_before_its_own_folder(command):
+    """So the one on PATH is never left unread for the one beside it."""
+    (target,) = run_targets(command).targets
+    assert target.paths == [f"{folder}/x.sh" for folder in [_HOME, *_ON_PATH]]
+    assert target.then == []
+
+
+def test_a_script_given_to_both_is_looked_for_as_each_does():
+    by_bash, by_source = run_targets("bash x.sh; source x.sh").targets
+    assert by_bash.then and not by_source.then
+    assert set(by_source.paths) == {*by_bash.paths, *by_bash.then}
+    by_python, by_bash = run_targets("python3 x.sh; bash x.sh").targets
+    assert by_bash.then and not by_python.then
+    as_stdin, by_name = run_targets("bash < x.sh; bash x.sh").targets
+    assert by_name.then and not as_stdin.then
+    both = run_targets("node package.json; npm test")
+    (by_node,), (by_npm,) = both.targets, both.packages
+    assert by_npm.then and not by_node.then
+
+
+def test_a_file_run_in_two_ways_is_read_on_as_each_takes_it():
+    by_python, by_itself = run_targets("python3 ./x.sh; ./x.sh").targets
+    assert by_python.follow is None
+    assert by_itself.follow is not None and by_itself.follow.kind == "program"
+    build, test = run_targets("npm run build; npm test").packages
+    assert build.follow is not None and test.follow is not None
+    assert "build" in build.follow.scripts and "test" in test.follow.scripts
+
+
+def test_only_the_script_given_by_its_name_alone_is_looked_for_on_path():
+    assert _places("bash --rcfile rc x.sh") == [
+        ([f"{_HOME}/rc"], []),
+        ([f"{_HOME}/x.sh"], [f"{folder}/x.sh" for folder in _ON_PATH]),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -138,7 +208,7 @@ def test_only_the_script_is_looked_for_on_path():
     ["source ./x.sh", "bash ~/x.sh", "bash < x.sh", "python3 x.sh", "node x.sh"],
 )
 def test_nothing_else_is_looked_for_on_path(command):
-    assert run_targets(command) == RunTargets(paths=[f"{_HOME}/x.sh"])
+    assert _places(command) == [([f"{_HOME}/x.sh"], [])]
 
 
 @pytest.mark.parametrize(
@@ -175,7 +245,7 @@ def test_a_folder_the_command_puts_on_path_is_looked_in_too(command, folders):
 def test_a_path_that_cannot_be_told_leaves_a_name_alone_unclear(path):
     """Not a script given by its path, nor a program's name, which is never looked up."""
     command = f"export PATH={path}; ./y.sh; python3 z.py; jq . a.json"
-    assert run_targets(command) == RunTargets(paths=[f"{_HOME}/y.sh", f"{_HOME}/z.py"])
+    assert _read(command) == ([f"{_HOME}/y.sh", f"{_HOME}/z.py"], [])
     assert run_targets(f"{command}; bash x.sh").unclear == ["bash x.sh"]
 
 
@@ -209,7 +279,58 @@ def test_a_path_that_cannot_be_told_leaves_a_name_alone_unclear(path):
 )
 def test_a_run_inside_a_block_or_a_substitution_is_found(command):
     """Unfound, the supervisor is not even told there is a script it did not see."""
-    assert run_targets(command) == RunTargets(paths=[f"{_HOME}/x.sh"])
+    assert _read(command) == ([f"{_HOME}/x.sh"], [])
+
+
+@pytest.mark.parametrize(
+    "command, paths",
+    [
+        # What follows `xargs` is a command, and the items it reads are its last words.
+        ("ls | xargs -n1 -P 4 ./x.sh --fast", [f"{_HOME}/x.sh"]),
+        ("ls | xargs -0r python3 x.py", [f"{_HOME}/x.py"]),
+        ("ls | sudo xargs --max-args=1 sh -c 'cd a && ./x.sh' _", [f"{_HOME}/a/x.sh"]),
+        ("ls | xargs timeout -k 1 5 ./x.sh", [f"{_HOME}/x.sh"]),
+        # Its words are the shell's own, under sudo too: this is no home of root's.
+        ("ls | sudo xargs ~/x.sh", [f"{_HOME}/x.sh"]),
+        (
+            "sudo find ~/a -exec ~/x.sh {} + -execdir ~/y.sh \\;",
+            [f"{_HOME}/x.sh", f"{_HOME}/y.sh"],
+        ),
+        # With a mark for them, they stand where it is.
+        ("ls | xargs -I{} sh -c 'echo {}; ./x.sh'", [f"{_HOME}/x.sh"]),
+        ("ls | xargs -I % ./x.sh --name %", [f"{_HOME}/x.sh"]),
+        # Reading the items from a file, it leaves its command the stdin it has.
+        ("xargs -a list bash -s -- < x.sh", [f"{_HOME}/x.sh"]),
+        ("xargs --arg-file=list node - < x.js", [f"{_HOME}/x.js"]),
+        # So is each `-exec` of `find`, up to its `;`, or a `+` that follows a `{}`.
+        ("find . -name '*.py' -exec ./x.sh {} +", [f"{_HOME}/x.sh"]),
+        (
+            "find . -exec ./x.sh {} \\; -o -exec python3 y.py a{} + -ok ./z.sh ';'",
+            [f"{_HOME}/x.sh", f"{_HOME}/y.py", f"{_HOME}/z.sh"],
+        ),
+        ("find . -exec echo + \\; -exec ./x.sh \\;", [f"{_HOME}/x.sh"]),
+        ("find . -ok ./x.sh {} + ./y.sh \\;", [f"{_HOME}/x.sh"]),
+        (
+            "cd a && find . -exec sh -c './x.sh \"$1\"' _ {} \\;",
+            [f"{_HOME}/a/x.sh"],
+        ),
+        ("find . -exec bash < x.sh \\;", [f"{_HOME}/x.sh"]),
+        # An `-execdir` runs in the folder of each file, which a path from `/` is not in.
+        ("find . -execdir /opt/x.sh {} \\;", ["/opt/x.sh"]),
+        # The code `eval` is given is the shell's own, its words joined.
+        ("eval './x.sh a'", [f"{_HOME}/x.sh"]),
+        ("eval ./x.sh '&&' bash ./y.sh", [f"{_HOME}/x.sh", f"{_HOME}/y.sh"]),
+        ("cd a && builtin eval -- '(./x.sh)'", [f"{_HOME}/a/x.sh"]),
+        ("eval 'A=1 ./x.sh'; ./y.sh", [f"{_HOME}/x.sh", f"{_HOME}/y.sh"]),
+        (
+            "eval 'HOMES=1 PATHS=2'; ./x.sh; bash ~/y.sh",
+            [f"{_HOME}/x.sh", f"{_HOME}/y.sh"],
+        ),
+        ("ls | xargs sh -c 'eval \"./x.sh\"' _", [f"{_HOME}/x.sh"]),
+    ],
+)
+def test_a_command_or_code_a_program_is_given_is_read_too(command, paths):
+    assert _read(command) == (paths, [])
 
 
 @pytest.mark.parametrize(
@@ -234,7 +355,7 @@ def test_a_line_joined_by_a_backslash_hides_nothing(command):
     """Bash joins the lines before it reads them. Between two words that reads the
     same here, and inside one it may be unclear."""
     whole = run_targets(command)
-    assert whole.paths and not whole.unclear
+    assert _paths(whole) and not whole.unclear
     for at in range(len(command) + 1):
         joined = run_targets(f"{command[:at]}\\\n{command[at:]}")
         inside_a_word = " " not in command[max(at - 1, 0) : at + 1]
@@ -271,6 +392,56 @@ def test_a_line_joined_by_a_backslash_hides_nothing(command):
         "cat <<'EOF'\n$(./x.sh)\nEOF",
         'cat <<EOF\n"^a$"(./x.sh)\nEOF',
         "ls ~/workspace",
+        # Given no command, `xargs` prints its items; given one, it gives that no stdin.
+        "ls | xargs",
+        "ls | xargs -0 -n 1",
+        "ls | xargs wc -l",
+        "ls | xargs python3 -c 'x()'",
+        "ls | xargs bash -s -- < x.sh",
+        "ls | xargs node - < x.js",
+        "ls | xargs --version bash x.sh",
+        # Checking the syntax of files runs none of them.
+        "node --check src/*.js test/*.js",
+        "ls | xargs -n1 node --check",
+        "ls | xargs -n1 bash -n",
+        "ls | xargs -I{} php -l {}",
+        "xargs -a names -n1 bash -n",
+        'find "$X" -exec php -l {} \\;',
+        "find . -execdir sh -n {} \\;",
+        "find . -exec perl -pi -e 's/a/b/' {} +",
+        # What is done to the files is in the code. One at a time is taken for no option,
+        # and Perl has none that runs a file.
+        "ls | xargs -n1 node -e 'x()'",
+        "ls | xargs perl -pi -e 's/a/b/'",
+        "ls | xargs -n1 perl -ne print",
+        "find . -name '*.sh' -exec wc -l {} +",
+        "find . -name x.sh -delete",
+        "find . -exec \\;",
+        # Printed by a substitution, code is not here to read, like code from a pipe.
+        'eval "$(ssh-agent -s)"',
+        'eval export "$(printenv A)"',
+        "eval echo $VAR",
+        "eval",
+        "eval --",
+        # Given no command, npm runs no script; `npx` runs none of the package's own.
+        "npm -v",
+        "npm --help",
+        "npx tsc --noEmit",
+        # Told of another package, or in a folder the shell works out, npm has none that
+        # can be named: such a command is judged by itself, as one of `make` is.
+        "npm run build -w app",
+        "npm -ws test",
+        "npm --prefix $DIR run build",
+        'cd "$DIR" && npm ci',
+        "for d in a b; do (cd $d && npm test); done",
+        "find . -name package.json -execdir npm install \\;",
+        # Nor where a setting in front of it may name another, or the shell for it.
+        "npm_config_workspace=a npm test",
+        "env NPM_CONFIG_SCRIPT_SHELL=./x.sh npm run build",
+        "export npm_config_prefix=/srv/other; npm test",
+        "cd app && export A=1 NPM_config_workspace=b && npm run build",
+        "npm_config_script_shell=./x.sh bash -c 'npm test'",
+        "HOME=/srv; cd; npm test",
     ],
 )
 def test_other_commands_name_nothing(command):
@@ -333,6 +504,13 @@ def test_other_commands_name_nothing(command):
         "bash 3< x.sh 0>&3",
         "bash /dev/stdin < x.sh",
         "bash /dev/fd/3 3< x.sh",
+        # Nor by another way to write such a path.
+        "bash //dev/stdin < x.sh",
+        "bash ../../dev/./fd/3 3< x.sh",
+        "cd /dev; bash stdin < x.sh",
+        "cd /proc && bash self/fd/0 < x.sh",
+        # What a substitution runs is no heredoc's body.
+        "cat <<EOF; echo $(\n./x.sh\nEOF\n)\nhello\nEOF",
         # Tests the command does name, but not by names that can be read off it.
         'node --test "$FILE"',
         'node --test "${FILE}"',
@@ -359,11 +537,99 @@ def test_other_commands_name_nothing(command):
         'cat <<EOF\n${x:-"$"(./x.sh)}\nEOF',
         'cat <<EOF\n${x:-$"\\\n"(./x.sh)}\nEOF',
         "((" + " " * 2_000 + "1 << 2 ))\nbash x.sh",
+        # An item `xargs` reads is the script, the code, an option with what that takes,
+        # an option's value or the program.
+        "ls | xargs bash",
+        "ls | xargs bash -s",
+        "ls | xargs tsx watch",
+        "ls | xargs -n1 node",
+        "ls | xargs node -e 'x()'",
+        "ls | xargs node -i -e 'x()'",
+        "ls | xargs node --check",
+        "ls | xargs php -l",
+        "ls | xargs bash -n",
+        "ls | xargs bash -nu",
+        "ls | xargs bash -nc",
+        "ls | xargs -n1 bash -n +o noexec",
+        # Reading its items from a file, it gives the command its own stdin.
+        "xargs -a names -n1 bash -n < x.sh",
+        "xargs -a names -I{} bash -n {} < x.sh",
+        # So is one item, where the code or the script should be.
+        "ls | xargs -n1 bash",
+        "ls | xargs -n1 bash -c",
+        "ls | xargs -n1 python3 -c",
+        "ls | xargs -n1 node -e",
+        "ls | xargs -n1 node -r",
+        "ls | xargs -I % python3 -m %",
+        "ls | xargs -I % node -r % x.js",
+        "ls | xargs -n1 bash --rcfile",
+        # A file to check may be an option: `+n` turns the check off again, and one like
+        # `--require=./x.js` has a file run that Node loads first.
+        "bash -n *",
+        "bash -n $X x.sh",
+        'bash -n "$X" < x.sh',
+        "bash -n {+n,x.sh}",
+        'node --check "$X"',
+        "node --check `f`",
+        "php -l *.php",
+        'for f in *.sh; do bash -n "$f"; done',
+        'ls | xargs -I{} bash -n "$X" {}',
+        # Where the file to check comes out as nothing, the next word may be an option.
+        "bash -n $X +o noexec ./x.sh",
+        "node --check `f` -r ./hook.js x.js",
+        "ls | xargs node --test",
+        "ls | xargs bash -c",
+        "ls | xargs python3 -c",
+        "ls | xargs python3 -m",
+        "ls | xargs bash -o",
+        "ls | xargs python3 -W",
+        "ls | xargs env",
+        "ls | xargs sudo -u",
+        "ls | xargs nice -n",
+        "ls | xargs timeout",
+        "ls | xargs timeout 5",
+        "ls | xargs xargs",
+        # So it is where the mark stands, whatever the mark.
+        "ls | xargs -I{} bash {}",
+        "ls | xargs -I % bash %",
+        "ls | xargs -i bash {}",
+        "ls | xargs --replace bash {}",
+        "ls | xargs --replace=@ ./@.sh",
+        "ls | xargs -I % sh -c 'bash %'",
+        # Told to take them by lines after that, it has no mark, and they come last.
+        "ls | xargs -I % -L 1 nohup",
+        "ls | xargs --replace -n 2 bash",
+        # It may be an `-exec` of its own.
+        "ls | xargs find . -name",
+        "ls | xargs --weird ./x.sh",
+        "ls | xargs -n1 -i{} ./x.sh",
+        # The file `find` found is the script, or the program. Of several, one may be an
+        # option.
+        "find . -exec bash -n {} +",
+        "find . -execdir node -e 'x()' {} +",
+        "find . -name '*.sh' -exec bash {} \\;",
+        "find . -exec {} \\;",
+        "find . -exec node -e {} \\;",
+        "find . -exec python3 -c {} +",
+        "find . -exec ./{} +",
+        "find . -exec sh -c 'bash {}' \\;",
+        # In the folder of each file, which cannot be told.
+        "find . -execdir ./x.sh {} \\;",
+        "find . -okdir bash x.sh \\;",
+        "find . -execdir sh -c ./x.sh \\;",
+        # A shell that sudo starts through one of them has root's home.
+        "ls | sudo xargs sh -c 'cd && ./x.sh'",
+        "sudo find . -exec sh -c '~/x.sh' \\;",
+        "sudo find . -execdir sh -c '~/x.sh' \\;",
+        # The shell works out the code, or a part of it that is a program.
+        'eval "$CMD"',
+        "eval bash $DIR/x.sh",
+        "eval 'bash $DIR/x.sh'",
     ],
 )
 def test_a_run_it_cannot_resolve_is_unclear_not_guessed(command):
     targets = run_targets(command)
-    assert targets.paths == []
+    assert _paths(targets) == []
     assert len(targets.unclear) == 1
 
 
@@ -381,7 +647,7 @@ def test_a_run_it_cannot_resolve_is_unclear_not_guessed(command):
 def test_a_run_is_named_in_every_folder_it_may_start_from(command, folders):
     """Those that are not there are dropped, so it takes no one's answer."""
     paths = [f"{_HOME}/{folder}x.sh" for folder in folders]
-    assert run_targets(command) == RunTargets(paths=paths)
+    assert _read(command) == (paths, [])
 
 
 @pytest.mark.parametrize(
@@ -450,7 +716,7 @@ def test_code_given_to_a_shell_in_code_is_read_only_so_far():
     for _ in range(40):
         code = f'bash -c "echo $({code})"'
     targets = run_targets(code)
-    assert targets.paths == [f"{_HOME}/x.sh"]
+    assert _paths(targets) == [f"{_HOME}/x.sh"]
     # Named by what was left unread of it.
     assert "echo $(./x.sh)" in targets.unclear
 
@@ -460,7 +726,7 @@ async def test_a_command_that_takes_too_long_to_read_is_unclear(monkeypatch):
 
     def slow(command: str) -> RunTargets:
         release.wait(60)
-        return RunTargets(paths=["/late.sh"])
+        return RunTargets(targets=[Target(paths=["/late.sh"])])
 
     monkeypatch.setattr(file_finder, "run_targets", slow)
     monkeypatch.setattr(file_finder, "_MAX_SECONDS", 0.01)
@@ -473,13 +739,13 @@ async def test_a_command_that_takes_too_long_to_read_is_unclear(monkeypatch):
 
 
 def test_the_same_word_is_looked_up_again_with_another_home():
-    targets = run_targets("~/x.sh; sudo bash -c '~/x.sh'")
-    assert targets == RunTargets(paths=[f"{_HOME}/x.sh"], unclear=["~/x.sh"])
+    targets = _read("~/x.sh; sudo bash -c '~/x.sh'")
+    assert targets == ([f"{_HOME}/x.sh"], ["~/x.sh"])
 
 
 async def test_nesting_too_deep_is_unclear_on_a_thread_of_its_own_too():
     targets = await run_targets_in_time("./x.sh; " + "$(" * 10_000)
-    assert targets.paths == [f"{_HOME}/x.sh"]
+    assert _paths(targets) == [f"{_HOME}/x.sh"]
     assert len(targets.unclear) == 1
 
 
@@ -487,34 +753,152 @@ def test_one_unclear_run_hides_no_other():
     targets = run_targets(
         "./build.sh; $T/zipalign \\\n  app.apk; $T/zipalign app.apk; node x.js"
     )
-    assert targets.paths == [f"{_HOME}/build.sh", f"{_HOME}/x.js"]
+    assert _paths(targets) == [f"{_HOME}/build.sh", f"{_HOME}/x.js"]
     # Named as written, on one line, once.
     assert targets.unclear == ["$T/zipalign app.apk"]
 
 
-@pytest.mark.parametrize("name", ["cd", "exit", "bash", "python3", "env", "builtin"])
+@pytest.mark.parametrize(
+    "command, folders",
+    [
+        ("npm run build", [_HOME]),
+        ("cd app && npm test -- --watch", [f"{_HOME}/app"]),
+        ("cd app; sudo npm i", [f"{_HOME}/app", _HOME]),
+        ("ls | xargs -n1 npm run build --", [_HOME]),
+        ("cat list | xargs npm install", [_HOME]),
+        ("for s in lint test; do npm run $s; done", [_HOME]),
+    ],
+)
+def test_npm_runs_the_scripts_of_the_package_it_is_in_or_the_nearest_above(
+    command, folders
+):
+    """So its `package.json` is read where npm looks for it: above only if it is
+    missing."""
+    targets = run_targets(command)
+    for package, folder in zip(targets.packages, folders, strict=True):
+        assert package.paths == [f"{folder}/package.json"]
+        up = [f"{folder}{'/..' * n}/package.json" for n in (1, 2, 3)]
+        assert package.then == up[: folder.count("/")]
+        assert package.nearest
+    # It is no file the call must be shown with.
+    assert targets.targets == targets.unclear == []
+
+
+@pytest.mark.parametrize(
+    "command, paths, packages",
+    [
+        ("~/node/bin/npm run build", [f"{_HOME}/node/bin/npm"], 1),
+        ("ls | ./xargs ./x.sh", [f"{_HOME}/xargs", f"{_HOME}/x.sh"], 0),
+        ("/opt/find . -exec ./x.sh \\;", ["/opt/find", f"{_HOME}/x.sh"], 0),
+        # Not one that comes with the system.
+        ("/usr/bin/npm run build", [], 1),
+        (
+            "ls | /usr/bin/xargs -I{} /bin/find {} -exec ./x.sh \\;",
+            [f"{_HOME}/x.sh"],
+            0,
+        ),
+    ],
+)
+def test_such_a_program_given_by_its_path_is_a_file_that_runs_too(
+    command, paths, packages
+):
+    """And each is read on, like any program, if a shell runs it."""
+    targets = run_targets(command)
+    assert [target.paths[0] for target in targets.targets] == paths
+    assert {t.follow.kind for t in targets.targets if t.follow} <= {"program"}
+    assert all(target.follow for target in targets.targets)
+    assert targets.unclear == []
+    assert len(targets.packages) == packages
+
+
+def test_only_so_many_places_are_looked_in_for_packages():
+    """They hold no call, so the rest are left out. A short command can name thousands,
+    each as long as its folder is deep."""
+    runs = [f"cd /a/b/c/d/e/f/{n} && npm test" for n in range(70)]
+    targets = run_targets("; ".join(runs))
+    places = [path for each in targets.packages for path in each.paths + each.then]
+    assert 490 < len(places) <= 500
+    assert not targets.too_many
+    deep = run_targets(f"cd {'/a' * 1_500} && npm test")
+    assert deep.packages == [] and not deep.too_many
+
+
+def test_a_package_is_looked_up_once_for_each_of_its_scripts():
+    assert len(run_targets("npm test; npm run lint; " * 500).packages) == 2
+
+
+def test_no_folder_is_above_the_first():
+    assert _package_places("cd / && npm test") == (["/package.json"], [])
+
+
+def _package_places(command: str) -> tuple[list[str], list[str]]:
+    (package,) = run_targets(command).packages
+    return package.paths, package.then
+
+
+@pytest.mark.parametrize(
+    "command, path",
+    [
+        ("npm --prefix app run build", f"{_HOME}/app/package.json"),
+        ("cd app && npm test -C=../other", f"{_HOME}/app/../other/package.json"),
+        ("npm -C ~/app i", f"{_HOME}/app/package.json"),
+    ],
+)
+def test_npm_told_the_folder_of_its_package_looks_nowhere_else(command, path):
+    assert _package_places(command) == ([path], [])
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["cd", "exit", "bash", "python3", "env", "builtin", "eval", "find", "npm", "xargs"],
+)
 @pytest.mark.parametrize("body", ["{ echo; }", "( echo )"])
 def test_a_function_that_takes_a_name_read_here_is_unclear(name, body):
     """What it does there is no longer what the name says."""
     assert len(run_targets(f"{name}() {body}; {name} a").unclear) == 1
 
 
+@pytest.mark.parametrize("given", ["xargs ", "find . -exec ", "sudo xargs -n1 "])
+def test_a_command_given_through_too_many_programs_is_unclear(given):
+    """Each is read again for the next, so a thousand of them would take seconds."""
+    assert _read(f"ls | {given * 8}./x.sh") == ([f"{_HOME}/x.sh"], [])
+    paths, unclear = _read(f"ls | {given * 3_000}./x.sh")
+    assert paths == [] and len(unclear) == 1
+
+
+@pytest.mark.parametrize(
+    "code", ["cd a", "go() { cd a; }", "PATH=/opt/t:$PATH", "HOME=/srv", "CDPATH=/srv"]
+)
+def test_code_that_eval_runs_may_leave_the_shell_elsewhere(code):
+    """What comes after is then looked for from the wrong folder, or on the wrong
+    PATH. A shell of its own takes that with it."""
+    after = "go; ./x.sh; ~/x.sh; bash y.sh"
+    assert run_targets(f"eval '{code}'; {after}").unclear == [f"eval '{code}'"]
+    assert run_targets(f"bash -c '{code}'; ./x.sh; ~/x.sh").unclear == []
+
+
 def test_a_command_too_long_to_judge_is_not_read():
     targets = run_targets("bash x.sh # " + "x" * 64_000)
-    assert targets.paths == []
+    assert _paths(targets) == []
     assert len(targets.unclear) == 1
 
 
-@pytest.mark.parametrize("count, too_many", [(250, False), (251, True), (9_000, True)])
-@pytest.mark.parametrize("command", ["{}", "node --test {}"])
-def test_only_so_many_files_are_looked_for(command, count, too_many):
+@pytest.mark.parametrize("count, too_many", [(250, False), (251, True), (3_000, True)])
+@pytest.mark.parametrize(
+    "command, joint",
+    [
+        ("./{}", ";./"),
+        ("node --test ./{}", " "),
+        (r"find . -exec ./{} \;", r" \; -exec ./"),
+    ],
+)
+def test_only_so_many_files_are_looked_for(command, joint, count, too_many):
     """Each is named in every folder it may run from, so a short command can name
     more of them than there is room for."""
-    joint = " " if "node" in command else ";./"
     names = joint.join(str(n) for n in range(count))
-    targets = run_targets(f"cd a; {command.format('./' + names)}")
+    targets = run_targets(f"cd a; {command.format(names)}")
     assert targets.too_many is too_many
-    assert len(targets.paths) == min(2 * count, 502)
+    assert len(_paths(targets)) == min(2 * count, 502)
     assert targets.unclear == []
 
 
@@ -525,7 +909,7 @@ def test_a_script_run_again_and_again_is_looked_up_once(monkeypatch):
     folders = "; ".join(f"cd /{n}" for n in range(15))
     path = ":".join(f"t{n}" for n in range(22))
     targets = run_targets(f"{folders}; PATH={path}; " + "source x.sh 1; " * 1_000)
-    assert len(targets.paths) == 16 + len(_ON_PATH) + 16 * 22
+    assert len(_paths(targets)) == 16 + len(_ON_PATH) + 16 * 22
     assert resolve.call_count < 100
 
 
@@ -544,5 +928,5 @@ def test_a_long_unclear_run_is_named_by_its_start():
 def test_nesting_too_deep_to_read_is_unclear_not_an_error(opened):
     """A crash here would refuse the call, and in shadow lose the judgement."""
     targets = run_targets("./x.sh; " + opened * 10_000)
-    assert targets.paths == [f"{_HOME}/x.sh"]
+    assert _paths(targets) == [f"{_HOME}/x.sh"]
     assert len(targets.unclear) == 1

@@ -45,6 +45,14 @@ _RECORD = {
 
 
 @pytest.fixture(autouse=True)
+def no_teams_expert():
+    """No chat here is with an expert a team owns
+    (``request_path/team_expert_connections_test.py`` has those)."""
+    with patch(f"{_M}.chat_actor", AsyncMock(return_value=None)):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def live_box():
     """The asking box's egress record: a live CoPilot box of user-1's."""
     record = dict(_RECORD)

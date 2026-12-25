@@ -439,7 +439,8 @@ async def get_expert_computer(
             status_code=404, detail=f"Expert {expert_id} not found"
         )
     return await describe_computer(
-        SandboxOwner(kind="expert", id=expert_id), mounts_for(user_id, expert_id)
+        SandboxOwner(kind="expert", id=expert_id),
+        mounts_for(user_id, expert_id, team_expert=False),
     )
 
 
@@ -473,7 +474,7 @@ async def start_expert_desktop(
     try:
         stream, _created, _shared = await open_desktop_from_ui(
             SandboxOwner(kind="expert", id=expert_id),
-            mounts_for(user_id, expert_id),
+            mounts_for(user_id, expert_id, team_expert=False),
             api_key,
             user_id=user_id,
             organization_id=expert.organization_id,

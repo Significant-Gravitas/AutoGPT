@@ -14,6 +14,8 @@ from backend.blocks.http import (
 )
 from backend.data.execution import ExecutionContext
 from backend.data.model import HostScopedCredentials
+from backend.integrations.credential_scope import TeamExpertActor, acting_as
+from backend.util.exceptions import BlockInputError
 from backend.util.file import MediaFileType
 from backend.util.request import Response
 from backend.util.type import MAX_JSON_VALUES
@@ -381,6 +383,53 @@ class TestHttpBlockWithHostScopedCredentials:
         assert len(result) == 1
         assert result[0][0] == "response"
         assert result[0][1] == {"success": True, "data": "test"}
+
+    @pytest.mark.parametrize(
+        "url", ["http://api.example.com/data", "api.example.com/data"]
+    )
+    @pytest.mark.asyncio
+    @patch("backend.blocks.http.Requests")
+    async def test_a_teams_expert_sends_no_connection_over_plain_http(
+        self,
+        mock_requests_class,
+        http_block,
+        exact_match_credentials,
+        mock_response,
+        url,
+    ):
+        """Everybody else's workflows go on as before."""
+        mock_requests = AsyncMock()
+        mock_requests.request.return_value = mock_response
+        mock_requests_class.return_value = mock_requests
+        input_data = SendAuthenticatedWebRequestBlock.Input(
+            url=url,
+            credentials=cast(
+                HttpCredentials,
+                {
+                    "id": exact_match_credentials.id,
+                    "provider": "http",
+                    "type": "host_scoped",
+                    "title": exact_match_credentials.title,
+                },
+            ),
+        )
+
+        async def send():
+            async for _ in http_block.run(
+                input_data,
+                credentials=exact_match_credentials,
+                execution_context=make_test_context(),
+            ):
+                pass
+
+        expert = TeamExpertActor(
+            expert_id="expert", organization_id="org", team_id="team", user_id="member"
+        )
+        with acting_as(expert), pytest.raises(BlockInputError, match="https"):
+            await send()
+        mock_requests.request.assert_not_called()
+        await send()
+        mock_requests.request.assert_called_once()
 
     @pytest.mark.asyncio
     @patch("backend.blocks.http.Requests")

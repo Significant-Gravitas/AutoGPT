@@ -162,4 +162,5 @@ async def _ask_from_now_on(user_id: str, card: PendingHumanReviewModel) -> None:
         user_id,
         chat.expert_id if chat else None,
         expert_known=chat is not None,
+        this_chat_only=chat is not None and chat.metadata.team_expert,
     )

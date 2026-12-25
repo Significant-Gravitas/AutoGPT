@@ -222,7 +222,8 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   with its owner every time (`backend/data/team_expert_connections.py`), so one
   that was removed or moved is gone at the next call, in the middle of a turn
   too. It's looked at again after every wait for a lock or a refresh, and nothing
-  of it is cached. With organizations switched off for them, whoever manages the
+  of it is cached: a swap or a shell command that asks about several reads them
+  once (`one_look`). With organizations switched off for them, whoever manages the
   experts can still take a connection back. Someone who only looks at the team
   sees which services, not which accounts, and not the address of an MCP server
   the team added itself.
@@ -243,13 +244,80 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   member's ChatGPT or Copilot sign-in. Its shell holds no key: in a box
   behind the swap proxy it gets placeholders, and in any other no connection at
   all, which it says. The proxy can be on for some people's boxes only, so this
-  goes by the box, not by the setting. **Before its chats, and with them its shell,
-  are switched on behind the proxy:** SECRT-4345, so that a key it no longer has
-  is still removed from answers. It can't post through a posting profile, which
-  belongs to one person, and its computer doesn't mount the person's files.
-- **What it can't do yet.** Chat, remember, learn a skill, run a routine or run a
-  workflow. Those work on a person's memory, skills and schedules. Starting a
-  chat with one answers 409 and says so, so nothing uses its connections yet.
+  goes by the box, not by the setting. It can't post through a posting profile,
+  which belongs to one person, and its computer doesn't mount the person's files.
+- **Chats.** Where approvals are enforced for them, a member of the team
+  chats with it. The chat is theirs, private to them, and sits in the expert's
+  organization and team (`team_expert_chats.py`). Whether they may still work
+  with it is asked for every turn, so leaving the team or archiving the expert
+  ends the chat at the next message. Someone who only looks at the team is told
+  to join it. What such a chat holds stays readable for its person while they are
+  in the team, also once the expert is archived or approvals are switched off, as with
+  their own expert's.
+  - `ChatSessionMetadata.team_expert` marks the chat. The server sets it, and it
+    decides what the chat is given; it is never the permission.
+  - It calls only the tools in `TEAM_EXPERT_ALLOWED_TOOLS`
+    (`copilot/session_permissions.py`). `tools/base.py` refuses any other,
+    however it is called.
+  - Its computer is the chat's own, with no volume, so nothing one member did is
+    there for another. It's stamped with the expert, so a chat with anybody else
+    never goes on with it, one that reuses the chat's id included. The same
+    person's new chat with the same expert and that id still can, until the
+    clean-up of the deleted chat has forgotten or ended it.
+  - The page shows it, and a link to its screen, good for a day, opens, only while
+    the person may go on with the chat. Closing one that is open already when they leave comes with SECRT-4360.
+  - The swap proxy and the box's set-up learn the expert from the chat
+    (`chat_actor`).
+  - It neither reads nor feeds anybody's memory, and learns no skill. Nor is it
+    told what the person told Otto about themselves, or which experts and chat
+    platforms are theirs.
+  - A block is handed the person's id, so it could use what is kept under that
+    with no connection. A team's expert runs only a block that says it does
+    nothing with it: by its `person_use`, or in `blocks/_person_unaware.py` for
+    those there were before a block had to say. **A new block that says nothing is
+    refused for a team's expert**, by name, and for nobody else. `Block.execute`
+    refuses it, in a chat and in a workflow. `architecture_block_person_test.py`
+    reads the blocks' source and checks one thing: whether a block can tell whose
+    run it is. It can't see whether one that can uses what is the person's:
+    `NOTHING_OF_THEIRS` is for the author and the reviewer to check. What
+    "Persist information" saves is kept apart for each expert and person.
+  - The approval mode its managers give it is the loosest a chat with it may
+    have. A member may choose a stricter one. Asking for a looser one answers
+    409. An open chat that is looser moves to it at its next turn, and a page
+    that still names the old mode with its messages isn't refused. A member's
+    standing answers ("always allow") only count where they ask more: those for
+    all their Experts don't reach these chats, and the cards here offer none.
+    If approvals are switched off, or can't be read, while a turn runs, every
+    call an approval could have been asked for is refused (`copilot/gate`). Only
+    one whose card the person has already approved still runs, once.
+  - The person's own Otto neither finds the chat nor writes into it. The files the
+    chat saves are the person's, in the team, so their Otto there can read and
+    change them. The expert takes no temporary upload, only files of its chat.
+  - `POST /api/chat/sessions` refuses it (409) unless `llm_auth_provider` is
+    `platform`, so the page has to send that, whatever sign-in the person uses
+    by default.
+  - Not allowed: a Local PC, other people in the chat, a link to it, and handing
+    work over, either way.
+  - **After leaving the team** the person can neither read nor delete the chat,
+    since it may hold what the team's accounts answered. It stays, and so does
+    its computer, paused, which nobody can open anew. Erasing the person's account
+    removes both (`data/account_erasure`: the rows, the files, the computers).
+    Deleting the chat while still in the team removes both too. Archiving the
+    expert or deleting the team removes neither.
+  - **Who has it.** No flag of its own: whoever has organizations on and
+    approvals enforced (`copilot-auto-mode` on, or its variant `enforce`; `shadow`
+    counts as off). Without approvals the expert would ask nothing, so these chats
+    are refused. `team_expert_chats_enabled` (`api/features/orgs/rollout.py`) is
+    the only place that decides it, so a flag of its own can go back in there.
+    **Enforcing approvals for people who use organizations therefore opens these
+    chats to them.** An older worker has none of these checks, so first the
+    database manager, the copilot and graph executors and the credential swap
+    service all run this release. **Also first SECRT-4345** where the swap proxy is
+    on: a key the expert no longer has is still removed from answers. With either
+    switched off, no new chat, no new message and no waiting turn starts; a turn
+    that runs finishes, without what an approval could have been asked for.
+- **What it can't do yet.** Remember, learn a skill, run a routine or run a
+  workflow. Those work on a person's memory, skills and schedules.
 - **Leaving and erasure.** Nothing happens to it when its hirer leaves. Erasing
   someone who is the only member of an org deletes the experts its teams own.
 - **Deleting a team** archives its experts in the same write, each with an audit

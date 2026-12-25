@@ -5984,7 +5984,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
         # Captured outside the closure: `session` is narrowed to ChatSession
         # here, but that narrowing does not carry into nested functions.
-        owner_expert_id = session.expert_id
+        owner_expert_id = session.box_expert_id
+        owner_teams_expert_id = session.box_teams_expert_id
+        team_expert = session.metadata.team_expert
         execution_target = session.metadata.execution_target
         turn_session = session
         e2b_refusal: SandboxLimitError | SandboxUnavailableError | None = None
@@ -6032,8 +6034,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     template=config.e2b_sandbox_template,
                     timeout=config.e2b_sandbox_timeout,
                     on_timeout=config.e2b_sandbox_on_timeout,
-                    volume_mounts=workspace_volume_mounts(user_id, owner_expert_id),
+                    volume_mounts=workspace_volume_mounts(
+                        user_id, owner_expert_id, team_expert=team_expert
+                    ),
                     expert_id=owner_expert_id,
+                    teams_expert=owner_teams_expert_id,
                     user_id=user_id,
                     providers=allowed_providers(permissions),
                 )
@@ -6109,7 +6114,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 (base_system_prompt, understanding),
                 _restore,
             ) = await asyncio.gather(
-                _build_system_prompt(user_id if not has_history else None),
+                # What the person told Otto about themselves isn't for a team's
+                # expert.
+                _build_system_prompt(
+                    None if has_history or session.metadata.team_expert else user_id
+                ),
                 # Restore CLI session — single GCS round-trip covers both
                 # --resume and builder state.  message_count watermark lives
                 # in the companion .meta.json alongside the session file.
@@ -6178,7 +6187,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             await active_mode(user_id, session),
             interactive=not is_unattended_turn(),
         )
-        experts_enabled = bool(user_id)
+        # A team's expert works alone: it neither has nor builds a team.
+        experts_enabled = bool(user_id) and not session.metadata.team_expert
         delegation_supplement = get_delegation_supplement() if experts_enabled else ""
         oversight_supplement = get_expert_oversight_supplement(
             experts_enabled=experts_enabled, expert_id=session.expert_id
@@ -7877,7 +7887,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 pause_sandbox_direct(
                     e2b_sandbox,
                     session_id,
-                    expert_id=session.expert_id if session else None,
+                    expert_id=session.box_expert_id if session else None,
                 )
             )
             _background_tasks.add(task)
@@ -8191,10 +8201,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
 
 def _graphiti_enabled(user_id: str | None, session: ChatSession) -> bool:
-    """Private memory is unavailable to multiplayer chats and onboarding interviews."""
+    """Private memory is unavailable to multiplayer chats, to those with a team's
+    expert and to onboarding interviews."""
     return (
         bool(user_id)
-        and not session.is_multiplayer
+        and session.has_private_memory
         and not is_onboarding_interview(session)
     )
 

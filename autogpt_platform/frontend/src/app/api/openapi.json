@@ -18878,6 +18878,68 @@
         }
       }
     },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/mode": {
+      "patch": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Change the approval mode of a team expert's new chats",
+        "description": "Whoever manages the team's experts sets it, for every member's new chats.",
+        "operationId": "update_team_expert_mode",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ExpertModeUpdate" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertDetail" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/pause": {
       "post": {
         "tags": ["v2", "orgs", "experts"],
@@ -29286,6 +29348,7 @@
               "llm_auth_provider": "platform",
               "llm_provider_session_ids": {},
               "execution_target": { "kind": "cloud" },
+              "team_expert": false,
               "kind": "normal"
             }
           },
@@ -41463,6 +41526,11 @@
             ],
             "title": "Autopilot Mode"
           },
+          "team_expert": {
+            "type": "boolean",
+            "title": "Team Expert",
+            "default": false
+          },
           "kind": { "type": "string", "title": "Kind", "default": "normal" },
           "dream_pass_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
@@ -43672,6 +43740,7 @@
               "llm_auth_provider": "platform",
               "llm_provider_session_ids": {},
               "execution_target": { "kind": "cloud" },
+              "team_expert": false,
               "kind": "normal"
             }
           },
@@ -46403,6 +46472,17 @@
             "title": "Connected Providers",
             "description": "Services it may use now, for their logos; each once."
           },
+          "autopilot_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["ask_first", "auto", "unsupervised"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Autopilot Mode",
+            "description": "The approval mode new chats with it start on, and the loosest a member may choose; null is the platform's default."
+          },
           "paused_at": {
             "anyOf": [
               { "type": "string", "format": "date-time" },
@@ -46590,7 +46670,7 @@
           "can_chat": {
             "type": "boolean",
             "title": "Can Chat",
-            "description": "Always false: a team's expert has no chats yet.",
+            "description": "Start a chat with one of its experts.",
             "default": false
           }
         },

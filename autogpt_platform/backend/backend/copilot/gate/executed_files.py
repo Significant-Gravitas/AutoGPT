@@ -4,11 +4,15 @@
 import posixpath
 import re
 from itertools import dropwhile
+from typing import Literal
 
 from pydantic import BaseModel
 
+from .given_commands import after_xargs, find_execs
+from .package_scripts import Package, npm_package
 from .program_options import (
     INTERPRETERS,
+    ITEM,
     PREFIXES,
     Option,
     ProgramOptions,
@@ -46,9 +50,11 @@ _NUMBER = re.compile(r"\d[\d.]*[smhd]?")
 # runs. A `[` alone is a test.
 FILLED_IN = re.compile(r"[$`{*?]|\[.")
 # A module by its path; any other name is a package's, or built in.
-_MODULE_PATH = re.compile(r"[./~$`]|file:")
+_MODULE_PATH = re.compile(r"[./~$`{]|file:")
 # Settings of PHP, each a file to run with the one it is given.
 _PHP_FILES = re.compile(r"\s*auto_(ap|pre)pend_file\s*=")
+# The shells whose scripts are read here as they read them.
+_READ_AS_HERE = frozenset({"bash", "sh", "dash", "source", "."})
 # A folder, by its slash: the runner looks for the tests in it, as it does when nothing
 # is named.
 _TEST_FOLDER = re.compile(r"[^$`*?\[{]*/|\.{1,2}", re.DOTALL)
@@ -60,6 +66,9 @@ class RunFiles(BaseModel):
     # Each file's text by path. None for one that could not be read, which for a script
     # is by its name: it may be in any of the places it is looked for in.
     texts: dict[str, str | None] = {}
+    # The files that those run in turn, and npm's packages. They cost no one's answer, so
+    # there are none where all of the files would be too much to judge.
+    further: dict[str, str] = {}
     # Runs whose file could not be told, as written.
     unclear: list[str] = []
     # It runs more scripts than are read, so ``texts`` does not have them all.
@@ -68,16 +77,33 @@ class RunFiles(BaseModel):
     cut: bool = False
 
     @property
+    def shown(self) -> dict[str, str | None]:
+        return self.texts | self.further
+
+    @property
     def unreadable(self) -> list[str]:
         return [path for path, text in self.texts.items() if text is None]
 
 
 class Run(BaseModel):
     files: list[str] = []
-    # One of them given by its name alone, to a shell, which looks on PATH for it too.
+    # One of them given by its name alone, to a shell, which looks on PATH for it too:
+    # `bash` when it is not in its folder, `source` before it looks there.
     on_path: str = ""
-    # Shell code given in the command, read for the files it runs in turn.
+    path_first: bool = False
+    # What their text is, for the files it runs in turn: code for a shell, or a program
+    # that is such code if its first line says so.
+    reads: Literal["", "shell", "program"] = ""
+    # The package whose scripts it runs, as `npm` does.
+    package: Package | None = None
+    # Shell code given in the command, read for the files it runs in turn. `eval` runs it
+    # in the shell it is in, which a `cd` in it then moves.
     code: str | None = None
+    in_this_shell: bool = False
+    # The commands it is given to run in its place: what follows `xargs`, and each
+    # `-exec` of `find`. Then each `-execdir`, which runs in a folder that cannot be told.
+    commands: list[SimpleCommand] = []
+    elsewhere: list[SimpleCommand] = []
 
 
 def run_of(command: SimpleCommand) -> Run:
@@ -86,9 +112,19 @@ def run_of(command: SimpleCommand) -> Run:
     words = _strip_prefixes(command.words)
     if not words:
         return Run()
-    program = INTERPRETERS.get(known_as(posixpath.basename(words[0])))
+    name = known_as(posixpath.basename(words[0]))
+    program = INTERPRETERS.get(name)
     if program is not None:
-        return _interpreted(words[1:], program, command)
+        run = _interpreted(words, program, command)
+        run.reads = "shell" if name in _READ_AS_HERE else ""
+        return run
+    if name in _GIVEN:
+        given = command.part(-len(words))
+        given.words[0] = name
+        if _BIN.sub("", words[0]) == name:
+            return _GIVEN[name](given)
+        # From any other folder, it is a file that runs as well as that program.
+        return Run(files=words[:1], reads="program", commands=[given])
     # Sudo takes more options after a variable it sets, and in `timeout $OPTIONS 5 x`
     # a variable stands where the number should.
     if words[0].startswith("-") or _NUMBER.fullmatch(words[0]):
@@ -96,7 +132,40 @@ def run_of(command: SimpleCommand) -> Run:
     # A program named by path is itself the file that runs. One the shell works out
     # (``$PY x.py``) could be anything.
     by_path = "/" in words[0] or FILLED_IN.search(words[0])
-    return Run(files=words[:1] if by_path else [])
+    return Run(files=words[:1], reads="program") if by_path else Run()
+
+
+def _after_xargs(command: SimpleCommand) -> Run:
+    given = after_xargs(command)
+    return Run(commands=[given] if given else [])
+
+
+def _find_execs(command: SimpleCommand) -> Run:
+    in_its_folder, elsewhere = find_execs(command)
+    return Run(commands=in_its_folder, elsewhere=elsewhere)
+
+
+def _evaled(command: SimpleCommand) -> Run:
+    """The code ``eval`` is given, which the shell runs itself. Where a substitution
+    prints it, it is not here to read, like code from a pipe."""
+    given = command.as_code[2:] if command.words[1:2] == ["--"] else command.as_code[1:]
+    code = [word for word in given if word is not None]
+    if not code or len(code) < len(given):
+        return Run()
+    return Run(code=" ".join(code), in_this_shell=True)
+
+
+def _of_package(command: SimpleCommand) -> Run:
+    return Run(package=npm_package(command.words[1:]))
+
+
+# What each of these runs is in the words it is given, or in a file they stand for.
+_GIVEN = {
+    "xargs": _after_xargs,
+    "find": _find_execs,
+    "eval": _evaled,
+    "npm": _of_package,
+}
 
 
 def assignments(words: list[str], functions: set[str]) -> list[str]:
@@ -157,10 +226,15 @@ def _interpreted(
 ) -> Run:
     """What an interpreter runs: what its options load, then what it is given, else
     what feeds its stdin."""
-    options, given = read_options(words, program)
+    options, given = read_options(words[1:], program)
     kinds = {option.kind for option in options}
+    if "subcommand" in kinds:
+        # That runs its file whatever comes before it: `node -e 1 inspect x.js`.
+        kinds -= {"check", "eval"}
     files = [file for option in options for file in _loaded(option, program)]
     script = _spelled_out(given[0], program) if given and "inline" not in kinds else []
+    if "check" in kinds and _checks_only(words[0], given, kinds, program, command):
+        return Run(files=files)
     if "interactive" in kinds:
         return Run(files=files + script + _feeding(command.stdin))
     if {"code", "stdin"} <= kinds:
@@ -181,8 +255,27 @@ def _interpreted(
         return Run(files=files)
     if "stdin" in kinds or not given:
         return Run(files=files + _feeding(command.stdin))
-    by_name = program.shell and "/" not in given[0]
-    return Run(files=files + script, on_path=given[0] if by_name else "")
+    if not program.shell or "/" in given[0]:
+        return Run(files=files + script)
+    return Run(files=files + script, on_path=given[0], path_first=program.path_first)
+
+
+def _checks_only(
+    name: str,
+    given: list[str],
+    kinds: set[str],
+    program: ProgramOptions,
+    command: SimpleCommand,
+) -> bool:
+    """Whether a program told to check a file's syntax runs none of it. An option can have
+    something run after all: ``bash -n +o noexec x.sh``, or in the place of the file, ``+n``
+    or ``--require=./y.js``, which a word that the shell fills in may be. One item of
+    ``xargs`` or ``find`` counts as a file, unless there is code on stdin that would run.
+    A ``./bash`` may do more than check."""
+    is_item = given[:1] == [ITEM] and not command.stdin
+    is_file = not given or is_item or not FILLED_IN.match(given[0])
+    is_known = "/" not in _BIN.sub("", name)
+    return is_file and is_known and (not program.shell or kinds == {"check"})
 
 
 def _loaded(option: Option, program: ProgramOptions) -> list[str]:

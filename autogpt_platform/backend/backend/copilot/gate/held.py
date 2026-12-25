@@ -819,6 +819,7 @@ async def _settled(
             call.rule_key or call.tool_name,
             user_id,
             session.expert_id,
+            this_chat_only=session.metadata.team_expert,
         )
         return "rejected", (
             "Nothing ran: the user declined this action. Do not retry it or "
