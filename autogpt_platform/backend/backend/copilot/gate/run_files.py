@@ -63,10 +63,8 @@ async def read_run_files(command: str, read: Read) -> RunFiles:
     """The files ``command`` runs, as the supervisor reads them."""
     started = asyncio.get_running_loop().time()
     found = await run_targets_in_time(command)
-    if found.too_many:
-        return RunFiles(
-            unclear=found.unclear, too_many=True
-        )  # Held, whatever is in them.
+    if found.too_many:  # Held, whatever is in them.
+        return RunFiles(unclear=found.unclear, too_many=True)
     reading = _Reading(read)
     texts = await reading.read_all(found.targets)
     files = RunFiles(
