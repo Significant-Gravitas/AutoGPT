@@ -124,23 +124,33 @@ class Evaluator:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmpdir_path = Path(tmpdir)
 
+            # The trusted custom files own their names: an agent artifact
+            # such as "test.py/__main__.py" must not turn the evaluator
+            # entry point into a directory the agent controls.
+            custom_python = challenge.artifacts_dir / "custom_python"
+            custom_files = (
+                [item for item in custom_python.iterdir() if item.is_file()]
+                if custom_python.exists()
+                else []
+            )
+            reserved = {item.name for item in custom_files}
+
             # Copy output files
             for filepath, content in result.output_files.items():
+                if Path(filepath).parts[:1] and Path(filepath).parts[0] in reserved:
+                    continue
                 dest = tmpdir_path / filepath
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_text(content)
 
             # Copy custom test file if exists
-            custom_python = challenge.artifacts_dir / "custom_python"
-            if custom_python.exists():
-                for item in custom_python.iterdir():
-                    if item.is_file():
-                        shutil.copy2(item, tmpdir_path / item.name)
+            for item in custom_files:
+                shutil.copy2(item, tmpdir_path / item.name)
 
             # Run the test file(s)
             for target in target_files:
                 test_file = tmpdir_path / target
-                if test_file.exists() and test_file.suffix == ".py":
+                if test_file.is_file() and test_file.suffix == ".py":
                     proc = subprocess.run(
                         [sys.executable, str(test_file)],
                         cwd=str(tmpdir_path),
