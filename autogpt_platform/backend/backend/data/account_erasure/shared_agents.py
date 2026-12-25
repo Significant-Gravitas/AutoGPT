@@ -366,9 +366,13 @@ _WITHDRAW_PENDING = """
     UPDATE {schema_prefix}"StoreListingVersion" SET "submissionStatus" = 'REJECTED'
      WHERE "storeListingId" = ANY($1::text[]) AND "submissionStatus" = 'PENDING'
 """
+# Other accounts' entries, taken in the order of `graph.lock_library_entries`.
 _RELABEL_LIBRARY = """
     UPDATE {schema_prefix}"LibraryAgent" SET "creatorId" = $1
-     WHERE "creatorId" = $2 AND "userId" <> $3
+     WHERE "id" = ANY(ARRAY(
+           SELECT "id" FROM {schema_prefix}"LibraryAgent"
+            WHERE "creatorId" = $2 AND "userId" <> $3
+            ORDER BY "id" FOR UPDATE))
 """
 _COUNT_RELABEL = """
     SELECT COUNT(*)::int AS n FROM {schema_prefix}"LibraryAgent" la

@@ -13,7 +13,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import ANY, AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock, Mock
 
 import pytest
 
@@ -37,6 +37,7 @@ from backend.copilot.tree import (
     derive_child_envelope,
     root_envelope,
 )
+from backend.copilot.turn_ending import note_broke_off
 from backend.copilot.turn_queue import TURN_CANCELLED, _refusal
 
 from . import delegate_to_expert, delegated_answer
@@ -71,6 +72,7 @@ def _session(
     sess.metadata.llm_auth_provider = "platform"
     sess.metadata.llm_credential_id = None
     sess.metadata.delegated_by_session_id = None
+    sess.metadata.team_expert = False
     sess.metadata.autopilot_mode = None
     sess.metadata.source_platform = source_platform
     # Set explicitly: a bare MagicMock attribute is truthy, so an origin
@@ -197,7 +199,7 @@ def mock_sessions(monkeypatch):
         created.append(sess)
         return sess
 
-    async def fake_get(session_id, user_id=None):
+    async def fake_get(session_id, user_id=None, *, wait_for_save=True):
         return next((s for s in created if s.session_id == session_id), None)
 
     monkeypatch.setattr(
@@ -241,11 +243,12 @@ class TestAStoppedDelegation:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("waits", [False, True])
+    @pytest.mark.parametrize("asked_by_name", [False, True])
     async def test_a_stop_before_or_while_it_is_polled(
-        self, waits, roster, mock_turn, mock_sessions, monkeypatch
+        self, asked_by_name, waits, roster, mock_turn, mock_sessions, monkeypatch
     ):
         parent, thread = await _delegate(mock_sessions)
-        thread.messages = [_task_from(parent)]
+        thread.messages = [_task_from(parent, "t-1")]
         half = [ChatMessage(role="assistant", content="Half an answer")]
         append_error_marker(
             MagicMock(messages=half), CANCELLED_MESSAGE, retryable=False
@@ -257,9 +260,17 @@ class TestAStoppedDelegation:
             thread.messages += half
             return "failed", SessionResult()
 
-        polled = await _poll(parent, thread, monkeypatch, wait=stopped)
+        polled = await _poll(
+            parent,
+            thread,
+            monkeypatch,
+            wait=stopped,
+            task_id="t-1" if asked_by_name else "",
+        )
 
         _assert_only_told_of_the_stop(polled)
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert polled.task_id == "t-1"
 
 
 class TestTheUserGoesOnInTheThread:
@@ -304,6 +315,7 @@ class TestTheUserGoesOnInTheThread:
             thread.session_id,
             written_from=_ASKED_AT,
             written_until=went_on_at,
+            among=set(),
         )
 
     @pytest.mark.asyncio
@@ -337,7 +349,15 @@ class TestTheUserGoesOnInTheThread:
         assert isinstance(files, AsyncMock)
         # Never the whole thread's files when the time isn't known.
         assert [call.kwargs for call in files.await_args_list] == (
-            [{"written_from": _ASKED_AT, "written_until": went_on_at}] if found else []
+            [
+                {
+                    "written_from": _ASKED_AT,
+                    "written_until": went_on_at,
+                    "among": set(),
+                }
+            ]
+            if found
+            else []
         )
 
     @pytest.mark.asyncio
@@ -434,6 +454,7 @@ class TestTheUserGoesOnInTheThread:
         assert files.await_args and files.await_args.kwargs == {
             "written_from": _ASKED_AT,
             "written_until": later if went_on else None,
+            "among": set(),
         }
 
     @pytest.mark.asyncio
@@ -572,7 +593,7 @@ class TestTheUserGoesOnInTheThread:
         monkeypatch.setattr(
             delegated_answer,
             "get_saved_chat_session",
-            AsyncMock(side_effect=lambda _id: saved),
+            AsyncMock(side_effect=lambda _id, **_: saved),
         )
 
         async def streams(**_):
@@ -753,7 +774,7 @@ class TestTheUserGoesOnInTheThread:
         ]
         on_disk = [
             WorkspaceFileInfoData(
-                file_id=f"id-{each}",
+                file_id=_id_of(each),
                 name=each,
                 path=f"/sessions/thread/{each}",
                 mime_type="",
@@ -781,16 +802,16 @@ class TestTheUserGoesOnInTheThread:
         assert isinstance(told, SubSessionStatusResponse), told
         assert told.status == "completed", told
         named = [file.name for file in told.sub_workspace_files or []]
-        # Without a list, only a write says where its file is.
-        assert named == ([name] if listed or name == "report.md" else [])
+        # What can't be looked up isn't named: the file can be gone by now.
+        assert named == ([name] if listed else [])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("tool", ["delegate_to_expert", "get_sub_session_result"])
     @pytest.mark.parametrize("went_on", [False, True])
-    async def test_its_files_are_named_when_they_cannot_be_listed(
+    async def test_no_files_are_named_when_they_cannot_be_listed(
         self, went_on, tool, roster, mock_turn, mock_sessions, monkeypatch
     ):
-        """The writes in the saved rows name them, those of the task's part only."""
+        """A file its call once wrote can be gone, and the user's are not told at all."""
         parent, thread = await _delegate(mock_sessions)
         rows = [
             *_written("report.md"),
@@ -820,7 +841,7 @@ class TestTheUserGoesOnInTheThread:
 
         assert isinstance(waited, SubSessionStatusResponse), waited
         assert (waited.status, waited.response) == ("completed", "It is in the report")
-        assert [f.name for f in waited.sub_workspace_files or []] == ["report.md"]
+        assert not waited.sub_workspace_files
         assert "private" not in waited.model_dump_json().lower()
 
     @pytest.mark.asyncio
@@ -1022,6 +1043,7 @@ class TestTheUserGoesOnInTheThread:
         assert files.await_args and files.await_args.kwargs == {
             "written_from": _ASKED_AT,
             "written_until": later,
+            "among": set(),
         }
 
     @pytest.mark.asyncio
@@ -1104,6 +1126,710 @@ class TestTheUserGoesOnInTheThread:
         assert "went on in Bea's thread" in (polled.message or "")
 
 
+class TestATaskIsAskedForByName:
+    """The delegating expert gets each task's name back and asks by it, whatever else
+    was given in the same thread."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("outcome", ["running", "completed", "queued_for_slot"])
+    async def test_every_answer_names_the_task(
+        self, outcome, roster, mock_turn, mock_sessions
+    ):
+        parent, thread = await _delegate(mock_sessions)
+
+        async def runs(**turn):
+            thread.messages = [
+                _handed(turn),
+                ChatMessage(role="assistant", content="The answer"),
+            ]
+            return outcome, SessionResult()
+
+        told = await _delegate_again(parent, thread, mock_turn, runs)
+
+        assert isinstance(told, SubSessionStatusResponse)
+        sent = mock_turn.await_args.kwargs["message_metadata"]
+        assert told.task_id and told.task_id == sent[DELEGATED_TASK_KEY]
+
+    @pytest.mark.asyncio
+    async def test_an_answer_that_could_not_be_read_says_what_to_ask_for(
+        self, roster, mock_turn, mock_sessions
+    ):
+        parent, thread = await _delegate(mock_sessions)
+
+        async def loses_it(**_):
+            return "completed", SessionResult(response_text="Streamed")
+
+        told = await _delegate_again(parent, thread, mock_turn, loses_it)
+
+        assert isinstance(told, SubSessionStatusResponse)
+        assert told.status == "error"
+        assert f"(task_id: {told.task_id})" in (told.message or "")
+        # Its message was never saved, so nothing says that it ran.
+        assert "finished" not in (told.message or "")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("wait_if_running", [0, 30])
+    @pytest.mark.parametrize("busy", [None, "running", "queued"])
+    @pytest.mark.parametrize("shown", ["both", "the first", "never the second"])
+    @pytest.mark.parametrize(
+        "second",
+        [
+            pytest.param("done", id="done"),
+            pytest.param("at work", id="at work"),
+            pytest.param("on a card", id="on a card"),
+        ],
+    )
+    async def test_the_first_task_is_still_its_own_after_the_second(
+        self,
+        second,
+        shown,
+        busy,
+        wait_if_running,
+        roster,
+        mock_turn,
+        mock_sessions,
+        monkeypatch,
+    ):
+        """With its files, and at once: nothing it waits for."""
+        parent, thread = await _delegate(mock_sessions)
+        first = [
+            _task_from(parent, "t-1"),
+            *_written("first.md"),
+            ChatMessage(
+                role="assistant", content="The first answer", created_at=_ASKED_AT
+            ),
+        ]
+        later = _ASKED_AT + timedelta(hours=1)
+        after = [
+            _task_from(parent, "t-2").model_copy(update={"created_at": later}),
+            *_written("second.md"),
+            *{
+                "done": [ChatMessage(role="assistant", content="The second answer")],
+                "at work": [],
+                "on a card": [_held("review-2")],
+            }[second],
+        ]
+        both = thread.model_copy(update={"messages": [*first, *after]})
+        thread.messages = both.messages if shown == "both" else first
+        read = AsyncMock(return_value=thread if shown == "never the second" else both)
+        monkeypatch.setattr(delegated_answer, "get_saved_chat_session", read)
+        if busy == "queued":
+            thread.chat_status = "queued"
+
+        polled = await _poll(
+            parent,
+            thread,
+            monkeypatch,
+            registered=_running(since=later) if busy == "running" else None,
+            listed=_listing("first.md", "second.md"),
+            wait_if_running=wait_if_running,
+            task_id="t-1",
+        )
+
+        assert isinstance(polled, SubSessionStatusResponse), polled
+        assert (polled.status, polled.response) == ("completed", "The first answer")
+        assert polled.task_id == "t-1"
+        assert [f.name for f in polled.sub_workspace_files or []] == ["first.md"]
+        # A look doesn't wait for a save that is under way.
+        for call in read.await_args_list:
+            assert call.kwargs == {"wait_for_save": wait_if_running > 0}
+        assert read.await_count == (busy is not None)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("shown", ["the second", "the first"])
+    @pytest.mark.parametrize("busy", ["running", "queued"])
+    @pytest.mark.parametrize("first_ends", ["words", "a card"])
+    async def test_the_second_task_is_waited_for_and_not_taken_for_the_first(
+        self,
+        first_ends,
+        busy,
+        shown,
+        roster,
+        mock_turn,
+        mock_sessions,
+        monkeypatch,
+    ):
+        """Also when its message isn't in the chat yet and the first one's card is."""
+        parent, thread = await _delegate(mock_sessions)
+        first = [
+            _task_from(parent, "t-1"),
+            (
+                ChatMessage(role="assistant", content="The first answer")
+                if first_ends == "words"
+                else _held("review-1")
+            ),
+        ]
+        asked = [_task_from(parent, "t-2")]
+        thread.messages = [*first, *(asked if shown == "the second" else [])]
+        if busy == "queued":
+            thread.chat_status = "queued"
+
+        async def runs(**_):
+            done = [
+                *first,
+                *asked,
+                *_written("second.md"),
+                ChatMessage(role="assistant", content="The second answer"),
+                _task_from(parent, "t-3"),
+                ChatMessage(role="assistant", content="The third answer"),
+            ]
+            mock_sessions[:] = [
+                thread.model_copy(update={"messages": done, "chat_status": "idle"})
+            ]
+            return "completed", SessionResult(response_text="Streamed")
+
+        polled = await _poll(
+            parent,
+            thread,
+            monkeypatch,
+            registered=(
+                MagicMock(status="running", tool_call_id="any")
+                if busy == "running"
+                else None
+            ),
+            wait=runs,
+            listed=_listing("first.md", "second.md"),
+            task_id="t-2",
+        )
+
+        assert isinstance(polled, SubSessionStatusResponse), polled
+        assert (polled.status, polled.response) == ("completed", "The second answer")
+        assert polled.task_id == "t-2"
+        assert [f.name for f in polled.sub_workspace_files or []] == ["second.md"]
+
+    @pytest.mark.asyncio
+    async def test_a_task_that_goes_on_after_its_card_is_waited_for(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """The loaded copy shows "please approve" as its last words, the saved one
+        that the approval was given."""
+        parent, thread = await _delegate(mock_sessions)
+        thread.messages = [
+            _task_from(parent, "t-1"),
+            _held("review-1"),
+            ChatMessage(role="assistant", content="Please approve"),
+        ]
+        saved = thread.model_copy(update={"messages": [*thread.messages, _wake(_TREE)]})
+        monkeypatch.setattr(
+            delegated_answer, "get_saved_chat_session", AsyncMock(return_value=saved)
+        )
+
+        polled = await _poll(
+            parent,
+            thread,
+            monkeypatch,
+            registered=MagicMock(status="running", tool_call_id="any"),
+            wait_if_running=0,
+            task_id="t-1",
+        )
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("running", None)
+        assert polled.task_id == "t-1"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("wait_if_running", [0, 30])
+    @pytest.mark.parametrize("saved_at", [timedelta(minutes=1), None])
+    async def test_what_a_stopped_turn_had_written_is_not_its_answer(
+        self, saved_at, wait_if_running, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """It is saved a moment before the note that the turn was stopped."""
+        parent, thread = await _delegate(mock_sessions)
+        partial = ChatMessage(
+            role="assistant",
+            content="Half an answer",
+            created_at=saved_at and _ASKED_AT + saved_at,
+        )
+        thread.messages = [_task_from(parent, "t-1"), partial]
+
+        async def stops(**_):
+            append_error_marker(thread, CANCELLED_MESSAGE, retryable=False)
+            return "failed", SessionResult(response_text="Half an answer")
+
+        polled = await _poll(
+            parent,
+            thread,
+            monkeypatch,
+            registered=_running(since=_ASKED_AT),
+            wait=stops,
+            wait_if_running=wait_if_running,
+            task_id="t-1",
+        )
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert polled.status == ("cancelled" if wait_if_running else "running")
+        assert polled.task_id == "t-1"
+        assert "Half an answer" not in polled.model_dump_json()
+
+    @pytest.mark.asyncio
+    async def test_a_turn_that_goes_on_with_the_user_does_not_hold_the_answer_back(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """They wrote while it ran, and it took their message up after the answer."""
+        parent, thread = await _delegate(mock_sessions)
+        thread.messages = [
+            _task_from(parent, "t-1"),
+            ChatMessage(
+                role="assistant",
+                content="The first answer",
+                created_at=_ASKED_AT + timedelta(minutes=1),
+            ),
+            ChatMessage(role="user", content="between us"),
+        ]
+
+        polled = await _poll(
+            parent,
+            thread,
+            monkeypatch,
+            registered=_running(since=_ASKED_AT),
+            task_id="t-1",
+        )
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("completed", "The first answer")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("busy", ["running", "queued"])
+    @pytest.mark.parametrize(
+        "ends, came, status, told",
+        [
+            pytest.param(
+                "failed",
+                ["answer", "next", "error"],
+                "completed",
+                "The first answer",
+                id="the next one failed",
+            ),
+            pytest.param(
+                "failed",
+                ["answer", "user", "error"],
+                "completed",
+                "The first answer",
+                id="the user's turn failed",
+            ),
+            pytest.param(
+                "failed",
+                ["card", "next", "error"],
+                "error",
+                "The next task was given",
+                id="the next one failed and this one waits for its card",
+            ),
+            pytest.param("failed", ["error"], "error", "Bea failed.", id="failed"),
+            pytest.param(
+                "failed",
+                ["error", "next", "answer"],
+                "error",
+                "Bea failed.",
+                id="failed before the next one",
+            ),
+            pytest.param(
+                "failed",
+                ["half"],
+                "error",
+                "Bea failed.",
+                id="failed without a marker",
+            ),
+            pytest.param(
+                "failed",
+                ["finished"],
+                "completed",
+                "The first answer",
+                id="one that isn't in the chat failed",
+            ),
+            pytest.param(
+                "failed",
+                ["answer"],
+                "error",
+                "Bea failed.",
+                id="failed, and nothing says that the words are an answer",
+            ),
+            pytest.param(
+                "failed",
+                ["half", "next", "error"],
+                "error",
+                "Bea failed.",
+                id="failed without a marker before the next one",
+            ),
+            pytest.param(
+                "failed",
+                ["refused"],
+                "error",
+                "No credits",
+                id="refused, and one that isn't in the chat failed",
+            ),
+            pytest.param(
+                "refused",
+                ["half"],
+                "error",
+                "Bea failed.",
+                id="failed without a marker, and another was refused",
+            ),
+            pytest.param(
+                "failed", [], "error", "Bea failed.", id="failed at the start"
+            ),
+            pytest.param(
+                "refused",
+                ["answer", "next", "refused"],
+                "completed",
+                "The first answer",
+                id="the next one was refused",
+            ),
+            pytest.param(
+                "refused",
+                ["answer"],
+                "completed",
+                "The first answer",
+                id="one that isn't in the chat was refused",
+            ),
+            pytest.param("refused", ["refused"], "error", "No credits", id="refused"),
+            pytest.param(
+                "refused", [], "error", "No credits", id="refused at the start"
+            ),
+        ],
+    )
+    async def test_the_end_of_a_later_turn_is_not_told_of_the_task(
+        self,
+        ends,
+        came,
+        status,
+        told,
+        busy,
+        roster,
+        mock_turn,
+        mock_sessions,
+        monkeypatch,
+    ):
+        """The wait follows whatever runs or waits in the thread."""
+        parent, thread = await _delegate(mock_sessions)
+        rows = {
+            "answer": ChatMessage(role="assistant", content="The first answer"),
+            "finished": ChatMessage(
+                role="assistant", content="The first answer", duration_ms=60_000
+            ),
+            "half": _half(),
+            "card": _held("review-1"),
+            "next": _task_from(parent, "t-2"),
+            "user": ChatMessage(role="user", content="between us"),
+            "refused": ChatMessage(
+                role="assistant", content="No credits", metadata=_refusal(_TREE)
+            ),
+        }
+        thread.messages = [_task_from(parent, "t-1")]
+        if busy == "queued":
+            thread.chat_status = "queued"
+
+        async def ends_so(**_):
+            done = thread.model_copy(
+                update={"messages": [*thread.messages], "chat_status": "idle"}
+            )
+            for row in came:
+                if row == "error":
+                    append_error_marker(done, "The model is down", retryable=False)
+                else:
+                    done.messages.append(rows[row])
+            mock_sessions[:] = [done]
+            reason = "No credits" if ends == "refused" else ""
+            return ends, SessionResult(response_text="Streamed", refusal=reason)
+
+        polled = await _poll(
+            parent,
+            thread,
+            monkeypatch,
+            registered=_running(since=_ASKED_AT) if busy == "running" else None,
+            wait=ends_so,
+            task_id="t-1",
+        )
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.task_id) == (status, "t-1")
+        assert told in (polled.response or polled.message or "")
+        assert "Streamed" not in polled.model_dump_json()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "after, task_id",
+        [
+            ("nothing", ""),
+            ("nothing", "t-1"),
+            ("the user", ""),
+            ("the user", "t-1"),
+            # Without a name it waits for that turn.
+            ("a turn that runs", "t-1"),
+        ],
+    )
+    async def test_half_an_answer_without_a_marker_is_not_given(
+        self, after, task_id, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """The chat's next turn began before the marker could be saved."""
+        parent, thread = await _delegate(mock_sessions)
+        thread.messages = [_task_from(parent, "t-1"), _half()]
+        if after == "the user":
+            thread.messages += [
+                ChatMessage(role="user", content="between us"),
+                ChatMessage(role="assistant", content="Private"),
+            ]
+
+        polled = await _poll(
+            parent,
+            thread,
+            monkeypatch,
+            registered=(
+                _running(since=_ASKED_AT + timedelta(minutes=1))
+                if after == "a turn that runs"
+                else None
+            ),
+            task_id=task_id,
+        )
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("error", None)
+        assert "Half an answer" not in polled.model_dump_json()
+
+    @pytest.mark.asyncio
+    async def test_a_named_task_is_answered_when_the_saved_chat_cannot_be_read(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent, thread = await _delegate(mock_sessions)
+        thread.chat_status = "queued"
+        thread.messages = [
+            _task_from(parent, "t-1"),
+            ChatMessage(role="assistant", content="The first answer"),
+        ]
+        read = AsyncMock(side_effect=RuntimeError("db down"))
+        monkeypatch.setattr(delegated_answer, "get_saved_chat_session", read)
+
+        polled = await _poll(parent, thread, monkeypatch, task_id="t-1")
+
+        read.assert_awaited_once()
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("completed", "The first answer")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("wait_if_running", [0, 30])
+    @pytest.mark.parametrize("ends", ["on a card", "refused"])
+    @pytest.mark.parametrize("task_id", ["", "t-1"])
+    async def test_a_look_waits_for_no_save(
+        self,
+        task_id,
+        ends,
+        wait_if_running,
+        roster,
+        mock_turn,
+        mock_sessions,
+        monkeypatch,
+    ):
+        parent, thread = await _delegate(mock_sessions)
+        thread.messages = [_task_from(parent, "t-1")]
+        if ends == "on a card":
+            thread.messages.append(_held("review-1"))
+        else:
+            thread.chat_status = "queued"
+
+        async def refused(**_):
+            return "refused", SessionResult(refusal="No credits")
+
+        read = AsyncMock(return_value=thread)
+        monkeypatch.setattr(delegated_answer, "get_saved_chat_session", read)
+
+        await _poll(
+            parent,
+            thread,
+            monkeypatch,
+            wait=refused,
+            wait_if_running=wait_if_running,
+            task_id=task_id,
+        )
+
+        for call in read.await_args_list:
+            assert call.kwargs == {"wait_for_save": wait_if_running > 0}
+        assert read.await_count or not (task_id or ends == "on a card")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ends", ["failed", "refused"])
+    @pytest.mark.parametrize("arrives", [False, True])
+    async def test_a_task_not_in_the_chat_yet_is_told_only_of_its_own_end(
+        self, arrives, ends, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent, thread = await _delegate(mock_sessions)
+        thread.chat_status = "queued"
+        thread.messages = [
+            _task_from(parent, "t-1"),
+            ChatMessage(role="assistant", content="The first answer"),
+        ]
+        note = ChatMessage(
+            role="assistant", content="No credits", metadata=_refusal(_TREE)
+        )
+
+        async def ends_so(**_):
+            given = [_task_from(parent, "t-2")] if arrives else []
+            done = thread.model_copy(
+                update={
+                    "messages": [*thread.messages, *given],
+                    "chat_status": "idle",
+                }
+            )
+            if ends == "failed":
+                append_error_marker(done, "The model is down", retryable=False)
+            else:
+                done.messages.append(note)
+            mock_sessions[:] = [done]
+            return ends, SessionResult(
+                refusal="No credits" if ends == "refused" else ""
+            )
+
+        polled = await _poll(parent, thread, monkeypatch, wait=ends_so, task_id="t-2")
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("error", None)
+        own = "No credits" if ends == "refused" else "Bea failed."
+        assert (own if arrives else "couldn't be read") in (polled.message or "")
+        assert (own in (polled.message or "")) == arrives
+
+    @pytest.mark.asyncio
+    async def test_a_look_at_the_queue_tells_that_the_newest_task_was_refused(
+        self, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """Without a name and a wait, though the one before it has an answer."""
+        parent, thread = await _delegate(mock_sessions)
+        thread.chat_status = "queued"
+        thread.messages = [
+            _task_from(parent, "t-1"),
+            ChatMessage(role="assistant", content="The first answer"),
+        ]
+
+        async def refused(**_):
+            return "refused", SessionResult(refusal="No credits")
+
+        polled = await _poll(
+            parent, thread, monkeypatch, wait=refused, wait_if_running=0
+        )
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.message) == ("error", "No credits")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("chat_status", ["idle", "queued"])
+    async def test_a_task_overtaken_by_the_next_one_says_so(
+        self, chat_status, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent, thread = await _delegate(mock_sessions)
+        thread.chat_status = chat_status
+        thread.messages = [
+            _task_from(parent, "t-1"),
+            _held("review-1"),
+            _task_from(parent, "t-2"),
+            ChatMessage(role="assistant", content="The second answer"),
+        ]
+
+        polled = await _poll(parent, thread, monkeypatch, task_id="t-1")
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("error", None)
+        assert "next task was given" in (polled.message or "")
+        assert "second answer" not in polled.model_dump_json()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("busy", [False, True])
+    @pytest.mark.parametrize(
+        "first, told",
+        [
+            pytest.param(0, "couldn't be read", id="all of the thread is loaded"),
+            pytest.param(400, "may still be running", id="it can be further back"),
+        ],
+    )
+    async def test_a_name_that_is_not_there_gives_no_other_tasks_answer(
+        self, first, told, busy, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent, thread = await _delegate(mock_sessions)
+        rows = [
+            _task_from(parent, "t-1"),
+            ChatMessage(role="assistant", content="The first answer"),
+        ]
+        thread.messages = [
+            row.model_copy(update={"sequence": first + index})
+            for index, row in enumerate(rows)
+        ]
+
+        async def ends(**_):
+            return "completed", SessionResult(response_text="Streamed")
+
+        polled = await _poll(
+            parent,
+            thread,
+            monkeypatch,
+            registered=(
+                MagicMock(status="running", tool_call_id="any") if busy else None
+            ),
+            wait=ends,
+            task_id="t-9",
+        )
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert (polled.status, polled.response) == ("error", None)
+        assert told in (polled.message or "")
+        assert "first answer" not in polled.model_dump_json()
+        assert "Streamed" not in polled.model_dump_json()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("busy", ["running", "queued"])
+    @pytest.mark.parametrize("wait_if_running", [0, 30])
+    async def test_a_poll_without_a_name_reads_the_saved_chat_only_to_wait(
+        self, wait_if_running, busy, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent, thread = await _delegate(mock_sessions)
+        thread.messages = [
+            _task_from(parent, "t-1"),
+            ChatMessage(role="assistant", content="The first answer"),
+        ]
+        if busy == "queued":
+            thread.chat_status = "queued"
+        read = AsyncMock(return_value=thread)
+        monkeypatch.setattr(delegated_answer, "get_saved_chat_session", read)
+
+        async def ends(**_):
+            return "running", SessionResult()
+
+        polled = await _poll(
+            parent,
+            thread,
+            monkeypatch,
+            registered=_running(since=_ASKED_AT) if busy == "running" else None,
+            wait=ends,
+            wait_if_running=wait_if_running,
+        )
+
+        assert isinstance(polled, SubSessionStatusResponse)
+        assert polled.status == "running"
+        assert read.await_count == (1 if wait_if_running else 0)
+
+
+def _id_of(name: str) -> str:
+    return f"id-{name.partition('.')[0]}"
+
+
+def _half() -> ChatMessage:
+    """What a turn had written when it broke off, as the engines save it."""
+    row = ChatMessage(role="assistant", content="Half an answer", created_at=_ASKED_AT)
+    note_broke_off([row])
+    return row
+
+
+def _listing(*names: str) -> AsyncMock:
+    """The files of the thread, whatever the time asked for."""
+    return AsyncMock(
+        return_value=[
+            WorkspaceFileInfoData(
+                file_id=_id_of(name),
+                name=name,
+                path=f"/sessions/thread/{name}",
+                mime_type="",
+                size_bytes=3,
+            )
+            for name in names
+        ]
+    )
+
+
 _POLL = "backend.copilot.tools.get_sub_session_result"
 _ASKED_AT = datetime(2026, 12, 22, tzinfo=UTC)
 
@@ -1141,12 +1867,12 @@ def _written(name: str) -> list[ChatMessage]:
     }
     output = WorkspaceWriteResponse(
         message="Written",
-        file_id=f"id-{name}",
+        file_id=_id_of(name),
         name=name,
         path=f"/sessions/thread/{name}",
         mime_type="text/markdown",
         size_bytes=3,
-        download_url=f"workspace://id-{name}",
+        download_url=f"workspace://{_id_of(name)}",
     )
     return [
         ChatMessage(role="assistant", content="", tool_calls=[call]),
@@ -1210,6 +1936,10 @@ def _task_from(parent: MagicMock, name: str | bool = True) -> ChatMessage:
     )
 
 
+def _running(*, since: datetime) -> MagicMock:
+    return MagicMock(status="running", tool_call_id="any", created_at=since)
+
+
 async def _poll(
     parent: MagicMock,
     thread: ChatSession,
@@ -1220,6 +1950,7 @@ async def _poll(
     files_are_listed: bool = True,
     listed: AsyncMock | None = None,
     wait_if_running: int = 30,
+    task_id: str = "",
 ) -> ToolResponseBase:
     waiter = AsyncMock(side_effect=wait or AssertionError("waited"))
     monkeypatch.setattr(f"{_POLL}.wait_for_session_result", waiter)
@@ -1237,6 +1968,7 @@ async def _poll(
         session=parent,
         sub_session_id=thread.session_id,
         wait_if_running=wait_if_running,
+        task_id=task_id,
     )
 
 
@@ -2365,8 +3097,8 @@ class TestASendThatFailed:
         )
         return deleted
 
-    async def _delegate(self, **kwargs):
-        await DelegateToExpertTool()._execute(
+    async def _delegate(self, **kwargs) -> ToolResponseBase:
+        return await DelegateToExpertTool()._execute(
             user_id="alice",
             session=_session(session_id="s1"),
             expert_id="expert-b",
@@ -2386,9 +3118,35 @@ class TestASendThatFailed:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
+        "breaks",
+        [
+            "_caller_name",
+            "_handoff_message",
+            "get_current_permissions",
+            "get_current_envelope",
+            "sent_from_metadata",
+        ],
+    )
+    async def test_what_fails_before_the_send_is_not_unconfirmed(
+        self, breaks, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """Otto may simply hand it over again."""
+        monkeypatch.setattr(
+            delegate_to_expert, breaks, Mock(side_effect=RuntimeError("db down"))
+        )
+        deleted = AsyncMock()
+        monkeypatch.setattr(delegate_to_expert, "delete_chat_session", deleted)
+
+        with pytest.raises(TurnNotDispatched, match="db down"):
+            await self._delegate()
+
+        mock_turn.assert_not_awaited()
+        deleted.assert_awaited_once_with(mock_sessions[0].session_id, "alice")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
         "error",
         [
-            pytest.param(asyncio.CancelledError(), id="stopped-mid-send"),
             pytest.param(TurnPublishUnconfirmed("confirm lost"), id="publish"),
             pytest.param(RuntimeError("unknown"), id="unknown"),
         ],
@@ -2396,8 +3154,84 @@ class TestASendThatFailed:
     async def test_a_thread_the_task_may_have_reached_is_kept(
         self, roster, mock_sessions, monkeypatch, error
     ):
+        """And Otto is told how to ask what became of the task."""
         deleted = self._failed_send(monkeypatch, error)
-        with pytest.raises(type(error)):
+
+        told = await self._delegate()
+
+        [thread] = mock_sessions
+        deleted.assert_not_awaited()
+        assert isinstance(told, SubSessionStatusResponse)
+        assert (told.status, told.sub_session_id) == ("unconfirmed", thread.session_id)
+        turn = delegate_to_expert.run_copilot_turn_via_queue
+        assert isinstance(turn, AsyncMock) and turn.await_args
+        assert (
+            told.task_id
+            == turn.await_args.kwargs["message_metadata"][DELEGATED_TASK_KEY]
+        )
+        asks = f"(sub_session_id: {thread.session_id}, task_id: {told.task_id})"
+        assert asks in (told.message or "")
+        assert told.expert and told.expert.id == "expert-b"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("breaks", ["answer_after_waiting", "still_reaches"])
+    async def test_an_answer_that_cannot_be_read_is_no_unconfirmed_send(
+        self, breaks, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent, thread = await _delegate(mock_sessions)
+
+        async def runs(**turn):
+            thread.messages = [
+                _handed(turn),
+                ChatMessage(role="assistant", content="The answer"),
+            ]
+            return "completed", SessionResult()
+
+        monkeypatch.setattr(
+            delegate_to_expert, breaks, AsyncMock(side_effect=RuntimeError("db down"))
+        )
+        told = await _delegate_again(parent, thread, mock_turn, runs)
+
+        assert isinstance(told, SubSessionStatusResponse)
+        assert (told.status, told.response) == ("error", None)
+        assert told.sub_session_id == thread.session_id and told.task_id
+        assert (told.message or "").startswith("The task was sent, but Bea's answer")
+        asks = f"(sub_session_id: {thread.session_id}, task_id: {told.task_id})"
+        assert asks in (told.message or "")
+        assert "The answer" not in told.model_dump_json()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("asked", ["waited for", "polled"])
+    async def test_an_answer_is_given_when_its_files_cannot_be_looked_up(
+        self, asked, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        """And without any: the file its call once wrote can be gone."""
+        parent, thread = await _delegate(mock_sessions)
+        broken = AsyncMock(side_effect=RuntimeError("db down"))
+
+        async def runs(**turn):
+            thread.messages = [
+                _handed(turn),
+                *_written("report.md"),
+                ChatMessage(role="assistant", content="The answer"),
+            ]
+            return "completed", SessionResult()
+
+        monkeypatch.setattr(delegated_answer, "list_sub_workspace_files", broken)
+        told = await _delegate_again(parent, thread, mock_turn, runs)
+        if asked == "polled":
+            told = await _poll(parent, thread, monkeypatch, listed=broken)
+
+        assert isinstance(told, SubSessionStatusResponse)
+        assert (told.status, told.response) == ("completed", "The answer")
+        assert not told.sub_workspace_files
+
+    @pytest.mark.asyncio
+    async def test_a_thread_is_kept_when_the_user_stops_the_send(
+        self, roster, mock_sessions, monkeypatch
+    ):
+        deleted = self._failed_send(monkeypatch, asyncio.CancelledError())
+        with pytest.raises(asyncio.CancelledError):
             await self._delegate()
         assert len(mock_sessions) == 1
         deleted.assert_not_awaited()

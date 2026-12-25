@@ -24,6 +24,7 @@ from backend.copilot.llm_attribution import set_turn_trace_id
 from backend.copilot.model import ChatSession
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.copilot.tools import TOOL_REGISTRY
+from backend.copilot.tools._test_data import mock_session
 from backend.copilot.tools.base import (
     _DIGEST_PREVIEW_CHARS,
     _DIGEST_THRESHOLD,
@@ -196,7 +197,7 @@ class TestBaseToolExecuteLargeOutput:
     async def test_small_output_not_persisted(self):
         """Outputs under the threshold go through without persistence."""
         tool = _HugeOutputTool(output_size=100)
-        session = MagicMock()
+        session = mock_session()
         session.session_id = "s-1"
 
         with patch(
@@ -220,7 +221,7 @@ def _scope_seen_by(tool, monkeypatch) -> tuple[list[dict[str, str]], MagicMock]:
         return await original(*args, **kwargs)
 
     tool._execute = execute
-    session = MagicMock(
+    session = mock_session(
         session_id="session-1",
         organization_id="org-1",
         team_id="team-1",
@@ -236,7 +237,7 @@ class TestBaseToolAuthorization:
     async def test_anonymous_call_returns_login_without_executing(self):
         tool = _AuthenticatedTool(output_size=100)
         tool._execute = AsyncMock()
-        session = MagicMock(session_id="session-1")
+        session = mock_session(session_id="session-1")
 
         result = await tool.execute(None, session, "call-1")
 
@@ -248,7 +249,7 @@ class TestBaseToolAuthorization:
     async def test_live_role_downgrade_blocks_tool(self, monkeypatch):
         tool = _AuthenticatedTool(output_size=100)
         tool._execute = AsyncMock()
-        session = MagicMock(
+        session = mock_session(
             session_id="session-1",
             organization_id="org-1",
             team_id="team-1",
@@ -321,7 +322,7 @@ class TestBaseToolAuthorization:
     async def test_additional_access_denial_blocks_tool(self, monkeypatch):
         tool = _MultiAccessTool(output_size=100)
         tool._execute = AsyncMock()
-        session = MagicMock(
+        session = mock_session(
             session_id="session-1",
             organization_id="org-1",
             team_id="team-1",
@@ -350,7 +351,7 @@ class TestBaseToolAuthorization:
         """The check before a tool is its guards' own first check, not a
         second one ahead of it."""
         tool = _MultiAccessTool(output_size=100)
-        session = MagicMock(
+        session = mock_session(
             session_id="session-1",
             organization_id="org-1",
             team_id="team-1",
@@ -378,7 +379,7 @@ class TestBaseToolAuthorization:
         that access couldn't be confirmed, not the transport error."""
         tool = _AuthenticatedTool(output_size=100)
         tool._execute = AsyncMock()
-        session = MagicMock(
+        session = mock_session(
             session_id="session-1",
             organization_id="org-1",
             team_id="team-1",
@@ -401,7 +402,7 @@ class TestBaseToolAuthorization:
         change. Each of its accesses is checked again every second instead,
         and the first one gone stops the tool."""
         tool = _MultiAccessTool(output_size=100)
-        session = MagicMock(
+        session = mock_session(
             session_id="session-1",
             organization_id="org-1",
             team_id="team-1",
@@ -438,7 +439,7 @@ class TestBaseToolAuthorization:
     async def test_large_output_persisted(self):
         """Outputs over the threshold trigger persistence + preview."""
         tool = _HugeOutputTool(output_size=_LARGE_OUTPUT_THRESHOLD + 10_000)
-        session = MagicMock()
+        session = mock_session()
         session.session_id = "s-1"
         session.external_caller = False
 
@@ -461,7 +462,7 @@ class TestBaseToolAuthorization:
         bash_exec can't open (SECRT-3181). The workspace copy has to come
         first, and the preview the model gets has to stay under that line."""
         tool = _HugeOutputTool(output_size=size)
-        session = MagicMock()
+        session = mock_session()
         session.session_id = "s-1"
         session.external_caller = False
         manager = AsyncMock()
@@ -480,7 +481,7 @@ class TestBaseToolAuthorization:
         """An MCP client can't follow a preview to its copy; each one was a
         scanned write into the caller's workspace, counted against its quota."""
         tool = _HugeOutputTool(output_size=size)
-        session = MagicMock()
+        session = mock_session()
         session.session_id = "s-1"
         session.external_caller = True
 
@@ -519,7 +520,7 @@ class TestBaseToolAuthorization:
         )
         reader.read_file_head_by_id = AsyncMock(side_effect=lambda _id, n: raw[:n])
         writer = AsyncMock()
-        session = MagicMock(
+        session = mock_session(
             session_id="s-1", external_caller=False, organization_id=None, team_id=None
         )
         db_patch, mgr_patch = _workspace_patches(writer)
@@ -544,7 +545,7 @@ class TestBaseToolAuthorization:
     async def test_no_persistence_without_user_id(self):
         """Anonymous users skip persistence (no workspace)."""
         tool = _HugeOutputTool(output_size=_LARGE_OUTPUT_THRESHOLD + 10_000)
-        session = MagicMock()
+        session = mock_session()
         session.session_id = "s-1"
 
         # user_id=None → should not attempt persistence
@@ -678,7 +679,7 @@ async def _execute_with_flag(tool, flag_on: bool, manager=None):
     """The digest used to sit behind a feature flag; it is now always on, so
     ``flag_on`` is kept only so the call sites read as before."""
     assert flag_on
-    session = MagicMock()
+    session = mock_session()
     session.session_id = "s-1"
     session.external_caller = False
     session.organization_id = session.team_id = None
@@ -1030,7 +1031,7 @@ class TestEnvelopeEnforcement:
                 raise AssertionError("_execute must not run for a denied tool")
 
         tool = _Spy()
-        session = MagicMock(session_id="s1")
+        session = mock_session(session_id="s1")
         set_execution_context(
             "u1",
             None,
@@ -1084,7 +1085,7 @@ class TestEnvelopeEnforcement:
             ),
         )
         try:
-            await tool.execute("u1", MagicMock(session_id="s1"), "call-2")
+            await tool.execute("u1", mock_session(session_id="s1"), "call-2")
         finally:
             set_execution_context(None, None, envelope=None)
         assert tool.ran is True
@@ -1259,7 +1260,7 @@ class TestGateEnforcement:
                 ),
             ),
         ):
-            result = await tool.execute("u1", MagicMock(session_id="s1"), "call-1")
+            result = await tool.execute("u1", mock_session(session_id="s1"), "call-1")
 
         assert result.success is False
         assert tool.ran is False, "the gated tool's body executed anyway"
@@ -1282,7 +1283,9 @@ class TestGateEnforcement:
         )
         try:
             with patch("backend.copilot.gate.check_action", new=check):
-                result = await tool.execute("u1", MagicMock(session_id="s1"), "call-2")
+                result = await tool.execute(
+                    "u1", mock_session(session_id="s1"), "call-2"
+                )
         finally:
             set_execution_context(None, None, envelope=None)
 
@@ -1296,7 +1299,7 @@ class TestGateEnforcement:
         tool = self._spy_tool()
         crash = AsyncMock(side_effect=RuntimeError("gate down"))
         with patch("backend.copilot.gate.check_action", new=crash):
-            result = await tool.execute("u1", MagicMock(session_id="s1"), "call-3")
+            result = await tool.execute("u1", mock_session(session_id="s1"), "call-3")
 
         assert result.success is False
         assert tool.ran is False
@@ -1360,7 +1363,7 @@ class TestTrialReads:
                 seen.append(await shared_trial_read(user_id, read))
                 return await super()._execute(user_id, session, **kwargs)
 
-        session = MagicMock()
+        session = mock_session()
         session.session_id = "s-1"
         with trial_reads_shared():
             assert await shared_trial_read("user-1", read) is at_the_start
@@ -1389,7 +1392,7 @@ class TestTrialReads:
                 seen.append(await get_ready_usage_state(user_id))
                 return await super()._execute(user_id, session, **kwargs)
 
-        session = MagicMock()
+        session = mock_session()
         session.session_id = "s-1"
         with (
             patch(
@@ -1449,7 +1452,7 @@ class TestPostHogToolSpans:
         )
 
         await tool.execute(
-            "u1", MagicMock(session_id="s1"), "call-1", query=email_subject
+            "u1", mock_session(session_id="s1"), "call-1", query=email_subject
         )
 
         capture.assert_called_once()
@@ -1481,7 +1484,7 @@ class TestPostHogToolSpans:
             ErrorResponse(message="no such label", error=error, session_id="s1")
         )
 
-        await tool.execute("u1", MagicMock(session_id="s1"), "call-1")
+        await tool.execute("u1", mock_session(session_id="s1"), "call-1")
 
         properties = capture.call_args.args[2]
         assert properties["$ai_is_error"] is True
@@ -1494,10 +1497,11 @@ class TestPostHogToolSpans:
     ):
         store = MagicMock()
         store.get_store_agents = AsyncMock(side_effect=DatabaseError("invoice_2026"))
+        chat = mock_session(session_id="s1", expert_id=None)
 
         with patch("backend.copilot.tools.agent_search.store_db", return_value=store):
             result = await TOOL_REGISTRY["find_agent"].execute(
-                "u1", MagicMock(session_id="s1", expert_id=None), "call-1", query="q"
+                "u1", chat, "call-1", query="q"
             )
 
         assert "invoice_2026" in result.output
@@ -1511,7 +1515,7 @@ class TestPostHogToolSpans:
         tool = self._tool(ToolResponseBase(type=ResponseType.NO_RESULTS, message=""))
 
         with patch("backend.copilot.tools.base.gate_denied", return_value=True):
-            result = await tool.execute("u1", MagicMock(session_id="s1"), "call-1")
+            result = await tool.execute("u1", mock_session(session_id="s1"), "call-1")
 
         assert result.success is False
         properties = capture.call_args.args[2]
@@ -1523,7 +1527,7 @@ class TestPostHogToolSpans:
         """An approval card is the user's decision to make, not the tool
         failing, so it must not count against the tool."""
         tool = self._tool(ToolResponseBase(type=ResponseType.NO_RESULTS, message=""))
-        session = MagicMock(session_id="s1")
+        session = mock_session(session_id="s1")
         refusal = tool._refusal("call-1", session, "Needs your approval")
         with patch.object(tool, "_gate", new=AsyncMock(return_value=(refusal, False))):
             result = await tool.execute("u1", session, "call-1")
@@ -1539,7 +1543,7 @@ class TestPostHogToolSpans:
         with patch.object(
             type(tool), "requires_auth", new_callable=lambda: property(lambda _: True)
         ):
-            result = await tool.execute(None, MagicMock(session_id="s1"), "call-1")
+            result = await tool.execute(None, mock_session(session_id="s1"), "call-1")
 
         assert result.success is False
         properties = capture.call_args.args[2]
@@ -1551,7 +1555,7 @@ class TestPostHogToolSpans:
     ):
         tool = self._tool(error=True)
 
-        result = await tool.execute("u1", MagicMock(session_id="s1"), "call-1")
+        result = await tool.execute("u1", mock_session(session_id="s1"), "call-1")
 
         assert result.success is False
         properties = capture.call_args.args[2]
@@ -1646,7 +1650,7 @@ class TestGateTracesOfGoogleCalls:
             patch("backend.copilot.tools.base._record_activity", new=recorded),
         ):
             await self._block_tool(provider, raises=fails == "running").execute(
-                "u1", MagicMock(session_id="s1"), "call-1", id=block.id
+                "u1", mock_session(session_id="s1"), "call-1", id=block.id
             )
 
         def expected(redacted: bool) -> dict[str, str]:
@@ -1685,7 +1689,7 @@ class TestGateTracesOfGoogleCalls:
                 patch("backend.copilot.tools.base._record_activity", new=AsyncMock()),
             ):
                 await self._block_tool("google").execute(
-                    "u1", MagicMock(session_id="s1"), "call-1"
+                    "u1", mock_session(session_id="s1"), "call-1"
                 )
         finally:
             model_view.reset(token)
@@ -1722,7 +1726,7 @@ async def test_each_tool_activity_event_is_keyed_by_an_id_of_its_own():
             category="FILE", event_type="file.created", title="notes.txt"
         )
     )
-    session = MagicMock(session_id="s1", expert_id=None, organization_id=None)
+    session = mock_session(session_id="s1", expert_id=None, organization_id=None)
 
     with patch("backend.copilot.tools.base.activity_event_db", return_value=database):
         for _ in range(2):

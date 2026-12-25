@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   useGetV2GetPendingReviews,
   useGetV2GetPendingReviewsForChatSession,
@@ -6,6 +7,7 @@ import {
   getGetV2GetPendingReviewsQueryKey,
   getGetV2GetPendingReviewsForExecutionQueryKey,
 } from "@/app/api/__generated__/endpoints/executions/executions";
+import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { okData } from "@/app/api/helpers";
 import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import {
@@ -89,12 +91,28 @@ export function usePendingReviewsForChatSession(
     },
     request: getTenantRequestInit(organizationId, teamId),
   });
+  const pendingReviews = useLastListed(chatSessionId, okData(query.data));
 
   return {
-    pendingReviews: okData(query.data) || [],
+    pendingReviews,
     isLoading: query.isLoading,
     isFetching: query.isFetching,
     error: query.error,
     refetch: query.refetch,
   };
+}
+
+// The chat's cards as the server last listed them. The page learns a chat's
+// organization and team after its id and reads the list under each; a list
+// still loading, or one that couldn't be read, doesn't say a card is answered.
+function useLastListed(
+  chatSessionId: string,
+  listed: PendingHumanReviewModel[] | undefined,
+) {
+  const [last, setLast] = useState({ chatSessionId, reviews: listed });
+  if (listed && listed !== last.reviews) {
+    setLast({ chatSessionId, reviews: listed });
+  }
+  const kept = last.chatSessionId === chatSessionId ? last.reviews : undefined;
+  return listed ?? kept ?? [];
 }

@@ -14,7 +14,7 @@ import pytest_mock
 from fastapi import HTTPException
 
 from backend.api.features.experts import experts_db, team_experts
-from backend.copilot.chats import start
+from backend.copilot.chats import start, team_expert
 from backend.copilot.chats.models import (
     ChatCaller,
     ChatRoute,
@@ -73,8 +73,8 @@ class _World:
                 )
             ),
         )
-        self.team_refusal = mocker.patch.object(
-            team_experts, "chat_refusal", new=AsyncMock(return_value=None)
+        self.team_expert = mocker.patch.object(
+            team_experts, "team_expert_for_chat", new=AsyncMock(return_value=None)
         )
         self.plan = mocker.patch.object(start, "admit_chat_turn", new=AsyncMock())
         self.codex_plan = mocker.patch.object(
@@ -241,7 +241,9 @@ async def test_a_chat_with_a_teams_expert_says_why_it_cannot_be_made(
     world: _World,
 ) -> None:
     world.expert.return_value = None
-    world.team_refusal.return_value = "Ada belongs to a team."
+    world.team_expert.side_effect = team_experts.TeamExpertChatRefused(
+        "Ada belongs to a team."
+    )
 
     with pytest.raises(HTTPException) as refused:
         await start.start_chat(CALLER, NewChat(expert_id="expert-1"), FIRST)
@@ -250,9 +252,54 @@ async def test_a_chat_with_a_teams_expert_says_why_it_cannot_be_made(
         409,
         "Ada belongs to a team.",
     )
-    world.team_refusal.assert_awaited_once_with(USER_ID, "expert-1")
+    world.team_expert.assert_awaited_once_with(USER_ID, "expert-1")
     world.create.assert_not_awaited()
     world.send.assert_not_awaited()
+
+
+async def test_a_teams_expert_runs_on_the_platforms_model_in_its_organization(
+    world: _World, mocker: pytest_mock.MockerFixture
+) -> None:
+    """Never on the caller's own sign-in, though that is their default, nor
+    looser than the team's managers allow."""
+    world.transports.return_value = [_transport("codex", "cred-codex", default=True)]
+    world.expert.return_value = None
+    world.team_expert.return_value = SimpleNamespace(
+        expert_id="expert-1", organization_id="expert-org"
+    )
+    mocker.patch.object(team_expert, "is_deployment_chat_available", return_value=True)
+    mocker.patch.object(
+        team_expert.team_expert_chats,
+        "team_expert_autopilot_mode",
+        new=AsyncMock(return_value="ask_first"),
+    )
+    mine = ChatRoute(auth_provider="codex", credential_id="cred-codex")
+    for new, reason in (
+        (NewChat(expert_id="expert-1", route=mine), team_expert.MODEL_IS_FIXED),
+        (
+            NewChat(expert_id="expert-1", autopilot_mode="auto"),
+            team_expert.MODE_IS_THE_LOOSEST,
+        ),
+    ):
+        with pytest.raises(HTTPException) as refused:
+            await start.start_chat(CALLER, new, FIRST)
+        assert (refused.value.status_code, refused.value.detail) == (409, reason)
+    world.create.assert_not_awaited()
+
+    await start.start_chat(CALLER, NewChat(expert_id="expert-1"), FIRST)
+
+    kwargs = world.create.await_args.kwargs
+    assert (kwargs["llm_auth_provider"], kwargs["llm_credential_id"]) == (
+        "platform",
+        None,
+    )
+    world.plan.assert_awaited_once_with(
+        USER_ID,
+        "expert-org",
+        route="platform",
+        action="start chats",
+        on_screen="org-1",
+    )
 
 
 async def test_a_chat_id_someone_else_holds_is_refused_and_nothing_is_sent(
