@@ -99,6 +99,8 @@ class Evaluator:
         case_sensitive = ground.get("case_sensitive", True)
         if not should_contain and not should_not_contain:
             raise ValueError("the challenge does not say what to look for")
+        if not content:
+            return 0.0  # The agent didn't write the files to check
 
         check_content = content if case_sensitive else content.lower()
 

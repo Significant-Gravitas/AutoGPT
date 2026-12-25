@@ -1,5 +1,6 @@
 """The benchmark passes a challenge only if the agent has solved it."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -64,6 +65,16 @@ def test_a_challenge_that_checks_nothing_fails(eval_type: str, tmp_path: Path) -
     assert result.error_message
 
 
+def test_a_missing_file_does_not_pass() -> None:
+    ground_truth = {"files": ["output.txt"], "should_not_contain": ["Goodbye"]}
+    challenge = CHALLENGES["WriteFile"].model_copy(
+        update={"ground_truth": ground_truth}
+    )
+
+    assert grade(challenge, **{"output.txt": "Hello"}).success
+    assert not grade(challenge).success
+
+
 @pytest.mark.parametrize(
     "report",
     [
@@ -81,19 +92,40 @@ def test_synthesize_info_accepts_reports_in_any_format(report: str) -> None:
     assert grade_report(report)
 
 
-def test_synthesize_info_needs_a_company_that_answers_to_a_trend() -> None:
-    assert CHALLENGES_DIR
-    given = CHALLENGES["SynthesizeInfo"].artifacts_dir / "artifacts_in"
-    companies, trends = (
-        (given / name).read_text() for name in ("companies.txt", "challenges.txt")
+@pytest.mark.parametrize(
+    "report",
+    [
+        "Hello",
+        "Tesla is a company that sells electric vehicles.",
+        "Ecolife Recycling makes eco-friendly packaging.",
+        "Air pollution in major cities keeps rising.",
+        "Zoom does nothing about air pollution.",
+    ],
+)
+def test_synthesize_info_needs_a_company_that_answers_to_a_trend(report: str) -> None:
+    assert not grade_report(report)
+
+
+@pytest.mark.parametrize(
+    "pattern, replacement",
+    [
+        ("$", "\nThis is my final report."),
+        (r"(?m)^\d\. ", "- "),
+        (r"(?m)^\d\. (.+?) - (.+)", r"| **\1** | \2 |"),
+        (r"\s+", " "),
+    ],
+    ids=["with an ending", "as another list", "as a table", "on one line"],
+)
+def test_synthesize_info_does_not_accept_a_copy_of_the_input(
+    pattern: str, replacement: str
+) -> None:
+    folder = CHALLENGES["SynthesizeInfo"].artifacts_dir / "artifacts_in"
+    copy = "\n".join(
+        (folder / name).read_text() for name in ("companies.txt", "challenges.txt")
     )
 
-    assert not grade_report("Hello")
-    assert not grade_report("Tesla is a company that sells electric vehicles.")
-    assert not grade_report("Air pollution in major cities keeps rising.")
-    assert not grade_report("Zoom does nothing about air pollution.")
-    assert not grade_report(f"{companies}\n{trends}")
-    assert not grade_report(f"{companies}\n{trends}\nThis is my final report.")
+    assert not grade_report(copy)
+    assert not grade_report(re.sub(pattern, replacement, copy))
 
 
 def test_challenges_from_users_are_not_loaded() -> None:

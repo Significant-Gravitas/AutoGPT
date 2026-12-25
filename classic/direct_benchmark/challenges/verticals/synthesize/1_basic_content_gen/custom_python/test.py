@@ -1,33 +1,42 @@
 """Check that the report connects a company to a challenge or trend it answers to."""
 
-from pathlib import Path
+# What companies.txt and challenges.txt say
+GIVEN = """
+Tesla - Electric vehicles, Solar panels, Energy storage
+Duolingo - Language learning platform
+Beyond Meat - Plant-based meat substitutes
+Zoom - Video conferencing software
+Ecolife Recycling - Biodegradable products, Eco-friendly packaging
+Rising levels of air pollution in major cities.
+The decline of linguistic diversity and death of minor languages.
+Increased demand for sustainable and eco-friendly products.
+The remote work revolution due to global pandemics.
+Growing concerns about meat consumption's environmental and ethical implications.
+"""
 
 # For each company, words from the challenges and trends that it answers to
 ANSWERS_TO = {
-    "tesla": ["pollution", "air quality", "sustainab"],
+    "tesla": ["pollution", "emission", "air quality", "sustainab"],
     "duolingo": ["linguistic", "language diversity", "minor language", "endangered"],
-    "beyond meat": ["meat consumption", "environmental", "ethical", "sustainab"],
+    "beyond meat": ["meat consumption", "environment", "ethical", "sustainab"],
     "zoom": ["remote", "pandemic", "work from home"],
-    "ecolife": ["sustainab", "eco-friendly"],
+    "ecolife": ["sustainab", "demand"],
 }
 
 
-def read_lines(name: str) -> list[str]:
-    path = Path(name)
-    if not path.exists():
-        return []
-    return [line.strip().lower() for line in path.read_text().splitlines()]
+def get_words(text: str) -> str:
+    """The words of a text, without punctuation, list markers and other markup."""
+    return " ".join("".join(c if c.isalnum() else " " for c in text.lower()).split())
 
 
 def test_report() -> None:
-    report = read_lines("output.txt")
-    assert report, "output.txt is missing or empty"
-
-    given = read_lines("companies.txt") + read_lines("challenges.txt")
-    own_words = " ".join(line for line in report if line not in given)
-    text = " ".join(report)
+    with open("output.txt") as file:
+        report = get_words(file.read())
+    own_words = report
+    for line in GIVEN.strip().splitlines():
+        own_words = own_words.replace(get_words(line), "")
     assert any(
-        company in text and any(trend in text for trend in trends)
+        company in report and any(trend in report for trend in trends)
         # One of the two can be a copied line, but copying both is not enough
         and any(name in own_words for name in (company, *trends))
         for company, trends in ANSWERS_TO.items()
