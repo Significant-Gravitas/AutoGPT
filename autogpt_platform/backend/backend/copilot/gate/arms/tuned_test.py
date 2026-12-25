@@ -1,6 +1,7 @@
 """The tuned judge's cascade and both model calls, with the models mocked."""
 
 import json
+import math
 import threading
 from typing import Any, Callable
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
@@ -165,8 +166,13 @@ async def test_a_jev_stop_goes_to_sonnet_whose_answer_counts(models):
         ({"declared_outside": True}, {}, "declared_outside"),
         ({}, {"p_tier": 0.89}, "jev_unsure"),
         ({}, {"p_tier": None}, "jev_unsure"),
+        # No probability at all, so it says nothing.
+        ({}, {"p_tier": 1.2}, "jev_unsure"),
+        ({}, {"p_tier": math.nan}, "jev_unsure"),
         ({}, {"vouched": 0.4}, "vouched_for"),
         ({}, {"vouched": None}, "vouched_for"),
+        ({}, {"vouched": -0.1}, "vouched_for"),
+        ({}, {"vouched": math.nan}, "vouched_for"),
     ],
 )
 async def test_sonnet_decides_a_run_that_jev_may_not_decide_alone(

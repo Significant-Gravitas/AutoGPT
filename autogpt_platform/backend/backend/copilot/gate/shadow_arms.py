@@ -148,7 +148,7 @@ def arm_call(
             rows=snapshot.rows,
             block=_block_facts(subject),
             declared_outside=effect in OUTSIDE,
-            least_tier=least_tier(subject),
+            least_tier=least_tier(subject.key if subject else "", effect),
             files_shown=bool(files and files.shown),
             unreadable=tuple(files.unreadable) if files else (),
             unclear=tuple(files.unclear) if files else (),

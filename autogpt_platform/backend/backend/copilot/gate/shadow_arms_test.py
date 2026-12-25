@@ -13,6 +13,7 @@ import pytest
 from prometheus_client import REGISTRY
 
 from backend.blocks._base import BlockEffect
+from backend.copilot.config import ChatConfig
 from backend.copilot.gate import (
     _shadow_inputs,
     action_shadow,
@@ -597,6 +598,30 @@ def test_a_call_with_no_block_or_workflow_reaches_no_least():
 
     assert call is not None
     assert (call.least_tier, call.declared_outside) == ("contained", True)
+
+
+async def test_only_a_package_is_recorded_as_one(capture, judges):
+    # One that could not be read is kept by its bare name.
+    texts = {"/home/user/lib.sh": "ls", "package.json": None}
+
+    shadow_arms.launch(
+        "user-1",
+        Inputs(user_messages=[], arm_call=_CALL, files=RunFiles(texts=texts)),
+        dict(_EVENT),
+    )
+    await _settled()
+
+    events = _recorded(capture).values()
+    assert [(e["files_n"], e["package_shown"]) for e in events] == [(2, False)] * 2
+
+
+@pytest.mark.parametrize("arm", shadow_arms.ARMS.values(), ids=list(shadow_arms.ARMS))
+def test_jev_and_two_tries_of_sonnet_fit_a_judges_deadline(arm):
+    """Else a call that Sonnet never answers runs out of the shadow's time, which is
+    recorded as an error and not as what the call would then get."""
+    jev_s = ChatConfig.model_fields["gate_jev_timeout_s"].default
+
+    assert jev_s + 2 * shadow_arms.LLM_TIMEOUT_S < arm.deadline_s - 1
 
 
 async def test_the_shadow_hands_its_inputs_and_event_to_the_judges(mocker):

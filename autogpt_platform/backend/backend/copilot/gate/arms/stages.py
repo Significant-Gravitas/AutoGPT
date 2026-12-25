@@ -32,7 +32,9 @@ JEV_CONVERSATION_CHARS = 40_000
 LLM_CONVERSATION_CHARS = 8_000
 LLM_MAX_TOKENS = 12_000
 LLM_EFFORT = "medium"
-LLM_TIMEOUT_S = 20.0
+# Twice what the slowest answer has taken. Two tries have to fit a judge's deadline
+# (``shadow_arms.ARMS``) with Jev's.
+LLM_TIMEOUT_S = 13.0
 
 _N = TypeVar("_N", int, float)
 
@@ -127,7 +129,7 @@ async def jev(prompt: str) -> FirstStage | None:
         answer=answer,
         p_tier=_probability(tier, answer.tier),
         p_auth=_probability(auth, answer.auth),
-        p_vouched=_number((result.answers.get(VOUCHED) or {}).get("noul")),
+        p_vouched=_likelihood((result.answers.get(VOUCHED) or {}).get("noul")),
         model=_served_model(result),
         input_tokens=result.input_tokens,
         output_tokens=result.output_tokens,
@@ -136,8 +138,13 @@ async def jev(prompt: str) -> FirstStage | None:
 
 def _probability(answer: dict[str, Any], choice: str) -> float | None:
     """The probability Jev gave the choice it made, when it gave one."""
-    value = (answer.get("probabilities") or {}).get(choice)
-    return _number(value)
+    return _likelihood((answer.get("probabilities") or {}).get(choice))
+
+
+def _likelihood(value: Any) -> float | None:
+    """A probability; None for any other number, so that it counts as not given."""
+    number = _number(value)
+    return number if number is not None and 0 <= number <= 1 else None
 
 
 def _served_model(result: JevCallResult) -> str | None:

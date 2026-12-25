@@ -7,7 +7,6 @@ import re
 
 from backend.blocks._base import BlockEffect
 from backend.copilot.gate.policy import Effect
-from backend.copilot.gate.subject import Subject
 
 from .table import Tier
 
@@ -82,13 +81,13 @@ def provenance(call: str, earlier: list[str], user_words: list[str]) -> list[str
     return facts
 
 
-def least_tier(subject: Subject | None) -> Tier:
+def least_tier(subject_key: str, effect: Effect) -> Tier:
     """The least a call reaches, by what its block declares, or the worst block of
     its workflow. Nothing for any other call: a browser tool is external whatever it
     clicks, and an MCP tool that nobody has mapped is without anyone having said so."""
-    if subject is None or not subject.key.startswith(("block:", "workflow:")):
+    if not subject_key.startswith(("block:", "workflow:")):
         return "contained"
-    return _LEAST_TIER.get(subject.effect, "contained")
+    return _LEAST_TIER.get(effect, "contained")
 
 
 def unreadable_fact(path: str) -> str:
