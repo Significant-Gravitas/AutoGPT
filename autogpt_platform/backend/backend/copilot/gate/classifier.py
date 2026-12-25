@@ -56,7 +56,8 @@ class Judgement(BaseModel):
     decided_by: DecidedBy | None = None
     first_stage: dict[str, float] | None = None
     # ``reason`` as a fixed code, for the shadow gate's events: allowed, asked,
-    # too_long, failed, files_unreadable, or the rubric question Jev flagged.
+    # too_long, failed, files_unreadable, script_unclear, or the rubric question
+    # Jev flagged.
     code: str = ""
     # Which stage failed and was passed over or fell back to an ask.
     judge_error: DecidedBy | None = None
