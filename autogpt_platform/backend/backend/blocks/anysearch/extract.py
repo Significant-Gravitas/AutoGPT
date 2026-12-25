@@ -52,9 +52,8 @@ class AnySearchExtractBlock(Block):
         @classmethod
         def _check_url(cls, value: str) -> str:
             message = "url must be an absolute http(s) URL with a host"
-            if value != value.strip() or any(
-                ord(char) < 0x20 or ord(char) == 0x7F for char in value
-            ):
+            value = value.strip()
+            if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
                 raise ValueError(message)
             try:
                 parsed = urlparse(value)

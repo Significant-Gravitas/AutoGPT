@@ -49,10 +49,11 @@ def test_team_experts_can_discover_the_public_catalog():
 
 
 @pytest.mark.asyncio
-async def test_domains_omits_empty_generation(monkeypatch):
+@pytest.mark.parametrize("generation", ["", None, {"bad": 1}, 42])
+async def test_domains_omits_missing_or_non_string_generation(monkeypatch, generation):
     async def handler(request):
         return web.json_response(
-            {"code": 0, "data": {"domains": [], "topology_generation": ""}}
+            {"code": 0, "data": {"domains": [], "topology_generation": generation}}
         )
 
     async with anysearch_server(monkeypatch, handler):

@@ -233,12 +233,15 @@ def result_from_dict(
         if prefix and isinstance(content, str) and content.startswith(prefix):
             end = content.find("\n")
             read_id = content[len(prefix) : None if end < 0 else end].strip() or None
+    published_at = r.get("published_at")
+    if not isinstance(published_at, str) or not published_at:
+        published_at = None
     return AnySearchResult(
         title=r.get("title") or "",
         url=r.get("url") or "",
         snippet=r.get("snippet") or "",
         content=content,
-        published_at=r.get("published_at"),
+        published_at=published_at,
         read_id=read_id,
     )
 

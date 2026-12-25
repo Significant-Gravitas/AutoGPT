@@ -190,6 +190,19 @@ def test_result_from_dict_defaults():
     assert r.content is None
 
 
+@pytest.mark.parametrize("published_at", ["", 42, {"when": "2026"}, ["2026"]])
+def test_result_from_dict_ignores_invalid_published_at(published_at):
+    r = result_from_dict({"url": "https://x.test", "published_at": published_at})
+    assert r.published_at is None
+
+
+def test_result_from_dict_keeps_published_at_string():
+    r = result_from_dict(
+        {"url": "https://x.test", "published_at": "2026-11-13T06:22:57Z"}
+    )
+    assert r.published_at == "2026-11-13T06:22:57Z"
+
+
 def test_result_from_dict_rejects_non_dict():
     with pytest.raises(ValueError, match="malformed result row"):
         result_from_dict(cast(dict[str, Any], "not-a-dict"))

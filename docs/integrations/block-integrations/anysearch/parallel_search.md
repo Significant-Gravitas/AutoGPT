@@ -23,7 +23,7 @@ Each query is its own `POST /v1/search`, so five successful queries can cost fiv
 
 Shared inputs (tag, params, `zone`, `language`, `format`, `max_results`) apply to every query. Leave `sub_domain` empty for a general search, or give any live-catalog tag without `domain`; when `domain` is set it must match the tag's prefix. Blank queries are rejected individually in place (valid ones still run; all-blank sends nothing), while shared-input mistakes stop the batch before anything is sent.
 
-For a two-step code read, run the code tag here with `"precision": "true"` and the JSON format, then select one query group, then one result inside it, and pass that result's `read_id` to a single Search block (same tag, non-empty query, only `read_id` in params). One shared `read_id` cannot be fanned out to several queries — read one result per second call. Nothing is read automatically.
+For a two-step code read, run the code tag here with `"precision": "true"` and the JSON format, then select one query group, then one result inside it, and pass that result's `read_id` to a single Search block (same tag, non-empty query, only `read_id` in params). One shared non-empty `read_id` cannot be fanned out to several queries — it fails validation before requests are sent; an empty/blank `read_id` under a code tag is also rejected. Nothing is read automatically.
 <!-- END MANUAL -->
 
 ### Inputs

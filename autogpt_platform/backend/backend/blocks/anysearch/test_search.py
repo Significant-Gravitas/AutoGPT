@@ -139,8 +139,7 @@ async def test_search_api_error_raises_block_error():
 
 @pytest.mark.asyncio
 async def test_search_unexpected_exception_propagates():
-    """The narrowed except no longer converts arbitrary exceptions to a
-    block error - an unexpected failure propagates as unknown."""
+    """Exceptions outside EXPECTED_ERRORS propagate as unknown failures."""
     block = AnySearchBlock()
     _mock_block(block, {"_search": _raise(RuntimeError("programmer bug"))})
 

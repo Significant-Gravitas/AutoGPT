@@ -84,11 +84,11 @@ For `code.doc`, `code.qa` and `code.snippet`:
 1. Search with a real query and `"precision": "true"` in `sub_domain_params`, using the JSON format. The result you want then carries a `read_id`.
 2. Choose one result and run this block again with the same tag, a non-empty `query` (e.g. `continue`), and `sub_domain_params` containing only that `read_id` — no `precision`.
 
-Wire the chosen `read_id` through the workflow (pick the item, build the params dictionary) instead of typing it. If the chosen result has no `read_id`, stop: nothing is read automatically, substituted, or retried as a plain search. Example (`code.qa`): query `FastAPI dependency injection` with `{"library": "fastapi/fastapi", "precision": "true"}` returns a result with `read_id` `github.com/fastapi/fastapi#issue:4681`; step two repeats the tag with query `continue` and `{"read_id": "github.com/fastapi/fastapi#issue:4681"}`.
+Wire the chosen `read_id` through the workflow (pick the item, build the params dictionary) instead of typing it. If the chosen result has no `read_id`, stop: nothing is read automatically, substituted, or retried as a plain search. A non-empty `read_id` on a non-code tag, or an empty/blank `read_id` under a code tag, fails validation before any request is sent. Example (`code.qa`): query `FastAPI dependency injection` with `{"library": "fastapi/fastapi", "precision": "true"}` returns a result with `read_id` `github.com/fastapi/fastapi#issue:4681`; step two repeats the tag with query `continue` and `{"read_id": "github.com/fastapi/fastapi#issue:4681"}`.
 
 ## Failures
 
-HTTP 401/403: key rejected. 402: quota used up. 429: rate-limited, retry later. 422 and 5xx/timeouts: processing or upstream failure. Error messages never echo credential material, and a failed key never falls back to anonymous.
+HTTP 401/403: key rejected. 402: quota used up. 429: rate-limited, retry later. 422 and 5xx/timeouts: processing or upstream failure. Expected AnySearch and HTTP error messages redact credential material; unexpected platform exceptions propagate unchanged. A failed key never falls back to anonymous.
 
 ## Zero-code alternative
 

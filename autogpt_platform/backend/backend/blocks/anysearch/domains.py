@@ -168,12 +168,12 @@ class AnySearchDomainsBlock(Block):
                     ) from e
         except EXPECTED_ERRORS as e:
             hint = (
-                " (upstream catalog error; a selected domain may have been " "removed)"
+                " (upstream catalog error; a selected domain may have been removed)"
                 if selected and isinstance(e, HTTPServerError)
                 else ""
             )
             raise BlockExecutionError(
-                message=f"Domains discovery failed: " f"{error_detail(e)}{hint}",
+                message=f"Domains discovery failed: {error_detail(e)}{hint}",
                 block_name=self.name,
                 block_id=self.id,
             ) from e
@@ -181,5 +181,6 @@ class AnySearchDomainsBlock(Block):
         yield "domains", domains
         yield "topology_version", topology_version
         yield "request_id", env.request_id
-        if generation := env.data.get("topology_generation"):
+        generation = env.data.get("topology_generation")
+        if isinstance(generation, str) and generation:
             yield "topology_generation", generation

@@ -51,9 +51,11 @@ def _normalize_saved_input(data: dict[str, Any]) -> dict[str, Any]:
     domains = data.get("domains")
     if isinstance(domains, list) and all(isinstance(name, str) for name in domains):
         normalized = []
+        seen: set[str] = set()
         for name in domains:
             current = _LEGACY_DOMAINS.get(name, name)
-            if current not in normalized:
+            if current not in seen:
+                seen.add(current)
                 normalized.append(current)
         if normalized != domains:
             updates["domains"] = normalized

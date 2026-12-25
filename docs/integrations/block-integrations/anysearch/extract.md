@@ -21,7 +21,7 @@ Extracts readable content from a single URL using AnySearch, optimized for LLM c
 <!-- MANUAL: how_it_works -->
 The block posts the single URL to `POST https://api.anysearch.com/v1/extract` and returns the page title plus body content as readable text. The returned content is untrusted web text; treat it as data, not instructions.
 
-Use a public HTTP or HTTPS URL. The block checks the scheme, host, port, surrounding whitespace and control characters, not whether the site is reachable. It sends only the URL, without cookies, rendering options or a format setting. The [REST reference](https://www.anysearch.com/docs/api-endpoints/v1-extract) lists HTML/XHTML, plain text, JSON, Markdown and PDF. The changelog also mentions XML, CSV, TSV, YAML and Wiki; these formats are not confirmed here.
+Use a public HTTP or HTTPS URL. The block strips surrounding whitespace, rejects control characters inside the URL, and checks the scheme, host and port, not whether the site is reachable. It sends only the stripped URL, without cookies, rendering options or a format setting. The [REST reference](https://www.anysearch.com/docs/api-endpoints/v1-extract) lists HTML/XHTML, plain text, JSON, Markdown and PDF. The changelog also mentions XML, CSV, TSV, YAML and Wiki; these formats are not confirmed here.
 
 The 16 KiB request limit applies to the JSON request, not the source document. The service allows 30 seconds to process it and returns up to 50,000 Unicode characters. Truncated HTML and plain text end with `...(content truncated)`. JSON and Markdown have no marker, so truncated JSON may not parse. The service does not document a PDF truncation marker. HTTP 422 indicates extraction failed. Keep the `request_id` when reporting failures.
 <!-- END MANUAL -->

@@ -135,11 +135,9 @@ async def test_extract_runs_anonymously_without_credentials():
         "ftp://example.com/file",
         "https://",
         "https://example.com:99999/bad-port",
-        " https://example.com",
-        "https://example.com ",
-        "https://example.com\n",
         "https://example.com/\x00",
         "https://example.com/\x7f",
+        "https://example.com/a\nb",
         "http://[::1",
     ],
 )
@@ -148,6 +146,24 @@ def test_extract_rejects_invalid_url(url):
         AnySearchExtractBlock.Input.model_validate(
             {"credentials": TEST_CREDENTIALS_INPUT, "url": url}
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw", [" https://agpt.co ", "https://agpt.co\n"])
+async def test_extract_strips_surrounding_whitespace(monkeypatch, raw):
+    received = []
+
+    async def handler(request):
+        received.append(await request.json())
+        return web.json_response(
+            _extract_response(url="https://agpt.co", title="t", content="c")
+        )
+
+    async with anysearch_server(monkeypatch, handler):
+        outputs = await _collect(AnySearchExtractBlock(), {"url": raw})
+
+    assert received == [{"url": "https://agpt.co"}]
+    assert outputs["url"] == "https://agpt.co"
 
 
 @pytest.mark.asyncio
