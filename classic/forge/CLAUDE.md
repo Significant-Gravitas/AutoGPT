@@ -99,8 +99,8 @@ def load_component_configs(self, json: str)  # Restore configs
 
 **Configuration (`BaseAgentConfiguration`):**
 ```python
-fast_llm: ModelName = "gpt-3.5-turbo-16k"
-smart_llm: ModelName = "gpt-4"
+fast_llm: ModelName = "gpt-6-luna"
+smart_llm: ModelName = "gpt-6.2-sol"
 big_brain: bool = True              # Use smart_llm
 cycle_budget: Optional[int] = 1     # Steps before approval needed
 send_token_limit: Optional[int]     # Prompt token budget
@@ -190,12 +190,10 @@ class MultiProvider:
 
 ```python
 # OpenAI
-OpenAIModelName.GPT3, GPT3_16k, GPT4, GPT4_32k, GPT4_TURBO, GPT4_O
+OpenAIModelName.GPT6_3_ASTRA, GPT6_2_SOL, GPT6_1_TERRA, GPT6_LUNA
 
 # Anthropic
-AnthropicModelName.CLAUDE3_OPUS, CLAUDE3_SONNET, CLAUDE3_HAIKU
-AnthropicModelName.CLAUDE3_5_SONNET, CLAUDE3_5_SONNET_v2, CLAUDE3_5_HAIKU
-AnthropicModelName.CLAUDE4_SONNET, CLAUDE4_OPUS, CLAUDE4_5_OPUS
+AnthropicModelName.CLAUDE_OPUS, CLAUDE_SONNET, CLAUDE_HAIKU  # the latest of each
 
 # Groq
 GroqModelName.LLAMA3_8B, LLAMA3_70B, MIXTRAL_8X7B

@@ -11,6 +11,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.data.model import SchemaField
 from backend.util.clients import get_database_manager_async_client
 
@@ -45,6 +46,8 @@ class AddToLibraryFromStoreBlock(Block):
     Block that adds an agent from the store to the user's library.
     This enables users to easily import agents from the marketplace into their personal collection.
     """
+
+    person_use = PersonUse.THEIR_ACCOUNT
 
     class Input(BlockSchemaInput):
         store_listing_version_id: str = SchemaField(
@@ -154,6 +157,8 @@ class ListLibraryAgentsBlock(Block):
     """
     Block that lists all agents in the user's library.
     """
+
+    person_use = PersonUse.THEIR_ACCOUNT
 
     class Input(BlockSchemaInput):
         search_query: str | None = SchemaField(

@@ -8,7 +8,12 @@ from pydantic import BaseModel
 from .table import Outcome
 
 Escalation = Literal[
-    "jev_stop", "jev_error", "jev_off", "jev_overflow", "files_unreadable"
+    "jev_stop",
+    "jev_error",
+    "jev_off",
+    "jev_overflow",
+    "files_unreadable",
+    "script_unclear",
 ]
 Failed = Literal["jev", "llm", "jev+llm"]
 # Why a judge recorded no answer: its models failed, or the shadow ran out of
@@ -23,7 +28,7 @@ class ArmVerdict(BaseModel):
     auth: str | None = None
     decided_by: Literal["jev", "llm", "policy"] | None = None
     # ``table``: the judge answered; ``too_long``: the call was too long to
-    # send, an ask.
+    # send, or runs too many scripts, an ask.
     reason_code: Literal["table", "too_long"] | FailureReason = "table"
     # Why Sonnet was asked, in the tuned judge.
     escalated_for: Escalation | None = None

@@ -47,6 +47,7 @@ from backend.copilot.model import (
     get_chat_session,
 )
 from backend.copilot.sdk.session_waiter import (
+    SessionResult,
     TurnNotDispatched,
     run_copilot_turn_via_queue,
 )
@@ -55,21 +56,29 @@ from backend.data.db_accessors import experts_db
 from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
-from .delegated_answer import answer_after_waiting, files_of_the_task
+from .delegated_answer import SavedAnswer, answer_after_waiting, files_of_the_task
 from .expert_delegation import (
     DELEGATED_TASK_KEY,
     chain_refusal,
     delegation_call_id,
+    handles,
     is_card_retry,
     is_first_task,
     resolve_target_expert,
     safe_caller_name,
     sent_from_metadata,
+    unconfirmed_send,
     unknown_target_message,
 )
-from .models import DelegatedExpertInfo, ErrorResponse, ToolResponseBase
+from .models import (
+    DelegatedExpertInfo,
+    ErrorResponse,
+    SubSessionStatusResponse,
+    ToolResponseBase,
+)
 from .run_sub_session import (
     MAX_SUB_SESSION_WAIT_SECONDS,
+    _sub_session_link,
     apply_delegated_expert,
     discard_unused_sub_session,
     response_from_outcome,
@@ -106,8 +115,8 @@ class DelegateToExpertTool(BaseTool):
             "budget. Use run_sub_session instead for isolating your own "
             f"work. Waits up to wait_for_result sec (max "
             f"{MAX_SUB_SESSION_WAIT_SECONDS}); if not done, returns "
-            "status=running + sub_session_id — poll via "
-            "tool:get_sub_session_result."
+            "status=running + sub_session_id + task_id. Nothing wakes this "
+            "chat; poll tool:get_sub_session_result."
         )
 
     @property
@@ -315,8 +324,11 @@ async def run_delegated_turn(
     opened_here: bool,
     wait_for_result: int,
     first_task: bool = False,
+    task_id: str | None = None,
 ) -> ToolResponseBase:
-    """Queue *prompt* on a delegation thread and report what happened.
+    """Queue *prompt* on a delegation thread and report what happened. *task_id* names
+    the task for whoever asks for it later. A send that may have gone out is reported as
+    ``unconfirmed``.
 
     Shared with ``hire_handoff``, which opens the thread itself first
     (``open_delegation_thread``) so it always knows where a task went, so a
@@ -326,20 +338,31 @@ async def run_delegated_turn(
     (``TurnNotDispatched`` is re-raised after). ``first_task`` marks the
     expert's first turn ever, in any chat (see ``_FIRST_TASK_NOTE``).
     """
-    caller = await _caller_name(user_id, session.expert_id, session)
-    # The task's turn joins this turn's tree.
-    envelope = get_current_envelope()
-    task_id = str(uuid.uuid4())
+    task_id = task_id or str(uuid.uuid4())
     started_at = time.monotonic()
     try:
+        try:
+            caller = await _caller_name(user_id, session.expert_id, session)
+            message = _handoff_message(
+                caller, system_context, prompt, first_task=first_task
+            )
+            timeout = max(0, min(wait_for_result, MAX_SUB_SESSION_WAIT_SECONDS))
+            permissions = get_current_permissions()
+            # The task's turn joins this turn's tree.
+            envelope = get_current_envelope()
+            message_metadata = {
+                **sent_from_metadata(session, caller),
+                DELEGATED_TASK_KEY: task_id,
+                **({TREE_KEY: envelope.tree_id} if envelope is not None else {}),
+            }
+        except Exception as e:
+            raise TurnNotDispatched(f"The task could not be prepared: {e}") from e
         outcome, result = await run_copilot_turn_via_queue(
             session_id=inner_session_id,
             user_id=user_id,
-            message=_handoff_message(
-                caller, system_context, prompt, first_task=first_task
-            ),
-            timeout=max(0, min(wait_for_result, MAX_SUB_SESSION_WAIT_SECONDS)),
-            permissions=get_current_permissions(),
+            message=message,
+            timeout=timeout,
+            permissions=permissions,
             tool_call_id=(
                 delegation_call_id(session.session_id)
                 if session.session_id
@@ -349,11 +372,7 @@ async def run_delegated_turn(
             # A teammate keeps their own teammates; depth still bounds the chain.
             spawn=SpawnRequest(may_spawn=True),
             allow_queue=False,
-            message_metadata={
-                **sent_from_metadata(session, caller),
-                DELEGATED_TASK_KEY: task_id,
-                **({TREE_KEY: envelope.tree_id} if envelope is not None else {}),
-            },
+            message_metadata=message_metadata,
         )
     except TurnNotDispatched:
         # Nothing reached the queue, so a thread opened for this task is
@@ -362,6 +381,9 @@ async def run_delegated_turn(
         if opened_here:
             await _discard_thread(inner_session_id, user_id)
         raise
+    except Exception:
+        logger.exception("Whether a delegated task was sent is unconfirmed")
+        return _unconfirmed(session, target, inner_session_id, task_id)
     elapsed = time.monotonic() - started_at
     discarded = opened_here and await discard_unused_sub_session(
         inner_session_id, user_id, outcome
@@ -377,34 +399,42 @@ async def run_delegated_turn(
             ),
             session,
         )
-    answer = await answer_after_waiting(
-        outcome,
-        result,
-        inner_session_id,
-        session.session_id,
-        target.name,
-        task_id=task_id,
-    )
-    if outcome == "completed" and not await still_reaches(
-        user_id, inner_session_id, session
-    ):
-        return _error(
-            f"{target.name} finished, but this chat can't read the answer any "
-            "more. The user finds it in their chat with the expert, if they can "
-            "still open that.",
-            session,
-        )
-    workspace_files = (
-        await files_of_the_task(
-            user_id,
+    workspace_files = None
+    try:
+        answer = await answer_after_waiting(
+            outcome,
+            result,
             inner_session_id,
-            answer.task,
-            answer.went_on,
-            answer.result.tool_calls,
+            session.session_id,
+            target.name,
+            task_id=task_id,
         )
-        if answer.outcome == "completed"
-        else None
-    )
+        if outcome == "completed" and not await still_reaches(
+            user_id, inner_session_id, session
+        ):
+            return _error(
+                f"{target.name} finished, but this chat can't read the answer any "
+                "more. The user finds it in their chat with the expert, if they can "
+                "still open that.",
+                session,
+            )
+        if answer.outcome == "completed":
+            workspace_files = await files_of_the_task(
+                user_id,
+                inner_session_id,
+                answer.task,
+                answer.went_on,
+                answer.result.tool_calls,
+            )
+    except Exception:
+        logger.exception("Could not read what a delegated task came to")
+        asks = handles(inner_session_id, task_id)
+        told = (
+            f"The task was sent, but {target.name}'s answer couldn't be read from "
+            f"here. Ask for it with tool:get_sub_session_result {asks}. If it still "
+            "can't be read, give the user the link to the thread, where they can see it."
+        )
+        answer = SavedAnswer(outcome="refused", result=SessionResult(refusal=told))
     delegated = (
         stopped_response(
             answer.stopped,
@@ -426,7 +456,35 @@ async def run_delegated_turn(
             team_id=target.team_id,
         )
     )
+    delegated.task_id = task_id
     delegated.message += await _spawn_note()
+    return _of_target(delegated, target)
+
+
+def _unconfirmed(
+    session: ChatSession, target: Expert, inner_session_id: str, task_id: str
+) -> SubSessionStatusResponse:
+    return _of_target(
+        SubSessionStatusResponse(
+            message=unconfirmed_send(
+                "The task", target.name, handles(inner_session_id, task_id)
+            ),
+            session_id=session.session_id,
+            status="unconfirmed",
+            sub_session_id=inner_session_id,
+            sub_autopilot_session_id=inner_session_id,
+            sub_autopilot_session_link=_sub_session_link(
+                inner_session_id, target.organization_id, target.team_id
+            ),
+            task_id=task_id,
+        ).from_outside(),
+        target,
+    )
+
+
+def _of_target(
+    delegated: SubSessionStatusResponse, target: Expert
+) -> SubSessionStatusResponse:
     return apply_delegated_expert(
         delegated,
         DelegatedExpertInfo(

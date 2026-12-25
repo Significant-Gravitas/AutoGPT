@@ -13,9 +13,10 @@ USER_ID = "user-1"
 
 
 @pytest.mark.asyncio
-async def test_a_resumed_run_reads_its_user_and_settings_side_by_side_then_its_workspace() -> (
-    None
-):
+@pytest.mark.parametrize("user_timezone", ["Europe/Paris", "not-set"])
+async def test_a_resumed_run_reads_its_user_and_settings_side_by_side_then_its_workspace(
+    user_timezone: str,
+) -> None:
     meeting = Rendezvous(2)
     answered: list[str] = []
     answered_before_the_workspace: list[str] = []
@@ -23,7 +24,7 @@ async def test_a_resumed_run_reads_its_user_and_settings_side_by_side_then_its_w
     async def read_user(*_args: object, **_kwargs: object) -> SimpleNamespace:
         await meeting.arrive()
         answered.append("user")
-        return SimpleNamespace(timezone="Europe/Paris")
+        return SimpleNamespace(timezone=user_timezone)
 
     async def read_settings(*_args: object, **_kwargs: object) -> SimpleNamespace:
         await meeting.arrive()
@@ -55,7 +56,7 @@ async def test_a_resumed_run_reads_its_user_and_settings_side_by_side_then_its_w
 
     assert sorted(answered_before_the_workspace) == ["settings", "user"]
     context = add_execution.await_args.kwargs["execution_context"]
-    assert context.user_timezone == "Europe/Paris"
+    assert context.user_timezone == user_timezone
     assert context.workspace_id == "workspace-1"
     assert context.human_in_the_loop_safe_mode is False
     assert (context.organization_id, context.team_id) == ("org-1", "team-1")

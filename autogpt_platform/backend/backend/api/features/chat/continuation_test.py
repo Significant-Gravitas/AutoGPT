@@ -44,6 +44,7 @@ def setup_app_auth(mock_jwt_user):
 def _session(route: str = "platform") -> MagicMock:
     session = MagicMock()
     session.expert_id = None
+    session.metadata.team_expert = False
     session.organization_id = None
     session.team_id = None
     session.metadata.llm_auth_provider = route

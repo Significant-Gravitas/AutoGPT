@@ -23,6 +23,7 @@ import backend.data.llm_registry
 from backend.blocks import get_blocks
 from backend.copilot import after_turn, engine_switch, stream_registry
 from backend.copilot.executor.utils import schedule_turn
+from backend.copilot.graphiti.health import log_startup_problem
 from backend.copilot.turn_metrics import turns_counter
 from backend.data import redis_client as redis
 from backend.data.rabbitmq import (
@@ -34,7 +35,7 @@ from backend.executor.cluster_lock import ClusterLock
 from backend.integrations.codex.transport import get_codex_transport
 from backend.util.decorator import error_logged
 from backend.util.logging import TruncatedLogger
-from backend.util.process import AppProcess, freeze_startup_heap
+from backend.util.process import AppProcess, freeze_startup_heap, trim_glibc_heap
 from backend.util.retry import continuous_retry
 from backend.util.settings import Settings
 
@@ -151,6 +152,8 @@ class CoPilotExecutor(AppProcess):
 
         _load_catalog()
         start_cli_warmup()
+        # A missing memory key is otherwise found by the first user to ask.
+        log_startup_problem()
         # Load the block registry before taking turns. A turn's first tool call
         # loads it otherwise, and the collections over the grown heap stall every turn.
         load_started = time.monotonic()
@@ -568,6 +571,9 @@ class CoPilotExecutor(AppProcess):
                 self._cleanup_completed_tasks()
                 _mark_released(session_id, entry.turn_id)
                 _dispatch_after_turn(session_id, entry.turn_id, error_msg)
+                # Last, so nothing waits on it: a long chat's history and CLI
+                # transcript take hundreds of MB to load, and glibc keeps them.
+                trim_glibc_heap()
 
         future.add_done_callback(on_run_done)
 

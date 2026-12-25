@@ -27,12 +27,11 @@ async def answer_for_team_expert(result: ToolResponseBase) -> ToolResponseBase:
     readiness = result.setup_info.user_readiness
     missing = readiness.missing_credentials.values()
     # A card that something else is missing for, an input say, stays as it is. One
-    # that says all is there offers to swap the account.
-    if not missing and not readiness.ready_to_run:
+    # that says all is there offers to swap the account, and so does one about a
+    # login its service refused, which may name no field when a file picker chose it.
+    if not missing and not readiness.ready_to_run and not result.rejection:
         return result
-    names = sorted(
-        {str(e.get("provider_name") or e.get("provider")) for e in missing}
-    ) or [result.setup_info.agent_name]
+    names = _services(result)
     gaps = [
         CredentialGap.model_validate(e["credential_gap"])
         for e in missing
@@ -53,8 +52,8 @@ async def answer_for_team_expert(result: ToolResponseBase) -> ToolResponseBase:
     )
     if result.rejection or any(gap.kind == "reconnect_required" for gap in gaps):
         why = (
-            f"The team's connection to {_listed(names)} no longer works, so it has to "
-            "be reconnected or replaced."
+            f"The connection to {_listed(names)} this expert was given no longer "
+            "works, so it has to be reconnected or replaced."
         )
         who = keepers
     elif not missing:
@@ -90,6 +89,21 @@ async def answer_for_team_expert(result: ToolResponseBase) -> ToolResponseBase:
     )
 
 
+def _services(card: SetupRequirementsResponse) -> list[str]:
+    readiness = card.setup_info.user_readiness
+    missing = readiness.missing_credentials.values()
+    named = {e.get("provider_name") or e.get("provider") for e in missing}
+    if names := sorted(str(name) for name in named if name):
+        return names
+    if readiness.ready_to_run:
+        # Only an MCP server's card, which is called after the server. The others
+        # are called after the workflow or the block.
+        return [card.setup_info.agent_name]
+    if card.rejection:
+        return [card.rejection.provider.replace("_", " ").title()]
+    return ["the service this needs"]
+
+
 async def _behind_proxy() -> bool:
     """Whether this turn's shell is: its box may not be although others are. The
     installation's setting where the turn has no box."""
@@ -101,9 +115,8 @@ async def _behind_proxy() -> bool:
 def shell_note(names: list[str]) -> str:
     """Why a command found no connection to *names*."""
     return (
-        f"The shell can't use the team's connection to {_listed(names)} on this "
-        "installation, because it would have to hold the real key. Workflows and "
-        "blocks can still use it."
+        f"The shell can't use this expert's connection to {_listed(names)}, "
+        "because it would have to hold the real key. Blocks can still use it."
     )
 
 
