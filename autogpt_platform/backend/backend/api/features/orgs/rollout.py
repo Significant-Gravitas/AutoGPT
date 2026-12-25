@@ -57,15 +57,13 @@ async def org_collaboration_enabled(
 
 async def team_expert_chats_enabled(user_id: str) -> bool:
     """Whether *user_id* may chat with the experts their teams own. Asked where a
-    chat starts, for each message and before each of its turns.
+    chat starts, for each message and before each of its turns. Only this decides it.
 
-    Only where approvals are enforced for them (`copilot/gate`): how much such an
-    expert may do without asking is its managers' to say, and without approvals
-    it would ask nothing."""
-    return (
-        await org_collaboration_enabled(user_id)
-        and await is_feature_enabled(Flag.TEAM_EXPERT_CHATS, user_id, default=False)
-        and await is_feature_enabled(Flag.COPILOT_AUTO_MODE, user_id, default=False)
+    Only where approvals are enforced for them (`copilot/gate`), which "shadow"
+    isn't: how much such an expert may do without asking is its managers' to say,
+    and without approvals it would ask nothing."""
+    return await org_collaboration_enabled(user_id) and await is_feature_enabled(
+        Flag.COPILOT_AUTO_MODE, user_id, default=False
     )
 
 

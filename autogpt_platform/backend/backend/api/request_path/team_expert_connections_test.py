@@ -1372,8 +1372,7 @@ async def test_the_page_shows_the_chats_own_computer_with_no_volume(
     api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The page's routes run outside any turn, so nothing there says who acts."""
-    for flag in ("TEAM_EXPERT_CHATS", "COPILOT_AUTO_MODE"):
-        monkeypatch.setenv(f"FORCE_FLAG_{flag}", "true")
+    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
 
     async def computer(chat: str) -> tuple[str, str, dict[str, str]]:
         answer = await api.get(

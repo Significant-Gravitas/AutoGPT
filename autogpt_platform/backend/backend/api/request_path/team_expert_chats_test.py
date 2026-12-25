@@ -123,7 +123,6 @@ class Scene(BaseModel):
 @pytest.fixture(autouse=True)
 def chats_on(monkeypatch: pytest.MonkeyPatch, no_schedules: None) -> None:
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
-    monkeypatch.setenv("FORCE_FLAG_TEAM_EXPERT_CHATS", "true")
     monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
     # As where the platform has a model of its own.
     monkeypatch.setattr(team_expert, "is_deployment_chat_available", lambda: True)
@@ -494,21 +493,6 @@ async def test_what_a_person_says_of_all_their_experts_isnt_about_the_teams(
     assert (ruled.run, ruled.by) == (False, "rule")
 
 
-async def test_it_needs_approvals_to_be_on(
-    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Without them it would ask nothing, whatever its managers set."""
-    chat = await _chat(api, scene)
-    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
-
-    refused = await _start(api, scene, scene.member)
-    assert refused.status_code == 409
-    assert "Approvals aren't on for your account" in refused.json()["detail"]
-    assert (await _go_on(api, scene, chat)).status_code == 409
-    with pytest.raises(ExpertSessionUnavailableError):
-        await processor._read_expert_check(chat, scene.expert_id)
-
-
 @pytest.mark.parametrize("now", ["off", "unread", "shadow"])
 async def test_without_approvals_a_running_turn_does_nothing_that_would_ask(
     api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch, now: str
@@ -669,26 +653,54 @@ async def test_who_only_sees_the_team_is_told_to_join_and_nobody_else_finds_it(
     assert not await prisma.chatsession.count(where={"expertId": scene.expert_id})
 
 
+@pytest.mark.parametrize(
+    "now",
+    ["organizations off", "approvals off", "approvals in shadow", "approvals unread"],
+)
 async def test_nobody_starts_one_or_goes_on_with_one_while_it_is_off(
-    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch, now: str
 ) -> None:
+    """Without approvals it would ask nothing, whatever its managers set, and in
+    shadow they are only recorded."""
 
-    async def offered() -> bool:
+    async def offered() -> bool | None:
         path = f"/api/orgs/{scene.org_id}/workspaces/{scene.squad}/experts"
         shown = await api.get(path, headers=scene.headers(scene.member))
+        if shown.status_code == 403:
+            return None
         assert shown.status_code == 200, shown.text
         return shown.json()["permissions"]["can_chat"]
 
     chat = await _chat(api, scene)
     assert await processor._read_expert_check(chat, scene.expert_id)
     assert await offered()
-    monkeypatch.setenv("FORCE_FLAG_TEAM_EXPERT_CHATS", "false")
+    if now == "organizations off":
+        monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "false")
+    elif now == "approvals off":
+        monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
+    else:
+        monkeypatch.delenv("FORCE_FLAG_COPILOT_AUTO_MODE")
+        answer = ("shadow", True) if "shadow" in now else (False, False)
+        monkeypatch.setattr(
+            feature_flag, "_evaluate_flag_value", AsyncMock(return_value=answer)
+        )
 
     refused = await _start(api, scene, scene.member)
-    assert refused.status_code == 409
-    assert "can't chat with a team's experts yet" in refused.json()["detail"]
-    assert not await offered()
-    assert (await _go_on(api, scene, chat)).status_code == 409
+    went_on = await _go_on(api, scene, chat)
+    if now == "organizations off":
+        # Refused before anybody looks at the expert, and nothing says there is one.
+        assert (refused.status_code, went_on.status_code) == (403, 403)
+        own = await api.post(
+            SESSIONS,
+            json={"expert_id": scene.expert_id},
+            headers=scene.member.headers(),
+        )
+        assert own.status_code == 404, own.text
+        assert await offered() is None
+    else:
+        assert (refused.status_code, went_on.status_code) == (409, 409)
+        assert "Approvals aren't on for your account" in refused.json()["detail"]
+        assert await offered() is False
     # Nor does anything below the route make one.
     with pytest.raises(ExpertNotFoundError):
         await create_chat_session(

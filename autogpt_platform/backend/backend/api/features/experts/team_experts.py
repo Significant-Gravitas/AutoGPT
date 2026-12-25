@@ -1,7 +1,7 @@
 """Reading and changing the experts a team owns.
 
 Everyone who may see the team reads them; who may do more is
-`TeamExpertStanding`. A member chats with them where `Flag.TEAM_EXPERT_CHATS` is on
+`TeamExpertStanding`. A member chats with them where approvals are enforced
 (`team_expert_chats`). They have no memory, skills, routines or runs yet: all of
 those still belong to a person, so what serves them asks for the person's own
 expert and doesn't find a team's.
@@ -41,7 +41,6 @@ from backend.data.team_expert_connections import ConnectionPlace, granted_rows
 from backend.integrations.credential_scope import TeamExpertActor
 from backend.integrations.expert_connections import team_expert_actor
 from backend.util.exceptions import ExpertNotFoundError, NotFoundError
-from backend.util.feature_flag import Flag, is_feature_enabled
 
 
 async def list_team_experts(
@@ -262,14 +261,10 @@ async def _chat_refusal(user_id: str, expert_id: str, *, chats: bool) -> str | N
         return None
     if chats:
         return f"{row.name} belongs to a team. Join the team to chat with it."
-    if await is_feature_enabled(Flag.TEAM_EXPERT_CHATS, user_id, default=False):
-        return (
-            f"{row.name} belongs to a team, which decides what it asks about first. "
-            "Approvals aren't on for your account yet, so you can't chat with it."
-        )
     return (
-        f"{row.name} belongs to a team, and you can't chat with a team's "
-        "experts yet. Chat with Otto or one of your own experts instead."
+        f"{row.name} belongs to a team, which decides what it asks about first. "
+        "Approvals aren't on for your account yet, so you can't chat with it. Chat "
+        "with Otto or one of your own experts instead."
     )
 
 

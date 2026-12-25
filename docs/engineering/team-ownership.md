@@ -246,14 +246,14 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   all, which it says. The proxy can be on for some people's boxes only, so this
   goes by the box, not by the setting. It can't post through a posting profile,
   which belongs to one person, and its computer doesn't mount the person's files.
-- **Chats.** Where the flag `team-expert-chats` is on, a member of the team
+- **Chats.** Where approvals are enforced for them, a member of the team
   chats with it. The chat is theirs, private to them, and sits in the expert's
   organization and team (`team_expert_chats.py`). Whether they may still work
   with it is asked for every turn, so leaving the team or archiving the expert
   ends the chat at the next message. Someone who only looks at the team is told
   to join it. What such a chat holds stays readable for its person while they are
-  in the team, also once the expert is archived or the flag is off, as with their
-  own expert's.
+  in the team, also once the expert is archived or approvals are switched off, as with
+  their own expert's.
   - `ChatSessionMetadata.team_expert` marks the chat. The server sets it, and it
     decides what the chat is given; it is never the permission.
   - It calls only the tools in `TEAM_EXPERT_ALLOWED_TOOLS`
@@ -304,14 +304,18 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     removes both (`data/account_erasure`: the rows, the files, the computers).
     Deleting the chat while still in the team removes both too. Archiving the
     expert or deleting the team removes neither.
-  - **Turning it on.** An older worker has none of these checks. Switch the flag
-    on only once the database manager, the copilot and graph executors and the
-    credential swap service all run this release, and only for people whose
-    approvals are enforced (`copilot-auto-mode`): without them the expert would
-    ask nothing, so these chats are refused. **First SECRT-4345** where the swap
-    proxy is on: a key the expert no longer has is still removed from answers.
-    Switching it off stops new chats, new messages and turns still waiting; one
-    that runs finishes.
+  - **Who has it.** No flag of its own: whoever has organizations on and
+    approvals enforced (`copilot-auto-mode` on, or its variant `enforce`; `shadow`
+    counts as off). Without approvals the expert would ask nothing, so these chats
+    are refused. `team_expert_chats_enabled` (`api/features/orgs/rollout.py`) is
+    the only place that decides it, so a flag of its own can go back in there.
+    **Enforcing approvals for people who use organizations therefore opens these
+    chats to them.** An older worker has none of these checks, so first the
+    database manager, the copilot and graph executors and the credential swap
+    service all run this release. **Also first SECRT-4345** where the swap proxy is
+    on: a key the expert no longer has is still removed from answers. With either
+    switched off, no new chat, no new message and no waiting turn starts; a turn
+    that runs finishes, without what an approval could have been asked for.
 - **What it can't do yet.** Remember, learn a skill, run a routine or run a
   workflow. Those work on a person's memory, skills and schedules.
 - **Leaving and erasure.** Nothing happens to it when its hirer leaves. Erasing

@@ -42,9 +42,6 @@ class Flag(str, Enum):
     # admin's grant, and creates a team organization only with its own
     # (``api/features/orgs/rollout.py``).
     SHOW_ORG_SETTINGS = "SHOW_ORG_SETTINGS"
-    # Chats with an expert a team owns. Off stops them, waiting turns included.
-    # The order to turn it on: docs/engineering/team-ownership.md. Fail-closed.
-    TEAM_EXPERT_CHATS = "team-expert-chats"
     AUTOMOD = "AutoMod"
     CHAT_MODE_OPTION = "chat-mode-option"
     COPILOT_BACKGROUND_SUBTASKS = "copilot-background-subtasks"

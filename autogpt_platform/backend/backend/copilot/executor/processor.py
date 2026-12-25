@@ -441,8 +441,8 @@ async def _read_expert_check(session: "ChatSession", expert_id: str) -> CheckedE
     """By whose expert the chat says it is. A chat that says it wrongly finds no
     expert, since each read asks for its own kind only.
 
-    With chats with a team's expert switched off, none of their turns runs, one
-    that was waiting included."""
+    Where chats with a team's expert aren't on, none of their turns runs, one that
+    was waiting included."""
     if not session.metadata.team_expert:
         return await _read_private_expert_check(session.user_id, expert_id)
     if not await team_expert_chats_enabled(session.user_id):
