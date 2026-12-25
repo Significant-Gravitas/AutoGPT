@@ -1099,6 +1099,56 @@ class TestGetSubSessionResult:
         assert "sub_session_id is required" not in result.output
 
     @pytest.mark.asyncio
+    async def test_a_poll_can_use_both_of_run_sub_sessions_own_names(
+        self, monkeypatch, mock_waiter
+    ):
+        """A model that copies the id and the wait under the names
+        run_sub_session uses reaches that sub, for the time it asked, and hears
+        what it may promise the user."""
+        sub = MagicMock(
+            user_id="alice",
+            organization_id=None,
+            team_id=None,
+            expert_id=None,
+            messages=[],
+        )
+        sub.metadata.delegated_by_session_id = None
+        get_sub = AsyncMock(return_value=sub)
+        for name, stub in (
+            ("get_chat_session", get_sub),
+            ("stream_registry.get_session", AsyncMock(return_value=None)),
+        ):
+            monkeypatch.setattr(
+                f"backend.copilot.tools.get_sub_session_result.{name}", stub
+            )
+        # Whether a read is screened first is the gate's own test's subject.
+        monkeypatch.setattr(
+            "backend.copilot.gate.reads.release_held_read", AsyncMock(return_value=None)
+        )
+
+        result = await execute_tool(
+            tool_name="run_capability",
+            parameters={
+                "id": "tool:get_sub_session_result",
+                "input": {"sub_autopilot_session_id": "inner-7", "wait_for_result": 25},
+            },
+            user_id="alice",
+            session=_session("alice"),
+            tool_call_id="call-1",
+            disabled_groups=(),
+            disabled_tools=(),
+        )
+
+        assert result.success is True
+        get_sub.assert_awaited_once_with("inner-7")
+        mock_waiter.result_mock.assert_awaited_once()
+        assert mock_waiter.result_mock.await_args.kwargs["session_id"] == "inner-7"
+        assert mock_waiter.result_mock.await_args.kwargs["timeout"] == 25
+        polled = json.loads(result.output)
+        assert polled["status"] == "running"
+        assert "report the result here when they next write" in polled["message"]
+
+    @pytest.mark.asyncio
     async def test_progress_reads_an_old_sub_without_its_stored_memory_block(
         self, monkeypatch, mock_waiter
     ):
@@ -1944,6 +1994,10 @@ def test_a_running_foreground_sub_says_nothing_wakes_the_chat():
     message = _running().message or ""
     assert "Nothing wakes this chat" in message
     assert "keep polling" in message
+    # What to promise when the turn has to end first: the result comes from
+    # this chat, once the user writes, never from the subtask's own chat.
+    assert "you'll report the result here when they next write" in message
+    assert "Never send them to another chat to get it" in message
 
 
 def test_a_running_background_sub_says_the_chat_is_woken():
@@ -1951,6 +2005,7 @@ def test_a_running_background_sub_says_the_chat_is_woken():
     assert "Nothing wakes this chat" not in message
     assert "this chat is woken" in message
     assert "you can end your turn" in message
+    assert "when they next write" not in message
 
 
 class TestActorParameter:

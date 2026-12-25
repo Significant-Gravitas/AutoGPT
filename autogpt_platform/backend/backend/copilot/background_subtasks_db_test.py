@@ -1652,6 +1652,37 @@ async def test_result_tool_reads_a_background_childs_own_answer(world: World):
     assert response.sub_tool_call_count == 1
 
 
+async def test_polling_a_running_child_promises_a_wake_only_to_its_launching_chat(
+    world: World,
+):
+    """The chat that launched the subtask is woken, so it may end its turn. The
+    user's other chats can poll it too, but nothing wakes them."""
+    task = await world.launch()
+    other = await create_chat_session(
+        world.user_id,
+        dry_run=False,
+        organization_id=world.organization_id,
+        team_id=world.team_id,
+    )
+
+    async def poll(chat: ChatSession) -> str:
+        response = await GetSubSessionResultTool()._execute(
+            world.user_id,
+            chat,
+            sub_session_id=task.child_session_id,
+            wait_if_running=0,
+        )
+        assert response.status == "running"
+        return response.message
+
+    launcher = await poll(world.parent)
+    assert "this chat is woken" in launcher
+    assert "Nothing wakes this chat" not in launcher
+    elsewhere = await poll(other)
+    assert "Nothing wakes this chat" in elsewhere
+    assert "this chat is woken" not in elsewhere
+
+
 async def test_result_tool_does_not_call_an_unrecorded_background_child_complete(
     world: World,
 ):
