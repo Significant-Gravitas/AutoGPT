@@ -13,9 +13,9 @@ import fastapi
 from autogpt_libs.auth.dependencies import get_request_context, requires_user
 from autogpt_libs.auth.models import RequestContext
 from fastapi.responses import Response
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field
 
-from backend.api.utils.address_text import AddressText
+from backend.api.utils.address_text import NO_NUL, AddressText
 from backend.data.db_accessors import LiveResourceAccessRevoked, credit_db
 from backend.data.tenancy import ResourceAccess
 from backend.data.workspace import WorkspaceFile, get_or_create_workspace
@@ -28,7 +28,7 @@ from backend.data.workspace_folder import (
     delete_folder,
     list_workspace_folders,
 )
-from backend.util.text_limits import MAX_ID_LENGTH, MAX_NAME_LENGTH
+from backend.util.text_limits import MAX_ID_LENGTH, MAX_NAME_LENGTH, IDText
 
 router = fastapi.APIRouter(
     dependencies=[fastapi.Security(requires_user)],
@@ -75,7 +75,7 @@ class WorkspaceFolderUpdateRequest(BaseModel):
 
 
 class BulkMoveFilesRequest(BaseModel):
-    file_ids: list[Annotated[AddressText, StringConstraints(max_length=MAX_ID_LENGTH)]]
+    file_ids: list[Annotated[IDText, NO_NUL]]
     # None = move to root. Reject "" so it can't bypass the truthiness-based
     # ownership check and hit a foreign-key error (returns 422 instead).
     folder_id: AddressText | None = Field(

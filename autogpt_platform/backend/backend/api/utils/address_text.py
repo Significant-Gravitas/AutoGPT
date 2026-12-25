@@ -15,4 +15,5 @@ def _without_nul(value: str) -> str:
 # In an address %00 is a NUL, and in a JSON body \u0000 is. Postgres takes none
 # in a value it is sent, so looking one up would fail as our fault; this answers
 # 422 instead.
-AddressText = Annotated[str, AfterValidator(_without_nul)]
+NO_NUL = AfterValidator(_without_nul)
+AddressText = Annotated[str, NO_NUL]
