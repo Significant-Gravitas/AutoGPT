@@ -222,6 +222,36 @@ describe("useCopilotPendingReviews", () => {
     await waitFor(() => expect(result.current.pendingReviews).toEqual([card]));
   }, 10_000);
 
+  test("one chat's cards never stand in for another's while its own load", async () => {
+    const card = { node_exec_id: "copilot-node-gmail:ab12" };
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get("*/api/review/session/s1", () => HttpResponse.json([card])),
+      http.get("*/api/review/session/s2", async () => {
+        await held;
+        return HttpResponse.json([]);
+      }),
+    );
+    const { result, rerender } = renderHook(
+      ({ chatSessionId }) =>
+        useCopilotPendingReviews({
+          organizationId: null,
+          teamId: null,
+          chatSessionId,
+        }),
+      { wrapper, initialProps: { chatSessionId: "s1" } },
+    );
+    await waitFor(() => expect(result.current.pendingReviews).toEqual([card]));
+
+    rerender({ chatSessionId: "s2" });
+
+    expect(result.current.pendingReviews).toEqual([]);
+    release();
+  });
+
   test("a new held call on screen fetches the chat's cards again", async () => {
     let requests = 0;
     server.use(

@@ -62,6 +62,7 @@ from .models import (
 
 if TYPE_CHECKING:
     from backend.copilot.gate import Decision
+    from backend.copilot.gate.executed_files import RunFiles
     from backend.copilot.gate.headline import Headline
     from backend.copilot.gate.subject import Subject
 
@@ -578,9 +579,9 @@ class BaseTool:
         approval binds what runs and a changed file asks again."""
         return args
 
-    async def gate_context(self, args: dict[str, Any]) -> dict[str, str | None] | None:
-        """The content of files this call runs, by path, for the supervisor; None
-        for one that could not be read, which holds the call."""
+    async def gate_context(self, args: dict[str, Any]) -> "RunFiles | None":
+        """The files this call runs, for the supervisor. One that could not be read,
+        or told from the call, holds it."""
         return None
 
     def as_openai_tool(self) -> ChatCompletionToolParam:
