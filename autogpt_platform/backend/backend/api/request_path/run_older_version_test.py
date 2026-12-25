@@ -274,6 +274,27 @@ async def test_nobody_elses_key_runs_an_older_version(
     assert started == Started()
 
 
+@pytest.mark.parametrize("whose", ["the maker's", "a teammate's"])
+@pytest.mark.parametrize("version", [1, 2])
+async def test_a_key_for_the_whole_organization_runs_no_teams_workflow(
+    api: httpx.AsyncClient, scene: Scene, started: Started, version: int, whose: str
+) -> None:
+    """Not even one its owner may run: that takes a key for the team."""
+    graph_id = await _two_versions(api, scene.maker, scene.org_id, scene.team_id)
+    person = scene.maker if whose == "the maker's" else scene.teammate
+    _, plaintext = await create_api_key(
+        name="For the whole organization",
+        user_id=person.user_id,
+        permissions=[APIKeyPermission.EXECUTE_GRAPH],
+        organization_id=scene.org_id,
+    )
+
+    answer = await _run_with_a_key(api, plaintext, graph_id, version)
+
+    assert answer.status_code == 404, answer.text
+    assert started == Started()
+
+
 @pytest.mark.parametrize("way", ["app", "external API"])
 @pytest.mark.parametrize("version", [1, 2])
 async def test_a_preset_keeps_and_runs_the_version_it_was_made_for(
@@ -361,14 +382,15 @@ async def test_no_trigger_where_the_workflow_isnt_there_to_run(
 
 
 @pytest.mark.parametrize("version", [1, 2])
-async def test_a_key_from_before_organizations_runs_each_version(
+async def test_a_key_for_the_owners_own_space_runs_each_version(
     api: httpx.AsyncClient, scene: Scene, started: Started, version: int
 ) -> None:
-    """It names no organization, and acts in its owner's own space."""
+    """Made without naming an organization, it is given its owner's personal one, as
+    the keys from before organizations were."""
     maker = scene.maker
     graph_id = await _two_versions(api, maker, maker.org_id, maker.team_id)
     _, plaintext = await create_api_key(
-        name="An old key",
+        name="For my own space",
         user_id=maker.user_id,
         permissions=[APIKeyPermission.EXECUTE_GRAPH],
     )

@@ -691,7 +691,7 @@ def test_execute_graph_honors_key_team_restriction(
     assert captured["team_id"] == "team-from-key"
 
 
-def test_execute_graph_org_home_key_rejects_team_only_graph(
+def test_execute_graph_org_home_key_asks_for_no_team_grant(
     monkeypatch: pytest.MonkeyPatch, test_user_id: str
 ):
     async def fake_require_auth() -> APIAuthorizationInfo:
