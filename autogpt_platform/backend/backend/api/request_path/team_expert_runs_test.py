@@ -264,6 +264,27 @@ async def test_the_teams_library_shows_the_workflow_to_its_members(
     assert (await api.get(opened, headers=outside)).status_code == 404
 
 
+async def test_a_member_has_otto_run_it_from_the_teams_entry(
+    scene: Scene, queue: Queue
+) -> None:
+    """By its listing, in a chat with no expert. Nothing is added beside the entry."""
+    slug = await _slug(scene)
+    otto = await create_chat_session(
+        scene.member.user_id,
+        dry_run=False,
+        organization_id=scene.org_id,
+        team_id=scene.squad,
+    )
+
+    answer = await _tool(otto, "run_agent", username_agent_slug=slug, use_defaults=True)
+
+    assert answer["type"] == "execution_started", answer
+    assert (await _only_run(scene)).expertId is None
+    assert queue.actors == [None]
+    entries = await db.libraryagent.find_many(where={"agentGraphId": scene.graph_id})
+    assert [(e.userId, e.teamId) for e in entries] == [(None, scene.squad)]
+
+
 @pytest.mark.parametrize(
     "how",
     [
@@ -1186,7 +1207,24 @@ async def _newer_version(scene: Scene) -> str:
     await db.storelisting.update(
         where={"id": listing.id}, data={"activeVersionId": newer.id}
     )
-    profile = await db.profile.find_first_or_raise(where={"userId": publisher.user_id})
+    return await _slug(scene)
+
+
+async def _slug(scene: Scene) -> str:
+    """Its address in the marketplace."""
+    listing = await db.storelisting.find_first_or_raise(
+        where={"agentGraphId": scene.graph_id}
+    )
+    if listing.activeVersionId is None:
+        version = await db.storelistingversion.find_first_or_raise(
+            where={"storeListingId": listing.id}
+        )
+        await db.storelisting.update(
+            where={"id": listing.id}, data={"activeVersionId": version.id}
+        )
+    profile = await db.profile.find_first_or_raise(
+        where={"userId": scene.publisher.user_id}
+    )
     return f"{profile.username}/{listing.slug}"
 
 
