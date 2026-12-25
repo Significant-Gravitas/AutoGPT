@@ -1,11 +1,50 @@
+from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
 
 from backend.blocks.basic import StoreValueBlock
-from backend.blocks.time_blocks import CountdownTimerBlock
+from backend.blocks.time_blocks import (
+    CountdownTimerBlock,
+    GetCurrentDateAndTimeBlock,
+    GetCurrentDateBlock,
+    GetCurrentTimeBlock,
+    _get_timezone,
+)
+from backend.data.execution import ExecutionContext
 from backend.data.graph import GraphModel, Link, Node
+from backend.data.model import USER_TIMEZONE_NOT_SET
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "offset", [9007199254740993, "12345678901234567890", 1000000, -3000000]
+)
+async def test_get_current_date_rejects_out_of_range_offset(offset):
+    block = GetCurrentDateBlock()
+    inputs = block.Input(trigger="test", offset=offset)
+    with pytest.raises(ValueError, match="Days Offset is out of range"):
+        async for _ in block.run(inputs, execution_context=ExecutionContext()):
+            pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("offset", "expected"), [(7, "2026-11-24"), ("abc", "2026-12-01")]
+)
+async def test_get_current_date_applies_offset(offset, expected, mocker):
+    mocker.patch("backend.blocks.time_blocks.datetime").now.return_value = datetime(
+        2026, 12, 1, tzinfo=timezone.utc
+    )
+    block = GetCurrentDateBlock()
+    inputs = block.Input(trigger="test", offset=offset)
+    outputs = [
+        output
+        async for output in block.run(inputs, execution_context=ExecutionContext())
+    ]
+    assert outputs == [("date", expected)]
 
 
 async def _run(block: CountdownTimerBlock, **input_kwargs):
@@ -69,7 +108,7 @@ async def test_countdown_timer_run_rejects_repeat_over_max_defense_in_depth():
 @pytest.mark.asyncio
 async def test_countdown_timer_allows_duration_at_cap(mocker):
     sleep_mock = mocker.patch(
-        "backend.blocks.time_blocks.asyncio.sleep", new_callable=AsyncMock
+        "backend.blocks.time_blocks.sleep", new_callable=AsyncMock
     )
     block = CountdownTimerBlock()
     outputs = await _run(block, days=7, repeat=1)
@@ -106,7 +145,7 @@ async def test_countdown_timer_rejects_non_numeric_string_duration():
 @pytest.mark.asyncio
 async def test_countdown_timer_emits_one_message_per_repeat(mocker):
     sleep_mock = mocker.patch(
-        "backend.blocks.time_blocks.asyncio.sleep", new_callable=AsyncMock
+        "backend.blocks.time_blocks.sleep", new_callable=AsyncMock
     )
     block = CountdownTimerBlock()
     outputs = await _run(block, seconds=1, repeat=3)
@@ -165,3 +204,76 @@ def test_validate_graph_skips_bound_check_when_field_is_linked():
     node_errors = graph.validate_graph_get_errors(for_run=True)
 
     assert "repeat" not in node_errors.get("n1", {})
+
+
+def test_get_timezone_falls_back_to_block_timezone_when_profile_not_set():
+    """A profile that never set a timezone carries the "not-set" sentinel: the
+    block's own timezone is used (#16725)."""
+    format_type = SimpleNamespace(timezone="Asia/Tokyo", use_user_timezone=True)
+
+    tz = _get_timezone(format_type, USER_TIMEZONE_NOT_SET)
+
+    assert str(tz) == "Asia/Tokyo"
+
+
+def test_get_timezone_prefers_user_timezone_when_set():
+    """The sentinel guard must not disable the user's actual timezone."""
+    format_type = SimpleNamespace(timezone="Asia/Tokyo", use_user_timezone=True)
+
+    assert str(_get_timezone(format_type, "Europe/Paris")) == "Europe/Paris"
+
+
+def test_get_timezone_falls_back_when_user_timezone_missing():
+    format_type = SimpleNamespace(timezone="Asia/Tokyo", use_user_timezone=True)
+
+    assert str(_get_timezone(format_type, None)) == "Asia/Tokyo"
+
+
+@pytest.mark.parametrize(
+    "stored", ["Mars/Olympus Base", "../etc", "America", "x" * 300]
+)
+def test_get_timezone_keeps_utc_fallback_for_unknown_stored_timezone(stored: str):
+    """A stored profile value that is not a valid IANA zone reads as UTC."""
+    format_type = SimpleNamespace(timezone="Asia/Tokyo", use_user_timezone=True)
+
+    assert str(_get_timezone(format_type, stored)) == "UTC"
+
+
+def test_get_timezone_ignores_the_profile_unless_the_block_asks_for_it():
+    format_type = SimpleNamespace(timezone="Asia/Tokyo", use_user_timezone=False)
+
+    assert str(_get_timezone(format_type, "Europe/Paris")) == "Asia/Tokyo"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "user_timezone, offset", [("not-set", "+0900"), ("Asia/Kathmandu", "+0545")]
+)
+@pytest.mark.parametrize(
+    "block, output",
+    [
+        (GetCurrentTimeBlock(), "time"),
+        (GetCurrentDateBlock(), "date"),
+        (GetCurrentDateAndTimeBlock(), "date_time"),
+    ],
+)
+async def test_each_time_block_uses_its_own_timezone_until_the_profile_has_one(
+    block, output: str, user_timezone: str, offset: str
+):
+    outputs = [
+        item
+        async for item in block.execute(
+            {
+                "trigger": "go",
+                "format_type": {
+                    "discriminator": "strftime",
+                    "format": "%z",
+                    "timezone": "Asia/Tokyo",
+                    "use_user_timezone": True,
+                },
+            },
+            execution_context=ExecutionContext(user_timezone=user_timezone),
+        )
+    ]
+
+    assert outputs == [(output, offset)]

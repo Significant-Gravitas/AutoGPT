@@ -41,7 +41,11 @@ from backend.data.redis_helpers import (
     pop_matching_list_prefix,
     pop_or_close_list,
     string_compare_and_set,
+    take_list_and_hold,
 )
+from backend.util.background import spawn_background_task
+from backend.util.dropped_cancel import raise_a_dropped_cancel
+from backend.util.exceptions import NewChatUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +73,10 @@ _LAST_LOOK_ATTEMPTS = 3
 # (which persists a user row after the tool_result row).
 _PERSIST_QUEUE_KEY_PREFIX = "copilot:pending-persist:"
 
+# How long creating a chat waits for its queues to be emptied. A chat can't
+# answer without Redis, so there is nothing to wait longer for.
+_EMPTY_QUEUES_SECONDS = 3.0
+
 # Payload sent on the pub/sub notify channel.  Subscribers treat any
 # message as a wake-up hint; the value itself is not meaningful.
 _NOTIFY_PAYLOAD = "1"
@@ -83,6 +91,8 @@ _SESSION_STATUS_FIELD = "status"
 _SESSION_RUNNING = "running"
 _SESSION_TURN_FIELD = "turn_id"
 _FOLLOW_UPS_CLOSED_BY_FIELD = "follow_ups_closed_by"
+# Who the running turn runs as: ``ActiveSession.sender_id``.
+_SESSION_SENDER_FIELDS = ("actor_user_id", "user_id")
 
 # Client idempotency keys (``StreamChatRequest.message_id``, already scoped to
 # user + session) of sends the chat API has accepted.  A buffered message has
@@ -373,10 +383,17 @@ async def push_pending_message_if_session_running(
     message: PendingMessage,
     *,
     session_meta_key: str,
+    hold_field: str,
     deduplicate: bool = False,
+    sender_id: str | None = None,
 ) -> int | None:
-    """Append a pending message only while the stream meta is still running
-    and its turn has not yet taken its last look at the buffer."""
+    """Append a pending message only while the stream meta is still running,
+    its turn has not yet taken its last look at the buffer, and no Stop holds
+    that turn's follow-ups (see :func:`take_pending_and_hold`).
+
+    ``sender_id`` refuses, with ``RedisHashNotTheSenders``, a turn that runs as
+    someone else, in the step that appends: another person's turn can take the
+    chat between an earlier check and this."""
     redis = await get_redis_async()
     key = _buffer_key(session_id)
     payload = message.model_dump_json()
@@ -396,12 +413,14 @@ async def push_pending_message_if_session_running(
         message_id=message.id,
         closed_by_field=_FOLLOW_UPS_CLOSED_BY_FIELD,
         owner_field=_SESSION_TURN_FIELD,
+        hold_field=hold_field,
+        sender=sender_id,
+        sender_fields=_SESSION_SENDER_FIELDS,
     )
     if new_length is None:
         logger.info(
-            "pending_messages: skipped push to session=%s because no running "
-            "turn will read the buffer again",
-            session_id,
+            f"pending_messages: skipped push to session={session_id} because "
+            "no running turn takes follow-ups"
         )
         return None
 
@@ -420,6 +439,28 @@ async def push_pending_message_if_session_running(
         new_length,
     )
     return new_length
+
+
+async def take_pending_and_hold(
+    session_id: str,
+    *,
+    session_meta_key: str,
+    hold_field: str,
+    hold_until: float,
+) -> list[PendingMessage]:
+    """Empty the buffer and, if a turn is running, refuse its follow-ups
+    until ``hold_until``, in one step. Returns what the buffer held."""
+    redis = await get_redis_async()
+    taken = await take_list_and_hold(
+        redis,
+        hash_key=session_meta_key,
+        list_key=_buffer_key(session_id),
+        guard_field=_SESSION_STATUS_FIELD,
+        expected=_SESSION_RUNNING,
+        hold_field=hold_field,
+        hold_until=hold_until,
+    )
+    return _parse_drained(session_id, taken)
 
 
 async def drain_pending_messages(
@@ -592,6 +633,64 @@ async def peek_pending_messages(session_id: str) -> list[PendingMessage]:
                 e,
             )
     return messages
+
+
+async def empty_for_new_chat(session_id: str) -> None:
+    """Drop whatever waits under the id of a chat that is being created.
+
+    An id is free again once its chat is gone, and what waited for that chat
+    must not reach this one. Called inside the transaction that inserts the
+    row, so the old chat is gone by now and nobody can open the new one yet.
+    Raises `NewChatUnavailableError` if it fails or takes too long, so that the
+    chat isn't created: the caller holds a database connection meanwhile.
+    """
+    emptying = spawn_background_task(
+        _empty_queues(session_id), name=f"empty-queues-{session_id[:12]}"
+    )
+    try:
+        # Not a timeout around the calls: that waits for them to take its
+        # cancel, which a Redis call can drop or be slow to act on.
+        done, _ = await asyncio.wait({emptying}, timeout=_EMPTY_QUEUES_SECONDS)
+        if not done:
+            raise TimeoutError("Redis did not empty the chat's queues in time")
+        emptying.result()
+    except Exception as e:
+        logger.warning(f"No chat {session_id} created: {type(e).__name__}: {e}")
+        raise NewChatUnavailableError() from e
+    finally:
+        emptying.cancel()
+
+
+async def _empty_queues(session_id: str) -> None:
+    redis = await get_redis_async()
+    for key in (_buffer_key(session_id), _persist_queue_key(session_id)):
+        # Once the create has given up, another may have made the chat, and
+        # what waits by then is that chat's.
+        raise_a_dropped_cancel()
+        await redis.delete(key)
+
+
+async def note_waiting_messages(session_id: str) -> list[str]:
+    """What the buffer holds, for ``drop_noted_messages``. Best effort."""
+    try:
+        redis = await get_redis_async()
+        items = await cast("Any", redis.lrange(_buffer_key(session_id), 0, -1))
+    except Exception:
+        logger.warning(f"Could not read what waits in {session_id}", exc_info=True)
+        return []
+    return [_decode_redis_item(item) for item in items]
+
+
+async def drop_noted_messages(session_id: str, noted: list[str]) -> None:
+    """Drop the messages of a chat that is gone, and only those: a new chat
+    with the same id may have its own behind them by now. Best effort, and the
+    buffer only: what a broken-off turn had read stays for
+    ``empty_for_new_chat`` or its TTL."""
+    try:
+        redis = await get_redis_async()
+        await pop_matching_list_prefix(redis, _buffer_key(session_id), noted)
+    except Exception:
+        logger.warning(f"Could not drop what waited in {session_id}", exc_info=True)
 
 
 async def clear_pending_messages_unsafe(session_id: str) -> None:

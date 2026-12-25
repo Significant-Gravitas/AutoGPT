@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import SecretStr
 
 from backend.blocks._base import (
+    DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
     Block,
     BlockCategory,
     BlockEffect,
@@ -133,13 +134,13 @@ class Voice(str, Enum):
     @property
     def voice_id(self):
         voice_id_map = {
-            Voice.LILY: "pFZP5JQG7iQjIQuC4Bku",
-            Voice.DANIEL: "onwK4e9ZLuTAKqWW03F9",
-            Voice.BRIAN: "nPczCjzI2devNBz1zQrb",
-            Voice.JESSICA: "cgSgspJ2msm6clMCkdW9",
+            Voice.LILY: "22N9cF8z0o7y23njdyaY",
+            Voice.DANIEL: "fnYMz3F5gMEDGMWcH1ex",
+            Voice.BRIAN: "8dEUmyPMdDdK91vboYih",
+            Voice.JESSICA: "g7LVvkPWALzPxOQbF6OE",
             Voice.CHARLOTTE: "XB0fDUnXU5powFXDhCwa",
-            Voice.CALLUM: "N2lVS1w4EtoT3dr4eOWO",
-            Voice.EVA: "FGY2WhTYpPnrIDTdsKH5",
+            Voice.CALLUM: "5OSluWlAJntR1KG2pWaB",
+            Voice.EVA: "WQP7cQUF5aAS6Axh5yaa",
         }
         return voice_id_map[self]
 
@@ -158,14 +159,6 @@ logger = logging.getLogger(__name__)
 
 class RevidVideoBlockBase(Block):
     """Revid API calls shared by the video blocks; their `test_mock`s patch these by name."""
-
-    async def create_webhook(self) -> tuple[str, str]:
-        """Create a new webhook URL for receiving notifications."""
-        url = "https://webhook.site/token"
-        headers = {"Accept": "application/json", "Content-Type": "application/json"}
-        response = await Requests().post(url, headers=headers)
-        webhook_data = response.json()
-        return webhook_data["uuid"], f"https://webhook.site/{webhook_data['uuid']}"
 
     async def create_video(self, api_key: SecretStr, payload: dict) -> dict:
         """Create a video using the Revid API."""
@@ -218,6 +211,8 @@ class RevidVideoBlockBase(Block):
 
 class AIShortformVideoCreatorBlock(RevidVideoBlockBase):
     """Creates a short‑form text‑to‑video clip using stock or AI imagery."""
+
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput[
@@ -284,10 +279,6 @@ class AIShortformVideoCreatorBlock(RevidVideoBlockBase):
                 lambda x: x.startswith(("workspace://", "data:")),
             ),
             test_mock={
-                "create_webhook": lambda *args, **kwargs: (
-                    "test_uuid",
-                    "https://webhook.site/test_uuid",
-                ),
                 "create_video": lambda *args, **kwargs: {"pid": "test_pid"},
                 "check_video_status": lambda *args, **kwargs: {
                     "status": "ready",
@@ -308,10 +299,6 @@ class AIShortformVideoCreatorBlock(RevidVideoBlockBase):
         execution_context: ExecutionContext,
         **kwargs,
     ) -> BlockOutput:
-        # Create a new Webhook.site URL
-        webhook_token, webhook_url = await self.create_webhook()
-        logger.debug(f"Webhook URL: {webhook_url}")
-
         payload = {
             "frameRate": input_data.frame_rate,
             "resolution": input_data.resolution,
@@ -370,6 +357,8 @@ class AIShortformVideoCreatorBlock(RevidVideoBlockBase):
 class AIAdMakerVideoCreatorBlock(RevidVideoBlockBase):
     """Generates a 30‑second vertical AI advert using optional user‑supplied imagery."""
 
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
+
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput[
             Literal[ProviderName.REVID], Literal["api_key"]
@@ -420,10 +409,6 @@ class AIAdMakerVideoCreatorBlock(RevidVideoBlockBase):
                 lambda x: x.startswith(("workspace://", "data:")),
             ),
             test_mock={
-                "create_webhook": lambda *args, **kwargs: (
-                    "test_uuid",
-                    "https://webhook.site/test_uuid",
-                ),
                 "create_video": lambda *args, **kwargs: {"pid": "test_pid"},
                 "check_video_status": lambda *args, **kwargs: {
                     "status": "ready",
@@ -443,10 +428,8 @@ class AIAdMakerVideoCreatorBlock(RevidVideoBlockBase):
         execution_context: ExecutionContext,
         **kwargs,
     ):
-        webhook_token, webhook_url = await self.create_webhook()
-
         payload = {
-            "webhook": webhook_url,
+            "webhook": None,
             "creationParams": {
                 "targetDuration": input_data.target_duration,
                 "ratio": input_data.ratio,
@@ -483,7 +466,6 @@ class AIAdMakerVideoCreatorBlock(RevidVideoBlockBase):
                 "addStickers": False,
                 "typeMovingImageAnim": "dynamic",
                 "hasToGenerateSoundEffects": False,
-                "forceModelType": "gpt-image-1",
                 "selectedCharacters": [],
                 "lang": "",
                 "voiceSpeed": 1,
@@ -521,6 +503,8 @@ class AIAdMakerVideoCreatorBlock(RevidVideoBlockBase):
 
 class AIScreenshotToVideoAdBlock(RevidVideoBlockBase):
     """Creates an advert where the supplied screenshot is narrated by an AI avatar."""
+
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput[
@@ -560,10 +544,6 @@ class AIScreenshotToVideoAdBlock(RevidVideoBlockBase):
                 lambda x: x.startswith(("workspace://", "data:")),
             ),
             test_mock={
-                "create_webhook": lambda *args, **kwargs: (
-                    "test_uuid",
-                    "https://webhook.site/test_uuid",
-                ),
                 "create_video": lambda *args, **kwargs: {"pid": "test_pid"},
                 "check_video_status": lambda *args, **kwargs: {
                     "status": "ready",
@@ -583,10 +563,8 @@ class AIScreenshotToVideoAdBlock(RevidVideoBlockBase):
         execution_context: ExecutionContext,
         **kwargs,
     ):
-        webhook_token, webhook_url = await self.create_webhook()
-
         payload = {
-            "webhook": webhook_url,
+            "webhook": None,
             "creationParams": {
                 "targetDuration": input_data.target_duration,
                 "ratio": input_data.ratio,
@@ -624,7 +602,6 @@ class AIScreenshotToVideoAdBlock(RevidVideoBlockBase):
                 "addStickers": False,
                 "typeMovingImageAnim": "dynamic",
                 "hasToGenerateSoundEffects": False,
-                "forceModelType": "gpt-image-1",
                 "selectedCharacters": [],
                 "lang": "",
                 "voiceSpeed": 1,

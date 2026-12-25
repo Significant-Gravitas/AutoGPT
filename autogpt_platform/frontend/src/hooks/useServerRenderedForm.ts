@@ -1,14 +1,11 @@
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useIsHydrated } from "@/lib/hooks/useIsHydrated";
+import { useLayoutEffect, useRef } from "react";
 import type {
   FieldValues,
   Path,
   PathValue,
   UseFormReturn,
 } from "react-hook-form";
-
-function subscribeToNothing() {
-  return () => {};
-}
 
 /**
  * For a react-hook-form form that is in the server-rendered HTML. Until React
@@ -22,11 +19,7 @@ export function useServerRenderedForm<T extends FieldValues>(
   form: Pick<UseFormReturn<T>, "getValues" | "setValue">,
 ) {
   const formRef = useRef<HTMLFormElement>(null);
-  const isHydrated = useSyncExternalStore(
-    subscribeToNothing,
-    () => true,
-    () => false,
-  );
+  const isHydrated = useIsHydrated();
 
   useLayoutEffect(() => {
     const elements = Array.from(formRef.current?.elements ?? []);

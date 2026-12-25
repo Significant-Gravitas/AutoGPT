@@ -52,8 +52,8 @@ AutoGPT uses a **layered configuration system**:
 OPENAI_API_KEY=sk-...
 
 # Optional LLM settings
-SMART_LLM=gpt-4o                    # Model for complex reasoning
-FAST_LLM=gpt-4o-mini                # Model for simple tasks
+SMART_LLM=gpt-6.2-sol               # Model for complex reasoning
+FAST_LLM=gpt-6-luna                 # Model for simple tasks
 
 # Optional search providers
 TAVILY_API_KEY=tvly-...
@@ -232,10 +232,9 @@ Denied by default:
 - Destructive commands (`rm -rf`, `sudo`)
 - Operations outside the workspace
 
-[docs]: https://docs.agpt.co/autogpt
-[docs/setup]: https://docs.agpt.co/classic/original_autogpt/setup
-[docs/usage]: https://docs.agpt.co/classic/original_autogpt/usage
-[docs/plugins]: https://docs.agpt.co/classic/original_autogpt/plugins
+[docs]: https://agpt.co/docs/classic
+[docs/setup]: https://agpt.co/docs/classic/setup/autogpt-classic-agent-setup
+[docs/usage]: https://agpt.co/docs/classic/setup/usage
 
 ## 📚 Resources
 * 📔 AutoGPT [project wiki](https://github.com/Significant-Gravitas/AutoGPT/wiki)

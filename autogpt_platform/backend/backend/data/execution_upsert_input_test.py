@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import prisma
 import pytest
 
+from backend.api.features.orgs.db import get_user_default_team
 from backend.api.model import CreateGraph
 from backend.data import execution
 from backend.data.db import query_raw_with_schema
@@ -59,6 +60,31 @@ async def test_the_input_goes_to_the_earliest_waiting_run_of_this_node_in_this_r
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_upsert_returns_persisted_pins_in_time_order_before_the_new_pin(
+    server: SpinTestServer,
+):
+    node_id, _, run_id, _ = await _graph_with_two_runs(server)
+    result, _ = await execution.upsert_execution_input(node_id, run_id, "input_#_a", 42)
+    # Insert the older nested default second so insertion order differs from pin time.
+    await prisma.models.AgentNodeExecutionInputOutput.prisma().create(
+        data={
+            "referencedByInputExecId": result.node_exec_id,
+            "name": "input_#_a_$_0",
+            "data": prisma.Json(2),
+            "time": datetime.now(timezone.utc) - timedelta(hours=1),
+        }
+    )
+
+    _, inputs = await execution.upsert_execution_input(node_id, run_id, "data", "x")
+
+    assert list(inputs.items()) == [
+        ("input_#_a_$_0", 2),
+        ("input_#_a", 42),
+        ("data", "x"),
+    ]
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_node_exec_id_picks_that_run_and_refuses_it_once_it_has_the_input(
     server: SpinTestServer,
 ):
@@ -82,6 +108,9 @@ async def _graph_with_two_runs(server: SpinTestServer) -> tuple[str, str, str, s
     graph = await server.agent_server.test_create_graph(
         CreateGraph(graph=create_test_graph()), user.id
     )
+    # The workflow is saved in the personal org's default team, and a run of
+    # it is created there.
+    organization_id, team_id = await get_user_default_team(user.id)
     run_ids = []
     for _ in range(2):
         run = await execution.create_graph_execution(
@@ -90,6 +119,8 @@ async def _graph_with_two_runs(server: SpinTestServer) -> tuple[str, str, str, s
             starting_nodes_input=[],
             inputs={},
             user_id=user.id,
+            organization_id=organization_id,
+            team_id=team_id,
         )
         run_ids.append(run.id)
     return graph.nodes[-1].id, graph.nodes[0].id, run_ids[0], run_ids[1]

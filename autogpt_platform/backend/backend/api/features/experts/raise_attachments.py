@@ -1,6 +1,7 @@
 """Validate and install raise-flow workflow/skill attachments."""
 
 import logging
+from collections.abc import Sequence
 
 import prisma.errors
 import prisma.models
@@ -15,13 +16,15 @@ from backend.api.features.experts.models import (
     RaiseAttachmentSource,
 )
 from backend.api.features.library import db as library_db
-from backend.api.features.orgs.db import resolve_default_tenancy
 from backend.api.features.store import skill_db
 from backend.copilot.tools.skills import (
     get_default_skill_with_body,
     read_user_skill_with_body,
 )
 from backend.data.db import transaction
+from backend.data.expert_access import owned_rows_where
+from backend.data.skill_scope import resolve_skill_registry_scope
+from backend.data.tenancy import agent_graph_attachment_barrier
 from backend.util.exceptions import ExpertNotFoundError, NotFoundError
 
 logger = logging.getLogger(__name__)
@@ -62,6 +65,7 @@ class ResolvedSkill(BaseModel):
     attachment: RaiseAttachment
     name: str
     marketplace_slug: str | None = None
+    is_starter: bool = False
 
 
 class ResolvedRaiseAttachments(BaseModel):
@@ -70,7 +74,7 @@ class ResolvedRaiseAttachments(BaseModel):
 
     @property
     def skill_names(self) -> list[str]:
-        return [skill.name for skill in self.skills]
+        return list(dict.fromkeys(skill.name for skill in self.skills))
 
     @property
     def library_skill_names(self) -> list[str]:
@@ -78,9 +82,13 @@ class ResolvedRaiseAttachments(BaseModel):
 
 
 async def resolve_attachments(
-    user_id: str, attachments: list[RaiseAttachment]
+    user_id: str,
+    attachments: list[RaiseAttachment],
+    *,
+    organization_id: str | None = None,
+    starter_skill_slugs: Sequence[str] = (),
 ) -> ResolvedRaiseAttachments:
-    """Pre-check every attachment. Raises if any item is not attachable."""
+    """Validate explicit attachments and add live catalog picks for installation."""
     workflows: list[ResolvedWorkflow] = []
     skills: list[ResolvedSkill] = []
     seen: set[tuple[str, str, str]] = set()
@@ -90,9 +98,35 @@ async def resolve_attachments(
             continue
         seen.add(key)
         if attachment.kind == "workflow":
-            workflows.append(await _resolve_workflow(user_id, attachment))
+            workflows.append(
+                await _resolve_workflow(
+                    user_id, attachment, organization_id=organization_id
+                )
+            )
             continue
-        skills.append(await _resolve_skill(user_id, attachment))
+        skills.append(
+            await _resolve_skill(user_id, attachment, organization_id=organization_id)
+        )
+    # A library skill's folder is its slug, and its name can differ from it
+    # ("SEO Playbook" in seo-playbook/); a starter must yield to either.
+    taken = {skill.name for skill in skills} | {
+        _dedupe_key(skill.attachment)[2]
+        for skill in skills
+        if skill.marketplace_slug is None
+    }
+    for slug in starter_skill_slugs:
+        if slug in taken:
+            continue
+        attachment = RaiseAttachment(kind="skill", source="marketplace", id=slug)
+        key = _dedupe_key(attachment)
+        if key in seen:
+            continue
+        seen.add(key)
+        skills.append(
+            ResolvedSkill(
+                attachment=attachment, name=slug, marketplace_slug=slug, is_starter=True
+            )
+        )
     return ResolvedRaiseAttachments(workflows=workflows, skills=skills)
 
 
@@ -112,7 +146,10 @@ async def install_marketplace_skills(
             continue
         try:
             await skill_db.install_marketplace_skill(
-                user_id, resolved.marketplace_slug, expert_id=expert_id
+                user_id,
+                resolved.marketplace_slug,
+                expert_id=expert_id,
+                count_install=not resolved.is_starter,
             )
         except NotFoundError:
             failed.append(_failure(resolved.attachment, "unavailable"))
@@ -184,7 +221,25 @@ async def _install_marketplace_workflow_once(
     expert_id: str,
     store_listing_version_id: str,
 ) -> None:
-    organization_id, team_id = await resolve_default_tenancy(user_id)
+    version = await prisma.models.StoreListingVersion.prisma().find_unique(
+        where={"id": store_listing_version_id}
+    )
+    if version is None:
+        raise RaiseAttachmentUnavailableError(
+            "workflow", "marketplace", store_listing_version_id
+        )
+    async with agent_graph_attachment_barrier(version.agentGraphId):
+        await _install_marketplace_workflow_once_locked(
+            user_id, expert_id, store_listing_version_id
+        )
+
+
+async def _install_marketplace_workflow_once_locked(
+    user_id: str,
+    expert_id: str,
+    store_listing_version_id: str,
+) -> None:
+    await resolve_skill_registry_scope(user_id, expert_id)
     async with transaction() as tx:
         is_installable = (
             await library_db.is_store_listing_version_available_for_install(
@@ -200,19 +255,19 @@ async def _install_marketplace_workflow_once(
         expert = await tx.expert.find_first(
             where={
                 "id": expert_id,
-                "ownerUserId": user_id,
+                **owned_rows_where(user_id),
                 "isTemplate": False,
                 "isArchived": False,
             }
         )
-        if expert is None:
+        if expert is None or expert.organizationId is None:
             raise ExpertNotFoundError(expert_id)
         library_agent = await library_db.add_store_agent_to_library_in_transaction(
             store_listing_version_id,
             user_id,
             tx,
-            organization_id=organization_id,
-            team_id=team_id,
+            organization_id=expert.organizationId,
+            team_id=expert.teamId,
         )
         await tx.expertworkflow.create(
             data={
@@ -224,7 +279,7 @@ async def _install_marketplace_workflow_once(
 
 
 async def _resolve_workflow(
-    user_id: str, attachment: RaiseAttachment
+    user_id: str, attachment: RaiseAttachment, *, organization_id: str | None = None
 ) -> ResolvedWorkflow:
     if attachment.source == "marketplace":
         await _validate_marketplace_listing(attachment.id)
@@ -233,7 +288,9 @@ async def _resolve_workflow(
             store_listing_version_id=attachment.id,
             library_agent_id=None,
         )
-    row = await _library_agent_row(user_id, attachment.id)
+    row = await _library_agent_row(
+        user_id, attachment.id, organization_id=organization_id
+    )
     return ResolvedWorkflow(
         attachment=attachment,
         store_listing_version_id=None,
@@ -241,7 +298,9 @@ async def _resolve_workflow(
     )
 
 
-async def _resolve_skill(user_id: str, attachment: RaiseAttachment) -> ResolvedSkill:
+async def _resolve_skill(
+    user_id: str, attachment: RaiseAttachment, *, organization_id: str | None = None
+) -> ResolvedSkill:
     slug = attachment.id.strip().lower()
     if attachment.source == "marketplace":
         try:
@@ -254,7 +313,9 @@ async def _resolve_skill(user_id: str, attachment: RaiseAttachment) -> ResolvedS
     default = get_default_skill_with_body(slug)
     if default is not None:
         return ResolvedSkill(attachment=attachment, name=default.name)
-    stored = await read_user_skill_with_body(user_id, slug)
+    stored = await read_user_skill_with_body(
+        user_id, slug, organization_id=organization_id
+    )
     if stored is None:
         raise RaiseAttachmentUnavailableError("skill", "library", slug)
     return ResolvedSkill(attachment=attachment, name=stored.name)
@@ -285,7 +346,30 @@ async def _install_resolved_workflow(
     )
 
 
-async def _link_library_workflow(expert_id: str, library_agent_id: str) -> None:
+async def _link_library_workflow(
+    expert_id: str,
+    library_agent_id: str,
+) -> None:
+    library_agent = await prisma.models.LibraryAgent.prisma().find_first(
+        where={"id": library_agent_id, "isDeleted": False}
+    )
+    if library_agent is None:
+        raise RaiseAttachmentUnavailableError("workflow", "library", library_agent_id)
+    async with agent_graph_attachment_barrier(library_agent.agentGraphId):
+        current = await prisma.models.LibraryAgent.prisma().find_first(
+            where={"id": library_agent_id, "isDeleted": False}
+        )
+        if current is None:
+            raise RaiseAttachmentUnavailableError(
+                "workflow", "library", library_agent_id
+            )
+        await _link_library_workflow_locked(expert_id, library_agent_id)
+
+
+async def _link_library_workflow_locked(
+    expert_id: str,
+    library_agent_id: str,
+) -> None:
     existing = await _existing_library_workflow(expert_id, library_agent_id)
     if existing is not None:
         return
@@ -300,13 +384,14 @@ async def _link_library_workflow(expert_id: str, library_agent_id: str) -> None:
 
 
 async def _library_agent_row(
-    user_id: str, library_agent_id: str
+    user_id: str, library_agent_id: str, *, organization_id: str | None = None
 ) -> prisma.models.LibraryAgent:
     row = await prisma.models.LibraryAgent.prisma().find_first(
         where={
             "id": library_agent_id,
             "userId": user_id,
             "isDeleted": False,
+            "organizationId": organization_id,
         }
     )
     if row is None:

@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import pathlib
@@ -5,7 +6,6 @@ from collections import defaultdict
 from io import BytesIO
 from uuid import uuid4
 
-import orjson
 from autogpt.agent_factory.configurators import configure_agent_with_state, create_agent
 from autogpt.agents.agent_manager import AgentManager
 from autogpt.app.config import AppConfig
@@ -60,7 +60,9 @@ class AgentProtocolServer:
     async def start(self, port: int = 8000, router: APIRouter = base_router):
         """Start the agent server."""
         logger.debug("Starting the agent server...")
-        if not is_port_free(port):
+        # `or`, not a getenv default: an empty bind host means all interfaces
+        host = os.getenv("AP_SERVER_HOST") or "localhost"
+        if not is_port_free(port, host):
             logger.error(f"Port {port} is already in use.")
             logger.info(
                 "You can specify a port by either setting the AP_SERVER_PORT "
@@ -69,7 +71,7 @@ class AgentProtocolServer:
             return
 
         config = HypercornConfig()
-        config.bind = [f"localhost:{port}"]
+        config.bind = [f"{host}:{port}"]
         app = FastAPI(
             title="AutoGPT Server",
             description="Forked from AutoGPT Forge; "
@@ -119,9 +121,8 @@ class AgentProtocolServer:
         app.add_middleware(AgentMiddleware, agent=self)
 
         config.loglevel = "ERROR"
-        config.bind = [f"0.0.0.0:{port}"]
 
-        logger.info(f"AutoGPT server starting on http://localhost:{port}")
+        logger.info(f"AutoGPT server starting on http://{host}:{port}")
         await hypercorn_serve(app, config)  # type: ignore
 
     async def create_task(self, task_request: TaskRequestBody) -> Task:
@@ -322,7 +323,7 @@ class AgentProtocolServer:
                             ""
                             if tool_result is None
                             else (
-                                orjson.loads(tool_result.model_dump_json())
+                                json.loads(tool_result.model_dump_json())
                                 if not isinstance(tool_result, ActionErrorResult)
                                 else {
                                     "error": str(tool_result.error),

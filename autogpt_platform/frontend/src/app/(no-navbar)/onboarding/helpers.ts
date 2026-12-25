@@ -69,3 +69,13 @@ export function pendingSetupInputs({
   if (!isProgressReady) inputs.push("progress");
   return inputs;
 }
+
+// The arm of the onboarding interview experiment that gets the interview;
+// the other arm gets the brain dump.
+export const INTERVIEW_ARM = "interview";
+
+// Whether the person's arm gives them the interview: the interview arm, or
+// none, as nobody is enrolled while no experiment runs.
+export function hasInterviewArm(variant: string | null) {
+  return variant === null || variant === INTERVIEW_ARM;
+}

@@ -382,6 +382,95 @@ async def test_an_answer_that_comes_after_the_deadline_is_dropped(away: _Away) -
     assert checks.stuck() == 0
 
 
+def _left_on_the_worker(checks: Any, folder: str) -> int:
+    """How many callbacks the look at `folder` has on its worker's future
+    (CPython keeps them in a list until the future is done)."""
+    return len(checks._looks[folder].done._done_callbacks)
+
+
+async def test_requests_waiting_their_turn_leave_nothing_on_a_looks_worker(away: _Away) -> None:
+    """Each request that waited its turn behind a look wrapped the worker's
+    future for the event loop again, and each wrap left a callback on that
+    future until the worker returned. On a share that never answers that
+    was one more for every request that came in, for as long as the share
+    was away."""
+    checks = _checks()
+    in_progress = asyncio.ensure_future(checks.run("/a", away, deadline=await _by(WITHIN)))
+    await _until(lambda: away.looks == 1)
+    assert _left_on_the_worker(checks, "/a") == 1
+
+    for _ in range(5):
+        with pytest.raises(_timeout(), match="didn't answer in time"):
+            await checks.run("/a", away, deadline=await _by(0.02))
+
+    assert _left_on_the_worker(checks, "/a") == 1
+    assert away.looks == 1
+    away.back.set()
+    assert await asyncio.wait_for(in_progress, timeout=WITHIN) == "back"
+
+
+async def test_requests_waiting_for_a_thread_leave_nothing_on_the_looks_workers(
+    away: _Away,
+) -> None:
+    """The same for a request that waits for a thread, which watches every
+    look that is running: one given up on, whose worker may never return,
+    as well."""
+    checks = _checks(max_stuck=2)
+    with pytest.raises(_timeout()):
+        await checks.run("/share/gone", away, deadline=await _by(BOUND))
+    holding = asyncio.ensure_future(checks.run("/share/slow", away, deadline=await _by(WITHIN * 2)))
+    await _until(lambda: away.looks == 2)
+    assert checks.stuck() == 1
+
+    for _ in range(5):
+        with pytest.raises(_timeout(), match="didn't answer in time"):
+            await checks.run("/home/me", lambda: "there", deadline=await _by(0.02))
+
+    assert _left_on_the_worker(checks, "/share/gone") == 1
+    assert _left_on_the_worker(checks, "/share/slow") == 1
+    away.back.set()
+    assert await asyncio.wait_for(holding, timeout=WITHIN) == "back"
+    # And a look is still taken up once its worker returns.
+    assert await checks.run("/home/me", lambda: "there", deadline=await _by(WITHIN)) == "there"
+    # The worker given up on returns in its own time.
+    await _until(lambda: checks.stuck() == 0)
+
+
+async def test_a_look_that_fails_after_it_was_given_up_on_is_not_left_unretrieved(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """One wrapper for each look takes the look's failure, whoever watched
+    it: a look that fails late, with a request having waited behind it, is
+    not reported by the event loop as an exception nobody retrieved."""
+    import gc
+    import logging
+
+    checks = _checks()
+    may_fail = threading.Event()
+
+    def fails_late() -> None:
+        may_fail.wait(WITHIN * 4)
+        raise PermissionError("not yours")
+
+    holding = asyncio.ensure_future(checks.run("/a", fails_late, deadline=await _by(BOUND)))
+    await _until(lambda: "/a" in checks._looks)
+    with pytest.raises(_timeout()):
+        await checks.run("/a", lambda: "there", deadline=await _by(0.02))
+    with pytest.raises(_timeout()):
+        await holding
+    assert checks.stuck() == 1
+
+    with caplog.at_level(logging.ERROR, logger="asyncio"):
+        may_fail.set()
+        await _until(lambda: checks.stuck() == 0)
+        await asyncio.sleep(0.05)
+        assert await checks.run("/a", lambda: "there", deadline=await _by(WITHIN)) == "there"
+        gc.collect()
+        await asyncio.sleep(0)
+
+    assert "never retrieved" not in caplog.text
+
+
 # ── The control connection ───────────────────────────────────────────────────
 
 

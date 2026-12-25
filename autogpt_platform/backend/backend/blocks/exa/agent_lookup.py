@@ -5,6 +5,7 @@ Both report a failed run through ``failure_reason`` rather than failing the
 block, so a workflow can branch on ``status``.
 """
 
+from backend.blocks._person import PersonUse
 from backend.blocks._platform_credentials import refuse_platform_credentials
 from backend.sdk import (
     APIKeyCredentials,
@@ -32,6 +33,8 @@ FAILURE_REASON_DESCRIPTION = "Why the run failed (only when status is failed)"
 
 class ExaGetAgentRunBlock(Block):
     """Fetch an Exa Agent run's current status and, once finished, its result."""
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     refuses_platform_credentials = True
 
@@ -98,11 +101,14 @@ class ExaGetAgentRunBlock(Block):
 class ExaWaitForAgentRunBlock(Block):
     """Poll an Exa Agent run until it finishes or the timeout passes."""
 
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     refuses_platform_credentials = True
     # Let the longest timeout input finish before the executor cancels run().
     execution_timeout_seconds: int | None = execution_timeout_for(
         MAX_AGENT_WAIT_SECONDS
     )
+    direct_run_timeout_seconds = execution_timeout_for(MAX_AGENT_WAIT_SECONDS)
 
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput = exa.credentials_field(

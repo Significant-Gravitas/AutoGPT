@@ -3,7 +3,7 @@ Comprehensive tests for JWT token parsing and validation.
 Ensures 100% line and branch coverage for JWT security functions.
 
 Verification is JWKS-only: the platform auth service issues asymmetric
-(ES256) tokens, and symmetric (HS*) tokens are rejected outright.
+(RS256) tokens, and symmetric (HS*) tokens are rejected outright.
 """
 
 import base64
@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from fastapi import FastAPI, HTTPException, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials
 from httpx import ASGITransport, AsyncClient
-from jwt.algorithms import ECAlgorithm, RSAAlgorithm
+from jwt.algorithms import ECAlgorithm, OKPAlgorithm, RSAAlgorithm
 from pytest_mock import MockerFixture
 
 from autogpt_libs.auth import config, jwt_utils
@@ -438,6 +438,8 @@ def test_parse_jwt_token_algorithm_other_than_its_keys_rejected(
 ):
     """A token claiming an accepted algorithm its EC key can't serve is an auth
     error, not a 500 from loading the key under that algorithm."""
+    mocker.patch.dict(os.environ, {"JWT_JWKS_ALGORITHMS": "ES256,RS256,EdDSA"})
+    mocker.patch.object(config, "_settings", Settings())
     if not declares_alg:
         assert _signing_key is not None
         _serve_jwk(mocker, ECAlgorithm.to_jwk(_signing_key.public_key(), as_dict=True))
@@ -498,6 +500,35 @@ def test_parse_jwt_token_rsa_jwk_without_alg_verifies_listed_rsa_algorithms(
     )
 
     assert jwt_utils.parse_jwt_token(token)["sub"] == "test-user-id"
+
+
+def test_parse_jwt_token_accepts_the_frontends_rsa_3072_key_by_default(
+    mocker: MockerFixture,
+):
+    """The default settings accept what the platform auth service now signs:
+    RS256 with a 3072-bit key, published with its `alg`."""
+    rsa_key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    jwk = RSAAlgorithm.to_jwk(rsa_key.public_key(), as_dict=True) | {"alg": "RS256"}
+    _serve_jwk(mocker, jwk)
+    token = jwt.encode(
+        TEST_USER_PAYLOAD, rsa_key, algorithm="RS256", headers={"kid": _SIGNING_KID}
+    )
+
+    assert jwt_utils.parse_jwt_token(token)["sub"] == "test-user-id"
+
+
+def test_parse_jwt_token_refuses_eddsa_by_default(mocker: MockerFixture):
+    """Ed25519 is one of the curves NSA's December 2026 advisory flags; nothing
+    of ours signs with it, so the default settings refuse it."""
+    ed_key = ed25519.Ed25519PrivateKey.generate()
+    jwk = OKPAlgorithm.to_jwk(ed_key.public_key(), as_dict=True)
+    _serve_jwk(mocker, jwk | {"alg": "EdDSA"})
+    token = jwt.encode(
+        TEST_USER_PAYLOAD, ed_key, algorithm="EdDSA", headers={"kid": _SIGNING_KID}
+    )
+
+    with pytest.raises(ValueError, match="signing algorithm is not accepted"):
+        jwt_utils.parse_jwt_token(token)
 
 
 def test_parse_jwt_token_jwk_alg_pins_its_algorithm(mocker: MockerFixture):

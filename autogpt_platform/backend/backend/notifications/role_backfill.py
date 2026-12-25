@@ -23,8 +23,8 @@ reading the subscriber again: the live code keeps writing while a run lasts,
 and a role it wrote meanwhile stays.
 """
 
-import asyncio
 import logging
+from asyncio import sleep
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime
@@ -224,7 +224,7 @@ async def apply(
     succeeded = failed = skipped = 0
     for index, change in enumerate(changes):
         if index:
-            await asyncio.sleep(WRITE_INTERVAL_SECONDS)
+            await sleep(WRITE_INTERVAL_SECONDS)
         if on_progress and index and index % 100 == 0:
             on_progress(index, len(changes))
         outcome = await _write(change, kept_out)

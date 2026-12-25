@@ -107,7 +107,10 @@ _OPENROUTER = {
 _DIRECT = {"use_openrouter": False, "api_key": "sk-ant-billing-e2e"}
 
 # Anthropic reports no cost, so a direct turn is charged the CLI's own
-# estimate rather than the invoice (see ``CLI_ESTIMATE_PRICES``).
+# estimate rather than the invoice (see ``CLI_ESTIMATE_PRICES``). For Sonnet
+# 5.5 the two prices are the same, so these rows catch the CLI's prices
+# moving; the OpenRouter rows, whose invoice is a tenth above list, are the
+# ones that tell an estimate from an invoice.
 _SDK_ANTHROPIC = Scenario(
     id="sdk-anthropic",
     engine="sdk",

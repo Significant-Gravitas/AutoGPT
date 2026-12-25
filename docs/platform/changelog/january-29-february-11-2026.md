@@ -1,3 +1,10 @@
+---
+description: "AutoGPT Platform updates from 29 January to 11 February 2026: voice input for AutoPilot, files saved to your workspace and an upgrade to Claude Opus 4.6."
+layout:
+  description:
+    visible: false
+---
+
 # Voice input, persistent files, and a smarter AI
 
 *January 29 – February 11, 2026*

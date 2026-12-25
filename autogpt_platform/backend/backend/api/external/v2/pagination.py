@@ -43,6 +43,13 @@ class Page(BaseModel, Generic[T]):
             "underlying source cannot report one. Always present."
         )
     )
+    notices: Optional[list[str]] = Field(
+        default=None,
+        description=(
+            "What the endpoint changed about the request before running it, such "
+            "as a query cut to its length bound. `null` when it ran as sent."
+        ),
+    )
 
 
 class PageRequest(BaseModel):

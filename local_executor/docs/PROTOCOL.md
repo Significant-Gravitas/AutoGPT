@@ -122,9 +122,10 @@ on the platform side, the session SHOULD be torn down with code 4426).
     "screen_resolution": [2560, 1440],   // main display's logical size; null without computer_use
     "capabilities": [
       "directory_browse",          // control WS only
-      "shell",                     // optional: explicit local --enable-shell opt-in
+      "shell",                     // unless turned off on the computer (--disable-shell)
       "files",                     // always present
-      "computer_use"               // optional: cua-driver installed and started
+      "computer_use",              // unless turned off (--disable-computer-use); cua-driver installed and started
+      "token_refresh"              // always present: the shim sends a new access token on the open connection
     ],
     "allowed_root": null,        // control WS; canonical root on a data WS
     "computer_use_driver": {"name": "cua-driver", "version": "0.38.0", "runtime": "direct"},
@@ -135,7 +136,7 @@ on the platform side, the session SHOULD be torn down with code 4426).
 }
 ```
 
-Those four are every capability a HELLO carries today. `local_llm`,
+Those five are every capability a HELLO carries today. `local_llm`,
 `recording`, `hardware_serial`, `hardware_usb` and `hardware_gpio` are
 reserved names for work that isn't built: the shim never offers them,
 whatever its local settings say, so the platform is never granted one and
@@ -197,10 +198,16 @@ flag is enabled, until capture and interpretation are complete end to end.
     "granted_capabilities": ["directory_browse"],  // control; a data WS gets its subset, e.g. ["shell", "files"]
     "max_file_size_bytes": 10485760,
     "command_timeout_seconds": 30,
-    "max_concurrent": 4                          // shim caps in-flight requests
+    "max_concurrent": 4,                         // shim caps in-flight requests
+    "access_token_expires_at": 1234571490        // only with token_refresh granted; Unix seconds
   }
 }
 ```
+
+`access_token_expires_at` is when the platform stops accepting the access
+token this connection was made with, and ends the connection (close code
+4401). It is sent only when `token_refresh` is among the granted capabilities,
+and the shim ignores it otherwise. See [Token renewal](#token-renewal).
 
 The effective negotiated wire-protocol version is computed per
 [Versioning](#versioning). Mismatched majors close the WebSocket with code
@@ -524,9 +531,10 @@ reject the HELLO with `UNSUPPORTED_ARCH`.
 
 ### Shell Execution
 
-The shim disables this capability by default. It is advertised and accepted
-only after the local user starts the daemon with `--enable-shell` (or the
-equivalent config setting). Both `command` and direct `argv` execution run with
+The shim has this capability on unless the local user turns it off
+(`start --disable-shell`, `enable_shell = false` in the config, or the
+Windows app's menu). Turned off, it is not advertised, and a request for it
+is refused. Both `command` and direct `argv` execution run with
 the shim user's normal OS permissions. `allowed_root` constrains `FILE_*`
 operations and the subprocess working directory; it does not sandbox what the
 process can access.
@@ -1347,8 +1355,10 @@ Error codes:
 - `UNSUPPORTED_ARCH` — HELLO `arch` value not recognized
 - `CAPABILITY_NOT_GRANTED` — requested capability not in granted_capabilities
 - `AUTH_FAILED` — token invalid or expired
-- `SHIM_OVERLOADED` — too many concurrent requests (exceeded `max_concurrent`)
-- `INTERNAL_ERROR` — unexpected shim error
+- `SHIM_OVERLOADED` — too many concurrent requests (exceeded `max_concurrent`), or a command held back by `max_concurrent_commands` / `max_cpu_percent` (`details.reason` is `command_commands_limit`, `command_load_limit`, or `command_wait_limit`)
+- `INTERNAL_ERROR` — unexpected shim error; in the platform's answer to a
+  `REAUTH`, the platform could not make its checks (see
+  [Token renewal](#token-renewal))
 - `FILE_TOO_LARGE` — file or command output exceeded
   `HELLO_ACK.max_file_size_bytes`
 - `DEPENDENCY_MISSING` — a runtime dependency the op needs isn't installed
@@ -1410,6 +1420,73 @@ depends on `code`.
 ```
 
 Platform sends `PING` every 30s. Shim must respond with `PONG` within 10s or connection is dropped.
+
+---
+
+### Token renewal
+
+An access token lasts about an hour, and the platform closes a connection
+with 4401 the moment the token it was made with runs out. A shim that
+advertised `token_refresh` and was granted it renews the token on the open
+connection instead, so the connection and the work on it carry on.
+
+#### `REAUTH` (shim → platform)
+```json
+{ "type": "REAUTH", "id": "uuid", "ts": 1234567890.0, "version": "2.0",
+  "payload": { "access_token": "<the new access token>" } }
+```
+
+The shim sends it a few minutes before `access_token_expires_at` (five minutes
+less up to a minute's spread, so shims that signed in together don't refresh
+together), with the token it has just refreshed or that another session of the
+same computer has. Each renewal after the first on a connection also waits at
+least 30 seconds, and at least half of what is left of the token, so a token
+that lasts five minutes or less, or a clock that runs ahead, is renewed at its
+half-life rather than again at once. The platform answers with the same `id`,
+and handles it itself: it is not routed to a request, stored or logged. It
+checks one `REAUTH` at a time while it goes on reading the shim's other
+frames, so a check never holds up the responses to requests.
+
+- **`ACK`** with `payload: {"ok": true, "access_token_expires_at": <Unix seconds>}`:
+  the token is taken, and the connection stays open until the new expiry, also
+  when that comes sooner than the old one. The shim renews again before then,
+  unless the new expiry is no later than the old one: such a renewal bought no
+  time, so the shim stops renewing on this connection. The platform closes it
+  at that expiry with 4401, and the shim reconnects with a refreshed token, as
+  it did before `REAUTH`.
+- **`ERROR`** with `AUTH_FAILED` and `fatal: false`: the token is refused,
+  because it isn't active, isn't an access token, has run out, was issued for
+  another user or client, or lacks the local-executor scope, or because it or
+  the connection's old token ran out while the platform checked it. The
+  connection stays open until the old token's expiry, which may already have
+  passed, and then closes with 4401: a renewal never revives a connection
+  whose token has run out. The shim logs it and reconnects with a refreshed
+  token, as it did before `REAUTH`.
+- **`ERROR`** with `AUTH_FAILED` and `fatal: true`, then close code 4403: the
+  connection may no longer be held, because the local executor was turned off
+  for the user, or a chat's connection is for a chat that is gone or no longer
+  bound to a Local PC. A `REAUTH` goes through the same checks as a new
+  connection's handshake, and this is the refusal a new connection gets.
+- **`ERROR`** with `INTERNAL_ERROR` and `fatal: false`: the platform could not
+  make its checks: a lookup failed or took over 10 seconds, or the platform
+  could not tell whether the local executor is still on for the user (a new
+  connection is refused on that, but an open one is not ended on it). Also, at
+  once and without a check, when two `REAUTH`s are already waiting for one
+  that is being checked. Nothing is said about the token, and the shim sends
+  it again.
+
+A new token for the same user and client is the only change a `REAUTH` makes.
+It can't switch the connection to another account. A revoked session (4428) is
+still closed at once, with or without a renewal.
+
+The shim tries again every 30 seconds until the old token runs out when it
+can't get a new token (a keychain that is locked, the token endpoint out of
+reach), when no answer comes within 30 seconds, and after `INTERNAL_ERROR`. The
+30 seconds count from when the last try began, so a `REAUTH` that got no
+answer is sent again as soon as the wait for one is over. An answer that comes
+after the shim stopped waiting for it is still that `REAUTH`'s, and the shim
+drops it. A platform without `token_refresh` sends no
+expiry, and the shim reconnects at 4401, as before.
 
 ---
 
@@ -1635,10 +1712,28 @@ session that completed its handshake has stayed up for a minute, so a
 session that drops after running reconnects promptly, while one the
 platform ends right after `HELLO_ACK` (closing with 1011 while
 overloaded, say, or cleanly) counts as a failed connect and the backoff keeps growing. On reconnect, shim sends a new `HELLO`. Platform re-issues `HELLO_ACK` with same session.
+A connect that nothing answered waits less when the platform is on this
+computer (`localhost` or a loopback address): where nothing listens at the
+address (connection refused, no route, a name that does not resolve), or
+whatever accepted the connection closed it before sending one byte of an HTTP
+answer (a port that is forwarded before the program behind it has started), the
+wait is capped at `reconnect_unanswered_max_delay` (5 s by default) plus the
+same jitter, and the count still grows. Retrying costs the platform nothing
+then, and a platform on the same computer that restarts is back within seconds.
+A remote platform keeps the long backoff for every failure, so a fleet of shims
+does not reconnect in a storm. So do a timeout, an HTTP answer (a cut-off one
+too), a TLS failure and a close after the connection opened: each came from a
+platform that is there, perhaps overloaded or misconfigured.
 The shim also closes a connection itself (1000) to send a new `HELLO`
 when one it sent left `computer_use` out only for want of the desktop's
 display (a Linux systemd service started at login, before the desktop
-exported it) and the display is up now. It waits until nothing is under
+exported it) and the display is up now, or only because cua-driver had not
+been found or had not started (on macOS, had not answered for the grants,
+or a grant was missing that a later check has found given) by the time
+`HELLO` had to go, and has now: everything `HELLO` waits for
+ends within seven seconds of its beginning (five to find the driver, read
+the display and start it, and what is left for the screen's size), inside
+the ten the platform gives it. It waits until nothing is under
 way on that connection, and on the machine connection, whose next session
 stops every chat's, until no chat's work is either. From the moment it
 decides, that session, and on the machine connection every chat's, refuses
@@ -1647,4 +1742,19 @@ next connection (a chat's until the machine's next session stops it, even if
 the chat reconnects first), so none starts during the close and the backoff
 only to be cut off; nothing ran, so each can be sent again, as after an idle
 detach.
+
+A machine connection that is paused on its own computer
+(`autogpt-shim pause`) is closed by the shim, and its chats' with it. A
+request that reaches it between the pause and the close is refused with
+`SHIM_OVERLOADED` (`details.reason: "paused"`): nothing ran. The shim makes
+no connection until it is resumed there.
+
+A machine's daemon can be asked on its own computer to stop if nothing is
+using the computer (the Windows app asks before it puts a newer version in
+place). The daemon decides: with a request under way on the machine
+connection or a chat's, or one that ended within the time the ask names, it
+goes on as it was. Otherwise it stops, and from the moment it decides the
+machine connection and every chat's refuse requests with `SHIM_OVERLOADED`
+(`details.reason: "stopping"`), so none starts only to be cut off: nothing
+ran, and each can be sent again once the computer is connected again.
 Any in-flight requests at disconnect time are considered failed; platform retries if safe.

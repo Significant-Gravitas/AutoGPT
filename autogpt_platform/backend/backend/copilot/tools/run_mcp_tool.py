@@ -13,6 +13,7 @@ from backend.blocks.mcp.helpers import (
     mcp_authorization_header,
     normalize_mcp_url,
     parse_mcp_content,
+    release_mcp_credential_leases,
     server_host,
 )
 from backend.copilot.model import ChatSession
@@ -27,6 +28,12 @@ from backend.copilot.tools.utils import (
 )
 from backend.data.db_accessors import experts_db
 from backend.data.model import OAuth2Credentials
+from backend.integrations.credential_lease import (
+    CredentialLease,
+    run_with_credential_lease_guard,
+)
+from backend.integrations.credential_scope import acting_team_expert
+from backend.integrations.mcp_catalog import get_mcp_catalog_entry_for_url
 from backend.integrations.providers import ProviderName
 from backend.util.request import (
     AUTH_STATUS_CODES,
@@ -40,6 +47,7 @@ from .expert_scope import annotate_expert_grants
 from .models import (
     CredentialRejection,
     ErrorResponse,
+    MCPCatalogSetupInfo,
     MCPToolInfo,
     MCPToolOutputResponse,
     MCPToolsDiscoveredResponse,
@@ -64,6 +72,17 @@ _PARAMS_SUMMARY_MAX_CHARS = 400
 def _service_name(host: str) -> str:
     """Strip the 'mcp.' prefix from an MCP hostname: 'mcp.sentry.dev' → 'sentry.dev'"""
     return host[4:] if host.startswith("mcp.") else host
+
+
+def _display_name(server_url: str) -> str:
+    """The catalog's name for a server ("GitHub"), else its host."""
+    entry = get_mcp_catalog_entry_for_url(server_url)
+    return entry.display_name if entry else _service_name(server_host(server_url))
+
+
+def _is_token_only(auth_methods: list[str]) -> bool:
+    """True when a server takes a token or password but offers no sign-in."""
+    return "oauth" not in auth_methods and bool({"bearer", "basic"} & set(auth_methods))
 
 
 def _args_contain_file_ref(value: Any) -> bool:
@@ -225,6 +244,7 @@ class RunMCPToolTool(BaseTool):
 
         # Fast DB lookup — no network call.
         # Normalize for matching because stored credentials use normalized URLs.
+        mcp_leases: list[CredentialLease] = []
         normalized_url = normalize_mcp_url(server_url)
         # Narrow before ranking, not after: an ungranted manual token outranks a
         # granted OAuth row, so checking the single best match would refuse an
@@ -237,9 +257,11 @@ class RunMCPToolTool(BaseTool):
                 )
             )
         creds = await auto_lookup_mcp_credential(
-            user_id, normalized_url, allowed_ids=allowed_ids
+            user_id, normalized_url, mcp_leases, allowed_ids=allowed_ids
         )
-        if creds is None and allowed_ids is not None:
+        # A team's expert has no account behind it to ask a grant from: it goes on
+        # without, and the server's refusal is answered in its own words.
+        if creds is None and allowed_ids is not None and acting_team_expert() is None:
             ungranted = await auto_lookup_mcp_credential(user_id, normalized_url)
             if ungranted is not None:
                 # The card rather than a bare error: the expert can ask for the
@@ -291,11 +313,15 @@ class RunMCPToolTool(BaseTool):
                 probe_client = client
                 try:
                     try:
-                        await probe_client.initialize()
+                        await run_with_credential_lease_guard(
+                            probe_client.initialize(),
+                            mcp_leases,
+                        )
                     except HTTPClientError as probe_err:
                         if probe_err.status_code in CREDENTIAL_REJECTED_STATUS_CODES:
                             connected = False
                             rejection = _rejection(creds, probe_err)
+                            await release_mcp_credential_leases(mcp_leases)
                             await invalidate_mcp_credential(user_id, creds.id)
                         elif probe_err.status_code in AUTH_STATUS_CODES:
                             refused_detail = sanitize_provider_message(
@@ -333,6 +359,7 @@ class RunMCPToolTool(BaseTool):
                     # ``close`` is best-effort and swallows its own
                     # errors.
                     await probe_client.close()
+                    await release_mcp_credential_leases(mcp_leases)
             response = await self._build_setup_requirements(
                 server_url,
                 session_id,
@@ -349,23 +376,28 @@ class RunMCPToolTool(BaseTool):
         if client is None:
             client = MCPClient(server_url)
 
-        try:
+        async def initialize_and_run_tool():
             await client.initialize()
-
             if not tool_name:
                 # Stage 1: Discover available tools
                 return await self._discover_tools(client, server_url, session_id)
-            else:
-                # Stage 2: Execute the selected tool
-                return await self._execute_tool(
-                    client,
-                    server_url,
-                    tool_name,
-                    resolved_tool_arguments,
-                    session_id,
-                    user_id,
-                    session,
-                )
+
+            # Stage 2: Execute the selected tool
+            return await self._execute_tool(
+                client,
+                server_url,
+                tool_name,
+                resolved_tool_arguments,
+                session_id,
+                user_id,
+                session,
+            )
+
+        try:
+            return await run_with_credential_lease_guard(
+                initialize_and_run_tool(),
+                mcp_leases,
+            )
 
         except HTTPClientError as e:
             if e.status_code in AUTH_STATUS_CODES:
@@ -377,6 +409,7 @@ class RunMCPToolTool(BaseTool):
                     else None
                 )
                 if creds is not None and credential_rejected:
+                    await release_mcp_credential_leases(mcp_leases)
                     await invalidate_mcp_credential(user_id, creds.id)
                 # A 403 over a credential we deliberately kept means "this
                 # token is fine, it just may not call *this* tool". Rendering
@@ -390,10 +423,9 @@ class RunMCPToolTool(BaseTool):
                     # ...but on a *named tool call* the connected card reads as
                     # success and says nothing about the refusal, so the caller
                     # retries the same tool forever. Report the refusal.
-                    host = server_host(server_url)
                     return ErrorResponse(
                         message=(
-                            f"{_service_name(host)} refused '{tool_name}' with HTTP "
+                            f"{_display_name(server_url)} refused '{tool_name}' with HTTP "
                             f"{e.status_code}. The sign-in is still valid, so this is "
                             "a permission or scope limit on that tool, not a missing "
                             "credential. Call run_capability without a tool to list "
@@ -439,6 +471,7 @@ class RunMCPToolTool(BaseTool):
         finally:
             # Release any legacy session; a no-op on stateless servers.
             await client.close()
+            await release_mcp_credential_leases(mcp_leases)
 
     async def _discover_tools(
         self,
@@ -661,7 +694,7 @@ class RunMCPToolTool(BaseTool):
             )
             return ErrorResponse(
                 message=(
-                    f"Unable to connect to {_service_name(server_host(server_url))} "
+                    f"Unable to connect to {_display_name(server_url)} "
                     "— no credentials configured."
                 ),
                 session_id=session_id,
@@ -673,8 +706,20 @@ class RunMCPToolTool(BaseTool):
             )
         missing_creds_list = list(missing_creds_dict.values())
 
-        host = server_host(server_url)
-        service = _service_name(host)
+        catalog_entry = get_mcp_catalog_entry_for_url(server_url)
+        catalog = (
+            MCPCatalogSetupInfo(
+                auth_methods=list(catalog_entry.mcp_server.auth_methods),
+                icon_id=catalog_entry.mcp_server.icon_id,
+                setup_instructions=catalog_entry.mcp_server.setup_instructions,
+            )
+            if catalog_entry
+            else None
+        )
+        service = _display_name(server_url)
+        # A server that takes only a token has no sign-in page to send the
+        # user to. One that needs no credential at all is not one of them.
+        token_only = catalog is not None and _is_token_only(catalog.auth_methods)
         if message is None:
             if rejection:
                 status = (
@@ -690,13 +735,19 @@ class RunMCPToolTool(BaseTool):
                 message = (
                     f"{service} rejected the saved credential{status}."
                     + (f" {reason[:400]}" if reason else "")
-                    + " Sign in again if the credential is simply stale; "
-                    "otherwise fix what the service reported first."
+                    + (
+                        " Add a new token if this one is simply stale; "
+                        if token_only
+                        else " Sign in again if the credential is simply stale; "
+                    )
+                    + "otherwise fix what the service reported first."
                 )
             elif connected:
                 message = (
                     f"You're connected to {service}. Use Reconnect to swap accounts."
                 )
+            elif token_only:
+                message = f"To continue, add your {service} access token."
             else:
                 message = f"To continue, sign in to {service} and approve access."
         return SetupRequirementsResponse(
@@ -722,6 +773,7 @@ class RunMCPToolTool(BaseTool):
             graph_id=None,
             graph_version=None,
             rejection=rejection,
+            mcp_catalog=catalog,
         ).from_outside(rejection.detail if rejection else None)
 
 
@@ -746,7 +798,7 @@ def _refused_access_message(server_url: str, status_code: int, detail: str) -> s
     (*detail*, already sanitized) name a cause.
     """
     return (
-        f"You're signed in to {_service_name(server_host(server_url))}, but it "
+        f"You're signed in to {_display_name(server_url)}, but it "
         f'refused access (HTTP {status_code}). It said: "{detail}". '
         "The status alone doesn't say why (the account's permissions or the "
         "server blocking the request), so don't name a cause the response "

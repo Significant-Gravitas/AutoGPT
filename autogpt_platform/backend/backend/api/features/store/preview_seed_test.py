@@ -9,7 +9,7 @@ import pytest
 
 from backend.blocks import get_block
 from backend.blocks._base import BlockEffect, BlockType
-from backend.data.dynamic_fields import merge_execution_input
+from backend.data.dynamic_fields import apply_input_defaults, merge_execution_input
 from backend.data.graph import Graph, make_graph_model
 from backend.util.settings import AppEnvironment
 from backend.util.type import coerce_inputs_to_schema
@@ -310,11 +310,12 @@ async def _run(graph: Graph, entered: str | None = None) -> Any:
     for position, node in enumerate(graph.nodes):
         block = get_block(node.block_id)
         assert block is not None
-        data = dict(node.input_default)
+        supplied = {}
         if position == 0 and entered is not None:
-            data["value"] = entered
+            supplied["value"] = entered
         for link in incoming[node.id]:
-            data[link.sink_name] = produced[(link.source_id, link.source_name)]
+            supplied[link.sink_name] = produced[(link.source_id, link.source_name)]
+        data = apply_input_defaults(supplied, node.input_default)
         data = {
             name: value
             for name, value in merge_execution_input(data).items()

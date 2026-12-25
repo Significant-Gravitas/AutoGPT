@@ -18,6 +18,7 @@ import { RunDetailHeader } from "../RunDetailHeader/RunDetailHeader";
 import { WebhookTriggerCard } from "../SelectedTemplateView/components/WebhookTriggerCard";
 import { SelectedViewLayout } from "../SelectedViewLayout";
 import { SelectedTriggerActions } from "./components/SelectedTriggerActions";
+import { StoppedTriggerCard } from "./components/StoppedTriggerCard";
 import { useSelectedTriggerView } from "./useSelectedTriggerView";
 
 interface Props {
@@ -49,11 +50,10 @@ export function SelectedTriggerView({
     setCredentialValue,
     handleSaveChanges,
     isSaving,
+    lostLogin,
   } = useSelectedTriggerView({
     triggerId,
-    graphId: agent.graph_id,
-    inputSchema: agent.input_schema,
-    triggerConfigSchema: agent.trigger_setup_info?.config_schema,
+    agent,
   });
 
   const agentInputFields = getAgentInputFields(agent);
@@ -143,6 +143,9 @@ export function SelectedTriggerView({
                 triggerSetupInfo={agent.trigger_setup_info}
               />
             )}
+            {!trigger.webhook_id && (
+              <StoppedTriggerCard lostLogin={lostLogin} />
+            )}
 
             {triggerConfigFields.length > 0 && (
               <RunDetailCard title="Trigger Configuration">
@@ -170,6 +173,8 @@ export function SelectedTriggerView({
                       value={inputs[key] ?? inputSubSchema.default}
                       placeholder={inputSubSchema.description}
                       onChange={(value) => setInputValue(key, value)}
+                      organizationId={agent.organization_id ?? null}
+                      teamId={agent.team_id ?? null}
                     />
                   ))}
                 </div>
@@ -192,6 +197,9 @@ export function SelectedTriggerView({
                         setCredentialValue(key, value!)
                       }
                       siblingInputs={{ ...inputs, ...triggerConfig }}
+                      // A trigger that is set up takes only a login the person
+                      // picks, not the only one left: a new name would save it.
+                      autoSelect={false}
                     />
                   ))}
                 </div>

@@ -11,7 +11,13 @@ import pytest
 from backend.api.rest_api import app as rest_app
 from backend.api.utils import exceptions
 from backend.api.utils.exceptions import add_exception_handlers
-from backend.util.exceptions import MissingConfigError
+from backend.util.exceptions import (
+    ORGANIZATION_BUSY_MESSAGE,
+    REMOVAL_UNFINISHED_MESSAGE,
+    MissingConfigError,
+    OrganizationBusyError,
+    RemovalUnfinishedError,
+)
 from backend.util.service import UnhealthyServiceError
 
 
@@ -37,6 +43,14 @@ def _client(**handler_options: bool) -> fastapi.testclient.TestClient:
     @app.get("/built")
     async def built() -> None:
         _Page.model_validate({"limit": "many"})
+
+    @app.get("/busy")
+    async def busy() -> None:
+        raise OrganizationBusyError()
+
+    @app.get("/unfinished")
+    async def unfinished() -> None:
+        raise RemovalUnfinishedError()
 
     add_exception_handlers(app, **handler_options)
     return fastapi.testclient.TestClient(app, raise_server_exceptions=False)
@@ -150,3 +164,34 @@ def test_a_missing_setting_is_named_unless_the_app_hides_it(
 
     assert response.status_code == 503
     assert response.json()["detail"] == detail
+
+
+@pytest.mark.parametrize("server_error_detail", [False, True])
+def test_a_change_the_organization_was_too_busy_for_says_to_try_again(
+    server_error_detail: bool,
+) -> None:
+    """A membership, role, team or organization change that waited out its
+    locks: a 503 whose detail is written for the person who made it, so every
+    API shows it, the External APIs too."""
+    response = _client(server_error_detail=server_error_detail).get("/busy")
+
+    assert (response.status_code, response.json()["detail"]) == (
+        503,
+        ORGANIZATION_BUSY_MESSAGE,
+    )
+
+
+@pytest.mark.parametrize("server_error_detail", [False, True])
+def test_a_removal_left_unfinished_says_to_contact_support(
+    server_error_detail: bool,
+) -> None:
+    """A removal whose membership couldn't be given back: a 500 whose detail
+    is written for the person who made it, and doesn't invite a retry, which
+    can't finish it."""
+    response = _client(server_error_detail=server_error_detail).get("/unfinished")
+
+    assert (response.status_code, response.json()["detail"]) == (
+        500,
+        REMOVAL_UNFINISHED_MESSAGE,
+    )
+    assert "try again" not in REMOVAL_UNFINISHED_MESSAGE.lower()

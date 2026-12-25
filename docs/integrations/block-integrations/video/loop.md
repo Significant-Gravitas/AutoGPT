@@ -1,3 +1,10 @@
+---
+description: Repeat a video to extend it to a specific length or a set number of repetitions.
+layout:
+  description:
+    visible: false
+---
+
 # Video Loop
 <!-- MANUAL: file_description -->
 This block repeats a video to extend its duration, either to a specific length or a set number of repetitions.

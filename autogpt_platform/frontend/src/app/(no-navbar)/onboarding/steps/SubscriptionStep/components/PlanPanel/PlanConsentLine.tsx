@@ -1,6 +1,7 @@
 import type { RecommendedExpert } from "@/app/api/__generated__/models/recommendedExpert";
 import { Text } from "@/components/atoms/Text/Text";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { type ConsentMoment, consentLine } from "./helpers";
 
 const FACE_SIZE = 24;
@@ -12,6 +13,7 @@ interface Props {
 
 // Who joins, and when: the line that makes the plan a promise, not a hire.
 export function PlanConsentLine({ team, moment }: Props) {
+  const expertsLabels = useExpertsLabels();
   return (
     <div className="flex items-center gap-2.5">
       {team.length > 0 ? (
@@ -36,6 +38,7 @@ export function PlanConsentLine({ team, moment }: Props) {
         {consentLine(
           team.map((expert) => expert.name),
           moment,
+          expertsLabels.joins,
         )}
       </Text>
     </div>
