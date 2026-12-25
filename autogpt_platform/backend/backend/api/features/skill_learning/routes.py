@@ -436,7 +436,7 @@ async def report_outcome(
     later review; it does not change the skill)."""
     scope = await _require_scope(user_id, expert_id, organization_id=ctx.org_id)
     slug = name.strip().lower()
-    version = await versions_data.get_version(user_id, body.version_id)
+    version = await versions_data.get_version_summary(user_id, body.version_id)
     if (
         version is None
         or version.skill_name != slug

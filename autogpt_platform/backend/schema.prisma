@@ -248,6 +248,7 @@ model User {
   SkillLearningReviews SkillLearningReview[]
   SkillHeads           SkillHead[]
   SkillVersions        SkillVersion[]
+  SkillFileContents    SkillFileContent[]
   SkillSuppressions    SkillSuppression[]
   SkillUseEvents       SkillUseEvent[]
 
@@ -2315,11 +2316,16 @@ model SkillVersion {
   Head   SkillHead @relation(fields: [headId], references: [id], onDelete: Cascade)
 
   version Int
-  // Full rendered SKILL.md for this version (frontmatter + body).
+  // Full rendered SKILL.md for this version (frontmatter + body); empty once
+  // retention prunes the version, and on a deletion or content-check marker.
   content     String
   contentHash String
-  // Null for legacy Markdown-only versions; [] is an explicitly empty package.
-  packageFiles Json?
+  // Inline package copy a pre-manifest reader needs; written beside
+  // packageManifest until SECRT-4251, null once moved or pruned.
+  packageFiles    Json?
+  // [{relative_path, sha256, size_bytes, is_executable}], the bytes in
+  // SkillFileContent. Null for Markdown-only versions; [] is an empty package.
+  packageManifest Json?
   contentApprovals Json @default("[]")
   description String
   triggers    String[] @default([])
@@ -2343,7 +2349,8 @@ model SkillVersion {
   limits   String[] @default([])
 
   // "ready" | "pending_write" | "candidate" | "needs_decision" |
-  // "blocked_content" | "paused" | "archived" | "invalidated" | "stale"
+  // "blocked_content" | "paused" | "archived" | "invalidated" | "stale" |
+  // "pruned" (kept for its lineage; body and files cleared) | "deleted"
   state       String @default("ready")
   stateReason String @default("")
   // Content-check outcome for blocked versions: pattern class + step only.
@@ -2353,6 +2360,19 @@ model SkillVersion {
   @@unique([headId, version])
   @@index([userId, ownerKey, skillName, createdAt])
   @@index([userId, state, createdAt])
+}
+
+// One copy of each distinct file the user's skill versions list. Every
+// read, write and cleanup is scoped by the user: the hash alone finds nothing.
+model SkillFileContent {
+  userId String
+  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sha256 String
+
+  createdAt DateTime @default(now())
+  content   Bytes
+
+  @@id([userId, sha256])
 }
 
 // Suppression record for an undone learned change: identifies the

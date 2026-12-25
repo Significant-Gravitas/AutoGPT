@@ -28,6 +28,7 @@ from backend.data.account_erasure.models import (
     SoleOrgsHold,
 )
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
+from backend.data.skill_version_store import delete_unlisted_files, lock_user_files
 from backend.util.clients import get_scheduler_client
 from backend.util.workspace_storage import get_workspace_storage
 
@@ -252,6 +253,8 @@ async def delete_org_segment(
     async with transaction(timeout=ERASURE_TRANSACTION_TIMEOUT) as tx:
         if hold is not None:
             await hold(tx)
+        # Before any row: a save that stores skill files takes it first too.
+        await lock_user_files(tx, user_id)
         counts["oauth_apps_handed_over"] = await execute_raw_with_schema(
             _OAUTH_APPS_TO_OWNER, user_id, organization_id, team_id, client=tx
         )
@@ -263,6 +266,8 @@ async def delete_org_segment(
                 team_id,
                 client=tx,
             )
+        # One copy serves every version of theirs, in any organization.
+        counts["skill_files"] = await delete_unlisted_files(tx, user_id)
     return counts
 
 

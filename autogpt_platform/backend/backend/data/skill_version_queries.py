@@ -11,8 +11,21 @@ from backend.data.skill_owner_keys import canonical_owner_key_sql
 _SUMMARY_COLUMNS = ", ".join(
     f'"{field}"'
     for field in get_args(prisma.types.SkillVersionScalarFieldKeys)
-    if field != "packageFiles"
+    if field not in ("packageFiles", "packageManifest")
 )
+
+
+async def version_summary(
+    user_id: str, version_id: str
+) -> prisma.models.SkillVersion | None:
+    rows = await query_raw_with_schema(
+        f'SELECT {_SUMMARY_COLUMNS} FROM {{schema_prefix}}"SkillVersion" '
+        'WHERE "userId" = $1 AND "id" = $2',
+        user_id,
+        version_id,
+        model=prisma.models.SkillVersion,
+    )
+    return rows[0] if rows else None
 
 
 async def list_version_summaries(

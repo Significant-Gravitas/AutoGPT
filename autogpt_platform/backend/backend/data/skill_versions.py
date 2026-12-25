@@ -9,6 +9,7 @@ and load/outcome events attached to exact versions.
 from __future__ import annotations
 
 import hashlib
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
@@ -18,6 +19,7 @@ import prisma.types
 from prisma import Prisma
 from pydantic import BaseModel, Field
 
+from backend.data.db import transaction
 from backend.data.skill_content_approvals import (
     SkillContentApproval,
     content_approvals_json,
@@ -36,13 +38,17 @@ from backend.data.skill_revocations import (
     latest_independent_version_id as latest_independent_version_id,
 )
 from backend.data.skill_scope import resolve_skill_registry_scope
-from backend.data.skill_version_files import (
-    SkillVersionFile,
-    parse_version_files,
-    version_files_json,
+from backend.data.skill_version_files import SkillVersionFile
+from backend.data.skill_version_queries import list_version_summaries, version_summary
+from backend.data.skill_version_store import (
+    SkillVersionFilesMissingError,
+    prune_version_history,
+    read_version_files,
+    write_package_columns,
 )
-from backend.data.skill_version_queries import list_version_summaries
 from backend.util.json import SafeJson
+
+logger = logging.getLogger(__name__)
 
 ACTIVE_VERSION_STATES = frozenset({"ready"})
 OPEN_DECISION_STATE = "needs_decision"
@@ -133,7 +139,11 @@ class SkillVersionRecord(BaseModel):
     created_at: datetime
 
     @classmethod
-    def from_db(cls, row: prisma.models.SkillVersion) -> "SkillVersionRecord":
+    def from_db(
+        cls, row: prisma.models.SkillVersion, files: list[SkillVersionFile] | None
+    ) -> "SkillVersionRecord":
+        """*files* is the package as read from the store; ``None`` for a
+        summary row or a Markdown-only version."""
         return cls(
             id=row.id,
             user_id=row.userId,
@@ -145,7 +155,7 @@ class SkillVersionRecord(BaseModel):
             version=row.version,
             content=row.content,
             content_hash=row.contentHash,
-            files=parse_version_files(row.packageFiles),
+            files=files,
             content_approvals=parse_content_approvals(row.contentApprovals),
             description=row.description,
             triggers=list(row.triggers or []),
@@ -345,22 +355,21 @@ async def create_version(
     files: list[SkillVersionFile] | None = None,
     content_approvals: list[SkillContentApproval] | None = None,
 ) -> SkillVersionRecord:
-    """Append an immutable version row (numbers are monotonic per head)."""
+    """Append an immutable version row (numbers are monotonic per head),
+    then drop the skill's versions past its retention."""
     for _ in range(3):
-        number = await next_version_number(head.id, client=None)
         try:
-            row = await prisma.models.SkillVersion.prisma().create(
-                data={
+            async with transaction() as tx:
+                data: prisma.types.SkillVersionCreateInput = {
                     "userId": user_id,
                     "expertId": head.expert_id,
                     "organizationId": head.organization_id,
                     "ownerKey": head.owner_key,
                     "skillName": head.skill_name,
                     "headId": head.id,
-                    "version": number,
+                    "version": await next_version_number(head.id, client=tx),
                     "content": content,
                     "contentHash": content_hash(content),
-                    "packageFiles": version_files_json(files),
                     "contentApprovals": content_approvals_json(content_approvals or []),
                     "description": description,
                     "triggers": list(triggers),
@@ -378,10 +387,13 @@ async def create_version(
                     "blockedPatternClass": blocked_pattern_class,
                     "blockedStep": blocked_step,
                 }
-            )
-            return SkillVersionRecord.from_db(row)
+                if files is not None:
+                    await write_package_columns(tx, user_id, files, data)
+                row = await tx.skillversion.create(data=data)
         except prisma.errors.UniqueViolationError:
             continue
+        await prune_version_history(user_id, head.id)
+        return SkillVersionRecord.from_db(row, files)
     raise RuntimeError("could not allocate a skill version number")
 
 
@@ -398,7 +410,38 @@ async def get_version(user_id: str, version_id: str) -> SkillVersionRecord | Non
     row = await prisma.models.SkillVersion.prisma().find_first(
         where={"id": version_id, "userId": user_id}
     )
-    return SkillVersionRecord.from_db(row) if row else None
+    if row is None:
+        return None
+    try:
+        files = await read_version_files(row)
+    except SkillVersionFilesMissingError:
+        # Only the prune clears the manifest, so a manifest still here with
+        # its bytes gone is a loss rather than a version retention took.
+        row = await prisma.models.SkillVersion.prisma().find_first(
+            where={"id": version_id, "userId": user_id}
+        )
+        if row is None:
+            return None
+        if row.packageManifest is not None:
+            # Confirmed loss, not a lookup that failed: the store answered and
+            # the bytes a live version lists were not in it.
+            logger.error(
+                f"Skill version {version_id} lists files its owner's store "
+                f"does not hold (user {user_id[:12]})"
+            )
+            raise
+        files = None
+    return SkillVersionRecord.from_db(row, files)
+
+
+async def get_version_summary(
+    user_id: str, version_id: str
+) -> SkillVersionRecord | None:
+    """The version without its package, for a caller that needs its identity
+    rather than its bytes: files missing from the store cannot fail this read.
+    ``files`` is ``None`` here whether or not the version has a package."""
+    row = await version_summary(user_id, version_id)
+    return SkillVersionRecord.from_db(row, None) if row is not None else None
 
 
 async def list_versions(
@@ -410,7 +453,7 @@ async def list_versions(
         skill_name=skill_name,
         limit=limit,
     )
-    return [SkillVersionRecord.from_db(row) for row in rows]
+    return [SkillVersionRecord.from_db(row, None) for row in rows]
 
 
 async def list_recent_versions(
@@ -430,7 +473,7 @@ async def list_recent_versions(
         states=[state] if state is not None else None,
         limit=limit,
     )
-    return [SkillVersionRecord.from_db(row) for row in rows]
+    return [SkillVersionRecord.from_db(row, None) for row in rows]
 
 
 async def list_open_decisions(
@@ -453,4 +496,4 @@ async def list_versions_in_states(
         states=states,
         limit=limit,
     )
-    return [SkillVersionRecord.from_db(row) for row in rows]
+    return [SkillVersionRecord.from_db(row, None) for row in rows]

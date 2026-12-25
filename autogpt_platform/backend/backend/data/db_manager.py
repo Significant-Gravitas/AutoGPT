@@ -1024,6 +1024,7 @@ class DatabaseManager(AppService):
     create_version = _(skill_versions_data.create_version)
     set_version_state = _(skill_versions_data.set_version_state)
     get_version = _(skill_versions_data.get_version)
+    get_version_summary = _(skill_versions_data.get_version_summary)
     list_versions = _(skill_versions_data.list_versions)
     list_recent_versions = _(skill_versions_data.list_recent_versions)
     list_open_decisions = _(skill_versions_data.list_open_decisions)
@@ -1740,6 +1741,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     create_version = d.create_version
     set_version_state = d.set_version_state
     get_version = d.get_version
+    get_version_summary = d.get_version_summary
     list_versions = d.list_versions
     list_recent_versions = d.list_recent_versions
     list_open_decisions = d.list_open_decisions

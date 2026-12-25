@@ -30,8 +30,11 @@ import pytest
 from backend.api.features.orgs import db as orgs_db
 from backend.api.features.orgs import member_removal
 from backend.copilot.graphiti.scope import MemoryScope
+from backend.data import skill_versions
 from backend.data.account_erasure import org_segment
 from backend.data.memory_scope import register_memory_scope
+from backend.data.skill_package import file_sha256
+from backend.data.skill_version_files import SkillVersionFile
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
@@ -214,6 +217,29 @@ async def test_leaving_a_team_hands_over_what_others_there_use_and_deletes_the_r
     )
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_removing_a_member_deletes_the_skill_files_only_that_org_used(
+    server: SpinTestServer, mocker
+):
+    mocker.patch.object(org_segment, "delete_memory_graphs", AsyncMock(return_value=1))
+    owner, member = await _user(), await _user()
+    org = await orgs_db.create_org("Skill files org", f"files-{_hex()}", owner)
+    await orgs_db.add_org_member(org.id, member)
+    only_there = SkillVersionFile.from_content("there.md", b"only there")
+    in_both = SkillVersionFile.from_content("both.md", b"in both")
+    await _skill_version(member, org.id, [only_there, in_both])
+    personal = await _skill_version(member, None, [in_both])
+
+    await member_removal.remove_org_member(org.id, member, requesting_user_id=owner)
+
+    held = await prisma.models.SkillFileContent.prisma().find_many(
+        where={"userId": member}
+    )
+    assert [file.sha256 for file in held] == [file_sha256(in_both.content)]
+    kept = await skill_versions.get_version(member, personal.id)
+    assert kept is not None and kept.files == [in_both]
+
+
 async def _org_level(
     member: str, owner: str, organization_id: str
 ) -> tuple[dict[str, tuple[type, str]], str]:
@@ -294,6 +320,23 @@ async def _skill(
     if expert_id is not None:
         data["expertId"] = expert_id
     return await prisma.models.SkillHead.prisma().create(data=data)
+
+
+async def _skill_version(
+    user_id: str, organization_id: str | None, files: list[SkillVersionFile]
+) -> skill_versions.SkillVersionRecord:
+    head = await skill_versions.ensure_head(
+        user_id, None, "packaged", organization_id=organization_id
+    )
+    return await skill_versions.create_version(
+        user_id,
+        head=head,
+        content="Run it",
+        description="Packaged",
+        triggers=[],
+        origin="requested",
+        files=files,
+    )
 
 
 async def _everything_else(

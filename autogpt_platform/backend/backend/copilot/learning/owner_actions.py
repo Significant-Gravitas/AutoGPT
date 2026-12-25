@@ -183,11 +183,15 @@ async def restore_version(
         return PublishOutcome(
             status="conflict", reason="the skill changed before it could be restored"
         )
-    replaced = (
-        await versions.get_version(user_id, head.current_version_id)
-        if head.current_version_id
-        else None
-    )
+    replaced = None
+    if head.current_version_id:
+        # Only the suppression below reads the replaced package, and a source
+        # withdrawal turns that off: it must not fail on those bytes.
+        replaced = await (
+            versions.get_version(user_id, head.current_version_id)
+            if suppress_behavior
+            else versions.get_version_summary(user_id, head.current_version_id)
+        )
     draft = VersionDraft(
         content=target.content,
         files=target.files,

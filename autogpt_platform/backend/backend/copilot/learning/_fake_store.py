@@ -905,6 +905,16 @@ class FakeLearningStore:
         version = self.versions.get(version_id)
         return version if version and version.user_id == user_id else None
 
+    async def get_version_summary(
+        self, user_id: str, version_id: str
+    ) -> SkillVersionRecord | None:
+        # Reads the row rather than get_version: the real one is a separate
+        # query that never looks a package up.
+        version = self.versions.get(version_id)
+        if version is None or version.user_id != user_id:
+            return None
+        return version.model_copy(update={"files": None})
+
     async def list_versions(
         self, user_id: str, owner_key: str, skill_name: str, *, limit: int = 50
     ) -> list[SkillVersionRecord]:

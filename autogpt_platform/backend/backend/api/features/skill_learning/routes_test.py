@@ -20,6 +20,7 @@ from backend.copilot.tools.skills import ParsedSkill, render_skill_markdown
 from backend.data.skill_learning import owner_key_for
 from backend.data.skill_publication import VersionDraft
 from backend.data.skill_version_files import SkillVersionFile
+from backend.data.skill_version_store import SkillVersionFilesMissingError
 
 from . import routes, views
 from .routes import router
@@ -527,6 +528,30 @@ def test_detail_includes_requested_version_outside_recent_history(store, test_us
     payload = resp.json()
     assert payload["current_version"]["id"] == current.id
     assert oldest.id in {v["id"] for v in payload["versions"]}
+
+
+def test_outcome_is_recorded_when_the_versions_package_is_gone(store, test_user_id):
+    """The outcome endpoint needs the version's identity and its owner, not its
+    bytes, so bytes the store cannot produce must not refuse the report."""
+    _, version = run(_publish(store, test_user_id))
+    real_get_version = store.get_version
+
+    async def refuse_the_package(user_id, version_id):
+        if version_id == version.id:
+            raise SkillVersionFilesMissingError(f"version {version_id} lists a file")
+        return await real_get_version(user_id, version_id)
+
+    store.get_version = refuse_the_package
+    before = len(store.use_events)
+
+    resp = client.post(
+        "/skill-learning/skills/csv-import-checks/outcome",
+        params={"expert_id": EXPERT},
+        json={"version_id": version.id, "outcome": "succeeded"},
+    )
+
+    assert resp.status_code == 200
+    assert len(store.use_events) == before + 1
 
 
 @pytest.mark.parametrize("scope", [None, "other-expert"])
