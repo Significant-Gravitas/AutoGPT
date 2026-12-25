@@ -670,12 +670,13 @@ class TestProbeLocks:
                 async with lock:
                     return
 
-            holder_task = asyncio.create_task(holder())
-            waiter_task = asyncio.create_task(waiter())
-            await waiting.wait()
-            assert lock.locked()
-            release.set()
-            await asyncio.gather(holder_task, waiter_task)
+            # A group, so a task that raises ends the wait below, not hangs it.
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(holder())
+                tasks.create_task(waiter())
+                await waiting.wait()
+                assert lock.locked()
+                release.set()
 
         def worker():
             for lock_for in (health._embedder_lock, health._llm_lock):
