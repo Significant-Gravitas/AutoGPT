@@ -2504,7 +2504,7 @@ async def save_graph_settings(
                 saved[alike.id] = library_model.parse_settings(alike.settings)
                 if not _changes_settings(alike, settings):
                     continue
-                await shared_entries.require_may_change(alike, user_id)
+                await shared_entries.require_may_change(alike, user_id, tx)
                 stored = SafeJson(_with_sent(alike, settings).model_dump())
                 await prisma.models.LibraryAgent.prisma(tx).update(
                     where={"id": alike.id}, data={"settings": stored}

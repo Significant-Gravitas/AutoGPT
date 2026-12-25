@@ -239,12 +239,15 @@ async def team_entry(
     )
 
 
-async def require_may_change(entry: LibraryAgent, user_id: str) -> None:
+async def require_may_change(
+    entry: LibraryAgent, user_id: str, tx: prisma.Prisma | None = None
+) -> None:
     """An entry that one of a team's experts has is hidden, archived or
     favourited, for the whole team, only by who manages the team's experts. So
     are its version and settings changed, since the expert runs it with them.
     Asked under the shared tenancy locks the caller holds until its write is
-    done, so a role taken away meanwhile is seen here or waits.
+    done, so a role taken away meanwhile is seen here or waits. In *tx*, when the
+    caller writes in one: a save then takes no further connection.
 
     Raises:
         NotAuthorizedError: *user_id* doesn't.
@@ -253,7 +256,7 @@ async def require_may_change(entry: LibraryAgent, user_id: str) -> None:
         entry.ownerType != OwnerType.TEAM
         or entry.organizationId is None
         or entry.teamId is None
-        or not await ExpertWorkflow.prisma().count(
+        or not await ExpertWorkflow.prisma(tx).count(
             where={
                 "libraryAgentId": entry.id,
                 "Expert": {"is": {"ownerType": OwnerType.TEAM, "isArchived": False}},
@@ -261,7 +264,9 @@ async def require_may_change(entry: LibraryAgent, user_id: str) -> None:
         )
     ):
         return
-    standing = await team_expert_standing(user_id, entry.organizationId, entry.teamId)
+    standing = await team_expert_standing(
+        user_id, entry.organizationId, entry.teamId, tx
+    )
     if standing is None or not standing.may_manage:
         raise NotAuthorizedError(EXPERT_HAS_IT)
 
