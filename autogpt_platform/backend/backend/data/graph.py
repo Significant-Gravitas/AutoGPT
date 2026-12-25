@@ -87,7 +87,7 @@ from backend.util.exceptions import (
     SubGraphsTooLargeError,
 )
 from backend.util.json import SafeJson, dumps
-from backend.util.models import Pagination
+from backend.util.models import GraphVersion, Pagination
 from backend.util.request import parse_url
 from backend.util.text import split_camelcase
 from backend.util.text_limits import (
@@ -354,14 +354,14 @@ class GraphBaseMeta(BaseDbModel):
     Shared base for `GraphMeta` and `BaseGraph`, with core graph metadata fields.
     """
 
-    version: int = 1
+    version: GraphVersion = 1
     is_active: bool = True
     name: str
     description: str
     instructions: str | None = None
     recommended_schedule_cron: str | None = None
     forked_from_id: str | None = None
-    forked_from_version: int | None = None
+    forked_from_version: GraphVersion | None = None
 
 
 class _SharedSubGraphMemo(BaseModel):

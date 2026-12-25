@@ -11170,7 +11170,14 @@
             "in": "query",
             "required": false,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
+                { "type": "null" }
+              ],
               "title": "Version"
             }
           },
@@ -11280,7 +11287,14 @@
             "in": "path",
             "required": true,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
+                { "type": "null" }
+              ],
               "title": "Graph Version"
             }
           },
@@ -11871,7 +11885,14 @@
             "in": "path",
             "required": true,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
+                { "type": "null" }
+              ],
               "title": "Version"
             }
           },
@@ -13553,7 +13574,14 @@
             "in": "query",
             "required": false,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
+                { "type": "null" }
+              ],
               "title": "Version"
             }
           }
@@ -26026,7 +26054,13 @@
       "BaseGraph-Input": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -26047,7 +26081,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "nodes": {
@@ -26069,7 +26110,13 @@
       "BaseGraph-Output": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -26090,7 +26137,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "nodes": {
@@ -28870,7 +28924,14 @@
             "title": "Principal Id"
           },
           "graph_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Graph Version"
           },
           "capability": {
@@ -31416,7 +31477,14 @@
             "description": "Graph ID to analyze"
           },
           "graph_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Graph Version",
             "description": "Optional graph version"
           },
@@ -33962,7 +34030,13 @@
       "Graph": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -33983,7 +34057,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "nodes": {
@@ -34547,7 +34628,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "user_id": {
@@ -34591,7 +34679,13 @@
       "GraphModel": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -34612,7 +34706,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "user_id": {
@@ -34710,7 +34811,13 @@
       "GraphModelWithoutNodes": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -34731,7 +34838,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "user_id": {
@@ -36554,7 +36668,12 @@
       "LibraryAgentPreset": {
         "properties": {
           "graph_id": { "type": "string", "title": "Graph Id" },
-          "graph_version": { "type": "integer", "title": "Graph Version" },
+          "graph_version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Graph Version"
+          },
           "inputs": {
             "additionalProperties": true,
             "type": "object",
@@ -36629,7 +36748,12 @@
       "LibraryAgentPresetCreatable": {
         "properties": {
           "graph_id": { "type": "string", "title": "Graph Id" },
-          "graph_version": { "type": "integer", "title": "Graph Version" },
+          "graph_version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Graph Version"
+          },
           "inputs": {
             "additionalProperties": true,
             "type": "object",
@@ -36777,7 +36901,14 @@
             "description": "Auto-update the agent version"
           },
           "graph_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Graph Version",
             "description": "Specific graph version to update to"
           },
@@ -43036,7 +43167,14 @@
       "ScheduleCreationRequest": {
         "properties": {
           "graph_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Graph Version"
           },
           "name": {
@@ -43723,6 +43861,8 @@
         "properties": {
           "active_graph_version": {
             "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
             "title": "Active Graph Version"
           }
         },
@@ -45469,6 +45609,7 @@
           },
           "graph_version": {
             "type": "integer",
+            "maximum": 2147483647.0,
             "exclusiveMinimum": 0.0,
             "title": "Graph Version",
             "description": "Graph version must be greater than 0"
@@ -47750,7 +47891,12 @@
             "maxLength": 100,
             "title": "Graph Id"
           },
-          "graph_version": { "type": "integer", "title": "Graph Version" },
+          "graph_version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Graph Version"
+          },
           "trigger_config": {
             "additionalProperties": true,
             "type": "object",

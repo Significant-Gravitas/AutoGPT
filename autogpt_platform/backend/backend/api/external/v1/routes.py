@@ -52,7 +52,7 @@ from backend.executor.utils import (
 )
 from backend.integrations.webhooks.graph_lifecycle_hooks import before_graph_activate
 from backend.util.exceptions import InsufficientBalanceError
-from backend.util.models import MAX_PAGE
+from backend.util.models import MAX_PAGE, GraphVersion
 from backend.util.settings import Settings
 
 from .integrations import integrations_router
@@ -316,7 +316,7 @@ async def create_graph(
 )
 async def execute_graph(
     graph_id: str,
-    graph_version: int,
+    graph_version: GraphVersion,
     node_input: Annotated[dict[str, Any], Body(..., embed=True, default_factory=dict)],
     auth: APIAuthorizationInfo = Security(
         require_permission_in_organization(APIKeyPermission.EXECUTE_GRAPH)
