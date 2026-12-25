@@ -9,8 +9,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import openai
 import pytest
+from graphiti_core.embedder import OpenAIEmbedder
+from graphiti_core.llm_client import LLMConfig
+from graphiti_core.llm_client.errors import RateLimitError
+from graphiti_core.prompts.models import Message
 
 from backend.copilot.graphiti import health
+from backend.copilot.graphiti.llm_client import GraphitiOpenAIClient
 from backend.util.clients import OPENROUTER_BASE_URL
 
 # A hung call is held for this long; a probe that stops at its budget returns
@@ -49,6 +54,28 @@ def _rejected() -> openai.AuthenticationError:
         "bad key",
         response=httpx.Response(401, request=httpx.Request("POST", "http://x")),
         body=None,
+    )
+
+
+# The two shapes of OpenAI's "no credit" answer: the older one repeats the type
+# as its code, the current one names the cause.
+OUT_OF_CREDIT = [
+    {"type": "insufficient_quota", "code": "insufficient_quota"},
+    {"type": "insufficient_quota", "code": "credit_balance_exhausted"},
+]
+ORDINARY_RATE_LIMIT = {"type": "requests", "code": "rate_limit_exceeded"}
+
+
+def _refusing_client(status: int, error: dict) -> openai.AsyncOpenAI:
+    """The real SDK, whose every request is answered with this error."""
+
+    def answer(_request: httpx.Request) -> httpx.Response:
+        body = {"error": {"message": "raw provider text sk-secret", **error}}
+        return httpx.Response(status, json=body)
+
+    transport = httpx.MockTransport(answer)
+    return openai.AsyncOpenAI(
+        api_key="k", max_retries=0, http_client=httpx.AsyncClient(transport=transport)
     )
 
 
@@ -170,6 +197,41 @@ class TestLogging:
         ):
             health.log_ingest_failure(_rejected())
         assert len(caplog.records) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [*OUT_OF_CREDIT, ORDINARY_RATE_LIMIT])
+    @pytest.mark.parametrize("asked", ["embedder", "extraction"])
+    async def test_an_empty_account_is_logged_and_a_rate_limit_is_not(
+        self, caplog, asked, error
+    ):
+        """What graphiti's own clients raise: extraction wraps a 429 in an
+        error of its own, with nothing but the cause to read."""
+        client = _refusing_client(429, error)
+        if asked == "embedder":
+            request = OpenAIEmbedder(client=client).create("a fact")
+        else:
+            llm = GraphitiOpenAIClient(
+                config=LLMConfig(api_key="k", model="gpt-4o-mini"), client=client
+            )
+            request = llm.generate_response(
+                [Message(role="system", content="s"), Message(role="user", content="u")]
+            )
+        with pytest.raises((openai.RateLimitError, RateLimitError)) as raised:
+            await request
+
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            caplog.at_level(logging.ERROR, logger=health.logger.name),
+        ):
+            health.log_ingest_failure(raised.value)
+
+        logged = [record.getMessage() for record in caplog.records]
+        if error == ORDINARY_RATE_LIMIT:
+            assert logged == []
+        else:
+            [line] = logged
+            assert health.NO_CREDIT in line
+            assert "raw provider text" not in line
 
     def test_startup_logs_a_missing_key_and_stays_quiet_when_set(self, caplog):
         with caplog.at_level(logging.ERROR, logger=health.logger.name):
@@ -505,6 +567,38 @@ class TestAnAnsweredRefusal:
         assert "did not answer" not in result.message
         assert "raw provider text" not in result.message
         assert result.http_status == code
+
+
+class TestAnEmptyAccountSentAsA429:
+    """OpenAI answers 429 both for "too many requests" and for an account with
+    no credit left. Only the error's code and type tell them apart."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", OUT_OF_CREDIT)
+    @pytest.mark.parametrize("probe", ["probe_embedder", "probe_llm"])
+    async def test_no_credit_left_stops_a_save(self, probe, error):
+        result = await self._probe(probe, error)
+        assert result.status == "refused"
+        assert "HTTP 429: the account has no credit left" in result.message
+        assert "too many requests" not in result.message
+        assert "raw provider text" not in result.message
+        assert health.user_save_problem(result) == health.USER_NO_CREDIT
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("probe", ["probe_embedder", "probe_llm"])
+    async def test_an_ordinary_rate_limit_does_not(self, probe):
+        result = await self._probe(probe, ORDINARY_RATE_LIMIT)
+        assert result.status == "refused"
+        assert "HTTP 429: there were too many requests" in result.message
+        assert health.user_save_problem(result) is None
+
+    async def _probe(self, probe: str, error: dict) -> health.ProbeResult:
+        client = _refusing_client(429, error)
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            patch.object(health.openai, "AsyncOpenAI", return_value=client),
+        ):
+            return await getattr(health, probe)()
 
 
 class TestUserSaveProblem:

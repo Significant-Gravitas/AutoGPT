@@ -33,6 +33,7 @@ from typing import Any, Literal, TypeVar
 import openai
 
 from backend.util.clients import OPENROUTER_BASE_URL
+from backend.util.llm.provider_billing import is_provider_out_of_credits
 
 from .config import graphiti_config
 from .models import is_luna_model
@@ -66,14 +67,19 @@ REJECTED_KEY = (
     f"Check {EMBEDDER_KEY_HINT} and {LLM_KEY_HINT}, then restart the process "
     "that runs memory."
 )
+NO_CREDIT = (
+    "Memory is not working: the AI provider's account has no credit left, or "
+    "reached its spending limit. Check the accounts behind the embeddings key "
+    f"({EMBEDDER_KEY_HINT}) and the extraction key ({LLM_KEY_HINT})."
+)
 GENERIC_UNAVAILABLE = "Memory is temporarily unavailable."
 USER_NOT_SET_UP = "Memory isn't set up. Ask whoever runs this instance to finish setup."
 USER_KEY_REJECTED = (
     "Memory isn't working. Ask whoever runs this instance to check the keys."
 )
 USER_NO_CREDIT = (
-    "Memory isn't working: the AI provider's account has no credit left. Ask "
-    "whoever runs this instance to add some."
+    "Memory isn't working: the AI provider's account has no credit left, or "
+    "reached its spending limit. Ask whoever runs this instance to check it."
 )
 USER_MODEL_NOT_ALLOWED = (
     "Memory isn't working: the key isn't allowed to use the model memory needs. "
@@ -94,7 +100,7 @@ ProbeStatus = Literal["ok", "missing_key", "rejected", "refused", "unreachable"]
 # What a provider's refusal means for whoever runs the instance. Its own text
 # stays out: it can quote the key or the request.
 _REFUSALS = {
-    402: "the account has no credit left",
+    402: "the account has no credit left, or reached its spending limit",
     403: "the key is not allowed to use this model",
     404: "it does not have this model, or the address is wrong",
     429: "there were too many requests, or the quota is used up",
@@ -150,12 +156,15 @@ def is_rejected_key(exc: BaseException) -> bool:
 
 def failure_message(exc: BaseException | None = None) -> str:
     """The operator message for a failed memory call: the config problem if
-    there is one, a rejected key if ``exc`` is one, else the generic line."""
+    there is one, a rejected key or an account out of credit if ``exc`` is
+    one, else the generic line."""
     problem = setup_problem()
     if problem is not None:
         return problem
     if exc is not None and is_rejected_key(exc):
         return REJECTED_KEY
+    if exc is not None and is_provider_out_of_credits(exc):
+        return NO_CREDIT
     return GENERIC_UNAVAILABLE
 
 
@@ -189,7 +198,8 @@ def _quiet(key: str, now: float) -> bool:
 
 
 def log_ingest_failure(exc: BaseException) -> None:
-    """One plain error line for a key problem, at most once per interval.
+    """One plain error line for a key or credit problem, at most once per
+    interval.
 
     Other failures are left to the caller's own warning.
     """
@@ -207,7 +217,7 @@ def log_startup_problem() -> None:
 
 
 class ProbeResult:
-    __slots__ = ("status", "message", "checked_at", "http_status")
+    __slots__ = ("status", "message", "checked_at", "http_status", "no_credit")
 
     def __init__(
         self,
@@ -215,11 +225,13 @@ class ProbeResult:
         message: str | None,
         checked_at: float,
         http_status: int | None = None,
+        no_credit: bool = False,
     ):
         self.status = status
         self.message = message
         self.checked_at = checked_at
         self.http_status = http_status
+        self.no_credit = no_credit
 
 
 def user_save_problem(result: ProbeResult) -> str | None:
@@ -227,9 +239,11 @@ def user_save_problem(result: ProbeResult) -> str | None:
     None."""
     if result.status == "rejected":
         return USER_KEY_REJECTED
-    if result.status == "refused" and result.http_status is not None:
-        return _LASTING_REFUSALS.get(result.http_status)
-    return None
+    if result.status != "refused" or result.http_status is None:
+        return None
+    if result.no_credit:
+        return USER_NO_CREDIT
+    return _LASTING_REFUSALS.get(result.http_status)
 
 
 _probe_cache: ProbeResult | None = None
@@ -315,7 +329,9 @@ def _reusable_probe(
 
 def _probe_refused(service: str, exc: openai.APIStatusError, now: float) -> ProbeResult:
     code = exc.status_code
-    reason = _REFUSALS.get(code) or (
+    # OpenAI sends an empty account as a 429, like a rate limit that passes.
+    no_credit = is_provider_out_of_credits(exc)
+    reason = _REFUSALS.get(402 if no_credit else code) or (
         "it has a problem of its own" if code >= 500 else "it refused the request"
     )
     return ProbeResult(
@@ -323,6 +339,7 @@ def _probe_refused(service: str, exc: openai.APIStatusError, now: float) -> Prob
         f"{service} answered a test request with HTTP {code}: {reason}.",
         now,
         http_status=code,
+        no_credit=no_credit,
     )
 
 
