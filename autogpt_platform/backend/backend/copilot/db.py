@@ -2063,7 +2063,7 @@ async def update_chat_message_stamps(
     The route, the trace and the metadata are written only when known. Passing None for
     the route would blank a row that a previous stamp already got right,
     which is precisely the rewriting of history per-turn segments exist to
-    prevent.
+    prevent. *metadata* replaces the row's as a whole: pass all of it.
     """
     data: ChatMessageUpdateInput = {
         "model": model,

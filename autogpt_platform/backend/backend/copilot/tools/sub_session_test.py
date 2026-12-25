@@ -2197,23 +2197,70 @@ async def test_a_sub_that_broke_off_without_a_marker_is_not_completed(
     mock_waiter.result_mock.assert_not_awaited()
 
 
+_THOUGHT = ChatMessage(role="reasoning", content="hm")
+_NOTICE = ChatMessage(
+    role="assistant",
+    content="A run was skipped",
+    metadata={HIDDEN_FROM_MODEL_KEY: True},
+)
+
+
 @pytest.mark.asyncio
-async def test_the_answer_of_a_sub_is_what_it_said_last(monkeypatch, mock_waiter):
-    """Not what it thought after it, nor a notice of the platform's."""
-    notice = ChatMessage(
-        role="assistant",
-        content="A run was skipped",
-        metadata={HIDDEN_FROM_MODEL_KEY: True},
+@pytest.mark.parametrize("wait_if_running", [0, 30])
+@pytest.mark.parametrize(
+    "registered, after, duration_ms, status",
+    [
+        # The rows say so.
+        (None, [], 5, "completed"),
+        (None, [_THOUGHT, _NOTICE], 5, "completed"),
+        ("failed", [_THOUGHT], 5, "completed"),
+        # They don't, and the registry does.
+        ("completed", [_THOUGHT], None, "completed"),
+        ("failed", [], None, "error"),
+        ("failed", [_THOUGHT], None, "error"),
+        # Nothing does: rows of before the note end on the answer.
+        (None, [], None, "completed"),
+    ],
+)
+async def test_a_sub_that_is_over_is_told_by_how_it_ended(
+    registered, after, duration_ms, status, wait_if_running, monkeypatch, mock_waiter
+):
+    said = ChatMessage(role="assistant", content="Its words", duration_ms=duration_ms)
+
+    told = await _poll_own_sub(
+        monkeypatch, [said, *after], wait_if_running, registered=registered
     )
-    written = [
-        ChatMessage(role="assistant", content="The answer"),
-        ChatMessage(role="reasoning", content="hm"),
-        notice,
-    ]
 
-    told = await _poll_own_sub(monkeypatch, written, 30)
+    assert told.status == status
+    assert told.response == ("Its words" if status == "completed" else None)
+    mock_waiter.result_mock.assert_not_awaited()
 
-    assert (told.status, told.response) == ("completed", "The answer")
+
+@pytest.mark.asyncio
+async def test_a_sub_whose_ending_nothing_tells_is_waited_for(monkeypatch, mock_waiter):
+    mock_waiter.result_mock.return_value = ("failed", SessionResult())
+    said = ChatMessage(role="assistant", content="Half an answer")
+
+    told = await _poll_own_sub(monkeypatch, [said, _THOUGHT], 30)
+
+    assert (told.status, told.response) == ("error", None)
+    mock_waiter.result_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_the_loaded_copy_does_not_show_is_told(monkeypatch, mock_waiter):
+    """The registry has the end of the turn, and the marker was saved since."""
+    said = ChatMessage(role="assistant", content="Half an answer")
+    saved = MagicMock(
+        session_id="inner-1", organization_id=None, team_id=None, messages=[said]
+    )
+    append_error_marker(saved, CANCELLED_MESSAGE, retryable=False)
+
+    told = await _poll_own_sub(
+        monkeypatch, [said], 30, registered="failed", saved_since=saved
+    )
+
+    assert told.status == "cancelled"
 
 
 @pytest.mark.asyncio
@@ -2227,7 +2274,7 @@ async def test_a_turn_that_runs_is_waited_for_after_one_that_broke_off(
         SessionResult(response_text="The answer"),
     )
 
-    told = await _poll_own_sub(monkeypatch, half, 30, running=True)
+    told = await _poll_own_sub(monkeypatch, half, 30, registered="running")
 
     assert (told.status, told.response) == ("completed", "The answer")
 
@@ -2237,7 +2284,8 @@ async def _poll_own_sub(
     written: list[ChatMessage],
     wait_if_running: int,
     *,
-    running: bool = False,
+    registered: str | None = None,
+    saved_since: MagicMock | None = None,
 ) -> SubSessionStatusResponse:
     """Ask for a subtask whose last turn that is over wrote *written*."""
     sub = MagicMock(
@@ -2249,11 +2297,15 @@ async def _poll_own_sub(
         messages=[ChatMessage(role="user", content="look into Nova"), *written],
     )
     sub.metadata.delegated_by_session_id = None
+    monkeypatch.setattr(
+        "backend.copilot.tools.stopped_sub_session.get_chat_session",
+        AsyncMock(return_value=saved_since or sub),
+    )
     poll = "backend.copilot.tools.get_sub_session_result"
     monkeypatch.setattr(f"{poll}.get_chat_session", AsyncMock(return_value=sub))
     monkeypatch.setattr(
         f"{poll}.stream_registry.get_session",
-        AsyncMock(return_value=MagicMock(status="running") if running else None),
+        AsyncMock(return_value=registered and MagicMock(status=registered)),
     )
     told = await GetSubSessionResultTool()._execute(
         user_id="alice",

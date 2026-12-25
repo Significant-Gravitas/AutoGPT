@@ -46,8 +46,14 @@ from backend.copilot.sdk.session_waiter import (
     wait_for_queued_session,
     wait_for_session_result,
 )
+from backend.copilot.stream_registry import ActiveSession
 from backend.copilot.tools.models import WorkspaceFileInfoData
-from backend.copilot.turn_ending import has_no_answer, how_it_ended, last_said
+from backend.copilot.turn_ending import (
+    TurnEnding,
+    has_no_answer,
+    how_it_ended,
+    last_said,
+)
 from backend.copilot.turn_queue import (
     cancel_queued_turn,
     queued_turn_refusal,
@@ -284,11 +290,8 @@ class GetSubSessionResultTool(BaseTool):
                 # What runs or waits there is another task's or the user's.
                 queued = turn_in_flight = False
         terminal_result = None if turn_in_flight else _already_terminal_result(sub)
-        has_ended_badly = (
-            not turn_in_flight
-            and bool(sub.messages)
-            and has_no_answer(how_it_ended(sub.messages))
-        )
+        # For the caller's own subtask.
+        ending = _own_ending(sub, registry_session) if not turn_in_flight else None
         refusal = None if turn_in_flight else queued_turn_refusal(sub)
         # A background child is read from its record, not its transcript: its
         # answer comes from the turn recorded when it ended, so a later turn
@@ -369,14 +372,15 @@ class GetSubSessionResultTool(BaseTool):
             # save failed; its rows are cut as saved ones are.
             answer = answer_in(chat, delegator_id, actor, named)
             outcome, result, stopped = answer.outcome, answer.result, answer.stopped
-        elif not borrowed and (terminal_result is not None or has_ended_badly):
+        elif not borrowed and ending is not None and has_no_answer(ending):
             # A turn that was stopped or failed has no answer to give back.
             stopped = sub if was_stopped(sub) else None
-            outcome, result = (
-                ("failed", SessionResult())
-                if terminal_result is None or has_ended_badly
-                else ("completed", terminal_result)
-            )
+            outcome, result = "failed", SessionResult()
+            # When only the registry says so, the marker of a Stop can be missing in
+            # this copy: it is read again, as after a wait.
+            waited = not has_no_answer(how_it_ended(sub.messages))
+        elif not borrowed and ending == "well" and terminal_result is not None:
+            outcome, result = "completed", terminal_result
         elif is_over:
             # It ended on a card or a question, maybe since this copy was loaded: read
             # as after a wait.
@@ -646,6 +650,20 @@ async def _delegated_expert_info(
         avatar_url=expert.avatar_url,
         color=expert.color,
     )
+
+
+def _own_ending(sub: ChatSession, registered: ActiveSession | None) -> TurnEnding:
+    """How the last turn of the caller's own subtask *sub* ended, which isn't running.
+    Its rows may not say. Then the registry does, for as long as it knows the turn."""
+    if not sub.messages:
+        return "unknown"
+    ending = how_it_ended(sub.messages)
+    if ending != "unknown":
+        return ending
+    if registered is not None:
+        return "broke off" if registered.status == "failed" else "well"
+    # Nothing is left to wait for. Rows of before the note end on the answer.
+    return "well" if last_said(sub.messages) is sub.messages[-1] else "unknown"
 
 
 def _already_terminal_result(sub: ChatSession) -> SessionResult | None:

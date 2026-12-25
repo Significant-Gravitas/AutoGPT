@@ -47,6 +47,7 @@ from backend.copilot.model import (
     get_chat_session,
 )
 from backend.copilot.sdk.session_waiter import (
+    SessionResult,
     TurnNotDispatched,
     run_copilot_turn_via_queue,
 )
@@ -55,7 +56,7 @@ from backend.data.db_accessors import experts_db
 from backend.data.tenancy import ResourceAccess
 
 from .base import BaseTool
-from .delegated_answer import answer_after_waiting, files_of_the_task, unread_answer
+from .delegated_answer import SavedAnswer, answer_after_waiting, files_of_the_task
 from .expert_delegation import (
     DELEGATED_TASK_KEY,
     chain_refusal,
@@ -427,8 +428,13 @@ async def run_delegated_turn(
             )
     except Exception:
         logger.exception("Could not read what a delegated task came to")
-        answer = unread_answer(target.name, task_id)
-        answer.result.refusal = f"The task was sent. {answer.result.refusal}"
+        asks = handles(inner_session_id, task_id)
+        told = (
+            f"The task was sent, but {target.name}'s answer couldn't be read from "
+            f"here. Ask for it with tool:get_sub_session_result {asks}. If it still "
+            "can't be read, give the user the link to the thread, where they can see it."
+        )
+        answer = SavedAnswer(outcome="refused", result=SessionResult(refusal=told))
     delegated = (
         stopped_response(
             answer.stopped,

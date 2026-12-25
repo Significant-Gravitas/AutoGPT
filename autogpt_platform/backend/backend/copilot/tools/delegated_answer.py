@@ -139,7 +139,7 @@ async def saved_answer(
         logger.warning("Could not read a finished task's thread", exc_info=True)
         thread = None
     if thread is None:
-        return unread_answer(actor, task_id)
+        return _refused(_unread(actor, task_id))
     return answer_in(thread, delegator_id, actor, task_id)
 
 
@@ -164,7 +164,7 @@ def _came_to(
         return _refused(refusal)
     rows = _rows_of_the_task(thread, delegator_id, task_id)
     if not rows:
-        return unread_answer(actor, task_id)
+        return _refused(_unread(actor, task_id))
     ending = how_it_ended(rows)
     if has_no_answer(ending):
         part = thread.model_copy(update={"messages": rows})
@@ -326,8 +326,9 @@ async def files_of_the_task(
             among=written,
         )
     except Exception:
+        # Not None: files would be named from what the calls once gave back.
         logger.warning("Could not look a task's files up", exc_info=True)
-        return None
+        return []
     # Exact ids only: the database service may not honour the ones asked for.
     return None if files is None else [f for f in files if f.file_id in written]
 
@@ -378,10 +379,6 @@ def _refused(reason: str, *, is_told: bool = False) -> SavedAnswer:
     return SavedAnswer(
         outcome="refused", result=SessionResult(refusal=reason), is_told=is_told
     )
-
-
-def unread_answer(actor: str, task_id: str | None = None) -> SavedAnswer:
-    return _refused(_unread(actor, task_id))
 
 
 def _unread(actor: str, task_id: str | None = None) -> str:

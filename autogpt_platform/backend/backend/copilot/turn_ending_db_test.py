@@ -1,31 +1,36 @@
 """That a turn broke off is in the chat itself: it survives the cached copy.
 
 Each engine runs a turn against a fake provider and saves to Postgres as it does in
-production. The cache is emptied before the chat is read again.
+production, and the rows are read from there.
 """
 
-from collections.abc import AsyncIterator
-from contextlib import ExitStack
+import asyncio
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
 from aiohttp import web
 
 from backend.api.request_path.conftest import Accounts
+from backend.copilot import pending_message_helpers
 from backend.copilot.baseline import service as baseline
 from backend.copilot.model import (
     ChatMessage,
     ChatSession,
     append_and_save_message,
     create_chat_session,
-    get_chat_session,
-    invalidate_session_cache,
     upsert_chat_session,
 )
-from backend.copilot.response_model import StreamCheckpoint
+from backend.copilot.pending_messages import PendingMessage
+from backend.copilot.response_model import (
+    StreamBaseResponse,
+    StreamCheckpoint,
+    StreamPendingDrained,
+)
 from backend.copilot.sdk import service as sdk_service
 from backend.copilot.tree import root_envelope
 from backend.data.db import prisma
@@ -38,7 +43,7 @@ from .billing_e2e.replies import TOOL_MARKER
 from .billing_e2e.scenarios import SCENARIOS
 from .billing_e2e.sdk_turns import SdkTurns
 from .billing_e2e.thread_billing_test import _config
-from .turn_ending import has_no_answer, how_it_ended
+from .turn_ending import how_it_ended
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -73,28 +78,46 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_a_baseline_turn_whose_provider_failed_after_a_tool(
     chat: ChatSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async with _DropsTheSecondCall() as provider:
-        [scenario] = [s for s in SCENARIOS if s.id == "baseline-openrouter"]
-        turn = BaselineTurns(
-            monkeypatch,
-            _config(baseline.config, scenario, provider),
-            provider,
-            path=scenario.client_path,
-            model=scenario.model,
+    async with _BreaksAfterTheTool() as provider:
+        await _baseline(monkeypatch, provider)(
+            chat, str(chat.messages[-1].content), new_pod=False
         )
-        monkeypatch.setattr(baseline, "upsert_chat_session", upsert_chat_session)
-        await turn(chat, str(chat.messages[-1].content), new_pod=False)
 
-    rows = await _read_again(chat)
+    rows = await _stored(chat)
     assert [row.role for row in rows] == ["user", "assistant", "assistant", "tool"]
-    assert has_no_answer(how_it_ended(rows))
+    assert how_it_ended(rows) == "broke off"
 
 
-async def test_an_sdk_turn_closed_after_its_last_row_was_saved(
-    chat: ChatSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_a_baseline_turn_closed_after_it_took_up_a_message(
+    chat: ChatSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The row is in the database already when the turn breaks off."""
+    """Before the model answers it."""
+    async with _BreaksAfterTheTool(hangs=True) as provider:
+        _baseline(monkeypatch, provider)
+        monkeypatch.setattr(baseline, "drain_pending_messages", _one_waits())
+        stream = baseline.stream_chat_completion_baseline(**_asked(chat))
+        saved = await _close_at(StreamPendingDrained, stream, chat)
+
+    rows = await _stored(chat)
+    assert [row.role for row in rows] == saved
+    assert saved == ["user", "assistant", "tool", "user"]
+    assert how_it_ended(rows) == "broke off"
+
+
+@pytest.mark.parametrize("closed_at", [StreamCheckpoint, StreamPendingDrained])
+async def test_an_sdk_turn_closed_after_its_last_row_was_saved(
+    closed_at: type[StreamBaseResponse],
+    chat: ChatSession,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row is in the database already when the turn breaks off: the result of its
+    call, or a message of the user's it took up."""
+    takes_one_up = closed_at is StreamPendingDrained
     monkeypatch.setattr(sdk_service, "_FLUSH_MESSAGE_THRESHOLD", 1)
+    monkeypatch.setattr(
+        pending_message_helpers, "upsert_chat_session", upsert_chat_session
+    )
     async with FakeProvider() as provider:
         [scenario] = [s for s in SCENARIOS if s.id == "sdk-anthropic"]
         turns = SdkTurns(
@@ -103,45 +126,86 @@ async def test_an_sdk_turn_closed_after_its_last_row_was_saved(
             provider,
             _config(sdk_service.config, scenario, provider),
         )
+        stubs: dict[str, Any] = {
+            **turns._stubs(chat),
+            "upsert_chat_session": upsert_chat_session,
+        }
+        if takes_one_up:
+            stubs["drain_pending_for_persist"] = _one_waits()
         with ExitStack() as stack:
-            stubs: dict[str, Any] = {
-                **turns._stubs(chat),
-                "upsert_chat_session": upsert_chat_session,
-            }
             for name, value in stubs.items():
                 stack.enter_context(patch.object(sdk_service, name, value))
-            stream = sdk_service.stream_chat_completion_sdk(
-                session_id=chat.session_id,
-                message=chat.messages[-1].content,
-                is_user_message=True,
-                user_id=chat.user_id,
-                session=chat,
-                envelope=root_envelope("turn-1", session_id=chat.session_id),
-            )
-            async for event in stream:
-                if isinstance(event, StreamCheckpoint):
-                    break
-            saved = [row.role for row in await _read_again(chat)]
-            await stream.aclose()
+            stream = sdk_service.stream_chat_completion_sdk(**_asked(chat))
+            saved = await _close_at(closed_at, stream, chat)
 
-    rows = await _read_again(chat)
+    rows = await _stored(chat)
     # Nothing was added after the save: the note went to a row that was there.
-    assert [row.role for row in rows] == saved == ["user", "assistant", "tool"]
-    assert has_no_answer(how_it_ended(rows))
+    assert [row.role for row in rows] == saved
+    assert saved == ["user", "assistant", "tool", *(["user"] if takes_one_up else [])]
+    assert how_it_ended(rows) == "broke off"
 
 
-async def _read_again(chat: ChatSession) -> list[ChatMessage]:
-    await invalidate_session_cache(chat.session_id)
-    stored = await get_chat_session(chat.session_id)
-    assert stored is not None
-    return stored.messages
+def _baseline(monkeypatch: pytest.MonkeyPatch, provider: FakeProvider) -> BaselineTurns:
+    [scenario] = [s for s in SCENARIOS if s.id == "baseline-openrouter"]
+    turns = BaselineTurns(
+        monkeypatch,
+        _config(baseline.config, scenario, provider),
+        provider,
+        path=scenario.client_path,
+        model=scenario.model,
+    )
+    for module in (baseline, pending_message_helpers):
+        monkeypatch.setattr(module, "upsert_chat_session", upsert_chat_session)
+    return turns
 
 
-class _DropsTheSecondCall(FakeProvider):
-    """Hangs up once the tool it called gave its result."""
+def _asked(chat: ChatSession) -> dict[str, Any]:
+    return {
+        "session_id": chat.session_id,
+        "message": chat.messages[-1].content,
+        "is_user_message": True,
+        "user_id": chat.user_id,
+        "session": chat,
+        "envelope": root_envelope("turn-1", session_id=chat.session_id),
+    }
 
-    def __init__(self) -> None:
+
+def _one_waits() -> AsyncMock:
+    """What the queue gives: one message of the user's, and then nothing."""
+    waiting = [[PendingMessage(content="only Monday")]]
+    return AsyncMock(side_effect=lambda *_: waiting.pop() if waiting else [])
+
+
+async def _close_at(
+    event_type: type[StreamBaseResponse],
+    stream: AsyncGenerator[StreamBaseResponse, None],
+    chat: ChatSession,
+) -> list[str]:
+    """Close *stream* at its first event of *event_type*, as a Stop between two
+    events does. Gives the roles of the rows that were saved by then."""
+    try:
+        async for event in stream:
+            if isinstance(event, event_type):
+                break
+        return [row.role for row in await _stored(chat)]
+    finally:
+        await stream.aclose()
+
+
+async def _stored(chat: ChatSession) -> list[ChatMessage]:
+    """The chat's rows as the database has them, whatever is cached."""
+    rows = await prisma.chatmessage.find_many(
+        where={"sessionId": chat.session_id}, order={"sequence": "asc"}
+    )
+    return [ChatMessage.from_db(row) for row in rows]
+
+
+class _BreaksAfterTheTool(FakeProvider):
+    """Hangs up once the tool it called gave its result, or *hangs* there."""
+
+    def __init__(self, *, hangs: bool = False) -> None:
         super().__init__()
+        self._hangs = hangs
         self._asked = 0
 
     async def _chat(self, request: web.Request, route: Route) -> web.StreamResponse:
@@ -150,6 +214,10 @@ class _DropsTheSecondCall(FakeProvider):
             return await super()._chat(request, route)
         response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
         await response.prepare(request)
-        assert request.transport is not None
-        request.transport.close()
+        with suppress(ConnectionResetError):
+            while self._hangs:
+                await response.write(b": waiting\n\n")
+                await asyncio.sleep(0.05)
+        if request.transport is not None:
+            request.transport.close()
         return response

@@ -3194,8 +3194,9 @@ class TestASendThatFailed:
         assert isinstance(told, SubSessionStatusResponse)
         assert (told.status, told.response) == ("error", None)
         assert told.sub_session_id == thread.session_id and told.task_id
-        assert (told.message or "").startswith("The task was sent.")
-        assert f"(task_id: {told.task_id})" in (told.message or "")
+        assert (told.message or "").startswith("The task was sent, but Bea's answer")
+        asks = f"(sub_session_id: {thread.session_id}, task_id: {told.task_id})"
+        assert asks in (told.message or "")
         assert "The answer" not in told.model_dump_json()
 
     @pytest.mark.asyncio
@@ -3203,12 +3204,14 @@ class TestASendThatFailed:
     async def test_an_answer_is_given_when_its_files_cannot_be_looked_up(
         self, asked, roster, mock_turn, mock_sessions, monkeypatch
     ):
+        """And without any: the file its call once wrote can be gone."""
         parent, thread = await _delegate(mock_sessions)
         broken = AsyncMock(side_effect=RuntimeError("db down"))
 
         async def runs(**turn):
             thread.messages = [
                 _handed(turn),
+                *_written("report.md"),
                 ChatMessage(role="assistant", content="The answer"),
             ]
             return "completed", SessionResult()

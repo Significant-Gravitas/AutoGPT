@@ -124,6 +124,8 @@ async def hand_off_to_new_hire(
             retry=True,
         )
     except Exception:
+        # A safety net: a send that may have gone out comes back as "unconfirmed". The
+        # hire is done by now, so nothing here may make it look as if it wasn't.
         logger.warning("Hand-off to a new hire is unconfirmed", exc_info=True)
         return _report(
             session, applied, task, "unconfirmed", thread, target, task_id=task_id
