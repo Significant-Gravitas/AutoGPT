@@ -461,6 +461,8 @@ async def list_sub_workspace_files(
     Returns ``None`` on lookup failure so callers can fall back to mining the
     tool-call log; an empty list means the sub genuinely wrote nothing.
     """
+    if among is not None and not among:
+        return []
     try:
         manager = await get_workspace_manager(user_id, inner_session_id)
         files = await manager.list_files(
@@ -592,6 +594,28 @@ async def discard_unused_sub_session(
     return True
 
 
+def running_wake_guidance(wakes_chat: bool) -> str:
+    """What a still-running poll tells the model about being woken."""
+    if wakes_chat:
+        # A background subtask reports back on its own once
+        # this chat is idle, so polling is optional.
+        return (
+            "It runs in the background and this chat is woken "
+            "when it finishes, so you can end your turn; poll "
+            "with tool:get_sub_session_result only if you need "
+            "it sooner."
+        )
+    return (
+        "Nothing wakes this chat when it finishes, so keep "
+        "polling with tool:get_sub_session_result "
+        f"(wait_if_running up to {MAX_SUB_SESSION_WAIT_SECONDS}; "
+        "include_progress=true shows progress). If you have to "
+        "end your turn first, tell the user you'll report the "
+        "result here when they next write, and read it then. "
+        "Never send them to another chat to get it."
+    )
+
+
 def response_from_outcome(
     *,
     outcome: SessionOutcome,
@@ -601,6 +625,7 @@ def response_from_outcome(
     elapsed: float,
     workspace_files: list[WorkspaceFileInfoData] | None = None,
     actor: str = "Subtask",
+    wakes_chat: bool = False,
     organization_id: str | None = None,
     team_id: str | None = None,
 ) -> SubSessionStatusResponse:
@@ -662,8 +687,7 @@ def response_from_outcome(
             message=(
                 f"{actor} is still running after {elapsed:.0f}s."
                 f"{f' Watch live at {link}.' if link else ''} "
-                "Call tool:get_sub_session_result (optionally with "
-                "include_progress=true) to wait, poll, or inspect progress."
+                + running_wake_guidance(wakes_chat)
             ),
             session_id=parent_session_id,
             status="running",

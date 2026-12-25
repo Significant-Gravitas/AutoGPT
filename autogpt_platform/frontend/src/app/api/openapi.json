@@ -11214,7 +11214,14 @@
             "in": "query",
             "required": false,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
+                { "type": "null" }
+              ],
               "title": "Version"
             }
           },
@@ -11324,7 +11331,14 @@
             "in": "path",
             "required": true,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
+                { "type": "null" }
+              ],
               "title": "Graph Version"
             }
           },
@@ -11915,7 +11929,14 @@
             "in": "path",
             "required": true,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
+                { "type": "null" }
+              ],
               "title": "Version"
             }
           },
@@ -13597,7 +13618,14 @@
             "in": "query",
             "required": false,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
+                { "type": "null" }
+              ],
               "title": "Version"
             }
           }
@@ -18800,6 +18828,68 @@
         ],
         "responses": {
           "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/mode": {
+      "patch": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Change the approval mode of a team expert's new chats",
+        "description": "Whoever manages the team's experts sets it, for every member's new chats.",
+        "operationId": "update_team_expert_mode",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ExpertModeUpdate" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertDetail" }
+              }
+            }
+          },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
@@ -26008,7 +26098,13 @@
       "BaseGraph-Input": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -26029,7 +26125,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "nodes": {
@@ -26051,7 +26154,13 @@
       "BaseGraph-Output": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -26072,7 +26181,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "nodes": {
@@ -28852,7 +28968,14 @@
             "title": "Principal Id"
           },
           "graph_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Graph Version"
           },
           "capability": {
@@ -29201,6 +29324,7 @@
               "llm_auth_provider": "platform",
               "llm_provider_session_ids": {},
               "execution_target": { "kind": "cloud" },
+              "team_expert": false,
               "kind": "normal"
             }
           },
@@ -31397,7 +31521,14 @@
             "description": "Graph ID to analyze"
           },
           "graph_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Graph Version",
             "description": "Optional graph version"
           },
@@ -33943,7 +34074,13 @@
       "Graph": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -33964,7 +34101,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "nodes": {
@@ -34528,7 +34672,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "user_id": {
@@ -34572,7 +34723,13 @@
       "GraphModel": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -34593,7 +34750,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "user_id": {
@@ -34691,7 +34855,13 @@
       "GraphModelWithoutNodes": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -34712,7 +34882,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "user_id": {
@@ -36535,7 +36712,12 @@
       "LibraryAgentPreset": {
         "properties": {
           "graph_id": { "type": "string", "title": "Graph Id" },
-          "graph_version": { "type": "integer", "title": "Graph Version" },
+          "graph_version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Graph Version"
+          },
           "inputs": {
             "additionalProperties": true,
             "type": "object",
@@ -36610,7 +36792,12 @@
       "LibraryAgentPresetCreatable": {
         "properties": {
           "graph_id": { "type": "string", "title": "Graph Id" },
-          "graph_version": { "type": "integer", "title": "Graph Version" },
+          "graph_version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Graph Version"
+          },
           "inputs": {
             "additionalProperties": true,
             "type": "object",
@@ -36758,7 +36945,14 @@
             "description": "Auto-update the agent version"
           },
           "graph_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Graph Version",
             "description": "Specific graph version to update to"
           },
@@ -41366,6 +41560,11 @@
             ],
             "title": "Autopilot Mode"
           },
+          "team_expert": {
+            "type": "boolean",
+            "title": "Team Expert",
+            "default": false
+          },
           "kind": { "type": "string", "title": "Kind", "default": "normal" },
           "dream_pass_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
@@ -43040,7 +43239,14 @@
       "ScheduleCreationRequest": {
         "properties": {
           "graph_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Graph Version"
           },
           "name": {
@@ -43560,6 +43766,7 @@
               "llm_auth_provider": "platform",
               "llm_provider_session_ids": {},
               "execution_target": { "kind": "cloud" },
+              "team_expert": false,
               "kind": "normal"
             }
           },
@@ -43726,6 +43933,8 @@
         "properties": {
           "active_graph_version": {
             "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
             "title": "Active Graph Version"
           }
         },
@@ -45472,6 +45681,7 @@
           },
           "graph_version": {
             "type": "integer",
+            "maximum": 2147483647.0,
             "exclusiveMinimum": 0.0,
             "title": "Graph Version",
             "description": "Graph version must be greater than 0"
@@ -46291,6 +46501,17 @@
             "title": "Connected Providers",
             "description": "Services it may use now, for their logos; each once."
           },
+          "autopilot_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["ask_first", "auto", "unsupervised"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Autopilot Mode",
+            "description": "The approval mode new chats with it start on, and the loosest a member may choose; null is the platform's default."
+          },
           "paused_at": {
             "anyOf": [
               { "type": "string", "format": "date-time" },
@@ -46478,7 +46699,7 @@
           "can_chat": {
             "type": "boolean",
             "title": "Can Chat",
-            "description": "Always false: a team's expert has no chats yet.",
+            "description": "Start a chat with one of its experts.",
             "default": false
           }
         },
@@ -47742,7 +47963,12 @@
             "maxLength": 100,
             "title": "Graph Id"
           },
-          "graph_version": { "type": "integer", "title": "Graph Version" },
+          "graph_version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Graph Version"
+          },
           "trigger_config": {
             "additionalProperties": true,
             "type": "object",
@@ -48034,13 +48260,6 @@
               { "type": "null" }
             ],
             "title": "Description"
-          },
-          "avatar_url": {
-            "anyOf": [
-              { "type": "string", "maxLength": 2048 },
-              { "type": "null" }
-            ],
-            "title": "Avatar Url"
           },
           "memory_hold_buffer": {
             "anyOf": [{ "type": "boolean" }, { "type": "null" }],

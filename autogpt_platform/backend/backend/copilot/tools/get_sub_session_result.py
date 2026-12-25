@@ -34,7 +34,6 @@ from backend.copilot.expert_reach import (
 )
 from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
-from backend.copilot.markers import is_failure_marker
 from backend.copilot.model import (
     CHAT_STATUS_IDLE,
     CHAT_STATUS_QUEUED,
@@ -47,7 +46,14 @@ from backend.copilot.sdk.session_waiter import (
     wait_for_queued_session,
     wait_for_session_result,
 )
+from backend.copilot.stream_registry import ActiveSession
 from backend.copilot.tools.models import WorkspaceFileInfoData
+from backend.copilot.turn_ending import (
+    TurnEnding,
+    has_no_answer,
+    how_it_ended,
+    last_said,
+)
 from backend.copilot.turn_queue import (
     cancel_queued_turn,
     queued_turn_refusal,
@@ -81,6 +87,7 @@ from .run_sub_session import (
     apply_delegated_expert,
     list_sub_workspace_files,
     response_from_outcome,
+    running_wake_guidance,
 )
 from .stopped_sub_session import stopped_response, stopped_while_waiting, was_stopped
 
@@ -170,11 +177,18 @@ class GetSubSessionResultTool(BaseTool):
         sub_session_id: str | None = "",
         sub_autopilot_session_id: str | None = "",
         task_id: str | None = "",
-        wait_if_running: int = 60,
+        wait_if_running: int | None = None,
+        wait_for_result: int | None = None,
         cancel: bool = False,
         include_progress: bool = False,
         **kwargs,
     ) -> ToolResponseBase:
+        # The tools that start a sub-session call this argument
+        # ``wait_for_result``. A caller reusing that name used to have it
+        # swallowed by ``**kwargs``, silently waiting the 60s default instead
+        # of the time it asked for.
+        if wait_if_running is None:
+            wait_if_running = wait_for_result if wait_for_result is not None else 60
         # The description accepts the name run_sub_session returns the id under.
         inner_session_id = (sub_session_id or "").strip() or (
             sub_autopilot_session_id or ""
@@ -284,6 +298,8 @@ class GetSubSessionResultTool(BaseTool):
                 # What runs or waits there is another task's or the user's.
                 queued = turn_in_flight = False
         terminal_result = None if turn_in_flight else _already_terminal_result(sub)
+        # For the caller's own subtask.
+        ending = _own_ending(sub, registry_session) if not turn_in_flight else None
         refusal = None if turn_in_flight else queued_turn_refusal(sub)
         # A background child is read from its record, not its transcript: its
         # answer comes from the turn recorded when it ended, so a later turn
@@ -364,14 +380,15 @@ class GetSubSessionResultTool(BaseTool):
             # save failed; its rows are cut as saved ones are.
             answer = answer_in(chat, delegator_id, actor, named)
             outcome, result, stopped = answer.outcome, answer.result, answer.stopped
-        elif terminal_result is not None:
+        elif not borrowed and ending is not None and has_no_answer(ending):
             # A turn that was stopped or failed has no answer to give back.
             stopped = sub if was_stopped(sub) else None
-            outcome, result = (
-                ("failed", SessionResult())
-                if is_failure_marker(sub.messages[-1])
-                else ("completed", terminal_result)
-            )
+            outcome, result = "failed", SessionResult()
+            # When only the registry says so, the marker of a Stop can be missing in
+            # this copy: it is read again, as after a wait.
+            waited = not has_no_answer(how_it_ended(sub.messages))
+        elif not borrowed and ending == "well" and terminal_result is not None:
+            outcome, result = "completed", terminal_result
         elif is_over:
             # It ended on a card or a question, maybe since this copy was loaded: read
             # as after a wait.
@@ -429,6 +446,11 @@ class GetSubSessionResultTool(BaseTool):
             told.task_id = named or task_name(task)
             return told
 
+        # The sweep wakes the launching chat, not every chat that polls.
+        wakes_chat = (
+            recorded is not None and recorded.parent_session_id == session.session_id
+        )
+
         if outcome == "running" and include_progress and not borrowed:
             # Running + caller wants progress — hand-assemble the response
             # with the progress snapshot attached. response_from_outcome
@@ -444,7 +466,8 @@ class GetSubSessionResultTool(BaseTool):
                     message=(
                         f"{actor} still running after {elapsed:.0f}s."
                         f"{f' Watch live at {link}.' if link else ''} "
-                        "Call again to keep waiting, or cancel=true to abort."
+                        "Call again to keep waiting, or cancel=true to abort. "
+                        + running_wake_guidance(wakes_chat)
                     ),
                     session_id=session.session_id,
                     status="running",
@@ -485,6 +508,7 @@ class GetSubSessionResultTool(BaseTool):
                 organization_id=sub.organization_id,
                 team_id=sub.team_id,
                 actor=actor,
+                wakes_chat=wakes_chat,
             ),
             delegate,
         )
@@ -592,6 +616,9 @@ async def _in_caller_scope(
     """
     if sub.organization_id != session.organization_id:
         return False
+    # The mark too: it stays on a chat whose team's expert is gone.
+    if sub.metadata.team_expert:
+        return False
     if (sub.team_id, sub.expert_id) == (session.team_id, session.expert_id):
         return True
     return (
@@ -643,6 +670,20 @@ async def _delegated_expert_info(
     )
 
 
+def _own_ending(sub: ChatSession, registered: ActiveSession | None) -> TurnEnding:
+    """How the last turn of the caller's own subtask *sub* ended, which isn't running.
+    Its rows may not say. Then the registry does, for as long as it knows the turn."""
+    if not sub.messages:
+        return "unknown"
+    ending = how_it_ended(sub.messages)
+    if ending != "unknown":
+        return ending
+    if registered is not None:
+        return "broke off" if registered.status == "failed" else "well"
+    # Nothing is left to wait for. Rows of before the note end on the answer.
+    return "well" if last_said(sub.messages) is sub.messages[-1] else "unknown"
+
+
 def _already_terminal_result(sub: ChatSession) -> SessionResult | None:
     """Rebuild the aggregated result from the sub's persisted last turn,
     when the last message is a terminal assistant message.
@@ -654,7 +695,7 @@ def _already_terminal_result(sub: ChatSession) -> SessionResult | None:
     """
     if not sub.messages:
         return None
-    last = sub.messages[-1]
+    last = last_said(sub.messages)
     if last.role != "assistant":
         return None
     if not last.content and not last.tool_calls:

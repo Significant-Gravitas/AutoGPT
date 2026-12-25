@@ -35,13 +35,23 @@ def own_team_only(session: ChatSession, envelope: TurnEnvelope | None = None) ->
     A turn a tool starts carries the limit in its envelope, whichever tool that
     is, and a message to another chat says so itself. Before the turn's context is
     set, pass its *envelope*."""
+    return why_own_team_only(session, envelope) is not None
+
+
+def why_own_team_only(
+    session: ChatSession, envelope: TurnEnvelope | None = None
+) -> str | None:
+    """The reason for `own_team_only`, to go on after "because"; None without one."""
     envelope = envelope or get_current_envelope()
-    return (
-        session.is_multiplayer
-        or session.external_team_id_restriction is not None
-        or (envelope is not None and envelope.own_team_only)
-        or any((m.metadata or {}).get(OWN_TEAM_ONLY_KEY) for m in session.messages)
-    )
+    if session.external_team_id_restriction is not None:
+        return "the access it was opened with is limited to that team"
+    if session.is_multiplayer:
+        return "more people than the user read it"
+    if (envelope is not None and envelope.own_team_only) or any(
+        (m.metadata or {}).get(OWN_TEAM_ONLY_KEY) for m in session.messages
+    ):
+        return "it works for a chat with that limit"
+    return None
 
 
 def carry_own_team_only(session: ChatSession) -> None:
@@ -94,8 +104,9 @@ def chat_in_reach(
 ) -> bool:
     """Whether what *session* does may touch *chat*, another chat of its person's:
     one in the same place, or one that only they are in, with an expert *elsewhere*
-    (`experts_elsewhere`), in that expert's place."""
-    if chat.organization_id != session.organization_id:
+    (`experts_elsewhere`), in that expert's place. Never one with an expert a team
+    owns, also once that is gone: it holds what the team's accounts answered."""
+    if chat.organization_id != session.organization_id or chat.metadata.team_expert:
         return False
     if chat.team_id == session.team_id:
         return True

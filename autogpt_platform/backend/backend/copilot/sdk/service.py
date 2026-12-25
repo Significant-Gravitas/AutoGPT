@@ -98,6 +98,7 @@ from backend.copilot.sdk.cost_tracking import (
 )
 from backend.copilot.tool_display import tool_calls_for_provider
 from backend.copilot.credit_billing import credit_billed_turn, wait_for_cost
+from backend.copilot.turn_ending import note_broke_off
 from backend.copilot.turn_budget import resolve_turn_budget
 from backend.copilot.turn_pause import TurnPause, append_pause_marker
 from backend.data.db_accessors import chat_db, detached_context
@@ -5691,6 +5692,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
     # the loop (post-stream upload guards, finally-block bookkeeping) sees a
     # bound name even when the loop never enters its happy path.
     ended_with_stream_error = False
+    # Set before the event goes out: a Stop can close the turn right there, and what
+    # it wrote is whole.
+    turn_finished = False
     final_checkpoint: StreamCheckpoint | None = None
     # Built with the CLI options below; read after the loop to keep a paused
     # turn from auto-continuing.
@@ -5737,7 +5741,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
         # Captured outside the closure: `session` is narrowed to ChatSession
         # here, but that narrowing does not carry into nested functions.
-        owner_expert_id = session.expert_id
+        owner_expert_id = session.box_expert_id
+        owner_teams_expert_id = session.box_teams_expert_id
+        team_expert = session.metadata.team_expert
         execution_target = session.metadata.execution_target
         e2b_refusal: SandboxLimitError | SandboxUnavailableError | None = None
         local_pc_folder_refused = False
@@ -5772,8 +5778,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     template=config.e2b_sandbox_template,
                     timeout=config.e2b_sandbox_timeout,
                     on_timeout=config.e2b_sandbox_on_timeout,
-                    volume_mounts=workspace_volume_mounts(user_id, owner_expert_id),
+                    volume_mounts=workspace_volume_mounts(
+                        user_id, owner_expert_id, team_expert=team_expert
+                    ),
                     expert_id=owner_expert_id,
+                    teams_expert=owner_teams_expert_id,
                     user_id=user_id,
                     providers=allowed_providers(permissions),
                 )
@@ -5849,7 +5858,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 (base_system_prompt, understanding),
                 _restore,
             ) = await asyncio.gather(
-                _build_system_prompt(user_id if not has_history else None),
+                # What the person told Otto about themselves isn't for a team's
+                # expert.
+                _build_system_prompt(
+                    None if has_history or session.metadata.team_expert else user_id
+                ),
                 # Restore CLI session — single GCS round-trip covers both
                 # --resume and builder state.  message_count watermark lives
                 # in the companion .meta.json alongside the session file.
@@ -5918,7 +5931,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             await active_mode(user_id, session),
             interactive=not is_unattended_turn(),
         )
-        experts_enabled = bool(user_id)
+        # A team's expert works alone: it neither has nor builds a team.
+        experts_enabled = bool(user_id) and not session.metadata.team_expert
         delegation_supplement = get_delegation_supplement() if experts_enabled else ""
         oversight_supplement = get_expert_oversight_supplement(
             experts_enabled=experts_enabled, expert_id=session.expert_id
@@ -7003,6 +7017,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                             message="Primary model overloaded — "
                             "using fallback model for this request"
                         )
+                    if isinstance(event, StreamFinish):
+                        turn_finished = True
                     yield event
                 # Discard any state captured from prior failed attempts so
                 # outer cleanup paths don't replay pre-retry content.
@@ -7024,6 +7040,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 # interrupted.capture / snapshot restore here. Detection
                 # cannot re-fire: guide_in_system_prompt flips True on
                 # success, building_mode_requested flips False either way.
+                # The reply goes on, also when its end was sent already.
+                turn_finished = False
                 expert_identity_validated = False
                 restart_status = await _apply_building_mode_restart(
                     session=session,
@@ -7568,6 +7586,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 pre_turn_message_count,
                 turn_segment,
             )
+            if ended_with_stream_error or (
+                turn_error is not None and not turn_finished
+            ):
+                note_broke_off(session.messages[pre_turn_message_count:])
             try:
                 await asyncio.shield(upsert_chat_session(session))
                 logger.info(
@@ -7598,7 +7620,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 pause_sandbox_direct(
                     e2b_sandbox,
                     session_id,
-                    expert_id=session.expert_id if session else None,
+                    expert_id=session.box_expert_id if session else None,
                 )
             )
             _background_tasks.add(task)
@@ -7912,10 +7934,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
 
 def _graphiti_enabled(user_id: str | None, session: ChatSession) -> bool:
-    """Private memory is unavailable to multiplayer chats and onboarding interviews."""
+    """Private memory is unavailable to multiplayer chats, to those with a team's
+    expert and to onboarding interviews."""
     return (
         bool(user_id)
-        and not session.is_multiplayer
+        and session.has_private_memory
         and not is_onboarding_interview(session)
     )
 

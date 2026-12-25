@@ -66,12 +66,16 @@ from backend.copilot.chats.models import (
     OutgoingMessage,
 )
 from backend.copilot.chats.send import send_message
-from backend.copilot.chats.sessions import get_owned_chat, get_writable_chat
+from backend.copilot.chats.sessions import (
+    get_chat_for_its_computer,
+    get_owned_chat,
+    get_writable_chat,
+)
 from backend.copilot.chats.start import create_cloud_chat, prepare_new_chat
+from backend.copilot.chats.team_expert import CONNECTIONS_ONLY, MODEL_IS_FIXED
 from backend.copilot.computer import (
     ComputerInfo,
     DesktopRefused,
-    computer_owner,
     describe_computer,
     mounts_for,
     open_desktop_from_ui,
@@ -166,6 +170,7 @@ from backend.copilot.service import (
     strip_injected_context_for_display,
 )
 from backend.copilot.tools.e2b_sandbox import (
+    SandboxOwner,
     cached_chat_sandbox_id,
     forget_chat_sandbox,
     kill_sandbox,
@@ -1325,6 +1330,9 @@ async def create_session(
         expert_id,
         _requested_route(request),
         builder=request.builder_graph_id is not None,
+        autopilot_mode=autopilot_mode,
+        local=request.execution_target.kind == "local",
+        kickoff=expert_kickoff,
     )
     llm_auth_provider, llm_credential_id = route.auth_provider, route.credential_id
 
@@ -1425,12 +1433,16 @@ async def get_session_computer(
     the expert's persistent computer instead. Listing never wakes a paused box.
     """
     # Metadata only: the panel polls this, and the history is not needed.
-    session = await get_owned_chat(session_id, user_id)
+    session = await get_chat_for_its_computer(session_id, user_id)
     return await describe_computer(
-        computer_owner(session_id, session.expert_id),
-        mounts_for(user_id, session.expert_id),
-        # An expert's computer is one box, whoever's turn made it.
-        user_id=None if session.expert_id else user_id,
+        SandboxOwner.for_chat(session),
+        mounts_for(
+            user_id,
+            session.expert_id,
+            team_expert=session.metadata.team_expert,
+        ),
+        # An expert's own computer is one box, whoever's turn made it.
+        user_id=None if session.box_expert_id else user_id,
     )
 
 
@@ -1476,8 +1488,12 @@ async def start_session_desktop(
         )
     try:
         stream, _created, _shared = await open_desktop_from_ui(
-            computer_owner(session_id, session.expert_id),
-            mounts_for(user_id, session.expert_id),
+            SandboxOwner.for_chat(session),
+            mounts_for(
+                user_id,
+                session.expert_id,
+                team_expert=session.metadata.team_expert,
+            ),
             api_key,
             user_id=user_id,
             session_id=session_id,
@@ -1496,21 +1512,23 @@ async def start_session_desktop(
         # ids and infrastructure detail that the client has no use for.
         raise HTTPException(status_code=502, detail="Failed to start the desktop.")
     finally:
-        if not session.expert_id:
+        if not session.box_expert_id:
             spawn_background_task(
-                _end_computer_of_deleted_chat(session_id, user_id, api_key),
+                _end_computer_of_deleted_chat(session, user_id, api_key),
                 name=f"e2b-session-recheck-{session_id[:12]}",
             )
     return stream
 
 
 async def _end_computer_of_deleted_chat(
-    session_id: str, user_id: str, api_key: str
+    chat: ChatSessionInfo, user_id: str, api_key: str
 ) -> None:
     """The chat may have been deleted while its computer was still starting,
     too late for the delete to find it."""
-    if await get_chat_session_metadata(session_id, user_id) is None:
-        await kill_sandbox(session_id, api_key, user_id=user_id)
+    if await get_chat_session_metadata(chat.session_id, user_id) is None:
+        await kill_sandbox(
+            SandboxOwner.of_the_chat_itself(chat), api_key, user_id=user_id
+        )
 
 
 @router.delete(
@@ -1609,7 +1627,7 @@ async def delete_session(
         assert e2b_cfg.e2b_api_key  # guaranteed by e2b_active check
         spawn_background_task(
             kill_sandbox(
-                session_id,
+                SandboxOwner.of_the_chat_itself(session),
                 e2b_cfg.e2b_api_key,
                 user_id=user_id,
                 sandbox_id=sandbox_id,
@@ -1682,6 +1700,8 @@ async def select_session_credentials_route(
     it is filed under; one bad entry rejects the request and records nothing.
     """
     session = await get_owned_chat(session_id, user_id, _scope(ctx), "execute")
+    if session.metadata.team_expert:
+        raise HTTPException(status_code=409, detail=CONNECTIONS_ONLY)
     store = IntegrationCredentialsManager().scoped(session.organization_id).store
     selections: dict[str, str] = {}
     for provider, credential_id in request.selections.items():
@@ -1752,6 +1772,8 @@ async def change_session_connection_route(
     session = await get_chat_session_metadata(session_id, user_id)
     if session is not None and is_onboarding_interview(session):
         raise HTTPException(status_code=409, detail=INTERVIEW_NO_CONNECTION_CHANGE)
+    if session is not None and session.metadata.team_expert:
+        raise HTTPException(status_code=409, detail=MODEL_IS_FIXED)
 
     transports = await get_chat_transports(user_id)
     target = next(

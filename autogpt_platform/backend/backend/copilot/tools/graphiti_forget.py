@@ -149,7 +149,7 @@ class MemoryForgetSearchTool(BaseTool):
                 message="Authentication required.",
                 session_id=session.session_id,
             )
-        if session.is_multiplayer:
+        if not session.has_private_memory:
             return ErrorResponse(
                 message=MULTIPLAYER_MEMORY_OFF,
                 session_id=session.session_id,
@@ -294,7 +294,7 @@ class MemoryForgetConfirmTool(BaseTool):
                 message="Authentication required.",
                 session_id=session.session_id,
             )
-        if session.is_multiplayer:
+        if not session.has_private_memory:
             return ErrorResponse(
                 message=MULTIPLAYER_MEMORY_OFF,
                 session_id=session.session_id,
