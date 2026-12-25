@@ -120,7 +120,7 @@ async def test_what_only_looks_like_it_is_judged(
 async def test_a_rejected_command_of_one_word_is_only_itself(judges: _Judges):
     judges.rejected = ["make"]
     judges.jev.return_value = _sure(d1=0.1)
-    assert await judges.compare("make clean") is None
+    assert await judges.compare("which make") is None
     found = await judges.compare(" make\n")
     assert found and found.code == "declined_same"
 
