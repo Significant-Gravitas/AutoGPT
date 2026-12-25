@@ -205,6 +205,7 @@
   "get_source": "get_source",
   "get_source_by_ref": "get_source_by_ref",
   "get_stale_alert_condition_ids": "get_stale_alert_condition_ids",
+  "get_started_safe_mode": "get_started_safe_mode",
   "get_store_agent_by_version_id": "get_store_agent_by_version_id",
   "get_store_agent_details": "get_store_agent_details",
   "get_store_agents": "get_store_agents",
@@ -2265,6 +2266,13 @@
    ],
    "returns": "list[str]"
   },
+  "get_started_safe_mode": {
+   "params": [
+    "user_id: str",
+    "execution_id: str"
+   ],
+   "returns": "bool | None"
+  },
   "get_store_agent_by_version_id": {
    "params": [
     "store_listing_version_id: str"
@@ -4070,7 +4078,8 @@
     "cascade_running_children: bool = True",
     "update_tenancy: bool = False",
     "organization_id: str | None = None",
-    "team_id: str | None = None"
+    "team_id: str | None = None",
+    "human_in_the_loop_safe_mode: bool | None = None"
    ],
    "returns": "backend.data.execution.GraphExecution | None"
   },
