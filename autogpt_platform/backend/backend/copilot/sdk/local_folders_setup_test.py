@@ -20,6 +20,7 @@ from backend.copilot.sdk.service import (
 )
 from backend.copilot.tools.local_pc_machine import MachineRootGrantRefusedError
 from backend.copilot.tools.local_pc_shim import LocalPCShim
+from backend.util.testing import cancel_left_running
 
 CHAT = "0b6f2d1e-3c4a-4d5e-8f90-1a2b3c4d5e6f"
 
@@ -80,7 +81,7 @@ def restored():
     manager.get_hello_async = AsyncMock(return_value=None)
     asked: list[str] = []
 
-    async def _restore(_presence, binding, *, timeout):
+    async def _restore(_presence, binding):
         asked.append(binding.session_id)
         return binding
 
@@ -191,41 +192,53 @@ async def test_a_folder_that_never_connects_is_told_as_unreachable_until_it_is_b
 
 
 @pytest.mark.asyncio
-async def test_a_folder_known_to_be_unreachable_is_waited_for_only_briefly(restored):
-    """Until a turn reaches it again. The others get the time they had."""
+@pytest.mark.parametrize("stuck_at", ["restore", "connect", "half at each"])
+@pytest.mark.parametrize("known", [False, True], ids=["until now", "known"])
+async def test_a_folder_that_does_not_answer_holds_a_turn_up_once(
+    restored, monkeypatch: pytest.MonkeyPatch, stuck_at: str, known: bool
+):
+    """One limit for restoring and connecting it together, a shorter one while
+    it is known to be unreachable, and at most a second more to undo it."""
     _asked, shims = restored
-    session = _session("f1", "f2")
-    waited: dict[str, float] = {}
+    limits = {False: 0.6, True: 0.3}
+    monkeypatch.setattr(service, "_EXTRA_FOLDER_CONNECT_SECONDS", limits[False])
+    monkeypatch.setattr(service, "_UNREACHABLE_FOLDER_CONNECT_SECONDS", limits[True])
+    waits = {"restore": (60, 0), "connect": (0, 60), "half at each": (0.7, 0.7)}
+    restore, connect = [seconds * limits[known] for seconds in waits[stuck_at]]
 
-    async def for_session(session_id, *, manager, connect_timeout):
-        waited[session_id] = connect_timeout
+    async def slow_restore(_presence, binding):
+        if binding.session_id != CHAT:
+            await asyncio.sleep(restore)
+        return binding
+
+    async def for_session(session_id, **_kwargs):
+        if session_id != CHAT:
+            await asyncio.sleep(connect)
         return shims[session_id]
 
-    async def limits(last_named: list[str]) -> list[float]:
-        shims[CHAT] = _shim("/work/one")
-        with patch.object(LocalPCShim, "for_session", side_effect=for_session):
-            await _setup_local_pc_executor(
-                CHAT,
-                "user-1",
-                MagicMock(),
-                _target(),
-                _extras(session),
-                last_named,
+    named = folders_to_name([], ["/work/f1"]) if known else ["/work/f1"]
+    with (
+        patch.object(service, "restore_machine_session", slow_restore),
+        patch.object(LocalPCShim, "for_session", side_effect=for_session),
+        patch.object(service, "detach_machine_session", AsyncMock()) as detach,
+    ):
+        async with asyncio.timeout(30):
+            shim = await _setup_local_pc_executor(
+                CHAT, "user-1", MagicMock(), _target(), _extras(_session("f1")), named
             )
-        asked = service.restore_machine_session.await_args_list[-3:]
-        by_session = {c.args[1].session_id: c.kwargs["timeout"] for c in asked}
-        for folder in ("f1", "f2"):
-            name = f"{CHAT}-{folder}"
-            assert by_session[name] <= waited[name]
-        return [waited[f"{CHAT}-{folder}"] for folder in ("f1", "f2")]
 
-    usual = await limits(["/work/f1", "/work/f2"])
-    assert await limits(folders_to_name(["/work/f2"], ["/work/f1"])) == [
-        service._UNREACHABLE_FOLDER_CONNECT_SECONDS,
-        usual[1],
-    ]
-    assert service._UNREACHABLE_FOLDER_CONNECT_SECONDS < usual[0]
-    assert await limits(["/work/f1", "/work/f2"]) == usual
+    assert shim is not None and shim.folder_shims == {}
+    assert shim.unreachable_folders == ["/work/f1"]
+    detach.assert_awaited_once()
+    assert detach.await_args.args[1] == f"{CHAT}-f1"
+    assert detach.await_args.kwargs["timeout"] <= 1
+
+
+def test_a_known_unreachable_folder_gets_the_shorter_limit():
+    assert (
+        service._UNREACHABLE_FOLDER_CONNECT_SECONDS
+        < service._EXTRA_FOLDER_CONNECT_SECONDS
+    )
 
 
 @pytest.mark.asyncio
@@ -328,8 +341,11 @@ async def test_a_setup_cancelled_midway_releases_what_it_had_connected(restored)
         )
         await asyncio.wait_for(waiting.wait(), 30)
         setup.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await setup
+        try:
+            done, _ = await asyncio.wait({setup}, timeout=30)
+            assert done and setup.cancelled()
+        finally:
+            await cancel_left_running(setup)
 
     assert {call.args[1] for call in detach.await_args_list} == {
         CHAT,

@@ -5027,8 +5027,9 @@ _LOCAL_PC_FOLDER_CHANGED = (
 )
 
 
-# How long a turn waits for a folder added after the first to connect. They all
-# connect at once, and one that doesn't is left out of the turn.
+# How long a turn waits for a folder added after the first, to be restored and
+# to connect. They all do so at once, and one that doesn't is left out of the
+# turn.
 _EXTRA_FOLDER_CONNECT_SECONDS = 10.0
 # The same for one an earlier turn couldn't reach, until it connects again.
 _UNREACHABLE_FOLDER_CONNECT_SECONDS = 3.0
@@ -5039,13 +5040,16 @@ async def _setup_local_folder_executor(
     user_id: str | None,
     chat_config: ChatConfig,
     execution_target: LocalExecutionTargetMetadata,
-    connect_timeout: float = 30.0,
+    within: float | None = None,
 ) -> LocalPCShim | None:
     """Connect the turn to the Local PC this chat is bound to, or None.
 
     Never falls back to the cloud: a Local PC chat whose machine is not
     connected (or does not match its binding) gets no executor at all, and
     the caller fails the turn.
+
+    *within* seconds, if given, bound the restore and the connection together,
+    and a failure then takes a second at most to undo.
 
     Raises MachineRootGrantRefusedError when the machine is connected and
     refuses the chat's folder grant, which no reconnect fixes.
@@ -5063,51 +5067,50 @@ async def _setup_local_folder_executor(
         restored_on = None
         refused_grant: MachineRootGrantRefusedError | None = None
         try:
-            manager = get_shim_manager()
-            hello = await manager.get_hello_async(session_id)
-            if hello is not None and (
-                hello.machine_id != execution_target.machine_id
-                or hello.allowed_root != execution_target.allowed_root
-            ):
-                mismatched = await manager.get_or_create_shim_for_session(
-                    session_id, timeout=1.0
-                )
-                await mismatched.kill()
-                hello = None
-            if hello is None:
-                presence = await get_machine_presence(
-                    user_id,
-                    chat_config.local_pc_executor_oauth_client_id,
-                    execution_target.machine_id,
-                )
-                binding = MachineSessionBinding(
-                    session_id=session_id,
-                    allowed_root=execution_target.allowed_root,
-                    fingerprint=execution_target.root_fingerprint,
-                    revision=execution_target.revision,
-                    root_grant=execution_target.root_grant,
-                )
-                restored_on = presence
-                restored = await restore_machine_session(
-                    presence, binding, timeout=min(10.0, connect_timeout)
-                )
-                if restored != binding:
-                    raise ConnectionError(
-                        "The Local PC executor restored a different binding"
+            async with asyncio.timeout(within):
+                manager = get_shim_manager()
+                hello = await manager.get_hello_async(session_id)
+                if hello is not None and (
+                    hello.machine_id != execution_target.machine_id
+                    or hello.allowed_root != execution_target.allowed_root
+                ):
+                    mismatched = await manager.get_or_create_shim_for_session(
+                        session_id, timeout=1.0
                     )
-            shim = await LocalPCShim.for_session(
-                session_id,
-                manager=manager,
-                connect_timeout=connect_timeout,
-            )
-            if (
-                shim.machine_id != execution_target.machine_id
-                or shim.allowed_root != execution_target.allowed_root
-            ):
-                await shim.kill()
-                raise ConnectionError(
-                    "The Local PC executor data channel does not match the session binding"
+                    await mismatched.kill()
+                    hello = None
+                if hello is None:
+                    presence = await get_machine_presence(
+                        user_id,
+                        chat_config.local_pc_executor_oauth_client_id,
+                        execution_target.machine_id,
+                    )
+                    binding = MachineSessionBinding(
+                        session_id=session_id,
+                        allowed_root=execution_target.allowed_root,
+                        fingerprint=execution_target.root_fingerprint,
+                        revision=execution_target.revision,
+                        root_grant=execution_target.root_grant,
+                    )
+                    restored_on = presence
+                    restored = await restore_machine_session(presence, binding)
+                    if restored != binding:
+                        raise ConnectionError(
+                            "The Local PC executor restored a different binding"
+                        )
+                shim = await LocalPCShim.for_session(
+                    session_id,
+                    manager=manager,
+                    connect_timeout=30.0 if within is None else within,
                 )
+                if (
+                    shim.machine_id != execution_target.machine_id
+                    or shim.allowed_root != execution_target.allowed_root
+                ):
+                    await shim.kill()
+                    raise ConnectionError(
+                        "The Local PC executor data channel does not match the session binding"
+                    )
         except MachineRootGrantRefusedError as refused:
             # The person's folder changed, not a platform fault: no error log.
             refused_grant = refused
@@ -5120,7 +5123,7 @@ async def _setup_local_folder_executor(
             logger.error(
                 "[LocalPC] [%s] Shim connection failed: %s",
                 session_id[:12],
-                shim_err,
+                str(shim_err) or type(shim_err).__name__,
             )
         else:
             logger.info(
@@ -5132,7 +5135,9 @@ async def _setup_local_folder_executor(
             return shim
         if restored_on is not None:
             try:
-                await detach_machine_session(restored_on, session_id)
+                await detach_machine_session(
+                    restored_on, session_id, timeout=5.0 if within is None else 1.0
+                )
             except Exception:
                 logger.warning(
                     "[LocalPC] [%s] Failed to detach the session after a failed setup",
@@ -5186,7 +5191,7 @@ async def _setup_local_pc_executor(
                         user_id,
                         chat_config,
                         execution_target,
-                        connect_timeout=(
+                        within=(
                             _UNREACHABLE_FOLDER_CONNECT_SECONDS
                             if folder.allowed_root in known_unreachable
                             else _EXTRA_FOLDER_CONNECT_SECONDS
@@ -5220,7 +5225,7 @@ async def _add_extra_folder(
     chat_config: ChatConfig,
     execution_target: LocalExecutionTargetMetadata,
     *,
-    connect_timeout: float,
+    within: float,
 ) -> None:
     """Connect one of a chat's folders after the first and add it to *shim*, or
     note there that it can't be reached this turn."""
@@ -5230,7 +5235,7 @@ async def _add_extra_folder(
             user_id,
             chat_config,
             folder_target(execution_target, folder),
-            connect_timeout=connect_timeout,
+            within=within,
         )
     except MachineRootGrantRefusedError:
         folder_shim = None

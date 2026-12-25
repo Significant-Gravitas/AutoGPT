@@ -160,12 +160,13 @@ beforeEach(() => {
         };
       };
       started.push(body.execution_target);
-      const first = use(body.execution_target);
-      if (first) return HttpResponse.json({ detail: first }, { status: 409 });
-      for (const extra of body.execution_target.extra_directories ?? []) {
-        const message = use(extra);
+      for (const folder of [
+        body.execution_target,
+        ...(body.execution_target.extra_directories ?? []),
+      ]) {
+        const message = use(folder);
         if (!message) continue;
-        const refused_directory_ref = extra.directory_ref;
+        const refused_directory_ref = folder.directory_ref;
         return HttpResponse.json(
           { detail: { message, refused_directory_ref } },
           { status: 409 },
@@ -471,12 +472,28 @@ describe("the folders of a new chat", () => {
     expect(chatFolders).toEqual(["app", "docs"]);
   });
 
-  test("a folder that is gone when the chat starts sends them back to pick, message kept", async () => {
+  test("a start refused for the first folder asks for another, and keeps the added ones", async () => {
+    const user = await startWith("app", "docs", "notes");
+    readOnly = ["app"];
+
+    await send(user, "Compare these");
+
+    expect(
+      await screen.findByText("One of your folders can't be used"),
+    ).toBeDefined();
+    expect(screen.getAllByText("app: You can't write to it.")).not.toEqual([]);
+    await pick(user, "photos");
+    await user.click(screen.getByRole("button", { name: /^submit$/i }));
+    await screen.findByText("On it.");
+    expect(chatFolders).toEqual(["photos", "docs", "notes"]);
+  });
+
+  test("a computer that changed when the chat starts sends them back to pick, message kept", async () => {
     const user = await startWith("app", "docs");
     server.use(
       http.post(CHATS, () =>
         HttpResponse.json(
-          { detail: "That folder is no longer available" },
+          { detail: "The Local PC executor reconnected" },
           { status: 409 },
         ),
       ),

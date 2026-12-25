@@ -533,9 +533,13 @@ export function useChatSession({
     } catch (error) {
       if (!(error instanceof TypeError)) pendingCreateRef.current = null;
       if (isLocalTargetConflict(error) && executionTarget?.kind === "local") {
-        const refused = refusedExtraFolder(error, executionTarget);
-        const picked = refused && (await pickFoldersAgain(executionTarget));
-        if (refused && picked) {
+        const refused = refusedFolder(error, executionTarget);
+        const isFirst = refused === executionTarget;
+        // The first folder has to be chosen again, and nothing was used up yet.
+        const picked = isFirst
+          ? { ...executionTarget, ...NO_FOLDER }
+          : refused && (await pickFoldersAgain(executionTarget));
+        if (refused?.displayPath && picked) {
           const message = `${folderName(refused.displayPath)}: ${error.message}`;
           // Unless they picked something else meanwhile.
           if (
@@ -544,10 +548,13 @@ export function useChatSession({
           ) {
             setNewChatExecutionTarget(picked);
             setExecutionTargetError(message);
+            if (isFirst) setExecutionTargetPickerOpen(true);
           }
           toast({
             variant: "destructive",
-            title: "One of your folders can't be used",
+            title: executionTarget.extraFolders?.length
+              ? "One of your folders can't be used"
+              : "That folder can't be used",
             description: message,
           });
           throw new ReportedSendError(message);
@@ -556,10 +563,8 @@ export function useChatSession({
           "The selected computer or folder changed. Reconnect it and choose the folder again.";
         setNewChatExecutionTarget({
           ...executionTarget,
+          ...NO_FOLDER,
           connectionID: null,
-          browseID: null,
-          directoryRef: null,
-          displayPath: null,
           extraFolders: undefined,
         });
         setExecutionTargetError(message);
@@ -818,13 +823,17 @@ function readSessionExecutionTarget(metadata?: PublicChatSessionMetadata) {
 // fresh one, so the chosen computer and folder still stand.
 const SESSION_ID_IN_USE = "Session id already in use";
 
-// The added folder a start was refused for, when it was for one.
-function refusedExtraFolder(
+const NO_FOLDER = { browseID: null, directoryRef: null, displayPath: null };
+
+// The folder a start was refused for, when it was for one: the target itself
+// stands for its first.
+function refusedFolder(
   error: ApiError,
   target: Extract<NewChatExecutionTarget, { kind: "local" }>,
 ) {
   const directoryRef = error.response?.detail?.refused_directory_ref;
-  return target.extraFolders?.find(
+  if (!directoryRef) return undefined;
+  return [target, ...(target.extraFolders ?? [])].find(
     (folder) => folder.directoryRef === directoryRef,
   );
 }

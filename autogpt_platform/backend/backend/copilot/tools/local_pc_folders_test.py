@@ -1,9 +1,11 @@
 """A chat with several folders sends each path to the folder that holds it."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from backend.copilot.tools.local_pc_relay_test_support import FakeWebSocket
 from backend.copilot.tools.local_pc_shim import LocalPCShim
 
 
@@ -123,3 +125,19 @@ def test_a_backslash_is_part_of_a_posix_file_name():
 
     assert first.shim_for_path("/work/one\\two/a.txt") is first.folder_shims["f1"]
     assert first.shim_for_path("/work/one/two/a.txt") is first
+
+
+@pytest.mark.asyncio
+async def test_ending_the_first_folders_connection_ends_every_folders():
+    channels = [FakeWebSocket() for _ in range(3)]
+    first, *others = [
+        LocalPCShim(f"chat-f{n}", channel) for n, channel in enumerate(channels)
+    ]
+    for n, other in enumerate(others, 1):
+        first.add_folder_shim(f"f{n}", other)
+
+    await asyncio.wait_for(first.kill(), 30)
+
+    assert [channel.closed.is_set() for channel in channels] == [True] * 3
+    assert all(shim._recv_task.done() for shim in (first, *others))
+    assert first.folder_shims == {}

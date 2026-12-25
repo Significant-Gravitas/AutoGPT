@@ -846,8 +846,9 @@ async def _undo_extra_folder_attach(
         await _best_effort_detach_local_session(presence, extra_session_id)
 
 
-# In a refused start's answer: the ``directory_ref`` of the added folder it was
-# for, so the page can name it. A start refused for another reason has none.
+# In a refused start's answer: the ``directory_ref`` of the folder it was for,
+# so the page can name it and keep the others. A start refused for another
+# reason has none.
 _REFUSED_FOLDER = "refused_directory_ref"
 
 
@@ -862,7 +863,8 @@ async def _attach_extra_folders(
     """Attach each extra folder as a session of its own on the computer.
 
     ``attempted_session_ids`` gets every id before its attach is sent, so a
-    request that fails midway can undo an attach it never saw answered.
+    request that fails midway can undo an attach it never saw answered. One the
+    computer refused is taken out again.
     ``taken_roots`` holds the roots already in the chat; a folder already there
     is refused rather than held twice.
     """
@@ -886,6 +888,9 @@ async def _attach_extra_folders(
                 )
         except MachineControlError as exc:
             exc.details[_REFUSED_FOLDER] = directory.directory_ref
+            if exc.refused:
+                # It attached nothing, so there is nothing of ours to undo.
+                attempted_session_ids.remove(extra_session_id)
             raise
         taken_roots.append(grant.allowed_root)
         grants.append(grant)
@@ -964,6 +969,8 @@ async def _create_local_chat_session(
             )
         except MachineControlError as exc:
             attach_unconfirmed = not exc.refused
+            if exc.code.startswith("DIRECTORY_"):
+                exc.details[_REFUSED_FOLDER] = target.directory_ref
             raise
         except BaseException:
             attach_unconfirmed = True

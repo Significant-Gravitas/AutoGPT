@@ -260,3 +260,20 @@ async def _session_of(chat: str, person: Account, folder: str) -> str:
     grants = {f.root_grant for f in stored.metadata.local_folders}
     assert f"grant:{session}:{folder}" in grants
     return session
+
+
+async def test_a_chat_cannot_be_given_the_id_of_a_folders_session(
+    api: httpx.AsyncClient, accounts: Accounts, computer: Computer
+) -> None:
+    """A folder's session on the computer is named after its chat and folder."""
+    me = await accounts.personal()
+    chat_id = f"{uuid.uuid4()}-f1"
+
+    refused = await api.post(
+        SESSIONS, headers=me.signed_in(), json={"session_id": chat_id}
+    )
+
+    assert refused.status_code == 422, refused.text
+    assert await get_chat_session_metadata(chat_id) is None
+    listed = await api.get(SESSIONS, headers=me.signed_in())
+    assert listed.json()["sessions"] == []

@@ -265,15 +265,12 @@ async def activate_machine_session(
 async def restore_machine_session(
     presence: RelayPresence,
     binding: MachineSessionBinding,
-    *,
-    timeout: float = 10.0,
 ) -> MachineSessionBinding:
     try:
         message = await machine_rpc(
             presence,
             "RESTORE_SESSION",
             {"session_id": binding.session_id, "root_grant": binding.root_grant},
-            timeout=timeout,
         )
     except MachineControlError as exc:
         # The companion's own code for a grant it refuses. Only its ERROR reply
@@ -289,12 +286,14 @@ async def restore_machine_session(
 async def detach_machine_session(
     presence: RelayPresence,
     session_id: str,
+    *,
+    timeout: float = 5.0,
 ) -> None:
     await machine_rpc(
         presence,
         "DETACH_SESSION",
         {"session_id": session_id},
-        timeout=5.0,
+        timeout=timeout,
     )
 
 

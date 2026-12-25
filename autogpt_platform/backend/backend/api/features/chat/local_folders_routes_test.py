@@ -268,6 +268,36 @@ async def test_the_same_folder_twice_at_start_is_refused_and_undone(world: _Worl
 
 
 @pytest.mark.asyncio
+async def test_a_refused_start_undoes_only_what_it_attached(world: _World):
+    """The computer refused the third folder, so no session of it was made."""
+    with pytest.raises(HTTPException):
+        await world.create("dir-2", "missing")
+
+    chat_id, *extras = [split_folder_session_id(s) for s in world.detached]
+    assert chat_id[1] == "f0"
+    assert [folder for _, folder in extras] == ["f1"]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_first_folder_is_named_and_nothing_is_undone(world: _World):
+    with pytest.raises(HTTPException) as refused:
+        await chat_routes._create_local_chat_session(
+            user_id="user-1",
+            organization_id=None,
+            team_id=None,
+            dry_run=False,
+            target=world.target("dir-2", first="missing"),
+        )
+
+    assert refused.value.status_code == 409
+    assert refused.value.detail == {
+        "message": "unknown",
+        "refused_directory_ref": "missing",
+    }
+    assert (world.detached, world.rows) == ([], {})
+
+
+@pytest.mark.asyncio
 async def test_a_failed_extra_folder_undoes_every_attach(world: _World):
     with pytest.raises(HTTPException) as refused:
         await world.create("dir-2", "missing")

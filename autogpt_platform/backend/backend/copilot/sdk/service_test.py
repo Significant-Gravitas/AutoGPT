@@ -263,7 +263,7 @@ class TestExecutorSetup:
         shim.platform = "linux"
         shim.arch = "x86_64"
 
-        async def _restore(_presence, binding, *, timeout):
+        async def _restore(_presence, binding):
             return binding
 
         with (
@@ -329,7 +329,7 @@ class TestExecutorSetup:
         )
         presence = object()
 
-        async def _restore(_presence, binding, *, timeout):
+        async def _restore(_presence, binding):
             if failure == "restored_other_binding":
                 return binding.model_copy(update={"revision": binding.revision + 1})
             return binding
@@ -371,7 +371,7 @@ class TestExecutorSetup:
             )
 
         assert result is None
-        detach.assert_awaited_once_with(presence, "session-1")
+        detach.assert_awaited_once_with(presence, "session-1", timeout=5.0)
 
     @pytest.mark.asyncio
     async def test_a_setup_that_fails_before_restoring_detaches_nothing(self):
@@ -427,7 +427,7 @@ class TestExecutorSetup:
         restored_shim.platform = "linux"
         restored_shim.arch = "x86_64"
 
-        async def _restore(_presence, binding, *, timeout):
+        async def _restore(_presence, binding):
             return binding
 
         with (
