@@ -66,7 +66,7 @@ from backend.data.stripe_client import (
     stripe_dict,
     stripe_list_items,
 )
-from backend.data.stripe_decline import decline_reason
+from backend.data.stripe_decline import decline_reason, is_temporary
 from backend.data.stripe_invoice_payments import paid_outside_stripe
 from backend.data.subscription_checkout import (
     CLASSIC_BILLING_MODE,
@@ -1753,6 +1753,7 @@ class UserCredit(UserCreditBase):
                 raise CardDeclinedError(
                     decline_reason(declined),
                     needs_authentication=requires_authentication(declined),
+                    is_temporary=is_temporary(declined),
                 )
             if needs_authentication:
                 raise CardDeclinedError(
@@ -2589,9 +2590,15 @@ class CardDeclinedError(Exception):
     """Every saved card was declined, or the first one on an automatic top-up.
     The message says why in words written for the cardholder (`decline_reason`)."""
 
-    def __init__(self, message: str, needs_authentication: bool = False):
+    def __init__(
+        self,
+        message: str,
+        needs_authentication: bool = False,
+        is_temporary: bool = False,
+    ):
         super().__init__(message)
         self.needs_authentication = needs_authentication
+        self.is_temporary = is_temporary
 
 
 class PendingChangeUnknown(Exception):

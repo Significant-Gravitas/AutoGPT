@@ -206,6 +206,59 @@ async def test_a_decline_never_shows_what_stripe_wrote_for_the_merchant(
     assert exc.value.needs_authentication == (code == "authentication_required")
 
 
+WRONG_NUMBER = "Your card number is wrong."
+WRONG_CVC = "Your card's security code is wrong."
+WRONG_EXPIRY = "Your card's expiry date is wrong."
+WRONG_ADDRESS = "Your card's billing address is wrong."
+TRY_LATER = "Your bank couldn't process the payment right now."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent_as", ["error code", "decline code"])
+@pytest.mark.parametrize(
+    "stripes_code, shown",
+    [
+        ("incorrect_number", WRONG_NUMBER),
+        ("invalid_number", WRONG_NUMBER),
+        ("incorrect_cvc", WRONG_CVC),
+        ("invalid_cvc", WRONG_CVC),
+        ("invalid_expiry_month", WRONG_EXPIRY),
+        ("invalid_expiry_year", WRONG_EXPIRY),
+        ("incorrect_address", WRONG_ADDRESS),
+        ("incorrect_zip", WRONG_ADDRESS),
+        ("incorrect_postal_code", WRONG_ADDRESS),
+        ("processing_error", TRY_LATER),
+        ("try_again_later", TRY_LATER),
+        ("issuer_not_available", TRY_LATER),
+        ("reenter_transaction", TRY_LATER),
+        ("approve_with_id", TRY_LATER),
+        # Stripe asks merchants not to say why.
+        ("lost_card", "Your card was declined."),
+        ("stolen_card", "Your card was declined."),
+        ("fraudulent", "Your card was declined."),
+        ("merchant_blacklist", "Your card was declined."),
+        ("pickup_card", "Your card was declined."),
+        ("a_code_from_the_future", "Your card was declined."),
+    ],
+)
+async def test_a_decline_says_what_the_person_can_do_about_it(
+    stripes_code: str, shown: str, sent_as: str
+):
+    if sent_as == "error code":
+        decline = _declined("Stripe's text", None, stripes_code)
+    else:
+        decline = _declined("Stripe's text", stripes_code)
+    credit = UserCredit()
+    with (
+        _stripe(credit, [_card("pm_1")], [decline]),
+        pytest.raises(CardDeclinedError) as exc,
+    ):
+        await credit._top_up_credits("user-1", 500)
+
+    assert str(exc.value) == shown
+    assert exc.value.is_temporary == (shown == TRY_LATER)
+
+
 @pytest.mark.asyncio
 async def test_a_decline_asking_for_bank_approval_is_flagged():
     credit = UserCredit()

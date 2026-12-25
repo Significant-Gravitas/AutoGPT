@@ -158,6 +158,10 @@ describe("Automation Credits", () => {
 
     expect(await findBalance("$8.00")).toBeDefined();
     expect(await findHistoryRow("Credits added")).toBeDefined();
+    expect(
+      await screen.findByRole("button", { name: "Set up auto-refill" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
   });
 
   it("says in plain words that a checkout didn't start", async () => {
@@ -172,10 +176,10 @@ describe("Automation Credits", () => {
       await screen.findByRole("button", { name: "Continue to checkout" }),
     );
 
-    expect(await screen.findByText("Couldn't start checkout")).toBeDefined();
-    expect(
-      screen.getByText("Checkout didn't start. Please try again later."),
-    ).toBeDefined();
-    expect(document.body.textContent).not.toMatch(/backend|logs|underlying/i);
+    const title = "Couldn't start checkout";
+    const toast = (await screen.findByText(title)).closest("li");
+    expect(toast?.textContent).toBe(
+      `${title}Checkout didn't start. Please try again later.`,
+    );
   });
 });

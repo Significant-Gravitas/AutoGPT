@@ -747,6 +747,14 @@ def test_configure_auto_top_up_maps_an_unavailable_backend_to_501(
             " saved; please update your payment method and try again.",
         ),
         (
+            "An error occurred while processing your card. Try again in a little"
+            " bit.",
+            "processing_error",
+            "processing_error",
+            "Your bank couldn't process the payment right now. Your auto top-up"
+            " settings were not saved; please try again later.",
+        ),
+        (
             "This payment requires authentication. If the customer is off session,"
             " ask them to return to your application and complete the payment.",
             "authentication_required",
@@ -756,7 +764,7 @@ def test_configure_auto_top_up_maps_an_unavailable_backend_to_501(
             " please add a different card or contact support.",
         ),
     ],
-    ids=["no funds", "3-D Secure"],
+    ids=["no funds", "temporary", "3-D Secure"],
 )
 def test_configure_auto_top_up_with_a_declined_card_says_why(
     mocker: pytest_mock.MockFixture,

@@ -201,12 +201,14 @@ async def configure_user_auto_top_up(
                     " please add a different card or contact support."
                 ),
             ) from e
+        advice = (
+            "please try again later"
+            if e.is_temporary
+            else "please update your payment method and try again"
+        )
         raise HTTPException(
             status_code=402,
-            detail=(
-                f"{e} Your auto top-up settings were not saved; please update"
-                " your payment method and try again."
-            ),
+            detail=f"{e} Your auto top-up settings were not saved; {advice}.",
         ) from e
     except ValueError as e:
         known_messages = (
