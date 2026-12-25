@@ -31,6 +31,7 @@ from backend.copilot.stream_registry import CANCELLED_MESSAGE
 from backend.copilot.tools import execute_tool
 from backend.data.workspace import WorkspaceFile
 
+from ._test_data import mock_session
 from .get_sub_session_result import GetSubSessionResultTool, _build_progress_snapshot
 from .models import (
     DelegatedExpertInfo,
@@ -68,6 +69,7 @@ def _session(
     # legacy sub look like one with provenance and fail the creator check.
     sess.metadata.delegated_by_session_id = None
     sess.metadata.handed_off_from_expert_id = None
+    sess.metadata.team_expert = False
     sess.expert_id = expert_id
     sess.is_multiplayer = False
     sess.external_team_id_restriction = None
@@ -825,6 +827,7 @@ class TestGetSubSessionResult:
             messages=[],
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
 
         async def fake_get(_sid):
             return sub
@@ -872,7 +875,7 @@ class TestGetSubSessionResult:
         """wait_for_result (the name run_sub_session and delegate_to_expert
         use) is honoured instead of silently ignored; wait_if_running wins
         when both are given; the default stays 60; the cap still applies."""
-        sub = MagicMock(
+        sub = mock_session(
             user_id="alice",
             expert_id=None,
             organization_id=None,
@@ -939,6 +942,7 @@ class TestGetSubSessionResult:
             messages=[],
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
         looked_up: list[str] = []
 
         async def fake_get(sid):
@@ -1058,6 +1062,7 @@ class TestGetSubSessionResult:
             messages=[],
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
         looked_up: list[str] = []
 
         async def fake_get(sid):
@@ -1105,7 +1110,7 @@ class TestGetSubSessionResult:
         """A model that copies the id and the wait under the names
         run_sub_session uses reaches that sub, for the time it asked, and hears
         what it may promise the user."""
-        sub = MagicMock(
+        sub = mock_session(
             user_id="alice",
             organization_id=None,
             team_id=None,
@@ -1168,6 +1173,7 @@ class TestGetSubSessionResult:
             messages=[ChatMessage(role="user", content=first, sequence=0)],
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
 
         async def fake_get(_sid):
             return sub
@@ -1215,6 +1221,7 @@ class TestGetSubSessionResult:
             messages=[],
         )  # not terminal-looking
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
 
         async def fake_get(_sid):
             return sub
@@ -1279,6 +1286,7 @@ class TestGetSubSessionResult:
             ],
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
         ended = sub.messages.copy()
         append_error_marker(MagicMock(messages=ended), ended_with, retryable=False)
 
@@ -1492,6 +1500,7 @@ class TestGetSubSessionResult:
             user_id="alice", organization_id=None, team_id=None, expert_id=None
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
         assistant = MagicMock()
         assistant.metadata = None
         assistant.role = "assistant"
@@ -1553,6 +1562,7 @@ class TestGetSubSessionResult:
             messages=[prior],
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
 
         async def fake_get(_sid):
             return sub
@@ -1601,6 +1611,7 @@ class TestGetSubSessionResult:
             chat_status="idle",
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
         mock_waiter.result_mock.return_value = ("failed", SessionResult())
 
         with (
@@ -1642,6 +1653,7 @@ class TestGetSubSessionResult:
             messages=[],
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
 
         async def fake_get(_sid):
             return sub
@@ -1675,6 +1687,7 @@ class TestGetSubSessionResult:
             user_id="alice", organization_id=None, team_id=None, expert_id=None
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
         assistant = MagicMock()
         assistant.metadata = None
         assistant.role = "assistant"
@@ -2211,6 +2224,7 @@ class TestAThreadNothingReached:
         sub.chat_status = "idle"
         sub.started_at = datetime.now(UTC) - age
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
 
         async def fake_get(_sid):
             return sub

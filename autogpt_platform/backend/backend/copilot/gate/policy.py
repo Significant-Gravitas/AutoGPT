@@ -7,16 +7,9 @@ decision here must hold even if it always answered "allow".
 from enum import Enum
 from typing import Any
 
+from backend.copilot.autopilot_mode import DEFAULT_MODE as DEFAULT_MODE
 from backend.copilot.autopilot_mode import AutopilotMode
-
-DEFAULT_MODE: AutopilotMode = "auto"
-
-# Strictest first: a chat in ``ask_first`` asks the most.
-_MODES_BY_STRICTNESS: tuple[AutopilotMode, ...] = ("ask_first", "auto", "unsupervised")
-
-
-def strictest_mode(*modes: AutopilotMode) -> AutopilotMode:
-    return min(modes, key=_MODES_BY_STRICTNESS.index)
+from backend.copilot.autopilot_mode import strictest_mode as strictest_mode
 
 
 class Effect(str, Enum):
@@ -50,6 +43,14 @@ class Verdict(str, Enum):
     RUN = "run"
     JUDGE = "judge"
     ASK = "ask"
+
+
+_VERDICTS_BY_STRICTNESS = (Verdict.ASK, Verdict.JUDGE, Verdict.RUN)
+
+
+def is_stricter(verdict: Verdict, than: Verdict) -> bool:
+    order = _VERDICTS_BY_STRICTNESS.index
+    return order(verdict) < order(than)
 
 
 _READ = frozenset(

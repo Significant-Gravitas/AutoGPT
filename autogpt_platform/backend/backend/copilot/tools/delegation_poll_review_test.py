@@ -7,12 +7,13 @@ import pytest
 from backend.copilot.background_task import BackgroundChildResult
 from backend.copilot.sdk.session_waiter import SessionResult
 
+from ._test_data import mock_session
 from .get_sub_session_result import GetSubSessionResultTool
 from .sub_session_test import _session
 
 
 def _running_sub() -> MagicMock:
-    sub = MagicMock(
+    sub = mock_session(
         user_id="alice",
         organization_id=None,
         team_id=None,

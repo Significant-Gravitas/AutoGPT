@@ -607,6 +607,9 @@ async def _in_caller_scope(
     """
     if sub.organization_id != session.organization_id:
         return False
+    # The mark too: it stays on a chat whose team's expert is gone.
+    if sub.metadata.team_expert:
+        return False
     if (sub.team_id, sub.expert_id) == (session.team_id, session.expert_id):
         return True
     return (

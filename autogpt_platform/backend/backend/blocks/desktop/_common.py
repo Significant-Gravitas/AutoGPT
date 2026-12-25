@@ -4,7 +4,6 @@ from pydantic import SecretStr
 
 from backend.blocks.desktop._api import SHARED_PATH, WORKSPACE_PATH
 from backend.data.model import APIKeyCredentials
-from backend.integrations.credential_scope import acting_team_expert
 
 __all__ = [
     "CREDENTIALS_FIELD_DESCRIPTION",
@@ -60,7 +59,7 @@ def expert_volume_name(expert_id: str) -> str:
 
 
 def workspace_volume_mounts(
-    user_id: Optional[str], expert_id: Optional[str] = None
+    user_id: Optional[str], expert_id: Optional[str] = None, *, team_expert: bool
 ) -> dict[str, str]:
     """Mount map (``path -> volume name``) for a CoPilot shell or desktop.
 
@@ -70,15 +69,18 @@ def workspace_volume_mounts(
     persistent home it may customise freely — plus the owning user's volume
     at ``SHARED_PATH``, so deliverables dropped there show up on the user's
     desktop and in every other session on the account. Without a user there
-    is nothing to share, so only the expert's home is mounted, and so it is
-    for an expert a team owns.
+    is nothing to share, so only the expert's home is mounted.
+
+    A chat with an expert a team owns (*team_expert*): nothing. The person's
+    volume may hold keys and logins of their own, and its box is only for that
+    chat. Said by every caller, as one that forgot would mount the volume.
     """
+    if team_expert:
+        return {}
     mounts: dict[str, str] = {}
     if expert_id:
         mounts[WORKSPACE_PATH] = expert_volume_name(expert_id)
-        # A team's expert's computer is every member's, and the volume may hold
-        # keys and logins of the person's own.
-        if user_id and acting_team_expert() is None:
+        if user_id:
             mounts[SHARED_PATH] = user_volume_name(user_id)
     elif user_id:
         mounts[WORKSPACE_PATH] = user_volume_name(user_id)
