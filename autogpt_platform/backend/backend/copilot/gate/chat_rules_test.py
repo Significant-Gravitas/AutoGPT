@@ -90,14 +90,14 @@ async def test_an_unknown_chat_is_looked_up_once_and_costs_only_the_wider_rules(
 
 
 async def test_a_later_answer_replaces_the_rule(redis):
-    await chat_rules.set_ask("s", "mcp:h/t", "u", None)
+    await chat_rules.set_ask("s", "mcp:h/t", "u", None, this_chat_only=False)
     await chat_rules.set_rule("s", "u", "mcp:h/t", "judge")
     assert await _rule("s", "mcp:h/t") == "judge"
 
 
 async def test_a_chat_rule_counts_only_for_who_gave_it(redis):
     await chat_rules.set_rule("s", "u", "mcp:h/t", "allow")
-    await chat_rules.set_ask("s", "mcp:h/other", "u", None)
+    await chat_rules.set_ask("s", "mcp:h/other", "u", None, this_chat_only=False)
     for key, theirs in (("mcp:h/t", "allow"), ("mcp:h/other", "ask")):
         assert await _rule("s", key) == theirs
         assert await chat_rules.rule_for("s", key, "somebody-else", None) is None
@@ -194,7 +194,7 @@ async def test_an_expert_rule_holds_only_in_that_experts_chats(redis):
 async def test_a_rejection_revokes_every_wider_rule_that_would_have_run_it(redis):
     await _set("expert", "allow")
     await _set("team", "judge")
-    await chat_rules.set_ask("s", "mcp:h/t", "u", "frankie")
+    await chat_rules.set_ask("s", "mcp:h/t", "u", "frankie", this_chat_only=False)
 
     assert await _rule("s", "mcp:h/t", "frankie") == "ask"
     assert await _rule("other-chat", "mcp:h/t", "frankie") == "ask"
@@ -202,7 +202,7 @@ async def test_a_rejection_revokes_every_wider_rule_that_would_have_run_it(redis
 
 
 async def test_a_rejection_writes_no_wider_rule_where_there_was_none(redis):
-    await chat_rules.set_ask("s", "mcp:h/t", "u", "frankie")
+    await chat_rules.set_ask("s", "mcp:h/t", "u", "frankie", this_chat_only=False)
     assert await _rule("other-chat", "mcp:h/t", "frankie") is None
 
 

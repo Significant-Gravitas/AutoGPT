@@ -468,6 +468,55 @@ async def test_a_persons_standing_answer_never_makes_it_ask_less(
         assert await rule_elsewhere is None
 
 
+async def test_a_persons_no_there_doesnt_count_in_their_own_chats(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(review_service, "wake_for_held_calls", AsyncMock())
+    person = scene.member.user_id
+    headers = scene.member.headers(scene.org_id, scene.squad)
+    tool, call = "an_outward_tool", {"text": "one"}
+    # As "always allow" on a card, for all their experts, sets it.
+    await chat_rules.set_scoped_rule("team", person, None, tool, "allow")
+
+    async def says_no(chat: ChatSession) -> None:
+        held = await gate.check_action(tool, call, person, chat, "one")
+        assert held.review_id is not None
+        item = {"node_exec_id": held.review_id, "approved": False}
+        answered = await api.post(
+            "/api/review/action", json={"reviews": [item]}, headers=headers
+        )
+        assert answered.status_code == 200, answered.text
+        # The same call again is what picks the answer up.
+        again = await gate.check_action(tool, call, person, chat, "two")
+        assert not again.allowed and "declined" in again.reason
+
+    async def rule_in(chat: ChatSession, *, teams: bool) -> str | None:
+        hit = await chat_rules.rule_for(
+            chat.session_id, tool, person, chat.expert_id, this_chat_only=teams
+        )
+        return hit and hit.rule
+
+    async def own_chat() -> ChatSession:
+        return await create_chat_session(
+            person,
+            dry_run=False,
+            organization_id=scene.org_id,
+            team_id=scene.squad,
+            autopilot_mode="ask_first",
+        )
+
+    chat, own = await _chat(api, scene), await own_chat()
+    await says_no(chat)
+    assert await rule_in(chat, teams=True) == "ask"
+    assert await rule_in(own, teams=False) == "allow"
+    assert (await gate.check_action(tool, call, person, own, "one")).allowed
+
+    # Said in a chat of their own, it takes the wider answer back.
+    await chat_rules.set_rule(own.session_id, person, tool, "ask")
+    await says_no(own)
+    assert await rule_in(await own_chat(), teams=False) == "ask"
+
+
 async def test_what_a_person_says_of_all_their_experts_isnt_about_the_teams(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:

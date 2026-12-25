@@ -291,6 +291,7 @@ async def check_action(
             await held.rule_key(session_id, review_id, tool_name),
             user_id,
             session.expert_id,
+            this_chat_only=session.metadata.team_expert,
         )
         return Decision(allowed=False, reason=_REJECTED)
     if review is not None and review.status == ReviewStatus.WAITING:
