@@ -484,7 +484,8 @@ class APIKeyCredentials(_BaseCredentials):
         they picked; in UTC when that zone is unknown."""
         try:
             zone = ZoneInfo(user_timezone)
-        except (KeyError, ValueError):  # not a zone name, or not one we know
+        # Not a zone name, not one we know, or a folder of zones.
+        except (KeyError, ValueError, OSError):
             zone = ZoneInfo("UTC")
         # Clamped: a key stored with a far-past expiry still gets this message.
         expired_on = datetime.fromtimestamp(max(self.expires_at or 0, 0), zone)

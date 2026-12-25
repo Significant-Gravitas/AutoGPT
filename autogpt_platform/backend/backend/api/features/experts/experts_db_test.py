@@ -3,7 +3,7 @@ import functools
 import itertools
 import re
 import uuid
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -3390,6 +3390,43 @@ async def test_a_workflow_whose_library_agent_was_deleted_is_not_offered(
     assert expert is not None
     assert [w.library_agent_id for w in expert.workflows] == []
     assert await _setup_links(test_user.id, hired.expert.id) == set()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_orphaned_workflow_row_with_null_source_is_not_offered(
+    server: SpinTestServer, test_user
+):
+    template = await _seed_template(name="Maria", preload_listings=[])
+    hired = await experts_db.hire_expert(test_user.id, template.id, None)
+    # Simulate an orphan row left with both source columns NULL (#17281)
+    orphan = await prisma.models.ExpertWorkflow.prisma().create(
+        data={"expertId": hired.expert.id}
+    )
+    try:
+        expert = await experts_db.get_expert(test_user.id, hired.expert.id)
+        assert expert is not None
+        assert [w.id for w in expert.workflows] == []
+        assert await _setup_links(test_user.id, hired.expert.id) == set()
+    finally:
+        await prisma.models.ExpertWorkflow.prisma().delete_many(where={"id": orphan.id})
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_soft_deleted_preload_listing_is_counted_in_failed_preloads_at_hire(
+    server: SpinTestServer, test_user
+):
+    slv_id = await _seed_store_listing(server)
+    template = await _seed_template(name="Maria", preload_listings=[slv_id])
+    await prisma.models.StoreListingVersion.prisma().update(
+        where={"id": slv_id}, data={"isDeleted": True}
+    )
+    with patch.object(experts_db, "emit_funnel_event") as emit:
+        result = await experts_db.hire_expert(test_user.id, template.id, None)
+    emit.assert_called_once_with(
+        test_user.id,
+        "expert_hired",
+        _expert_hired(result, template.id, failed_preloads_count=1),
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -8758,18 +8795,36 @@ async def _hire_with_history(user_id: str) -> tuple[str, prisma.models.Expert, s
 
 @pytest.fixture
 def reset_externals():
-    """The memory graph and the E2B volume live outside the test database;
-    PostHog too."""
+    """The memory graph, its forget record and the E2B volume live outside the
+    test database; PostHog too. ``forgetting`` notes whether each erase ran
+    inside the recorded forget."""
+    forget = SimpleNamespace(running=False, during_erases=[])
+
+    @asynccontextmanager
+    async def forgetting(user_id: str) -> AsyncIterator[None]:
+        forget.running = True
+        try:
+            yield
+        finally:
+            forget.running = False
+
+    async def erase_scope(scope: object, **kwargs: object) -> int:
+        forget.during_erases.append(forget.running)
+        return 12
+
     with (
         patch.object(
-            expert_reset, "erase_scope", new=AsyncMock(return_value=12)
+            expert_reset, "erase_scope", new=AsyncMock(side_effect=erase_scope)
         ) as erase,
+        patch.object(expert_reset, "forgetting", new=forgetting),
         patch.object(
             expert_reset, "_erase_computer", new=AsyncMock(return_value=True)
         ) as computer,
         patch.object(expert_reset, "emit_funnel_event") as track,
     ):
-        yield SimpleNamespace(erase=erase, computer=computer, track=track)
+        yield SimpleNamespace(
+            erase=erase, computer=computer, track=track, forget=forget
+        )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -8789,7 +8844,13 @@ async def test_reset_puts_a_hire_back_to_how_it_arrived(
         "chats_archived": 1,
         "approvals_cleared": 0,
     }
-    assert reset_externals.erase.await_count == 2
+    # Both erases run inside one recorded forget, so a chat started between
+    # them keeps no block recalled before the second.
+    assert reset_externals.forget.during_erases == [True, True]
+    assert [c.kwargs for c in reset_externals.erase.await_args_list] == [
+        {"recorded": True},
+        {"recorded": True},
+    ]
     # One event per reset, with ids and counts only: no name, no chat text.
     reset_externals.track.assert_called_once_with(
         test_user.id,

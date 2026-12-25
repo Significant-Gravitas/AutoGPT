@@ -2617,6 +2617,12 @@ model AgentGraphExecution {
   credentialInputs Json?
   nodesInputMasks  Json?
 
+  // Whether the run was queued with the human-in-the-loop safe mode on, for a
+  // nested run the one it took over. Written once, so a run that is picked up
+  // again keeps it. Null until it is first queued, and for runs queued before
+  // the column existed.
+  humanInTheLoopSafeMode Boolean?
+
   NodeExecutions AgentNodeExecution[]
 
   // Link to User model -- Executed by this user

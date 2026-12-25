@@ -159,6 +159,9 @@ class EgressOwner(BaseModel):
     id: str
     user_id: Optional[str] = None
     providers: Optional[tuple[str, ...]] = None
+    # The expert a team owns that a chat's box was made for: the backend's swap
+    # service answers it as nobody else.
+    teams_expert: Optional[str] = None
 
     @property
     def label(self) -> str:
@@ -812,6 +815,7 @@ async def _remember(
         # None: every provider.  Read by the backend, never by the box.
         "providers": list(owner.providers) if owner.providers is not None else None,
         "sandbox_id": sandbox_id,
+        "teams_expert": owner.teams_expert,
         "secret_sha256": secret_digest(credential.secret),
     }
     await redis.set(

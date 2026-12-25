@@ -1,0 +1,284 @@
+"""Running and scheduling an older version of a workflow, whose library entry follows
+the newest one. End to end through the real app and Postgres; the queue and the
+scheduler service are stubbed."""
+
+from collections.abc import AsyncIterator
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+import pytest_asyncio
+from prisma.enums import OrgMemberStatus, OwnerType
+from pydantic import BaseModel
+from pytest_mock import MockerFixture
+
+from backend.api.features.graphs.run_access import runs_as_an_owner
+from backend.api.features.library import db as library_db
+from backend.api.features.schedules import routes as schedule_routes
+from backend.api.request_path.conftest import Account, Accounts
+from backend.blocks.time_blocks import GetCurrentTimeBlock
+from backend.data import graph as graph_db
+from backend.data.db import prisma
+from backend.data.execution import GraphExecutionEntry
+from backend.data.includes import AGENT_GRAPH_INCLUDE
+from backend.data.org_credit import OrgCreditModel
+from backend.executor import utils as execution_utils
+from backend.executor.scheduler import GraphExecutionJobInfo
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+WAYS = ["run", "schedule"]
+
+
+class Scene(BaseModel):
+    """A team in an organization: its maker, a teammate, and a colleague who isn't
+    in it."""
+
+    maker: Account
+    teammate: Account
+    colleague: Account
+    org_id: str
+    general: str
+    team_id: str
+
+
+class Started(BaseModel):
+    """The versions handed to the executor and to the scheduler."""
+
+    runs: list[tuple[str, int, str | None]] = []
+    schedules: list[tuple[str, int, str | None]] = []
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def scene(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[Scene]:
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    maker, teammate, colleague = [await accounts.personal() for _ in range(3)]
+    org_id, general = await accounts.team_org(maker)
+    for person in (teammate, colleague):
+        await accounts.join(person, org_id, general)
+    team_id = await accounts.team(org_id, maker)
+    await prisma.teammember.create(data={"teamId": team_id, "userId": teammate.user_id})
+    yield Scene(
+        maker=maker,
+        teammate=teammate,
+        colleague=colleague,
+        org_id=org_id,
+        general=general,
+        team_id=team_id,
+    )
+
+
+@pytest.fixture(autouse=True)
+def started(mocker: MockerFixture) -> Started:
+    handed = Started()
+
+    async def publish(*, message: str, **_: Any) -> None:
+        run = GraphExecutionEntry.model_validate_json(message)
+        team_id = run.execution_context.team_id
+        handed.runs.append((run.graph_id, run.graph_version, team_id))
+
+    async def add_execution_schedule(**schedule: Any) -> GraphExecutionJobInfo:
+        handed.schedules.append(
+            (schedule["graph_id"], schedule["graph_version"], schedule["team_id"])
+        )
+        return GraphExecutionJobInfo(
+            id="schedule",
+            name=schedule["name"],
+            next_run_time="",
+            user_id=schedule["user_id"],
+            graph_id=schedule["graph_id"],
+            graph_version=schedule["graph_version"],
+            cron=schedule["cron"],
+            input_data=schedule["input_data"],
+        )
+
+    mocker.patch.object(library_db, "schedule_library_agent_embedding")
+    mocker.patch.object(library_db, "add_generated_agent_image")
+    mocker.patch.object(OrgCreditModel, "get_credits", AsyncMock(return_value=1000))
+    mocker.patch.object(
+        execution_utils,
+        "get_async_execution_queue",
+        AsyncMock(return_value=MagicMock(publish_message=publish)),
+    )
+    mocker.patch.object(
+        schedule_routes,
+        "get_scheduler_client",
+        return_value=MagicMock(add_execution_schedule=add_execution_schedule),
+    )
+    return handed
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("version", [1, 2])
+async def test_each_version_of_a_teams_workflow_is_its_members_to_run(
+    api: httpx.AsyncClient, scene: Scene, started: Started, way: str, version: int
+) -> None:
+    graph_id = await _two_versions(api, scene.maker, scene.org_id, scene.team_id)
+    [row] = await prisma.libraryagent.find_many(where={"agentGraphId": graph_id})
+    assert (row.ownerType, row.agentGraphVersion) == (OwnerType.TEAM, 2)
+
+    for person in (scene.maker, scene.teammate):
+        headers = person.headers(scene.org_id, scene.team_id)
+        answer = await _start(api, way, graph_id, version, headers)
+        assert answer.status_code == 200, answer.text
+
+    handed = started.runs if way == "run" else started.schedules
+    assert handed == [(graph_id, version, scene.team_id)] * 2
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize(
+    "who",
+    ["not in the team", "from another space", "suspended in the team"],
+)
+async def test_nobody_else_runs_an_older_version(
+    api: httpx.AsyncClient, scene: Scene, started: Started, way: str, who: str
+) -> None:
+    graph_id = await _two_versions(api, scene.maker, scene.org_id, scene.team_id)
+    headers = {
+        "not in the team": scene.colleague.headers(scene.org_id, scene.team_id),
+        "from another space": scene.colleague.headers(scene.org_id, scene.general),
+        "suspended in the team": scene.teammate.headers(scene.org_id, scene.team_id),
+    }[who]
+    if who == "suspended in the team":
+        await prisma.teammember.update_many(
+            where={"teamId": scene.team_id, "userId": scene.teammate.user_id},
+            data={"status": OrgMemberStatus.SUSPENDED},
+        )
+
+    answer = await _start(api, way, graph_id, 1, headers)
+
+    assert answer.status_code in (403, 404), answer.text
+    assert started == Started()
+
+
+@pytest.mark.parametrize("way", WAYS)
+async def test_a_version_runs_only_where_the_workflow_lives(
+    api: httpx.AsyncClient, scene: Scene, started: Started, way: str
+) -> None:
+    """Not billed to another team of the same person."""
+    graph_id = await _two_versions(api, scene.maker, scene.org_id, scene.team_id)
+
+    headers = scene.maker.headers(scene.org_id, scene.general)
+    answer = await _start(api, way, graph_id, 1, headers)
+
+    assert answer.status_code == 404, answer.text
+    assert started == Started()
+
+
+@pytest.mark.parametrize("way", WAYS)
+async def test_an_older_version_in_a_personal_space_still_runs(
+    api: httpx.AsyncClient, scene: Scene, started: Started, way: str
+) -> None:
+    maker = scene.maker
+    graph_id = await _two_versions(api, maker, maker.org_id, maker.team_id)
+
+    answer = await _start(api, way, graph_id, 1, maker.headers())
+
+    assert answer.status_code == 200, answer.text
+    handed = started.runs if way == "run" else started.schedules
+    assert handed == [(graph_id, 1, maker.team_id)]
+
+
+@pytest.mark.parametrize("way", WAYS)
+async def test_a_workflow_the_team_removed_from_its_library_isnt_run(
+    api: httpx.AsyncClient, scene: Scene, started: Started, way: str
+) -> None:
+    graph_id = await _two_versions(api, scene.maker, scene.org_id, scene.team_id)
+    await prisma.libraryagent.update_many(
+        where={"agentGraphId": graph_id}, data={"isDeleted": True}
+    )
+
+    headers = scene.teammate.headers(scene.org_id, scene.team_id)
+    answer = await _start(api, way, graph_id, 1, headers)
+
+    assert answer.status_code == 404, answer.text
+    assert started == Started()
+
+
+async def test_who_is_one_of_its_owners(
+    api: httpx.AsyncClient, accounts: Accounts, scene: Scene
+) -> None:
+    """Asked alone, without what the routes check before."""
+    org_id, team_id, maker = scene.org_id, scene.team_id, scene.maker
+    teams = await _version(await _two_versions(api, maker, org_id, team_id), 1)
+    kept = await _version(await accounts.own_workflow(maker, org_id, team_id), 1)
+
+    async def owns(graph: graph_db.GraphModel, person: Account, team: str) -> bool:
+        return await runs_as_an_owner(graph, person.user_id, org_id, team)
+
+    assert await owns(teams, maker, team_id)
+    assert await owns(teams, scene.teammate, team_id)
+    assert not await owns(teams, scene.colleague, team_id)
+    assert not await owns(teams, maker, scene.general)
+    # One the maker kept as their own.
+    assert await owns(kept, maker, team_id)
+    assert not await owns(kept, scene.teammate, team_id)
+    assert not await owns(kept, maker, scene.general)
+
+
+async def _version(graph_id: str, version: int) -> graph_db.GraphModel:
+    row = await prisma.agentgraph.find_unique_or_raise(
+        where={"graphVersionId": {"id": graph_id, "version": version}},
+        include=AGENT_GRAPH_INCLUDE,
+    )
+    return graph_db.GraphModel.from_db(row)
+
+
+async def _two_versions(
+    api: httpx.AsyncClient, maker: Account, org_id: str, team_id: str
+) -> str:
+    """Made and saved again in the builder, whose second version is the active one."""
+    headers = maker.headers(org_id, team_id)
+    made = await api.post(
+        "/api/graphs",
+        json={"graph": _clock("Clock"), "source": "builder"},
+        headers=headers,
+    )
+    assert made.status_code == 200, made.text
+    graph_id = made.json()["id"]
+    saved = await api.put(
+        f"/api/graphs/{graph_id}",
+        json={**_clock("Clock, newer"), "id": graph_id},
+        headers=headers,
+    )
+    assert saved.status_code == 200, saved.text
+    return graph_id
+
+
+def _clock(name: str) -> dict[str, Any]:
+    step = graph_db.Node(
+        block_id=GetCurrentTimeBlock().id, input_default={"trigger": "now"}
+    )
+    return graph_db.Graph(name=name, description="", nodes=[step]).model_dump(
+        mode="json"
+    )
+
+
+async def _start(
+    api: httpx.AsyncClient,
+    way: str,
+    graph_id: str,
+    version: int,
+    headers: dict[str, str],
+) -> httpx.Response:
+    if way == "run":
+        return await api.post(
+            f"/api/graphs/{graph_id}/execute/{version}",
+            json={"inputs": {}, "credentials_inputs": {}},
+            headers=headers,
+        )
+    return await api.post(
+        f"/api/graphs/{graph_id}/schedules",
+        json={
+            "graph_version": version,
+            "name": "Every morning",
+            "cron": "0 9 * * *",
+            "inputs": {},
+            "timezone": "UTC",
+        },
+        headers=headers,
+    )

@@ -220,8 +220,12 @@ class AppProcess(ABC):
         self.process = None
 
 
-def _trim_glibc_heap() -> None:
-    """Ask glibc to return freed startup heap pages to the OS on Linux."""
+def trim_glibc_heap() -> None:
+    """Ask glibc to return freed heap pages to the OS on Linux.
+
+    glibc keeps one heap per thread and holds on to what is freed in each, so
+    a process whose threads load large data stays near the sum of their peaks.
+    """
     if sys.platform != "linux":
         return
     try:
@@ -241,7 +245,7 @@ def freeze_startup_heap() -> None:
     # Collect first: garbage still in the heap would otherwise be frozen in place.
     gc.collect()
     gc.freeze()
-    _trim_glibc_heap()
+    trim_glibc_heap()
     logger.info(
         f"[{get_service_name()}] Froze {gc.get_freeze_count()} startup objects "
         f"out of full garbage collections in {time.monotonic() - started:.1f}s"

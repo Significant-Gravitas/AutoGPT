@@ -185,9 +185,9 @@ def _parse_exact_float(text: str) -> float | Decimal:
 def _convert_for_match(value: Any, target: Any) -> Any:
     """Convert *value* to the type of *target* only when the conversion is lossless.
 
-    ``convert`` is deliberately lenient (non-numeric text becomes 0, a list
-    becomes its length, any text other than "true"/"1" becomes False), which
-    is fine for filling block inputs but makes unrelated values compare equal.
+    ``convert`` is deliberately lenient (a list becomes its length, any text
+    other than "true"/"1" becomes False), which is fine for filling block
+    inputs but makes unrelated values compare equal.
     Values that cannot be converted faithfully are returned unchanged.
     """
     input_type = type(target)
