@@ -4,8 +4,6 @@ import os
 from enum import Enum
 from typing import Literal
 
-from elevenlabs import ElevenLabs
-
 from backend.blocks._base import (
     DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
     Block,
@@ -179,6 +177,8 @@ class VideoNarrationBlock(VideoMediaStorage, Block):
         self, api_key: str, script: str, voice_id: str, model_id: str
     ) -> bytes:
         """Generate narration audio via ElevenLabs API."""
+        from elevenlabs import ElevenLabs
+
         client = ElevenLabs(api_key=api_key)
         audio_generator = client.text_to_speech.convert(
             voice_id=serving_voice_id(voice_id),
