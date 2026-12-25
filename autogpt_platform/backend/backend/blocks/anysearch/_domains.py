@@ -49,15 +49,14 @@ def _normalize_saved_input(data: dict[str, Any]) -> dict[str, Any]:
     if isinstance(domain, str) and domain in _LEGACY_DOMAINS:
         updates["domain"] = _LEGACY_DOMAINS[domain]
     domains = data.get("domains")
-    if isinstance(domains, list) and any(
-        isinstance(name, str) and name in _LEGACY_DOMAINS for name in domains
-    ):
+    if isinstance(domains, list) and all(isinstance(name, str) for name in domains):
         normalized = []
         for name in domains:
-            current = _LEGACY_DOMAINS.get(name, name) if isinstance(name, str) else name
+            current = _LEGACY_DOMAINS.get(name, name)
             if current not in normalized:
                 normalized.append(current)
-        updates["domains"] = normalized
+        if normalized != domains:
+            updates["domains"] = normalized
     tag = data.get("sub_domain")
     if isinstance(tag, str) and tag in _LEGACY_TAGS:
         updates["sub_domain"] = _LEGACY_TAGS[tag]

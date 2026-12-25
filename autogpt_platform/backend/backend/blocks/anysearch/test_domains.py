@@ -87,6 +87,13 @@ async def test_saved_selection_uses_current_catalog_name(monkeypatch):
     assert outputs["topology_version"] == 0
 
 
+def test_saved_domain_duplicates_are_removed():
+    saved = {"domains": ["code", "code", "cybersecurity", "cybersecurity"]}
+    block = AnySearchDomainsBlock()
+    assert block.Input.fill_omitted_input(saved)["domains"] == ["code", "cybersecurity"]
+    assert saved["domains"] == ["code", "code", "cybersecurity", "cybersecurity"]
+
+
 @pytest.mark.asyncio
 async def test_domains_selected_domains_hit_sub_domains():
     """Named domains -> GET /v1/sub-domains with the enum values as
