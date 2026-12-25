@@ -47,15 +47,15 @@ def openrouter_error_body(error_type: str) -> dict:
 async def openai_sdk_error(status: int, body: dict) -> openai.APIStatusError:
     """The exception the OpenAI SDK itself raises for this HTTP response."""
     transport = httpx.MockTransport(lambda _: httpx.Response(status, json=body))
-    client = openai.AsyncOpenAI(
+    async with openai.AsyncOpenAI(
         api_key="test",
         max_retries=0,
         http_client=httpx.AsyncClient(transport=transport),
-    )
-    with pytest.raises(openai.APIStatusError) as caught:
-        await client.chat.completions.create(
-            model="o3", messages=[{"role": "user", "content": "the user's prompt"}]
-        )
+    ) as client:
+        with pytest.raises(openai.APIStatusError) as caught:
+            await client.chat.completions.create(
+                model="o3", messages=[{"role": "user", "content": "the user's prompt"}]
+            )
     return caught.value
 
 
