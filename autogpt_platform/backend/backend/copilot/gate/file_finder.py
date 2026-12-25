@@ -161,8 +161,6 @@ class _Finder:
         on_path = _on_path(found.assigned, found.shell)
         npm_set = shell.npm_set or any(map(_NPM_SETTING.match, found.assigned))
         for placed in found.commands:
-            if self.too_many:
-                return found
             changes = {
                 "folders": placed.folders,
                 "on_path": on_path,
@@ -182,6 +180,8 @@ class _Finder:
     ) -> None:
         """Names what a command runs, and reads the code and the commands it is given.
         With ``sudo``, it is given by a command that runs as root."""
+        if self.too_many:
+            return
         if depth > _MAX_GIVEN:
             raise Unclear(command.words[0])
         run = run_of(command)
