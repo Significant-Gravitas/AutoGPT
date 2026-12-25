@@ -54,12 +54,14 @@ function buildChatPrompt(workflow: ExpertWorkflowRef) {
 interface Args {
   workflow: ExpertWorkflowRef;
   libraryAgent: LibraryAgent | undefined;
+  isLibraryLoaded: boolean;
   expertId?: string;
 }
 
 export function useExpertWorkflowCard({
   workflow,
   libraryAgent,
+  isLibraryLoaded,
   expertId,
 }: Args) {
   const router = useRouter();
@@ -92,6 +94,8 @@ export function useExpertWorkflowCard({
   return {
     name,
     needsSetup,
+    isLeftOut:
+      isLibraryLoaded && Boolean(workflow.library_agent_id) && !libraryAgent,
     runCount: libraryAgent?.execution_count,
     isTriggerWorkflow,
     status: STATUS[statusKind],

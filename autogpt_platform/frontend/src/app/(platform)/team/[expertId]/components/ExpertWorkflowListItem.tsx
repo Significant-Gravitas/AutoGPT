@@ -30,6 +30,7 @@ export function ExpertWorkflowListItem({
 }: Props) {
   const {
     name,
+    isLeftOut,
     runCount,
     isTriggerWorkflow,
     status,
@@ -43,6 +44,7 @@ export function ExpertWorkflowListItem({
   } = useExpertWorkflowCard({
     workflow,
     libraryAgent,
+    isLibraryLoaded,
     expertId,
   });
   const meta = [
@@ -109,7 +111,7 @@ export function ExpertWorkflowListItem({
             <WorkflowCredentialStack providers={credentialProviders} />
           </div>
         ) : null}
-        {isLibraryLoaded && !libraryAgent ? (
+        {isLeftOut ? (
           <Text variant="small" tone="muted" className="mt-1">
             {NOT_LOADED}
           </Text>

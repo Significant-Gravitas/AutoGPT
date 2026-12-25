@@ -520,6 +520,27 @@ describe("ExpertDetailPage", () => {
     }
   });
 
+  test("gives no reason for a workflow that has no library entry yet", async () => {
+    const user = userEvent.setup();
+    server.use(
+      getGetExpertMockHandler(() => ({
+        ...maria,
+        workflows: maria.workflows.map((workflow) => ({
+          ...workflow,
+          library_agent_id: null,
+        })),
+      })),
+    );
+    render(<ExpertDetailPage />);
+
+    await openTab("Workflows");
+    for (const view of ["Grid view", "List view"]) {
+      await user.click(screen.getByRole("button", { name: view }));
+      expect(screen.getAllByTestId("expert-workflow-row")).toHaveLength(2);
+      expect(screen.queryByText(/couldn't load this workflow/)).toBeNull();
+    }
+  });
+
   test("gives no reason when the library couldn't be read", async () => {
     const user = userEvent.setup();
     const queryClient = new QueryClient({

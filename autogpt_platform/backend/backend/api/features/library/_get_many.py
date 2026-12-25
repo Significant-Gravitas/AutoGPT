@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 import backend.api.features.library.model as library_model
 import backend.data.graph as graph_db
+from backend.data import ownership
 from backend.data.includes import library_agent_include
 from backend.data.tenancy import places_open_to
 from backend.util.exceptions import SubGraphsTooLargeError
@@ -95,14 +96,15 @@ async def get_library_agents_by_ids(
             # raise, and a card whose workflow row is gone needs saying.
             logger.error(f"Error loading LibraryAgent #{detail.row.id}: no AgentGraph")
             continue
+        viewer = None if ownership.is_shared(detail.row.ownerType) else user_id
         try:
             shown = library_model.LibraryAgent.from_db(
                 detail.row,
                 graph=graph_db.graph_model_reusing_sub_graph_models(
                     detail.row.AgentGraph,
                     detail.sub_graphs,
-                    converted_sub_graphs[detail.row.userId],
-                    detail.row.userId,
+                    converted_sub_graphs[viewer],
+                    viewer,
                 ),
                 store_listing=detail.store_listing,
                 schedule_info=schedule_info,

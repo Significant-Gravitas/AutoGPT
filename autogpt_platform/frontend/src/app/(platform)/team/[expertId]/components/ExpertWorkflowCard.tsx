@@ -38,6 +38,7 @@ export function ExpertWorkflowCard({
 }: Props) {
   const {
     name,
+    isLeftOut,
     runCount,
     isTriggerWorkflow,
     status,
@@ -51,6 +52,7 @@ export function ExpertWorkflowCard({
   } = useExpertWorkflowCard({
     workflow,
     libraryAgent,
+    isLibraryLoaded,
     expertId,
   });
   const [hasImageError, setHasImageError] = useState(false);
@@ -154,7 +156,7 @@ export function ExpertWorkflowCard({
               />
             </span>
           </div>
-        ) : isLibraryLoaded ? (
+        ) : isLeftOut ? (
           <Text variant="small" tone="muted" className="mt-3">
             {NOT_LOADED}
           </Text>
