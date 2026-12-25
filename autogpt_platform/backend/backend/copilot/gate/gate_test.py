@@ -20,6 +20,7 @@ from backend.copilot.gate import (
     chat_rules,
     check_action,
     child_autopilot_mode,
+    declined,
     gate_active,
     held,
 )
@@ -101,7 +102,7 @@ def clean_session_state():
         ),
         patch(f"{_GATE}.chat_rules.rule_for", AsyncMock(return_value=None)),
         patch(f"{_GATE}.chat_rules.set_ask", AsyncMock()),
-        patch(f"{_GATE}.declined.in_chat", AsyncMock(return_value={})),
+        patch(f"{_GATE}.declined.in_chat", AsyncMock(return_value=declined.Answers())),
     ):
         yield
 

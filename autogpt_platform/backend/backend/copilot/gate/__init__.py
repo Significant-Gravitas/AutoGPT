@@ -132,12 +132,10 @@ class Ruling(BaseModel):
     reason: str = ""
     reason_kind: review_store.ReasonKind = "mode"
     by: Literal["rule", "mode", "supervisor"] = "mode"
-    # A rule's own code for the shadow gate's events, where it has one.
-    code: str | None = None
+    # Set where the command does again what the user rejected, or may.
+    repeat: declined.Repeat | None = None
     decided_by: DecidedBy | None = None
     spend: dict[str, int] | None = None
-    # The key of the rejected command this one repeats, for its card.
-    declined: str | None = None
 
 
 ALLOW = Decision(allowed=True)
@@ -353,7 +351,7 @@ async def check_action(
         subject,
         ruling.decided_by,
         ruling.spend,
-        ruling.declined,
+        ruling.repeat,
     )
 
 
@@ -363,8 +361,7 @@ async def _settle(
     """What spending an approval also grants, whatever then becomes of its call."""
     if review_store.is_spend_card(card):
         await raise_ceiling(CEILING_UNIT_MICRODOLLARS)
-    if key := review_store.declined_key(card):
-        await declined.forget(session.session_id, user_id, key)
+    await declined.approve(session.session_id, user_id, card)
 
 
 async def _on_fold_pass(
@@ -394,7 +391,7 @@ async def rule_on(
     *,
     mode: AutopilotMode | None = None,
     read_rule: Callable[[], Awaitable[chat_rules.RuleHit | None]] | None = None,
-    repeat_of: Callable[[], Awaitable[repeat.Repeat | None]] | None = None,
+    repeat_of: Callable[[], Awaitable[declined.Repeat | None]] | None = None,
 ) -> Ruling:
     """The user's rule on the subject in this chat, else the mode's verdict for
     its effect, the supervisor deciding where either says judge. ``mode``
@@ -424,8 +421,7 @@ async def rule_on(
             reason=again.reason,
             reason_kind="rule",
             by="rule",
-            code=again.code,
-            declined=again.declined,
+            repeat=again,
         )
     if over_ceiling is not None and (held_for_spend := await over_ceiling()):
         return held_for_spend
@@ -509,7 +505,7 @@ def _repeat_check(
     rule_key: str,
     args: dict[str, Any],
     context_of: Callable[[], Awaitable[RunFiles | None]] | None,
-) -> Callable[[], Awaitable[repeat.Repeat | None]] | None:
+) -> Callable[[], Awaitable[declined.Repeat | None]] | None:
     """Compares a shell command with the ones the user rejected in this chat, by the text
     of the files it runs too. None for any other call: a rule stands for its rejection.
     """
@@ -517,12 +513,12 @@ def _repeat_check(
     if not is_shell(rule_key) or not isinstance(command, str):
         return None
 
-    async def shown_args() -> dict[str, Any]:
+    async def read() -> tuple[dict[str, Any], RunFiles]:
         files = await context_of() if context_of is not None else None
-        return _judged_args(args, files, None)
+        return _judged_args(args, files, None), files or RunFiles()
 
     return partial(
-        repeat.of_declined, session.session_id, user_id, tool_name, command, shown_args
+        repeat.of_declined, session.session_id, user_id, tool_name, command, read
     )
 
 
@@ -673,7 +669,7 @@ async def _shadow_finding(
             by=ruling.by,
             reason_kind=ruling.reason_kind,
             judgement=judgement,
-            code=ruling.code,
+            code=ruling.repeat.code if ruling.repeat else None,
         )
         for mode, ruling in rulings.items()
     }
@@ -689,7 +685,7 @@ async def _park(
     subject: Subject | None,
     decided_by: DecidedBy | None,
     spend: dict[str, int] | None = None,
-    declined_key: str | None = None,
+    again: declined.Repeat | None = None,
 ) -> Decision:
     """Cards queue per chat: the call is kept so its answer can finish it,
     under the generation stamped on the card it opens. If an identical call's
@@ -709,7 +705,7 @@ async def _park(
         tool_call_id=call.tool_call_id,
         decided_by=decided_by,
         generation=call.generation,
-        declined=declined_key,
+        repeat=again.model_dump() if again else None,
     )
     if headline is None:
         await held.forget(session.session_id, call)

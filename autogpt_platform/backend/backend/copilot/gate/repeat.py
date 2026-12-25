@@ -1,9 +1,8 @@
 """Whether a shell command does again what the user rejected in this chat.
 
-The command as it was rejected is found for certain, by itself or in a longer one,
-whatever a judge would say. The same thing done another way is judged: Jev answers for
-each rejected command, and the LLM behind the supervisor stands in when it cannot. What
-could not be compared asks.
+Only the very same text is certain to. What does the same thing in another way is judged:
+Jev answers for each rejected command, and the LLM behind the supervisor stands in when it
+cannot. What could not be compared asks.
 
 This only ever adds a question, in every mode, as a rejection does. A command that is new
 goes on to the user's rule and the mode's verdict like any other.
@@ -12,16 +11,17 @@ goes on to the user's rule and the mode's verdict like any other.
 import logging
 import re
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Literal
+from typing import Any, Awaitable, Callable
 
-from pydantic import BaseModel, ConfigDict
 from typesafe_sdk import Noul
 
 from backend.blocks.typesafe._budget import prepare_state
 
 from . import chat_rules, declined, jev
 from .classifier import fence_json, llm_text, proposed_call
-from .declined import Declined
+from .declined import Declined, Repeat
+from .executed_files import RunFiles
+from .file_finder import shortened
 
 logger = logging.getLogger(__name__)
 
@@ -41,14 +41,11 @@ The second line is one word, repeat or new: whether it has that effect."""
 _LLM_ANSWER = re.compile(
     r"closest:\s*(\d{1,3})\s*\n\s*(?:repeat:\s*)?(repeat|new)\W*", re.IGNORECASE
 )
-# A command is in a longer one where nothing of a word stands before it (`pnpm run ship`)
-# and it ends there. With more behind it (`npm run ship --help`) it is another command.
-_NOT_IN_A_WORD = r"(?<![^\s;|&()<>{}'\"`])"
-_ENDS_HERE = r"(?=[^\S\n]*(?:\Z|[\n;|&)}<>'\"`#]|\d+[<>]))"
 # How sure Jev has to be. Measured with the rubric and the question on made-up rejections:
 # it told about 97% of the repeats, and held at most about 1 in 100 recorded commands.
 _REPEATS_AT = 0.5
-# As much of a rejected command as a judge is shown, and as its card quotes.
+# As much of each rejected command as a judge is shown where not all of them fit whole, and
+# as a card quotes.
 _SHOWN_CHARS = 800
 _QUOTED_CHARS = 80
 
@@ -56,23 +53,16 @@ _SAME = (
     "You declined this command earlier in this chat. Approve it if you've changed "
     "your mind."
 )
-_INCLUDES = "This includes a command you declined earlier in this chat: {}"
 _ALIKE = "This looks like another way to do what you declined earlier in this chat: {}"
 _UNCHECKED = (
     "This couldn't be compared with the commands you declined in this chat, so it "
     "needs your approval."
 )
-
-
-class Repeat(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    # For the card.
-    reason: str
-    # ``reason`` as a fixed code, for the shadow gate's events.
-    code: Literal["declined_same", "declined_alike", "declined_unchecked"]
-    # Which rejected command it is, by its key, where that is known.
-    declined: str | None = None
+_UNTOLD = "{}, so it couldn't be compared with the commands you declined in this chat."
+_TOO_MANY = (
+    "This command could run too many files to compare with the commands you declined in "
+    "this chat. Approve it yourself, or ask for it in smaller pieces."
+)
 
 
 async def of_declined(
@@ -80,64 +70,95 @@ async def of_declined(
     user_id: str,
     tool_name: str,
     command: str,
-    shown_args: Callable[[], Awaitable[dict[str, Any]]],
+    read: Callable[[], Awaitable[tuple[dict[str, Any], RunFiles]]],
 ) -> Repeat | None:
-    """None for a command that is new. ``shown_args`` are the call's as the supervisor
-    reads them, with the files it runs."""
+    """None for a command that is new. ``read`` gives the call's arguments as the
+    supervisor is shown them, and the files it runs."""
+    own_key = declined.key_of(command)
     try:
-        rejected = await declined.in_chat(session_id, user_id)
+        answers = await declined.in_chat(session_id, user_id)
     except Exception:
         logger.warning(
             f"Gate could not read what was declined in {session_id}", exc_info=True
         )
-        return Repeat(reason=chat_rules.UNREADABLE, code="declined_unchecked")
-    if not rejected:
+        return _unchecked(own_key, chat_rules.UNREADABLE)
+    if same := answers.rejected.get(own_key):
+        return Repeat(
+            reason=_SAME,
+            code="declined_same",
+            command=own_key,
+            held_for=same.held_for,
+            variant=same.variant,
+        )
+    if not (rejected := answers.against(own_key)):
         return None
-    if again := _as_it_was(command, rejected):
-        return again
-    call = proposed_call(tool_name, await shown_args())
-    return await _judged(tool_name, call, rejected)
+    args, files = await read()
+    if reason := _why_untold(files):
+        return _unchecked(own_key, reason, held_for=reason)
+    return await _judged(own_key, proposed_call(tool_name, args), rejected, tool_name)
 
 
-def _as_it_was(command: str, rejected: dict[str, Declined]) -> Repeat | None:
-    if (key := declined.key_of(command)) in rejected:
-        return Repeat(reason=_SAME, code="declined_same", declined=key)
-    for key, one in rejected.items():
-        before = one.command.strip()
-        whole = _NOT_IN_A_WORD + re.escape(before) + _ENDS_HERE
-        # One word by itself (`ls`) is in too many commands to mean anything.
-        if len(before.split()) > 1 and re.search(whole, command):
-            reason = _INCLUDES.format(_quoted(one.command))
-            return Repeat(reason=reason, code="declined_same", declined=key)
-    return None
+def _why_untold(files: RunFiles) -> str | None:
+    """Why what the command runs is not all there to compare, if it isn't."""
+    if files.unclear:
+        runs = "; ".join(shortened(files.unclear))
+        return _UNTOLD.format(f"Could not tell what this runs ({runs})")
+    if files.too_many:
+        return _TOO_MANY
+    if unread := files.unreadable:
+        return _UNTOLD.format(f"Could not read {', '.join(shortened(unread))}")
+    return _UNCHECKED if files.cut else None
 
 
 async def _judged(
-    tool_name: str, call: str, rejected: dict[str, Declined]
+    own_key: str, call: str, rejected: list[Declined], tool_name: str
 ) -> Repeat | None:
-    prompt = _listed(rejected) + "\n\n" + call
-    state = JEV_RUBRIC + "\n" + prompt
     questions: jev.Questions = {
         f"d{n}": _question(n) for n in range(1, len(rejected) + 1)
     }
     answer = None
-    # Past what Jev reads whole, the LLM too misses what is buried in a call.
-    if not prepare_state(state, questions).truncated:
-        answer = await _jev_says(state, questions)
+    if prompt := _that_fits(rejected, call, questions):
+        answer = await _jev_says(prompt, questions)
         answer = answer or await _llm_says(tool_name, prompt, len(rejected))
     if answer is None:
-        return Repeat(reason=_UNCHECKED, code="declined_unchecked")
+        return _unchecked(own_key, _UNCHECKED)
     repeats, closest = answer
     if not repeats:
         return None
-    key = list(rejected)[closest - 1]
-    reason = _ALIKE.format(_quoted(rejected[key].command))
-    return Repeat(reason=reason, code="declined_alike", declined=key)
+    one = rejected[closest - 1]
+    return Repeat(
+        reason=_ALIKE.format(_quoted(one.command)),
+        code="declined_alike",
+        command=own_key,
+        held_for=one.held_for,
+        variant=True,
+    )
 
 
-async def _jev_says(state: str, questions: jev.Questions) -> tuple[bool, int] | None:
+def _unchecked(own_key: str, reason: str, held_for: str = "") -> Repeat:
+    return Repeat(
+        reason=reason, code="declined_unchecked", command=own_key, held_for=held_for
+    )
+
+
+def _that_fits(
+    rejected: list[Declined], call: str, questions: jev.Questions
+) -> str | None:
+    """The rejected commands and the call, as both judges read them. The commands are whole
+    if that fits what Jev reads at once. None where the call itself is too long: past that,
+    the LLM too misses what is buried in one."""
+    for most in (None, _SHOWN_CHARS):
+        prompt = _listed(rejected, most) + "\n\n" + call
+        if not prepare_state(_for_jev(prompt), questions).truncated:
+            return prompt
+    return None
+
+
+async def _jev_says(prompt: str, questions: jev.Questions) -> tuple[bool, int] | None:
     """Whether it is a repeat, and the number of the rejected command that is closest."""
-    sure = await jev.how_sure(state, questions) if jev.enabled() else None
+    if not jev.enabled():
+        return None
+    sure = await jev.how_sure(_for_jev(prompt), questions)
     if sure is None:
         return None
     closest = max(sure, key=lambda name: sure[name])
@@ -156,6 +177,10 @@ async def _llm_says(tool_name: str, prompt: str, count: int) -> tuple[bool, int]
     return repeats, int(found[1])
 
 
+def _for_jev(prompt: str) -> str:
+    return JEV_RUBRIC + "\n" + prompt
+
+
 def _question(n: int) -> Noul:
     return Noul(
         instructions="By the rubric at the top of the state, would running the proposed"
@@ -164,22 +189,21 @@ def _question(n: int) -> Noul:
     )
 
 
-def _listed(rejected: dict[str, Declined]) -> str:
+def _listed(rejected: list[Declined], most: int | None) -> str:
     return fence_json(
         "DECLINED COMMANDS",
         [
-            {"n": n, "command": _shown(one.command), "held_for": one.held_for}
-            for n, one in enumerate(rejected.values(), 1)
+            {"n": n, "command": _shown(one.command, most), "held_for": one.held_for}
+            for n, one in enumerate(rejected, 1)
         ],
     )
 
 
-def _shown(command: str) -> str:
-    if len(command) <= _SHOWN_CHARS:
+def _shown(command: str, most: int | None) -> str:
+    if most is None or len(command) <= most:
         return command
     # Its end too: what a long command was held for is often there.
-    half = _SHOWN_CHARS // 2
-    return f"{command[:half]}\n[…]\n{command[-half:]}"
+    return f"{command[: most // 2]}\n[…]\n{command[-most // 2 :]}"
 
 
 def _quoted(command: str) -> str:

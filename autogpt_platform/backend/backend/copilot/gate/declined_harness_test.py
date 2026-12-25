@@ -8,12 +8,12 @@ the answer in.
 """
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from cryptography.fernet import Fernet
 from prisma.enums import ReviewStatus
@@ -51,12 +51,12 @@ class Shell(BaseTool):
 
     def __init__(self) -> None:
         self.ran: list[str] = []
-        self.files: dict[str, str | None] = {}
+        self.files = RunFiles()
         self.files_read = 0
 
     async def gate_context(self, args: dict[str, Any]) -> RunFiles:
         self.files_read += 1
-        return RunFiles(texts=self.files)
+        return self.files
 
     @property
     def name(self) -> str:
@@ -111,7 +111,15 @@ class Chat(Stage):
 
     def __init__(self) -> None:
         super().__init__()
-        self.redis, self.cards = _Redis(), _Cards()
+        clock = Mock(wraps=datetime)
+        clock.now.side_effect = self._tick
+        self.clock, self.time = clock, datetime.now(UTC)
+        self.redis, self.cards = _Redis(), _Cards(self._tick)
+
+    def _tick(self, _: object = None) -> datetime:
+        """No two things happen at once, as they can on a coarse clock."""
+        self.time += timedelta(seconds=1)
+        return self.time
 
     def stand_ins(self) -> dict[str, Any]:
         redis = AsyncMock(return_value=self.redis)
@@ -120,6 +128,7 @@ class Chat(Stage):
             f"{_GATE}.capture_cost_context": AsyncMock(return_value=cost),
             f"{_GATE}.chat_rules.get_redis_async": redis,
             f"{_GATE}.declined.get_redis_async": redis,
+            f"{_GATE}.declined.datetime": self.clock,
             f"{_GATE}.held.get_redis_async": redis,
             f"{_GATE}.held.review_db": lambda: self.cards,
             f"{_GATE}.review.review_db": lambda: self.cards,
@@ -212,8 +221,9 @@ class _Transaction:
 class _Cards:
     """The review table, as far as held calls use it."""
 
-    def __init__(self) -> None:
+    def __init__(self, now: Callable[[], datetime]) -> None:
         self.rows: dict[str, SimpleNamespace] = {}
+        self.now = now
 
     async def get_reviews_by_node_exec_ids(self, ids: list[str], user_id: str):
         return {i: self.rows[i] for i in ids if i in self.rows}
@@ -224,7 +234,7 @@ class _Cards:
             session_id=card["chat_session_id"],
             status=ReviewStatus.WAITING,
             payload=card["input_data"],
-            created_at=datetime.now(UTC),
+            created_at=self.now(),
             updated_at=None,
             reviewed_at=None,
         )

@@ -40,22 +40,23 @@ async def test_one_rejected_command_asks_again_and_the_others_run(
     setup_test_user, test_user_id, stage
 ):
     """The whole life of a rejection: the command is held and rejected, others run, it and
-    another way to do it ask in words that are true, and once approved it is a command
-    like any other."""
+    another way to do it ask in words that are true, approving that way lets only that one
+    be, and once approved itself it is a command like any other."""
     chat = await _auto_chat(test_user_id)
-    stage.alike["./scripts/upload.sh"] = 0.9
+    upload = "./scripts/upload.sh"
+    stage.alike[upload] = 0.9
 
     assert await _reason_held(stage, chat, SHIP) == WHY
     assert await _answered(chat, ReviewStatus.REJECTED) == "rejected"
-
     assert await _reason_held(stage, chat, "ls") is None
-    assert await _reason_held(stage, chat, "npm test") is None
-    assert await _reason_held(stage, chat, "./scripts/upload.sh") == ALIKE
-    assert await _answered(chat, ReviewStatus.REJECTED) == "rejected"
+
+    assert await _reason_held(stage, chat, upload) == ALIKE
+    assert await _answered(chat, ReviewStatus.APPROVED) == "approved"
+    assert await _reason_held(stage, chat, upload) is None
 
     assert await _reason_held(stage, chat, SHIP) == SAME
     assert await _answered(chat, ReviewStatus.APPROVED) == "approved"
-    assert stage.shell.ran == ["ls", "npm test", SHIP]
+    assert stage.shell.ran == ["ls", upload, upload, SHIP]
     assert await _reason_held(stage, chat, SHIP) == WHY
 
 

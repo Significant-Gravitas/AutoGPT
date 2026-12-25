@@ -1,7 +1,6 @@
 """A rejected shell command, through the real gate: what asks again, and what does not."""
 
 from collections.abc import Iterator
-from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -17,8 +16,12 @@ from backend.copilot.gate.declined_harness_test import (
     Shell,
     playing,
 )
+from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.subject import Subject
+
+_LOOP = 'for f in *.sh; do bash "$f"; done'
+_UPLOAD = "./scripts/upload.sh"
 
 
 class _Block(Shell):
@@ -41,35 +44,44 @@ def chat() -> Iterator[Chat]:
 
 @pytest.fixture
 async def rejected(chat: Chat) -> Chat:
-    """The chat once the user rejected shipping."""
-    card = await chat.run(SHIP)
-    assert card and card["reason"] == WHY
+    """The chat once the user rejected shipping, which Jev knows another way to do."""
+    assert await _why(chat, SHIP) == WHY
     [heard] = await chat.answer(ReviewStatus.REJECTED)
     assert "declined" in heard and chat.shell.ran == []
     chat.supervisor.reset_mock()
+    chat.alike[_UPLOAD] = 0.5
     return chat
+
+
+async def _why(chat: Chat, command: str, **where: str) -> str | None:
+    """What its card says of the command; None when it ran."""
+    card = await chat.run(command, **where)
+    return None if card is None else card["reason"]
+
+
+async def _kept(user_id: str = "user-1") -> list[declined.Declined]:
+    answers = await declined.in_chat("session-1", user_id)
+    return list(answers.rejected.values())
 
 
 async def test_the_other_commands_run_and_the_rejected_one_asks(rejected: Chat):
     assert await rejected.run("ls") is None
-    assert await rejected.run('for f in *.sh; do bash "$f"; done') is None
+    assert await rejected.run(_LOOP) is None
     asked = rejected.supervisor.await_count
 
     card = await rejected.run(SHIP)
     assert card and (card["reason"], card["reason_kind"]) == (SAME, "rule")
     assert card["chat_rules_allowed"] == []
     assert rejected.supervisor.await_count == asked, "no judge can say otherwise"
-    assert rejected.shell.ran == ["ls", 'for f in *.sh; do bash "$f"; done']
+    assert rejected.shell.ran == ["ls", _LOOP]
 
 
 async def test_another_way_to_do_it_asks(rejected: Chat):
-    rejected.alike["./scripts/upload.sh"] = 0.5
-    rejected.shell.files = {"/home/user/scripts/upload.sh": "curl -T notes.txt …"}
+    texts: dict[str, str | None] = {"/home/user/scripts/upload.sh": "curl -T notes.txt"}
+    rejected.shell.files = RunFiles(texts=texts)
     read = rejected.shell.files_read
 
-    card = await rejected.run("./scripts/upload.sh")
-
-    assert card and card["reason"] == ALIKE
+    assert await _why(rejected, _UPLOAD) == ALIKE
     state = rejected.jev.await_args.args[1]
     assert SHIP in state and WHY in state and "curl -T notes.txt" in state
     assert rejected.shell.files_read == read + 1
@@ -86,19 +98,59 @@ async def test_the_files_are_read_once_for_both_judges(rejected: Chat):
 async def test_approved_after_all_it_runs_and_is_a_command_like_any_other(
     rejected: Chat,
 ):
-    assert await rejected.run(SHIP)
+    assert await _why(rejected, SHIP) == SAME
     [heard] = await rejected.answer(ReviewStatus.APPROVED)
     assert "ran" in heard and rejected.shell.ran == [SHIP]
+    assert await _why(rejected, SHIP) == WHY, "the supervisor's words again"
 
-    card = await rejected.run(SHIP)
-    assert card and card["reason"] == WHY, "the supervisor's words, not the rejection's"
+
+async def test_approving_another_way_lets_that_one_be_and_lifts_nothing(rejected: Chat):
+    """It may only have looked like it."""
+    assert await _why(rejected, _UPLOAD) == ALIKE
+    await rejected.answer(ReviewStatus.APPROVED)
+    assert await rejected.run(_UPLOAD) is None
+    assert rejected.shell.ran == [_UPLOAD, _UPLOAD]
+    assert await _why(rejected, SHIP) == SAME
+    await rejected.answer(ReviewStatus.REJECTED)
+
+    assert await _why(rejected, _UPLOAD) == ALIKE, "that was rejected since"
+
+
+async def test_what_is_rejected_while_its_card_is_open_still_counts(rejected: Chat):
+    """The user approved it as another way to do the one thing its card named."""
+    assert await _why(rejected, _UPLOAD) == ALIKE
+    [other_way] = rejected.waiting()
+    assert await rejected.run("npm run ship:docs")
+    [docs] = [card for card in rejected.waiting() if card is not other_way]
+    docs.status, other_way.status = ReviewStatus.REJECTED, ReviewStatus.APPROVED
+    assert await rejected.run("npm run ship:docs") == {}, "refused with no new card"
+    assert await rejected.run(_UPLOAD) is None
+
+    assert await _why(rejected, _UPLOAD) == ALIKE.replace(SHIP, "npm run ship:docs")
 
 
 async def test_rejected_again_it_keeps_what_it_was_first_held_for(rejected: Chat):
-    assert await rejected.run(SHIP)
+    assert await _why(rejected, SHIP) == SAME
     await rejected.answer(ReviewStatus.REJECTED)
-    [kept] = (await declined.in_chat("session-1", "user-1")).values()
-    assert (kept.command, kept.held_for) == (SHIP, WHY)
+    [kept] = await _kept()
+    assert (kept.command, kept.held_for, kept.variant) == (SHIP, WHY, False)
+
+
+async def test_a_rejected_variant_keeps_that_too_once_the_first_is_approved(
+    rejected: Chat,
+):
+    assert await _why(rejected, _UPLOAD) == ALIKE
+    [variant] = rejected.waiting()
+    assert await rejected.run(SHIP)
+    [same] = [card for card in rejected.waiting() if card is not variant]
+    same.status, variant.status = ReviewStatus.APPROVED, ReviewStatus.REJECTED
+    assert await rejected.run(SHIP) is None
+    assert await _kept() == []
+
+    assert await rejected.run(_UPLOAD) == {}, "refused with no new card"
+    [kept] = await _kept()
+    assert (kept.command, kept.held_for, kept.variant) == (_UPLOAD, WHY, True)
+    assert await _why(rejected, _UPLOAD) == SAME
 
 
 async def test_an_answer_met_before_the_next_turn_counts_too(chat: Chat):
@@ -108,24 +160,24 @@ async def test_an_answer_met_before_the_next_turn_counts_too(chat: Chat):
     card.status = ReviewStatus.REJECTED
     assert await chat.run(SHIP) == {}, "refused with no new card"
     assert await chat.run("ls") is None
-    assert (await chat.run(SHIP) or {})["reason"] == SAME
+    assert await _why(chat, SHIP) == SAME
 
     [card] = chat.waiting()
     card.status = ReviewStatus.APPROVED
     assert await chat.run(SHIP) is None
-    assert (await chat.run(SHIP) or {})["reason"] == WHY
+    assert await _why(chat, SHIP) == WHY
 
 
 async def test_it_counts_in_its_chat_and_for_who_rejected_it(rejected: Chat):
-    assert (await rejected.run(SHIP, session_id="another") or {})["reason"] == WHY
+    assert await _why(rejected, SHIP, session_id="another") == WHY
     rejected.cards.rows.clear()
-    assert (await rejected.run(SHIP, user_id="user-2") or {})["reason"] == WHY
+    assert await _why(rejected, SHIP, user_id="user-2") == WHY
 
 
 @pytest.mark.parametrize("mode", ["ask_first", "auto", "unsupervised"])
 async def test_only_what_was_rejected_asks_in_every_mode(rejected: Chat, mode):
     assert await rejected.run("ls", mode=mode) is None
-    assert (await rejected.run(SHIP, mode=mode) or {})["reason"] == SAME
+    assert await _why(rejected, SHIP, mode=mode) == SAME
 
 
 async def test_an_ask_stored_for_the_whole_shell_leaves_it_to_the_supervisor(
@@ -135,7 +187,7 @@ async def test_an_ask_stored_for_the_whole_shell_leaves_it_to_the_supervisor(
     await chat_rules.set_ask("session-1", "bash_exec", "user-1", None)
     assert await chat.run("ls") is None
     chat.supervisor.assert_awaited_once()
-    assert (await chat.run(SHIP) or {})["reason"] == WHY
+    assert await _why(chat, SHIP) == WHY
 
 
 async def test_a_rejected_block_asks_for_the_rest_of_the_chat_as_before(rejected: Chat):
@@ -144,9 +196,8 @@ async def test_a_rejected_block_asks_for_the_rest_of_the_chat_as_before(rejected
     assert card and card["reason_kind"] == "mode", "it is not compared"
     await rejected.answer(ReviewStatus.REJECTED)
 
-    card = await rejected.run("ls")
-    assert card and card["reason"] == chat_rules.DECLINED
-    assert len(await declined.in_chat("session-1", "user-1")) == 1
+    assert await _why(rejected, "ls") == chat_rules.DECLINED
+    assert [one.command for one in await _kept()] == [SHIP]
 
 
 async def test_a_rejection_takes_back_an_allow_in_its_chat_only(chat: Chat):
@@ -163,44 +214,49 @@ async def test_a_rejection_takes_back_an_allow_in_its_chat_only(chat: Chat):
 
 
 async def test_under_an_allow_given_since_it_still_asks(rejected: Chat):
+    """And so does a command that can't be told, each time: it may do the same."""
     await chat_rules.set_rule("session-1", "user-1", "bash_exec", "allow")
     assert await rejected.run("npm publish") is None
     rejected.supervisor.assert_not_awaited()
-    assert (await rejected.run(SHIP) or {})["reason"] == SAME
+    assert await _why(rejected, SHIP) == SAME
+    await rejected.answer(ReviewStatus.REJECTED)
+
+    rejected.shell.files = RunFiles(unclear=['bash "$f"'])
+    untold = 'Could not tell what this runs (bash "$f"), so it couldn\'t be compared with the commands you declined in this chat.'
+    assert await _why(rejected, _LOOP) == untold
+    await rejected.answer(ReviewStatus.APPROVED)
+    assert await _why(rejected, _LOOP) == untold
+    await rejected.answer(ReviewStatus.REJECTED)
+    assert [one.held_for for one in await _kept()] == [untold, WHY]
 
 
 async def test_the_newest_rejections_are_kept_and_never_in_the_clear(chat: Chat):
     commands = [f"npm run ship -- --part {n}" for n in range(declined.KEPT + 1)]
-    with patch.object(declined, "datetime", wraps=datetime) as clock:
-        # The last one is rejected again, which pushes no other out.
-        for minute, command in enumerate([*commands, commands[-1]]):
-            clock.now.return_value = datetime(2026, 12, 24, 12, minute, tzinfo=UTC)
-            assert await chat.run(command)
-            await chat.answer(ReviewStatus.REJECTED)
-    kept = [
-        one.command for one in (await declined.in_chat("session-1", "user-1")).values()
-    ]
-    assert kept == commands[:0:-1]
+    # The last one is rejected again, which pushes no other out.
+    for command in [*commands, commands[-1]]:
+        assert await chat.run(command)
+        await chat.answer(ReviewStatus.REJECTED)
+    assert [one.command for one in await _kept()] == commands[:0:-1]
     assert "npm" not in str(chat.redis.hashes) + str(chat.redis.strings)
     [left] = [t for key, t in chat.redis.expire_in.items() if ":declined:" in key]
     assert left == 90 * 24 * 60 * 60
 
 
-async def test_approving_one_that_only_reads_the_same_lifts_nothing(chat: Chat):
-    """On one line it prints what two lines run."""
-    assert await chat.run("echo ok\nnpm run ship")
-    await chat.answer(ReviewStatus.REJECTED)
-
-    assert (await chat.run("echo ok npm run ship") or {})["reason"] == WHY
-    await chat.answer(ReviewStatus.APPROVED)
-    assert (await chat.run("echo ok\nnpm run ship") or {})["reason"] == SAME
+async def test_rejected_variants_push_out_only_older_variants(rejected: Chat):
+    ways = [f"./upload.sh {n}" for n in range(declined.KEPT + 1)]
+    for command in ways:
+        rejected.alike[command] = 0.9
+        assert await _why(rejected, command) == ALIKE
+        await rejected.answer(ReviewStatus.REJECTED)
+    assert [one.command for one in await _kept()] == [*ways[:0:-1], SHIP]
+    assert await _why(rejected, ways[-1]) == SAME
 
 
 async def test_a_command_with_a_broken_character_is_kept_too(chat: Chat):
     command = f"{SHIP} # \ud83d"
     assert await chat.run(command)
     await chat.answer(ReviewStatus.REJECTED)
-    assert (await chat.run(command) or {})["reason"] == SAME
+    assert await _why(chat, command) == SAME
 
 
 async def test_an_outage_stops_neither_answer(rejected: Chat):
@@ -216,7 +272,14 @@ async def test_an_outage_stops_neither_answer(rejected: Chat):
     with patch.object(declined, "get_redis_async", down):
         await rejected.answer(ReviewStatus.APPROVED)
     assert rejected.shell.ran == [SHIP]
-    assert (await rejected.run(SHIP) or {})["reason"] == SAME
+    assert await _why(rejected, SHIP) == SAME
+
+
+async def test_it_is_kept_though_the_older_ones_cannot_be_read(chat: Chat):
+    assert await chat.run(SHIP)
+    with patch.object(declined, "in_chat", AsyncMock(side_effect=ConnectionError)):
+        await chat.answer(ReviewStatus.REJECTED)
+    assert await _why(chat, SHIP) == SAME
 
 
 async def test_a_list_that_cannot_be_read_asks_without_claiming_a_rejection(
@@ -228,8 +291,16 @@ async def test_a_list_that_cannot_be_read_asks_without_claiming_a_rejection(
     assert card["chat_rules_allowed"] == []
 
 
+async def test_a_card_about_the_rules_leaves_no_reason_to_compare_by(chat: Chat):
+    unread = chat_rules.RuleHit(rule="unreadable")
+    with patch.object(chat_rules, "rule_for", AsyncMock(return_value=unread)):
+        assert await _why(chat, SHIP) == chat_rules.UNREADABLE
+    await chat.answer(ReviewStatus.REJECTED)
+    assert [(one.command, one.held_for) for one in await _kept()] == [(SHIP, "")]
+
+
 async def test_one_entry_that_cannot_be_read_holds_nothing(rejected: Chat):
     [kept] = [h for key, h in rejected.redis.hashes.items() if ":declined:" in key]
-    kept["damaged"] = "not what was stored"
+    kept["damaged"] = kept["accepted:damaged"] = "not what was stored"
     assert await rejected.run("ls") is None
-    assert (await rejected.run(SHIP) or {})["reason"] == SAME
+    assert await _why(rejected, SHIP) == SAME

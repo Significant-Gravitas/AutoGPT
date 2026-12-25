@@ -271,18 +271,10 @@ def test_a_schedule_card_offers_no_judge_rule():
     assert payload["chat_rules_allowed"] == ["allow"]
 
 
-@pytest.mark.parametrize(
-    "tool, reason_kind, offered",
-    [
-        ("bash_exec", "rule", []),
-        ("bash_exec", "supervisor", ["allow", "judge"]),
-        ("delete_folder", "rule", ["allow", "judge"]),
-    ],
-)
-def test_a_shell_command_like_one_rejected_offers_no_rule(tool, reason_kind, offered):
-    """It asks under any rule, so none the card could set would answer it."""
-    payload = review_payload(tool, {}, reason_kind=reason_kind)
-    assert payload["chat_rules_allowed"] == offered
+def test_a_shell_command_held_by_an_old_rule_offers_to_replace_it():
+    """In a shared chat it may be anybody's, and then only a new rule ends it."""
+    payload = review_payload("bash_exec", {}, reason_kind="rule")
+    assert payload["chat_rules_allowed"] == ["allow", "judge"]
 
 
 def test_a_held_read_offers_no_rule():

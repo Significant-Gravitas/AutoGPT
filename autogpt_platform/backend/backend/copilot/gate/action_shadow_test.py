@@ -186,7 +186,7 @@ def stores():
     """No rule, approval or review yet; what would hold a call is recorded."""
     fakes = SimpleNamespace(
         rule_for=AsyncMock(return_value=None),
-        declined=AsyncMock(return_value={}),
+        declined=AsyncMock(return_value=declined.Answers()),
         find_review=AsyncMock(return_value=None),
         remember=AsyncMock(return_value=True),
         open_review=AsyncMock(return_value=Headline(ask="Run it")),
@@ -530,7 +530,9 @@ async def test_a_command_the_user_rejected_asks_in_shadow_in_every_mode(stores, 
     rejected = declined.Declined(
         command=_COMMAND, held_for="", declined_at=datetime.now(UTC)
     )
-    stores.declined.return_value = {declined.key_of(_COMMAND): rejected}
+    stores.declined.return_value = declined.Answers(
+        rejected={declined.key_of(_COMMAND): rejected}
+    )
     with _flags("shadow"), _judges("allow", "allow") as models:
         await _call(_Action())
         await _settled()
