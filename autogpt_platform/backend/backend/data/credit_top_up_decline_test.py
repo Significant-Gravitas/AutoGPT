@@ -203,6 +203,7 @@ async def test_a_decline_never_shows_what_stripe_wrote_for_the_merchant(
         await credit._top_up_credits("user-1", 500)
 
     assert str(exc.value) == shown
+    assert exc.value.needs_authentication == (code == "authentication_required")
 
 
 @pytest.mark.asyncio

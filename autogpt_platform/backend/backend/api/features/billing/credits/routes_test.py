@@ -736,8 +736,36 @@ def test_configure_auto_top_up_maps_an_unavailable_backend_to_501(
 
 
 @pytest.mark.parametrize("balance,threshold", [(0, 1000), (5000, 1000)])
+@pytest.mark.parametrize(
+    "stripes_text, code, decline_code, shown",
+    [
+        (
+            "Your card has insufficient funds.",
+            "card_declined",
+            "insufficient_funds",
+            "Your card has insufficient funds. Your auto top-up settings were not"
+            " saved; please update your payment method and try again.",
+        ),
+        (
+            "This payment requires authentication. If the customer is off session,"
+            " ask them to return to your application and complete the payment.",
+            "authentication_required",
+            "authentication_required",
+            "Your card was declined. Your bank wants to approve each charge, which"
+            " automatic top-ups can't do. Your auto top-up settings were not saved;"
+            " please add a different card or contact support.",
+        ),
+    ],
+    ids=["no funds", "3-D Secure"],
+)
 def test_configure_auto_top_up_with_a_declined_card_says_why(
-    mocker: pytest_mock.MockFixture, balance: int, threshold: int
+    mocker: pytest_mock.MockFixture,
+    balance: int,
+    threshold: int,
+    stripes_text: str,
+    code: str,
+    decline_code: str,
+    shown: str,
 ) -> None:
     """A decline is the card's answer, not a server fault: 402 with the
     reason, nothing saved, whether it was a charge or the card check."""
@@ -765,16 +793,16 @@ def test_configure_auto_top_up_with_a_declined_card_says_why(
         AsyncMock(return_value=[card]),
     )
     declined = stripe.CardError(
-        "Your card has insufficient funds.",
+        stripes_text,
         None,
-        "card_declined",
+        code,
         http_status=402,
         json_body={
             "error": {
                 "type": "card_error",
-                "code": "card_declined",
-                "decline_code": "insufficient_funds",
-                "message": "Your card has insufficient funds.",
+                "code": code,
+                "decline_code": decline_code,
+                "message": stripes_text,
             }
         },
         headers={"request-id": "req_secret123"},
@@ -794,10 +822,7 @@ def test_configure_auto_top_up_with_a_declined_card_says_why(
     )
 
     assert response.status_code == 402
-    detail = response.json()["detail"]
-    assert detail.startswith("Your card has insufficient funds.")
-    assert "update your payment method" in detail
-    assert "req_" not in detail
+    assert response.json() == {"detail": shown}
     set_auto_top_up.assert_not_called()
     enable.assert_not_called()
 

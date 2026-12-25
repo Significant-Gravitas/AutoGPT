@@ -5,7 +5,7 @@ import {
   getGetV1GetUserCreditsQueryKey,
 } from "@/app/api/__generated__/endpoints/credits/credits";
 
-// Shows the balance and history as they are now, after credits were bought.
+// Reads the balance and history again after anything that may have changed them.
 export function refreshCredits(queryClient: QueryClient) {
   for (const queryKey of [
     getGetV1GetUserCreditsQueryKey(),

@@ -167,7 +167,7 @@ describe("Automation Credits", () => {
     await findBalance("$3.00");
 
     await userEvent.click(screen.getByRole("button", { name: "Add credits" }));
-    await userEvent.type(await screen.findByRole("textbox"), "10");
+    await userEvent.type(await screen.findByLabelText(/^Amount \(USD/), "10");
     await userEvent.click(
       await screen.findByRole("button", { name: "Continue to checkout" }),
     );

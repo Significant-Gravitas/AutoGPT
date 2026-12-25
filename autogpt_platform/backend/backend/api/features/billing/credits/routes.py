@@ -189,7 +189,7 @@ async def configure_user_auto_top_up(
             status_code=501, detail="Auto top-up is not available in this context"
         ) from e
     except CardDeclinedError as e:
-        # The card's answer, not a fault on our side: 402 with Stripe's reason,
+        # The card's answer, not a fault on our side: 402 with the reason,
         # as the subscription upgrade route does. Nothing was charged or saved,
         # and _top_up_credits has already logged each declined card.
         if e.needs_authentication:
