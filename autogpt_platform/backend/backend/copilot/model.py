@@ -1279,16 +1279,19 @@ _SAVE_WAIT_TRIES = 5
 _SAVE_WAIT_SECONDS = 10
 
 
-async def get_saved_chat_session(session_id: str) -> ChatSession | None:
+async def get_saved_chat_session(
+    session_id: str, *, wait_for_save: bool = True
+) -> ChatSession | None:
     """A chat as the database has it, after a save that is under way. The cache can
     hold rows whose save failed, and lacks those another pod is saving. Best effort:
-    a save that outlasts its lock, or Redis being down, isn't waited for. Whether the
-    caller may read the chat is theirs to check."""
+    a save that outlasts its lock, or Redis being down, isn't waited for, and none is
+    without *wait_for_save*. Whether the caller may read the chat is theirs to check.
+    """
     started_at = monotonic()
-    for _ in range(_SAVE_WAIT_TRIES):
+    for _ in range(_SAVE_WAIT_TRIES if wait_for_save else 0):
         # Only waited for: a save must not wait for this read in turn.
         async with _get_session_lock(session_id) as locked:
-            if locked:
+            if locked is not False:
                 break
         # One try can take minutes on a Redis that is connected and doesn't answer.
         # It isn't cancelled: a Redis call can swallow that.
@@ -2909,11 +2912,11 @@ async def update_session_pinned(
 
 
 @asynccontextmanager
-async def _get_session_lock(session_id: str) -> AsyncIterator[bool]:
+async def _get_session_lock(session_id: str) -> AsyncIterator[bool | None]:
     """Distributed Redis lock for a session, usable as an async context manager.
 
-    Yields True if the lock was acquired, False if it timed out or Redis was
-    unavailable. Callers should treat False as a degraded mode and prefer fresh
+    Yields True if the lock was acquired, False if it timed out and None if Redis
+    was unavailable. Callers should treat both as a degraded mode and prefer fresh
     DB reads over cache to avoid acting on stale state.
 
     Uses redis-py's built-in Lock (Lua-script acquire/release) so lock acquisition
@@ -2922,7 +2925,7 @@ async def _get_session_lock(session_id: str) -> AsyncIterator[bool]:
     """
     _lock_key = f"copilot:session_lock:{session_id}"
     lock = None
-    acquired = False
+    acquired: bool | None = False
     try:
         _redis = await get_redis_async()
         lock = _redis.lock(_lock_key, timeout=10, blocking_timeout=2)
@@ -2932,6 +2935,7 @@ async def _get_session_lock(session_id: str) -> AsyncIterator[bool]:
                 "Could not acquire session lock for %s within 2s", session_id
             )
     except Exception as e:
+        acquired = None
         logger.warning("Redis unavailable for session lock on %s: %s", session_id, e)
 
     try:

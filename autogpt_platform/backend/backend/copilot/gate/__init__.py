@@ -37,6 +37,8 @@ from . import review as review_store
 from . import shadow_arms
 from .card_approval import approved_on_card
 from .classifier import DecidedBy, Judgement, supervise
+from .executed_files import RunFiles
+from .file_finder import shortened
 from .headline import Headline
 from .policy import (
     DEFAULT_MODE,
@@ -75,6 +77,10 @@ _UNRECORDABLE = (
 )
 _ASK_FIRST = "Ask First is on for this chat, so this action needs your approval."
 _OUTWARD = "This action reaches outside the platform, so it needs your approval."
+_TOO_MANY_SCRIPTS = (
+    "This command could run too many files for the automatic check to read. "
+    "Approve it yourself, or ask for it in smaller pieces."
+)
 # Where the supervisor reads the content of the files a command runs.
 RUN_FILES_KEY = "files_this_command_runs"
 # Where it reads what a judged outward block is: the call names only its id.
@@ -203,7 +209,7 @@ async def check_action(
     session: ChatSession,
     tool_call_id: str = "",
     subject_of: Callable[[], Awaitable[Subject | None]] | None = None,
-    context_of: Callable[[], Awaitable[dict[str, str | None] | None]] | None = None,
+    context_of: Callable[[], Awaitable[RunFiles | None]] | None = None,
     args_bound: bool = False,
 ) -> Decision:
     """``subject_of`` resolves what the call acts on; it runs only once no
@@ -448,16 +454,28 @@ async def _supervisor_judgement(
     session: ChatSession,
     subject: Subject | None,
     effect: Effect,
-    context_of: Callable[[], Awaitable[dict[str, str | None] | None]] | None,
+    context_of: Callable[[], Awaitable[RunFiles | None]] | None,
     user_messages: list[str] | None = None,
 ) -> Judgement:
     """``user_messages``: what the user had typed when the call was made, in
     place of the chat as it stands now."""
-    files = await context_of() if context_of is not None else None
-    if unread := [path for path, text in (files or {}).items() if text is None]:
+    read = await context_of() if context_of is not None else None
+    files = read or RunFiles()
+    if files.unclear:
+        unclear = "; ".join(shortened(files.unclear))
         return Judgement(
             allowed=False,
-            reason=f"Could not read {', '.join(unread)}, so this could not be checked.",
+            reason=f"Could not tell what this runs ({unclear}), so this could not be "
+            "checked.",
+            code="script_unclear",
+        )
+    if files.too_many:
+        return Judgement(allowed=False, reason=_TOO_MANY_SCRIPTS, code="too_long")
+    if unread := files.unreadable:
+        return Judgement(
+            allowed=False,
+            reason=f"Could not read {', '.join(shortened(unread))}, so this could not "
+            "be checked.",
             code="files_unreadable",
         )
     outward_judged = effect is Effect.EXTERNAL_JUDGED
@@ -490,7 +508,7 @@ async def _shadow_inputs(
     user_id: str,
     session: ChatSession,
     subject_of: Callable[[], Awaitable[Subject | None]] | None,
-    context_of: Callable[[], Awaitable[dict[str, str | None] | None]] | None,
+    context_of: Callable[[], Awaitable[RunFiles | None]] | None,
     tool_call_id: str = "",
 ) -> action_shadow.Inputs:
     """What shadow judges a call on that the call's own run could change, read
@@ -514,8 +532,7 @@ async def _shadow_inputs(
     effect = subject.effect if subject is not None else effect
     files = None
     if context_of is not None and effect is not Effect.UNGATED:
-        read = await context_of()
-        files = dict(read) if read is not None else None
+        files = await context_of()
     arm_call, arms_failed = shadow_arms.arm_call(
         chat,
         tool_name=tool_name,
@@ -556,7 +573,7 @@ async def _shadow_finding(
         return action_shadow.unjudged(effect, subject)
     judged: list[Judgement] = []
 
-    async def files_before_the_run() -> dict[str, str | None] | None:
+    async def files_before_the_run() -> RunFiles | None:
         return inputs.files
 
     async def judge_once() -> Judgement:
@@ -679,7 +696,7 @@ def _dollars(microdollars: int) -> str:
 
 
 def _judged_args(
-    args: dict[str, Any], files: dict[str, str | None] | None, runs: str | None
+    args: dict[str, Any], files: RunFiles | None, runs: str | None
 ) -> dict[str, Any]:
     # Dropped first, so a model cannot hand the supervisor a harmless copy.
     judged = {
@@ -687,8 +704,8 @@ def _judged_args(
         for key, value in args.items()
         if key not in (RUN_FILES_KEY, RUNS_KEY)
     }
-    if files:
-        judged[RUN_FILES_KEY] = files
+    if files and files.shown:
+        judged[RUN_FILES_KEY] = files.shown
     if runs:
         judged[RUNS_KEY] = runs
     return judged

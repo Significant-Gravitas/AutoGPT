@@ -292,6 +292,8 @@ def get_sdk_cwd() -> str:
 
 
 E2B_WORKDIR = "/home/user"
+# The PATH a bash_exec command starts with. The box's login files can add to it.
+E2B_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 E2B_ALLOWED_DIRS: tuple[str, ...] = (E2B_WORKDIR, "/tmp")
 E2B_ALLOWED_DIRS_STR: str = " or ".join(E2B_ALLOWED_DIRS)
 

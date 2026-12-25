@@ -13,6 +13,9 @@ from backend.data.subscription_trial_config import AcceptedTrialOffer
 # plan's price with these beside it; the reconcile grants no other price.
 CONVERSION_PRICE_KEY = "trial_conversion_price_id"
 CONVERSION_TIER_KEY = "trial_conversion_tier"
+# On a trial whose Checkout refuses prepaid cards. One without the mark could
+# start on a prepaid card, so its card is never checked for it.
+REFUSES_PREPAID_KEY = "trial_refuses_prepaid"
 _CHOSEN_TIERS = frozenset(
     {
         SubscriptionTier.BASIC,
@@ -27,6 +30,7 @@ class Card(BaseModel):
     exp_month: int
     exp_year: int
     fingerprint: str | None = None
+    funding: str | None = None
 
 
 class PaymentMethod(BaseModel):
@@ -62,9 +66,8 @@ async def get_customer_default_payment_method(customer_id: str) -> PaymentMethod
     return customer.invoice_settings.default_payment_method
 
 
-async def subscription_card_can_be_charged(subscription_id: str, now: datetime) -> bool:
-    """Whether the trial's saved card is one Stripe can charge, by the same
-    rule the reconcile grants trial access with."""
+async def read_subscription_card(subscription_id: str) -> "SubscriptionSnapshot":
+    """The subscription with the card Stripe would charge for it."""
     snapshot = SubscriptionSnapshot.model_validate(
         stripe_dict(
             await stripe_call(
@@ -78,7 +81,13 @@ async def subscription_card_can_be_charged(subscription_id: str, now: datetime) 
         snapshot.customer_default_payment_method = (
             await get_customer_default_payment_method(snapshot.customer)
         )
-    return snapshot.has_verified_card(now)
+    return snapshot
+
+
+async def subscription_card_can_be_charged(subscription_id: str, now: datetime) -> bool:
+    """Whether the trial's saved card is one Stripe can charge, by the same
+    rule the reconcile grants trial access with."""
+    return (await read_subscription_card(subscription_id)).has_verified_card(now)
 
 
 class Invoice(BaseModel):
@@ -172,6 +181,23 @@ class SubscriptionSnapshot(SubscriptionPlanTerms):
             and method.card
             and (method.card.exp_year, method.card.exp_month) >= (now.year, now.month)
             and not self.pending_setup_intent
+        )
+
+    def has_refused_prepaid_card(self) -> bool:
+        """Whether the trial must end for a prepaid card its Checkout would have
+        refused, such as one swapped in later in the billing portal. A
+        cancel-pending trial is never charged, so it keeps its access."""
+        return not self.cancel_at_period_end and self.refuses_its_card()
+
+    def refuses_its_card(self) -> bool:
+        """Whether the card is a prepaid one this trial does not accept, whether
+        or not the trial is set to end."""
+        method = self.effective_payment_method()
+        return bool(
+            self.metadata.get(REFUSES_PREPAID_KEY) == "true"
+            and method
+            and method.card
+            and method.card.funding == "prepaid"
         )
 
     def effective_payment_method(self) -> PaymentMethod | None:
