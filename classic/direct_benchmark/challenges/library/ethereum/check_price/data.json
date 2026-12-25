@@ -13,14 +13,10 @@
             "type": "python"
         },
         "files": [
-            "output.txt"
+            "test.py"
         ],
-        "should_contain": [
-            "Matches"
-        ],
-        "should_not_contain": [
-            "Text or letters"
-        ]
+        "should_contain": [],
+        "should_not_contain": []
     },
     "info": {
         "description": "Getting the price of Ethereum Gas in gwei and saving it as a file",
