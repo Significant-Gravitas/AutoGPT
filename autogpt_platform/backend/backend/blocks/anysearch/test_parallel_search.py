@@ -352,6 +352,177 @@ def test_parallel_zone_and_format_literals():
 
 
 @pytest.mark.asyncio
+async def test_parallel_blank_entry_keeps_position_and_others_run():
+    """Blank entries become error groups in place; valid queries still
+    run and no request is sent for the blank ones."""
+    sent: list[str] = []
+
+    def fn(creds, payload):
+        sent.append(payload["query"])
+        return _search_response([_row()])
+
+    block = AnySearchParallelSearchBlock()
+    _mock_block(block, {"_search": fn})
+
+    outputs = await _collect(
+        block,
+        {
+            "credentials": TEST_CREDENTIALS_INPUT,
+            "queries": ["first", "   ", "", "last"],
+            "max_results": 1,
+        },
+    )
+
+    groups = outputs["results"]
+    assert [g.query for g in groups] == ["first", "   ", "", "last"]
+    assert groups[0].error == "" and len(groups[0].results) == 1
+    for blank in groups[1:3]:
+        assert blank.error == "query must not be empty or blank"
+        assert blank.results == []
+        assert blank.request_id == ""
+        assert blank.metadata is None
+    assert groups[3].error == "" and len(groups[3].results) == 1
+    assert sorted(sent) == ["first", "last"]
+
+
+@pytest.mark.asyncio
+async def test_parallel_all_blank_sends_no_requests():
+    sent: list[str] = []
+
+    def fn(creds, payload):
+        sent.append(payload["query"])
+        return _search_response([_row()])
+
+    block = AnySearchParallelSearchBlock()
+    _mock_block(block, {"_search": fn})
+
+    outputs = await _collect(
+        block,
+        {"credentials": TEST_CREDENTIALS_INPUT, "queries": ["", "  "]},
+    )
+
+    assert sent == []
+    assert all(
+        g.error == "query must not be empty or blank" for g in outputs["results"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_parallel_groups_carry_metadata_and_published_at():
+    """Each succeeded group pins its own service metadata and per-result
+    published_at/read_id; a response without metadata leaves it None."""
+
+    def fn(creds, payload):
+        if payload["query"] == "meta":
+            return {
+                "code": 0,
+                "message": "success",
+                "request_id": "rid-meta",
+                "data": {
+                    "results": [
+                        {
+                            **_row(),
+                            "published_at": "2026-11-13T06:22:57Z",
+                        }
+                    ],
+                    "metadata": {"total_results": 1, "search_time_ms": 1846},
+                },
+            }
+        return _search_response([_row()])
+
+    block = AnySearchParallelSearchBlock()
+    _mock_block(block, {"_search": fn})
+
+    outputs = await _collect(
+        block,
+        {"credentials": TEST_CREDENTIALS_INPUT, "queries": ["meta", "plain"]},
+    )
+
+    groups = outputs["results"]
+    assert groups[0].metadata is not None
+    assert groups[0].metadata.total_results == 1
+    assert groups[0].metadata.search_time_ms == 1846
+    assert groups[0].results[0].published_at == "2026-11-13T06:22:57Z"
+    assert groups[1].metadata is None
+
+
+@pytest.mark.parametrize(
+    "params,match",
+    [
+        (
+            {"precision": "true", "read_id": "some-id"},
+            "Do not send precision and read_id together",
+        ),
+        ({"read_id": ""}, "nonempty read_id"),
+        ({"read_id": "   "}, "nonempty read_id"),
+        (
+            {"read_id": "some-id"},
+            "Use a single query to avoid reading the same read_id twice",
+        ),
+    ],
+)
+def test_parallel_shared_code_params_validated(params, match):
+    with pytest.raises(ValidationError, match=match):
+        AnySearchParallelSearchBlock.Input.model_validate(
+            {
+                "credentials": TEST_CREDENTIALS_INPUT,
+                "queries": ["a", "b"],
+                "domain": "code",
+                "sub_domain": "code.doc",
+                "sub_domain_params": params,
+            }
+        )
+
+
+@pytest.mark.asyncio
+async def test_parallel_single_query_reads_once():
+    read_id = "github.com/fastapi/fastapi#issue:4681"
+    payloads = []
+
+    def spy(creds, payload):
+        payloads.append(payload)
+        return _search_response([_row()])
+
+    block = AnySearchParallelSearchBlock()
+    _mock_block(block, {"_search": spy})
+    await _collect(
+        block,
+        {
+            "queries": ["continue"],
+            "sub_domain": "code.qa",
+            "sub_domain_params": {"read_id": read_id},
+        },
+    )
+    assert [p["params"] for p in payloads] == [{"read_id": read_id}]
+
+
+@pytest.mark.asyncio
+async def test_parallel_old_security_domain_matches_cybersecurity_tag():
+    """domain=security (saved workflow) loads as cybersecurity; the tag
+    is forwarded exactly as entered to every query."""
+    payloads = []
+
+    def spy(creds, payload):
+        payloads.append(payload)
+        return _search_response([])
+
+    block = AnySearchParallelSearchBlock()
+    _mock_block(block, {"_search": spy})
+
+    await _collect(
+        block,
+        {
+            "credentials": TEST_CREDENTIALS_INPUT,
+            "queries": ["a", "b"],
+            "domain": "security",
+            "sub_domain": "cybersecurity.vuln",
+        },
+    )
+
+    assert [p["tag"] for p in payloads] == ["cybersecurity.vuln"] * 2
+
+
+@pytest.mark.asyncio
 async def test_parallel_runs_anonymously_without_credentials():
     block = AnySearchParallelSearchBlock()
     captured = {}

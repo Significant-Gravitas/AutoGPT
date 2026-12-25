@@ -1,7 +1,9 @@
 """Unit tests for AnySearchDomainsBlock (live catalog discovery)."""
 
 import pytest
+from aiohttp import web
 
+from backend.blocks._person import refusal_for_a_teams_expert
 from backend.blocks.anysearch.domains import AnySearchDomainsBlock
 from backend.blocks.anysearch.test_helpers import (
     TEST_CREDENTIALS_INPUT,
@@ -10,6 +12,7 @@ from backend.blocks.anysearch.test_helpers import (
     _mock_block,
     _raise,
 )
+from backend.blocks.anysearch.test_http_helpers import anysearch_server
 from backend.util.exceptions import BlockExecutionError
 from backend.util.request import HTTPClientError, HTTPServerError
 
@@ -37,7 +40,37 @@ async def test_domains_lists_full_catalog():
     assert captured["domains"] is None
     assert outputs["domains"] == _CATALOG
     assert outputs["topology_version"] == 9
+    assert "topology_generation" not in outputs
     assert outputs["request_id"] == "req-cat"
+
+
+def test_team_experts_can_discover_the_public_catalog():
+    assert refusal_for_a_teams_expert(AnySearchDomainsBlock()) is None
+
+
+@pytest.mark.asyncio
+async def test_saved_selection_uses_current_catalog_name(monkeypatch):
+    generation = "87f25322-5c01-45d9-83e3-59a49bdecf73"
+    selected = []
+
+    async def handler(request):
+        selected.extend(request.query.getall("domain"))
+        return web.json_response(
+            {"code": 0, "data": {"domains": [], "topology_generation": generation}}
+        )
+
+    saved = {"domains": ["security", "code"]}
+    block = AnySearchDomainsBlock()
+    assert block.Input.get_mismatch_error(saved) is None
+    assert block.Input.fill_omitted_input(saved)["domains"] == ["cybersecurity", "code"]
+    assert saved["domains"] == ["security", "code"]
+    async with anysearch_server(monkeypatch, handler) as calls:
+        outputs = await _collect(block, saved)
+
+    assert calls == ["/v1/sub-domains"]
+    assert selected == ["cybersecurity", "code"]
+    assert outputs["topology_generation"] == generation
+    assert outputs["topology_version"] == 0
 
 
 @pytest.mark.asyncio
@@ -95,7 +128,7 @@ async def test_domains_empty_list_lists_catalog():
 @pytest.mark.asyncio
 async def test_domains_api_error_raises_block_error():
     block = AnySearchDomainsBlock()
-    _mock_block(block, {"_catalog": _raise(RuntimeError("catalog boom"))})
+    _mock_block(block, {"_catalog": _raise(ValueError("catalog boom"))})
 
     with pytest.raises(BlockExecutionError, match="Domains discovery failed"):
         await _collect(block, {"credentials": TEST_CREDENTIALS_INPUT})

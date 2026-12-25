@@ -204,20 +204,28 @@ async def test_non_json_http_errors_preserve_status_and_safe_header(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("domains", [None, ["code"]])
-async def test_catalog_server_error_keeps_hint_and_id(monkeypatch, domains):
+@pytest.mark.parametrize(
+    "inputs,expect_hint",
+    [
+        ({}, False),
+        ({"domains": None}, False),
+        ({"domains": []}, False),
+        ({"domains": ["code"]}, True),
+    ],
+)
+async def test_catalog_server_error_keeps_hint_and_id(monkeypatch, inputs, expect_hint):
     async def handler(request):
         return web.json_response(QUOTA_RESPONSE, status=502)
 
     async with anysearch_server(monkeypatch, handler) as calls:
         with pytest.raises(BlockExecutionError) as exc:
             await asyncio.wait_for(
-                _collect(AnySearchDomainsBlock(), {"domains": domains}), _HANG_SECONDS
+                _collect(AnySearchDomainsBlock(), inputs), _HANG_SECONDS
             )
 
     assert len(calls) == 1
     assert "HTTP 502" in str(exc.value)
-    assert "upstream catalog error" in str(exc.value)
+    assert ("upstream catalog error" in str(exc.value)) is expect_hint
     assert REQUEST_ID in str(exc.value)
     assert isinstance(exc.value.__cause__, HTTPServerError)
     assert_no_credentials("".join(traceback.format_exception(exc.value)))

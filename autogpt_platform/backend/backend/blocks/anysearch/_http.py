@@ -1,6 +1,16 @@
 from uuid import UUID
 
+import aiohttp
+
 from backend.util.request import HTTPClientError, HTTPServerError, Response
+
+EXPECTED_ERRORS = (
+    ValueError,
+    HTTPClientError,
+    HTTPServerError,
+    aiohttp.ClientError,
+    TimeoutError,
+)
 
 
 class AnySearchHTTPClientError(HTTPClientError):
@@ -20,6 +30,19 @@ def raise_for_status(response: Response) -> None:
         raise AnySearchHTTPClientError(response.status, _request_id(response))
     if 500 <= response.status <= 599:
         raise AnySearchHTTPServerError(response.status, _request_id(response))
+
+
+def response_body(response: Response, operation: str) -> dict:
+    raise_for_status(response)
+    if not response.ok:
+        raise ValueError(
+            f"AnySearch {operation} request failed with HTTP {response.status}"
+        )
+    body = response.json()
+    if isinstance(body, dict) and body.get("request_id") in (None, ""):
+        if request_id := _validated_request_id(response.headers.get("X-Request-ID")):
+            body["request_id"] = request_id
+    return body
 
 
 def _error_message(status_code: int, request_id: str) -> str:
@@ -43,7 +66,7 @@ def _request_id(response: Response) -> str:
 
 
 def _validated_request_id(value: object) -> str:
-    """Only expose the documented UUID v4 correlation ID from error responses."""
+    """Only expose documented UUID v4 IDs from headers and HTTP errors."""
     if not isinstance(value, str):
         return ""
     try:

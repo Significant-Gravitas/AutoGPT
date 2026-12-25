@@ -1,7 +1,6 @@
 import asyncio
 from typing import Any, Literal
 
-import aiohttp
 from pydantic import model_validator
 
 from backend.sdk import (
@@ -10,31 +9,31 @@ from backend.sdk import (
     BlockCategory,
     BlockEffect,
     BlockOutput,
-    BlockSchemaInput,
     BlockSchemaOutput,
     CredentialsMetaInput,
     SchemaField,
 )
-from backend.util.request import HTTPClientError, HTTPServerError
 
 from ._api import (
     AnySearchAuth,
     AnySearchClient,
     AnySearchDomain,
+    AnySearchDomainInput,
     AnySearchQueryResults,
     check_vertical_inputs,
-    result_from_dict,
+    metadata_from_data,
     sanitize_upstream_text,
+    search_results,
     unwrap_envelope,
 )
 from ._config import anysearch
-from ._http import AnySearchHTTPClientError, AnySearchHTTPServerError
+from ._http import EXPECTED_ERRORS, AnySearchHTTPClientError, AnySearchHTTPServerError
 
 
 class AnySearchParallelSearchBlock(Block):
     """Runs up to 5 AnySearch queries concurrently (client-side fan-out)."""
 
-    class Input(BlockSchemaInput):
+    class Input(AnySearchDomainInput):
         auth: AnySearchAuth = SchemaField(
             title="Authentication",
             description="Anonymous tier (lower rate limit, no key) or an "
@@ -68,13 +67,16 @@ class AnySearchParallelSearchBlock(Block):
             advanced=True,
         )
         sub_domain: str | None = SchemaField(
-            description="Sub-domain inside the domain, applied to every query "
-            "(e.g. finance.quote)",
+            description="REST tag to search, applied to every query "
+            "(e.g. finance.quote); use the AnySearch Domains block to find "
+            "valid tags and their parameters",
             default=None,
             advanced=True,
         )
         sub_domain_params: dict[str, Any] | None = SchemaField(
-            description="Structured parameters for the shared sub_domain",
+            description="Structured parameters for the shared tag, sent as "
+            "REST params to every query; find required parameters via the "
+            "AnySearch Domains block",
             default=None,
             advanced=True,
         )
@@ -101,7 +103,12 @@ class AnySearchParallelSearchBlock(Block):
 
         @model_validator(mode="after")
         def _check_vertical_inputs(self):
-            check_vertical_inputs(self.domain, self.sub_domain)
+            check_vertical_inputs(
+                self.domain,
+                self.sub_domain,
+                self.sub_domain_params,
+                query_count=len(self.queries),
+            )
             return self
 
     class Output(BlockSchemaOutput):
@@ -166,6 +173,10 @@ class AnySearchParallelSearchBlock(Block):
         self, credentials: APIKeyCredentials | None, payload: dict[str, Any]
     ) -> AnySearchQueryResults:
         query = payload["query"]
+        if not query.strip():
+            return AnySearchQueryResults(
+                query=query, error="query must not be empty or blank"
+            )
         request_id = ""
         try:
             response = await self._search(credentials, payload)
@@ -173,32 +184,20 @@ class AnySearchParallelSearchBlock(Block):
                 raise ValueError("malformed AnySearch response envelope")
             request_id = str(response.get("request_id") or "")
             env = unwrap_envelope(response, required="results")
-            raw_results = env.data["results"]
-            if not isinstance(raw_results, list):
-                raise ValueError("AnySearch response data.results is not a list")
-            results = [result_from_dict(r) for r in raw_results]
+            results = search_results(env.data, payload)
+            metadata = metadata_from_data(env.data)
         except (AnySearchHTTPClientError, AnySearchHTTPServerError) as e:
             return AnySearchQueryResults(
                 query=query, error=str(e), request_id=e.request_id
             )
-        except (
-            ValueError,
-            HTTPClientError,
-            HTTPServerError,
-            aiohttp.ClientError,
-            TimeoutError,
-            asyncio.TimeoutError,
-        ) as e:
-            # Expected failure modes only - envelope errors, HTTP status
-            # (4xx/5xx), transport, and timeouts degrade to an error group;
-            # anything else propagates and fails the whole block.
+        except EXPECTED_ERRORS as e:
             return AnySearchQueryResults(
                 query=query,
                 error=sanitize_upstream_text(str(e) or type(e).__name__),
                 request_id=request_id,
             )
         return AnySearchQueryResults(
-            query=query, results=results, request_id=request_id
+            query=query, results=results, request_id=request_id, metadata=metadata
         )
 
     async def run(

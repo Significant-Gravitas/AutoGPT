@@ -11,10 +11,12 @@ from backend.blocks.anysearch._api import (
     ANYSEARCH_API_URL,
     ANYSEARCH_CLIENT,
     AnySearchClient,
+    AnySearchDomain,
     result_from_dict,
     unwrap_envelope,
 )
 from backend.blocks.anysearch.test_helpers import TEST_CREDENTIALS
+from backend.blocks.anysearch.test_http_helpers import HEADER_REQUEST_ID, REQUEST_ID
 from backend.sdk import APIKeyCredentials
 from backend.util.request import HTTPServerError
 
@@ -160,6 +162,20 @@ def test_unwrap_envelope_sanitizes_authorization_echo():
     assert "req-auth" in text
 
 
+def test_old_domain_loads_without_becoming_a_new_choice():
+    assert AnySearchDomain("security").value == "cybersecurity"
+    assert "security" not in {d.value for d in AnySearchDomain}
+
+
+def test_read_id_is_not_inferred_from_ordinary_content():
+    marker = "> read_id: github.com/fastapi/fastapi#issue:4681"
+    assert result_from_dict({"content": marker}, tag="code.qa").read_id is None
+    result = result_from_dict(
+        {"content": "\n" + marker}, tag="code.qa", params={"precision": "true"}
+    )
+    assert result.read_id is None
+
+
 def test_result_from_dict_defaults():
     r = result_from_dict({"url": "https://x.test"})
     assert r.title == ""
@@ -179,6 +195,27 @@ def _ok_response(payload: dict):
     resp.status = 200
     resp.json.return_value = payload
     return resp
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body_id,header,expected",
+    [
+        (REQUEST_ID, HEADER_REQUEST_ID, REQUEST_ID),
+        (None, HEADER_REQUEST_ID, HEADER_REQUEST_ID),
+        (None, "Bearer leaked-key-value", ""),
+    ],
+)
+async def test_successful_request_id_fallback(body_id, header, expected):
+    client = AnySearchClient(None)
+    body = {"code": 0, "data": {"results": []}}
+    if body_id:
+        body["request_id"] = body_id
+    response = _ok_response(body)
+    response.headers = {"X-Request-ID": header}
+    client.requests.post = mock.AsyncMock(return_value=response)
+    result = await client.search({"query": "q"})
+    assert unwrap_envelope(result).request_id == expected
 
 
 @pytest.mark.asyncio
