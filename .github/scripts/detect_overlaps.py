@@ -52,7 +52,7 @@ def main():
     print(f"Checking PR #{args.pr_number} in {owner}/{repo}")
 
     # Get current PR info
-    current_pr = fetch_pr_details(args.pr_number)
+    current_pr = fetch_pr_details(owner, repo, args.pr_number)
     base_branch = args.base or current_pr.base_ref
 
     print(f"PR #{current_pr.number}: {current_pr.title}")
@@ -95,7 +95,7 @@ def main():
 # =============================================================================
 
 
-def fetch_pr_details(pr_number: int) -> "PullRequest":
+def fetch_pr_details(owner: str, repo: str, pr_number: int) -> "PullRequest":
     """Fetch details for a specific PR including its diff."""
     result = run_gh(
         [
@@ -107,6 +107,9 @@ def fetch_pr_details(pr_number: int) -> "PullRequest":
         ]
     )
     data = json.loads(result.stdout)
+    files = [f["path"] for f in data["files"]]
+    if len(files) >= FILES_PER_PAGE:
+        files = get_pr_files(owner, repo, pr_number) or files
 
     pr = PullRequest(
         number=data["number"],
@@ -115,7 +118,7 @@ def fetch_pr_details(pr_number: int) -> "PullRequest":
         url=data["url"],
         head_ref=data["headRefName"],
         base_ref=data["baseRefName"],
-        files=[f["path"] for f in data["files"]],
+        files=files,
         changed_ranges={},
     )
 
@@ -213,7 +216,7 @@ def run_batch_merge_tests(
                 for overlap in overlaps:
                     set_merge_conflict(overlap, conflict, "pr_a_conflicts_base")
                 return
-            commit_merge(tmpdir, current_pr.number, branch="with-current-pr")
+            with_current_pr = commit_merge(tmpdir, current_pr.number)
         except MergeTestFailed as error:
             print(f"Warning: No merge conflict tested. {error}", file=sys.stderr)
             return
@@ -252,7 +255,7 @@ def run_batch_merge_tests(
                     )
                     continue
 
-                reset_to(tmpdir, "with-current-pr")
+                reset_to(tmpdir, with_current_pr)
                 if conflict := try_merge_pr(tmpdir, other_pr.number):
                     set_merge_conflict(overlap, conflict, "conflict")
             except MergeTestFailed as error:
@@ -275,17 +278,16 @@ def reset_to(tmpdir: str, ref: str):
         raise MergeTestFailed(f"Could not check out {ref}: {result.stderr.strip()}")
 
 
-def commit_merge(tmpdir: str, pr_number: int, branch: str):
-    """Commit the merge in progress, and keep it as a branch."""
-    for command in (
-        ["commit", "--allow-empty", "-m", f"Merge PR #{pr_number}"],
-        ["branch", branch],
-    ):
+def commit_merge(tmpdir: str, pr_number: int) -> str:
+    """Commit the merge in progress. Returns the ID of the commit."""
+    message = f"Merge PR #{pr_number}"
+    for command in (["commit", "--allow-empty", "-m", message], ["rev-parse", "HEAD"]):
         result = run_git(command, cwd=tmpdir, check=False)
         if result.returncode != 0:
             raise MergeTestFailed(
                 f"Could not commit the merge of PR #{pr_number}: {result.stderr.strip()}"
             )
+    return result.stdout.strip()
 
 
 def set_merge_conflict(
@@ -986,7 +988,7 @@ def query_open_prs(owner: str, repo: str, base_branch: str) -> list[dict]:
                             author {{ login }}
                             headRefName
                             baseRefName
-                            files(first: 100) {{
+                            files(first: {FILES_PER_PAGE}) {{
                                 nodes {{ path }}
                                 pageInfo {{ hasNextPage }}
                             }}
@@ -1011,13 +1013,9 @@ def query_open_prs(owner: str, repo: str, base_branch: str) -> list[dict]:
         pr_data = data["data"]["repository"]["pullRequests"]
         for edge in pr_data["edges"]:
             node = edge["node"]
-            files_data = node["files"]
-            # Warn if PR has more than 100 files (API limit, we only fetch first 100)
-            if files_data.get("pageInfo", {}).get("hasNextPage"):
-                print(
-                    f"Warning: PR #{node['number']} has >100 files, overlap detection may be incomplete",
-                    file=sys.stderr,
-                )
+            files = [f["path"] for f in node["files"]["nodes"]]
+            if node["files"]["pageInfo"]["hasNextPage"]:
+                files = get_pr_files(owner, repo, node["number"]) or files
             prs.append(
                 {
                     "number": node["number"],
@@ -1027,7 +1025,7 @@ def query_open_prs(owner: str, repo: str, base_branch: str) -> list[dict]:
                     "author": node["author"]["login"] if node["author"] else "unknown",
                     "head_ref": node["headRefName"],
                     "base_ref": node["baseRefName"],
-                    "files": [f["path"] for f in files_data["nodes"]],
+                    "files": files,
                 }
             )
 
@@ -1036,6 +1034,18 @@ def query_open_prs(owner: str, repo: str, base_branch: str) -> list[dict]:
         cursor = pr_data["pageInfo"]["endCursor"]
 
     return prs
+
+
+def get_pr_files(owner: str, repo: str, pr_number: int) -> list[str]:
+    """Get the paths of all files in a PR, for PRs with more than a page of them."""
+    path = f"repos/{owner}/{repo}/pulls/{pr_number}/files?per_page={FILES_PER_PAGE}"
+    result = run_gh(["api", "--paginate", path, "--jq", ".[].filename"], check=False)
+    if result.returncode != 0:
+        print(
+            f"Warning: PR #{pr_number} is only compared by its first {FILES_PER_PAGE} files: {result.stderr.strip()}",
+            file=sys.stderr,
+        )
+    return result.stdout.splitlines() if result.returncode == 0 else []
 
 
 def get_pr_diff(pr_number: int) -> str:
@@ -1322,6 +1332,9 @@ class Overlap:
 # =============================================================================
 # CONSTANTS
 # =============================================================================
+
+# The most files that GitHub lists with a PR, or in one page
+FILES_PER_PAGE = 100
 
 IGNORE_FILES = {
     "autogpt_platform/frontend/src/app/api/openapi.json",

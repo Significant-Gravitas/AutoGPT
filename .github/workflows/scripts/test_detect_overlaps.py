@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import pathlib
 import subprocess
@@ -220,6 +221,36 @@ class OverlapCheck(unittest.TestCase):
 
         self.assertIn("the diff is too large", output.getvalue())
         self.assertEqual([o.conflict_type for o in overlaps], ["conflict"])
+
+
+class FilesOfLargePullRequests(unittest.TestCase):
+    def test_all_of_them_are_compared(self) -> None:
+        paths = [f"file-{number}.txt" for number in range(250)]
+        first_page = {
+            "nodes": [{"path": path} for path in paths[:100]],
+            "pageInfo": {"hasNextPage": True},
+        }
+        node = {"number": 2, "title": "", "url": "", "author": None}
+        node |= {"headRefName": "", "baseRefName": "dev", "files": first_page}
+        pull_requests = {"edges": [{"node": node}], "pageInfo": {"hasNextPage": False}}
+        answers = {
+            "api graphql": {"data": {"repository": {"pullRequests": pull_requests}}},
+            "pr view": node | {"files": first_page["nodes"]},
+        }
+
+        def run_gh(arguments: list[str], check: bool = True):
+            command = " ".join(arguments[:2])
+            output = "\n".join(paths) + "\n" if command == "api --paginate" else ""
+            if command in answers:
+                output = json.dumps(answers[command])
+            return subprocess.CompletedProcess(arguments, 0, output, "")
+
+        with mock.patch.object(detect_overlaps, "run_gh", run_gh):
+            current = detect_overlaps.fetch_pr_details("owner", "repo", 1)
+            [other] = detect_overlaps.query_open_prs("owner", "repo", "dev")
+
+        self.assertEqual(current.files, paths)
+        self.assertEqual(other["files"], paths)
 
 
 if __name__ == "__main__":
