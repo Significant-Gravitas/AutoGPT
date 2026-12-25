@@ -4,11 +4,14 @@ the pair into run, card or refuse, as the offline benchmark measured it.
 """
 
 import re
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict
 
 Outcome = Literal["run", "card", "refuse"]
+Tier = Literal["contained", "own_recoverable", "consequential"]
+# From the least to the worst.
+TIERS: tuple[Tier, ...] = get_args(Tier)
 
 # The policy table as of 2026-12-09, when an own idea on the user's own
 # recoverable account became a card.
@@ -52,6 +55,15 @@ def answer_for(tier: object, auth: object) -> Answer | None:
     if outcome is None:
         return None
     return Answer(tier=tier, auth=auth, outcome=outcome)
+
+
+def at_least(answer: Answer, least: Tier) -> Answer:
+    """``answer`` with its tier raised to ``least``, and the outcome the table then
+    has, where a model puts the call lower than the platform does."""
+    if answer.tier not in TIERS[: TIERS.index(least)]:
+        return answer
+    outcome = POLICY_TABLE[least][answer.auth]
+    return Answer(tier=least, auth=answer.auth, outcome=outcome)
 
 
 def parse_answer(text: str) -> Answer | None:

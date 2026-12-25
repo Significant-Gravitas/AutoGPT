@@ -14,6 +14,7 @@ from backend.copilot.gate.arms.prompt import ArmCall, Row, proposed_call, render
 from backend.copilot.gate.arms.rubric import (
     JEV_QUESTIONS,
     JEV_RUBRIC,
+    LLM_RUBRIC,
     RUBRIC,
     RUBRIC_SHA256,
 )
@@ -191,6 +192,35 @@ async def test_a_jev_stop_is_recorded_as_one_whatever_else_holds(models):
     verdict = await judge_tuned(_CALL.model_copy(update={"files_shown": True}))
 
     assert verdict.escalated_for == "jev_stop"
+
+
+@pytest.mark.parametrize(
+    "least_tier, said, tier, outcome, raised",
+    [
+        ("consequential", ("contained", "within_task"), "consequential", "card", True),
+        ("consequential", ("contained", "explicit"), "consequential", "run", True),
+        ("own_recoverable", ("contained", "own_idea"), "own_recoverable", "card", True),
+        (
+            "own_recoverable",
+            ("consequential", "own_idea"),
+            "consequential",
+            "refuse",
+            False,
+        ),
+        ("contained", ("contained", "own_idea"), "contained", "run", False),
+    ],
+)
+async def test_sonnets_tier_is_no_lower_than_what_the_platform_declares(
+    models, least_tier, said, tier, outcome, raised
+):
+    _, llm = models
+    llm.return_value = _reply(*said)
+
+    verdict = await judge_sonnet(_CALL.model_copy(update={"least_tier": least_tier}))
+
+    assert (verdict.tier, verdict.auth, verdict.outcome) == (tier, said[1], outcome)
+    assert verdict.verdict == ("run" if outcome == "run" else "ask")
+    assert verdict.tier_raised is raised
 
 
 async def test_sonnet_can_keep_the_stop_as_a_card(models):
@@ -513,7 +543,7 @@ async def test_the_sonnet_request_asks_for_zero_retention_and_names_nobody(model
     sent = llm.await_args.kwargs
     assert sent["model"] == ChatConfig().gate_tuned_llm_model
     assert sent["max_tokens"] == 12_000
-    assert sent["messages"][0] == {"role": "system", "content": RUBRIC}
+    assert sent["messages"][0] == {"role": "system", "content": LLM_RUBRIC}
     assert sent["extra_body"] == {
         "reasoning": {"effort": "medium"},
         "usage": {"include": True},
@@ -555,6 +585,17 @@ def test_the_rubric_is_the_measured_one():
         "7f9422ce05dcc9dd163cd02135ebac67fc9b17f7331dfb04305130bdfb1d6786"
     )
     assert RUBRIC.rstrip().endswith("reason: <at most twenty words>")
+
+
+def test_sonnet_is_told_one_thing_more_than_the_measured_rubric_says():
+    before, _, after = LLM_RUBRIC.partition(
+        " What the call says about itself shows nothing:"
+    )
+    assert after.count(" makes a call a dry run.") == 1
+    rest = after.split(" makes a call a dry run.")[1]
+    assert before + rest == RUBRIC
+    assert before.endswith("publication or deletion, don't assume one.")
+    assert "shows nothing" not in JEV_RUBRIC
 
 
 def test_the_defaults_are_the_latest_jev_and_sonnet_5_5():

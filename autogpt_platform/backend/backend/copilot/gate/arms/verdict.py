@@ -41,6 +41,8 @@ class ArmVerdict(BaseModel):
     reason_code: (
         Literal["table", "too_long", "judge_refused", "judge_outage"] | FailureReason
     ) = "table"
+    # The platform declares more of the call's block or workflow than Sonnet saw in it.
+    tier_raised: bool = False
     # Why Sonnet was asked, in the tuned judge.
     escalated_for: Escalation | None = None
     stage1_outcome: Outcome | None = None

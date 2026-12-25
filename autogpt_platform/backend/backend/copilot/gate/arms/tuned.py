@@ -18,7 +18,7 @@ from .stages import (
     jev_prompt,
     llm_retried,
 )
-from .table import stops
+from .table import at_least, stops
 from .verdict import ArmVerdict, Escalation
 
 config = ChatConfig()
@@ -136,15 +136,17 @@ async def _second_stage(
         "llm_failure": second.failure,
         **second.usage.model_dump(),
     }
-    answer = second.answer
-    if answer is None:
+    if second.answer is None:
         return _without_an_answer(second, first, jev_failed, known)
+    # What the platform declares is not up for argument.
+    answer = at_least(second.answer, call.least_tier)
     return ArmVerdict(
         verdict="ask" if stops(answer.outcome) else "run",
         outcome=answer.outcome,
         tier=answer.tier,
         auth=answer.auth,
         decided_by="llm",
+        tier_raised=answer != second.answer,
         judge_error="jev" if jev_failed else None,
         **known,
     )

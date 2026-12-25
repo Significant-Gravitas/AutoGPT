@@ -18,7 +18,7 @@ from backend.util.llm.providers import call_provider_openai_compat_sync
 from backend.util.settings import Settings
 
 from .prompt import ArmCall, Prompt, render
-from .rubric import JEV_QUESTIONS, JEV_RUBRIC, RUBRIC, VOUCHED
+from .rubric import JEV_QUESTIONS, JEV_RUBRIC, LLM_RUBRIC, VOUCHED
 from .table import Answer, answer_for, parse_answer
 from .verdict import LlmFailure
 
@@ -172,7 +172,7 @@ async def llm(prompt: str) -> SecondStage:
             client=_get_aux_client(),
             model=_aux_model(),
             messages=[
-                {"role": "system", "content": RUBRIC},
+                {"role": "system", "content": LLM_RUBRIC},
                 {"role": "user", "content": prompt},
             ],
             max_tokens=LLM_MAX_TOKENS,

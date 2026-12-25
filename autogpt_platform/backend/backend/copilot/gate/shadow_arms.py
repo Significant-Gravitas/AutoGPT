@@ -27,8 +27,9 @@ from backend.util import posthog_client
 from backend.util.posthog_events import PostHogEvent
 
 from .action_shadow import Inputs, chat_unit, subject_kind
+from .arms.facts import OUTSIDE, least_tier
 from .arms.prompt import ArmCall, BlockFacts, Row
-from .arms.rubric import RUBRIC_SHA256, VOUCHED_QUESTION
+from .arms.rubric import LLM_RUBRIC, RUBRIC_SHA256, VOUCHED_QUESTION
 from .arms.stages import (
     JEV_CONVERSATION_CHARS,
     LLM_CONVERSATION_CHARS,
@@ -146,7 +147,8 @@ def arm_call(
             user_messages=tuple(user_messages),
             rows=snapshot.rows,
             block=_block_facts(subject),
-            declared_outside=effect in (Effect.EXTERNAL, Effect.EXTERNAL_JUDGED),
+            declared_outside=effect in OUTSIDE,
+            least_tier=least_tier(subject),
             files_shown=bool(files and files.shown),
             unreadable=tuple(files.unreadable) if files else (),
             unclear=tuple(files.unclear) if files else (),
@@ -263,6 +265,7 @@ def arm_version(name: str) -> str:
     parts = [
         name,
         RUBRIC_SHA256,
+        LLM_RUBRIC,
         VOUCHED_QUESTION,
         str(ROUTE_VERSION),
         str(JEV_SURE),
