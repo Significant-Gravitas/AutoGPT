@@ -172,7 +172,12 @@ async def test_scope_filter_drops_other_scopes_even_for_long_envelopes() -> None
 @pytest.fixture(autouse=True)
 def _memory_is_set_up():
     """The keys memory needs are present unless a test says otherwise."""
-    with patch("backend.copilot.graphiti.health.setup_problem", return_value=None):
+    with (
+        patch(
+            "backend.copilot.graphiti.health.embedder_setup_problem", return_value=None
+        ),
+        patch("backend.copilot.graphiti.health.llm_setup_problem", return_value=None),
+    ):
         yield
 
 
@@ -233,7 +238,7 @@ async def test_search_without_a_key_says_it_is_not_set_up() -> None:
     session = ChatSession.new("user-1", dry_run=False)
     with (
         patch(
-            "backend.copilot.graphiti.health.setup_problem",
+            "backend.copilot.graphiti.health.embedder_setup_problem",
             return_value="Memory is not set up: no key.",
         ),
         patch(f"{_MODULE}.search_facts", AsyncMock(side_effect=RuntimeError("401"))),
@@ -244,6 +249,23 @@ async def test_search_without_a_key_says_it_is_not_set_up() -> None:
     assert result.message == (
         "Memory isn't set up. Ask whoever runs this instance to finish setup."
     )
+
+
+@pytest.mark.asyncio
+async def test_search_does_not_blame_a_missing_extraction_key() -> None:
+    """Search needs only the embeddings key, so a failure has another cause."""
+    session = ChatSession.new("user-1", dry_run=False)
+    with (
+        patch(
+            "backend.copilot.graphiti.health.llm_setup_problem",
+            return_value="Memory is not set up: no key.",
+        ),
+        patch(f"{_MODULE}.search_facts", AsyncMock(side_effect=RuntimeError("down"))),
+        patch(f"{_MODULE}.recent_episodes", AsyncMock(return_value=[])),
+    ):
+        result = await MemorySearchTool()._execute("user-1", session, query="x")
+
+    assert result.message == "Memory is temporarily unavailable."
 
 
 @pytest.mark.asyncio

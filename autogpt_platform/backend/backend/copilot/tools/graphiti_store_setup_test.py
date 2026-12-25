@@ -187,3 +187,22 @@ async def test_store_does_not_wait_for_a_provider_that_hangs():
     assert not finished.is_set()
     release.set()
     await asyncio.wait_for(finished.wait(), 10)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("probe", ["probe_embedder", "probe_llm"])
+@pytest.mark.parametrize("failure", [RuntimeError("no loop"), asyncio.CancelledError()])
+async def test_store_still_queues_when_a_check_itself_fails(probe, failure):
+    """A check that breaks says nothing about the key."""
+    mock_enqueue = AsyncMock(return_value=True)
+    with (
+        patch(
+            f"backend.copilot.tools.graphiti_store.{probe}",
+            new=AsyncMock(side_effect=failure),
+        ),
+        patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue),
+    ):
+        result = await _store()
+
+    assert isinstance(result, MemoryStoreResponse)
+    mock_enqueue.assert_awaited_once()

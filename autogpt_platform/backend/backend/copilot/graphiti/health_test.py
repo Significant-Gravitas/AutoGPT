@@ -462,6 +462,50 @@ class TestProbeLlm:
         assert create.await_count == 2
 
 
+class TestAnAnsweredRefusal:
+    """A provider that answers with an error is there: the message says what it
+    answered, not that it "did not answer"."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("code", "says"),
+        [
+            (402, "no credit left"),
+            (403, "not allowed to use this model"),
+            (404, "does not have this model"),
+            (429, "too many requests, or the quota is used up"),
+            (400, "refused the request"),
+            (503, "a problem of its own"),
+        ],
+    )
+    @pytest.mark.parametrize("probe", ["probe_embedder", "probe_llm"])
+    async def test_the_message_says_what_the_provider_answered(self, probe, code, says):
+        def answer(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                code, json={"error": {"message": "raw provider text sk-secret"}}
+            )
+
+        real_client = openai.AsyncOpenAI
+
+        def client(**kwargs):
+            transport = httpx.MockTransport(answer)
+            return real_client(
+                **kwargs, http_client=httpx.AsyncClient(transport=transport)
+            )
+
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            patch.object(health.openai, "AsyncOpenAI", client),
+        ):
+            result = await getattr(health, probe)()
+
+        assert result.status == "refused"
+        assert f"HTTP {code}" in result.message
+        assert says in result.message
+        assert "did not answer" not in result.message
+        assert "raw provider text" not in result.message
+
+
 class TestUserFailureMessage:
     def test_setup_problem_hides_setting_names(self):
         with patch.object(health, "graphiti_config", _config()):
@@ -469,6 +513,14 @@ class TestUserFailureMessage:
                 health.USER_NOT_SET_UP
             )
             assert health.user_setup_problem() == health.USER_NOT_SET_UP
+
+    def test_a_missing_extraction_key_is_not_why_a_search_failed(self):
+        config = _config(embedder_key="k", llm_key="")
+        with patch.object(health, "graphiti_config", config):
+            assert health.setup_problem() == health.MISSING_LLM_KEY
+            assert health.user_failure_message(RuntimeError("x")) == (
+                health.GENERIC_UNAVAILABLE
+            )
 
     def test_a_rejected_key_hides_setting_names(self):
         with patch.object(health, "graphiti_config", _config(embedder_key="k")):
@@ -626,19 +678,25 @@ class TestProbeLocks:
             await asyncio.gather(holder_task, waiter_task)
 
         def worker():
-            try:
-                asyncio.run(contend(health._embedder_lock))
-                asyncio.run(contend(health._llm_lock))
-            except BaseException as exc:
-                errors.append(exc)
+            for lock_for in (health._embedder_lock, health._llm_lock):
+                loop = asyncio.new_event_loop()
+                try:
+                    loop.run_until_complete(contend(lock_for))
+                except BaseException as exc:
+                    errors.append(exc)
+                finally:
+                    loop.close()
 
-        # Sequential loops first, so a process-global lock binds to the first
-        # loop and the second loop's contention raises. Then two threads
-        # contend at once.
-        worker()
-        threads = [threading.Thread(target=worker) for _ in range(2)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+        def run_at_once(count: int):
+            threads = [threading.Thread(target=worker) for _ in range(count)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+        # One thread first, so a process-global lock binds to its loops and the
+        # next thread's contention raises. Then two contend at once. Never on
+        # this thread, whose event loop later tests still use.
+        run_at_once(1)
+        run_at_once(2)
         assert errors == []

@@ -79,7 +79,18 @@ _LOG_INTERVAL_SECONDS = 600.0
 _PROBE_TTL_SECONDS = 60.0
 _PROBE_TIMEOUT_SECONDS = 8.0
 
-ProbeStatus = Literal["ok", "missing_key", "rejected", "unreachable"]
+# "refused" is any answer but a rejected key (401): the service is there and said
+# no. "unreachable" is no answer at all.
+ProbeStatus = Literal["ok", "missing_key", "rejected", "refused", "unreachable"]
+
+# What a provider's refusal means for whoever runs the instance. Its own text
+# stays out: it can quote the key or the request.
+_REFUSALS = {
+    402: "the account has no credit left",
+    403: "the key is not allowed to use this model",
+    404: "it does not have this model, or the address is wrong",
+    429: "there were too many requests, or the quota is used up",
+}
 
 
 def embedder_setup_problem() -> str | None:
@@ -145,9 +156,10 @@ def user_setup_problem() -> str | None:
 
 
 def user_failure_message(exc: BaseException | None = None) -> str:
-    """The chat line for a failed memory call. Setting names stay in logs
-    and on the admin card."""
-    if setup_problem() is not None:
+    """The chat line for a failed search or forget. Both need only the
+    embeddings key, so a missing extraction key is not why. Setting names stay
+    in logs and on the admin card."""
+    if embedder_setup_problem() is not None:
         return USER_NOT_SET_UP
     if exc is not None and is_rejected_key(exc):
         return USER_KEY_REJECTED
@@ -273,6 +285,16 @@ def _reusable_probe(
     return _cached(cache, monotonic())
 
 
+def _probe_refused(service: str, exc: openai.APIStatusError, now: float) -> ProbeResult:
+    code = exc.status_code
+    reason = _REFUSALS.get(code) or (
+        "it has a problem of its own" if code >= 500 else "it refused the request"
+    )
+    return ProbeResult(
+        "refused", f"{service} answered a test request with HTTP {code}: {reason}.", now
+    )
+
+
 def _probe_timed_out(message: str) -> ProbeResult:
     return ProbeResult("unreachable", message, monotonic())
 
@@ -357,6 +379,9 @@ async def _run_embedder_probe(now: float, deadline: float) -> ProbeResult:
         return ProbeResult("ok", None, now)
     except openai.AuthenticationError:
         return ProbeResult("rejected", REJECTED_KEY, now)
+    except openai.APIStatusError as exc:
+        logger.warning("Memory embedder probe failed: HTTP %s", exc.status_code)
+        return _probe_refused("The embeddings service", exc, now)
     except Exception as exc:
         logger.warning("Memory embedder probe failed: %s", type(exc).__name__)
         return ProbeResult(
@@ -401,6 +426,9 @@ async def _run_llm_probe(now: float, deadline: float) -> ProbeResult:
         return ProbeResult("ok", None, now)
     except openai.AuthenticationError:
         return ProbeResult("rejected", REJECTED_KEY, now)
+    except openai.APIStatusError as exc:
+        logger.warning("Memory extraction probe failed: HTTP %s", exc.status_code)
+        return _probe_refused("The extraction service", exc, now)
     except Exception as exc:
         logger.warning("Memory extraction probe failed: %s", type(exc).__name__)
         return ProbeResult(

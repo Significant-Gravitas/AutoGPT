@@ -446,11 +446,17 @@ async def _a_key_is_refused() -> bool:
 
     Both are asked at once, and a save waits only ``_KEY_CHECK_WAIT_SECONDS``
     for them. A slower check finishes on its own; its answer is cached for a
-    minute, so the next save has it.
+    minute, so the next save has it. A check that fails says nothing about the
+    key, so the save goes ahead.
     """
     checks = [
         spawn_background_task(probe_embedder(), name="memory embedder key check"),
         spawn_background_task(probe_llm(), name="memory extraction key check"),
     ]
     done, _still_running = await asyncio.wait(checks, timeout=_KEY_CHECK_WAIT_SECONDS)
-    return any(check.result().status == "rejected" for check in done)
+    return any(
+        not check.cancelled()
+        and check.exception() is None
+        and check.result().status == "rejected"
+        for check in done
+    )
