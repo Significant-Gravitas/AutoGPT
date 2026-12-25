@@ -63,14 +63,17 @@ async def scene(
         await accounts.join(person, org_id, general)
     team_id = await accounts.team(org_id, maker)
     await prisma.teammember.create(data={"teamId": team_id, "userId": teammate.user_id})
-    yield Scene(
-        maker=maker,
-        teammate=teammate,
-        colleague=colleague,
-        org_id=org_id,
-        general=general,
-        team_id=team_id,
-    )
+    try:
+        yield Scene(
+            maker=maker,
+            teammate=teammate,
+            colleague=colleague,
+            org_id=org_id,
+            general=general,
+            team_id=team_id,
+        )
+    finally:
+        await prisma.agentpreset.delete_many(where={"organizationId": org_id})
 
 
 @pytest.fixture(autouse=True)
@@ -228,6 +231,44 @@ async def test_nobody_elses_key_runs_an_older_version(
     assert started == Started()
 
 
+@pytest.mark.parametrize("way", ["app", "external API"])
+@pytest.mark.parametrize("version", [1, 2])
+async def test_a_preset_keeps_and_runs_the_version_it_was_made_for(
+    api: httpx.AsyncClient, scene: Scene, started: Started, way: str, version: int
+) -> None:
+    graph_id = await _two_versions(api, scene.maker, scene.org_id, scene.team_id)
+    path, headers = await _presets(scene, scene.teammate, scene.team_id, way)
+
+    made = await api.post(path, json=_preset(graph_id, version), headers=headers)
+
+    assert made.status_code in (200, 201), made.text
+    assert made.json()["graph_version"] == version
+    run = await api.post(
+        f"{path}/{made.json()['id']}/execute", json={"inputs": {}}, headers=headers
+    )
+    assert run.status_code in (200, 202), run.text
+    assert started.runs == [(graph_id, version, scene.team_id)]
+
+
+@pytest.mark.parametrize("way", ["app", "external API"])
+@pytest.mark.parametrize("where", ["another team", "removed from the library"])
+async def test_no_preset_where_the_workflow_isnt_there_to_run(
+    api: httpx.AsyncClient, scene: Scene, where: str, way: str
+) -> None:
+    graph_id = await _two_versions(api, scene.maker, scene.org_id, scene.team_id)
+    team_id = scene.general if where == "another team" else scene.team_id
+    if where == "removed from the library":
+        await prisma.libraryagent.update_many(
+            where={"agentGraphId": graph_id}, data={"isDeleted": True}
+        )
+    path, headers = await _presets(scene, scene.maker, team_id, way)
+
+    refused = await api.post(path, json=_preset(graph_id, 1), headers=headers)
+
+    assert refused.status_code == 404, refused.text
+    assert not await prisma.agentpreset.count(where={"agentGraphId": graph_id})
+
+
 @pytest.mark.parametrize("version", [1, 2])
 async def test_a_key_from_before_organizations_runs_each_version(
     api: httpx.AsyncClient, scene: Scene, started: Started, version: int
@@ -304,6 +345,34 @@ def _clock(name: str) -> dict[str, Any]:
     return graph_db.Graph(name=name, description="", nodes=[step]).model_dump(
         mode="json"
     )
+
+
+async def _presets(
+    scene: Scene, person: Account, team_id: str, way: str
+) -> tuple[str, dict[str, str]]:
+    """Where the person makes one in the team, and the headers it takes."""
+    if way == "app":
+        return "/api/library/presets", person.headers(scene.org_id, team_id)
+    _, plaintext = await create_api_key(
+        name="A key for one team",
+        user_id=person.user_id,
+        permissions=list(APIKeyPermission),
+        organization_id=scene.org_id,
+        team_id_restriction=team_id,
+    )
+    return "/api/v2/library/presets", {"X-API-Key": plaintext}
+
+
+def _preset(graph_id: str, version: int) -> dict[str, Any]:
+    return {
+        "graph_id": graph_id,
+        "graph_version": version,
+        "name": "Morning",
+        "description": "",
+        "inputs": {},
+        "credentials": {},
+        "credentials_inputs": {},
+    }
 
 
 async def _run_with_a_key(

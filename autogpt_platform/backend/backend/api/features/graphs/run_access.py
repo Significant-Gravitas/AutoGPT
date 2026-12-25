@@ -1,13 +1,17 @@
 """Whether a person runs a workflow as one of its owners."""
 
-from backend.api.features.library import db as library_db
+from prisma.models import LibraryAgent
+
 from backend.data import ownership
 from backend.data.graph import GraphModel
 from backend.data.personal_scope import canonical_personal_scope
 
 
 async def runs_as_an_owner(
-    graph: GraphModel, user_id: str, organization_id: str, team_id: str | None
+    graph: GraphModel,
+    user_id: str,
+    organization_id: str | None,
+    team_id: str | None,
 ) -> bool:
     """Whether this version is *user_id*'s to run in the organization and team it is
     asked in: it lives there, and is their own, or their team's or organization's,
@@ -23,7 +27,13 @@ async def runs_as_an_owner(
     )
     if refusal is not None:
         return False
-    entry = await library_db.get_library_agent_id_by_graph_id(
-        user_id, graph.id, organization_id, asked_team
+    entries = await LibraryAgent.prisma().count(
+        where={
+            "agentGraphId": graph.id,
+            "OR": [{"userId": user_id}, {"userId": None}],
+            "organizationId": organization_id,
+            "teamId": asked_team,
+            "isDeleted": False,
+        }
     )
-    return entry is not None
+    return entries > 0

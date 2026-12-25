@@ -19,6 +19,7 @@ import backend.api.features.store.media as store_media
 import backend.data.graph as graph_db
 import backend.data.integrations as integrations_db
 import backend.data.ownership as ownership
+from backend.api.features.graphs.run_access import runs_as_an_owner
 from backend.api.features.library.exceptions import (
     FolderAlreadyExistsError,
     FolderValidationError,
@@ -4627,13 +4628,10 @@ async def _create_preset_locked(
             "not found or not accessible"
         )
 
-    # Personal publisher and consumer graphs both carry a ``(None, None)``
-    # tenant tuple, so scope equality alone cannot prove that this is the
-    # caller's graph. Foreign (Marketplace/shared) graphs require an exact
-    # library wrapper in the requested preset scope.
-    if enforce_scope and (
-        graph.user_id != user_id
-        or (graph.organization_id, graph.team_id) != (organization_id, team_id)
+    # A graph that isn't the caller's or their team's there (a Marketplace or
+    # shared one) needs an entry for exactly this version in the preset's scope.
+    if enforce_scope and not await runs_as_an_owner(
+        graph, user_id, organization_id, team_id
     ):
         library_agent = await get_library_agent_by_graph_id(
             user_id,
