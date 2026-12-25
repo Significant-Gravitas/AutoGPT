@@ -55,6 +55,7 @@ def note_broke_off(written: list[ChatMessage]) -> None:
         return
     last.metadata = {**(last.metadata or {}), _BROKE_OFF_KEY: True}
     if last.sequence is not None:
+        last.metadata_to_add = {_BROKE_OFF_KEY: True}
         last.stamps_pending_save = True
 
 

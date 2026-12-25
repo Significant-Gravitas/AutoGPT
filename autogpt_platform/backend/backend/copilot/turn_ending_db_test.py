@@ -43,7 +43,7 @@ from .billing_e2e.replies import TOOL_MARKER
 from .billing_e2e.scenarios import SCENARIOS
 from .billing_e2e.sdk_turns import SdkTurns
 from .billing_e2e.thread_billing_test import _config
-from .turn_ending import how_it_ended
+from .turn_ending import how_it_ended, note_broke_off
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -143,6 +143,27 @@ async def test_an_sdk_turn_closed_after_its_last_row_was_saved(
     assert [row.role for row in rows] == saved
     assert saved == ["user", "assistant", "tool", *(["user"] if takes_one_up else [])]
     assert how_it_ended(rows) == "broke off"
+
+
+async def test_the_note_leaves_the_rest_of_a_saved_row_alone(chat: ChatSession) -> None:
+    """Others write to the row's metadata too, also after the turn has loaded it."""
+    [asked] = chat.messages
+    asked.metadata = {"loaded": "before"}
+    await prisma.execute_raw(
+        'UPDATE "ChatMessage" SET metadata = $2::jsonb WHERE "sessionId" = $1',
+        chat.session_id,
+        '{"loaded": "since", "outcome": "completed"}',
+    )
+
+    note_broke_off(chat.messages)
+    await upsert_chat_session(chat)
+
+    assert asked.metadata_to_add is None
+    [stored] = await _stored(chat)
+    assert how_it_ended([stored]) == "broke off"
+    assert stored.metadata is not None
+    assert stored.metadata["loaded"] == "since"
+    assert stored.metadata["outcome"] == "completed"
 
 
 def _baseline(monkeypatch: pytest.MonkeyPatch, provider: FakeProvider) -> BaselineTurns:
