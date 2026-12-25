@@ -25,6 +25,7 @@ from forge.agent.execution_context import (
 )
 from forge.config.ai_directives import AIDirectives
 from forge.config.ai_profile import AIProfile
+from forge.json.parsing import extract_dict_from_json
 from forge.llm.prompting import ChatPrompt, LanguageModelClassification
 from forge.llm.prompting.utils import format_numbered_list
 from forge.llm.providers.schema import (
@@ -35,6 +36,7 @@ from forge.llm.providers.schema import (
 from forge.models.action import ActionProposal
 from forge.models.config import SystemConfiguration, UserConfigurable
 from forge.models.utils import ModelWithSummary
+from forge.utils.exceptions import InvalidAgentResponseError
 
 if TYPE_CHECKING:
     pass
@@ -598,6 +600,26 @@ class BaseMultiStepPromptStrategy(ABC):
     def parse_response_content(self, response: AssistantChatMessage) -> ActionProposal:
         """Parse the LLM response into an action proposal."""
         ...
+
+    def read_reply(
+        self, response: AssistantChatMessage, thoughts: type[ModelWithSummary]
+    ) -> dict[str, Any]:
+        """Get the JSON object from a reply.
+
+        Some models (e.g. GPT-5.4) call a tool without adding any text, and do the same
+        when asked again. Accept that, with blank thoughts.
+        """
+        if response.content:
+            return extract_dict_from_json(response.content)
+        if not response.tool_calls:
+            raise InvalidAgentResponseError("Assistant response has no text content")
+        return {
+            "thoughts": {
+                name: "" if field.annotation is str else []
+                for name, field in thoughts.model_fields.items()
+                if field.is_required()
+            }
+        }
 
     def generate_intro_prompt(self, ai_profile: AIProfile) -> list[str]:
         """Generate the introduction part of the prompt."""

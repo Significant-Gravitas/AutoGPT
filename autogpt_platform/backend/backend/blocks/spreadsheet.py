@@ -15,6 +15,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.data.execution import ExecutionContext
 from backend.data.model import ContributorDetails, SchemaField
 from backend.util.file import get_exec_file_path, store_media_file
@@ -41,6 +42,10 @@ MAX_XLSX_CELLS_CONVERTED = 2_000_000
 
 
 class ReadSpreadsheetBlock(Block):
+    # Their id goes only in the line reporting a refused read; the file it reads
+    # is the run's own, through store_media_file.
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         contents: str | None = SchemaField(
             description="The contents of the CSV/spreadsheet data to read",

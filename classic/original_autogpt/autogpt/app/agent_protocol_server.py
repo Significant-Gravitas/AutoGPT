@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import pathlib
@@ -5,7 +6,6 @@ from collections import defaultdict
 from io import BytesIO
 from uuid import uuid4
 
-import orjson
 from autogpt.agent_factory.configurators import configure_agent_with_state, create_agent
 from autogpt.agents.agent_manager import AgentManager
 from autogpt.app.config import AppConfig
@@ -323,7 +323,7 @@ class AgentProtocolServer:
                             ""
                             if tool_result is None
                             else (
-                                orjson.loads(tool_result.model_dump_json())
+                                json.loads(tool_result.model_dump_json())
                                 if not isinstance(tool_result, ActionErrorResult)
                                 else {
                                     "error": str(tool_result.error),

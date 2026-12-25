@@ -4,6 +4,7 @@ from fastapi import HTTPException
 
 from backend.api.features.experts import experts_db
 from backend.copilot.chats.models import ChatScope
+from backend.copilot.chats.team_expert import require_team_expert
 from backend.copilot.model import ChatSessionInfo, get_chat_session_metadata
 from backend.data.tenancy import ResourceAccess, has_live_resource_access
 from backend.util.exceptions import NotFoundError
@@ -21,7 +22,9 @@ async def get_owned_chat(
     *participants*, a multiplayer chat they are in.
 
     With *scope*, the chat must also be in the workspace the request names,
-    and *user_id* must still have *access* to the chat's workspace.
+    and *user_id* must still have *access* to the chat's workspace. A chat with
+    a team's expert always needs that access: it holds what the team's accounts
+    answered, and leaving the team ends it.
 
     Metadata only: a caller that needs the messages loads them with
     ``get_chat_session``, so an ownership check skips a multi-KB cache read.
@@ -33,8 +36,26 @@ async def get_owned_chat(
     )
     if not session:
         raise NotFoundError(f"Session {session_id} not found.")
+    if scope is None and session.metadata.team_expert:
+        scope = _own_scope(session)
     if scope is not None and not await _in_scope(session, user_id, scope, access):
         raise NotFoundError(f"Session {session_id} not found.")
+    return session
+
+
+async def get_chat_for_its_computer(session_id: str, user_id: str) -> ChatSessionInfo:
+    """The user's chat, for what shows its computer or the screen.
+
+    A chat with a team's expert stays readable for its person while they are in
+    the team, but its computer is the expert's at work: it's shown only while they
+    may go on with the chat. Raises :class:`NotFoundError` otherwise.
+    """
+    session = await get_owned_chat(session_id, user_id)
+    if session.metadata.team_expert:
+        try:
+            await _refuse_unwritable_expert(session, user_id)
+        except HTTPException as refusal:
+            raise NotFoundError(f"Session {session_id} not found.") from refusal
     return session
 
 
@@ -58,6 +79,12 @@ async def get_writable_chat(
     _refuse_archived(session)
     await _refuse_unwritable_expert(session, user_id)
     return session
+
+
+def _own_scope(session: ChatSessionInfo) -> ChatScope:
+    if session.organization_id is None:
+        raise NotFoundError(f"Session {session.session_id} not found.")
+    return ChatScope(organization_id=session.organization_id, team_id=session.team_id)
 
 
 async def _in_scope(
@@ -86,8 +113,14 @@ async def _refuse_unwritable_expert(session: ChatSessionInfo, user_id: str) -> N
     A plain (non-expert) chat is always writable and returns early. For an
     expert's chat the expert has to still be owned by *user_id* and still be
     hired: fired, template, deleted, and other people's experts all fail, and
-    all fail as the same non-enumerable 404.
+    all fail as the same non-enumerable 404. A chat with a team's expert needs
+    *user_id* to be in that team still, and never turns into a plain one.
     """
+    if session.metadata.team_expert:
+        if session.expert_id is None:
+            raise HTTPException(status_code=404, detail="Expert not found")
+        await require_team_expert(user_id, session.expert_id)
+        return
     if session.expert_id is None:
         return
     if not await experts_db.owns_active_expert(user_id, session.expert_id):

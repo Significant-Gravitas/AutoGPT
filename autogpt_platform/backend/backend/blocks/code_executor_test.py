@@ -36,7 +36,9 @@ from backend.blocks.code_executor_helpers import (
     build_variable_injection,
 )
 from backend.data.execution import ExecutionContext
+from backend.integrations.credential_scope import TeamExpertActor, acting_as
 from backend.integrations.credentials_store import e2b_credentials
+from backend.util.sandbox_metadata import SandboxMetadata
 from backend.util.sandbox_output import (
     OutputLimitedCodeSandbox,
     SandboxOutputLimitError,
@@ -422,6 +424,52 @@ class TestConnectToExistingSandbox:
         """The stamp is read through the static ``get_info`` before any connect."""
         cls.get_info = AsyncMock(return_value=box.get_info.return_value)
         cls.connect = AsyncMock(return_value=box)
+
+    @pytest.mark.parametrize(
+        "actor",
+        [
+            None,
+            TeamExpertActor(
+                expert_id="ada", organization_id="org", team_id="team", user_id="user-b"
+            ),
+        ],
+        ids=["the-user", "a-teams-expert"],
+    )
+    async def test_a_teams_expert_leaves_the_users_own_sandbox_alone(self, actor):
+        own = self._sandbox(
+            SandboxMetadata.for_block(
+                ExecutionContext(user_id="user-b", graph_exec_id="gexec-1"),
+                "code",
+                "block",
+            ).as_e2b()
+        )
+        own.run_code.return_value = MagicMock(error=None, results=[], text="1")
+        with (
+            acting_as(actor),
+            patch("backend.blocks.code_executor.AsyncSandbox") as cls,
+            patch(
+                "backend.blocks.code_executor.connect_sandbox",
+                AsyncMock(return_value=own),
+            ) as connect,
+        ):
+            self._sdk(cls, own)
+            running = ExecuteCodeBlock().execute_code(
+                api_key="k",
+                code="print(1)",
+                language=ProgrammingLanguage.PYTHON,
+                sandbox_id="sb-own",
+                dispose_sandbox=True,
+                pause_when_kept=False,
+                execution_context=ExecutionContext(
+                    user_id="user-b", expert_id="ada" if actor else None
+                ),
+            )
+            if actor is None:
+                await running
+            else:
+                with pytest.raises(PermissionError, match="does not belong"):
+                    await running
+        assert connect.await_count == (0 if actor else 1)
 
     @pytest.mark.parametrize(
         "dispose_sandbox, pause_when_kept",

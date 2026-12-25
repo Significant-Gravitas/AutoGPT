@@ -32,6 +32,7 @@ from backend.integrations.credential_lease import (
     CredentialLease,
     run_with_credential_lease_guard,
 )
+from backend.integrations.credential_scope import acting_team_expert
 from backend.integrations.mcp_catalog import get_mcp_catalog_entry_for_url
 from backend.integrations.providers import ProviderName
 from backend.util.request import (
@@ -258,7 +259,9 @@ class RunMCPToolTool(BaseTool):
         creds = await auto_lookup_mcp_credential(
             user_id, normalized_url, mcp_leases, allowed_ids=allowed_ids
         )
-        if creds is None and allowed_ids is not None:
+        # A team's expert has no account behind it to ask a grant from: it goes on
+        # without, and the server's refusal is answered in its own words.
+        if creds is None and allowed_ids is not None and acting_team_expert() is None:
             ungranted = await auto_lookup_mcp_credential(user_id, normalized_url)
             if ungranted is not None:
                 # The card rather than a bare error: the expert can ask for the
