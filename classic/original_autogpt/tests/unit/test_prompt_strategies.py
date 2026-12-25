@@ -1,7 +1,7 @@
 import contextlib
 from pathlib import Path
 from typing import get_args
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from autogpt.agents.agent import Agent
@@ -294,6 +294,7 @@ async def test_plan_execute_makes_a_new_plan_after_three_failures(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
 ) -> None:
     agent = agent_using("plan_execute", monkeypatch, request)
+    agent.state.task = "Copy the source file"
     await give_default_permissions(agent, tmp_path)
     plan = tool_call_without_text("read_file", filename="missing.txt")  # fails
     plan.content = PLAN_EXECUTE_PLAN
@@ -317,8 +318,14 @@ async def test_plan_execute_makes_a_new_plan_after_three_failures(
     for prompt in (second_try, third_try):
         assert "Current Step: Read the source file" in prompt
     assert "You need to adjust your plan" in replanning
+    assert "Original Goal: Copy the source file" in replanning
     assert "Failed Step: Read the source file" in replanning
     assert "Error: Permission denied for command 'get_file_info'" in replanning
+    # Without this, the model doesn't know which format the plan should have
+    assert (
+        PlanExecutePromptStrategy.default_configuration.planner_instruction
+        in replanning
+    )
     assert "Read source.txt -> Executed" in after_it
     assert "Current Step: Write its content to the target" in after_it
 
@@ -369,6 +376,8 @@ async def test_plan_execute_accepts_any_command_for_a_step_that_names_none(
 async def test_a_new_task_gets_a_new_plan(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
 ) -> None:
+    # Don't leave the loop's Ctrl-C handler behind for the other tests
+    monkeypatch.setattr("autogpt.app.main.signal", Mock())
     agent = agent_using("plan_execute", monkeypatch, request)
     agent.app_config.noninteractive_mode = False
     await give_default_permissions(agent, tmp_path)
