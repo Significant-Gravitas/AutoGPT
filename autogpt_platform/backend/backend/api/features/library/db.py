@@ -902,10 +902,14 @@ async def get_library_agent_refs_by_graph_ids(
         where["isDeleted"] = False
     agents = await prisma.models.LibraryAgent.prisma().find_many(
         where=where,
-        order=[{"isDeleted": "desc"}, {"agentGraphVersion": "asc"}],
+        order=_OLDEST_FIRST,
     )
-    # The last one for a graph wins: a live one, then the nearest, then the newest.
-    agents.sort(key=lambda agent: (not agent.isDeleted, -_distance(agent, user_id)))
+    agents.sort(
+        key=lambda agent: (
+            agent.isDeleted,
+            *graph_db.nearest_entry_first(agent, user_id),
+        )
+    )
     newest_by_scope = {
         (agent.agentGraphId, agent.organizationId, agent.teamId): (
             library_model.LibraryAgentRef(
@@ -918,7 +922,8 @@ async def get_library_agent_refs_by_graph_ids(
                 team_id=agent.teamId,
             )
         )
-        for agent in agents
+        # The last one for a graph stays.
+        for agent in reversed(agents)
     }
     return list(newest_by_scope.values())
 
@@ -930,19 +935,16 @@ _OLDEST_FIRST: list[prisma.types.LibraryAgentOrderByInput] = [
 ]
 
 
-def _distance(entry: prisma.models.LibraryAgent, user_id: str) -> int:
-    if entry.userId == user_id:
-        return 0
-    return 1 if ownership.is_shared(entry.ownerType) else 2
-
-
 def _nearest_entry(
     entries: list[prisma.models.LibraryAgent], user_id: str
 ) -> prisma.models.LibraryAgent | None:
-    """Which of several entries for one workflow is meant: the user's own, else the
-    one its team or organization keeps, else a teammate's, which the user may see
-    and copy. Of several alike, the first, which is the oldest."""
-    return min(entries, key=lambda entry: _distance(entry, user_id), default=None)
+    """Which of several entries for one workflow is meant (`nearest_entry_first`). A
+    teammate's comes last: the user may see and copy it."""
+    return min(
+        entries,
+        key=lambda entry: graph_db.nearest_entry_first(entry, user_id),
+        default=None,
+    )
 
 
 async def get_library_agent_by_graph_id(
@@ -2396,6 +2398,45 @@ async def update_library_agent(
                 organization_ids=organization_ids,
                 owner_where=shared_entries.entry_owner_where(candidate),
             )
+
+
+async def save_graph_settings(
+    entry: library_model.LibraryAgent, user_id: str, settings: GraphSettings
+) -> library_model.LibraryAgent:
+    """Save *settings* for the workflow of *entry*, the nearest one: in every entry
+    its owner has for the workflow there. A run reads the one for its own version
+    (`graph.get_graph_settings`), so a setting saved in one alone wouldn't hold for
+    the others.
+
+    Raises:
+        NotFoundError: it is a teammate's own entry.
+        NotAuthorizedError: it is a team's or an organization's, and the user's role
+            there refuses the change.
+    """
+    shared = ownership.is_shared(entry.owner_type)
+    alike = await prisma.models.LibraryAgent.prisma().find_many(
+        where={
+            "userId": None if shared else user_id,
+            "agentGraphId": entry.graph_id,
+            "organizationId": entry.organization_id,
+            "teamId": entry.team_id,
+            "isDeleted": False,
+        },
+        order=_OLDEST_FIRST,
+    )
+    saved = await _save_settings(entry.id, user_id, settings)
+    for other in alike:
+        if other.id != entry.id:
+            await _save_settings(other.id, user_id, settings)
+    return saved
+
+
+async def _save_settings(
+    library_agent_id: str, user_id: str, settings: GraphSettings
+) -> library_model.LibraryAgent:
+    return await update_library_agent(
+        library_agent_id=library_agent_id, user_id=user_id, settings=settings
+    )
 
 
 async def _update_library_agent_locked(

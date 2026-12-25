@@ -110,6 +110,8 @@ async def test_a_library_agents_sub_graphs_and_schedule_are_read_side_by_side() 
         id="ua1",
         userId=USER_ID,
         agentGraphId="g1",
+        agentGraphVersion=1,
+        isArchived=False,
         organizationId=None,
         teamId=None,
         AgentGraph=SimpleNamespace(id="g1"),

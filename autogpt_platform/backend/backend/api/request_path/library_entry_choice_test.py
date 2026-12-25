@@ -80,6 +80,12 @@ async def scene(
 
 
 @pytest.fixture
+def no_embedding(mocker: MockerFixture) -> None:
+    """A saved workflow gets its place in the search in the background."""
+    mocker.patch.object(library_db, "schedule_library_agent_embedding")
+
+
+@pytest.fixture
 def queue(mocker: MockerFixture) -> AsyncMock:
     """Where a run is handed to the executor."""
     mocker.patch.object(OrgCreditModel, "get_credits", AsyncMock(return_value=1000))
@@ -126,27 +132,7 @@ async def test_a_run_asks_as_the_person_saved_it(
     made = await _anns_too(scene)
 
     async def save(person: Account, asks: bool) -> None:
-        if way == "builder":
-            answer = await api.patch(
-                f"/api/graphs/{made.graph_id}/settings",
-                json={"human_in_the_loop_safe_mode": asks},
-                headers=scene.headers(person),
-            )
-            assert answer.status_code == 200, answer.text
-            return
-        saved = await v2_graphs.update_graph_settings(
-            made.graph_id,
-            v2_graphs.GraphSettings(human_in_the_loop_safe_mode=asks),
-            TenantContext(
-                user_id=person.user_id,
-                scopes=[],
-                type="api_key",
-                organization_id=scene.org_id,
-                team_id=scene.team_id,
-                team_id_restriction=scene.team_id,
-            ),
-        )
-        assert saved.human_in_the_loop_safe_mode is asks
+        await _save(api, scene, person, made.graph_id, asks, way)
 
     async def saved() -> dict[str, bool]:
         rows = await prisma.libraryagent.find_many(
@@ -180,6 +166,53 @@ async def test_a_run_asks_as_the_person_saved_it(
     await save(scene.ann, False)
     await save(scene.ben, True)
     assert await runs_ask() == (True, False)
+
+
+@pytest.mark.parametrize("way", ["builder", "external API"])
+@pytest.mark.parametrize("whose", ["the person's own", "the team's"])
+async def test_a_setting_holds_for_a_run_of_each_version(
+    api: httpx.AsyncClient, scene: Scene, queue: AsyncMock, way: str, whose: str
+) -> None:
+    """With an entry for each of two versions, whose settings differ."""
+    person = scene.ann if whose == "the person's own" else scene.ben
+    made = await _anns_too(scene)
+    owner = {"userId": person.user_id}
+    if person == scene.ben:
+        owner = {"ownerType": OwnerType.TEAM}
+    newer = _clock(made.graph_id)
+    newer.version, newer.is_active = 2, False
+    await graph_db.create_graph(
+        graph_db.make_graph_model(newer, scene.ben.user_id),
+        scene.ben.user_id,
+        organization_id=scene.org_id,
+        team_id=scene.team_id,
+    )
+    await prisma.libraryagent.create(
+        data={
+            **owner,
+            "agentGraphId": made.graph_id,
+            "agentGraphVersion": 2,
+            "organizationId": scene.org_id,
+            "teamId": scene.team_id,
+            "settings": SafeJson({"human_in_the_loop_safe_mode": False}),
+        }
+    )
+
+    async def asks(version: int) -> bool:
+        started = await api.post(
+            f"/api/graphs/{made.graph_id}/execute/{version}",
+            json={"inputs": {}, "credentials_inputs": {}},
+            headers=scene.headers(person),
+        )
+        assert started.status_code == 200, started.text
+        message = queue.await_args.kwargs["message"]
+        context = GraphExecutionEntry.model_validate_json(message).execution_context
+        return context.human_in_the_loop_safe_mode
+
+    assert [await asks(1), await asks(2)] == [True, False]
+    for wanted in (True, False):
+        await _save(api, scene, person, made.graph_id, wanted, way)
+        assert [await asks(1), await asks(2)] == [wanted, wanted]
 
 
 @pytest.mark.parametrize("asks", [True, False])
@@ -222,7 +255,9 @@ async def test_a_run_that_goes_on_after_a_review_asks_as_the_teams_entry_says(
     assert entry.execution_context.human_in_the_loop_safe_mode is asks
 
 
-async def test_a_save_moves_the_entry_of_the_workflows_owner(scene: Scene) -> None:
+async def test_a_save_moves_the_entry_of_the_workflows_owner(
+    scene: Scene, no_embedding: None
+) -> None:
     """As Otto saves a change. The workflow is the team's, and Ann, who saves it, has
     an entry of her own for it too."""
     made = await _anns_too(scene)
@@ -237,7 +272,7 @@ async def test_a_save_moves_the_entry_of_the_workflows_owner(scene: Scene) -> No
 
 
 async def test_a_save_moves_the_persons_own_entry_of_their_own_workflow(
-    accounts: Accounts, scene: Scene
+    accounts: Accounts, scene: Scene, no_embedding: None
 ) -> None:
     """From before a team owned new work, with another member's entry for it."""
     graph_id = await accounts.own_workflow(scene.ann, scene.org_id, scene.team_id)
@@ -439,6 +474,39 @@ async def test_in_the_personal_space_each_version_has_its_entry(
 async def _add(scene: Scene, whose: Whose, version: int = 1) -> str:
     person = {"ann": scene.ann, "ben": scene.ben, "team": None}[whose]
     return await _entry(scene, person, scene.org_id, scene.team_id, version)
+
+
+async def _save(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    person: Account,
+    graph_id: str,
+    asks: bool,
+    way: str,
+) -> None:
+    """Save whether the workflow asks first."""
+    if way == "builder":
+        answer = await api.patch(
+            f"/api/graphs/{graph_id}/settings",
+            json={"human_in_the_loop_safe_mode": asks},
+            headers=scene.headers(person),
+        )
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["human_in_the_loop_safe_mode"] is asks
+        return
+    saved = await v2_graphs.update_graph_settings(
+        graph_id,
+        v2_graphs.GraphSettings(human_in_the_loop_safe_mode=asks),
+        TenantContext(
+            user_id=person.user_id,
+            scopes=[],
+            type="api_key",
+            organization_id=scene.org_id,
+            team_id=scene.team_id,
+            team_id_restriction=scene.team_id,
+        ),
+    )
+    assert saved.human_in_the_loop_safe_mode is asks
 
 
 def _clock(graph_id: str | None = None) -> graph_db.Graph:

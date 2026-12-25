@@ -135,6 +135,7 @@ async def test_library_agent_refs_keep_same_graph_in_each_scope(mocker):
                 SimpleNamespace(
                     id="library-a",
                     userId="user-1",
+                    isArchived=False,
                     agentGraphId="graph-1",
                     agentGraphVersion=1,
                     name="Team A",
@@ -146,6 +147,7 @@ async def test_library_agent_refs_keep_same_graph_in_each_scope(mocker):
                 SimpleNamespace(
                     id="library-b",
                     userId="user-1",
+                    isArchived=False,
                     agentGraphId="graph-1",
                     agentGraphVersion=1,
                     name="Team B",

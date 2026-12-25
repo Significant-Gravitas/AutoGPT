@@ -3301,6 +3301,25 @@ async def delete_graph_permanently(
         ) from e
 
 
+def nearest_entry_first(
+    entry: LibraryAgent, user_id: str, graph_version: int | None = None
+) -> tuple[int, bool, bool, int]:
+    """Sorts the library entries for one workflow in one place: the user's own, the
+    one its team or organization keeps, a teammate's. Of one owner's, the one for
+    *graph_version*, then a live one, then the newest. Whatever shows, changes or
+    runs by an entry chooses it like this."""
+    if entry.userId == user_id:
+        distance = 0
+    else:
+        distance = 1 if ownership.is_shared(entry.ownerType) else 2
+    return (
+        distance,
+        entry.agentGraphVersion != graph_version,
+        entry.isArchived,
+        -entry.agentGraphVersion,
+    )
+
+
 async def get_graph_settings(
     user_id: str,
     graph_id: str,
@@ -3309,8 +3328,8 @@ async def get_graph_settings(
     team_id: str | None = None,
 ) -> GraphSettings:
     """Settings of the library entry for the version being run: the user's own, or
-    without one the entry their team or organization keeps, as the builder saves
-    them (`get_library_agent_by_graph_id`). A teammate's never counts.
+    without one the entry their team or organization keeps, as they are saved
+    (`library.db.save_graph_settings`). A teammate's never counts.
 
     Falls back to the same owner's other live entries when that version has none,
     which is how an owner running a version they never added to their library
@@ -3334,12 +3353,7 @@ async def get_graph_settings(
     # human_in_the_loop_safe_mode back off.
     lib = min(
         entries,
-        key=lambda entry: (
-            entry.userId != user_id,
-            entry.agentGraphVersion != graph_version,
-            entry.isArchived,
-            -entry.agentGraphVersion,
-        ),
+        key=lambda entry: nearest_entry_first(entry, user_id, graph_version),
         default=None,
     )
     if not lib or not lib.settings:
