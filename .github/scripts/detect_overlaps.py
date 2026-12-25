@@ -184,6 +184,9 @@ def run_batch_merge_tests(
     overlaps: list["Overlap"],
 ):
     """Run merge tests for multiple PRs using a shared clone."""
+    for overlap in overlaps:
+        overlap.not_tested = True
+
     with tempfile.TemporaryDirectory() as tmpdir:
         # Clone once
         if not clone_repo(owner, repo, base_branch, tmpdir):
@@ -253,11 +256,13 @@ def run_batch_merge_tests(
                     print(
                         f"PR #{other_pr.number} conflicts with {base_branch} by itself"
                     )
+                    overlap.not_tested = False
                     continue
 
                 reset_to(tmpdir, with_current_pr)
                 if conflict := try_merge_pr(tmpdir, other_pr.number):
                     set_merge_conflict(overlap, conflict, "conflict")
+                overlap.not_tested = False
             except MergeTestFailed as error:
                 print(
                     f"Warning: Merge with PR #{other_pr.number} not tested. {error}",
@@ -422,6 +427,7 @@ def format_comment(
     conflicts = [(o, r) for o, r in classified if r == "conflict"]
     medium_risk = [(o, r) for o, r in classified if r == "medium"]
     low_risk = [(o, r) for o, r in classified if r == "low"]
+    not_tested = [(o, r) for o, r in classified if r == "not_tested"]
 
     # Format each section
     format_conflicts_section(conflicts, current_pr, lines)
@@ -429,11 +435,12 @@ def format_comment(
         medium_risk, current_pr, changes_current, all_changes, lines
     )
     format_low_risk_section(low_risk, current_pr, lines)
+    format_not_tested_section(not_tested, current_pr, lines)
 
     # Summary
     total = len(overlaps)
     lines.append(
-        f"\n**Summary:** {len(conflicts)} conflict(s), {len(medium_risk)} medium risk, {len(low_risk)} low risk (out of {total} PRs with file overlap)"
+        f"\n**Summary:** {len(conflicts)} conflict(s), {len(medium_risk)} medium risk, {len(low_risk)} low risk, {len(not_tested)} not tested (out of {total} PRs with file overlap)"
     )
     lines.append(
         "\n---\n*Auto-generated on push. Ignores: `openapi.json`, lock files.*"
@@ -548,6 +555,22 @@ def format_low_risk_section(low_risk: list[tuple], current_pr: int, lines: list[
     lines.append("</details>\n")
 
 
+def format_not_tested_section(
+    not_tested: list[tuple], current_pr: int, lines: list[str]
+):
+    """Format the section on PRs without a test merge."""
+    if not not_tested:
+        return
+
+    lines.append("### ⚪ Not Tested\n")
+    lines.append(
+        "<details><summary>These PRs touch the same files, but merging them with this PR couldn't be tested (click to expand)</summary>\n"
+    )
+    for o, _ in not_tested:
+        format_pr_entry(o.pr_b if o.pr_a.number == current_pr else o.pr_a, lines)
+    lines.append("\n</details>\n")
+
+
 def format_pr_entry(pr: "PullRequest", lines: list[str]):
     """Format a single PR entry line."""
     updated = format_relative_time(pr.updated_at)
@@ -627,7 +650,7 @@ def classify_all_overlaps(
 
     def sort_key(item):
         o, risk = item
-        risk_order = {"conflict": 0, "medium": 1, "low": 2}
+        risk_order = {"conflict": 0, "medium": 1, "low": 2, "not_tested": 3}
         # For conflicts, also sort by total conflict lines (descending)
         conflict_lines = (
             sum(d.conflict_lines for d in o.conflict_details)
@@ -647,6 +670,9 @@ def classify_overlap_risk(
     changes_b: dict[str, "ChangedFile"],
 ) -> str:
     """Classify the risk level of an overlap."""
+    if overlap.not_tested:
+        return "not_tested"
+
     if overlap.has_merge_conflict:
         return "conflict"
 
@@ -1318,6 +1344,7 @@ class Overlap:
     overlapping_files: list[str]
     line_overlaps: dict[str, list[tuple[int, int]]]
     has_merge_conflict: bool = False
+    not_tested: bool = False
     conflict_files: list[str] = None
     conflict_details: list[ConflictInfo] = None
     conflict_type: str = None

@@ -129,6 +129,8 @@ class OverlapCheck(unittest.TestCase):
 
         self.assertFalse(overlap.has_merge_conflict, self.output.getvalue())
         self.assertIsNone(overlap.conflict_type)
+        report = detect_overlaps.format_comment([overlap], 1, {}, {})
+        self.assertIn("0 conflict(s), 0 medium risk, 1 low risk, 0 not tested", report)
 
     def test_conflict_between_old_branches(self) -> None:
         self.push("refs/heads/dev", text(line_20="dev"), commits=60)
@@ -168,6 +170,9 @@ class OverlapCheck(unittest.TestCase):
         self.assertTrue(overlap.has_merge_conflict)
         self.assertEqual(overlap.conflict_type, "pr_a_conflicts_base")
         self.assertEqual(overlap.conflict_files, ["file.txt"])
+        report = detect_overlaps.format_comment([overlap], 1, {}, {})
+        self.assertIn("This PR has conflicts with the base branch", report)
+        self.assertIn("0 conflict(s), 0 medium risk, 0 low risk, 1 not tested", report)
 
     def test_conflict_that_the_other_pull_request_has_by_itself(self) -> None:
         self.push("refs/heads/dev", text(line_40="dev"))
@@ -191,6 +196,10 @@ class OverlapCheck(unittest.TestCase):
         self.assertFalse(overlap.has_merge_conflict)
         self.assertIn("Merge with PR #2 not tested", self.output.getvalue())
         self.assertIn("refusing to merge unrelated", self.output.getvalue())
+        report = detect_overlaps.format_comment([overlap], 1, {}, {})
+        self.assertIn("### ⚪ Not Tested", report)
+        self.assertIn("- #2 (someone)", report)
+        self.assertNotIn("Low Risk", report)
 
     def test_a_diff_that_is_too_large_is_left_to_the_merge_test(self) -> None:
         self.push("refs/heads/dev", text(line_20="dev"))
