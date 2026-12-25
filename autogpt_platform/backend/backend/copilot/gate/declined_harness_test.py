@@ -31,6 +31,7 @@ from backend.copilot.model import (
 from backend.copilot.tools.base import BaseTool
 from backend.copilot.tools.models import ResponseType, ToolResponseBase
 from backend.copilot.trial_cost_context import TrialCostContext
+from backend.integrations.credential_scope import TeamExpertActor, acting_as
 
 _GATE = "backend.copilot.gate"
 SHIP = "cd ~/app && npm run ship"
@@ -115,6 +116,8 @@ class Chat(Stage):
         clock.now.side_effect = self._tick
         self.clock, self.time = clock, datetime.now(UTC)
         self.redis, self.cards = _Redis(), _Cards(self._tick)
+        # Whom the chat is with, if that is an expert a team owns.
+        self.expert: TeamExpertActor | None = None
 
     def _tick(self, _: object = None) -> datetime:
         """No two things happen at once, as they can on a coarse clock."""
@@ -148,8 +151,11 @@ class Chat(Stage):
         """The card that holds the command, empty when it is refused without one; None
         when it ran."""
         before = len(self.shell.ran)
-        session = _session(mode, session_id)
-        await self.shell.execute(user_id, session, "call-1", command=command, **more)
+        session = _session(mode, session_id, self.expert)
+        with acting_as(self.expert):
+            await self.shell.execute(
+                user_id, session, "call-1", command=command, **more
+            )
         if len(self.shell.ran) > before:
             return None
         return next((card.payload for card in self.waiting()), {})
@@ -163,7 +169,9 @@ class Chat(Stage):
     async def next_turn(self) -> list[str]:
         heard: list[str] = []
         async for _ in held.resolve_answered(
-            "user-1", _session(), lambda message: heard.append(message.content)
+            "user-1",
+            _session(expert=self.expert),
+            lambda message: heard.append(message.content),
         ):
             pass
         return heard
@@ -222,10 +230,6 @@ class _Transaction:
 
     def hsetnx(self, key: str, field: str, value: str) -> None:
         self.redis.hashes.setdefault(key, {}).setdefault(field, value)
-
-    def hdel(self, key: str, *fields: str) -> None:
-        for field in fields:
-            self.redis.hashes.get(key, {}).pop(field, None)
 
     def expire(self, key: str, ttl: int) -> None:
         self.key = key
@@ -289,7 +293,9 @@ def jev_result(answers: dict[str, Any], truncated: bool = False) -> JevCallResul
 
 
 def _session(
-    mode: AutopilotMode = "auto", session_id: str = "session-1"
+    mode: AutopilotMode = "auto",
+    session_id: str = "session-1",
+    expert: TeamExpertActor | None = None,
 ) -> ChatSession:
     return ChatSession(
         session_id=session_id,
@@ -297,6 +303,8 @@ def _session(
         usage=[],
         started_at=datetime.now(UTC),
         updated_at=datetime.now(UTC),
-        metadata=ChatSessionMetadata(origin="interactive", autopilot_mode=mode),
+        metadata=ChatSessionMetadata(
+            origin="interactive", autopilot_mode=mode, team_expert=expert is not None
+        ),
         messages=[ChatMessage(role="user", content="get the app ready")],
     )

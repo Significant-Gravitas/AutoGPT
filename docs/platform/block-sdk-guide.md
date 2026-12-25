@@ -71,10 +71,13 @@ from backend.sdk import (
     CredentialsMetaInput,
     SchemaField,
 )
+from backend.blocks._person import PersonUse
 from ._config import my_provider
 
 
 class MyBlock(Block):
+    person_use = PersonUse.CANT_TELL
+
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput = my_provider.credentials_field(
             description="API credentials for My Provider"
@@ -354,6 +357,7 @@ poetry run pytest 'backend/blocks/test/test_block.py::test_available_blocks[MyBl
 - [ ] Implement block class with Input/Output schemas
 - [ ] Generate the block ID (a version 4 UUID) once and paste it in as a string
 - [ ] Declare the block's effect with `effect=BlockEffect.…`
+- [ ] Declare what it does with the person it runs for with `person_use = PersonUse.…`; until then, experts that a team owns can't use it ([how to choose](new_blocks.md#what-belongs-to-the-person))
 - [ ] Choose appropriate block categories
 - [ ] Implement `async run()` method
 - [ ] Handle errors with `BlockInputError`/`BlockExecutionError` (don't wrap in try/except)

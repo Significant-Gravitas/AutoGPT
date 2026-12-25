@@ -102,12 +102,18 @@ async def decline(
     """What asks from now on, once the user rejected ``card``: every call of its subject,
     or in the shell the one command."""
     session_id, expert_id = session.session_id, session.expert_id
+    # The user's wider rules count for nothing with an expert that a team owns.
+    this_chat_only = session.metadata.team_expert
     if not is_shell(rule_key):
-        await chat_rules.set_ask(session_id, rule_key, user_id, expert_id)
+        await chat_rules.set_ask(
+            session_id, rule_key, user_id, expert_id, this_chat_only=this_chat_only
+        )
         return
     if isinstance(command := args.get("command"), str):
         await _remember(session_id, user_id, command, card)
-    await chat_rules.take_back_allow(session_id, rule_key, user_id, expert_id)
+    await chat_rules.take_back_allow(
+        session_id, rule_key, user_id, expert_id, this_chat_only=this_chat_only
+    )
 
 
 async def approve(session_id: str, user_id: str, card: PendingHumanReviewModel) -> None:

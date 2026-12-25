@@ -21,6 +21,7 @@ from backend.api.features.experts.models import (
     RaisedExpertProfile,
     strip_expert_name,
 )
+from backend.copilot.autopilot_mode import AutopilotMode
 from backend.data.expert_access import ExpertAccess, TeamExpertStanding
 from backend.data.shared_credentials import SharedCredential
 from backend.integrations.service_identity import (
@@ -55,11 +56,14 @@ class TeamExpertPermissions(BaseModel):
     can_manage: bool = Field(description="Hire, change and resume its experts.")
     can_stop: bool = Field(description="Pause and archive them.")
     can_chat: bool = Field(
-        default=False, description="Always false: a team's expert has no chats yet."
+        default=False, description="Start a chat with one of its experts."
     )
 
     @staticmethod
-    def of(standing: TeamExpertStanding) -> "TeamExpertPermissions":
+    def of(
+        standing: TeamExpertStanding, *, chats: bool = False
+    ) -> "TeamExpertPermissions":
+        """*chats* is whether chats with a team's expert are on for them."""
         if standing.access is ExpertAccess.TEAM_ADMIN:
             access = "team_admin"
         elif standing.access is ExpertAccess.TEAM_MEMBER:
@@ -72,6 +76,7 @@ class TeamExpertPermissions(BaseModel):
             access=access,
             can_manage=standing.may_manage,
             can_stop=standing.may_stop,
+            can_chat=chats and access != "view",
         )
 
 
@@ -113,6 +118,11 @@ class TeamExpert(BaseModel):
     )
     connected_providers: list[str] = Field(
         description="Services it may use now, for their logos; each once."
+    )
+    autopilot_mode: AutopilotMode | None = Field(
+        default=None,
+        description="The approval mode new chats with it start on, and the "
+        "loosest a member may choose; null is the platform's default.",
     )
     paused_at: datetime | None
     setup_status: ExpertSetupStatus
@@ -162,6 +172,7 @@ class TeamExpert(BaseModel):
                 )
             ),
             connected_providers=connected_providers,
+            autopilot_mode=expert.autopilot_mode,
             paused_at=expert.schedules_paused_at,
             setup_status=expert.setup_status,
             setup_failures=expert.setup_failures,

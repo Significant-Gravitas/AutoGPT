@@ -8,6 +8,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.data.execution import ExecutionContext
 from backend.data.model import SchemaField
 from backend.notifications.owner_email_body import (
@@ -20,6 +21,8 @@ from backend.util.clients import get_notification_manager_client
 
 
 class SendEmailToMeBlock(Block):
+    person_use = PersonUse.THEIR_ACCOUNT
+
     class Input(BlockSchemaInput):
         subject: str = SchemaField(
             description="Subject of the email", placeholder="Your weekly summary"

@@ -165,7 +165,8 @@ class FindCapabilityTool(BaseTool):
             )
         linked = (
             await chat_platform_links(user_id)
-            if any(
+            if not session.metadata.team_expert
+            and any(
                 hit.entry.name == POST_TOOL
                 for hit in result.hits + result.fallback + result.other_kinds
             )

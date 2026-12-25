@@ -493,7 +493,9 @@ async def test_a_rejection_makes_the_tool_ask_for_the_rest_of_the_chat(
             "delete_folder", {"command": "f"}, "u", _session()
         )
     assert not decision.allowed
-    set_ask.assert_awaited_once_with("session-1", "delete_folder", "u", None)
+    set_ask.assert_awaited_once_with(
+        "session-1", "delete_folder", "u", None, this_chat_only=False
+    )
 
 
 @pytest.mark.parametrize("mode", _MODES)
@@ -624,7 +626,11 @@ async def test_a_rule_set_on_a_bare_tool_card_decides_its_next_call(
         patch(f"{_GATE}.chat_rules.get_redis_async", AsyncMock(return_value=_Redis())),
         patch(
             f"{_GATE}.chat_rules.get_chat_session_metadata",
-            AsyncMock(return_value=SimpleNamespace(expert_id=None)),
+            AsyncMock(
+                return_value=SimpleNamespace(
+                    expert_id=None, metadata=SimpleNamespace(team_expert=False)
+                )
+            ),
         ),
         patch(f"{_GATE}.supervise", supervisor),
     ):

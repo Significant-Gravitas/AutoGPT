@@ -36,6 +36,7 @@ class _PastTheGate(Exception):
 def _session(org_id: str) -> MagicMock:
     session = MagicMock(organization_id=org_id, team_id="team-1", expert_id=None)
     session.metadata.llm_auth_provider = "codex"
+    session.metadata.team_expert = False
     session.metadata.kind = None
     return session
 

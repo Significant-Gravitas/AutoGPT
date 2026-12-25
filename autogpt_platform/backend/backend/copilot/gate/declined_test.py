@@ -20,6 +20,7 @@ from backend.copilot.gate.declined_harness_test import (
 from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.subject import Subject
+from backend.integrations.credential_scope import TeamExpertActor
 
 _LOOP = 'for f in *.sh; do bash "$f"; done'
 _UPLOAD = "./scripts/upload.sh"
@@ -227,6 +228,30 @@ async def test_a_rejection_takes_back_an_allow_in_its_chat_only(chat: Chat):
     ]
     assert here and here.rule == "judge"
     assert elsewhere and (elsewhere.rule, elsewhere.scope) == ("allow", "team")
+
+
+async def test_in_a_team_experts_chat_it_changes_nothing_but_that_command(chat: Chat):
+    """How much the expert may do is for its managers to say. The user's wider rules count
+    for nothing there, and a rejection leaves them as they are."""
+    chat.expert = TeamExpertActor(
+        expert_id="ada", organization_id="org", team_id="squad", user_id="user-1"
+    )
+    for key in ("bash_exec", "block:send"):
+        await chat_rules.set_scoped_rule("team", "user-1", None, key, "allow")
+    assert await _why(chat, SHIP) == WHY
+    await chat.answer(ReviewStatus.REJECTED)
+    chat.supervisor.reset_mock()
+    assert await chat.run("npm publish", mode="unsupervised") is None
+    chat.supervisor.assert_not_awaited()
+    assert await _why(chat, SHIP, mode="unsupervised") == SAME
+    await chat.answer(ReviewStatus.REJECTED)
+
+    chat.shell = _Block()
+    assert await chat.run(SHIP)
+    await chat.answer(ReviewStatus.REJECTED)
+    assert await _why(chat, "ls", mode="unsupervised") == chat_rules.DECLINED
+    elsewhere = await chat_rules.rule_for("another", "block:send", "user-1", None)
+    assert elsewhere and elsewhere.rule == "allow"
 
 
 async def test_under_an_allow_given_since_it_still_asks(rejected: Chat):
