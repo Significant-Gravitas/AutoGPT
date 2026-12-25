@@ -22,13 +22,14 @@ from backend.copilot.legacy_first_turn_memory_test_data import (
     legacy_first_message,
     master_warm,
 )
-from backend.copilot.markers import append_error_marker, note_broke_off
+from backend.copilot.markers import append_error_marker
 from backend.copilot.model import ChatMessage
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.sdk.session_waiter import SessionResult
 from backend.copilot.sdk.stream_accumulator import ToolCallEntry
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
 from backend.copilot.tools import execute_tool
+from backend.copilot.turn_ending import note_broke_off
 from backend.data.workspace import WorkspaceFile
 
 from .get_sub_session_result import GetSubSessionResultTool, _build_progress_snapshot

@@ -19,7 +19,6 @@ from backend.copilot.gate.held import (
     late_output,
 )
 from backend.copilot.hidden_rows import visible_to_model
-from backend.copilot.markers import is_no_answer, is_stopped_marker
 from backend.copilot.model import (
     ChatMessage,
     ChatSession,
@@ -27,14 +26,13 @@ from backend.copilot.model import (
 )
 from backend.copilot.sdk.session_waiter import SessionOutcome, SessionResult
 from backend.copilot.sdk.stream_accumulator import ToolCallEntry
-from backend.copilot.turn_queue import is_refusal_note
+from backend.copilot.turn_ending import has_no_answer, how_it_ended, last_said
 from backend.data.db_accessors import chat_db
 from backend.util import json
 
 from .delegated_turn import (
     DelegatedTurn,
     delegated_turn,
-    last_said,
     task_message,
     task_name,
 )
@@ -59,7 +57,8 @@ class SavedAnswer(BaseModel):
     # saved thread has them.
     task: ChatMessage | None = None
     went_on: ChatMessage | None = None
-    # Whether the saved thread itself says how the task ended.
+    # Whether the saved thread itself says how the task ended: its last words alone
+    # can be what an older version left of a turn that broke off.
     is_told: bool = False
 
 
@@ -116,7 +115,10 @@ async def answer_of_a_poll(
         return answer
     if outcome == "failed":
         return _failed(answer)
-    return SavedAnswer(outcome=outcome, result=result)
+    if answer.outcome == "refused":
+        return SavedAnswer(outcome=outcome, result=result)
+    # The turn that never started wrote nothing, so these words are from before it.
+    return answer
 
 
 async def saved_answer(
@@ -163,17 +165,17 @@ def _came_to(
     rows = _rows_of_the_task(thread, delegator_id, task_id)
     if not rows:
         return unread_answer(actor, task_id)
-    last = last_said(rows)
-    if is_no_answer(last):
+    ending = how_it_ended(rows)
+    if has_no_answer(ending):
         part = thread.model_copy(update={"messages": rows})
         return SavedAnswer(
             outcome="failed",
             result=SessionResult(),
-            stopped=part if is_stopped_marker(last) else None,
+            stopped=part if ending == "stopped" else None,
             is_told=True,
         )
-    if is_refusal_note(last):
-        return _refused(last.content or "", is_told=True)
+    if ending == "refused":
+        return _refused(last_said(rows).content or "", is_told=True)
     ends_with = _last_words(rows, actor)
     if ends_with is None:
         return _refused(_unread(actor, task_id or task_name(rows[0])))
@@ -185,7 +187,7 @@ def _came_to(
             [call for row in seen for call in row.tool_calls or []], _outputs(seen)
         ),
     )
-    return SavedAnswer(outcome="completed", result=result, is_told=True)
+    return SavedAnswer(outcome="completed", result=result, is_told=ending == "well")
 
 
 def refusal_in(
@@ -281,8 +283,9 @@ def no_answer(asked: DelegatedTurn, actor: str) -> str | None:
         )
     if asked.ended:
         # A task cancelled or refused in the queue ends on the note saying so.
-        last = last_said(asked.messages)
-        return last.content if is_refusal_note(last) else None
+        if how_it_ended(asked.messages) != "refused":
+            return None
+        return last_said(asked.messages).content
     if task_name(asked.went_on):
         return (
             f"The next task was given in {actor}'s thread before this one had an "

@@ -34,7 +34,6 @@ from backend.copilot.expert_reach import (
 )
 from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
-from backend.copilot.markers import is_no_answer
 from backend.copilot.model import (
     CHAT_STATUS_IDLE,
     CHAT_STATUS_QUEUED,
@@ -48,6 +47,7 @@ from backend.copilot.sdk.session_waiter import (
     wait_for_session_result,
 )
 from backend.copilot.tools.models import WorkspaceFileInfoData
+from backend.copilot.turn_ending import has_no_answer, how_it_ended
 from backend.copilot.turn_queue import (
     cancel_queued_turn,
     queued_turn_refusal,
@@ -369,7 +369,7 @@ class GetSubSessionResultTool(BaseTool):
             stopped = sub if was_stopped(sub) else None
             outcome, result = (
                 ("failed", SessionResult())
-                if is_no_answer(sub.messages[-1])
+                if has_no_answer(how_it_ended(sub.messages))
                 else ("completed", terminal_result)
             )
         elif is_over:

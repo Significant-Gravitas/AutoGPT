@@ -82,7 +82,7 @@ from backend.copilot.local_context_probe import (
     compaction_target_for_window,
     probe_local_context_window,
 )
-from backend.copilot.markers import append_error_marker, note_broke_off
+from backend.copilot.markers import append_error_marker
 from backend.copilot.model import (
     ChatMessage,
     ChatSession,
@@ -233,6 +233,7 @@ from backend.copilot.transcript import (
     validate_transcript,
 )
 from backend.copilot.transcript_builder import TranscriptBuilder
+from backend.copilot.turn_ending import note_broke_off
 from backend.data.db_accessors import detached_context
 from backend.data.entitlement_limits import build_budget_ctx
 from backend.util import json as util_json

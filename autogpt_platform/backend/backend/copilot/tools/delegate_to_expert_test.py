@@ -27,7 +27,7 @@ from backend.copilot.gate.held import (
     HeldCall,
     _result_row,
 )
-from backend.copilot.markers import append_error_marker, note_broke_off
+from backend.copilot.markers import append_error_marker
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.sdk.session_waiter import SessionResult, TurnNotDispatched
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
@@ -37,6 +37,7 @@ from backend.copilot.tree import (
     derive_child_envelope,
     root_envelope,
 )
+from backend.copilot.turn_ending import note_broke_off
 from backend.copilot.turn_queue import TURN_CANCELLED, _refusal
 
 from . import delegate_to_expert, delegated_answer
@@ -1429,10 +1430,17 @@ class TestATaskIsAskedForByName:
             ),
             pytest.param(
                 "failed",
-                ["answer"],
+                ["finished"],
                 "completed",
                 "The first answer",
                 id="one that isn't in the chat failed",
+            ),
+            pytest.param(
+                "failed",
+                ["answer"],
+                "error",
+                "Bea failed.",
+                id="failed, and nothing says that the words are an answer",
             ),
             pytest.param(
                 "failed",
@@ -1494,6 +1502,9 @@ class TestATaskIsAskedForByName:
         parent, thread = await _delegate(mock_sessions)
         rows = {
             "answer": ChatMessage(role="assistant", content="The first answer"),
+            "finished": ChatMessage(
+                role="assistant", content="The first answer", duration_ms=60_000
+            ),
             "half": _half(),
             "card": _held("review-1"),
             "next": _task_from(parent, "t-2"),
@@ -1534,14 +1545,21 @@ class TestATaskIsAskedForByName:
         assert "Streamed" not in polled.model_dump_json()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("task_id", ["", "t-1"])
-    @pytest.mark.parametrize("after", ["nothing", "the user", "a turn that runs"])
+    @pytest.mark.parametrize(
+        "after, task_id",
+        [
+            ("nothing", ""),
+            ("nothing", "t-1"),
+            ("the user", ""),
+            ("the user", "t-1"),
+            # Without a name it waits for that turn.
+            ("a turn that runs", "t-1"),
+        ],
+    )
     async def test_half_an_answer_without_a_marker_is_not_given(
         self, after, task_id, roster, mock_turn, mock_sessions, monkeypatch
     ):
         """The chat's next turn began before the marker could be saved."""
-        if after == "a turn that runs" and not task_id:
-            pytest.skip("Without a name it waits for that turn.")
         parent, thread = await _delegate(mock_sessions)
         thread.messages = [_task_from(parent, "t-1"), _half()]
         if after == "the user":

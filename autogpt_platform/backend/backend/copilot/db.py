@@ -2051,6 +2051,7 @@ async def update_chat_message_stamps(
     llm_auth_provider: str | None = None,
     llm_credential_id: str | None = None,
     trace_id: str | None = None,
+    metadata: dict[str, Any] | None = None,
 ) -> bool:
     """Back-fill the execution stamps on an already-persisted message row.
 
@@ -2059,7 +2060,7 @@ async def update_chat_message_stamps(
     analytics columns survive in the DB. Same mechanism and authorization
     reasoning as ``update_chat_message_tool_calls``.
 
-    The route and the trace are written only when known. Passing None for
+    The route, the trace and the metadata are written only when known. Passing None for
     the route would blank a row that a previous stamp already got right,
     which is precisely the rewriting of history per-turn segments exist to
     prevent.
@@ -2074,6 +2075,8 @@ async def update_chat_message_stamps(
         data["llmCredentialId"] = llm_credential_id
     if trace_id is not None:
         data["traceId"] = trace_id
+    if metadata is not None:
+        data["metadata"] = SafeJson(metadata)
     result = await PrismaChatMessage.prisma().update(
         where={"sessionId_sequence": {"sessionId": session_id, "sequence": sequence}},
         data=data,
