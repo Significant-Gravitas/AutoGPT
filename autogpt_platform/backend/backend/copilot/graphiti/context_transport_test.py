@@ -39,7 +39,7 @@ _BUDGET = 0.3
 # Socket deadlines: where a refresh that ignored its budget would end, and a
 # client build on the loop would let go of it. The silent server's build is
 # waited out, so its deadline is the shorter one.
-_SILENT_DEADLINE = 3.0
+_SILENT_DEADLINE = 5.0
 _HELD_DEADLINE = 15.0
 # Far above the budget and any pause of a runner, far below _HELD_DEADLINE.
 _GAVE_UP_WITHIN = 7.0
@@ -64,8 +64,12 @@ def silent_falkordb(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     with _silent_server() as port:
         monkeypatch.setattr(graphiti_config, "falkordb_host", "127.0.0.1")
         monkeypatch.setattr(graphiti_config, "falkordb_port", port)
+        # The probe takes the shorter of the two.
         monkeypatch.setattr(
             graphiti_config, "falkordb_socket_connect_timeout", _SILENT_DEADLINE
+        )
+        monkeypatch.setattr(
+            graphiti_config, "falkordb_socket_timeout", _SILENT_DEADLINE
         )
         monkeypatch.setattr(graphiti_config, "context_refresh_timeout", _BUDGET)
         yield
@@ -194,6 +198,7 @@ async def test_a_slow_falkordb_reply_does_not_stall_the_loop_and_the_build_serve
     monkeypatch.setattr(
         graphiti_config, "falkordb_socket_connect_timeout", _HELD_DEADLINE
     )
+    monkeypatch.setattr(graphiti_config, "falkordb_socket_timeout", _HELD_DEADLINE)
     monkeypatch.setattr(graphiti_config, "context_refresh_timeout", _BUDGET)
     # The episode read goes through the proxied client; the fact search
     # would call the embedding API.
@@ -229,8 +234,8 @@ async def test_a_query_slower_than_the_budget_ends_the_read_at_the_budget_and_a_
     """No graph query is answered until the refresh has ended: it ends at its
     budget, with no block, not at the socket timeout. A write through the same
     kind of client the writers use (``open_driver``: forget, the dream, the
-    memory API routes) is answered 2.5 s late, after the 2 s reply timeout the
-    memory code used to have, and waits the reply out and completes."""
+    memory API routes) whose reply comes 2.5 s late waits it out and
+    completes: a short reply timeout must not end it."""
     _, scope = scope_graph
     delay = 2.5
     proxy = _HoldingProxy(

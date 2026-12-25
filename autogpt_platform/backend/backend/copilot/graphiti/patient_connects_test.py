@@ -32,14 +32,28 @@ def test_live_graph_fixtures_use_the_patient_connect_timeout() -> None:
 def test_live_tests_wait_for_falkordb_through_the_patient_fixture() -> None:
     """A test or fixture that asks only whether FalkorDB is there connects with
     production's 1-second limit, which a busy runner can miss."""
+    folder = Path(__file__).parent
     impatient = [
-        f"{path.name}:{node.lineno} {node.name}"
-        for path in sorted(Path(__file__).parent.glob("*_test.py"))
+        f"{path.relative_to(folder)}:{node.lineno}"
+        for path in sorted(folder.rglob("*_test.py"))
         for node in ast.walk(ast.parse(path.read_text()))
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-        and "falkordb_available" in {arg.arg for arg in node.args.args}
+        if "falkordb_available" in _fixtures_asked_for(node)
     ]
     assert not impatient, "take patient_connects instead: " + ", ".join(impatient)
+
+
+def _fixtures_asked_for(node: ast.AST) -> set[str]:
+    """What *node* requests: a function by its parameters, a ``usefixtures``
+    mark by name."""
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        return {arg.arg for arg in (*node.args.args, *node.args.kwonlyargs)}
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "usefixtures"
+    ):
+        return {str(arg.value) for arg in node.args if isinstance(arg, ast.Constant)}
+    return set()
 
 
 def test_patient_connects_sets_the_timeout_and_restores_it() -> None:
