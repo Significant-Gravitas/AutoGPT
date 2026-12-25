@@ -3317,16 +3317,19 @@ async def lock_library_entries(
     """The library entries *where* finds, held until *tx* ends and read once nobody
     else is changing them. Whatever writes or deletes several entries takes them here
     first: always in one order, so that no two of them wait for each other."""
-    entries = await LibraryAgent.prisma(tx).find_many(where=where)
-    if not entries:
+    ids = [entry.id for entry in await LibraryAgent.prisma(tx).find_many(where=where)]
+    if not ids:
         return []
     await query_raw_with_schema(
         'SELECT 1 FROM {schema_prefix}"LibraryAgent" WHERE "id" = ANY($1::text[]) '
         'ORDER BY "id" FOR UPDATE',
-        [entry.id for entry in entries],
+        ids,
         client=tx,
     )
-    return await LibraryAgent.prisma(tx).find_many(where=where)
+    # While this waited, one may have stopped matching, and one not held started to.
+    return await LibraryAgent.prisma(tx).find_many(
+        where={"AND": [where, {"id": {"in": ids}}]}
+    )
 
 
 def nearest_entry(

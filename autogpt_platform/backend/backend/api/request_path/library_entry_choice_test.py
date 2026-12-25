@@ -22,7 +22,12 @@ from backend.api.external.v2.tenancy import TenantContext
 from backend.api.features.graph_executions.review import service as review_service
 from backend.api.features.library import db as library_db
 from backend.api.features.library._get_many import get_library_agents_by_ids
-from backend.api.request_path.conftest import Account, Accounts
+from backend.api.request_path.conftest import (
+    LOCK_HOLD,
+    LOCK_WAIT,
+    Account,
+    Accounts,
+)
 from backend.blocks.io import AgentInputBlock
 from backend.blocks.time_blocks import GetCurrentTimeBlock
 from backend.copilot import tools
@@ -30,7 +35,10 @@ from backend.copilot.model import create_chat_session, get_or_create_builder_ses
 from backend.copilot.tools import run_agent
 from backend.copilot.tools.utils import get_or_create_library_agent
 from backend.data import graph as graph_db
-from backend.data.checked_writes_test_support import lock_held
+from backend.data.checked_writes_test_support import (
+    lock_held,
+    sessions_waiting_behind,
+)
 from backend.data.db import prisma
 from backend.data.execution import GraphExecutionEntry
 from backend.data.org_credit import OrgCreditModel
@@ -353,25 +361,26 @@ async def test_two_saves_go_one_after_the_other(
     the entries by id, so that neither holds one the other took first."""
     _, entries = await _two_versions(accounts, scene, newer_first=True)
     earlier, last = entries
-    async with lock_held(_SET, last, '{"builder_chat_session_id": "first"}') as first:
-        saves = [
-            asyncio.create_task(
-                library_db.save_graph_settings(
+    saves: list[asyncio.Task] = []
+    try:
+        async with prisma.tx(timeout=LOCK_HOLD) as first:
+            await first.execute_raw(_SET, last, '{"builder_chat_session_id": "first"}')
+            for entry, asks in zip(entries, (True, False)):
+                save = library_db.save_graph_settings(
                     entry,
                     scene.ben.user_id,
                     graph_db.GraphSettings(human_in_the_loop_safe_mode=asks),
                 )
-            )
-            for entry, asks in zip(entries, (True, False))
-        ]
-        try:
-            await first.waiting(2)
-            free = await prisma.query_raw(f"{_HOLD} SKIP LOCKED", earlier)
+                saves.append(asyncio.create_task(save))
+            async with asyncio.timeout(LOCK_WAIT):
+                while await sessions_waiting_behind(first) < 2:
+                    await asyncio.sleep(0.05)
+            # Asked here: this one and the two saves have every connection CI gives.
+            free = await first.query_raw(f"{_HOLD} SKIP LOCKED", earlier)
             assert not free, "a save waits for the later entry without the earlier one"
-            await first.let_go(waiters=2)
-            await asyncio.gather(*saves)
-        finally:
-            await cancel_left_running(*saves)
+        await asyncio.gather(*saves)
+    finally:
+        await cancel_left_running(*saves)
 
     stored = dict(zip(entries, await _stored(entries)))
     assert stored[last].builder_chat_session_id == "first"
@@ -493,6 +502,33 @@ async def test_a_save_and_another_change_of_the_entries_never_block_each_other(
         assert not left
 
 
+async def test_only_entries_that_are_held_and_still_match_come_back(
+    scene: Scene,
+) -> None:
+    """While they are waited for, one is deleted and another is restored."""
+    stays, goes, comes = entries = [
+        await _add(scene, "ben"),
+        await _add(scene, "ann"),
+        await _add(scene, "team"),
+    ]
+    await prisma.libraryagent.update(where={"id": comes}, data={"isDeleted": True})
+
+    async def held_entries() -> list[str]:
+        async with prisma.tx() as tx:
+            held = await graph_db.lock_library_entries(
+                tx, {"id": {"in": entries}, "isDeleted": False}
+            )
+            return [entry.id for entry in held]
+
+    async with lock_held(_DELETE_ONLY, entries, goes) as change:
+        taking = asyncio.create_task(held_entries())
+        try:
+            await change.let_go(waiters=1)
+            assert await taking == [stays]
+        finally:
+            await cancel_left_running(taking)
+
+
 async def test_an_entry_moving_elsewhere_takes_the_one_it_replaces_there_in_order(
     accounts: Accounts, scene: Scene, no_embedding: None
 ) -> None:
@@ -588,6 +624,9 @@ async def _two_versions(
 
 
 _HOLD = 'SELECT 1 FROM "LibraryAgent" WHERE "id" = $1 FOR UPDATE'
+_DELETE_ONLY = (
+    'UPDATE "LibraryAgent" SET "isDeleted" = ("id" = $2) WHERE "id" = ANY($1::text[])'
+)
 _SET = 'UPDATE "LibraryAgent" SET "settings" = $2::jsonb WHERE "id" = $1'
 
 
