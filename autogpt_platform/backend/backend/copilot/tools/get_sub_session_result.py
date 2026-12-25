@@ -92,16 +92,18 @@ _PROGRESS_MESSAGE_LIMIT = 5
 _PROGRESS_CONTENT_PREVIEW_CHARS = 400
 
 
-def _seconds_asked_for(*waits: int | str | None) -> int:
-    """The first of *waits* that reads as a number, or 60: a model may send one
-    as text ("25")."""
+def _seconds_to_wait(*waits: Any) -> int:
+    """The first of *waits* that reads as a number, kept within the limits, or
+    60. A model may send one as text ("25"), or something that is no number."""
     for wait in waits:
-        if wait is None:
-            continue
-        try:
-            return int(float(wait))
-        except (ValueError, OverflowError):
-            continue
+        if isinstance(wait, str):
+            try:
+                wait = float(wait)
+            except ValueError:
+                continue
+        is_number = isinstance(wait, (int, float)) and wait == wait  # not NaN
+        if is_number:
+            return int(max(0, min(wait, MAX_SUB_SESSION_WAIT_SECONDS)))
     return 60
 
 
@@ -190,11 +192,6 @@ class GetSubSessionResultTool(BaseTool):
         include_progress: bool = False,
         **kwargs,
     ) -> ToolResponseBase:
-        # The tools that start a sub-session call this argument
-        # ``wait_for_result``. A caller reusing that name used to have it
-        # swallowed by ``**kwargs``, silently waiting the 60s default instead
-        # of the time it asked for.
-        wait_seconds = _seconds_asked_for(wait_if_running, wait_for_result)
         # The description accepts the name run_sub_session returns the id under.
         inner_session_id = (sub_session_id or "").strip() or (
             sub_autopilot_session_id or ""
@@ -280,7 +277,11 @@ class GetSubSessionResultTool(BaseTool):
         # data while the new turn is mid-flight (sentry r3105409601).
         # Only short-circuit when there's no active turn AND the last
         # persisted message already looks terminal.
-        effective_wait = max(0, min(wait_seconds, MAX_SUB_SESSION_WAIT_SECONDS))
+        # The tools that start a sub-session call this argument
+        # ``wait_for_result``. A caller reusing that name used to have it
+        # swallowed by ``**kwargs``, silently waiting the 60s default instead
+        # of the time it asked for.
+        effective_wait = _seconds_to_wait(wait_if_running, wait_for_result)
         registry_session = await stream_registry.get_session(inner_session_id)
         turn_in_flight = registry_session is not None and (
             getattr(registry_session, "status", "") == "running"

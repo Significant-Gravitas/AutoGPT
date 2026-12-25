@@ -117,6 +117,7 @@ async def test_include_progress_leaves_the_next_step_to_the_wake_guidance(
     message = response.message or ""
     assert ("this chat is woken" in message) == woken
     assert ("Nothing wakes this chat" in message) == (not woken)
+    assert ("keep polling" in message) == (not woken)
     assert "Call again" not in message
 
 

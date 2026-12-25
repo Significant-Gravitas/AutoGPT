@@ -868,7 +868,14 @@ class TestGetSubSessionResult:
             ({"wait_if_running": "0", "wait_for_result": "25"}, 0),
             ({"wait_for_result": "a minute"}, 60),
             ({"wait_for_result": ""}, 60),
-            ({"wait_for_result": "inf"}, 60),
+            ({"wait_for_result": "nan"}, 60),
+            ({"wait_if_running": [], "wait_for_result": 25}, 25),
+            ({"wait_if_running": {"seconds": 5}}, 60),
+            # Too large for a float, or for the limits.
+            ({"wait_if_running": 10**400}, None),
+            ({"wait_if_running": -(10**400)}, 0),
+            ({"wait_if_running": "1e400"}, None),
+            ({"wait_if_running": "-1e400"}, 0),
             ({"wait_for_result": MAX_SUB_SESSION_WAIT_SECONDS + 999}, None),
         ],
     )
@@ -1635,11 +1642,13 @@ class TestGetSubSessionResult:
         assert turn_queue.TURN_CANCELLED not in (r.message or "")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("wait", [{}, {"wait_if_running": []}])
     async def test_cancel_publishes_cancel_event(
-        self, monkeypatch, mock_queue, mock_waiter
+        self, monkeypatch, mock_queue, mock_waiter, wait
     ):
         """cancel=true fans out a CancelCoPilotEvent and returns 'cancelled'
-        without waiting for the sub to finish (the worker will finalise)."""
+        without waiting for the sub to finish (the worker will finalise). A wait
+        it can't read doesn't stand in the way."""
         sub = MagicMock(
             user_id="alice",
             organization_id=None,
@@ -1662,6 +1671,7 @@ class TestGetSubSessionResult:
             session=_session("alice"),
             sub_session_id="inner-5",
             cancel=True,
+            **wait,
         )
         assert isinstance(r, SubSessionStatusResponse)
         assert r.status == "cancelled"
