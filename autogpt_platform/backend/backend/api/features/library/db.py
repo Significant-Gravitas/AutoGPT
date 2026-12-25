@@ -746,7 +746,7 @@ async def get_library_agent_id_by_graph_id(
 ) -> str | None:
     """Id-only lookup for building deep links (e.g. the expert run post) —
     no relation includes, no schedule info, unlike the full getter below."""
-    agent = await prisma.models.LibraryAgent.prisma().find_first(
+    entries = await prisma.models.LibraryAgent.prisma().find_many(
         where={
             "agentGraphId": graph_id,
             # The user's own entry, or their team's or organization's one
@@ -757,6 +757,7 @@ async def get_library_agent_id_by_graph_id(
             "isDeleted": False,
         },
     )
+    agent = _nearest_entry(entries, user_id)
     return agent.id if agent else None
 
 
@@ -869,8 +870,9 @@ async def get_library_agent_refs_by_graph_ids(
     One newest ref is returned per exact graph and tenant scope. The same
     marketplace graph can legitimately be installed into several teams.
     ``@@unique([userId, agentGraphId, agentGraphVersion])`` allows several
-    rows per graph, so exactly one ref per graph is returned — the newest
-    version — instead of whichever row the DB happened to return last.
+    rows per graph, so exactly one ref per graph is returned — the nearest
+    entry (`_nearest_entry`), of several alike the newest version — instead of
+    whichever row the DB happened to return last.
 
     With ``include_deleted`` a graph whose every library row was removed
     still resolves to its last name, marked ``is_deleted``; a live row
@@ -901,6 +903,8 @@ async def get_library_agent_refs_by_graph_ids(
         where=where,
         order=[{"isDeleted": "desc"}, {"agentGraphVersion": "asc"}],
     )
+    # The last one for a graph wins: a live one, then the nearest, then the newest.
+    agents.sort(key=lambda agent: (not agent.isDeleted, -_distance(agent, user_id)))
     newest_by_scope = {
         (agent.agentGraphId, agent.organizationId, agent.teamId): (
             library_model.LibraryAgentRef(
@@ -918,6 +922,21 @@ async def get_library_agent_refs_by_graph_ids(
     return list(newest_by_scope.values())
 
 
+def _distance(entry: prisma.models.LibraryAgent, user_id: str) -> int:
+    if entry.userId == user_id:
+        return 0
+    return 1 if ownership.is_shared(entry.ownerType) else 2
+
+
+def _nearest_entry(
+    entries: list[prisma.models.LibraryAgent], user_id: str
+) -> prisma.models.LibraryAgent | None:
+    """Which of several entries for one workflow is meant: the user's own, else the
+    one its team or organization keeps, else a teammate's, which the user may see
+    and copy. Of several alike, the first."""
+    return min(entries, key=lambda entry: _distance(entry, user_id), default=None)
+
+
 async def get_library_agent_by_graph_id(
     user_id: str,
     graph_id: str,
@@ -927,7 +946,16 @@ async def get_library_agent_by_graph_id(
     team_id_restriction: str | None = None,
     include_granted: bool = False,
     exact_scope: bool = False,
+    leave_out_teammates: bool = False,
 ) -> library_model.LibraryAgent | None:
+    """The library entry for the workflow, the nearest one when several are in the
+    organization and team (`_nearest_entry`).
+
+    Args:
+        leave_out_teammates: Never answer with a teammate's own entry: for a
+            caller that runs the workflow, which nobody does through another
+            person's entry.
+    """
     resolved_via_grant = False
     granted_graph: prisma.models.AgentGraph | None = None
     filter: prisma.types.LibraryAgentWhereInput = {
@@ -956,10 +984,11 @@ async def get_library_agent_by_graph_id(
         filter["isArchived"] = False
     if graph_version is not None:
         filter["agentGraphVersion"] = graph_version
+    if leave_out_teammates:
+        filter["OR"] = [{"userId": user_id}, {"userId": None}]
 
-    agent = await prisma.models.LibraryAgent.prisma().find_first(
-        where=filter,
-        include=library_agent_include(user_id, include_executions=False),
+    agent = _nearest_entry(
+        await prisma.models.LibraryAgent.prisma().find_many(where=filter), user_id
     )
     if not agent and include_granted and organization_id is not None:
         grants = await resolve_graph_grants(

@@ -108,12 +108,14 @@ async def test_a_library_agents_sub_graphs_and_schedule_are_read_side_by_side() 
     meeting = Rendezvous(2)
     row = SimpleNamespace(
         id="ua1",
+        userId=USER_ID,
         agentGraphId="g1",
         organizationId=None,
         teamId=None,
         AgentGraph=SimpleNamespace(id="g1"),
     )
     agents = MagicMock()
+    agents.find_many = AsyncMock(return_value=[row])
     agents.find_first = AsyncMock(return_value=row)
     from_db = MagicMock(return_value="library agent")
     with (
