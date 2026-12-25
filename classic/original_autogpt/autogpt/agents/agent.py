@@ -45,6 +45,7 @@ from forge.components.todo import TodoComponent
 from forge.components.user_interaction import UserInteractionComponent
 from forge.components.watchdog import WatchdogComponent
 from forge.components.web import WebPlaywrightComponent, WebSearchComponent
+from forge.components.web.playwright_browser import WebPlaywrightConfiguration
 from forge.file_storage.base import FileStorage
 from forge.llm.prompting.schema import ChatPrompt
 from forge.llm.prompting.utils import dump_prompt
@@ -106,6 +107,11 @@ if TYPE_CHECKING:
     from autogpt.app.config import AppConfig
 
 logger = logging.getLogger(__name__)
+
+EXPLAIN_BRIEFLY = (
+    'Fields such as "thoughts" and "reasoning" are a short explanation of your action '
+    "for the user. Do not write out your internal reasoning in them."
+)
 
 
 class AgentConfiguration(BaseAgentConfiguration):
@@ -199,6 +205,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         self.web_browser = WebPlaywrightComponent(
             llm_provider,
             app_config.app_data_dir,
+            WebPlaywrightConfiguration(llm_name=app_config.fast_llm),
         )
         self.context = ContextComponent(self.file_manager.workspace, settings.context)
         self.todo = TodoComponent(
@@ -280,6 +287,8 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         directives.resources += resources
         directives.constraints += constraints
         directives.best_practices += best_practices
+        if self.llm.keeps_reasoning_private:
+            directives.constraints.append(EXPLAIN_BRIEFLY)
 
         # Get commands
         self.commands = await self.run_pipeline(CommandProvider.get_commands)
@@ -392,10 +401,12 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
                 if not perm_result.allowed:
                     # Permission denied - register as feedback so the agent
                     # knows to try a different approach instead of looping
+                    allowed = ", ".join(self.permission_manager.get_allowed_commands())
                     feedback = (
                         perm_result.feedback
                         or f"Permission denied for command '{tool.name}'. "
-                        "Try a different approach."
+                        "Try a different approach. These commands are on the allow "
+                        f"list: {allowed or 'none'}."
                     )
                     return await self.do_not_execute(proposal, feedback)
                 # Permission granted - save feedback if any
@@ -427,7 +438,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
                 "Do not execute these commands again with the same arguments."
             )
 
-        # Notify ReWOO strategy of execution result for variable tracking
+        # Notify strategies that follow a plan of the execution result
         # This allows ReWOO to record results and substitute variables in later steps
         record_result = getattr(self.prompt_strategy, "record_execution_result", None)
         plan = getattr(self.prompt_strategy, "current_plan", None)
@@ -444,7 +455,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
                     error=error_msg,
                 )
                 logger.debug(
-                    f"ReWOO: Recorded result for {step.variable_name}, "
+                    f"Recorded result for {step.variable_name}, "
                     f"step {plan.current_step_index + 1}/{len(plan.steps)}"
                 )
 
@@ -463,6 +474,11 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         self, denied_proposal: ActionProposal, user_feedback: str
     ) -> ActionResult:
         result = ActionInterruptedByHuman(feedback=user_feedback)
+
+        # Strategies that follow a plan need to know that this step did not happen
+        record_denied_step = getattr(self.prompt_strategy, "record_denied_step", None)
+        if record_denied_step is not None:
+            record_denied_step(user_feedback)
 
         await self.run_pipeline(AfterExecute.after_execute, result)
 
@@ -618,6 +634,11 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
             return ReflexionPromptStrategy(ref_config, logger)
 
         elif strategy_name == "tree_of_thoughts":
+            if self.llm.keeps_reasoning_private:
+                logger.warning(
+                    f"{self.llm.name} refuses the prompts of tree_of_thoughts, because "
+                    "they ask for its reasoning. Use another strategy."
+                )
             tot_config = TreeOfThoughtsPromptStrategy.default_configuration.model_copy(
                 deep=True
             )

@@ -15,6 +15,7 @@ from backend.api.features.onboarding_dump.interview import (
     typed_message_accepted,
 )
 from backend.copilot import stream_registry
+from backend.copilot.chats.team_expert import takes_mode
 from backend.copilot.config import ChatConfig, CopilotLLMModel
 from backend.copilot.db import chat_message_has_assistant_reply
 from backend.copilot.limit_tracking import track_limit_exceeded
@@ -118,6 +119,8 @@ async def apply_autopilot_mode(
 ) -> None:
     """Persist a changed mode before the turn is scheduled, so the turn runs on it."""
     if mode is None or mode == session.metadata.autopilot_mode:
+        return
+    if not await takes_mode(session, user_id, mode):
         return
     if not await is_feature_enabled(Flag.COPILOT_AUTO_MODE, user_id, default=False):
         return

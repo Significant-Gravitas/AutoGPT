@@ -179,6 +179,31 @@ describe("IntegrationSetupWizardPage", () => {
     },
   );
 
+  test("asks the person to have started a verified web client's request themselves", async () => {
+    openWith({
+      providers: btoa(JSON.stringify([{ provider: "github" }])),
+      redirect_uri: "https://claude.ai/api/mcp/auth_callback",
+    });
+    server.use(
+      getGetOauthGetOauthAppInfoMockHandler200({
+        name: "Claude",
+        scopes: ["IDENTITY"],
+        self_registered: true,
+        client_host: "claude.ai",
+        verified: true,
+      }),
+    );
+
+    render(<IntegrationSetupWizardPage />);
+
+    expect(
+      await screen.findByText(
+        "Only continue if you just started this from Claude (claude.ai). If someone sent you this link, choose Cancel.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   test.each([
     { redirect: "http://localhost:3118/callback" },
     { redirect: "https://localhost:3118/callback" },

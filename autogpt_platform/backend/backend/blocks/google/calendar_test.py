@@ -6,6 +6,7 @@ from backend.blocks.google._auth import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
 from backend.blocks.google.calendar import (
     GoogleCalendarCreateEventBlock,
     GoogleCalendarReadEventsBlock,
+    _user_zone,
 )
 from backend.data.execution import ExecutionContext
 
@@ -282,3 +283,8 @@ def test_create_event_default_start_has_a_time_zone():
         {"credentials": TEST_CREDENTIALS_INPUT, "event_title": "Planning"}
     ).timing
     assert timing.start_datetime.tzinfo is not None
+
+
+@pytest.mark.parametrize("stored", ["not-set", "America", "x" * 300])
+def test_a_stored_zone_that_is_not_one_reads_as_utc(stored: str):
+    assert _user_zone(stored).key == "UTC"

@@ -24,6 +24,7 @@
   "cancel_queued_background_followup": "cancel_queued_background_followup",
   "check_approval": "check_approval",
   "check_private_expert": "check_private_expert",
+  "check_team_expert": "check_team_expert",
   "checkpoint_review_usage": "checkpoint_review_usage",
   "claim_approved_review": "claim_approved_review",
   "claim_background_turn": "claim_background_turn",
@@ -403,6 +404,9 @@
   "sync_guild_presence": "sync_guild_presence",
   "sync_subscription_from_stripe": "sync_subscription_from_stripe",
   "team_expert_actor": "team_expert_actor",
+  "team_expert_autopilot_mode": "team_expert_autopilot_mode",
+  "team_expert_connection_ids": "team_expert_connection_ids",
+  "team_expert_of_chat": "team_expert_of_chat",
   "unified_hybrid_search": "unified_hybrid_search",
   "update_briefing_content": "update_briefing_content",
   "update_chat_message_stamps": "update_chat_message_stamps",
@@ -670,6 +674,13 @@
    "returns": "backend.data.human_review.ReviewResult | None"
   },
   "check_private_expert": {
+   "params": [
+    "user_id: str",
+    "expert_id: str"
+   ],
+   "returns": "backend.api.features.experts.models.CheckedExpert"
+  },
+  "check_team_expert": {
    "params": [
     "user_id: str",
     "expert_id: str"
@@ -1898,7 +1909,9 @@
     "organization_id: str | None = None",
     "team_id_restriction: str | None = None",
     "include_granted: bool = False",
-    "exact_scope: bool = False"
+    "exact_scope: bool = False",
+    "leave_out_teammates: bool = False",
+    "owner_of_version: int | None = None"
    ],
    "returns": "backend.api.features.library.model.LibraryAgent | None"
   },
@@ -2370,7 +2383,8 @@
     "experts_only: bool = False",
     "pinned_first: bool = True",
     "pinned: bool | None = None",
-    "experts_elsewhere: dict[str, str | None] | None = None"
+    "experts_elsewhere: dict[str, str | None] | None = None",
+    "without_team_experts: bool = False"
    ],
    "returns": "list[backend.copilot.model.ChatSessionInfo]"
   },
@@ -3082,7 +3096,8 @@
     "include_internal: bool = True",
     "created_after: datetime.datetime | None = None",
     "created_before: datetime.datetime | None = None",
-    "with_team_ids: list[str] | None = None"
+    "with_team_ids: list[str] | None = None",
+    "file_ids: list[str] | None = None"
    ],
    "returns": "list[backend.data.workspace.WorkspaceFile]"
   },
@@ -3871,6 +3886,26 @@
    ],
    "returns": "backend.integrations.credential_scope.TeamExpertActor"
   },
+  "team_expert_autopilot_mode": {
+   "params": [
+    "user_id: str",
+    "expert_id: str"
+   ],
+   "returns": "Literal['ask_first', 'auto', 'unsupervised'] | None"
+  },
+  "team_expert_connection_ids": {
+   "params": [
+    "user_id: str",
+    "expert_id: str"
+   ],
+   "returns": "list[str]"
+  },
+  "team_expert_of_chat": {
+   "params": [
+    "session_id: str"
+   ],
+   "returns": "backend.data.team_expert_connections.ChatTeamExpert | None"
+  },
   "unified_hybrid_search": {
    "params": [
     "query: str",
@@ -3913,7 +3948,8 @@
     "routing_source: str | None",
     "llm_auth_provider: str | None = None",
     "llm_credential_id: str | None = None",
-    "trace_id: str | None = None"
+    "trace_id: str | None = None",
+    "add_metadata: dict[str, typing.Any] | None = None"
    ],
    "returns": "bool"
   },
@@ -3944,7 +3980,8 @@
    "params": [
     "session_id: str",
     "user_id: str",
-    "mode: str"
+    "mode: str",
+    "before: str | None = None"
    ],
    "returns": "bool"
   },
