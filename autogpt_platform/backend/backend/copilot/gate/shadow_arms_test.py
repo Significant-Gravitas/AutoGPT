@@ -279,6 +279,8 @@ async def test_by_default_only_the_tuned_judge_runs(capture, judges, mocker):
 
     assert set(_recorded(capture)) == {"tuned"}
     assert [judge.await_count for judge in judges] == [1, 0]
+    # Any smaller share of Sonnet's could miss this one chat.
+    assert rates == {"tuned": 1.0}
 
 
 def test_each_judges_chats_are_a_share_of_the_shadows(mocker):
