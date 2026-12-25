@@ -1,5 +1,4 @@
 # pyright: reportMissingImports=false
-import string
 import unittest
 
 import password_generator
@@ -21,7 +20,8 @@ class TestPasswordGenerator(unittest.TestCase):
         password = password_generator.generate_password()
         self.assertTrue(any(c.isalpha() for c in password))
         self.assertTrue(any(c.isdigit() for c in password))
-        self.assertTrue(any(c in string.punctuation for c in password))
+        # A symbol is anything but a letter, a digit or a space, not only ASCII.
+        self.assertTrue(any(not c.isalnum() and not c.isspace() for c in password))
 
 
 if __name__ == "__main__":
