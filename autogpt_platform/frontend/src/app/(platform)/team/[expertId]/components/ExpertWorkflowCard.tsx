@@ -15,7 +15,7 @@ import { useState } from "react";
 import { ExpertCover } from "../../components/ExpertTeamCard/components/ExpertCover";
 import { ExpertWorkflowActions } from "./ExpertWorkflowActions";
 import { ExpertWorkflowRunButton } from "./ExpertWorkflowRunButton";
-import { NOT_IN_LIBRARY, useExpertWorkflowCard } from "./useExpertWorkflowCard";
+import { NOT_LOADED, useExpertWorkflowCard } from "./useExpertWorkflowCard";
 import { WorkflowChain } from "./WorkflowChain";
 import { WorkflowCredentialStack } from "./WorkflowCredentialStack";
 
@@ -156,7 +156,7 @@ export function ExpertWorkflowCard({
           </div>
         ) : isLibraryLoaded ? (
           <Text variant="small" tone="muted" className="mt-3">
-            {NOT_IN_LIBRARY}
+            {NOT_LOADED}
           </Text>
         ) : null}
       </div>

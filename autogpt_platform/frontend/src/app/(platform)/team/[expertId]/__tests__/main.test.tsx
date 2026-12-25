@@ -16,6 +16,7 @@ import {
   getUpdateExpertBudgetMockHandler,
   getResetExpertBudgetWindowMockHandler,
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
+import { getGetV2GetLibraryAgentsByIdsQueryKey } from "@/app/api/__generated__/endpoints/library/library";
 import {
   getGetV2GetLibraryAgentsByIdsMockHandler200,
   getGetV2ListLibraryAgentsMockHandler200,
@@ -65,6 +66,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import { format, subDays } from "date-fns";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { heldRead } from "@/app/(platform)/copilot/components/ApprovalQueue/__tests__/fixtures";
@@ -484,9 +486,9 @@ describe("ExpertDetailPage", () => {
     expect(await screen.findByRole("dialog")).toBeDefined();
   });
 
-  test("says why a workflow that isn't in the library has no Run button", async () => {
+  test("says why a workflow the library didn't give has no Run button", async () => {
     const user = userEvent.setup();
-    const reason = /couldn't find this workflow in your library/;
+    const reason = /couldn't load this workflow from your library/;
     let answer = () => {};
     const held = new Promise<void>((resolve) => {
       answer = resolve;
@@ -499,11 +501,14 @@ describe("ExpertDetailPage", () => {
     );
     render(<ExpertDetailPage />);
 
-    await openTab("Workflows");
-    expect(screen.getAllByTestId("expert-workflow-row")).toHaveLength(2);
-    expect(screen.queryByText(reason)).toBeNull();
+    try {
+      await openTab("Workflows");
+      expect(screen.getAllByTestId("expert-workflow-row")).toHaveLength(2);
+      expect(screen.queryByText(reason)).toBeNull();
+    } finally {
+      answer();
+    }
 
-    answer();
     for (const view of ["List view", "Grid view"]) {
       await user.click(screen.getByRole("button", { name: view }));
       expect(await screen.findAllByText(reason)).toHaveLength(1);
@@ -516,19 +521,30 @@ describe("ExpertDetailPage", () => {
   });
 
   test("gives no reason when the library couldn't be read", async () => {
-    let asked = 0;
+    const user = userEvent.setup();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const key = getGetV2GetLibraryAgentsByIdsQueryKey({
+      ids: ["lib-1", "lib-2"],
+    });
     server.use(
-      http.get("*/api/library/agents/batch", () => {
-        asked += 1;
-        return new HttpResponse(null, { status: 403 });
-      }),
+      http.get(
+        "*/api/library/agents/batch",
+        () => new HttpResponse(null, { status: 403 }),
+      ),
     );
-    render(<ExpertDetailPage />);
+    render(<ExpertDetailPage />, { queryClient });
 
     await openTab("Workflows");
-    await waitFor(() => expect(asked).toBeGreaterThan(0));
-    expect(screen.getAllByTestId("expert-workflow-row")).toHaveLength(2);
-    expect(screen.queryByText(/couldn't find this workflow/)).toBeNull();
+    await waitFor(() =>
+      expect(queryClient.getQueryState(key)?.status).toBe("error"),
+    );
+    for (const view of ["Grid view", "List view"]) {
+      await user.click(screen.getByRole("button", { name: view }));
+      expect(screen.getAllByTestId("expert-workflow-row")).toHaveLength(2);
+      expect(screen.queryByText(/couldn't load this workflow/)).toBeNull();
+    }
   });
 
   test("removes a workflow from the expert after confirming", async () => {

@@ -11,8 +11,8 @@ import { useRouter } from "next/navigation";
 import { workflowNeedsSetup } from "../../helpers";
 import { getWorkflowCredentialProviders } from "./WorkflowCredentialStack";
 
-export const NOT_IN_LIBRARY =
-  "We couldn't find this workflow in your library here, so you can't run it.";
+export const NOT_LOADED =
+  "We couldn't load this workflow from your library, so you can't run it from here.";
 
 const STATUS = {
   "needs-setup": {

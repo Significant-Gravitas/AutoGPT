@@ -10,7 +10,7 @@ import { Activity01Icon } from "@hugeicons/core-free-icons";
 import NextLink from "next/link";
 import { ExpertWorkflowActions } from "./ExpertWorkflowActions";
 import { ExpertWorkflowRunButton } from "./ExpertWorkflowRunButton";
-import { NOT_IN_LIBRARY, useExpertWorkflowCard } from "./useExpertWorkflowCard";
+import { NOT_LOADED, useExpertWorkflowCard } from "./useExpertWorkflowCard";
 import { WorkflowCredentialStack } from "./WorkflowCredentialStack";
 
 interface Props {
@@ -111,7 +111,7 @@ export function ExpertWorkflowListItem({
         ) : null}
         {isLibraryLoaded && !libraryAgent ? (
           <Text variant="small" tone="muted" className="mt-1">
-            {NOT_IN_LIBRARY}
+            {NOT_LOADED}
           </Text>
         ) : null}
       </div>
