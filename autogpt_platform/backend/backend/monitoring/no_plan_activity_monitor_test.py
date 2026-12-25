@@ -219,6 +219,23 @@ async def test_an_account_is_listed_with_the_requests_it_made_without_a_plan(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_requests_made_before_a_plan_ended_are_not_listed(account, clock, alerts):
+    lapsed = await account(PAYING)
+    await _requests(lapsed, internal=600)
+    await User.prisma().update(where={"id": lapsed}, data={"subscriptionTier": NO_PLAN})
+    # As above: these requests come after the plan read has expired.
+    api_activity._is_paywalled.cache_delete(lapsed)
+    await _requests(lapsed, internal=400, external=100)
+
+    clock.at(0, day_offset=1)
+    await monitor.report_no_plan_api_activity()
+
+    alerts.assert_called_once()
+    message = alerts.call_args.args[0]
+    assert f"`{lapsed}`: 500 requests (400 internal, 100 external)" in message
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_sends_nothing_when_nothing_crosses_a_threshold(account, clock, alerts):
     below = await account(NO_PLAN)
     pair = [await account(NO_PLAN) for _ in range(2)]
