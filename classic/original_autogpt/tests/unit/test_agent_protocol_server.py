@@ -248,11 +248,14 @@ async def test_input_after_a_failed_step_reaches_the_agent(
         monkeypatch,
         command("append_to_file", filename="log.txt", contents="x"),
         MODEL_IS_DOWN,
+        MODEL_IS_DOWN,
         command("finish", reason=""),
     )
 
-    await take_steps(server, "", "Use another file next time")
+    await take_steps(server, "", "Use another file next time", "")
 
-    assert "Use another file next time" in prompts[-1]
-    # It is no reason to report that the command was interrupted: it did run
-    assert "Content appended to log.txt successfully" in prompts[-1]
+    # The model gets it twice, because it was down the first time
+    for prompt in prompts[-2:]:
+        assert "Use another file next time" in prompt
+        # It is no reason to report that the command was interrupted: it did run
+        assert "Content appended to log.txt successfully" in prompt

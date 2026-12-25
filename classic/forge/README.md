@@ -117,6 +117,8 @@ Special tokens:
 - `**` - Matches anything, including `/`
 - `*` - Matches any characters except `/`. `finish(*)` allows any reason.
 
+Listing a folder includes its subfolders, also those that `list_folder` is denied for. To hide their names, deny listing the folder that they are in as well.
+
 ## Tutorials
 
 The [tutorial series](https://aiedge.medium.com/autogpt-forge-e3de53cc58ec) guides you through building a custom agent:

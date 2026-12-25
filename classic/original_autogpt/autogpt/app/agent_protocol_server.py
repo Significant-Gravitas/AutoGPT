@@ -276,13 +276,13 @@ class AgentProtocolServer:
             else:
                 assert user_input
                 tool_result = await agent.do_not_execute(last_proposal, user_input)
-
-            # Save what became of the proposal before anything else can fail. The next
-            # request would find it still open otherwise, and carry it out (again).
-            await agent.file_manager.save_state()
         elif user_input:
             # The previous step failed, so there is no proposal that this responds to
             agent.event_history.append_user_feedback(user_input)
+
+        # Save this before anything else can fail. Otherwise, the next request would find
+        # the proposal still open, and carry it out (again).
+        await agent.file_manager.save_state()
 
         # Report the result of the previously proposed action
         output = ""
