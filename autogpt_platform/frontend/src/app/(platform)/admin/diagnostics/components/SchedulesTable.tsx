@@ -199,15 +199,15 @@ export function SchedulesTable({
 
   return (
     <>
-      <Card>
+      <Card className="min-w-0">
         <TabsLine
           value={activeTab}
           onValueChange={(v) => setActiveTab(v as "all" | "orphaned")}
         >
-          <CardHeader>
-            <div className="flex items-center justify-between">
+          <CardHeader className="min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <CardTitle>Schedules</CardTitle>
-              <div className="flex gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 {activeTab === "orphaned" && schedules.length > 0 && (
                   <Button
                     variant="destructive"
@@ -248,21 +248,23 @@ export function SchedulesTable({
               </div>
             </div>
 
-            {/* oxlint-disable-next-line design-system/no-restyle -- TabsLineList has no inset variant; a padded wrapper would shorten its underline (src/components is P9's) */}
-            <TabsLineList className="px-6">
-              <TabsLineTrigger value="all">
-                All Schedules
-                {diagnosticsData && ` (${diagnosticsData.user_schedules})`}
-              </TabsLineTrigger>
-              <TabsLineTrigger value="orphaned">
-                Orphaned
-                {diagnosticsData && ` (${diagnosticsData.total_orphaned})`}
-              </TabsLineTrigger>
-            </TabsLineList>
+            <div className="min-w-0 overflow-x-auto">
+              {/* oxlint-disable-next-line design-system/no-restyle -- TabsLineList has no inset variant; a padded wrapper would shorten its underline (src/components is P9's) */}
+              <TabsLineList className="min-w-max px-2 sm:px-6">
+                <TabsLineTrigger value="all">
+                  All Schedules
+                  {diagnosticsData && ` (${diagnosticsData.user_schedules})`}
+                </TabsLineTrigger>
+                <TabsLineTrigger value="orphaned">
+                  Orphaned
+                  {diagnosticsData && ` (${diagnosticsData.total_orphaned})`}
+                </TabsLineTrigger>
+              </TabsLineList>
+            </div>
           </CardHeader>
 
           <TabsLineContent value={activeTab}>
-            <CardContent>
+            <CardContent className="min-w-0">
               {isLoading && schedules.length === 0 ? (
                 <div className="flex h-32 items-center justify-center">
                   <span className="block h-6 w-6 animate-spin text-foreground-subtle">
@@ -412,13 +414,13 @@ export function SchedulesTable({
               )}
 
               {totalPages > 1 && activeTab === "all" && (
-                <div className="mt-4 flex items-center justify-between">
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
                   <Text variant="body" leading="5" as="div" tone="secondary">
                     Showing {(currentPage - 1) * pageSize + 1} to{" "}
                     {Math.min(currentPage * pageSize, total)} of {total}{" "}
                     schedules
                   </Text>
-                  <div className="flex gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <Button
                       variant="outline"
                       size="small"
