@@ -15,6 +15,7 @@ from backend.api.features.experts import routine_jobs as experts_routine_jobs
 from backend.api.features.experts import routines as experts_routines
 from backend.api.features.experts import scheduling as experts_scheduling
 from backend.api.features.experts import spend_approval as experts_spend_approval
+from backend.api.features.experts import team_expert_chats
 from backend.api.features.library import db as library_db
 from backend.api.features.library import triggers as library_triggers
 from backend.api.features.onboarding_dump import db as onboarding_dump_db
@@ -128,6 +129,7 @@ DB_ENDPOINT_MODULES: tuple[ModuleType, ...] = (
     experts_routines,
     experts_scheduling,
     experts_spend_approval,
+    team_expert_chats,
     library_db,
     library_triggers,
     onboarding_dump_db,
@@ -669,6 +671,10 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     )
     is_team_expert = _(team_expert_connections.is_team_expert)
     team_expert_actor = _(team_expert_connections.team_expert_actor)
+    team_expert_of_chat = _(team_expert_connections.team_expert_of_chat)
+    team_expert_connection_ids = _(team_expert_connections.team_expert_connection_ids)
+    check_team_expert = _(team_expert_chats.check_team_expert)
+    team_expert_autopilot_mode = _(team_expert_chats.team_expert_autopilot_mode)
     list_team_expert_connections = _(
         team_expert_connections.list_team_expert_connections
     )

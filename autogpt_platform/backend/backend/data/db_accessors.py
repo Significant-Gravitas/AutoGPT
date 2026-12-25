@@ -399,6 +399,12 @@ def experts_db():
     return db_for(module)
 
 
+def team_expert_chats_db():
+    from backend.api.features.experts import team_expert_chats as module
+
+    return db_for(module)
+
+
 def expert_kickoff_db():
     from backend.api.features.experts import kickoff as module
 

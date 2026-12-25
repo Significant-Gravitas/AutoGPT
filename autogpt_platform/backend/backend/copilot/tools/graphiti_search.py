@@ -123,7 +123,7 @@ class MemorySearchTool(BaseTool):
                 message="Authentication required to search memories.",
                 session_id=session.session_id,
             )
-        if session.is_multiplayer:
+        if not session.has_private_memory:
             return ErrorResponse(
                 message=MULTIPLAYER_MEMORY_OFF,
                 session_id=session.session_id,

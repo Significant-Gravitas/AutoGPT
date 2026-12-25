@@ -3,7 +3,7 @@ import time
 from asyncio import sleep
 from datetime import datetime, timedelta
 from typing import Any, Literal, Union
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel
 
@@ -17,7 +17,7 @@ from backend.blocks._base import (
 )
 from backend.blocks.data_manipulation import _json_bytes
 from backend.data.execution import ExecutionContext
-from backend.data.model import SchemaField
+from backend.data.model import USER_TIMEZONE_NOT_SET, SchemaField
 from backend.util.exceptions import BlockInputError
 
 # Shared timezone literal type for all time/date blocks
@@ -76,7 +76,12 @@ def _get_timezone(
     user_timezone: str | None,
 ) -> ZoneInfo:
     """
-    Determine which timezone to use based on format settings and user context.
+    Determine which timezone to use based on format settings and user context:
+
+    - the block's own, unless the block asks for the user's;
+    - the block's own too, when the user's profile has none set;
+    - otherwise the user's, or UTC, not the block's, when the stored one isn't
+      a timezone we know.
 
     Args:
         format_type: The format configuration containing timezone settings
@@ -85,9 +90,21 @@ def _get_timezone(
     Returns:
         ZoneInfo object for the determined timezone
     """
-    if format_type.use_user_timezone and user_timezone:
-        tz = ZoneInfo(user_timezone)
-        logger.debug(f"Using user timezone: {user_timezone}")
+    if (
+        format_type.use_user_timezone
+        and user_timezone
+        and user_timezone != USER_TIMEZONE_NOT_SET
+    ):
+        try:
+            tz = ZoneInfo(user_timezone)
+        # OSError: the name of a folder of zones, or one too long for a file.
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            logger.warning(
+                f"Invalid user timezone {user_timezone[:50]!r}, falling back to UTC"
+            )
+            tz = ZoneInfo("UTC")
+        else:
+            logger.debug(f"Using user timezone: {user_timezone}")
     else:
         tz = ZoneInfo(format_type.timezone)
         logger.debug(f"Using specified timezone: {format_type.timezone}")

@@ -593,6 +593,7 @@ async def list_workspace_files(
     created_after: Optional[datetime] = None,
     created_before: Optional[datetime] = None,
     with_team_ids: Optional[list[str]] = None,
+    file_ids: Optional[list[str]] = None,
 ) -> list[WorkspaceFile]:
     """
     List files in a workspace.
@@ -639,6 +640,8 @@ async def list_workspace_files(
         with_team_ids: At an organization's home (``team_id`` None), also
             list the files in these of its teams. The caller names only
             teams the workspace's owner is an active member of.
+        file_ids: Only these files, ahead of ``limit``. An empty list matches
+            nothing.
 
     Returns:
         List of WorkspaceFile instances
@@ -663,6 +666,7 @@ async def list_workspace_files(
         created_after=created_after,
         created_before=created_before,
         with_team_ids=with_team_ids,
+        file_ids=file_ids,
     )
     if where is None:
         return []
@@ -784,6 +788,7 @@ def _files_where(
     created_after: Optional[datetime] = None,
     created_before: Optional[datetime] = None,
     with_team_ids: Optional[list[str]] = None,
+    file_ids: Optional[list[str]] = None,
 ) -> Optional[UserWorkspaceFileWhereInput]:
     """The filter :func:`list_workspace_files` documents, or ``None`` when it
     can match nothing; built once so a count always totals the listing. The
@@ -809,6 +814,9 @@ def _files_where(
         )
     if not include_deleted:
         where_clause["isDeleted"] = False
+
+    if file_ids is not None:
+        where_clause["id"] = {"in": file_ids}
 
     if not include_internal:
         where_clause["isInternal"] = False

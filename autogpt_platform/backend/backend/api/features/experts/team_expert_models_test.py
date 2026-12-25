@@ -38,7 +38,6 @@ _LEFT_OUT = {
     "five_hour_spend",
     "five_hour_resets_at",
     "learning_paused_at",
-    "autopilot_mode",
     # A person's own grouping.
     "pod_id",
 }

@@ -6,7 +6,7 @@ import asyncio
 from fastapi import HTTPException
 
 from backend.api.features.chat.admission import admit_chat_turn
-from backend.api.features.experts import experts_db, team_experts
+from backend.api.features.experts import experts_db
 from backend.api.features.experts.models import Expert
 from backend.copilot.chats.models import (
     ChatCaller,
@@ -16,8 +16,14 @@ from backend.copilot.chats.models import (
     StartedChat,
 )
 from backend.copilot.chats.send import send_message
+from backend.copilot.chats.team_expert import (
+    refuse_looser_mode,
+    require_team_expert,
+    team_expert_route,
+)
 from backend.copilot.config import CopilotLlmAuthProvider
 from backend.copilot.model import (
+    AutopilotMode,
     ChatSession,
     SessionIdConflictError,
     create_chat_session,
@@ -37,7 +43,9 @@ async def start_chat(
     """Start a cloud chat, as the web chat's create does, and send it its
     first message, as the web chat's send does, in the workspace the chat was
     made in: a private expert's chat is made in its expert's."""
-    route = await prepare_new_chat(caller, new.expert_id, new.route)
+    route = await prepare_new_chat(
+        caller, new.expert_id, new.route, autopilot_mode=new.autopilot_mode
+    )
     chat = await create_cloud_chat(caller, new, route)
     sender = caller.model_copy(
         update={
@@ -55,15 +63,23 @@ async def prepare_new_chat(
     route: ChatRoute | None,
     *,
     builder: bool = False,
+    autopilot_mode: AutopilotMode | None = None,
+    local: bool = False,
+    kickoff: bool = False,
 ) -> ChatRoute:
     """Check a new chat may be made, and resolve the connection it runs on.
 
     The expert and the connection don't depend on each other, so they are
     looked up side by side. Both lookups end before either is acted on, and
     the expert's failures come first: a failed lookup, then a missing or
-    archived expert (404, or 409 saying why when the id is a team's expert),
-    then the connection's error. The plan of the organization the chat will
-    run in then admits it.
+    archived expert (404, or 409 saying why when the id is a team's expert the
+    caller may see and not chat with), then the connection's error. The plan of
+    the organization the chat will run in then admits it.
+
+    A chat with a team's expert runs on the platform's connection, and what it
+    can't be is refused with a 409: one on the caller's own computer (*local*),
+    a private expert's first chat (*kickoff*), or one on a looser approval mode
+    than the team's managers set (``team_expert.py``).
     """
     user_id = caller.user_id
     expert, resolved = await asyncio.gather(
@@ -73,25 +89,28 @@ async def prepare_new_chat(
     )
     if isinstance(expert, BaseException):
         raise expert
-    if expert_id is not None and (expert is None or expert.is_archived):
-        # Asked only for an id that isn't one of their own experts: it may be
-        # a team's, which has no chats yet, and the refusal says so.
-        refusal = (
-            await team_experts.chat_refusal(user_id, expert_id)
-            if expert is None
-            else None
-        )
-        if refusal is not None:
-            raise HTTPException(status_code=409, detail=refusal)
+    if expert is not None and expert.is_archived:
         raise HTTPException(status_code=404, detail="Expert not found")
+    # Asked only for an id that isn't one of their own experts.
+    team_expert = (
+        await require_team_expert(user_id, expert_id)
+        if expert_id is not None and expert is None
+        else None
+    )
+    if team_expert is not None:
+        # Never the person's default sign-in, which *resolved* may be.
+        resolved = team_expert_route(route, local=local, kickoff=kickoff)
+        if autopilot_mode:
+            await refuse_looser_mode(user_id, team_expert.expert_id, autopilot_mode)
     if isinstance(resolved, BaseException):
         raise resolved
     # A private expert's chat runs in the organization the expert was hired
     # into, so that one's plan decides, as for every message after it,
     # whichever organization the request names.
+    theirs = team_expert or expert
     await admit_chat_turn(
         user_id,
-        expert.organization_id if expert is not None else caller.organization_id,
+        theirs.organization_id if theirs is not None else caller.organization_id,
         route=resolved.auth_provider,
         action="start chats",
         on_screen=caller.organization_id,

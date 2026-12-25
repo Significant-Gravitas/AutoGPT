@@ -14,6 +14,7 @@ from pydantic_core import PydanticUndefined
 
 from backend.blocks import BlockType, get_block
 from backend.blocks._base import AnyBlockSchema
+from backend.blocks._person import refusal_for_a_teams_expert
 from backend.blocks.helpers.review import ReviewReadError
 from backend.copilot.capabilities import block_meta
 from backend.copilot.capabilities.block_meta import get_block_provider
@@ -46,6 +47,7 @@ from backend.data.db_accessors import (
 from backend.data.execution import ExecutionContext
 from backend.data.expert_spend import SpendReceipt, add_weekly_spend
 from backend.data.model import (
+    USER_TIMEZONE_NOT_SET,
     APIKeyCredentials,
     CredentialsFieldInfo,
     CredentialsMetaInput,
@@ -67,6 +69,7 @@ from backend.integrations.credential_lease import (
     CredentialLease,
     iterate_with_credential_lease_guard,
 )
+from backend.integrations.credential_scope import acting_team_expert
 from backend.integrations.credentials_store import (
     is_system_credential,
     provider_matches,
@@ -84,7 +87,6 @@ from backend.util.file import separate_exec_files
 from backend.util.json import to_dict
 from backend.util.request import HTTPClientError
 from backend.util.settings import Settings
-from backend.util.timezone_utils import get_user_timezone_or_utc
 from backend.util.type import ConversionError, coerce_inputs_to_schema
 
 from .ayrshare_managed import is_ayrshare, is_not_linked_error
@@ -422,14 +424,12 @@ async def execute_block(
 
     try:
         workspace = await workspace_db().get_or_create_workspace(user_id)
-        # get_user_by_id raises ValueError on missing user; fall back to UTC
-        # so an orphaned-session block call still runs instead of crashing.
+        # get_user_by_id raises ValueError on missing user; an orphaned
+        # session's block call still runs, with no profile timezone.
         try:
-            user_timezone = get_user_timezone_or_utc(
-                (await user_db().get_user_by_id(user_id)).timezone
-            )
+            user_timezone = (await user_db().get_user_by_id(user_id)).timezone
         except ValueError:
-            user_timezone = "UTC"
+            user_timezone = USER_TIMEZONE_NOT_SET
 
         synthetic_graph_id = f"{COPILOT_SESSION_PREFIX}{session_id}"
         synthetic_node_id = f"{COPILOT_NODE_PREFIX}{block_id}"
@@ -1828,6 +1828,13 @@ def block_run_refusal(
             message=f"Block '{block.name}' cannot be run directly.{hint}",
             session_id=session_id,
         ).from_outside()
+    if acting_team_expert() is not None:
+        if refusal := refusal_for_a_teams_expert(block):
+            return ErrorResponse(
+                message=f"{refusal} Say so plainly.",
+                error="not_for_team_experts",
+                session_id=session_id,
+            ).from_outside()
     if denied := _permission_denied(block_id, block.name, session_id):
         return denied
     return _provider_denied(block, block_id, session_id)
