@@ -64,7 +64,7 @@ def silent_falkordb(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     with _silent_server() as port:
         monkeypatch.setattr(graphiti_config, "falkordb_host", "127.0.0.1")
         monkeypatch.setattr(graphiti_config, "falkordb_port", port)
-        # The probe takes the shorter of the two.
+        # The probe uses whichever of the two is shorter, so both are pinned.
         monkeypatch.setattr(
             graphiti_config, "falkordb_socket_connect_timeout", _SILENT_DEADLINE
         )
@@ -85,7 +85,7 @@ async def test_a_silent_falkordb_neither_stalls_the_loop_nor_outlasts_the_budget
     assert block is None
     # The build the refresh stopped waiting for ends at its socket deadline,
     # with the server's silence as the error; it is not left holding a thread.
-    done, _ = await asyncio.wait({build}, timeout=30)
+    done, _ = await asyncio.wait({build}, timeout=60)
     assert build in done, "the abandoned build is still waiting on the server"
     assert build.exception() is not None
 

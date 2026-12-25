@@ -31,7 +31,8 @@ def test_live_graph_fixtures_use_the_patient_connect_timeout() -> None:
 
 def test_live_tests_wait_for_falkordb_through_the_patient_fixture() -> None:
     """A test or fixture that asks only whether FalkorDB is there connects with
-    production's 1-second limit, which a busy runner can miss."""
+    production's 1-second limit, which a busy runner can miss. Reads the test
+    files; a shared fixture in ``conftest.py`` is not covered."""
     folder = Path(__file__).parent
     impatient = [
         f"{path.relative_to(folder)}:{node.lineno}"
