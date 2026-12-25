@@ -24,6 +24,7 @@ limits.  Requires bubblewrap to be installed (Linux only).
 import asyncio
 import contextlib
 import logging
+import posixpath
 import shlex
 from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING, Any
@@ -34,6 +35,7 @@ from pydantic import BaseModel
 
 from backend.copilot.constants import HUNG_TOOL_CAP_SECONDS
 from backend.copilot.context import (
+    E2B_PATH,
     E2B_WORKDIR,
     get_bash_command_as_written,
     get_current_permissions,
@@ -44,7 +46,8 @@ from backend.copilot.context import (
     sdk_tool_result_redirect_hint,
 )
 from backend.copilot.credential_selection import selected_credentials
-from backend.copilot.gate.executed_files import run_targets
+from backend.copilot.gate.executed_files import RunFiles
+from backend.copilot.gate.file_finder import run_targets_in_time
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.shell_write import workspace_write_target
 from backend.copilot.gate.subject import Subject
@@ -67,6 +70,7 @@ from backend.integrations.credential_lease import (
 )
 from backend.util.e2b_network import box_pinned, reattach_command
 from backend.util.sandbox_login import (
+    READ_CAP,
     changed_login_files,
     judged_text,
     read_capped,
@@ -86,6 +90,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 MIN_BASH_TIMEOUT_SECONDS = 1
 MAX_BASH_TIMEOUT_SECONDS = 25 * 60
+# Each script a command runs is a read of its own. A call that runs more is held:
+# together they are more than the supervisor can judge anyway.
+MAX_SCRIPTS_READ = 50
+# No more of them are looked for after this long, in a sandbox that is slow to answer.
+# Finding them in the command first has a limit of its own.
+SCRIPTS_READ_SECONDS = 10.0
 E2B_COMMAND_STOP_TIMEOUT_SECONDS = 10
 
 
@@ -215,9 +225,9 @@ class BashExecTool(BaseTool):
             return None
         return Subject(key="write_workspace_file", name=target, effect=Effect.WORKSPACE)
 
-    async def gate_context(self, args: dict[str, Any]) -> dict[str, str | None] | None:
-        """What the scripts this command runs contain, and the login files changed
-        since the sandbox was made; None where one could not be read or told."""
+    async def gate_context(self, args: dict[str, Any]) -> RunFiles | None:
+        """The scripts this command runs, and the login files changed since the
+        sandbox was made."""
         command = args.get("command")
         sandbox = get_current_sandbox()
         # The probes below run commands on the box; on a Local PC that box is
@@ -228,19 +238,20 @@ class BashExecTool(BaseTool):
             or is_local_pc_executor(sandbox)
         ):
             return None
-        targets = run_targets(command)
-        reads = await asyncio.gather(
-            *(read_capped(sandbox, path) for path in targets.paths),
-            return_exceptions=True,
+        targets = await run_targets_in_time(command)
+        async with asyncio.TaskGroup() as group:
+            # `bash -l` runs these before the command itself.
+            login_files = group.create_task(changed_login_files(sandbox))
+            reading = group.create_task(_read_scripts(sandbox, targets.paths))
+        scripts = reading.result()
+        return RunFiles(
+            texts=login_files.result() | scripts,
+            unclear=targets.unclear,
+            too_many=targets.too_many or len(scripts) > MAX_SCRIPTS_READ,
+            cut=any(
+                text and len(text.encode()) > READ_CAP for text in scripts.values()
+            ),
         )
-        scripts: dict[str, str | None] = {run: None for run in targets.unclear}
-        for path, raw in zip(targets.paths, reads):
-            if isinstance(raw, BaseException):
-                scripts[path] = None
-            elif raw is not None:  # Absent: made by this command, or it fails.
-                scripts[path] = judged_text(raw)
-        # `bash -l` runs these before the command itself.
-        return {**await changed_login_files(sandbox), **scripts}
 
     @property
     def is_available(self) -> bool:
@@ -426,9 +437,7 @@ class BashExecTool(BaseTool):
         # The turn stops following a tool after the hung-tool cap and pauses
         # the box, so a longer timeout only keeps an unwatched box billing.
         timeout = min(max(timeout, 1), HUNG_TOOL_CAP_SECONDS - _HUNG_CAP_MARGIN_SECONDS)
-        envs: dict[str, str] = {
-            "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        }
+        envs: dict[str, str] = {"PATH": E2B_PATH}
         credential_leases: list[CredentialLease] = []
         async with AsyncExitStack() as stack:
             # Injected token values, redacted from the output (see
@@ -920,6 +929,34 @@ _SHELL_KILLED_MESSAGE = (
     "`pkill -x <name>` instead, or `pkill -f '[p]attern'` if the command does "
     "not also contain `pattern`."
 )
+
+
+async def _read_scripts(
+    sandbox: AsyncSandbox, paths: list[str]
+) -> dict[str, str | None]:
+    """Each script as the supervisor reads it, None for one that could not be read. One
+    that is not there is left out: the command makes it, runs it from another folder, or
+    fails. Stops once there are more than ``MAX_SCRIPTS_READ``, or time is up."""
+    texts: dict[str, str | None] = {}
+    stop_at = asyncio.get_running_loop().time() + SCRIPTS_READ_SECONDS
+
+    async def read(path: str) -> bytes | None:
+        async with asyncio.timeout_at(stop_at):
+            return await read_capped(sandbox, path)
+
+    for start in range(0, len(paths), MAX_SCRIPTS_READ):
+        batch = paths[start : start + MAX_SCRIPTS_READ]
+        reads = await asyncio.gather(*map(read, batch), return_exceptions=True)
+        for path, raw in zip(batch, reads):
+            if isinstance(raw, BaseException):
+                # By its name, as most of the places it is looked for in are guesses.
+                texts[posixpath.basename(path)] = None
+            elif raw is not None:
+                texts[path] = judged_text(raw)
+        late = any(isinstance(raw, TimeoutError) for raw in reads)
+        if late or len(texts) > MAX_SCRIPTS_READ:
+            break
+    return texts
 
 
 async def _lands_on(path: str) -> bool:
