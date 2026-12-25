@@ -9,6 +9,8 @@ import { useState } from "react";
 import { SpendMeter } from "../../components/ExpertTeamCard/components/SpendMeter";
 import { getWeeklySpend, getWeeklySpendLabel } from "../../helpers";
 import { EditBudgetDialog } from "./EditBudgetDialog/EditBudgetDialog";
+import { ShortWindowMeter } from "./ShortWindowMeter";
+import { useResetBudgetWindow } from "./useResetBudgetWindow";
 
 interface Props {
   expert: Expert;
@@ -20,6 +22,10 @@ interface Props {
 export function ExpertBudgetSection({ expert, color, className }: Props) {
   const weeklySpend = getWeeklySpend(expert);
   const [isEditOpen, setIsEditOpen] = useState(false);
+  const { reset: resetWeek, isPending: isResettingWeek } = useResetBudgetWindow(
+    expert,
+    "week",
+  );
 
   return (
     <section
@@ -56,13 +62,31 @@ export function ExpertBudgetSection({ expert, color, className }: Props) {
             onClick={() => setIsEditOpen(true)}
           />
         </div>
-        <Text
-          variant="body"
-          weight="medium"
-          tone={color ? "inherit" : "secondary"}
-        >
-          {getWeeklySpendLabel(expert)}
-        </Text>
+        <div className="flex items-center gap-1">
+          <Text
+            variant="body"
+            weight="medium"
+            tone={color ? "inherit" : "secondary"}
+          >
+            {getWeeklySpendLabel(expert)}
+          </Text>
+          {/* Enabled at $0 too: a weekly-budget pause can outlast its count,
+              into a new week or past a reset whose resume failed, and this
+              Reset is what lifts it. */}
+          {weeklySpend ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="small"
+              aria-label="Reset weekly spend"
+              tone={color ? "inherit" : undefined}
+              loading={isResettingWeek}
+              onClick={resetWeek}
+            >
+              Reset
+            </Button>
+          ) : null}
+        </div>
       </div>
       <SpendMeter
         spent={weeklySpend?.spent ?? 0}
@@ -70,6 +94,8 @@ export function ExpertBudgetSection({ expert, color, className }: Props) {
         muted={!weeklySpend}
         color={color}
       />
+      <ShortWindowMeter expert={expert} window="fivehour" color={color} />
+      <ShortWindowMeter expert={expert} window="day" color={color} />
       <EditBudgetDialog
         expert={expert}
         open={isEditOpen}

@@ -127,6 +127,7 @@ async def replayed_run(claim: "RunClaim", auth: TenantContext) -> AgentGraphRun:
                 user_id=auth.user_id,
                 execution_id=claim.existing_run_id or "",
                 organization_id=auth.organization_id,
+                team_id_restriction=auth.team_id_restriction,
             ),
             auth,
             f"Run #{claim.existing_run_id}",

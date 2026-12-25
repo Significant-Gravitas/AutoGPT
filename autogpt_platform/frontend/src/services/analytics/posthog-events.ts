@@ -23,6 +23,14 @@ export const DeploySkewEvent = {
   CHUNK_RELOAD_TRIGGERED: "chunk_reload_triggered",
 } as const;
 
+// Ops signal, not a user action: a removeChild or insertBefore naming a node
+// that was no longer the parent's child was skipped rather than crash the
+// page. A page translator replacing React's text is the expected cause; our
+// own code calling them on the wrong parent fires it too. Once per page load.
+export const PageTranslatorEvent = {
+  DOM_CALL_SKIPPED: "dom_call_skipped",
+} as const;
+
 // Marketing email refusals made in the app. `surface` says where; the
 // refusal itself is stored on the user (`marketingOptOutAt`).
 export const MarketingConsentEvent = {
@@ -324,6 +332,7 @@ export const ConnectToolsEvent = {
 export const PostHogEvent = {
   ...PageEvent,
   ...DeploySkewEvent,
+  ...PageTranslatorEvent,
   ...MarketingConsentEvent,
   ...ExpertsFunnelEvent,
   ...HireFlowEvent,

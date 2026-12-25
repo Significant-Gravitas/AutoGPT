@@ -13,6 +13,7 @@ import { useSubSessionEffectiveStatus } from "./SubSessionLive";
 import { StepClock } from "./StepClock";
 import { SwapText } from "./SwapText";
 import { HeldTag } from "./HeldCallRowParts";
+import { HoverFullText } from "./HoverFullText";
 import { heldShowsOwnCall } from "./heldRow";
 import { hidesOutputFromReplay } from "./replayPrivacy";
 import { getCatalogLabel } from "./toolCatalog";
@@ -52,6 +53,12 @@ interface Props {
   row: ChainRow;
   isLast: boolean;
   readOnly?: boolean;
+  /** The user opened this row and hasn't closed it. The collapsed chain can
+   *  unmount a row and show it again later, so it mounts open. */
+  userOpened?: boolean;
+  /** The user opened or closed the row. A row opening itself (an action, a
+   *  browser step, a live teammate) is not reported. */
+  onToggle?: (open: boolean) => void;
 }
 
 const SUB_SESSION_TOOLS = new Set([
@@ -77,8 +84,27 @@ function isLiveSubSessionRow(row: ChainRow): boolean {
   );
 }
 
-export function ChainRowView({ row, isLast, readOnly = false }: Props) {
-  const [open, setOpen] = useState(row.requiresAction === true);
+/** Whether the row has a card to open. A row without one has no toggle, so
+ *  nothing can close it. */
+export function rowHasContent(row: ChainRow): boolean {
+  if (row.category === "reasoning") return !!row.reasoningText;
+  return (
+    !row.supersededSubSession &&
+    ((row.output !== undefined && row.output !== "" && !row.emptyResult) ||
+      isLiveSubSessionRow(row) ||
+      !!row.held?.card ||
+      heldShowsOwnCall(row))
+  );
+}
+
+export function ChainRowView({
+  row,
+  isLast,
+  readOnly = false,
+  userOpened = false,
+  onToggle,
+}: Props) {
+  const [open, setOpen] = useState(row.requiresAction === true || userOpened);
   const isReasoning = row.category === "reasoning";
   const artifactPanelOpen = useCopilotUIStore((s) => s.artifactPanel.isOpen);
 
@@ -126,33 +152,40 @@ export function ChainRowView({ row, isLast, readOnly = false }: Props) {
     );
   const liveReasoning =
     isReasoning && row.state === "running" && !!row.reasoningText;
-  const hasContent = isReasoning
-    ? !!row.reasoningText
-    : !row.supersededSubSession &&
-      ((row.output !== undefined && row.output !== "" && !row.emptyResult) ||
-        liveSubSession ||
-        !!row.held?.card ||
-        heldShowsOwnCall(row));
+  const hasContent = rowHasContent(row);
   const showContent = liveReasoning || (open && hasContent);
+  const runningLabel =
+    stillWorking && row.tool
+      ? getCatalogLabel(row.tool, row.input, "running")
+      : null;
+  const label = stillWorking ? (runningLabel?.text ?? row.text) : row.text;
+  const hoverText = stillWorking
+    ? (runningLabel?.fullText ?? label)
+    : (row.fullText ?? label);
   const rowText = (
-    <SwapText
-      text={
-        stillWorking && row.tool
-          ? (getCatalogLabel(row.tool, row.input, "running")?.text ?? row.text)
-          : row.text
+    <HoverFullText
+      text={hoverText}
+      alwaysCut={
+        stillWorking
+          ? runningLabel?.fullText !== undefined
+          : row.fullText !== undefined
       }
-      shimmer={row.state === "running" || stillWorking}
-      className={cn(
-        "max-w-full text-body transition-colors duration-300",
-        row.state === "error"
-          ? "text-error"
-          : row.held &&
-              row.held.state !== "approved" &&
-              row.held.state !== "waiting"
-            ? "text-foreground-subtle"
-            : "text-foreground-secondary",
-      )}
-    />
+    >
+      <SwapText
+        text={label}
+        shimmer={row.state === "running" || stillWorking}
+        className={cn(
+          "max-w-full text-body transition-colors duration-300",
+          row.state === "error"
+            ? "text-error"
+            : row.held &&
+                row.held.state !== "approved" &&
+                row.held.state !== "waiting"
+              ? "text-foreground-subtle"
+              : "text-foreground-secondary",
+        )}
+      />
+    </HoverFullText>
   );
   const heldTag = row.held ? (
     <HeldTag state={row.held.state} read={row.held.read} />
@@ -164,6 +197,15 @@ export function ChainRowView({ row, isLast, readOnly = false }: Props) {
     row.held?.state !== "waiting" ? (
       <StepClock stepKey={row.key} />
     ) : null;
+
+  function handleToggle() {
+    // The click asks for the opposite of what is shown. A live reasoning row
+    // shows its text whatever `open` says, so toggling `open` there would
+    // open, and keep, the row the user meant to close.
+    const next = !showContent;
+    setOpen(next);
+    onToggle?.(next);
+  }
 
   return (
     <div className="flex items-stretch gap-2.5">
@@ -190,7 +232,7 @@ export function ChainRowView({ row, isLast, readOnly = false }: Props) {
         {hasContent ? (
           <button
             type="button"
-            onClick={() => setOpen(!open)}
+            onClick={handleToggle}
             aria-expanded={showContent}
             className="group/row flex h-7 min-w-0 items-center gap-1.5"
           >

@@ -24,6 +24,7 @@ from autogpt_libs.auth.models import RequestContext
 from pydantic import BaseModel, SecretStr
 
 from backend.api.features.experts import experts_db
+from backend.api.features.orgs.db import get_user_default_team
 from backend.api.features.schedules.routes import router
 from backend.api.model import CreateGraph
 from backend.api.rest_api import app as rest_app
@@ -337,6 +338,9 @@ async def _own_key(owner: Owner) -> APIKeyCredentials:
 async def _signed_in(owner: Owner) -> AsyncIterator[httpx.AsyncClient]:
     """A client of the schedule routes, signed in as the owner. It runs on the
     test's own event loop, which the database client is bound to."""
+    # Where `test_create_graph` puts the workflow: the personal org's default
+    # team, which the routes' live scope check finds the owner a member of.
+    organization_id, team_id = await get_user_default_team(owner.user_id)
     app.dependency_overrides[get_jwt_payload] = lambda: {
         "sub": owner.user_id,
         "role": "user",
@@ -344,13 +348,12 @@ async def _signed_in(owner: Owner) -> AsyncIterator[httpx.AsyncClient]:
     }
     app.dependency_overrides[get_request_context] = lambda: RequestContext(
         user_id=owner.user_id,
-        # The org `test_create_graph` puts the workflow in.
-        org_id=f"test-org-{owner.user_id}",
-        team_id=None,
+        org_id=organization_id,
+        team_id=team_id,
         is_org_owner=True,
         is_org_admin=True,
         is_org_billing_manager=False,
-        is_team_admin=False,
+        is_team_admin=True,
         is_team_billing_manager=False,
         seat_status="ACTIVE",
     )

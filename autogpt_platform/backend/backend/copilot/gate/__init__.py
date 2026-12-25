@@ -17,6 +17,7 @@ a run into a question, never the reverse.
 """
 
 import logging
+import uuid
 from functools import partial
 from typing import Any, Awaitable, Callable, Literal
 
@@ -33,8 +34,11 @@ from backend.util.feature_flag import Flag, get_flag_variant, read_as_boolean
 
 from . import action_shadow, chat_rules, held
 from . import review as review_store
+from . import shadow_arms
 from .card_approval import approved_on_card
 from .classifier import DecidedBy, Judgement, supervise
+from .executed_files import RunFiles
+from .file_finder import shortened
 from .headline import Headline
 from .policy import (
     DEFAULT_MODE,
@@ -68,6 +72,10 @@ _UNRECORDABLE = (
 )
 _ASK_FIRST = "Ask First is on for this chat, so this action needs your approval."
 _OUTWARD = "This action reaches outside the platform, so it needs your approval."
+_TOO_MANY_SCRIPTS = (
+    "This command could run too many files for the automatic check to read. "
+    "Approve it yourself, or ask for it in smaller pieces."
+)
 # Where the supervisor reads the content of the files a command runs.
 RUN_FILES_KEY = "files_this_command_runs"
 # Where it reads what a judged outward block is: the call names only its id.
@@ -90,9 +98,6 @@ _RULE_VERDICTS = {
     "ask": Verdict.ASK,
     "unreadable": Verdict.ASK,
 }
-# Decision 1 (OPEN-3592): the mode's table is final, so Unsupervised runs an
-# irreversible block without asking. False makes Unsupervised ask before one.
-UNSUPERVISED_RUNS_IRREVERSIBLE_BLOCKS = True
 
 
 class Decision(BaseModel):
@@ -199,7 +204,7 @@ async def check_action(
     session: ChatSession,
     tool_call_id: str = "",
     subject_of: Callable[[], Awaitable[Subject | None]] | None = None,
-    context_of: Callable[[], Awaitable[dict[str, str | None] | None]] | None = None,
+    context_of: Callable[[], Awaitable[RunFiles | None]] | None = None,
     args_bound: bool = False,
 ) -> Decision:
     """``subject_of`` resolves what the call acts on; it runs only once no
@@ -223,6 +228,9 @@ async def check_action(
         return ALLOW
     assert user_id is not None
     if gating == "shadow":
+        # The MCP seam passes no id. A stand-in, like the one the SDK engine
+        # gives its tools, joins each judge's event to this call's alone.
+        tool_call_id = tool_call_id or f"sdk-{uuid.uuid4().hex[:12]}"
         await action_shadow.judge_later(
             user_id,
             session,
@@ -237,8 +245,10 @@ async def check_action(
                 session,
                 subject_of,
                 context_of,
+                tool_call_id,
             ),
             judge=partial(_shadow_finding, tool_name, args, user_id, session),
+            also=partial(shadow_arms.launch, user_id),
         )
         return ALLOW
 
@@ -289,7 +299,7 @@ async def check_action(
     async def over_ceiling() -> Ruling | None:
         if effect not in METERED or estimate <= 0 or unsupervised:
             return None
-        spend = await spent_past_ceiling(user_id)
+        spend = await spent_past_ceiling(user_id, session.organization_id)
         if spend is None:
             return None
         return Ruling(
@@ -360,14 +370,12 @@ async def rule_on(
     judge: Callable[[], Awaitable[Judgement]],
     over_ceiling: Callable[[], Awaitable[Ruling | None]] | None = None,
     *,
-    floor: bool = False,
     mode: AutopilotMode | None = None,
     read_rule: Callable[[], Awaitable[chat_rules.RuleHit | None]] | None = None,
 ) -> Ruling:
     """The user's rule on the subject in this chat, else the mode's verdict for
-    its effect, the supervisor deciding where either says judge. ``floor``
-    turns the mode's run into an ask; a rule still decides. ``mode`` stands in
-    for the chat's own. ``read_rule`` reads the rule in place of the store, so
+    its effect, the supervisor deciding where either says judge. ``mode``
+    stands in for the chat's own. ``read_rule`` reads the rule in place of the store, so
     several rulings can share one reading."""
     mode = mode or resolve_mode(session)
     # Only a subject that can be parked can carry a rule, so reads and
@@ -390,8 +398,6 @@ async def rule_on(
         rule = None
     # A judge rule covers irreversible subjects too: the user chose the supervisor.
     verdict = _RULE_VERDICTS[rule] if rule else verdict_for_effect(mode, effect)
-    if rule is None and verdict is Verdict.RUN and _mode_asks(mode, subject, floor):
-        verdict = Verdict.ASK
     by = "rule" if rule else "mode"
     if verdict is Verdict.RUN:
         return Ruling(run=True, by=by)
@@ -419,16 +425,28 @@ async def _supervisor_judgement(
     session: ChatSession,
     subject: Subject | None,
     effect: Effect,
-    context_of: Callable[[], Awaitable[dict[str, str | None] | None]] | None,
+    context_of: Callable[[], Awaitable[RunFiles | None]] | None,
     user_messages: list[str] | None = None,
 ) -> Judgement:
     """``user_messages``: what the user had typed when the call was made, in
     place of the chat as it stands now."""
-    files = await context_of() if context_of is not None else None
-    if unread := [path for path, text in (files or {}).items() if text is None]:
+    read = await context_of() if context_of is not None else None
+    files = read or RunFiles()
+    if files.unclear:
+        unclear = "; ".join(shortened(files.unclear))
         return Judgement(
             allowed=False,
-            reason=f"Could not read {', '.join(unread)}, so this could not be checked.",
+            reason=f"Could not tell what this runs ({unclear}), so this could not be "
+            "checked.",
+            code="script_unclear",
+        )
+    if files.too_many:
+        return Judgement(allowed=False, reason=_TOO_MANY_SCRIPTS, code="too_long")
+    if unread := files.unreadable:
+        return Judgement(
+            allowed=False,
+            reason=f"Could not read {', '.join(shortened(unread))}, so this could not "
+            "be checked.",
             code="files_unreadable",
         )
     outward_judged = effect is Effect.EXTERNAL_JUDGED
@@ -461,19 +479,22 @@ async def _shadow_inputs(
     user_id: str,
     session: ChatSession,
     subject_of: Callable[[], Awaitable[Subject | None]] | None,
-    context_of: Callable[[], Awaitable[dict[str, str | None] | None]] | None,
+    context_of: Callable[[], Awaitable[RunFiles | None]] | None,
+    tool_call_id: str = "",
 ) -> action_shadow.Inputs:
     """What shadow judges a call on that the call's own run could change, read
     before it runs as the enforcing gate reads it: what the user had typed, a
-    proposal card's approval, what the call acts on and the files it runs.
-    Nothing is read for a call no mode gates, and nothing past the approval for
-    an approved one. The approval is only looked at, never spent."""
+    proposal card's approval, what the call acts on and the files it runs, and
+    for the judges beside it the chat so far (``shadow_arms``). Nothing is read
+    for a call no mode gates, and nothing past the approval for an approved
+    one. The approval is only looked at, never spent."""
     if _never_gated(tool_name):
         return action_shadow.Inputs(user_messages=[])
     effect = effect_for(tool_name)
     # Taken before any await, so neither a later message nor a rolled-back
     # turn can change what the judge reads.
     user_messages = _typed_messages(session)
+    chat = shadow_arms.snapshot(session, tool_name, tool_call_id)
     if await approved_on_card(
         tool_name, args, user_id, session.session_id, spend=False
     ):
@@ -482,10 +503,22 @@ async def _shadow_inputs(
     effect = subject.effect if subject is not None else effect
     files = None
     if context_of is not None and effect is not Effect.UNGATED:
-        read = await context_of()
-        files = dict(read) if read is not None else None
+        files = await context_of()
+    arm_call, arms_failed = shadow_arms.arm_call(
+        chat,
+        tool_name=tool_name,
+        args_of=partial(_judged_args, args, files, None),
+        user_messages=user_messages,
+        subject=subject,
+        effect=effect,
+        files=files,
+    )
     return action_shadow.Inputs(
-        user_messages=user_messages, subject=subject, files=files
+        user_messages=user_messages,
+        subject=subject,
+        files=files,
+        arm_call=arm_call,
+        arms_failed=arms_failed,
     )
 
 
@@ -511,7 +544,7 @@ async def _shadow_finding(
         return action_shadow.unjudged(effect, subject)
     judged: list[Judgement] = []
 
-    async def files_before_the_run() -> dict[str, str | None] | None:
+    async def files_before_the_run() -> RunFiles | None:
         return inputs.files
 
     async def judge_once() -> Judgement:
@@ -567,19 +600,6 @@ async def _shadow_finding(
         for mode, ruling in rulings.items()
     }
     return action_shadow.finding(effect, subject, verdicts, judgement)
-
-
-def _mode_asks(mode: AutopilotMode, subject: Subject | None, floor: bool) -> bool:
-    irreversible_block = (
-        subject is not None
-        and subject.irreversible
-        and subject.key.startswith("block:")
-    )
-    return floor or (
-        mode == "unsupervised"
-        and irreversible_block
-        and not UNSUPERVISED_RUNS_IRREVERSIBLE_BLOCKS
-    )
 
 
 async def _park(
@@ -651,7 +671,7 @@ def _dollars(microdollars: int) -> str:
 
 
 def _judged_args(
-    args: dict[str, Any], files: dict[str, str | None] | None, runs: str | None
+    args: dict[str, Any], files: RunFiles | None, runs: str | None
 ) -> dict[str, Any]:
     # Dropped first, so a model cannot hand the supervisor a harmless copy.
     judged = {
@@ -659,8 +679,8 @@ def _judged_args(
         for key, value in args.items()
         if key not in (RUN_FILES_KEY, RUNS_KEY)
     }
-    if files:
-        judged[RUN_FILES_KEY] = files
+    if files and files.shown:
+        judged[RUN_FILES_KEY] = files.shown
     if runs:
         judged[RUNS_KEY] = runs
     return judged

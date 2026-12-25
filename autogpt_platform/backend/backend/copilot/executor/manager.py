@@ -34,10 +34,11 @@ from backend.executor.cluster_lock import ClusterLock
 from backend.integrations.codex.transport import get_codex_transport
 from backend.util.decorator import error_logged
 from backend.util.logging import TruncatedLogger
-from backend.util.process import AppProcess, freeze_startup_heap
+from backend.util.process import AppProcess, freeze_startup_heap, trim_glibc_heap
 from backend.util.retry import continuous_retry
 from backend.util.settings import Settings
 
+from .chat_folder_sweep import start_chat_folder_sweep
 from .cli_warmup import start_cli_warmup
 from .processor import execute_copilot_turn, init_worker
 from .utils import (
@@ -171,6 +172,7 @@ class CoPilotExecutor(AppProcess):
 
         self.cancel_thread.start()
         self.run_thread.start()
+        start_chat_folder_sweep(self._running_chats)
 
         while True:
             sleep(1e5)
@@ -566,10 +568,18 @@ class CoPilotExecutor(AppProcess):
                 self._cleanup_completed_tasks()
                 _mark_released(session_id, entry.turn_id)
                 _dispatch_after_turn(session_id, entry.turn_id, error_msg)
+                # Last, so nothing waits on it: a long chat's history and CLI
+                # transcript take hundreds of MB to load, and glibc keeps them.
+                trim_glibc_heap()
 
         future.add_done_callback(on_run_done)
 
     # ============ Helper Methods ============ #
+
+    def _running_chats(self) -> list[str]:
+        """The chats with a turn on this executor."""
+        with self._active_tasks_lock:
+            return list(self.active_tasks)
 
     def _cleanup_completed_tasks(self) -> list[str]:
         """Remove completed futures from active_tasks and update metrics."""

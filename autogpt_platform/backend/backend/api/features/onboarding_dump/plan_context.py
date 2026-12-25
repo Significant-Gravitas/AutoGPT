@@ -32,6 +32,7 @@ from backend.api.features.onboarding_dump.models import (
     ConfirmedProfile,
 )
 from backend.copilot.expert_kickoff import is_hidden_chat_message
+from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.model import ChatMessage, get_chat_session
 from backend.copilot.onboarding_interview import (
     ONBOARDING_INTERVIEW_KICKOFF_MESSAGE,
@@ -248,7 +249,7 @@ def typed_turns(messages: Sequence[ChatMessage]) -> Iterator[tuple[str, str]]:
     # Deferred: the interview module imports the pipeline, which imports this.
     from backend.api.features.onboarding_dump.interview import _own_answers
 
-    for message in messages:
+    for message in visible_to_model(messages):
         metadata = message.metadata
         if is_hidden_chat_message(metadata) or (metadata or {}).get("from_session_id"):
             continue

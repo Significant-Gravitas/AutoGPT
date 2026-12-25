@@ -1,6 +1,8 @@
 "use client";
 
 import {
+  getGetV2GetSessionQueryKey,
+  getGetV2ListSessionsQueryKey,
   useGetV2GetSession,
   useGetV2ListSessions,
 } from "@/app/api/__generated__/endpoints/chat/chat";
@@ -27,6 +29,12 @@ import {
   isSessionLive,
   isSessionPending,
 } from "./subSessionStatus";
+import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
+import { getCopilotHref } from "@/services/org-team/builder";
 import { Text } from "@/components/atoms/Text/Text";
 
 interface Props {
@@ -60,6 +68,7 @@ export function SubSessionLive({
   active,
   background = false,
 }: Props) {
+  const scope = useCopilotTenantScope();
   const { session, isError, isPaused } = useLiveSubSession(
     subSessionId,
     active,
@@ -86,7 +95,9 @@ export function SubSessionLive({
           {latestText}
         </p>
       )}
-      {notice && <LiveNotice text={notice} subSessionId={subSessionId} />}
+      {notice && (
+        <LiveNotice text={notice} subSessionId={subSessionId} scope={scope} />
+      )}
     </div>
   );
 }
@@ -100,6 +111,7 @@ function useLiveSubSession(
   active: boolean,
   background = false,
 ) {
+  const scope = useCopilotTenantScope();
   // Background work records its outcome durably, so its card follows it to
   // the end; only a foreground delegation gives up after the cap.
   const [isCapped, setIsCapped] = useState(false);
@@ -114,6 +126,11 @@ function useLiveSubSession(
   const { data, isError } = useGetV2GetSession(subSessionId, undefined, {
     query: {
       enabled: active && !!subSessionId,
+      queryKey: getTeamScopedQueryKey(
+        getGetV2GetSessionQueryKey(subSessionId),
+        scope.organizationId,
+        scope.teamId,
+      ),
       refetchInterval: (query) => {
         if (query.state.status === "error" || isCapped) return false;
         const raw = query.state.data;
@@ -124,6 +141,7 @@ function useLiveSubSession(
       },
       select: (res) => (res.status === 200 ? res.data : null),
     },
+    request: getTenantRequestInit(scope.organizationId, scope.teamId),
   });
   const session = data ?? null;
   return {
@@ -152,15 +170,17 @@ function getLiveNotice({
 function LiveNotice({
   text,
   subSessionId,
+  scope,
 }: {
   text: string;
   subSessionId: string;
+  scope: { organizationId: string | null; teamId: string | null };
 }) {
   return (
     <p className="mt-1.5 flex flex-wrap items-center gap-1.5 text-caption text-foreground-subtle">
       {text}
       <Link
-        href={`/copilot?sessionId=${subSessionId}`}
+        href={getCopilotHref(subSessionId, scope.organizationId, scope.teamId)}
         className="underline underline-offset-2 hover:text-foreground-secondary"
       >
         Open sub-session
@@ -280,6 +300,7 @@ export function SubSessionPendingCard({
   input,
   minimal = false,
 }: PendingCardProps) {
+  const scope = useCopilotTenantScope();
   const { expertsById } = useExpertMap();
   const args = asObject(input) ?? {};
   const inputExpertId = str(args, "expert_id");
@@ -330,7 +351,11 @@ export function SubSessionPendingCard({
         />
         {liveSessionId && (
           <Link
-            href={`/copilot?sessionId=${liveSessionId}`}
+            href={getCopilotHref(
+              liveSessionId,
+              liveSession?.organization_id ?? scope.organizationId,
+              liveSession?.team_id ?? scope.teamId,
+            )}
             aria-label="Open sub-session"
             className="shrink-0 rounded-pill p-1 text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-foreground-body"
           >
@@ -356,15 +381,26 @@ export function SubSessionPendingCard({
  *  their live status, and the exact session takes over once the tool
  *  returns. */
 function useDelegatedSessionId(expertId: string | null) {
+  const scope = useCopilotTenantScope();
   const mountedAtRef = useRef(Date.now());
+  const filters = {
+    expert_id: expertId ?? undefined,
+    limit: 5,
+    pinned_first: false,
+  };
   const { data } = useGetV2ListSessions(
     // Strict recency: the default puts pinned sessions first, so an expert
     // with a handful of pinned threads would push the running one out of
     // the window and the live view would never find it.
-    { expert_id: expertId ?? undefined, limit: 5, pinned_first: false },
+    filters,
     {
       query: {
         enabled: !!expertId,
+        queryKey: getTeamScopedQueryKey(
+          getGetV2ListSessionsQueryKey(filters),
+          scope.organizationId,
+          scope.teamId,
+        ),
         refetchInterval: (query) => {
           if (query.state.status === "error") return false;
           if (Date.now() - mountedAtRef.current > POLL_CAP_MS) return false;
@@ -379,6 +415,7 @@ function useDelegatedSessionId(expertId: string | null) {
         },
         select: (res) => (res.status === 200 ? res.data.sessions : []),
       },
+      request: getTenantRequestInit(scope.organizationId, scope.teamId),
     },
   );
   const live = (data ?? []).find(

@@ -4,7 +4,6 @@ from enum import Enum
 from typing import Any
 
 from google.oauth2.credentials import Credentials
-from googleapiclient.discovery import build
 from gravitas_md2gdocs import to_requests
 
 from backend.blocks._base import (
@@ -51,6 +50,8 @@ class ShareRole(str, Enum):
 
 def _build_docs_service(credentials: GoogleCredentials):
     """Build Google Docs API service."""
+    from googleapiclient.discovery import build
+
     creds = Credentials(
         token=(
             credentials.access_token.get_secret_value()
@@ -72,6 +73,8 @@ def _build_docs_service(credentials: GoogleCredentials):
 
 def _build_drive_service(credentials: GoogleCredentials):
     """Build Google Drive API service for file operations."""
+    from googleapiclient.discovery import build
+
     creds = Credentials(
         token=(
             credentials.access_token.get_secret_value()
@@ -1529,7 +1532,6 @@ class GoogleDocsShareBlock(Block):
                     "share_link": "https://docs.google.com/document/d/1abc123def456/edit",
                 },
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
@@ -1645,7 +1647,6 @@ class GoogleDocsSetPublicAccessBlock(Block):
                     "share_link": "https://docs.google.com/document/d/1abc123def456/edit?usp=sharing",
                 },
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 

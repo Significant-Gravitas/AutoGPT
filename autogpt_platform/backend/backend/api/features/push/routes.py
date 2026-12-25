@@ -15,6 +15,7 @@ from backend.api.features.push.model import (
     PushSubscribeRequest,
     PushUnsubscribeRequest,
     VapidPublicKeyResponse,
+    WebPresenceReport,
 )
 from backend.api.session_auth import SESSION_TOKEN_RENEWAL_REQUIRED
 from backend.data.mobile_push_device import (
@@ -26,6 +27,7 @@ from backend.data.push_subscription import (
     upsert_push_subscription,
     validate_push_endpoint,
 )
+from backend.notifications.push.web_presence import report_web_tab
 from backend.util.settings import Settings
 
 router = APIRouter()
@@ -118,3 +120,20 @@ async def unregister_mobile_device(
     body: MobilePushDeviceRemoveRequest,
 ) -> None:
     await delete_mobile_push_device(user_id, body.expo_push_token)
+
+
+@router.post(
+    "/web-presence",
+    summary="Report whether a web tab is in use",
+    description=(
+        "While one is, finished replies skip the phone and requests that "
+        "wait on the user reach it only if still waiting a few minutes later."
+    ),
+    status_code=HTTP_204_NO_CONTENT,
+    dependencies=[Security(requires_user)],
+)
+async def report_web_presence(
+    user_id: Annotated[str, Security(get_user_id)],
+    body: WebPresenceReport,
+) -> None:
+    await report_web_tab(user_id, body.tab_id, body.active)

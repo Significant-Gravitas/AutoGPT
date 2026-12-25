@@ -48,7 +48,12 @@ from backend.copilot.sdk.session_waiter import (
 )
 from backend.copilot.sdk.stream_accumulator import ToolCallEntry
 from backend.copilot.tree import SpawnRequest, TreeRefusal
-from backend.data.workspace_internal import is_internal_workspace_file
+from backend.data.tenancy import ResourceAccess
+from backend.data.workspace_internal import (
+    USER_UPLOAD_METADATA,
+    is_internal_workspace_file,
+)
+from backend.util.tenancy_urls import copilot_path
 
 from .base import BaseTool
 from .expert_delegation import sent_from_metadata
@@ -60,6 +65,7 @@ from .models import (
     WorkspaceFileInfoData,
 )
 from .render_ui import without_render_ui
+from .stopped_sub_session import stopped_response, stopped_while_waiting
 from .workspace_files import AGENT_CREATED_METADATA
 
 logger = logging.getLogger(__name__)
@@ -85,6 +91,13 @@ class RunSubSessionTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
+
+    def additional_resource_accesses(self, **kwargs) -> tuple[ResourceAccess, ...]:
+        return ("execute",)
 
     @property
     def description(self) -> str:
@@ -195,7 +208,9 @@ class RunSubSessionTool(BaseTool):
                 ),
                 sub_session_id=task.child_session_id,
                 sub_autopilot_session_id=task.child_session_id,
-                sub_autopilot_session_link=_sub_session_link(task.child_session_id),
+                sub_autopilot_session_link=_sub_session_link(
+                    task.child_session_id, session.organization_id, session.team_id
+                ),
                 background_task_id=task.id,
                 message=(
                     "Subtask accepted in the background. You can finish this reply now; "
@@ -222,7 +237,15 @@ class RunSubSessionTool(BaseTool):
                     ),
                     session_id=session.session_id,
                 ).from_outside()
-            if owned.expert_id != session.expert_id:
+            if (
+                owned.organization_id,
+                owned.team_id,
+                owned.expert_id,
+            ) != (
+                session.organization_id,
+                session.team_id,
+                session.expert_id,
+            ):
                 return ErrorResponse(
                     message=(
                         f"sub_autopilot_session_id {sub_session_param} is not "
@@ -347,13 +370,26 @@ class RunSubSessionTool(BaseTool):
             if outcome == "completed"
             else None
         )
-        outcome_response = response_from_outcome(
-            outcome=outcome,
-            result=result,
-            inner_session_id=inner_session_id,
-            parent_session_id=session.session_id,
-            elapsed=elapsed,
-            workspace_files=workspace_files,
+        stopped = await stopped_while_waiting(outcome, inner_session_id)
+        outcome_response = (
+            stopped_response(
+                stopped,
+                parent_session_id=session.session_id,
+                actor="Subtask",
+                borrowed=False,
+                elapsed=elapsed,
+            )
+            if stopped is not None
+            else response_from_outcome(
+                outcome=outcome,
+                result=result,
+                inner_session_id=inner_session_id,
+                parent_session_id=session.session_id,
+                elapsed=elapsed,
+                workspace_files=workspace_files,
+                organization_id=session.organization_id,
+                team_id=session.team_id,
+            )
         )
         outcome_response.message += await build_spawn_state_note()
         if discarded:
@@ -376,7 +412,11 @@ def apply_delegated_expert(
     return response.model_copy(update={"expert": expert})
 
 
-def _sub_session_link(inner_session_id: str | None) -> str | None:
+def _sub_session_link(
+    inner_session_id: str | None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+) -> str | None:
     """Build the CoPilot UI URL for a sub-Otto session.
 
     Kept in one place so the format stays consistent across the
@@ -385,7 +425,7 @@ def _sub_session_link(inner_session_id: str | None) -> str | None:
     """
     if not inner_session_id:
         return None
-    return f"/copilot?sessionId={inner_session_id}"
+    return copilot_path(inner_session_id, organization_id, team_id)
 
 
 async def list_sub_workspace_files(
@@ -394,6 +434,7 @@ async def list_sub_workspace_files(
     *,
     written_from: datetime | None = None,
     written_until: datetime | None = None,
+    among: set[str] | None = None,
 ) -> list[WorkspaceFileInfoData] | None:
     """Authoritative manifest of the persistent files a sub wrote, read from
     the sub's session workspace. ``written_from`` and ``written_until``
@@ -411,7 +452,9 @@ async def list_sub_workspace_files(
     ``write_workspace_file`` are listed — transient working-directory artefacts
     (e.g. a ``git clone`` the sub inspects but never persists) are not workspace
     files and never appear here, and neither do the sub's own working files
-    (its build scratchpad). When the sub persists more than
+    (its build scratchpad). What a block saves has no such mark: a
+    caller that knows which files are the sub's lists those *among* them, all but
+    the user's uploads. When the sub persists more than
     ``_WORKSPACE_FILE_MANIFEST_LIMIT`` files, the most recently written ones win
     (the listing is ordered ``createdAt`` descending).
 
@@ -422,7 +465,9 @@ async def list_sub_workspace_files(
         manager = await get_workspace_manager(user_id, inner_session_id)
         files = await manager.list_files(
             limit=_WORKSPACE_FILE_MANIFEST_LIMIT,
-            metadata_equals=AGENT_CREATED_METADATA,
+            metadata_equals=AGENT_CREATED_METADATA if among is None else None,
+            metadata_not_equals=None if among is None else USER_UPLOAD_METADATA,
+            file_ids=None if among is None else sorted(among),
             include_internal=False,
             created_after=written_from,
             created_before=written_until,
@@ -547,6 +592,28 @@ async def discard_unused_sub_session(
     return True
 
 
+def running_wake_guidance(wakes_chat: bool) -> str:
+    """What a still-running poll tells the model about being woken."""
+    if wakes_chat:
+        # A background subtask reports back on its own once
+        # this chat is idle, so polling is optional.
+        return (
+            "It runs in the background and this chat is woken "
+            "when it finishes, so you can end your turn; poll "
+            "with tool:get_sub_session_result only if you need "
+            "it sooner."
+        )
+    return (
+        "Nothing wakes this chat when it finishes, so keep "
+        "polling with tool:get_sub_session_result "
+        f"(wait_if_running up to {MAX_SUB_SESSION_WAIT_SECONDS}; "
+        "include_progress=true shows progress). If you have to "
+        "end your turn first, tell the user you'll report the "
+        "result here when they next write, and read it then. "
+        "Never send them to another chat to get it."
+    )
+
+
 def response_from_outcome(
     *,
     outcome: SessionOutcome,
@@ -556,6 +623,9 @@ def response_from_outcome(
     elapsed: float,
     workspace_files: list[WorkspaceFileInfoData] | None = None,
     actor: str = "Subtask",
+    wakes_chat: bool = False,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> SubSessionStatusResponse:
     """Translate a ``(SessionOutcome, SessionResult)`` tuple into the
     ``SubSessionStatusResponse`` contract the LLM sees.
@@ -576,7 +646,7 @@ def response_from_outcome(
     message was appended to its pending buffer and will be processed by
     the existing turn on its next drain.
     """
-    link = _sub_session_link(inner_session_id)
+    link = _sub_session_link(inner_session_id, organization_id, team_id)
     if outcome == "queued":
         return SubSessionStatusResponse(
             message=(
@@ -615,8 +685,7 @@ def response_from_outcome(
             message=(
                 f"{actor} is still running after {elapsed:.0f}s."
                 f"{f' Watch live at {link}.' if link else ''} "
-                "Call tool:get_sub_session_result (optionally with "
-                "include_progress=true) to wait, poll, or inspect progress."
+                + running_wake_guidance(wakes_chat)
             ),
             session_id=parent_session_id,
             status="running",
@@ -627,7 +696,8 @@ def response_from_outcome(
         ).from_outside()
 
     if outcome == "refused":
-        # The turn never started; the tree or the target said why.
+        # There is no answer to give: the turn never started, or what it wrote
+        # can't be handed over. The refusal says why.
         return SubSessionStatusResponse(
             message=result.refusal or f"{actor} could not start this task.",
             session_id=parent_session_id,

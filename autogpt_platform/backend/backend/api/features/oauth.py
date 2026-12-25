@@ -59,15 +59,17 @@ from backend.api.features.oauth_client_metadata import (
     client_host,
     find_metadata_document_client,
     is_metadata_document_client_id,
-    is_verified_client_host,
+    is_self_registered,
     open_client_refusal,
+    shown_identity,
 )
 from backend.api.features.oauth_client_policy import redirect_host_blocked
 from backend.api.features.oauth_metadata import oauth_issuer
+from backend.api.features.oauth_registration import IGNORED_SCOPES
 from backend.api.features.oauth_registration import router as registration_router
+from backend.api.features.oauth_registration import without_ignored_scopes
 from backend.api.middleware.body_limit import request_body_limit
 from backend.api.utils.validation_errors import bounded_validation_errors
-from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.tools.local_pc_shim import get_shim_manager
 from backend.data.account_deletion import refuse_closed_account
 from backend.data.auth.oauth import (
@@ -94,6 +96,7 @@ from backend.data.auth.oauth import (
     validate_redirect_uri,
     validate_scopes,
 )
+from backend.data.entitlement import enforce_payment_paywall
 from backend.util.settings import Settings
 from backend.util.text_limits import MAX_URL_LENGTH
 from backend.util.virus_scanner import scan_content_safe
@@ -169,7 +172,10 @@ class TokenErrorResponse(ErrorResponse):
 class OAuthApplicationPublicInfo(BaseModel):
     """Public information about an OAuth application (for consent screen)"""
 
-    name: str
+    name: str = Field(
+        description="The application's name, or for one that registered itself "
+        "with a verified client's callbacks, that client's"
+    )
     description: Optional[str] = None
     logo_url: Optional[str] = None
     scopes: list[str]
@@ -179,12 +185,12 @@ class OAuthApplicationPublicInfo(BaseModel):
     )
     client_host: Optional[str] = Field(
         default=None,
-        description="The host of a client identified by a metadata document, "
-        "whose URL is its client ID",
+        description="The host that identifies the client: its metadata "
+        "document's, or the verified callback's the sign-in returns to",
     )
     verified: bool = Field(
         default=False,
-        description="client_host is one the instance lists as verified",
+        description="The instance lists the client as verified",
     )
     local_pc: bool = Field(
         default=False,
@@ -238,9 +244,9 @@ async def get_oauth_app_info(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"The application's metadata document can't be used: {e}",
         ) from e
-    # An app with no owner stops with the setting that admits it, and a blocked
-    # app stops everywhere, so the pages don't offer a sign-in that /authorize
-    # or /token would refuse.
+    # A self-registered app stops with the setting that admits it, and a
+    # blocked app stops everywhere, so the pages don't offer a sign-in that
+    # /authorize or /token would refuse.
     if not app or not app.is_active or open_client_refusal(app) or _blocked(app):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -252,14 +258,15 @@ async def get_oauth_app_info(
             detail="redirect_uri is not registered for this application",
         )
 
+    identity = shown_identity(app, redirect_uri)
     return OAuthApplicationPublicInfo(
-        name=app.name,
+        name=identity.name,
         description=app.description,
         logo_url=app.logo_url,
         scopes=[s.value for s in app.scopes],
-        self_registered=app.owner_id is None,
-        client_host=(host := client_host(app)),
-        verified=bool(host and is_verified_client_host(host)),
+        self_registered=is_self_registered(app),
+        client_host=identity.host,
+        verified=identity.verified,
         local_pc=is_local_pc_app(app.client_id),
     )
 
@@ -283,7 +290,8 @@ class AuthorizeRequest(BaseModel):
     client_id: str = Field(description="Client identifier")
     redirect_uri: str = Field(description="Redirect URI")
     scopes: list[str] = Field(
-        max_length=len(APIKeyPermission), description="List of scopes"
+        max_length=len(APIKeyPermission) + len(IGNORED_SCOPES),
+        description="List of scopes",
     )
     state: str = Field(
         description="Anti-CSRF token from client", max_length=MAX_STATE_LENGTH
@@ -439,9 +447,13 @@ async def authorize(
                 "plain code_challenge must be 43 to 128 unreserved characters",
             )
 
-        # Parse and validate scopes
+        # Parse and validate scopes. offline_access alone leaves none, so it
+        # is refused below: the consent page can't approve nothing.
         try:
-            requested_scopes = [APIKeyPermission(s.strip()) for s in request.scopes]
+            requested_scopes = [
+                APIKeyPermission(s)
+                for s in without_ignored_scopes(s.strip() for s in request.scopes)
+            ]
         except ValueError as e:
             return _error_redirect_url(
                 request.redirect_uri,
@@ -466,8 +478,8 @@ async def authorize(
                 "Application is not authorized for all requested scopes. "
                 f"Allowed: {', '.join(s.value for s in app.scopes)}",
             )
-        # An app with no owner stops with the setting that admits its kind, and
-        # gets only what the MCP tools need, which can be fewer permissions
+        # A self-registered app stops with the setting that admits its kind,
+        # and gets only what the MCP tools need, which can be fewer permissions
         # than its row holds.
         if refusal := open_client_refusal(app):
             return _error_redirect_url(
@@ -476,7 +488,7 @@ async def authorize(
                 "unauthorized_client",
                 refusal[:1].upper() + refusal[1:],
             )
-        if app.owner_id is None and (
+        if is_self_registered(app) and (
             outside := {s.value for s in requested_scopes} - set(mcp_scopes())
         ):
             return _error_redirect_url(
@@ -806,7 +818,7 @@ async def _issue_tokens(http_request: Request) -> TokenResponse:
                 request.refresh_token,
                 app.id,
                 # The MCP tools can need less by now than when the token was granted.
-                grantable=set(mcp_scopes()) if app.owner_id is None else None,
+                grantable=set(mcp_scopes()) if is_self_registered(app) else None,
             )
         except RefreshTokenFamilyRevokedError as e:
             await _push_shim_revocation(e.user_id, app.client_id)

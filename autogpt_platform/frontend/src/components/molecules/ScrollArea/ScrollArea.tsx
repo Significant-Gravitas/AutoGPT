@@ -56,8 +56,11 @@ const ScrollArea = React.forwardRef<
           className={cn(
             // oxlint-disable-next-line design-system/no-arbitrary-values -- follows the root's radius; Tailwind has no rounded-inherit
             "h-full w-full rounded-[inherit]",
+            // Radix lays the content out as a table, which grows as wide as
+            // its widest row. One that only scrolls down has nowhere to show
+            // that, so its content keeps to the viewport's width.
             orientation === "vertical"
-              ? "!overflow-x-hidden"
+              ? "!overflow-x-hidden [&>div]:!block"
               : "!overflow-x-scroll",
             orientation === "horizontal"
               ? "!overflow-y-hidden"

@@ -16,7 +16,6 @@ export { Flag };
 const isPwMockEnabled = process.env.NEXT_PUBLIC_PW_TEST === "true";
 
 const defaultFlags = {
-  [Flag.SHOW_ORG_SETTINGS]: false,
   [Flag.MARKETPLACE_SEARCH_TERMS]: DEFAULT_SEARCH_TERMS,
   [Flag.CHAT_MODE_OPTION]: false,
   [Flag.LOCAL_PC_EXECUTOR]: false,
@@ -30,6 +29,7 @@ const defaultFlags = {
   [Flag.SETTINGS_NOTIFICATIONS]: false,
   [Flag.DREAM_PASS_ENABLED]: false,
   [Flag.DREAM_PASS_INVALIDATE_ENTITY]: false,
+  [Flag.SHOW_ORG_SETTINGS]: false,
   [Flag.DREAM_SKILL_LEARNING_ENABLED]: false,
   [Flag.COPILOT_BOT_PLATFORMS]: {} as Record<string, boolean>,
   [Flag.COPILOT_VOICE_MODE]: false,
@@ -52,6 +52,12 @@ type FlagValues = typeof defaultFlags;
  * in local dev.  Returns ``undefined`` when no override is configured so
  * the caller falls through to the flag service / ``defaultFlags``.
  *
+ * That transform is a naming *convention*, not code: the mapping below is
+ * an explicit switch, so the env var name is whatever each ``case`` spells
+ * out. For every flag it happens to equal the enum member name — including
+ * ``SHOW_ORG_SETTINGS``, whose value is already upper-snake and so
+ * transforms to itself.
+ *
  * Note: ``NEXT_PUBLIC_*`` env vars are baked into the bundle at build
  * time, so the frontend image must be rebuilt after changing them.
  *
@@ -63,8 +69,6 @@ type FlagValues = typeof defaultFlags;
  */
 function readEnvOverride(flag: Flag): string | undefined {
   switch (flag) {
-    case Flag.SHOW_ORG_SETTINGS:
-      return process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
     case Flag.MARKETPLACE_SEARCH_TERMS:
       return process.env.NEXT_PUBLIC_FORCE_FLAG_MARKETPLACE_SEARCH_TERMS;
     case Flag.CHAT_MODE_OPTION:
@@ -87,6 +91,11 @@ function readEnvOverride(flag: Flag): string | undefined {
       return process.env.NEXT_PUBLIC_FORCE_FLAG_DREAM_PASS_ENABLED;
     case Flag.DREAM_PASS_INVALIDATE_ENTITY:
       return process.env.NEXT_PUBLIC_FORCE_FLAG_DREAM_PASS_INVALIDATE_ENTITY;
+    case Flag.SHOW_ORG_SETTINGS:
+      // Development and tests only: it shows the organization screens, but
+      // the backend's gate still answers their requests (FORCE_FLAG_SHOW_ORG_SETTINGS
+      // there), so a deployment sets only the backend's variable.
+      return process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS;
     case Flag.DREAM_SKILL_LEARNING_ENABLED:
       return process.env.NEXT_PUBLIC_FORCE_FLAG_DREAM_SKILL_LEARNING_ENABLED;
     case Flag.COPILOT_VOICE_MODE:
