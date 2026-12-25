@@ -903,7 +903,7 @@ async def test_a_hire_makes_nothing_of_the_hirers_own(
     assert roster.json() == []
 
 
-async def test_nobody_chats_with_a_teams_expert_yet(
+async def test_nobody_chats_with_a_teams_expert_without_approvals(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
     expert_id = (await _hire(api, scene)).json()["expert"]["id"]
@@ -924,9 +924,7 @@ async def test_nobody_chats_with_a_teams_expert_yet(
         "outsider": 404,
         "stranger": 404,
     }
-    assert (
-        "you can't chat with a team's experts yet" in answers["lead"].json()["detail"]
-    )
+    assert "Approvals aren't on for your account" in answers["lead"].json()["detail"]
     in_general = scene.headers(scene.lead)
     await api.delete(scene.experts(f"/{expert_id}"), headers=in_general)
     archived = await api.post(

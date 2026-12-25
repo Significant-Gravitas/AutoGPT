@@ -299,6 +299,13 @@ any other dim hard-fail.
 # Default — OpenAI text-embedding-3-small (1536 dim):
 STORE_EMBEDDING_MODEL=text-embedding-3-small
 
+# Send embeddings to their own server (any transport). Leave unset to keep the
+# default routing: the chat endpoint under CHAT_USE_LOCAL=true, otherwise
+# OpenAI or OpenRouter. Set it when the chat server cannot serve
+# /v1/embeddings, so embedding calls never reach it.
+# STORE_EMBEDDING_BASE_URL=http://host.docker.internal:8099/v1
+# STORE_EMBEDDING_API_KEY=local   # any non-empty string if the server does not check it
+
 # Example: nomic-embed-text on Ollama emits 768 dims natively, so it
 # DOES NOT fit the existing schema — picking it would break every
 # publish + reindex. Use a 1536-dim model instead, e.g.
@@ -312,6 +319,12 @@ STORE_EMBEDDING_MODEL=text-embedding-3-small
 > at the embedding call and fail at every subsequent `INSERT`. If you
 > need a different dim, you'll need to fork the schema and migrate
 > existing rows — it's not a runtime knob.
+
+> **Changing the server or the model does not redo embeddings that are
+> already stored.** An item gets a new one only when it has none or its
+> text changes. Vectors from two models can't be compared, so after a
+> switch the semantic part of search is unreliable for older content.
+> Choose the server and model before you fill the marketplace.
 
 If you don't configure an embedding backend at all, marketplace
 hybrid search auto-degrades to lexical-only (no semantic ranking) —

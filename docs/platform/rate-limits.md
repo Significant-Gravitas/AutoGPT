@@ -133,6 +133,14 @@ A workflow can run other workflows as its steps, and those can run others again,
 - **What you see:** saving a workflow whose tree would pass the limit is refused with `400` and "This workflow's sub-workflows are too large to load together: at most 200 sub-workflows, 10,000 blocks and connections, and 10 MB of block settings and connection names." Nothing is saved, so you keep the version you had. A workflow stored before this limit existed, or whose sub-workflows have grown past it since, fails to open with the same `400`, because opening one reads its sub-workflows, and starting a run, a schedule or a trigger on it fails the same way; it is left out of a card grid, and of its own version history, rather than emptying either.
 - Not configurable.
 
+### Rows a File Read block sends on
+
+With a delimiter set, a **File Read** block sends each row of the file on as an output of its own, and the steps after it run once per output. One run of the block gives at most 10,000 outputs. A row cut by the block's size limit counts once for each piece.
+
+- **Counted per:** run of the block. Without a delimiter there is no such limit.
+- **What you see:** the block fails before it sends anything on, with "The file would give 12,000 outputs, over the limit of 10,000. Set a row limit to read it in parts." If a size limit is set, the message also suggests raising it.
+- Not configurable.
+
 ### Schedules
 
 You can have up to 200 schedules, paused ones included. A new one past that is refused with a message saying you have reached the most one account can have; delete one to add another. If creating a schedule from a workflow's schedule dialog, in the library or the builder, gets no answer, trying again with the same details in the same tab returns the schedule the first try made instead of counting a second one. If your browser blocks site storage, that holds only until the page reloads.
@@ -377,14 +385,17 @@ Running one block directly, through v1's `POST /blocks/{block_id}/execute` or th
 
 MCP clients [register themselves to sign in](integrating/mcp-server.md#sign-in-with-oauth) at `POST /api/oauth/register`, unless an install sets `OAUTH_DYNAMIC_CLIENT_REGISTRATION=false`. Registrations there are limited:
 
-| Limit                     | Counted per       |
-| ------------------------- | ----------------- |
-| 10 registrations an hour  | IP address        |
-| 500 registrations an hour | everyone together |
+| Limit                     | Counted per                                   |
+| ------------------------- | --------------------------------------------- |
+| 10 registrations an hour  | IP address                                    |
+| 500 registrations an hour | everyone together                             |
+| 100 registrations an hour | IP address, for a verified client's callbacks |
+| 500 registrations an hour | verified client                               |
 
+- A registration whose redirect URIs are all one verified client's callbacks (`OAUTH_VERIFIED_CALLBACK_CLIENTS`, by default Google Antigravity's Remote Agents) counts only against the last two. Such a client registers from its own servers, for many people behind a few addresses. Its registrations can't use up anyone else's, nor one verified client's another's. A redirect URI must equal a listed one exactly: another path, a subdomain, plain http, or a mix of two clients' callbacks keeps the first two limits.
 - Each hour starts on the clock hour. A request counts whether or not it registers a client, so one refused for its client metadata counts too.
-- **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header.
-- A client registers by calling the backend directly, so its IP address is the one [the backend](client-ip.md#the-backend) reads. Neither limit is configurable.
+- **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit, 100 or 500 for a verified client's) and a `Retry-After` header.
+- A client registers by calling the backend directly, so its IP address is the one [the backend](client-ip.md#the-backend) reads. None of these limits is configurable.
 
 ### MCP clients identified by a metadata document
 
@@ -395,7 +406,7 @@ When a client identifies itself with a [Client ID Metadata Document](integrating
 | 10 new clients an hour  | signed-in user                               |
 | 500 new clients an hour | everyone together, except on a verified host |
 
-- A client ID on a verified host (`OAUTH_VERIFIED_CLIENT_HOSTS`, by default claude.ai and chatgpt.com) counts only against its user. Only that host can publish a document there, so accounts working together can't use up the shared limit to keep Claude or ChatGPT out.
+- A verified client ID counts only against its user: one on a host in `OAUTH_VERIFIED_CLIENT_HOSTS` (by default claude.ai and chatgpt.com), or listed exactly in `OAUTH_VERIFIED_CLIENT_IDS` (by default Google Antigravity's and Muse's documents). Only its publisher can put a document there, so accounts working together can't use up the shared limit to keep those clients out.
 - Each hour starts on the clock hour. A new client ID counts whether or not its document can be used, so one that fails counts too. Fetching a stored client's document again, once its copy is stale, doesn't count. When a new client's host can't be reached, the same answer comes back for a minute without counting again.
 - The count happens when the consent page or the setup wizard opens, or when the user authorizes. When it can't be made, because Redis is unavailable, the new client is refused with `503`.
 - **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header. Neither limit is configurable.

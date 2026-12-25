@@ -345,6 +345,22 @@ def get_openai_client(*, prefer_openrouter: bool = False) -> "AsyncOpenAI | None
     return None
 
 
+@per_loop_cached
+def get_embedding_client() -> "AsyncOpenAI | None":
+    """The client the content embeddings service sends ``/v1/embeddings`` to.
+
+    ``STORE_EMBEDDING_BASE_URL`` set: a client for that endpoint on every
+    transport, so a chat-only local server (``CHAT_USE_LOCAL=true``) never
+    receives embedding calls. Unset: ``get_openai_client()``, unchanged.
+    The key is ``STORE_EMBEDDING_API_KEY``; the SDK rejects an empty key, so a
+    placeholder stands in for servers that do not check one.
+    """
+    base_url = settings.config.store_embedding_base_url
+    if not base_url:
+        return get_openai_client()
+    return _openai_client(settings.secrets.store_embedding_api_key or "local", base_url)
+
+
 def _openai_client(api_key: str, base_url: str | None = None) -> "AsyncOpenAI":
     """A ``get_openai_client`` client, which refuses to send from a second loop."""
     from openai import AsyncOpenAI, DefaultAsyncHttpxClient

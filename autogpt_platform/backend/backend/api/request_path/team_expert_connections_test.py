@@ -129,7 +129,6 @@ class Scene(BaseModel):
 @pytest.fixture
 def chats_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """Chats with a team's expert, which the swap asks about."""
-    monkeypatch.setenv("FORCE_FLAG_TEAM_EXPERT_CHATS", "true")
     monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
 
 
@@ -1252,9 +1251,11 @@ async def test_the_proxy_swaps_in_the_teams_key_and_no_persons(
     assert opened.times == before
 
 
-@pytest.mark.parametrize("flag", ["off", "not read", "not read in time"])
+@pytest.mark.parametrize(
+    "now", ["organizations off", "approvals off", "not read", "not read in time"]
+)
 async def test_with_the_chats_off_only_the_teams_swaps_end(
-    scene: Scene, monkeypatch: pytest.MonkeyPatch, chats_on: None, flag: str
+    scene: Scene, monkeypatch: pytest.MonkeyPatch, chats_on: None, now: str
 ) -> None:
     """A person's own never ask about it: not when it's off, and not when nothing
     can say."""
@@ -1286,9 +1287,11 @@ async def test_with_the_chats_off_only_the_teams_swaps_end(
     assert await swapped(teams) == {scene.github: "SECRET-TEAM"}
 
     asked = AsyncMock(wraps=swap_credentials.team_expert_chats_enabled)
-    if flag == "off":
-        monkeypatch.setenv("FORCE_FLAG_TEAM_EXPERT_CHATS", "false")
-    elif flag == "not read":
+    if now == "organizations off":
+        monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "false")
+    elif now == "approvals off":
+        monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
+    elif now == "not read":
         asked = AsyncMock(side_effect=RuntimeError("PostHog is down"))
     else:
 
@@ -1444,8 +1447,7 @@ async def test_the_page_shows_the_chats_own_computer_with_no_volume(
     api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The page's routes run outside any turn, so nothing there says who acts."""
-    for flag in ("TEAM_EXPERT_CHATS", "COPILOT_AUTO_MODE"):
-        monkeypatch.setenv(f"FORCE_FLAG_{flag}", "true")
+    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
 
     async def computer(chat: str) -> tuple[str, str, dict[str, str]]:
         answer = await api.get(

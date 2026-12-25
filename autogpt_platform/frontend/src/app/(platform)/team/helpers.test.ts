@@ -12,6 +12,7 @@ import {
   getExpertRosterStatus,
   getShortWindowSpend,
   groupExpertsByPods,
+  getThisWeekSpendLabel,
   getWeeklySpendLabel,
   msUntilLimitReset,
 } from "./helpers";
@@ -428,5 +429,25 @@ describe("getWeeklySpendLabel", () => {
 
   test("says no budget only when nothing was spent either", () => {
     expect(getWeeklySpendLabel(withSpend(null, 0))).toBe("No budget");
+  });
+});
+
+describe("getThisWeekSpendLabel", () => {
+  const withSpend = (budget: number | null, spend: number) =>
+    ({
+      ...makeExpert("e1"),
+      weekly_budget: budget,
+      weekly_spend: spend,
+    }) as Expert;
+
+  test("shows spent over budget when a budget is set", () => {
+    expect(getThisWeekSpendLabel(withSpend(1000, 250))).toBe("$2.50 / $10");
+  });
+
+  test("names spend rather than a budget state when there is no cap", () => {
+    expect(getThisWeekSpendLabel(withSpend(null, 250))).toBe(
+      "$2.50 spent, no cap",
+    );
+    expect(getThisWeekSpendLabel(withSpend(null, 0))).toBe("$0 spent");
   });
 });

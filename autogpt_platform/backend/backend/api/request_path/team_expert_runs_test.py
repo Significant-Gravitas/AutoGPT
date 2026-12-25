@@ -101,7 +101,6 @@ def chats_on(
     monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture, no_schedules: None
 ) -> None:
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
-    monkeypatch.setenv("FORCE_FLAG_TEAM_EXPERT_CHATS", "true")
     monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
     # The balance isn't what this is about, nor is a chat's public link.
     mocker.patch.object(OrgCreditModel, "get_credits", AsyncMock(return_value=1000))

@@ -49,7 +49,7 @@ from backend.util.feature_flag.posthog import get_flag_client
 
 logger = logging.getLogger(__name__)
 
-# How long an answer about the flag is kept, and how long it may take.
+# How long an answer about these chats is kept, and how long it may take.
 _CHATS_ON_CACHE_SECONDS = 30
 _CHATS_ON_TIMEOUT_SECONDS = 5
 # The first question builds the flag client. On a thread of its own, so one that
@@ -200,7 +200,7 @@ async def resolve_swap_credential(
             raise NoLiveBox("the chat this box was made for is gone")
     else:
         actor = await team_expert_actor(user_id, expert_id)
-    # Asked for a team's expert only: nobody else's swap waits for a flag.
+    # Asked for a team's expert only: nobody else's swap waits for the answer.
     if actor is not None and not await _team_expert_chats_on(user_id):
         raise NoLiveBox("chats with a team's expert are switched off")
     organization_id = record.get("organization_id") or None

@@ -366,7 +366,9 @@ async def test_a_deleted_chats_computer_is_ended_with_a_teams_expert_too(
     assert e2b.boxes == {}
 
 
-@pytest.mark.parametrize("since", ["left the team", "archived", "switched off"])
+@pytest.mark.parametrize(
+    "since", ["left the team", "archived", "organizations off", "approvals off"]
+)
 async def test_its_computer_is_shown_only_while_the_person_may_go_on(
     api: httpx.AsyncClient,
     teams: "Teams",
@@ -410,15 +412,18 @@ async def test_its_computer_is_shown_only_while_the_person_may_go_on(
         await prisma.expert.update(
             where={"id": teams.expert_id}, data={"isArchived": True}
         )
+    elif since == "organizations off":
+        monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "false")
     else:
-        monkeypatch.setenv("FORCE_FLAG_TEAM_EXPERT_CHATS", "false")
+        monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
     assert (await opens(of_team), await opens(of_theirs)) == (404, 200)
     assert [await panel(chat) for chat in chats] == [404, 200]
     read = await api.get(
         f"{SESSIONS}/{chats[0]}",
         headers=teams.member.headers(teams.org_id, teams.team_id),
     )
-    assert read.status_code == (403 if since == "left the team" else 200)
+    in_the_team = since in ("archived", "approvals off")
+    assert read.status_code == (200 if in_the_team else 403)
 
 
 @pytest.mark.parametrize("cleaned_up", [True, False])
@@ -470,7 +475,7 @@ async def teams(
     accounts: Accounts, monkeypatch: pytest.MonkeyPatch, no_schedules: None
 ) -> AsyncIterator[Teams]:
     """A member of a team, and the expert it owns."""
-    for flag in ("SHOW_ORG_SETTINGS", "TEAM_EXPERT_CHATS", "COPILOT_AUTO_MODE"):
+    for flag in ("SHOW_ORG_SETTINGS", "COPILOT_AUTO_MODE"):
         monkeypatch.setenv(f"FORCE_FLAG_{flag}", "true")
     monkeypatch.setattr(team_expert, "is_deployment_chat_available", lambda: True)
     owner, member = await accounts.personal(), await accounts.personal()
