@@ -16,6 +16,7 @@ from typing import Any, LiteralString, TypeVar, cast
 
 import httpx
 import pytest
+from prisma import Prisma
 from prometheus_client import REGISTRY
 
 from backend.data import tenancy
@@ -89,6 +90,12 @@ SELECT count(*)::int AS n FROM behind
 """
 
 
+async def sessions_waiting_behind(tx: Prisma) -> int:
+    """How many sessions wait behind *tx*, asked on its own connection."""
+    (behind,) = await tx.query_raw(_WAITING_BEHIND_THIS_SESSION)
+    return behind["n"]
+
+
 class HeldLock:
     """A lock held (`lock_held`, `row_held`): wait until sessions wait behind
     it, and let it go."""
@@ -136,10 +143,8 @@ async def lock_held(statement: LiteralString, *args: Any) -> AsyncIterator[HeldL
                         break
                     async with asyncio.timeout(KEYED_WAIT.total_seconds()):
                         while True:
-                            (behind,) = await tx.query_raw(_WAITING_BEHIND_THIS_SESSION)
-                            if lock.release.is_set() or (
-                                behind["n"] >= lock.wanted[-1]
-                            ):
+                            behind = await sessions_waiting_behind(tx)
+                            if lock.release.is_set() or behind >= lock.wanted[-1]:
                                 break
                             await asyncio.sleep(0.05)
                     lock.reached.set()
