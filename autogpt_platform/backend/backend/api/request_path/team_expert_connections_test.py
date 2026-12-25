@@ -1263,7 +1263,11 @@ async def test_the_proxy_swaps_in_the_teams_key_and_no_persons(
     ],
 )
 async def test_with_the_chats_off_only_the_teams_swaps_end(
-    scene: Scene, monkeypatch: pytest.MonkeyPatch, chats_on: None, now: str
+    scene: Scene,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    chats_on: None,
+    now: str,
 ) -> None:
     """A person's own never ask about it: not when it's off, and not when nothing
     can say."""
@@ -1328,6 +1332,10 @@ async def test_with_the_chats_off_only_the_teams_swaps_end(
         with pytest.raises(swap_credentials.NoLiveBox):
             await swapped(teams)
     asked.assert_awaited_once_with(person)
+    # A read that hangs refuses every team's computer until it answers.
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    slow = [each for each in errors if "team expert chats are on took over" in each]
+    assert len(slow) == (now == "not read in time")
 
 
 @pytest.mark.usefixtures("chats_on")
