@@ -122,7 +122,8 @@ describe.each(VIEWS)("the $name view", ({ useView }) => {
 
   test("leaves out fields changed elsewhere after the form was filled", async () => {
     const { sent } = storeSavedNames();
-    let stored: Record<string, unknown> = {};
+    // A stopped trigger also sends its settings to restart the webhook.
+    let stored: Record<string, unknown> = { webhook_id: "hook-1" };
     respondWithPresets({ stored: () => stored });
     const { result, client } = renderView(useView, { presetId: "preset-1" });
     await waitFor(() => expect(result.current.name).toBe("Watcher preset-1"));
@@ -130,6 +131,7 @@ describe.each(VIEWS)("the $name view", ({ useView }) => {
     // The backend replaces inputs and credentials whole, so sending the
     // form's unchanged ones would undo these.
     stored = {
+      ...stored,
       description: "Changed elsewhere",
       inputs: { topic: "news" },
       credentials: {

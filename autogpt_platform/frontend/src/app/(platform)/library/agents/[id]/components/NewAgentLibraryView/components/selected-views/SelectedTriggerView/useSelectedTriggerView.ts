@@ -86,8 +86,8 @@ export function useSelectedTriggerView({
     setCredentials(preset.credentials || {});
   }
 
-  const { applySaved, seededPreset } = useSeedPresetForm({
-    presetId: triggerId,
+  const applySaved = useSeedPresetForm({
+    presetID: triggerId,
     preset: query.data,
     seed: seedForm,
   });
@@ -146,16 +146,12 @@ export function useSelectedTriggerView({
       return;
     }
 
-    // Compared with what the form was filled from, so a field changed
-    // elsewhere since is not sent back with its old value.
-    const base = seededPreset() ?? query.data;
-
     const updateData: LibraryAgentPresetUpdatable = {};
-    if (name !== (base.name || "")) {
+    if (name !== (query.data.name || "")) {
       updateData.name = name;
     }
 
-    if (description !== (base.description || "")) {
+    if (description !== (query.data.description || "")) {
       updateData.description = description;
     }
 
@@ -169,10 +165,11 @@ export function useSelectedTriggerView({
     });
 
     const inputsChanged =
-      JSON.stringify(mergedInputs) !== JSON.stringify(base.inputs || {});
+      JSON.stringify(mergedInputs) !== JSON.stringify(query.data.inputs || {});
 
     const credentialsChanged =
-      JSON.stringify(credentials) !== JSON.stringify(base.credentials || {});
+      JSON.stringify(credentials) !==
+      JSON.stringify(query.data.credentials || {});
 
     if (inputsChanged || credentialsChanged) {
       updateData.inputs = mergedInputs;
