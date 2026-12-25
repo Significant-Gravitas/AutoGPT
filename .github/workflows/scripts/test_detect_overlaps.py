@@ -104,40 +104,43 @@ class OverlapCheck(unittest.TestCase):
             self.git("commit", "-q", "--allow-empty", "-m", "more")
         self.git("push", "-q", "origin", f"HEAD:{ref}")
 
-    def check(self):
-        """Test pull request 1 against pull request 2."""
-        current, other = pull_request(1), pull_request(2)
-        overlap = detect_overlaps.Overlap(
-            pr_a=current, pr_b=other, overlapping_files=["file.txt"], line_overlaps={}
-        )
+    def check(self, *others: int):
+        """Test pull request 1 against the others in one go. Returns the overlaps."""
+        current = pull_request(1)
+        overlaps = [
+            detect_overlaps.Overlap(current, pull_request(other), ["file.txt"], {})
+            for other in others
+        ]
         self.output = io.StringIO()
         with (
             contextlib.redirect_stdout(self.output),
             contextlib.redirect_stderr(self.output),
         ):
             detect_overlaps.run_batch_merge_tests(
-                "owner", "repo", "dev", current, [overlap]
+                "owner", "repo", "dev", current, overlaps
             )
-        return overlap
+        self.report = detect_overlaps.format_comment(overlaps, 1, {}, {})
+        return overlaps
 
     def test_no_conflict_between_old_branches_that_merge_cleanly(self) -> None:
         self.push("refs/heads/dev", text(line_20="dev"), commits=60)
         self.push("refs/pull/1/head", text(line_1="one"))
         self.push("refs/pull/2/head", text(line_40="two"))
 
-        overlap = self.check()
+        [overlap] = self.check(2)
 
         self.assertFalse(overlap.has_merge_conflict, self.output.getvalue())
         self.assertIsNone(overlap.conflict_type)
-        report = detect_overlaps.format_comment([overlap], 1, {}, {})
-        self.assertIn("0 conflict(s), 0 medium risk, 1 low risk, 0 not tested", report)
+        self.assertIn(
+            "0 conflict(s), 0 medium risk, 1 low risk, 0 not tested", self.report
+        )
 
     def test_conflict_between_old_branches(self) -> None:
         self.push("refs/heads/dev", text(line_20="dev"), commits=60)
         self.push("refs/pull/1/head", text(line_1="one"))
         self.push("refs/pull/2/head", text(line_1="two"))
 
-        overlap = self.check()
+        [overlap] = self.check(2)
 
         self.assertTrue(overlap.has_merge_conflict)
         self.assertEqual(overlap.conflict_type, "conflict")
@@ -151,7 +154,7 @@ class OverlapCheck(unittest.TestCase):
         self.git("commit", "-q", "-m", "delete")
         self.git("push", "-q", "origin", "HEAD:refs/pull/2/head")
 
-        overlap = self.check()
+        [overlap] = self.check(2)
 
         self.assertEqual(overlap.conflict_type, "conflict", self.output.getvalue())
         [detail] = overlap.conflict_details
@@ -165,24 +168,42 @@ class OverlapCheck(unittest.TestCase):
         self.push("refs/pull/1/head", text(line_1="one"))
         self.push("refs/pull/2/head", text(line_40="two"))
 
-        overlap = self.check()
+        [overlap] = self.check(2)
 
         self.assertTrue(overlap.has_merge_conflict)
         self.assertEqual(overlap.conflict_type, "pr_a_conflicts_base")
         self.assertEqual(overlap.conflict_files, ["file.txt"])
-        report = detect_overlaps.format_comment([overlap], 1, {}, {})
-        self.assertIn("This PR has conflicts with the base branch", report)
-        self.assertIn("0 conflict(s), 0 medium risk, 0 low risk, 1 not tested", report)
+        self.assertIn("This PR has conflicts with the base branch", self.report)
+        self.assertIn("- #2 (someone): this PR conflicts with `dev`", self.report)
+        self.assertIn(
+            "0 conflict(s), 0 medium risk, 0 low risk, 1 not tested", self.report
+        )
 
     def test_conflict_that_the_other_pull_request_has_by_itself(self) -> None:
         self.push("refs/heads/dev", text(line_40="dev"))
         self.push("refs/pull/1/head", text(line_1="one"))
         self.push("refs/pull/2/head", text(line_40="two"))
 
-        overlap = self.check()
+        [overlap] = self.check(2)
 
         self.assertFalse(overlap.has_merge_conflict)
-        self.assertIn("PR #2 conflicts with dev by itself", self.output.getvalue())
+        reason = "- #2 (someone): it conflicts with `dev` by itself"
+        self.assertIn(reason, self.report)
+
+    def test_several_pull_requests_do_not_affect_each_other(self) -> None:
+        self.push("refs/heads/dev", text(line_40="dev"))
+        self.push("refs/pull/1/head", text(line_1="one"))
+        self.push("refs/pull/2/head", text(line_1="two"))
+        self.push("refs/pull/3/head", text(line_40="three"))
+        self.push("refs/pull/4/head", text(line_20="four"))
+
+        overlaps = self.check(2, 3, 4, 2)
+
+        conflicts = [overlap.has_merge_conflict for overlap in overlaps]
+        self.assertEqual(conflicts, [True, False, False, True])
+        self.assertIn(
+            "2 conflict(s), 0 medium risk, 1 low risk, 1 not tested", self.report
+        )
 
     def test_a_merge_that_fails_for_another_reason_is_no_conflict(self) -> None:
         self.push("refs/heads/dev", text(line_20="dev"))
@@ -191,15 +212,14 @@ class OverlapCheck(unittest.TestCase):
         self.git("commit", "-q", "-m", "unrelated")
         self.git("push", "-q", "origin", "HEAD:refs/pull/2/head")
 
-        overlap = self.check()
+        [overlap] = self.check(2)
 
         self.assertFalse(overlap.has_merge_conflict)
         self.assertIn("Merge with PR #2 not tested", self.output.getvalue())
         self.assertIn("refusing to merge unrelated", self.output.getvalue())
-        report = detect_overlaps.format_comment([overlap], 1, {}, {})
-        self.assertIn("### ⚪ Not Tested", report)
-        self.assertIn("- #2 (someone)", report)
-        self.assertNotIn("Low Risk", report)
+        self.assertIn("### ⚪ Not Tested", self.report)
+        self.assertIn("- #2 (someone): the test merge didn't work", self.report)
+        self.assertNotIn("Low Risk", self.report)
 
     def test_a_diff_that_is_too_large_is_left_to_the_merge_test(self) -> None:
         self.push("refs/heads/dev", text(line_20="dev"))

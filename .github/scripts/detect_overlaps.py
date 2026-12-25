@@ -163,7 +163,7 @@ def find_overlapping_prs(
             overlaps.append(overlap)
             all_changes[pr_data["number"]] = pr_changes
             # Track PRs that need merge testing. Without both diffs, only that can tell.
-            lines_known = current_pr.changed_ranges and pr_changes
+            lines_known = bool(current_pr.changed_ranges and pr_changes)
             if (overlap.line_overlaps or not lines_known) and not skip_merge_test:
                 prs_needing_merge_test.append(overlap)
 
@@ -185,7 +185,7 @@ def run_batch_merge_tests(
 ):
     """Run merge tests for multiple PRs using a shared clone."""
     for overlap in overlaps:
-        overlap.not_tested = True
+        overlap.not_tested = "the test merge didn't work"
 
     with tempfile.TemporaryDirectory() as tmpdir:
         # Clone once
@@ -218,6 +218,7 @@ def run_batch_merge_tests(
             if conflict := try_merge_pr(tmpdir, current_pr.number):
                 for overlap in overlaps:
                     set_merge_conflict(overlap, conflict, "pr_a_conflicts_base")
+                    overlap.not_tested = f"this PR conflicts with `{base_branch}`"
                 return
             with_current_pr = commit_merge(tmpdir, current_pr.number)
         except MergeTestFailed as error:
@@ -253,16 +254,14 @@ def run_batch_merge_tests(
                 # If the other PR conflicts by itself, the current one is not the cause
                 reset_to(tmpdir, base)
                 if try_merge_pr(tmpdir, other_pr.number):
-                    print(
-                        f"PR #{other_pr.number} conflicts with {base_branch} by itself"
-                    )
-                    overlap.not_tested = False
+                    overlap.not_tested = f"it conflicts with `{base_branch}` by itself"
+                    print(f"PR #{other_pr.number} not tested: {overlap.not_tested}")
                     continue
 
                 reset_to(tmpdir, with_current_pr)
                 if conflict := try_merge_pr(tmpdir, other_pr.number):
                     set_merge_conflict(overlap, conflict, "conflict")
-                overlap.not_tested = False
+                overlap.not_tested = ""
             except MergeTestFailed as error:
                 print(
                     f"Warning: Merge with PR #{other_pr.number} not tested. {error}",
@@ -558,16 +557,17 @@ def format_low_risk_section(low_risk: list[tuple], current_pr: int, lines: list[
 def format_not_tested_section(
     not_tested: list[tuple], current_pr: int, lines: list[str]
 ):
-    """Format the section on PRs without a test merge."""
+    """Format the section on PRs that weren't merged with this one."""
     if not not_tested:
         return
 
     lines.append("### ⚪ Not Tested\n")
     lines.append(
-        "<details><summary>These PRs touch the same files, but merging them with this PR couldn't be tested (click to expand)</summary>\n"
+        "<details><summary>These PRs touch the same files, but couldn't be merged with this PR to test for conflicts (click to expand)</summary>\n"
     )
     for o, _ in not_tested:
         format_pr_entry(o.pr_b if o.pr_a.number == current_pr else o.pr_a, lines)
+        lines[-1] += f": {o.not_tested}"
     lines.append("\n</details>\n")
 
 
@@ -1344,7 +1344,7 @@ class Overlap:
     overlapping_files: list[str]
     line_overlaps: dict[str, list[tuple[int, int]]]
     has_merge_conflict: bool = False
-    not_tested: bool = False
+    not_tested: str = ""  # why the PRs weren't merged with each other
     conflict_files: list[str] = None
     conflict_details: list[ConflictInfo] = None
     conflict_type: str = None
