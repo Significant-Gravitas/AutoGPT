@@ -2,6 +2,7 @@
 database and Redis are real, and E2B is a fake that keeps the boxes it makes.
 """
 
+import json
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime, timezone
@@ -14,7 +15,7 @@ import pytest_asyncio
 from e2b import SandboxQuery, SandboxState
 from e2b.exceptions import SandboxNotFoundException
 from prisma.enums import OwnerType, ResourceVisibility
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 
 from backend.api.features.chat import routes as chat_routes
 from backend.api.request_path.conftest import Account, Accounts
@@ -22,10 +23,14 @@ from backend.blocks.desktop._api import DesktopStream
 from backend.blocks.desktop._common import user_volume_name
 from backend.copilot import computer, transports
 from backend.copilot.chats import team_expert
+from backend.copilot.integration_creds import granted_to_box
 from backend.copilot.tools import e2b_sandbox
 from backend.copilot.tools.e2b_sandbox import SandboxOwner
 from backend.data.db import prisma
+from backend.data.model import APIKeyCredentials
 from backend.data.redis_client import get_redis_async
+from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.util import e2b_network
 from backend.util.background import _background_tasks
 from backend.util.e2b_network import forget_sandbox
 
@@ -426,6 +431,41 @@ async def test_its_computer_is_shown_only_while_the_person_may_go_on(
     assert read.status_code == (200 if in_the_team else 403)
 
 
+@pytest.mark.parametrize("opened_from", ["the chat's panel", "the expert's page"])
+async def test_a_computer_opened_from_the_page_has_its_own_organizations_connections(
+    api: httpx.AsyncClient,
+    teams: "Teams",
+    e2b: FakeE2B,
+    monkeypatch: pytest.MonkeyPatch,
+    opened_from: str,
+) -> None:
+    """The person has a login in their personal organization too. A chat opens from
+    there as well; an expert's page only from the expert's own organization."""
+    monkeypatch.setattr(e2b_network, "proxy_address", lambda: "proxy.test:1080")
+    person = teams.member
+    here = await _connect_github(person, teams.org_id)
+    elsewhere = await _connect_github(person, person.org_id)
+    in_team = person.headers(teams.org_id, teams.team_id)
+    if opened_from == "the chat's panel":
+        chat_id = str(uuid.uuid4())
+        made = await api.post(SESSIONS, json={"session_id": chat_id}, headers=in_team)
+        assert made.status_code == 200, made.text
+        path, headers = f"{SESSIONS}/{chat_id}/desktop", person.headers()
+    else:
+        expert_id = await _own_expert(person, teams, [here, elsewhere])
+        path, headers = f"/api/experts/{expert_id}/computer/desktop", in_team
+
+    opened = await api.post(path, headers=headers)
+
+    assert opened.status_code == 200, opened.text
+    box = opened.json()["sandbox_id"]
+    organization, logins = (
+        await _connections_organization(box),
+        await granted_to_box(box, "github"),
+    )
+    assert (organization, logins) == (teams.org_id, {here})
+
+
 class Teams(BaseModel):
     member: Account
     org_id: str
@@ -479,6 +519,46 @@ async def _start_chat(
     assert made.status_code == 200, made.text
     assert made.json()["id"] == chat_id
     return chat_id
+
+
+async def _connect_github(person: Account, organization_id: str) -> str:
+    login = APIKeyCredentials(
+        provider="github", title="Mine", api_key=SecretStr("github-key")
+    )
+    manager = IntegrationCredentialsManager().scoped(organization_id)
+    await manager.create(person.user_id, login)
+    return login.id
+
+
+async def _own_expert(person: Account, teams: Teams, logins: list[str]) -> str:
+    """An expert *person* hired in the company organization, given *logins*."""
+    expert = await prisma.expert.create(
+        data={
+            "name": "Bo",
+            "role": "Analyst",
+            "identity": "You are Bo.",
+            "ownerUserId": person.user_id,
+            "organizationId": teams.org_id,
+            "teamId": teams.team_id,
+            "credentialsSeededAt": datetime.now(timezone.utc),
+        }
+    )
+    await prisma.expertcredential.create_many(
+        data=[
+            {"expertId": expert.id, "credentialId": login, "provider": "github"}
+            for login in logins
+        ]
+    )
+    return expert.id
+
+
+async def _connections_organization(sandbox_id: str) -> str | None:
+    """Whose connections the credential swap looks the box's requests up in."""
+    username = await e2b_network._bound_username(sandbox_id)
+    assert username is not None
+    redis = await get_redis_async()
+    record = await redis.get(e2b_network._CREDENTIAL_KEY_PREFIX + username)
+    return json.loads(record)["organization_id"]
 
 
 async def _open_computer(api: httpx.AsyncClient, person: Account, chat_id: str) -> str:

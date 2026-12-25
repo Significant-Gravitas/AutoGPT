@@ -17,6 +17,7 @@ import pytest
 import pytest_mock
 from autogpt_libs.auth.dependencies import get_optional_user_id, get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
+from autogpt_libs.auth.models import RequestContext
 from pytest_snapshot.plugin import Snapshot
 
 from backend.api.features.experts import experts_db
@@ -44,7 +45,9 @@ from backend.api.features.experts.reset import ExpertResetResult
 from backend.api.features.experts.routes import public_router, router
 from backend.api.features.store.skill_model import MarketplaceSkill
 from backend.api.rest_api import app as rest_app
+from backend.blocks.desktop._api import DesktopStream
 from backend.copilot.tools.skills import SkillWriteLockError
+from backend.integrations.credential_scope import credential_organization_id
 from backend.util.exceptions import ConflictError, NotFoundError
 from backend.util.sandbox_limits import SandboxLimitError
 
@@ -2506,8 +2509,6 @@ def test_get_expert_computer_unknown_expert_returns_404(
 def test_start_expert_desktop_returns_the_stream(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
-    from backend.blocks.desktop._api import DesktopStream
-
     mocker.patch(
         "backend.api.features.experts.routes.experts_db.get_expert",
         new_callable=AsyncMock,
@@ -2531,6 +2532,32 @@ def test_start_expert_desktop_returns_the_stream(
     assert response.json()["url"] == "https://6080-sbx.e2b.app/vnc.html"
     owner = open_desktop.await_args.args[0]
     assert owner.kind == "expert" and owner.id == "expert-1"
+
+
+def test_start_expert_desktop_opens_with_the_experts_organizations_connections(
+    mocker: pytest_mock.MockerFixture,
+    mock_jwt_user,
+    experts_in_the_requests_org: AsyncMock,
+) -> None:
+    signed_in = vars(mock_jwt_user["get_request_context"]())
+    ctx = RequestContext(**{**signed_in, "org_id": "company-org"})
+    app.dependency_overrides[get_request_context] = lambda: ctx
+    experts_in_the_requests_org.side_effect = None
+    experts_in_the_requests_org.return_value = _make_expert(
+        organization_id="company-org"
+    )
+    config = mocker.patch("backend.api.features.experts.routes.ChatConfig")
+    config.return_value.active_e2b_api_key = "e2b-key"
+    opened_in: list[str | None] = []
+
+    async def opens(*_, **__):
+        opened_in.append(credential_organization_id())
+        return DesktopStream(url="https://box.test/", sandbox_id="sbx"), True, True
+
+    mocker.patch("backend.api.features.experts.routes.open_desktop_from_ui", opens)
+
+    assert client.post("/experts/expert-1/computer/desktop").status_code == 200
+    assert opened_in == ["company-org"]
 
 
 def test_start_expert_desktop_failure_is_a_502_with_a_fixed_message(

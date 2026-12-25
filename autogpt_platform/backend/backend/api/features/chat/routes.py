@@ -261,6 +261,7 @@ from backend.data.tenancy import (
 )
 from backend.data.understanding import get_business_understanding
 from backend.integrations.codex.access import enforce_codex_access_http
+from backend.integrations.credential_scope import credential_scope
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.util import tracing
 from backend.util.background import spawn_background_task
@@ -1487,18 +1488,19 @@ async def start_session_desktop(
             status_code=503, detail="E2B is not configured on this deployment."
         )
     try:
-        stream, _created, _shared = await open_desktop_from_ui(
-            SandboxOwner.for_chat(session),
-            mounts_for(
-                user_id,
-                session.expert_id,
-                team_expert=session.metadata.team_expert,
-            ),
-            api_key,
-            user_id=user_id,
-            session_id=session_id,
-            organization_id=session.organization_id,
-        )
+        with credential_scope(session.organization_id):
+            stream, _created, _shared = await open_desktop_from_ui(
+                SandboxOwner.for_chat(session),
+                mounts_for(
+                    user_id,
+                    session.expert_id,
+                    team_expert=session.metadata.team_expert,
+                ),
+                api_key,
+                user_id=user_id,
+                session_id=session_id,
+                organization_id=session.organization_id,
+            )
     except (DesktopRefused, SandboxLimitError) as refusal:
         raise HTTPException(status_code=429, detail=str(refusal))
     except Exception as exc:

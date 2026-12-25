@@ -25,6 +25,7 @@ from backend.api.features.chat.routes import (
     StreamChatRequest,
     _strip_injected_context,
 )
+from backend.blocks.desktop._api import DesktopStream
 from backend.copilot import pending_messages as pending_messages_module
 from backend.copilot import transports as chat_transports
 from backend.copilot.active_turns import ConcurrentTurnLimitError
@@ -90,6 +91,7 @@ from backend.integrations.codex.auth_bundle import (
     CodexAuthTokensV1,
     encode_provider_state,
 )
+from backend.integrations.credential_scope import credential_organization_id
 from backend.integrations.oauth.microsoft_365_copilot import (
     Microsoft365CopilotDeviceAuthHandler,
 )
@@ -7340,8 +7342,6 @@ def test_get_session_computer_unknown_session_is_404(
 def test_start_session_desktop_returns_the_stream(
     mocker: pytest_mock.MockerFixture,
 ) -> None:
-    from backend.blocks.desktop._api import DesktopStream
-
     mocker.patch(
         "backend.copilot.chats.sessions.get_chat_session_metadata",
         new_callable=AsyncMock,
@@ -7361,6 +7361,30 @@ def test_start_session_desktop_returns_the_stream(
     response = client.post("/sessions/sess-1/desktop")
     assert response.status_code == 200
     assert response.json()["sandbox_id"] == "sbx"
+
+
+def test_start_session_desktop_opens_with_the_chats_organizations_connections(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    chat = _session_like(None)
+    chat.organization_id = "company-org"
+    mocker.patch(
+        "backend.copilot.chats.sessions.get_chat_session_metadata",
+        new_callable=AsyncMock,
+        return_value=chat,
+    )
+    config = mocker.patch("backend.api.features.chat.routes.ChatConfig")
+    config.return_value.active_e2b_api_key = "e2b-key"
+    opened_in: list[str | None] = []
+
+    async def opens(*_, **__):
+        opened_in.append(credential_organization_id())
+        return DesktopStream(url="https://box.test/", sandbox_id="sbx"), True, True
+
+    mocker.patch("backend.api.features.chat.routes.open_desktop_from_ui", opens)
+
+    assert client.post("/sessions/sess-1/desktop").status_code == 200
+    assert opened_in == ["company-org"]
 
 
 def test_start_session_desktop_refused_under_a_sandbox_limit_is_a_429_saying_so(
