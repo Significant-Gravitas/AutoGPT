@@ -77,6 +77,21 @@ def sent_from_metadata(
     return metadata
 
 
+def handles(sub_session_id: str | None, task_id: str | None) -> str:
+    """What to pass to ``get_sub_session_result`` to ask for a task."""
+    named = f", task_id: {task_id}" if task_id else ""
+    return f"(sub_session_id: {sub_session_id}{named})"
+
+
+def unconfirmed_send(task: str, where: str, asks: str) -> str:
+    """What to say of a send that failed when the task may have gone out."""
+    return (
+        f"{task} was sent to {where}, but whether it started could not be confirmed. "
+        f"Check it with tool:get_sub_session_result {asks} before anything else, and "
+        "don't hand it over again: it may already be running."
+    )
+
+
 def safe_caller_name(caller: str) -> str:
     """Collapse *caller* to a single bracket-free line, capped and non-empty.
 

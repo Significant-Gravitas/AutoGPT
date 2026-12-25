@@ -454,7 +454,8 @@ class ChatMessage(BaseModel):
     trace_id: str | None = Field(default=None, exclude=True)
 
     stamps_pending_save: bool = Field(default=False, exclude=True)
-    """True when model/routing_source were stamped after this row was already
+    """True when model/routing_source, or a note in its metadata
+    (``turn_ending``), were stamped after this row was already
     persisted (mid-turn flush assigned its sequence before end-of-turn
     stamping ran). The save path back-fills flagged rows — same mechanism
     as ``tool_calls_pending_save`` below."""
@@ -1671,6 +1672,7 @@ async def _save_session_to_db(
                 llm_auth_provider=msg.llm_auth_provider,
                 llm_credential_id=msg.llm_credential_id,
                 trace_id=msg.trace_id,
+                metadata=msg.metadata,
             )
         except LiveResourceAccessRevoked:
             # Checked in its own call (`SCOPED_WRITES`), as the rows were.

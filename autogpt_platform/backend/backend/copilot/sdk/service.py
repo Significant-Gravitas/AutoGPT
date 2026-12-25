@@ -98,6 +98,7 @@ from backend.copilot.sdk.cost_tracking import (
 )
 from backend.copilot.tool_display import tool_calls_for_provider
 from backend.copilot.credit_billing import credit_billed_turn, wait_for_cost
+from backend.copilot.turn_ending import note_broke_off
 from backend.copilot.turn_budget import resolve_turn_budget
 from backend.copilot.turn_pause import TurnPause, append_pause_marker
 from backend.data.db_accessors import chat_db, detached_context
@@ -7578,6 +7579,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 pre_turn_message_count,
                 turn_segment,
             )
+            if turn_error is not None or ended_with_stream_error:
+                note_broke_off(session.messages[pre_turn_message_count:])
             try:
                 await asyncio.shield(upsert_chat_session(session))
                 logger.info(

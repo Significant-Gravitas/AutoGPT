@@ -209,7 +209,7 @@ _EFFECTS: dict[str, Effect] = {
 # decides for some call: this table, an effect, what can be parked, or a step
 # of ``check_action``. ``policy_test.py`` fails a change to this table until
 # the version moves with it.
-POLICY_VERSION = 3
+POLICY_VERSION = 4
 
 _MODE_VERDICTS: dict[AutopilotMode, dict[Effect, Verdict]] = {
     # Work in the chat's own sandbox never asks; the supervisor still holds a
@@ -263,6 +263,12 @@ def is_irreversible(tool_name: str, args: dict[str, Any]) -> bool:
 def effect_for(tool_name: str) -> Effect:
     # A tool nobody classified is a platform edit: judged in Auto, asked in Ask First.
     return _EFFECTS.get(tool_name, Effect.PLATFORM)
+
+
+def is_shell(rule_key: str) -> bool:
+    """Whether a rule on this subject would be one on the shell: on every command there
+    is, as the shell has no subject but the tool."""
+    return effect_for(rule_key) is Effect.SHELL
 
 
 def verdict_for(mode: AutopilotMode, tool_name: str) -> Verdict:

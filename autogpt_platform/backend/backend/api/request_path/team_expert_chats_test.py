@@ -517,6 +517,48 @@ async def test_a_persons_no_there_doesnt_count_in_their_own_chats(
     assert await rule_in(await own_chat(), teams=False) == "ask"
 
 
+async def test_a_command_rejected_there_asks_again_there_and_nowhere_else(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In the shell a no is about the one command. It asks again there whatever the
+    managers allow since, and the person's own chats go on as they were."""
+    monkeypatch.setattr(review_service, "wake_for_held_calls", AsyncMock())
+    person = scene.member.user_id
+    command = {"command": "npm run ship"}
+    await chat_rules.set_scoped_rule("team", person, None, "bash_exec", "allow")
+    chat = await _chat(api, scene)
+    own = await create_chat_session(
+        person,
+        dry_run=False,
+        organization_id=scene.org_id,
+        team_id=scene.squad,
+        autopilot_mode="ask_first",
+    )
+
+    async def ruled(session: ChatSession) -> gate.Decision:
+        return await gate.check_action("bash_exec", command, person, session, "call")
+
+    held = await ruled(chat)
+    assert held.review_id is not None
+    answered = await api.post(
+        "/api/review/action",
+        json={"reviews": [{"node_exec_id": held.review_id, "approved": False}]},
+        headers=scene.member.headers(scene.org_id, scene.squad),
+    )
+    assert answered.status_code == 200, answered.text
+    assert not (await ruled(chat)).allowed
+
+    chat.metadata.autopilot_mode = "unsupervised"
+    again = await ruled(chat)
+    assert not again.allowed and again.review_id is not None
+    assert "You declined this command earlier" in again.reason
+    assert (await ruled(own)).allowed
+    wider = await chat_rules.rule_for(
+        own.session_id, "bash_exec", person, None, this_chat_only=False
+    )
+    assert wider and wider.rule == "allow"
+
+
 async def test_what_a_person_says_of_all_their_experts_isnt_about_the_teams(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:

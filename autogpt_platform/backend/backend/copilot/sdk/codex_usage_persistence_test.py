@@ -9,10 +9,12 @@ import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 from pydantic import SecretStr
 
+from backend.copilot.markers import is_failure_marker
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.response_model import StreamTextDelta
 from backend.copilot.sdk.service import stream_chat_completion_sdk
 from backend.copilot.token_tracking import persist_and_record_usage
+from backend.copilot.turn_ending import has_no_answer, how_it_ended
 from backend.data.model import OAuth2Credentials
 from backend.integrations.codex.transport import CodexCredentialLease
 
@@ -51,6 +53,10 @@ async def test_sdk_finally_records_subscription_usage_once(ending):
     _assert_usage(
         session, cost_log.call_args.args[0], lease, 2 if ending == "success" else 1
     )
+    last = session.messages[-1]
+    assert has_no_answer(how_it_ended(session.messages)) == (ending != "success")
+    # Closed between two words, it leaves its text without a marker after it.
+    assert is_failure_marker(last) == (ending in ("failure", "cancel"))
 
 
 def _session_and_lease():

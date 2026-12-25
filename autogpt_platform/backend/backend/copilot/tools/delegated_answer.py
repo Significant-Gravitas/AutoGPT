@@ -19,7 +19,6 @@ from backend.copilot.gate.held import (
     late_output,
 )
 from backend.copilot.hidden_rows import visible_to_model
-from backend.copilot.markers import is_failure_marker, is_stopped_marker
 from backend.copilot.model import (
     ChatMessage,
     ChatSession,
@@ -27,14 +26,13 @@ from backend.copilot.model import (
 )
 from backend.copilot.sdk.session_waiter import SessionOutcome, SessionResult
 from backend.copilot.sdk.stream_accumulator import ToolCallEntry
-from backend.copilot.turn_queue import is_refusal_note
+from backend.copilot.turn_ending import has_no_answer, how_it_ended, last_said
 from backend.data.db_accessors import chat_db
 from backend.util import json
 
 from .delegated_turn import (
     DelegatedTurn,
     delegated_turn,
-    last_said,
     task_message,
     task_name,
 )
@@ -59,8 +57,9 @@ class SavedAnswer(BaseModel):
     # saved thread has them.
     task: ChatMessage | None = None
     went_on: ChatMessage | None = None
-    # Whether the turn that wrote its last words is known to have ended well.
-    finished: bool = False
+    # Whether the saved thread itself says how the task ended: its last words alone
+    # can be what an older version left of a turn that broke off.
+    is_told: bool = False
 
 
 async def answer_after_waiting(
@@ -111,11 +110,11 @@ async def answer_of_a_poll(
     answer = await saved_answer(
         inner_session_id, delegator_id, actor, task_id, wait_for_save=wait_for_save
     )
-    if answer.task is None or answer.went_on is not None:
+    # A later turn can end before it saved the message it began with.
+    if answer.task is None or answer.went_on is not None or answer.is_told:
         return answer
     if outcome == "failed":
-        # A later turn can fail before it saved the message it began with.
-        return answer if answer.finished else _failed(answer)
+        return _failed(answer)
     if answer.outcome == "refused":
         return SavedAnswer(outcome=outcome, result=result)
     # The turn that never started wrote nothing, so these words are from before it.
@@ -166,16 +165,17 @@ def _came_to(
     rows = _rows_of_the_task(thread, delegator_id, task_id)
     if not rows:
         return _refused(_unread(actor, task_id))
-    last = last_said(rows)
-    if is_failure_marker(last):
+    ending = how_it_ended(rows)
+    if has_no_answer(ending):
         part = thread.model_copy(update={"messages": rows})
         return SavedAnswer(
             outcome="failed",
             result=SessionResult(),
-            stopped=part if is_stopped_marker(last) else None,
+            stopped=part if ending == "stopped" else None,
+            is_told=True,
         )
-    if is_refusal_note(last):
-        return _refused(last.content or "")
+    if ending == "refused":
+        return _refused(last_said(rows).content or "", is_told=True)
     ends_with = _last_words(rows, actor)
     if ends_with is None:
         return _refused(_unread(actor, task_id or task_name(rows[0])))
@@ -187,12 +187,7 @@ def _came_to(
             [call for row in seen for call in row.tool_calls or []], _outputs(seen)
         ),
     )
-    return SavedAnswer(
-        outcome="completed",
-        result=result,
-        # Only a turn that didn't fail or stop gets its duration saved.
-        finished=last.duration_ms is not None,
-    )
+    return SavedAnswer(outcome="completed", result=result, is_told=ending == "well")
 
 
 def refusal_in(
@@ -288,8 +283,9 @@ def no_answer(asked: DelegatedTurn, actor: str) -> str | None:
         )
     if asked.ended:
         # A task cancelled or refused in the queue ends on the note saying so.
-        last = last_said(asked.messages)
-        return last.content if is_refusal_note(last) else None
+        if how_it_ended(asked.messages) != "refused":
+            return None
+        return last_said(asked.messages).content
     if task_name(asked.went_on):
         return (
             f"The next task was given in {actor}'s thread before this one had an "
@@ -311,27 +307,30 @@ async def files_of_the_task(
     calls: list[ToolCallEntry],
 ) -> list[WorkspaceFileInfoData] | None:
     """The files the task's *calls* wrote, as they are now: in the thread since the
-    message *task*, until it *went_on* without the task, if it did. None when the times
-    aren't known.
+    message *task*, until it *went_on* without the task, if it did. None when
+    the times aren't known, and no files when they can't be looked up.
 
     The outputs of the calls name them. The time alone doesn't tell: the user can go on
     after the rows were read and before the files are."""
-    since = await _sent_at(inner_session_id, task)
-    until = await _sent_at(inner_session_id, went_on)
-    if since is None or (until is None and went_on is not None):
-        return None
     written = {file_id for call in calls for file_id in _file_ids(call.output)}
-    files = await list_sub_workspace_files(
-        user_id,
-        inner_session_id,
-        written_from=since,
-        written_until=until,
-        among=written,
-    )
-    if files is None:
-        return None
-    # While a release rolls out, an older database service ignores the ids.
-    return [file for file in files if file.file_id in written]
+    try:
+        since = await _sent_at(inner_session_id, task)
+        until = await _sent_at(inner_session_id, went_on)
+        if since is None or (until is None and went_on is not None):
+            return None
+        files = await list_sub_workspace_files(
+            user_id,
+            inner_session_id,
+            written_from=since,
+            written_until=until,
+            among=written,
+        )
+    except Exception:
+        # Not None: files would be named from what the calls once gave back.
+        logger.warning("Could not look a task's files up", exc_info=True)
+        return []
+    # Exact ids only: the database service may not honour the ones asked for.
+    return None if files is None else [f for f in files if f.file_id in written]
 
 
 def tool_call_entries(
@@ -376,8 +375,10 @@ def _failed(saved: SavedAnswer) -> SavedAnswer:
     )
 
 
-def _refused(reason: str) -> SavedAnswer:
-    return SavedAnswer(outcome="refused", result=SessionResult(refusal=reason))
+def _refused(reason: str, *, is_told: bool = False) -> SavedAnswer:
+    return SavedAnswer(
+        outcome="refused", result=SessionResult(refusal=reason), is_told=is_told
+    )
 
 
 def _unread(actor: str, task_id: str | None = None) -> str:

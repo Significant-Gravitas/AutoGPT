@@ -35,7 +35,7 @@ _KEEP_IT = frozenset(
 )
 # A name in a sum, but for one it has filled in, as `${#X}` and `${!X}` are.
 _IN_SUM = re.compile(r"(?<![\w$#{])(?<!\{!)[A-Za-z_]\w*")
-# With these, a shell does not read its code as it is read here.
+# Options with which a shell reads its code in another way.
 _READ_OTHERWISE = frozenset("-k -P -O +O --posix keyword physical posix".split())
 # Where `env` and its like live, so `/usr/bin/env` is `env`.
 _BIN = re.compile(r"^/(usr/)?bin/")
@@ -115,8 +115,10 @@ def run_of(command: SimpleCommand) -> Run:
     name = known_as(posixpath.basename(words[0]))
     program = INTERPRETERS.get(name)
     if program is not None:
-        run = _interpreted(words, program, command)
-        run.reads = "shell" if name in _READ_AS_HERE else ""
+        options, given = read_options(words[1:], program)
+        run = _interpreted(words[0], options, given, program, command)
+        if name in _READ_AS_HERE and not _reads_otherwise(options):
+            run.reads = "shell"
         return run
     if name in _GIVEN:
         given = command.part(-len(words))
@@ -222,18 +224,21 @@ def _strip_prefixes(words: list[str]) -> list[str]:
 
 
 def _interpreted(
-    words: list[str], program: ProgramOptions, command: SimpleCommand
+    name: str,
+    options: list[Option],
+    given: list[str],
+    program: ProgramOptions,
+    command: SimpleCommand,
 ) -> Run:
     """What an interpreter runs: what its options load, then what it is given, else
     what feeds its stdin."""
-    options, given = read_options(words[1:], program)
     kinds = {option.kind for option in options}
     if "subcommand" in kinds:
         # That runs its file whatever comes before it: `node -e 1 inspect x.js`.
         kinds -= {"check", "eval"}
     files = [file for option in options for file in _loaded(option, program)]
     script = _spelled_out(given[0], program) if given and "inline" not in kinds else []
-    if "check" in kinds and _checks_only(words[0], given, kinds, program, command):
+    if "check" in kinds and _checks_only(name, given, kinds, program, command):
         return Run(files=files)
     if "interactive" in kinds:
         return Run(files=files + script + _feeding(command.stdin))
@@ -241,7 +246,7 @@ def _interpreted(
         # Some shells then run what feeds stdin as well.
         raise Unclear("-s")
     if "code" in kinds:
-        if any({option.name, option.value} & _READ_OTHERWISE for option in options):
+        if _reads_otherwise(options):
             raise Unclear("-c")
         return Run(files=files, code=command.as_code[-len(given)] if given else None)
     if not kinds.isdisjoint(("inline", "eval", "script")):
@@ -258,6 +263,11 @@ def _interpreted(
     if not program.shell or "/" in given[0]:
         return Run(files=files + script)
     return Run(files=files + script, on_path=given[0], path_first=program.path_first)
+
+
+def _reads_otherwise(options: list[Option]) -> bool:
+    """Whether a shell given these does not read its code as it is read here."""
+    return any({option.name, option.value} & _READ_OTHERWISE for option in options)
 
 
 def _checks_only(
