@@ -27,12 +27,19 @@ from backend.copilot.sdk.cli_prelaunch_turn_test import _patched_turn
 from backend.copilot.tools.local_pc_relay import RedisShimRelay
 from backend.copilot.tools.local_pc_relay_test_support import FakeRedis, FakeWebSocket
 from backend.copilot.tools.local_pc_shim import ShimConnectionManager, ShimHello
+from backend.data.db import prisma
 
 pytestmark = pytest.mark.asyncio
 
 chat = participants_test.chat
 
 FOLDER = "/Users/alice/Projects"
+
+
+class _HasItsComputer(Exception):
+    """Ends a turn once it has got that far."""
+
+
 # Only stops a hung test.
 _HANG_SECONDS = 30
 
@@ -89,6 +96,7 @@ async def test_other_people_cannot_be_added(
     )
     opened = await _call("GET", f"/sessions/{on_her_computer}", chat.bob)
     assert opened.status_code == 404
+    assert await prisma.chatsessionparticipant.count(where={"userId": chat.bob}) == 0
     mine = await _call("GET", f"/sessions/{on_her_computer}", chat.alice)
     assert mine.json()["is_multiplayer"] is False
 
@@ -174,7 +182,7 @@ async def _turn(
     session = await get_chat_session(session_id, sender, participants=True)
     assert session is not None
     turns = scenarios.TestStreamChatCompletionRetryIntegration()
-    went_on = MagicMock(side_effect=AssertionError("the turn has its computer"))
+    went_on = MagicMock(side_effect=_HasItsComputer)
 
     def client(*_args, **_kwargs):
         return turns._make_client_mock(result_message=turns._make_result_message())
@@ -196,7 +204,7 @@ async def _turn(
             user_id=sender,
             session=session,
         )
-        with contextlib.suppress(AssertionError):
+        with contextlib.suppress(_HasItsComputer):
             async for event in turn:
                 events.append(event)
     return [e for e in events if isinstance(e, StreamError)], went_on.called

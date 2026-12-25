@@ -5894,7 +5894,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 errorText=str(e2b_refusal), code=e2b_refusal.code
             )
         elif is_on_someone_elses_pc:
-            _append_error_marker(session, ANOTHER_PERSONS_COMPUTER)
+            # Told to the sender only: the chat's history is its creator's too.
             setup_failure = StreamError(
                 errorText=ANOTHER_PERSONS_COMPUTER, code="local_pc_is_the_creators"
             )
