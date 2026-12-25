@@ -294,8 +294,10 @@ def _options_in(word: str, program: ProgramOptions) -> list[Option]:
         word = f"-{word}"  # `bash -norc` is `bash --norc`.
     name, attached, value = word.partition("=")
     kind = program.kinds.get(name)
-    if kind is None and attached and word.startswith("--") and name not in _ELSEWHERE:
-        kind = "flag"
+    if kind is None and attached and word.startswith("--"):
+        # Many programs take the start of a long option's name for all of it.
+        if not any(known.startswith(name) for known in (*_ELSEWHERE, *program.kinds)):
+            kind = "flag"
     if kind is not None:
         return [Option(name=name, kind=kind, value=value if attached else None)]
     if word.startswith("--"):

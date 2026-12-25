@@ -185,12 +185,14 @@ class _Finder:
         if depth > _MAX_GIVEN:
             raise Unclear(command.words[0])
         run = run_of(command)
+        if any(map(_NPM_SETTING.match, command.words)):
+            # For all that it starts, an `npm` that `xargs` runs too.
+            shell = shell.model_copy(update={"npm_set": True})
         # Its own words are this shell's, but in a shell it starts as root, `~` is root's.
         sudo = sudo or "sudo" in map(posixpath.basename, command.words)
         started = shell.model_copy(update={"new_home": True}) if sudo else shell
         named = self._name(run, shell, started)
-        npm_set = shell.npm_set or any(map(_NPM_SETTING.match, command.words))
-        if run.package and not npm_set:
+        if run.package and not shell.npm_set:
             self._name_package(run.package, shell, started)
         if run.reads:
             follow = Follow(kind=run.reads, shell=started)
