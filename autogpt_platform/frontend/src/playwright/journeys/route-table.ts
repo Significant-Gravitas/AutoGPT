@@ -230,6 +230,18 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
       "an OAuth app's integrations setup: opened without the app's request, it says what's missing",
     ...MISSING_OAUTH_PARAMETERS,
   },
+  "/admin": {
+    reason: "the admin index has no page of its own and opens Users",
+    landsOn: "/admin/users",
+  },
+  "/admin/settings": {
+    reason: "the empty settings stub redirects to Users",
+    landsOn: "/admin/users",
+  },
+  "/admin/dashboard": {
+    reason: "the empty dashboard stub redirects to Users",
+    landsOn: "/admin/users",
+  },
   "/admin/impersonation": {
     reason: "opens Users, where an admin starts impersonating",
     landsOn: "/admin/users",
