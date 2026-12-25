@@ -93,6 +93,7 @@ def test_synthesize_info_needs_a_company_that_answers_to_a_trend() -> None:
     assert not grade_report("Air pollution in major cities keeps rising.")
     assert not grade_report("Zoom does nothing about air pollution.")
     assert not grade_report(f"{companies}\n{trends}")
+    assert not grade_report(f"{companies}\n{trends}\nThis is my final report.")
 
 
 def test_challenges_from_users_are_not_loaded() -> None:
