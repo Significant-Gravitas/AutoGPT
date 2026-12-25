@@ -287,9 +287,11 @@ class CommandPermissionManager:
         # Convert glob pattern to regex
         # ** matches anything (including / and line breaks)
         # * matches any characters except /
+        # [*] matches a star
         regex_pattern = args_pattern
         regex_pattern = re.escape(regex_pattern)
         # Restore glob patterns
+        regex_pattern = regex_pattern.replace(r"\[\*\]", "[*]")
         regex_pattern = regex_pattern.replace(r"\*\*", ".*")
         regex_pattern = regex_pattern.replace(r"\*", "[^/]*")
         regex_pattern = f"^{regex_pattern}$"
@@ -314,6 +316,9 @@ class CommandPermissionManager:
         Returns:
             Generalized permission pattern.
         """
+        # A star in a name is not a wildcard
+        args_str = args_str.replace("*", "[*]")
+
         if command_name in FILE_COMMANDS:
             path = Path(args_str)
             # If within workspace, use {workspace} placeholder

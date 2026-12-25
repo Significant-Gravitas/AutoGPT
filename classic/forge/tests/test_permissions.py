@@ -542,11 +542,11 @@ class TestAlwaysAllow:
         self, permission_manager: CommandPermissionManager, prompts: list[str]
     ):
         workspace = permission_manager.workspace
-        for folder in ("src", "src/app", "docs", "."):
+        for folder in ("src", "src/app", "docs", "a*c", "a*c/d", "abc", "."):
             permission_manager.check_command("list_folder", {"folder": folder})
 
-        asked = (workspace / "src", workspace / "docs", workspace)
-        assert prompts == [folder.as_posix() for folder in asked]
+        asked = ("src", "docs", "a*c", "abc", ".")
+        assert prompts == [(workspace / folder).as_posix() for folder in asked]
 
     def test_a_web_page_includes_the_pages_of_its_site_only(
         self, permission_manager: CommandPermissionManager, prompts: list[str]
