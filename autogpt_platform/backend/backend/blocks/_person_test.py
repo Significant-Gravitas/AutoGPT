@@ -59,11 +59,20 @@ def test_a_new_block_that_says_nothing_is_refused_by_name_and_logged_once(
     assert '"Something New"' in refusal and "doesn't say yet" in refusal
 
 
-def test_a_kind_of_use_this_does_not_know_is_refused(
+def test_what_a_block_says_isnt_said_for_one_derived_from_it() -> None:
+    class ReadsMoreBlock(AITextGeneratorBlock):
+        pass
+
+    assert refusal_for_a_teams_expert(AITextGeneratorBlock()) is None
+    assert "doesn't say yet" in str(refusal_for_a_teams_expert(ReadsMoreBlock()))
+
+
+def test_a_kind_of_use_this_does_not_know_never_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(_person, "declared_use", lambda _: "a new kind")
-    assert "can't use" in str(refusal_for_a_teams_expert(StoreValueBlock()))
+    with pytest.raises(AssertionError):
+        refusal_for_a_teams_expert(StoreValueBlock())
 
 
 @pytest.mark.asyncio
