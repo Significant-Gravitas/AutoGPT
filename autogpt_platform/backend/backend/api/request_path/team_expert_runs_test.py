@@ -32,6 +32,8 @@ from backend.api.features.experts import (
 )
 from backend.api.features.experts.team_expert_writes import TeamExpertChange
 from backend.api.features.graph_executions.review import service as review_service
+from backend.api.features.library import db as library_db
+from backend.api.features.library.shared_entries import EXPERT_HAS_IT
 from backend.api.request_path.conftest import LOCK_WAIT, Account, Accounts
 from backend.blocks._base import BlockEffect
 from backend.blocks.agent import AgentExecutorBlock
@@ -52,6 +54,7 @@ from backend.data import workspace as workspace_db
 from backend.data.db import prisma as db
 from backend.data.execution import ExecutionContext, GraphExecutionEntry
 from backend.data.expert_spend import add_weekly_spend, window_end
+from backend.data.graph import GraphSettings
 from backend.data.human_review import get_or_create_human_review
 from backend.data.model import APIKeyCredentials
 from backend.data.org_credit import OrgCreditModel
@@ -64,6 +67,7 @@ from backend.util.exceptions import (
     ExpertNotFoundError,
     ExpertRunPausedError,
     GraphNotAccessibleError,
+    NotAuthorizedError,
 )
 from backend.util.file import separate_exec_files, store_media_file
 from backend.util.json import SafeJson, loads
@@ -500,6 +504,66 @@ async def test_it_asks_as_the_teams_entry_says_and_not_the_members(
 
     asks = [e.execution_context.human_in_the_loop_safe_mode for e in queue.entries]
     assert asks == [teams, teams]
+
+
+async def test_a_save_changes_the_experts_entry_only_for_who_manages_it(
+    scene: Scene,
+) -> None:
+    """The team has another version too, which no expert has. All its entries change,
+    or none."""
+    entries = await _experts_and_newer(scene)
+    asks_not = GraphSettings(human_in_the_loop_safe_mode=False)
+
+    with pytest.raises(NotAuthorizedError, match=EXPERT_HAS_IT):
+        await library_db.save_graph_settings(entries[1], scene.member.user_id, asks_not)
+    assert await _asks(entries) == [True, True]
+
+    await library_db.save_graph_settings(entries[1], scene.admin.user_id, asks_not)
+    assert await _asks(entries) == [False, False]
+
+
+async def test_the_teams_live_entry_says_how_its_expert_runs(scene: Scene) -> None:
+    """As the page shows it, also for a version whose own entry is archived."""
+    experts, newer = await _experts_and_newer(scene)
+    asks_not = SafeJson({"human_in_the_loop_safe_mode": False})
+    await db.libraryagent.update(where={"id": newer}, data={"settings": asks_not})
+
+    async def asks() -> bool:
+        settings = await graph_db.get_team_graph_settings(
+            scene.graph_id, 1, scene.org_id, scene.squad
+        )
+        return settings.human_in_the_loop_safe_mode
+
+    assert await asks() is True
+    await db.libraryagent.update(where={"id": experts}, data={"isArchived": True})
+    assert await asks() is False
+    await db.libraryagent.update(where={"id": newer}, data={"isArchived": True})
+    assert await asks() is True
+
+
+async def _experts_and_newer(scene: Scene) -> list[str]:
+    """The team's entry its expert has, and one for a newer version."""
+    experts = await db.libraryagent.find_first_or_raise(
+        where={"agentGraphId": scene.graph_id, "teamId": scene.squad}
+    )
+    newer = await db.libraryagent.create(
+        data={
+            "ownerType": OwnerType.TEAM,
+            "agentGraphId": scene.graph_id,
+            "agentGraphVersion": 2,
+            "organizationId": scene.org_id,
+            "teamId": scene.squad,
+        }
+    )
+    return [experts.id, newer.id]
+
+
+async def _asks(entries: list[str]) -> list[bool]:
+    rows = {
+        row.id: GraphSettings.model_validate(row.settings)
+        for row in await db.libraryagent.find_many(where={"id": {"in": entries}})
+    }
+    return [rows[each].human_in_the_loop_safe_mode for each in entries]
 
 
 @pytest.mark.parametrize("why", ["by hand", "the weekly budget"])

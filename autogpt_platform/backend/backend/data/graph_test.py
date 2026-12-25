@@ -3619,12 +3619,12 @@ async def test_a_copy_looks_up_only_the_sub_graph_nodes_it_could_blank() -> None
     "running_version, expected_session_id, expected_safe_mode",
     [
         (1, "settings-v1", True),
-        (2, "settings-v2", False),
+        (2, "settings-v1", True),
         (3, "settings-v1", True),
     ],
     ids=[
         "live-version-keeps-its-own-settings",
-        "archived-version-keeps-its-own-settings",
+        "archived-version-takes-the-live-ones",
         "version-without-an-entry-falls-back-to-the-live-one",
     ],
 )
@@ -3635,7 +3635,8 @@ async def test_get_graph_settings_resolves_against_the_running_version(
     expected_session_id: str,
     expected_safe_mode: bool,
 ) -> None:
-    """An archived entry must not override the version actually running."""
+    """An archived entry counts only without a live one: its settings can't be seen
+    or changed."""
     user_id = f"graph-settings-{uuid4()}"
     graph_id = str(uuid4())
     await User.prisma().create(

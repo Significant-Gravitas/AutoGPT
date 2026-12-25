@@ -28,7 +28,12 @@ from backend.blocks.mcp.block import MCPToolBlock
 from backend.blocks.sql_query_block import SQLQueryBlock
 from backend.data import execution as execution_db
 from backend.data.execution import ExecutionStatus
-from backend.data.graph import SUB_WORKFLOW_RUNS_ITSELF, GraphModel, NodeModel
+from backend.data.graph import (
+    SUB_WORKFLOW_RUNS_ITSELF,
+    GraphModel,
+    GraphSettings,
+    NodeModel,
+)
 from backend.data.onboarding import OnboardingStep
 from backend.util.exceptions import (
     GraphInUseError,
@@ -883,13 +888,13 @@ def test_update_graph_settings_scopes_the_write_to_the_caller(
     )
     save = mocker.patch(
         "backend.api.features.graphs.routes.library_db.save_graph_settings",
-        AsyncMock(return_value=Mock(settings={})),
+        AsyncMock(return_value=GraphSettings()),
     )
 
     response = client.patch("/graphs/graph-1/settings", json={})
 
     assert response.status_code == 200
-    assert save.await_args.args[:2] == (entry, test_user_id)
+    assert save.await_args.args[:2] == ("lib-1", test_user_id)
 
 
 def test_execute_graph_refuses_a_zero_balance(

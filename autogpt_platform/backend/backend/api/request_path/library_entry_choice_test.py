@@ -3,6 +3,7 @@ person's own, else the one the team keeps, else a teammate's. End to end through
 the real app and Postgres, with a marketplace workflow two members and the team
 itself have added."""
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any, Literal
@@ -32,6 +33,7 @@ from backend.data.execution import GraphExecutionEntry
 from backend.data.org_credit import OrgCreditModel
 from backend.data.profile import ensure_profile
 from backend.executor import utils as execution_utils
+from backend.util.exceptions import NotFoundError
 from backend.util.json import SafeJson, loads
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -232,6 +234,175 @@ async def test_a_setting_holds_for_a_run_of_each_version(
         await _save(api, scene, person, made.graph_id, wanted, way)
         assert [await asks(1), await asks(2)] == [wanted, wanted]
         assert await chats() == {1: "v1", 2: "v2"}
+
+
+@pytest.mark.parametrize(
+    ("archived", "counts"),
+    [
+        ([], "anns"),
+        (["anns"], "teams"),
+        (["teams"], "anns"),
+        (["anns", "teams"], "anns"),
+    ],
+)
+async def test_a_live_entry_comes_before_an_archived_one(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    queue: AsyncMock,
+    archived: list[str],
+    counts: str,
+) -> None:
+    """The team's before Ann's own archived one: what the page shows is what a run
+    does."""
+    made = await _anns_too(scene)
+    ids = {"anns": made.anns, "teams": made.teams}
+    for whose, entry_id in ids.items():
+        await prisma.libraryagent.update(
+            where={"id": entry_id},
+            data={
+                "isArchived": whose in archived,
+                "settings": SafeJson({"human_in_the_loop_safe_mode": whose != counts}),
+            },
+        )
+    place = (scene.org_id, scene.team_id)
+    person = scene.ann.user_id
+
+    opened = await api.get(
+        f"/api/library/agents/by-graph/{made.graph_id}",
+        headers=scene.headers(scene.ann),
+    )
+    settings = await graph_db.get_graph_settings(person, made.graph_id, 1, *place)
+    assert settings.human_in_the_loop_safe_mode is False
+    refs = await library_db.get_library_agent_refs_by_graph_ids(
+        person, [made.graph_id], *place
+    )
+    assert [ref.id for ref in refs] == [ids[counts]]
+    linked = await library_db.get_library_agent_id_by_graph_id(
+        person, made.graph_id, *place
+    )
+    assert linked == ids[counts]
+    if len(archived) == 2:
+        # Neither opened nor started from the team's pages.
+        assert opened.status_code == 404, opened.text
+        return
+    assert opened.json()["id"] == ids[counts]
+    started = await api.post(
+        f"/api/graphs/{made.graph_id}/execute/1",
+        json={"inputs": {}, "credentials_inputs": {}},
+        headers=scene.headers(scene.ann),
+    )
+    assert started.status_code == 200, started.text
+    message = queue.await_args.kwargs["message"]
+    context = GraphExecutionEntry.model_validate_json(message).execution_context
+    assert context.human_in_the_loop_safe_mode is False
+
+
+async def test_a_setting_is_saved_for_every_version_or_for_none(
+    scene: Scene, mocker: MockerFixture
+) -> None:
+    entries = [await _add(scene, "ben", version) for version in (1, 2)]
+    asks_not = graph_db.GraphSettings(human_in_the_loop_safe_mode=False)
+    stored = mocker.patch.object(
+        library_db, "SafeJson", side_effect=[SafeJson({}), RuntimeError("cut off")]
+    )
+    with pytest.raises(RuntimeError, match="cut off"):
+        await library_db.save_graph_settings(entries[0], scene.ben.user_id, asks_not)
+    assert stored.call_count == 2
+    assert await _stored(entries) == [graph_db.GraphSettings()] * 2
+    mocker.stopall()
+
+    await library_db.save_graph_settings(entries[0], scene.ben.user_id, asks_not)
+    assert await _stored(entries) == [asks_not] * 2
+
+
+async def test_two_saves_go_one_after_the_other(scene: Scene) -> None:
+    """The second keeps what the first one set, and all versions end alike."""
+    entries = [await _add(scene, "ben", version) for version in (1, 2)]
+    last = max(entries)
+    async with prisma.tx() as first:
+        await first.libraryagent.update(
+            where={"id": last},
+            data={"settings": SafeJson({"builder_chat_session_id": "first"})},
+        )
+        saves = [
+            asyncio.create_task(
+                library_db.save_graph_settings(
+                    entry,
+                    scene.ben.user_id,
+                    graph_db.GraphSettings(human_in_the_loop_safe_mode=asks),
+                )
+            )
+            for entry, asks in zip(entries, (True, False))
+        ]
+        done, _ = await asyncio.wait(saves, timeout=0.5)
+        assert not done
+    await asyncio.gather(*saves)
+
+    stored = dict(zip(entries, await _stored(entries)))
+    assert stored[last].builder_chat_session_id == "first"
+    assert stored[min(entries)].builder_chat_session_id is None
+    assert len({each.human_in_the_loop_safe_mode for each in stored.values()}) == 1
+
+
+@pytest.mark.parametrize("version", [None, 2], ids=["alone", "with a new version"])
+async def test_noting_the_builders_chat_keeps_a_setting_saved_meanwhile(
+    scene: Scene, no_embedding: None, version: int | None
+) -> None:
+    """Asking first, switched on while the chat is being noted, stays on."""
+    entry = await _add(scene, "ben")
+    await library_db.save_graph_settings(
+        entry,
+        scene.ben.user_id,
+        graph_db.GraphSettings(human_in_the_loop_safe_mode=False),
+    )
+    async with prisma.tx() as saving:
+        await saving.libraryagent.update(
+            where={"id": entry},
+            data={"settings": SafeJson({"human_in_the_loop_safe_mode": True})},
+        )
+        noting = asyncio.create_task(
+            library_db.update_library_agent(
+                entry,
+                scene.ben.user_id,
+                graph_version=version,
+                settings=graph_db.GraphSettings(builder_chat_session_id="chat"),
+            )
+        )
+        done, _ = await asyncio.wait([noting], timeout=0.5)
+        assert not done
+    await noting
+
+    assert await _stored([entry]) == [
+        graph_db.GraphSettings(
+            human_in_the_loop_safe_mode=True, builder_chat_session_id="chat"
+        )
+    ]
+
+
+async def test_who_may_only_look_at_the_teams_workflow_saves_nothing(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """An admin of the organization who isn't in the team."""
+    made = await _anns_too(scene)
+    ben = {"userId": scene.ben.user_id}
+    await prisma.teammember.delete_many(where={"teamId": scene.team_id, **ben})
+    await prisma.orgmember.update_many(
+        where={"orgId": scene.org_id, **ben}, data={"isAdmin": True}
+    )
+    refused = await api.patch(
+        f"/api/graphs/{made.graph_id}/settings",
+        json={"human_in_the_loop_safe_mode": False},
+        headers=scene.headers(scene.ben),
+    )
+    assert refused.status_code == 403, refused.text
+    # And where it is saved, whoever asks.
+    with pytest.raises(NotFoundError):
+        await library_db.save_graph_settings(
+            made.teams,
+            scene.ben.user_id,
+            graph_db.GraphSettings(human_in_the_loop_safe_mode=False),
+        )
+    assert await _stored([made.teams]) == [graph_db.GraphSettings()]
 
 
 @pytest.mark.parametrize("asks", [True, False])
@@ -492,6 +663,11 @@ async def test_a_teammates_setting_is_neither_shown_nor_changed(
             f"/api/library/agents/by-graph/{graph_id}", headers=scene.headers(person)
         )
         assert opened.status_code == 200, opened.text
+        listed = await api.get("/api/library/agents", headers=scene.headers(person))
+        assert listed.status_code == 200, listed.text
+        [entry] = [e for e in listed.json()["agents"] if e["graph_id"] == graph_id]
+        assert entry["id"] == opened.json()["id"]
+        assert entry["settings"] == opened.json()["settings"]
         return opened.json()
 
     anns, bens = await shown_to(scene.ann), await shown_to(scene.ben)
@@ -526,6 +702,12 @@ async def test_in_the_personal_space_each_version_has_its_entry(
             headers=ben.headers(),
         )
         assert found.json()["id"] == entry, found.text
+
+
+async def _stored(entries: list[str]) -> list[graph_db.GraphSettings]:
+    rows = await prisma.libraryagent.find_many(where={"id": {"in": entries}})
+    settings = {row.id: row.settings for row in rows}
+    return [graph_db.GraphSettings.model_validate(settings[each]) for each in entries]
 
 
 async def _add(scene: Scene, whose: Whose, version: int = 1) -> str:
