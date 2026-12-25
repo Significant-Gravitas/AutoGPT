@@ -133,3 +133,14 @@ def test_challenges_from_users_are_not_loaded() -> None:
     from_users = list((CHALLENGES_DIR / "library").rglob("data.json"))
     assert from_users
     assert not any(c.source_path in from_users for c in CHALLENGES.values())
+
+
+@pytest.mark.parametrize("style", ["from .abstract_class", "from abstract_class"])
+def test_battleship_takes_either_import_style_with_the_given_files(style: str) -> None:
+    challenge = CHALLENGES["Battleship"]
+    reference = (challenge.artifacts_dir / "artifacts_out/battleship.py").read_text()
+    solution = reference.replace("from .abstract_class", style)
+
+    result = grade(challenge, "artifacts_in", **{"battleship.py": solution})
+
+    assert result.success, result.error_message
