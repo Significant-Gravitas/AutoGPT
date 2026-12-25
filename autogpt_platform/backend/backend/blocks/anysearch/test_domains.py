@@ -59,11 +59,11 @@ async def test_saved_selection_uses_current_catalog_name(monkeypatch):
             {"code": 0, "data": {"domains": [], "topology_generation": generation}}
         )
 
-    saved = {"domains": ["security", "code"]}
+    saved = {"domains": ["security", "code", "cybersecurity"]}
     block = AnySearchDomainsBlock()
     assert block.Input.get_mismatch_error(saved) is None
     assert block.Input.fill_omitted_input(saved)["domains"] == ["cybersecurity", "code"]
-    assert saved["domains"] == ["security", "code"]
+    assert saved["domains"] == ["security", "code", "cybersecurity"]
     async with anysearch_server(monkeypatch, handler) as calls:
         outputs = await _collect(block, saved)
 
