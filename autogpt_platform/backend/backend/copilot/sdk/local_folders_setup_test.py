@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import backend.copilot.sdk.service as service
+from backend.copilot.local_executor import folders_to_name
 from backend.copilot.local_folders import LocalFolder, local_folders
 from backend.copilot.model import (
     ChatSession,
@@ -79,7 +80,7 @@ def restored():
     manager.get_hello_async = AsyncMock(return_value=None)
     asked: list[str] = []
 
-    async def _restore(_presence, binding):
+    async def _restore(_presence, binding, *, timeout):
         asked.append(binding.session_id)
         return binding
 
@@ -187,6 +188,44 @@ async def test_a_folder_that_never_connects_is_told_as_unreachable_until_it_is_b
     )
     told = await _send(session, back, "again")
     assert "additional_folder: /work/f1" in told and "unreachable" not in told
+
+
+@pytest.mark.asyncio
+async def test_a_folder_known_to_be_unreachable_is_waited_for_only_briefly(restored):
+    """Until a turn reaches it again. The others get the time they had."""
+    _asked, shims = restored
+    session = _session("f1", "f2")
+    waited: dict[str, float] = {}
+
+    async def for_session(session_id, *, manager, connect_timeout):
+        waited[session_id] = connect_timeout
+        return shims[session_id]
+
+    async def limits(last_named: list[str]) -> list[float]:
+        shims[CHAT] = _shim("/work/one")
+        with patch.object(LocalPCShim, "for_session", side_effect=for_session):
+            await _setup_local_pc_executor(
+                CHAT,
+                "user-1",
+                MagicMock(),
+                _target(),
+                _extras(session),
+                last_named,
+            )
+        asked = service.restore_machine_session.await_args_list[-3:]
+        by_session = {c.args[1].session_id: c.kwargs["timeout"] for c in asked}
+        for folder in ("f1", "f2"):
+            name = f"{CHAT}-{folder}"
+            assert by_session[name] <= waited[name]
+        return [waited[f"{CHAT}-{folder}"] for folder in ("f1", "f2")]
+
+    usual = await limits(["/work/f1", "/work/f2"])
+    assert await limits(folders_to_name(["/work/f2"], ["/work/f1"])) == [
+        service._UNREACHABLE_FOLDER_CONNECT_SECONDS,
+        usual[1],
+    ]
+    assert service._UNREACHABLE_FOLDER_CONNECT_SECONDS < usual[0]
+    assert await limits(["/work/f1", "/work/f2"]) == usual
 
 
 @pytest.mark.asyncio

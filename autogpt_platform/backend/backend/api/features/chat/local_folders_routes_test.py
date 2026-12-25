@@ -259,6 +259,10 @@ async def test_the_same_folder_twice_at_start_is_refused_and_undone(world: _Worl
         await world.create("dir-dup")
 
     assert refused.value.status_code == 409
+    assert refused.value.detail == {
+        "message": "That folder is already part of this chat",
+        "refused_directory_ref": "dir-dup",
+    }
     assert world.attached == {}
     assert world.rows == {}
 
@@ -269,6 +273,11 @@ async def test_a_failed_extra_folder_undoes_every_attach(world: _World):
         await world.create("dir-2", "missing")
 
     assert refused.value.status_code == 409
+    # The page names the folder and keeps the person's picks.
+    assert refused.value.detail == {
+        "message": "unknown",
+        "refused_directory_ref": "missing",
+    }
     assert world.attached == {}
     assert world.rows == {}
 

@@ -56,6 +56,7 @@ from backend.copilot.local_executor import (
     build_folder_update_notice,
     build_local_pc_env_context,
     folders_to_name,
+    named_unreachable,
 )
 from backend.copilot.sdk.computer_use_policy import guard_scope, local_pc_tool_names
 from backend.blocks.desktop._common import workspace_volume_mounts
@@ -5029,6 +5030,8 @@ _LOCAL_PC_FOLDER_CHANGED = (
 # How long a turn waits for a folder added after the first to connect. They all
 # connect at once, and one that doesn't is left out of the turn.
 _EXTRA_FOLDER_CONNECT_SECONDS = 10.0
+# The same for one an earlier turn couldn't reach, until it connects again.
+_UNREACHABLE_FOLDER_CONNECT_SECONDS = 3.0
 
 
 async def _setup_local_folder_executor(
@@ -5085,7 +5088,9 @@ async def _setup_local_folder_executor(
                     root_grant=execution_target.root_grant,
                 )
                 restored_on = presence
-                restored = await restore_machine_session(presence, binding)
+                restored = await restore_machine_session(
+                    presence, binding, timeout=min(10.0, connect_timeout)
+                )
                 if restored != binding:
                     raise ConnectionError(
                         "The Local PC executor restored a different binding"
@@ -5151,6 +5156,7 @@ async def _setup_local_pc_executor(
     chat_config: ChatConfig,
     execution_target: LocalExecutionTargetMetadata,
     extra_folders: Sequence[LocalFolder] = (),
+    last_named: Sequence[str] = (),
 ) -> LocalPCShim | None:
     """Connect the turn to the chat's first folder, then to the others.
 
@@ -5158,13 +5164,16 @@ async def _setup_local_pc_executor(
     turn fails. The others connect together. One that cannot be reached (the
     computer refuses its grant, or it doesn't connect in time) is left out of
     this turn, which tells the model so. A missing folder neither takes the
-    chat's others down nor holds the turn up for long.
+    chat's others down nor holds the turn up for long: least of all one that
+    *last_named*, what the model was last told of the folders, already has as
+    unreachable.
     """
     shim = await _setup_local_folder_executor(
         session_id, user_id, chat_config, execution_target
     )
     if shim is None:
         return None
+    known_unreachable = named_unreachable(last_named)
     try:
         # A task group, so a turn that is stopped waits for all of them to end
         # before what they connected is released.
@@ -5172,7 +5181,16 @@ async def _setup_local_pc_executor(
             for folder in extra_folders:
                 connecting.create_task(
                     _add_extra_folder(
-                        shim, folder, user_id, chat_config, execution_target
+                        shim,
+                        folder,
+                        user_id,
+                        chat_config,
+                        execution_target,
+                        connect_timeout=(
+                            _UNREACHABLE_FOLDER_CONNECT_SECONDS
+                            if folder.allowed_root in known_unreachable
+                            else _EXTRA_FOLDER_CONNECT_SECONDS
+                        ),
                     )
                 )
     except BaseException:
@@ -5201,6 +5219,8 @@ async def _add_extra_folder(
     user_id: str | None,
     chat_config: ChatConfig,
     execution_target: LocalExecutionTargetMetadata,
+    *,
+    connect_timeout: float,
 ) -> None:
     """Connect one of a chat's folders after the first and add it to *shim*, or
     note there that it can't be reached this turn."""
@@ -5210,7 +5230,7 @@ async def _add_extra_folder(
             user_id,
             chat_config,
             folder_target(execution_target, folder),
-            connect_timeout=_EXTRA_FOLDER_CONNECT_SECONDS,
+            connect_timeout=connect_timeout,
         )
     except MachineRootGrantRefusedError:
         folder_shim = None
@@ -5989,6 +6009,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                             )
                             if not folder.is_primary
                         ],
+                        turn_session.metadata.folder_notice_roots or [],
                     )
                 except MachineRootGrantRefusedError:
                     local_pc_folder_refused = True

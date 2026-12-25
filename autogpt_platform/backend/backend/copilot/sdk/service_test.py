@@ -263,7 +263,7 @@ class TestExecutorSetup:
         shim.platform = "linux"
         shim.arch = "x86_64"
 
-        async def _restore(_presence, binding):
+        async def _restore(_presence, binding, *, timeout):
             return binding
 
         with (
@@ -329,7 +329,7 @@ class TestExecutorSetup:
         )
         presence = object()
 
-        async def _restore(_presence, binding):
+        async def _restore(_presence, binding, *, timeout):
             if failure == "restored_other_binding":
                 return binding.model_copy(update={"revision": binding.revision + 1})
             return binding
@@ -427,7 +427,7 @@ class TestExecutorSetup:
         restored_shim.platform = "linux"
         restored_shim.arch = "x86_64"
 
-        async def _restore(_presence, binding):
+        async def _restore(_presence, binding, *, timeout):
             return binding
 
         with (

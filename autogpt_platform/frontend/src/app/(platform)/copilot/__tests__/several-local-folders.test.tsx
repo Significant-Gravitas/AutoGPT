@@ -96,6 +96,18 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
 let chatFolders: string[] = [];
 let connected = true;
 let started: Record<string, unknown>[] = [];
+// The computer's: a pick works once, as `<browse id> <folder>`. One the person
+// can't write to is refused when it is used, not when it is picked.
+let picks = new Set<string>();
+let readOnly: string[] = [];
+
+function use(pick: { browse_id: string; directory_ref: string }) {
+  const key = `${pick.browse_id} ${pick.directory_ref}`;
+  if (!picks.has(key)) return "The directory reference is invalid or expired";
+  if (readOnly.includes(pick.directory_ref)) return "You can't write to it.";
+  picks.delete(key);
+  return null;
+}
 
 function pathOf(name: string) {
   return `/home/ada/${name}`;
@@ -134,17 +146,31 @@ beforeEach(() => {
   chatFolders = ["app"];
   connected = true;
   started = [];
+  picks = new Set();
+  readOnly = [];
   let browses = 0;
   server.use(
     http.get(`${CHATS}/${TEST_SESSION_ID}`, () => HttpResponse.json(chat())),
     http.post(CHATS, async ({ request }) => {
       const body = (await request.json()) as {
         execution_target: {
+          browse_id: string;
           directory_ref: string;
-          extra_directories?: { directory_ref: string }[];
+          extra_directories?: { browse_id: string; directory_ref: string }[];
         };
       };
       started.push(body.execution_target);
+      const first = use(body.execution_target);
+      if (first) return HttpResponse.json({ detail: first }, { status: 409 });
+      for (const extra of body.execution_target.extra_directories ?? []) {
+        const message = use(extra);
+        if (!message) continue;
+        const refused_directory_ref = extra.directory_ref;
+        return HttpResponse.json(
+          { detail: { message, refused_directory_ref } },
+          { status: 409 },
+        );
+      }
       chatFolders = [
         body.execution_target,
         ...(body.execution_target.extra_directories ?? []),
@@ -170,14 +196,14 @@ beforeEach(() => {
         browse_id: string | null;
         directory_ref: string | null;
       };
-      const entry = (name: string) => ({
-        directory_ref: name,
-        name,
-        path: pathOf(name),
-      });
+      const browseID = body.browse_id ?? `browse-${(browses += 1)}`;
+      const entry = (name: string) => {
+        picks.add(`${browseID} ${name}`);
+        return { directory_ref: name, name, path: pathOf(name) };
+      };
       return HttpResponse.json({
         connection_id: MACHINE.connection_id,
-        browse_id: body.browse_id ?? `browse-${(browses += 1)}`,
+        browse_id: browseID,
         current: body.directory_ref ? entry(body.directory_ref) : null,
         parent_ref: null,
         entries: body.directory_ref ? [] : ON_THE_COMPUTER.map(entry),
@@ -193,7 +219,7 @@ beforeEach(() => {
               platform: "linux",
               arch: "x86_64",
               allowed_root: pathOf(chatFolders[0]),
-              capabilities: ["files"],
+              capabilities: ["files", "shell"],
             }
           : { kind: "none", computer_use_consent: "pending" },
       ),
@@ -258,6 +284,9 @@ describe("the folders of a running chat", () => {
     const user = await openTheChat();
     expect(foldersShown()).toEqual(["app", "docs", "notes"]);
     expect(removeButton("app")).toBeNull();
+    expect(
+      screen.getByText(/Shell commands are not limited to these folders/),
+    ).toBeDefined();
 
     await user.click(removeButton("docs")!);
 
@@ -276,7 +305,7 @@ describe("the folders of a running chat", () => {
   });
 
   test.each([
-    "That folder is already part of this conversation",
+    "That folder is already part of this chat",
     "Your computer isn't connected. Start AutoGPT on it and try again.",
   ])("a folder the server refuses is not listed: %s", async (reason) => {
     chatFolders = ["app", "docs"];
@@ -411,6 +440,35 @@ describe("the folders of a new chat", () => {
     await screen.findByText("On it.");
 
     expect(chatFolders).toEqual(["docs", "notes"]);
+  });
+
+  test("a start refused for an added folder says which and why, and keeps every pick", async () => {
+    const user = await startWith("app", "docs", "notes");
+    readOnly = ["notes"];
+
+    await send(user, "Compare these");
+
+    expect(
+      await screen.findByText("One of your folders can't be used"),
+    ).toBeDefined();
+    expect(screen.getAllByText("notes: You can't write to it.")).not.toEqual(
+      [],
+    );
+    expect(folderDialog()).toBeNull();
+    expect(
+      screen.getByRole("button", { name: /^Folder: .*app\./ }),
+    ).toBeDefined();
+    expect(removeButton("docs")).not.toBeNull();
+    expect(screen.getByLabelText(/chat message input/i)).toHaveProperty(
+      "value",
+      "Compare these",
+    );
+
+    // Taking that one off is all it needs.
+    await user.click(removeButton("notes")!);
+    await user.click(screen.getByRole("button", { name: /^submit$/i }));
+    await screen.findByText("On it.");
+    expect(chatFolders).toEqual(["app", "docs"]);
   });
 
   test("a folder that is gone when the chat starts sends them back to pick, message kept", async () => {

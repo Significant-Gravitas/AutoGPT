@@ -19,6 +19,15 @@ def folders_to_name(reachable: Sequence[str], unreachable: Sequence[str]) -> lis
     return [*reachable, *(f"{_UNREACHABLE}{root}" for root in unreachable)]
 
 
+def named_unreachable(folders: Sequence[str]) -> set[str]:
+    """The roots that *folders*, from ``folders_to_name``, marks unreachable."""
+    return {
+        folder.removeprefix(_UNREACHABLE)
+        for folder in folders
+        if folder.startswith(_UNREACHABLE)
+    }
+
+
 def _folder_line(folder: str) -> str:
     if folder.startswith(_UNREACHABLE):
         root = _escape_context_value(folder.removeprefix(_UNREACHABLE))

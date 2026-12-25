@@ -841,6 +841,11 @@ async def _undo_extra_folder_attach(
         await _best_effort_detach_local_session(presence, extra_session_id)
 
 
+# In a refused start's answer: the ``directory_ref`` of the added folder it was
+# for, so the page can name it. A start refused for another reason has none.
+_REFUSED_FOLDER = "refused_directory_ref"
+
+
 async def _attach_extra_folders(
     presence: RelayPresence,
     *,
@@ -861,18 +866,22 @@ async def _attach_extra_folders(
         folder_id = f"f{index}"
         extra_session_id = folder_session_id(chat_id, folder_id)
         attempted_session_ids.append(extra_session_id)
-        grant = await _attach_one_folder(
-            presence,
-            session_id=extra_session_id,
-            folder_id=folder_id,
-            browse_id=directory.browse_id,
-            directory_ref=directory.directory_ref,
-        )
-        if grant.allowed_root in taken_roots:
-            raise MachineControlError(
-                "DIRECTORY_ALREADY_ADDED",
-                "That folder is already part of this conversation",
+        try:
+            grant = await _attach_one_folder(
+                presence,
+                session_id=extra_session_id,
+                folder_id=folder_id,
+                browse_id=directory.browse_id,
+                directory_ref=directory.directory_ref,
             )
+            if grant.allowed_root in taken_roots:
+                raise MachineControlError(
+                    "DIRECTORY_ALREADY_ADDED",
+                    "That folder is already part of this chat",
+                )
+        except MachineControlError as exc:
+            exc.details[_REFUSED_FOLDER] = directory.directory_ref
+            raise
         taken_roots.append(grant.allowed_root)
         grants.append(grant)
     return grants
@@ -996,7 +1005,7 @@ async def _create_local_chat_session(
             if stored_folders is None:
                 raise MachineControlError(
                     "SESSION_BINDING_LOST",
-                    "The conversation's folders could not be saved",
+                    "The chat's folders could not be saved",
                 )
             session.metadata.local_folders = stored_folders
         activated = await activate_machine_session(presence, attached)
@@ -1059,7 +1068,10 @@ async def _create_local_chat_session(
                 }
                 else 503
             )
-            raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+            detail: str | dict[str, str] = str(exc)
+            if refused_folder := exc.details.get(_REFUSED_FOLDER):
+                detail = {"message": str(exc), _REFUSED_FOLDER: refused_folder}
+            raise HTTPException(status_code=status_code, detail=detail) from exc
         raise
 
     await _best_effort_detach_local_session(presence, session_id)
@@ -1708,7 +1720,7 @@ async def add_local_folder(
     if len(local_folders(session_id, session.metadata)) >= MAX_LOCAL_FOLDERS:
         raise HTTPException(
             status_code=409,
-            detail=f"A conversation holds at most {MAX_LOCAL_FOLDERS} folders",
+            detail=f"A chat holds at most {MAX_LOCAL_FOLDERS} folders",
         )
     try:
         presence = await get_machine_presence(
@@ -1756,12 +1768,10 @@ async def add_local_folder(
             # With the first folder, which *current* leaves out, and this one.
             if len(current) + 2 > MAX_LOCAL_FOLDERS:
                 raise _FolderChangeRefused(
-                    f"A conversation holds at most {MAX_LOCAL_FOLDERS} folders"
+                    f"A chat holds at most {MAX_LOCAL_FOLDERS} folders"
                 )
             if grant.allowed_root in roots:
-                raise _FolderChangeRefused(
-                    "That folder is already part of this conversation"
-                )
+                raise _FolderChangeRefused("That folder is already part of this chat")
             if any(f.folder_id == folder_id for f in current):
                 raise _FolderChangeRefused("Another folder was just added; try again")
             return [*current, grant]
@@ -1827,9 +1837,7 @@ async def remove_local_folder(
     if target.kind != "local":
         raise HTTPException(status_code=404, detail="Not a Local PC session")
     if folder_id == PRIMARY_FOLDER_ID:
-        raise HTTPException(
-            status_code=409, detail="The first folder of a conversation stays"
-        )
+        raise HTTPException(status_code=409, detail="The first folder of a chat stays")
 
     expected = next(
         (f for f in session.metadata.local_folders if f.folder_id == folder_id),

@@ -4,6 +4,7 @@ from backend.copilot.local_executor import (
     build_folder_update_notice,
     build_local_pc_env_context,
     folders_to_name,
+    named_unreachable,
 )
 
 
@@ -33,6 +34,8 @@ def test_a_folder_that_cannot_be_reached_is_told_as_that_and_not_as_removed():
     assert "unreachable_folder: /work/f2 (still one of this chat's folders" in notice
     # Told once, and again when it is back or removed.
     assert build_folder_update_notice(one_away, one_away) == ""
+    assert named_unreachable(one_away) == {"/work/f2"}
+    assert named_unreachable(both) == set()
     back = build_folder_update_notice(both, one_away)
     assert "additional_folder: /work/f2" in back and "unreachable" not in back
     removed = build_folder_update_notice(["/work/f1"], one_away)

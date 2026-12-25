@@ -120,8 +120,11 @@ export function LocalPCBadge({
                 </div>
                 {executor?.capabilities?.includes("shell") ? (
                   <div className="text-caption text-foreground-secondary">
-                    Shell commands are not limited by that file root and run
-                    with your full user-level permissions.
+                    Shell commands are not limited{" "}
+                    {folders.length > 1
+                      ? "to these folders"
+                      : "by that file root"}{" "}
+                    and run with your full user-level permissions.
                   </div>
                 ) : null}
                 {executor?.machine_id ? (
