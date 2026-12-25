@@ -31,6 +31,7 @@ from backend.copilot.stream_registry import CANCELLED_MESSAGE
 from backend.copilot.tools import execute_tool
 from backend.data.workspace import WorkspaceFile
 
+from ._test_data import mock_session
 from .get_sub_session_result import GetSubSessionResultTool, _build_progress_snapshot
 from .models import (
     DelegatedExpertInfo,
@@ -874,7 +875,7 @@ class TestGetSubSessionResult:
         """wait_for_result (the name run_sub_session and delegate_to_expert
         use) is honoured instead of silently ignored; wait_if_running wins
         when both are given; the default stays 60; the cap still applies."""
-        sub = MagicMock(
+        sub = mock_session(
             user_id="alice",
             expert_id=None,
             organization_id=None,
@@ -1109,7 +1110,7 @@ class TestGetSubSessionResult:
         """A model that copies the id and the wait under the names
         run_sub_session uses reaches that sub, for the time it asked, and hears
         what it may promise the user."""
-        sub = MagicMock(
+        sub = mock_session(
             user_id="alice",
             organization_id=None,
             team_id=None,
