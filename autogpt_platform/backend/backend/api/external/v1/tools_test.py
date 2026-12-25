@@ -14,12 +14,19 @@ _SCHEDULE = {**_RUN, "schedule_name": "Weekly", "cron": "0 9 * * 1"}
 
 
 @pytest.mark.parametrize("body", [_RUN, _SCHEDULE], ids=["run", "schedule"])
+@pytest.mark.usefixtures("v1_counter")
 async def test_a_workflow_run_over_the_api_does_not_wait_for_an_approval(
-    mocker, v1_client, v1_counter, v1_generated_keys, body
+    mocker, v1_client, v1_generated_keys, body
 ):
     """An approval card needs somebody in the chat to answer it, and a key's call
     has neither: the key's own permission is the authorization, as over MCP."""
     mocker.patch("backend.copilot.gate.get_flag_variant", return_value=True)
+    # The gate's first lookup. Unstubbed, a call that got this far would retry the
+    # database for minutes before the test failed.
+    mocker.patch(
+        "backend.copilot.gate.review_store.find_review",
+        side_effect=AssertionError("the gate was asked"),
+    )
     mocker.patch(
         "backend.copilot.tools.base.credit_db",
         return_value=MagicMock(has_live_resource_access=AsyncMock(return_value=True)),
@@ -46,3 +53,4 @@ async def test_a_workflow_run_over_the_api_does_not_wait_for_an_approval(
     assert response.status_code == 200, response.text
     assert response.json() == started.model_dump(mode="json", exclude_none=True)
     run.assert_awaited_once()
+    assert {name: run.await_args.kwargs[name] for name in body} == body

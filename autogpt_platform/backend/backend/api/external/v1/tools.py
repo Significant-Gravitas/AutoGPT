@@ -84,8 +84,8 @@ def _create_ephemeral_session(
 ) -> ChatSession:
     """Create an ephemeral session for stateless API requests.
 
-    An automation session: nobody is watching to answer an approval card, so
-    the key's permissions are the authorization, as over MCP.
+    An automation session, as the MCP server's is: nobody is watching to answer
+    an approval card.
     """
     return ChatSession.new(
         user_id,
