@@ -2450,6 +2450,7 @@ async def _poll_own_sub(
         messages=[ChatMessage(role="user", content="look into Nova"), *written],
     )
     sub.metadata.delegated_by_session_id = None
+    sub.metadata.team_expert = False
     monkeypatch.setattr(
         "backend.copilot.tools.stopped_sub_session.get_chat_session",
         AsyncMock(return_value=saved_since or sub),
