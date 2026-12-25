@@ -613,6 +613,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_schedules_run_since = _(execution.get_schedules_run_since)
     get_node_execution = _(execution.get_node_execution)
     get_node_executions = _(execution.get_node_executions)
+    get_started_safe_mode = _(execution.get_started_safe_mode)
     update_graph_execution_stats = _(execution.update_graph_execution_stats)
     update_graph_execution_status = _(execution.update_graph_execution_status)
     update_node_execution_status = _(execution.update_node_execution_status)
