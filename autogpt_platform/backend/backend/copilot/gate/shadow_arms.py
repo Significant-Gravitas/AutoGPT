@@ -235,7 +235,7 @@ def _record(
             "effect": effect.value,
             "subject_kind": subject_kind(subject),
             "policy_version": POLICY_VERSION,
-            "files_n": len(read.files.texts) if read and read.files else 0,
+            "files_n": len(read.files.shown) if read and read.files else 0,
             **verdict.model_dump(),
             "latency_ms": latency_ms,
         },

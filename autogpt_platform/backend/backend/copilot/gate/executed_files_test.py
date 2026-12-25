@@ -3,7 +3,7 @@
 import pytest
 
 from backend.copilot.gate.executed_files import Run, run_of, set_in_sum
-from backend.copilot.gate.program_options import Unclear
+from backend.copilot.gate.program_options import ITEMS, Unclear
 from backend.copilot.gate.shell_syntax import SimpleCommand, read_syntax
 
 
@@ -27,6 +27,16 @@ from backend.copilot.gate.shell_syntax import SimpleCommand, read_syntax
         ("ts-node -P tsconfig.json x.ts", ["x.ts"]),
         ("ruby -I lib -rjson x.rb", ["x.rb"]),
         ("perl -Mstrict -w x.pl", ["x.pl"]),
+        # These take only what is in their own word: `-pie` has no `-e`.
+        ("perl -pie x.pl y.txt", ["x.pl"]),
+        ("perl -aFe x.pl y.txt", ["x.pl"]),
+        ("perl -i.bak -x x.pl y.txt", ["x.pl"]),
+        ("perl -D x.pl", ["x.pl"]),
+        # A number is in it too, and more letters may follow.
+        ("perl -0777pie x.pl y.txt", ["x.pl"]),
+        ("perl -l012w x.pl", ["x.pl"]),
+        ("perl -0xFFe x.pl", ["x.pl"]),
+        ("perl -l0x41 x.pl", ["x.pl"]),
         # Ruby's `-v` turns on warnings and still runs the script.
         ("ruby -v x.rb", ["x.rb"]),
         ("php -d display_errors=1 -f x.php", ["x.php"]),
@@ -113,6 +123,23 @@ from backend.copilot.gate.shell_syntax import SimpleCommand, read_syntax
         ("node - --fast < x.js", ["x.js"]),
         # A named script wins over stdin, which is then its data.
         ("bash < data.txt ./x.sh", ["./x.sh"]),
+        # A shell that also gets another option may run the script it checks.
+        ("bash -n +o noexec ./x.sh", ["./x.sh"]),
+        ("bash -ni ./x.sh", ["./x.sh"]),
+        # Node loads its modules to check a file too.
+        ("node --check -r ./hook.js x.js", ["./hook.js"]),
+        # Its debugger runs the file, whatever options come before it.
+        ("node inspect x.js", ["x.js"]),
+        ("node --check inspect x.js", ["x.js"]),
+        ("node -e 1 inspect x.js", ["x.js"]),
+        ("node -p 1 inspect --port=0 x.js", ["x.js"]),
+        ("node -- inspect --port=0 x.js", ["x.js"]),
+        ("node --check -- inspect -r ./hook.js x.js", ["./hook.js", "x.js"]),
+        # In another folder, a program of that name may do more than check.
+        ("./bash -n ./x.sh", ["./x.sh"]),
+        ("~/bin/node --check x.js", ["x.js"]),
+        # Perl runs some of a script to check it.
+        ("perl -c x.pl", ["x.pl"]),
         # Every test file named runs, in whichever order the options come.
         (
             "node --test --test-name-pattern 'a b' a.test.mjs b.test.js",
@@ -124,7 +151,7 @@ from backend.copilot.gate.shell_syntax import SimpleCommand, read_syntax
     ],
 )
 def test_a_run_names_its_files(command, files):
-    assert run_of(_only_command_in(command)) == Run(files=files)
+    assert _run_of(command) == Run(files=files)
 
 
 def _only_command_in(text: str) -> SimpleCommand:
@@ -132,11 +159,42 @@ def _only_command_in(text: str) -> SimpleCommand:
     return command
 
 
+def _run_of(text: str) -> Run:
+    """What its one command runs, whatever the text of its files is read as."""
+    return run_of(_only_command_in(text)).model_copy(update={"reads": ""})
+
+
+@pytest.mark.parametrize(
+    "command, reads",
+    [
+        # Whatever a shell is given is code for it, as read here.
+        ("bash x.sh", "shell"),
+        ("sh -e ./x.sh", "shell"),
+        ("source x.sh", "shell"),
+        (". ./x.sh", "shell"),
+        ("bash --rcfile rc -i", "shell"),
+        ("dash < x.sh", "shell"),
+        # A program is, if its first line says so.
+        ("./x.sh", "program"),
+        ("sudo timeout 5 ~/bin/deploy", "program"),
+        # Another shell's is not read as it reads it, and no other program's is code.
+        ("zsh x.sh", ""),
+        ("python3 x.py", ""),
+        ("node x.js", ""),
+        ("ls", ""),
+    ],
+)
+def test_the_text_of_a_file_is_read_on_as_what_runs_it_takes_it_for(command, reads):
+    assert run_of(_only_command_in(command)).reads == reads
+
+
 @pytest.mark.parametrize(
     "command, run",
     [
         ("bash -e x.sh", Run(files=["x.sh"], on_path="x.sh")),
-        ("source x.sh 1", Run(files=["x.sh"], on_path="x.sh")),
+        # `source` looks on PATH before its own folder, and bash after.
+        ("source x.sh 1", Run(files=["x.sh"], on_path="x.sh", path_first=True)),
+        (". x.sh", Run(files=["x.sh"], on_path="x.sh", path_first=True)),
         ("bash --init-file rc x.sh", Run(files=["rc", "x.sh"], on_path="x.sh")),
         ("bash -s - --yes", Run()),
         # A lone `-` ends the options, so this is the name of a file.
@@ -150,7 +208,7 @@ def _only_command_in(text: str) -> SimpleCommand:
     ],
 )
 def test_a_shell_finds_a_script_by_its_name_or_is_given_code(command, run):
-    assert run_of(_only_command_in(command)) == run
+    assert _run_of(command) == run
 
 
 @pytest.mark.parametrize(
@@ -169,6 +227,10 @@ def test_a_shell_finds_a_script_by_its_name_or_is_given_code(command, run):
         "node --print=1 x.js",
         "perl -lne 'print 1' data.txt",
         "perl -e1 -w x.pl",
+        "perl -0777 -i.bak -pe 's/a/b/' data.txt",
+        "perl -i -0pe 's/a/b/' data.txt",
+        "perl -F: -lane 'print $F[0]' data.txt",
+        "perl -CSD -l012ne 'print 1' data.txt",
         "php -r 'echo 1;' x.php",
         "python -m http.server",
         # What follows a module's name is for the module.
@@ -184,8 +246,25 @@ def test_a_shell_finds_a_script_by_its_name_or_is_given_code(command, run):
         "tsx --version",
         "bash --help x.sh",
         "ruby --version x.rb",
+        "perl --version x.pl",
+        "perl -V:version x.pl",
+        "php --version x.php",
         # Ruby reads letters, and `-e` takes the rest of them.
         "ruby -verbose x.rb",
+        # Only the syntax of the file is checked, and the words after it are for it.
+        "bash -n x.sh",
+        "bash -n src/*.sh $X",
+        "sudo sh -n -- ./x.sh",
+        "bash -n < x.sh",
+        "bash -n x.sh < y.sh",
+        "node --check x.js",
+        "node -c server",
+        "node -i --check x.js",
+        "/usr/bin/node --check x.js",
+        "/bin/bash -n x.sh",
+        "php -l x.php",
+        # Here it is a file of that name.
+        "node --check ./inspect x.js",
         # Node looks for the tests itself, as `npm test` does.
         "node --test",
         "node --test tests/",
@@ -197,7 +276,7 @@ def test_a_shell_finds_a_script_by_its_name_or_is_given_code(command, run):
     ],
 )
 def test_other_commands_run_no_file(command):
-    assert run_of(_only_command_in(command)) == Run()
+    assert _run_of(command) == Run()
 
 
 @pytest.mark.parametrize(
@@ -209,6 +288,8 @@ def test_other_commands_run_no_file(command):
         "bash -ez x.sh",
         "node --some-new-flag x.js",
         "perl -e1 -d",
+        "perl -0777z x.pl",
+        "perl -l8 x.pl",
         # These run it in another folder, or run something else.
         "env -C /tmp bash x.sh",
         "env --chdir=/tmp bash x.sh",
@@ -247,6 +328,125 @@ def test_other_commands_run_no_file(command):
 def test_a_run_that_cannot_be_told_is_unclear(command):
     with pytest.raises(Unclear):
         run_of(_only_command_in(command))
+
+
+@pytest.mark.parametrize(
+    "command, given",
+    [
+        # The items come after the command's own words, or one of them at a time.
+        ("xargs -P 4 ./x.sh a", [["./x.sh", "a", ITEMS]]),
+        ("xargs -n1 -P 4 ./x.sh a", [["./x.sh", "a", "{}"]]),
+        ("xargs -L 2 --max-args=01 bash", [["bash", "{}"]]),
+        ("xargs -n 1 -L 1 bash", [["bash", ITEMS]]),
+        ("xargs -n1 -n 2 bash", [["bash", ITEMS]]),
+        ("xargs -d '\\n' -E end -s 9 -L 2 bash", [["bash", ITEMS]]),
+        (
+            "sudo -n xargs -0 --max-procs 2 --delimiter=, env A=1 ./x.sh",
+            [["env", "A=1", "./x.sh", ITEMS]],
+        ),
+        ("xargs -- -n1", [["-n1", ITEMS]]),
+        # With a mark, they stand where it is, and none comes after: the last mark given.
+        ("xargs -I{} bash {} 1", [["bash", "{}", "1"]]),
+        ("xargs -I % -I @ bash %@ @", [["bash", "%{}", "{}"]]),
+        ("xargs -i --replace=X cp X aXb", [["cp", "{}", "a{}b"]]),
+        ("xargs -L 1 -n2 -I % cp % a", [["cp", "{}", "a"]]),
+        # Told to take them by lines or by count after that, it has no mark again, but
+        # for a count of one.
+        ("xargs -I % -L 1 cp % a", [["cp", "%", "a", ITEMS]]),
+        ("xargs -I % --max-lines cp %", [["cp", "%", ITEMS]]),
+        ("xargs -I % -n 2 cp %", [["cp", "%", ITEMS]]),
+        ("xargs -I % --max-args=01 cp %", [["cp", "{}"]]),
+        # Given none, it prints the items, as it does its help.
+        ("xargs", []),
+        ("xargs -0 -n 1", []),
+        ("xargs --help ./x.sh", []),
+        # Before a `+`, `find` puts as many files as there is room for.
+        (
+            "find . -name '*.sh' -exec bash {} \\; -exec ./x.sh {} +",
+            [["bash", "{}"], ["./x.sh", ITEMS]],
+        ),
+        # A `+` ends it only after a `{}`, and never an `-ok`.
+        ("find . -exec echo + {} + b", [["echo", "+", ITEMS]]),
+        ("find . -ok echo {} + \\; -print", [["echo", "{}", "+"]]),
+        ("find . -exec echo", [["echo"]]),
+        ("find . -type f", []),
+    ],
+)
+def test_a_program_given_a_command_runs_it_in_its_place(command, given):
+    run = run_of(_only_command_in(command))
+    assert [command.words for command in run.commands] == given
+    assert run == Run(commands=run.commands)
+
+
+@pytest.mark.parametrize("count", ["$N", "²", "x", "''"])
+def test_a_count_that_cannot_be_told_leaves_the_mark_of_xargs_unclear(count):
+    with pytest.raises(Unclear):
+        run_of(_only_command_in(f"xargs -I % -n {count} ./x.sh %"))
+
+
+def test_a_count_too_long_for_a_number_is_not_one():
+    (given,) = run_of(
+        _only_command_in(f"xargs -I % -n {'1' * 5_000} ./x.sh %")
+    ).commands
+    assert given.words == ["./x.sh", "%", ITEMS]
+
+
+def test_a_count_does_not_matter_where_xargs_has_no_mark():
+    (given,) = run_of(_only_command_in("xargs -n $N ./x.sh %")).commands
+    assert given.words == ["./x.sh", "%", ITEMS]
+
+
+def test_the_code_of_a_command_given_stays_with_its_word():
+    """So what a shell is given under `xargs` or `find` is read as its code."""
+    (given,) = run_of(_only_command_in("xargs -n1 sh -ec 'a  b' _")).commands
+    assert run_of(given).code == "a  b"
+    (given,) = run_of(
+        _only_command_in("find . -print -exec sh -c 'a  b' {} +")
+    ).commands
+    assert run_of(given).code == "a  b"
+
+
+def test_an_execdir_of_find_runs_elsewhere():
+    run = run_of(_only_command_in("find . -execdir ./x.sh {} + -okdir ./y.sh \\;"))
+    assert [command.words for command in run.elsewhere] == [
+        ["./x.sh", ITEMS],
+        ["./y.sh"],
+    ]
+    assert run.commands == []
+
+
+@pytest.mark.parametrize(
+    "command, code",
+    [
+        ("eval './x.sh  a'", "./x.sh  a"),
+        ("eval ./x.sh '&&' ./y.sh", "./x.sh && ./y.sh"),
+        ("eval -- -x", "-x"),
+        ("command eval 'a'", "a"),
+        # Printed by a substitution, in whole or in part, it is not here to read.
+        ('eval "$(ssh-agent)"', None),
+        ("eval a `b`", None),
+        ("eval", None),
+    ],
+)
+def test_eval_is_given_code_for_the_shell_itself(command, code):
+    # A substitution's own command comes before the one it is in.
+    *_, evaled = [step.command for step in read_syntax(command).steps if step.command]
+    assert run_of(evaled) == Run(code=code, in_this_shell=code is not None)
+
+
+@pytest.mark.parametrize(
+    "command, package",
+    [
+        ("npm install", True),
+        ("sudo -n npm --prefix app ci", True),
+        ("npm view react", False),
+        ("npm test -w app", False),
+    ],
+)
+def test_npm_runs_a_package_and_no_file_it_must_be_shown_with(command, package):
+    run = run_of(_only_command_in(command))
+    assert (run.package is not None) is package
+    assert run == Run(package=run.package)
 
 
 def test_a_sum_may_set_what_it_names_but_not_what_it_fills_in():

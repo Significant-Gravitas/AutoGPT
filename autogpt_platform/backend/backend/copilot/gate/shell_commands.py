@@ -13,9 +13,11 @@ The folder is unknown:
 
 There, only what follows ``cd /x &&`` is known again.
 
-Not followed is what ``eval``, ``trap``, a sourced file or a ``declare -n`` does to any of
-this, what sets a variable whose name the shell works out (``export $X=1``), or what sets
-one in passing: ``${CDPATH:=/x}``, ``{HOME}>x``, ``[[ HOME=1 -eq 1 ]]``.
+Not followed is what ``trap``, a sourced file, a ``declare -n`` or code that a
+substitution prints for ``eval`` does to any of this, what sets a variable whose name the
+shell works out (``export $X=1``), or what sets one in passing: ``${CDPATH:=/x}``,
+``{HOME}>x``, ``[[ HOME=1 -eq 1 ]]``. Code that is written out for ``eval`` and does any of
+it is unclear.
 """
 
 import posixpath
@@ -44,8 +46,10 @@ _CDPATH = re.compile(r"CDPATH(\[[^\]]*\])?\+?=")
 # What a ``cd`` finds without looking through CDPATH. A quoted ``~``, which is ``./~``
 # here, it does look for.
 _NOT_IN_CDPATH = re.compile(r"/|~|\$HOME\b|\$\{HOME\}|\.\.?(/(?!~)|$)")
-# A pattern, a brace expansion, a descriptor, or what the shell fills in.
-_NOT_LITERAL = re.compile(r"[$`*?\[{<>]|^/(dev/(stdin|fd/)|proc/)")
+# A pattern, a brace expansion, or what the shell fills in.
+_NOT_LITERAL = re.compile(r"[$`*?\[{<>]")
+# What a process has open, by a path that says nothing of the file.
+_DESCRIPTOR = re.compile(r"/{1,2}(dev/(stdin|fd)|proc)(/|$)")
 _OWN_SHELL = frozenset({"subshell", "substitution", "function"})
 _OPENERS = _OWN_SHELL | {"group", "loop", "branches"}
 CDS = frozenset({"cd", "pushd", "popd"})
@@ -78,6 +82,8 @@ class Shell(BaseModel):
     cdpath: bool = False
     # The folders on its PATH; None where they cannot be told.
     on_path: tuple[str, ...] | None = _ON_PATH
+    # It has a setting for npm, which may name another package, or what runs its scripts.
+    npm_set: bool = False
 
 
 class PlacedCommand(BaseModel):
@@ -161,6 +167,8 @@ def resolve_path(folders: Folders, word: str, new_home: bool = False) -> Folders
         return None
     paths = [posixpath.join(folder, word) for folder in folders]
     if any(len(path) > _MAX_PATH_CHARS for path in paths):
+        return None
+    if any(_DESCRIPTOR.match(posixpath.normpath(path)) for path in paths):
         return None
     return frozenset(
         path if ".." in path.split("/") else posixpath.normpath(path) for path in paths

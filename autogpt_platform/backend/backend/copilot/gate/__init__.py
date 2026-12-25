@@ -679,8 +679,8 @@ def _judged_args(
         for key, value in args.items()
         if key not in (RUN_FILES_KEY, RUNS_KEY)
     }
-    if files and files.texts:
-        judged[RUN_FILES_KEY] = files.texts
+    if files and files.shown:
+        judged[RUN_FILES_KEY] = files.shown
     if runs:
         judged[RUNS_KEY] = runs
     return judged

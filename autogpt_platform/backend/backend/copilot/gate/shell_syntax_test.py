@@ -233,6 +233,11 @@ def test_a_heredoc_without_its_end_takes_the_rest():
         "a $(b <<E)\nc\nE",
         "a <(b <<E) c\nd\nE",
         "a <<'E' $(b <<F; )\nc\nE",
+        # The lines of a substitution are its commands, and not the body of a heredoc
+        # that was opened before it.
+        "a <<E $(\nb\nE\n)\nc\nE",
+        "a <<E; b <((c)\nE\n) d\ne\nE",
+        "a <<E $(b\nE\nc <<F)\nd\nF\nE",
         # Too long to tell a sum, which may set a variable, from two subshells, where `<<`
         # opens a heredoc.
         "((" + " " * 2_000 + "1 << 2 ))\nb",
