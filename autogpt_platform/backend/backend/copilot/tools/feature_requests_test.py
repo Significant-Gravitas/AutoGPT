@@ -1,5 +1,6 @@
 """Tests for SearchFeatureRequestsTool and CreateFeatureRequestTool."""
 
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -74,6 +75,13 @@ def _issue_create_response(
             },
         }
     }
+
+
+def _issue_lookup_response(
+    issue_id: str = "existing-1", project_id: str | None = _FAKE_PROJECT_ID
+) -> dict:
+    project = {"id": project_id} if project_id else None
+    return {"issue": {"id": issue_id, "project": project}}
 
 
 def _need_create_response(
@@ -264,10 +272,10 @@ class TestCreateFeatureRequestTool:
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_add_need_to_existing_issue(self):
-        """When existing_issue_id is provided, skip issue creation."""
+        """An issue in the project is reused, by the ID Linear resolved for it."""
         session = make_session(user_id=_TEST_USER_ID)
 
-        patcher, client = _mock_linear_config()
+        patcher, client = _mock_linear_config(query_return=_issue_lookup_response())
         client.mutate.side_effect = [
             _customer_upsert_response(),
             _need_create_response(issue_id="existing-1", identifier="FR-99"),
@@ -280,14 +288,72 @@ class TestCreateFeatureRequestTool:
                 session=session,
                 title="Existing Feature",
                 description="Me too",
-                existing_issue_id="existing-1",
+                existing_issue_id="FR-99",
             )
 
         assert isinstance(resp, FeatureRequestCreatedResponse)
         assert resp.is_new_issue is False
         assert resp.issue_id == "existing-1"
+        assert client.query.call_args.args[1] == {"id": "FR-99"}
+        assert client.mutate.call_args.args[1]["input"]["issueId"] == "existing-1"
         # Only 2 mutations: customer upsert + need create (no issue create)
         assert client.mutate.call_count == 2
+
+    @pytest.mark.parametrize(
+        "lookup, logged",
+        [
+            pytest.param(
+                _issue_lookup_response(
+                    issue_id="internal-1", project_id="other-project"
+                ),
+                "the issue is in another project",
+                id="other_project",
+            ),
+            pytest.param(
+                _issue_lookup_response(issue_id="internal-1", project_id=None),
+                "the issue is in no project",
+                id="no_project",
+            ),
+            pytest.param({"issue": None}, "Linear found no issue", id="no_issue"),
+            pytest.param(
+                {"issue": {"project": {"id": _FAKE_PROJECT_ID}}},
+                "the issue has no ID",
+                id="no_issue_id",
+            ),
+            pytest.param(
+                RuntimeError("Entity not found: Issue"),
+                "RuntimeError: Entity not found: Issue",
+                id="lookup_error",
+            ),
+        ],
+    )
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_existing_issue_outside_project_is_refused(
+        self, lookup, logged, caplog
+    ):
+        """Nothing is written unless the issue is in the feature requests project."""
+        session = make_session(user_id=_TEST_USER_ID)
+
+        patcher, client = _mock_linear_config()
+        client.query.side_effect = [lookup]
+
+        with patcher, caplog.at_level(logging.ERROR):
+            tool = CreateFeatureRequestTool()
+            resp = await tool._execute(
+                user_id=_TEST_USER_ID,
+                session=session,
+                title="Me too",
+                description="Me too",
+                existing_issue_id="OPS-7",
+            )
+
+        assert isinstance(resp, ErrorResponse)
+        assert resp.error == "Unknown existing_issue_id"
+        client.query.assert_awaited_once()
+        client.mutate.assert_not_called()
+        # The refusal reaches Sentry, which takes ERROR and above, with its cause.
+        assert [r.levelno for r in caplog.records] == [logging.ERROR]
+        assert logged in caplog.text
 
     # ---- Validation errors -------------------------------------------------
 
@@ -518,7 +584,7 @@ class TestCreateFeatureRequestTool:
     async def test_need_create_api_error_existing_issue(self):
         """Need creation fails on existing issue -> no orphaned info."""
         session = make_session(user_id=_TEST_USER_ID)
-        patcher, client = _mock_linear_config()
+        patcher, client = _mock_linear_config(query_return=_issue_lookup_response())
         client.mutate.side_effect = [
             _customer_upsert_response(),
             RuntimeError("Need attach failed"),
@@ -535,6 +601,9 @@ class TestCreateFeatureRequestTool:
             )
 
         assert isinstance(resp, ErrorResponse)
+        assert "Need attach failed" in resp.error
+        # Customer upsert + need create: the reuse got past the project check.
+        assert client.mutate.call_count == 2
         assert resp.details is None
 
     @pytest.mark.asyncio(loop_scope="session")
@@ -566,7 +635,7 @@ class TestCreateFeatureRequestTool:
     async def test_need_create_not_success_existing_issue_no_details(self):
         """customerNeedCreate fails on existing issue -> no orphaned info."""
         session = make_session(user_id=_TEST_USER_ID)
-        patcher, client = _mock_linear_config()
+        patcher, client = _mock_linear_config(query_return=_issue_lookup_response())
         client.mutate.side_effect = [
             _customer_upsert_response(),
             _need_create_response(success=False),
@@ -583,6 +652,8 @@ class TestCreateFeatureRequestTool:
             )
 
         assert isinstance(resp, ErrorResponse)
+        # Customer upsert + need create: the reuse got past the project check.
+        assert client.mutate.call_count == 2
         assert resp.details is None
 
     @pytest.mark.asyncio(loop_scope="session")

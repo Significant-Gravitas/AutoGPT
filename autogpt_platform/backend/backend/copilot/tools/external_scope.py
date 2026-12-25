@@ -58,15 +58,34 @@ def in_tenant(organization_id: str | None, tenant: str | None) -> bool:
     return tenant is None or organization_id is None or organization_id == tenant
 
 
+def in_external_reach(
+    session: ChatSession, organization_id: str | None, team_id: str | None
+) -> bool:
+    """Whether the call reaches a row tagged with this organization and team:
+    its organization's (`in_tenant`), and for an External API credential
+    restricted to a team, that team's rows alone
+    (`api.external.v2.tenancy.reaches`)."""
+    if session.external_team_id_restriction is not None:
+        return (organization_id or None, team_id) == (
+            session.organization_id,
+            session.external_team_id_restriction,
+        )
+    return in_tenant(organization_id, external_tenant(session))
+
+
 async def graph_in_reach(user_id: str, graph_id: str, session: ChatSession) -> bool:
     """Whether the user's library holds a workflow with this graph id that the
     caller can see. An archived one counts, since archiving keeps its
-    schedules and presets; one only in another organization doesn't.
+    schedules and presets; one only in another organization doesn't, nor, for
+    a credential restricted to a team, one only outside that team.
 
     Reads the entry's id alone: the full getter also loads sub-graphs and asks
     the scheduler for schedule info."""
-    entry_id = await library_db().get_library_agent_id_by_graph_id(
-        user_id, graph_id, organization_id=external_tenant(session)
+    entry_id = await library_db().get_library_agent_id_in_tenant(
+        user_id,
+        graph_id,
+        organization_id=external_tenant(session),
+        team_id_restriction=session.external_team_id_restriction,
     )
     return entry_id is not None
 

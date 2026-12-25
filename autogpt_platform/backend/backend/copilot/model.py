@@ -3,7 +3,17 @@ import logging
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Annotated, Any, AsyncIterator, Literal, Self, cast
+from time import monotonic
+from typing import (
+    Annotated,
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Literal,
+    Self,
+    cast,
+)
 
 from openai.types.chat import (
     ChatCompletionAssistantMessageParam,
@@ -20,24 +30,37 @@ from openai.types.chat.chat_completion_message_tool_call_param import (
     Function,
 )
 from prisma.enums import APIKeyPermission
+from prisma.errors import UniqueViolationError
 from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
-from backend.data.db_accessors import chat_db, chat_db_is_local, experts_db, library_db
+from backend.api.features.orgs.rollout import team_expert_chats_enabled
+from backend.data import ownership
+from backend.data.db_accessors import (
+    LiveResourceAccessRevoked,
+    chat_db,
+    chat_participants_db,
+    experts_db,
+    library_db,
+    team_expert_chats_db,
+)
 from backend.data.graph import GraphSettings
 from backend.data.redis_client import get_redis_async
+from backend.data.tenancy import has_live_resource_access, live_resource_access_barrier
+from backend.integrations.expert_connections import team_expert_actor
 from backend.util import json
 from backend.util.background import spawn_background_task
 from backend.util.exceptions import (
     DatabaseError,
     ExpertNotFoundError,
+    NewChatUnavailableError,
     NotFoundError,
     RedisError,
 )
 from backend.util.feature_flag import Flag, is_feature_enabled
 
-from .autopilot_mode import AutopilotMode
+from .autopilot_mode import DEFAULT_MODE, AutopilotMode, kept_to_the_teams
 from .config import ChatConfig, CopilotLlmAuthProvider
 from .duplicate_message_id import is_duplicate_chat_message_id_error
 from .expert_kickoff import is_hidden_chat_message
@@ -204,6 +227,15 @@ class ChatSessionMetadata(BaseModel):
     origin: ChatSessionOrigin | None = None
     # The chat's approval mode; None means the default (``copilot/gate``).
     autopilot_mode: AutopilotMode | None = None
+    # The looser one it had until those who manage its expert, a team's, set a
+    # stricter one.
+    autopilot_mode_before: AutopilotMode | None = None
+
+    # The chat's expert is one a team owns. Set by the server where the chat is
+    # made, and never changed, as an expert's owner never is. It says what the
+    # chat is given and shown; whether its person may still work with the expert
+    # is asked for every turn (``integrations.expert_connections``).
+    team_expert: bool = False
 
     # Session kind — distinguishes regular chats from dream-pass and
     # daydream artifacts so the frontend can render them differently
@@ -292,6 +324,8 @@ class PublicChatSessionMetadata(BaseModel):
     source_platform: str | None = None
     origin: ChatSessionOrigin | None = None
     autopilot_mode: AutopilotMode | None = None
+    # The chat's expert is one a team owns, not the person's own.
+    team_expert: bool = False
     kind: str = "normal"
     dream_pass_id: str | None = None
     delegated_by_expert_id: str | None = None
@@ -330,6 +364,7 @@ class PublicChatSessionMetadata(BaseModel):
             source_platform=metadata.source_platform,
             origin=metadata.origin,
             autopilot_mode=metadata.autopilot_mode,
+            team_expert=metadata.team_expert,
             kind=metadata.kind,
             dream_pass_id=metadata.dream_pass_id,
             delegated_by_expert_id=metadata.delegated_by_expert_id,
@@ -419,10 +454,15 @@ class ChatMessage(BaseModel):
     trace_id: str | None = Field(default=None, exclude=True)
 
     stamps_pending_save: bool = Field(default=False, exclude=True)
-    """True when model/routing_source were stamped after this row was already
+    """True when model/routing_source, or a note in its metadata
+    (``turn_ending``), were stamped after this row was already
     persisted (mid-turn flush assigned its sequence before end-of-turn
     stamping ran). The save path back-fills flagged rows — same mechanism
     as ``tool_calls_pending_save`` below."""
+
+    metadata_to_add: dict[str, Any] | None = Field(default=None, exclude=True)
+    """Keys that go into the saved row's metadata with the stamps. Only they are sent:
+    the row's own can have changed since it was loaded."""
 
     tool_calls_pending_save: bool = Field(default=False, exclude=True)
     """True when ``tool_calls`` mutated after this row was already persisted.
@@ -460,6 +500,10 @@ class ChatMessage(BaseModel):
     session_id: str | None = None
     metadata: dict | None = None
 
+    # Who wrote this user message in a multiplayer chat. None means the
+    # chat's creator, and it is always None on Otto's and tool rows.
+    author_user_id: str | None = None
+
     @staticmethod
     def from_db(prisma_message: PrismaChatMessage) -> "ChatMessage":
         """Convert a Prisma ChatMessage to a Pydantic ChatMessage."""
@@ -486,6 +530,7 @@ class ChatMessage(BaseModel):
             ),
             llm_credential_id=prisma_message.llmCredentialId,
             trace_id=prisma_message.traceId,
+            author_user_id=prisma_message.authorUserId,
         )
 
 
@@ -618,11 +663,32 @@ class ChatSessionInfo(BaseModel):
     expert_id: str | None = None
     # Set when that expert was reset: the chat is kept but closed.
     archived_at: datetime | None = None
+    # Several people talk in this chat; see ChatSessionParticipant.
+    is_multiplayer: bool = False
 
     @property
     def dry_run(self) -> bool:
         """Convenience accessor for ``metadata.dry_run``."""
         return self.metadata.dry_run
+
+    @property
+    def box_expert_id(self) -> str | None:
+        """The expert whose own lasting computer this chat runs on. None for a
+        plain chat, and for one with a team's expert: that gets a box of its own,
+        so nothing one member did on it is there for another."""
+        return None if self.metadata.team_expert else self.expert_id
+
+    @property
+    def box_teams_expert_id(self) -> str | None:
+        """The team's expert this chat's own computer is made for."""
+        return self.expert_id if self.metadata.team_expert else None
+
+    @property
+    def has_private_memory(self) -> bool:
+        """Whether the chat reads its person's memory, or their expert's, and is
+        learned from. Not one that others read too, nor one with a team's expert:
+        what it knew would reach every member."""
+        return not self.is_multiplayer and not self.metadata.team_expert
 
     @classmethod
     def from_db(cls, prisma_session: PrismaChatSession) -> Self:
@@ -672,6 +738,7 @@ class ChatSessionInfo(BaseModel):
             is_pinned=prisma_session.isPinned,
             expert_id=prisma_session.expertId,
             archived_at=prisma_session.archivedAt,
+            is_multiplayer=prisma_session.isMultiplayer,
         )
 
 
@@ -734,6 +801,12 @@ class ChatSession(ChatSessionInfo):
     agent-building guide, the library search before creating an agent) could
     never pass; the client is offered those same tools and decides itself
     when to call them. Never persisted."""
+
+    external_team_id_restriction: str | None = Field(default=None, exclude=True)
+    """Runtime: the team of the chat's organization an External API
+    credential behind an external call is restricted to, whose rows alone it
+    reaches (`api.external.v2.tenancy.reaches`); None for any other caller.
+    Never persisted."""
 
     external_permissions: frozenset[APIKeyPermission] = Field(
         default=frozenset(), exclude=True
@@ -1068,6 +1141,8 @@ async def invalidate_session_cache(session_id: str) -> None:
 async def get_chat_session(
     session_id: str,
     user_id: str | None = None,
+    *,
+    participants: bool = False,
 ) -> ChatSession | None:
     """Get a chat session by ID.
 
@@ -1078,18 +1153,24 @@ async def get_chat_session(
         session_id: The session ID to fetch.
         user_id: If provided, validates that the session belongs to this user.
             If None, ownership is not validated (admin/system access).
+        participants: Also return a multiplayer chat to anyone in it, not
+            only to its creator.
     """
     # Try cache first
     try:
         session = await _get_session_from_cache(session_id)
-        if session:
-            # Verify user ownership if user_id was provided for validation
-            if user_id is not None and session.user_id != user_id:
-                logger.warning(
-                    f"Session {session_id} user id mismatch: {session.user_id} != {user_id}"
-                )
-                return None
+        # A copy cached before people were added still says it is only its
+        # creator's, so for anyone else that "no" is the database's to give,
+        # and a turn (``participants``) takes the flag from the database too.
+        if session and (
+            user_id is None
+            or await may_read_chat(session, user_id, participants=participants)
+        ):
+            if participants:
+                await refresh_multiplayer(session)
             return session
+        if session and not participants:
+            return None
     except RedisError:
         logger.warning(f"Cache error for session {session_id}, trying database")
     except Exception as e:
@@ -1103,11 +1184,9 @@ async def get_chat_session(
         logger.warning(f"Session {session_id} not found in cache or database")
         return None
 
-    # Verify user ownership if user_id was provided for validation
-    if user_id is not None and session.user_id != user_id:
-        logger.warning(
-            f"Session {session_id} user id mismatch: {session.user_id} != {user_id}"
-        )
+    if user_id is not None and not await may_read_chat(
+        session, user_id, participants=participants
+    ):
         return None
 
     # Cache the session from DB
@@ -1123,6 +1202,8 @@ async def get_chat_session(
 async def get_chat_session_metadata(
     session_id: str,
     user_id: str | None = None,
+    *,
+    participants: bool = False,
 ) -> ChatSessionInfo | None:
     """Get chat session metadata only (no messages).
 
@@ -1130,18 +1211,50 @@ async def get_chat_session_metadata(
     which stores the full session and would deserialize the entire message
     history just to read ``user_id``. Use this for ownership/existence
     checks; use ``get_chat_session`` when the message history is actually
-    needed.
+    needed. ``participants`` also returns a multiplayer chat to anyone in it.
     """
     session_meta = await chat_db().get_chat_session_metadata(session_id)
     if session_meta is None:
         return None
-    if user_id is not None and session_meta.user_id != user_id:
-        logger.warning(
-            f"Session {session_id} user id mismatch: "
-            f"{session_meta.user_id} != {user_id}"
-        )
+    if user_id is not None and not await may_read_chat(
+        session_meta, user_id, participants=participants
+    ):
         return None
     return session_meta
+
+
+async def refresh_multiplayer(session: ChatSessionInfo) -> None:
+    """Take ``is_multiplayer`` from the database. It is set once and never
+    cleared, so a copy can only be wrong by being cached before people were
+    added; a turn decides memory and its prompt on this flag."""
+    if session.is_multiplayer:
+        return
+    row = await chat_db().get_chat_session_metadata(session.session_id)
+    session.is_multiplayer = row is not None and row.is_multiplayer
+
+
+async def may_read_chat(
+    session: ChatSessionInfo, user_id: str, *, participants: bool
+) -> bool:
+    """Whether *user_id* may read *session*: its creator always, and, when
+    the caller allows ``participants``, anyone in it if it is multiplayer.
+
+    This is only the chat's own check. Callers still check the person's live
+    access to the chat's org and team, which is what ends the access of
+    someone who leaves the org while still listed in the chat.
+    """
+    if session.user_id == user_id:
+        return True
+    if participants and session.is_multiplayer:
+        if await chat_participants_db().is_chat_participant(
+            session.session_id, user_id
+        ):
+            return True
+    logger.warning(
+        f"Session {session.session_id} user id mismatch: "
+        f"{session.user_id} != {user_id}"
+    )
+    return False
 
 
 async def _get_session_from_cache(session_id: str) -> ChatSession | None:
@@ -1164,6 +1277,32 @@ async def _get_session_from_cache(session_id: str) -> ChatSession | None:
     except Exception as e:
         logger.error(f"Failed to deserialize session {session_id}: {e}", exc_info=True)
         raise RedisError(f"Corrupted session data for {session_id}") from e
+
+
+# Each try for the lock waits up to two seconds (``_get_session_lock``).
+_SAVE_WAIT_TRIES = 5
+_SAVE_WAIT_SECONDS = 10
+
+
+async def get_saved_chat_session(
+    session_id: str, *, wait_for_save: bool = True
+) -> ChatSession | None:
+    """A chat as the database has it, after a save that is under way. The cache can
+    hold rows whose save failed, and lacks those another pod is saving. Best effort:
+    a save that outlasts its lock, or Redis being down, isn't waited for, and none is
+    without *wait_for_save*. Whether the caller may read the chat is theirs to check.
+    """
+    started_at = monotonic()
+    for _ in range(_SAVE_WAIT_TRIES if wait_for_save else 0):
+        # Only waited for: a save must not wait for this read in turn.
+        async with _get_session_lock(session_id) as locked:
+            if locked is not False:
+                break
+        # One try can take minutes on a Redis that is connected and doesn't answer.
+        # It isn't cancelled: a Redis call can swallow that.
+        if monotonic() - started_at >= _SAVE_WAIT_SECONDS:
+            break
+    return await _get_session_from_db(session_id)
 
 
 async def _get_session_from_db(session_id: str) -> ChatSession | None:
@@ -1218,10 +1357,19 @@ async def upsert_chat_session(
     operations (e.g., background title update and main stream handler)
     attempt to upsert the same session simultaneously.
 
+    Creates a chat it has never saved. One deleted since its messages were
+    loaded stays deleted, and *session* comes back unsaved: its reply was told
+    to stop before the delete, and is only cleaning up.
+
     Raises:
+        ChatDeletedError: If the chat was deleted and *persist_tenancy* is set:
+            the turn asking for a new scope has no chat to run in.
         DatabaseError: If the database write fails. Ordinary upserts still update
             the cache as a best-effort optimization. Tenancy-changing upserts
-            evict instead, so an uncommitted scope cannot become authoritative.
+            evict instead, so an uncommitted scope cannot become authoritative,
+            and so does a write refused because the user's access to the
+            chat's workspace is gone: its rows never landed, and a cached copy
+            would show them, and save them again with a later turn.
         RedisError: If the cache write fails (after successful DB write).
     """
     async with _get_session_lock(session.session_id) as _:
@@ -1238,29 +1386,27 @@ async def upsert_chat_session(
                 skip_existence_check=existing_message_count > 0,
                 persist_tenancy=persist_tenancy,
             )
+        except ChatDeletedError:
+            logger.warning(f"Not saving session {session.session_id}: it was deleted")
+            await _evict_unsaved_session(session.session_id)
+            if persist_tenancy:
+                raise
+            return session
         except Exception as e:
             logger.error(
                 f"Failed to save session {session.session_id} to database: {e}"
             )
             db_error = e
 
-        if db_error is not None and persist_tenancy:
-            try:
-                await asyncio.wait_for(
-                    invalidate_session_cache(session.session_id),
-                    timeout=_TENANCY_FAILURE_CACHE_EVICTION_TIMEOUT_SECONDS,
-                )
-            except TimeoutError:
-                logger.warning(
-                    "Timed out evicting cache after failed tenancy update for %s",
-                    session.session_id,
-                )
+        refused = isinstance(db_error, LiveResourceAccessRevoked)
+        if db_error is not None and (persist_tenancy or refused):
+            await _evict_unsaved_session(session.session_id)
             raise DatabaseError(
                 f"Failed to persist chat session {session.session_id} to database"
             ) from db_error
 
         # Ordinary upserts keep best-effort cache-on-DB-error behavior;
-        # tenancy changes return above after eviction instead.
+        # tenancy changes and refused writes return above after eviction.
         # Title and pin state are mutated outside this lock. Connection route
         # updates use this same lock, but a route update that completed before
         # this upsert acquired it may still be newer than this turn's in-memory
@@ -1289,6 +1435,7 @@ async def upsert_chat_session(
                     "llm_auth_provider": cached_meta.llm_auth_provider,
                     "llm_credential_id": cached_meta.llm_credential_id,
                     "autopilot_mode": cached_meta.autopilot_mode,
+                    "autopilot_mode_before": cached_meta.autopilot_mode_before,
                     "onboarding_interview_stage": (
                         cached_meta.onboarding_interview_stage
                     ),
@@ -1344,6 +1491,25 @@ class ChatSessionSaveFields(BaseModel):
     total_completion_tokens: int
 
 
+async def _evict_unsaved_session(session_id: str) -> None:
+    """Drop the cached copy of a chat whose save went nowhere, in a bounded time."""
+    try:
+        await asyncio.wait_for(
+            invalidate_session_cache(session_id),
+            timeout=_TENANCY_FAILURE_CACHE_EVICTION_TIMEOUT_SECONDS,
+        )
+    except TimeoutError:
+        logger.warning(
+            "Timed out evicting cache for %s after a save that was refused, failed "
+            "to change its tenancy or found it deleted",
+            session_id,
+        )
+
+
+class ChatDeletedError(Exception):
+    """The chat was saved before and is gone: a save must not bring it back."""
+
+
 async def _save_session_to_db(
     session: ChatSession,
     existing_message_count: int,
@@ -1366,6 +1532,10 @@ async def _save_session_to_db(
         existing = await db.get_chat_session_metadata(session.session_id)
 
         if not existing:
+            # Only a save gives a message its sequence, and this read finds a
+            # chat by its id alone, or raises.
+            if any(msg.sequence is not None for msg in session.messages):
+                raise ChatDeletedError(session.session_id)
             # Create new session
             persisted = await db.create_chat_session(
                 session_id=session.session_id,
@@ -1389,11 +1559,9 @@ async def _save_session_to_db(
 
     # Identify unsaved messages.  Two cases:
     #
-    # - Brand-new session (existing_message_count == 0): persist every message,
-    #   regardless of whether it carries a sequence (callers may construct
-    #   ``ChatSession`` from a list of ChatMessage objects that already have
-    #   sequences set, e.g. when re-using a fixture across tests — those still
-    #   need to be saved as new rows).
+    # - No message saved (existing_message_count == 0): persist every message,
+    #   also one that carries a sequence, whose row is gone from a chat that is
+    #   still there. A chat whose own row is gone too was deleted (above).
     # - Existing session: filter by ``sequence is None``.  Slicing by
     #   ``session.messages[existing_message_count:]`` is incorrect for windowed
     #   loads (cap of MAX_LOADED_CHAT_MESSAGES) — a session with 1500 saved
@@ -1404,15 +1572,12 @@ async def _save_session_to_db(
     else:
         new_messages = [m for m in session.messages if m.sequence is None]
 
-    # The rows carry the session's fields into their own transaction only where
-    # this process writes the database itself. The database manager's RPC drops
-    # request fields it doesn't know, so a manager older than ``session_fields``
-    # would lose them, and with them any increments a cache dropped before the
-    # next save could not restore. A scope change keeps its own update too: the
-    # fields the rows carry don't include it.
-    rows_carry_fields = (
-        bool(new_messages) and not persist_tenancy and chat_db_is_local()
-    )
+    # New rows carry the session's fields into their own transaction, here or
+    # over the database manager's RPC: one write, so a save refused once the
+    # user's access is gone (`backend.data.acting_for`) leaves the fields as
+    # they were too, not updated ahead of rows that never land. A scope change
+    # keeps its own update: the fields the rows carry don't include it.
+    rows_carry_fields = bool(new_messages) and not persist_tenancy
     if not rows_carry_fields:
         update_kwargs: dict[str, Any] = {
             "session_id": session.session_id,
@@ -1427,17 +1592,22 @@ async def _save_session_to_db(
         await db.update_chat_session(**update_kwargs)
 
     if new_messages:
+        # Every row is sent with an id, so the batch is keyed: a resend of
+        # the call after a lost answer finds the rows its first send saved
+        # (`add_chat_messages_batch`). A message without one gets one minted
+        # for this save only, not kept on the message: a message object can
+        # be saved again, into this chat after a failed save or into another
+        # chat, and a kept id would be refused there as a second submit.
+        row_ids = [msg.id or str(uuid.uuid4()) for msg in new_messages]
         messages_data = []
-        for msg in new_messages:
+        for msg, row_id in zip(new_messages, row_ids):
             messages_data.append(
                 {
-                    # ``id`` is optional — when the caller supplies one
-                    # (frontend-provided per-click UUID) it becomes the
-                    # Prisma row's PK and a duplicate POST raises
-                    # ``UniqueViolationError`` we catch as the dedup
-                    # signal.  When None, Prisma generates via
-                    # ``@default(uuid())`` (existing behaviour).
-                    "id": msg.id,
+                    # When the caller supplies the id (frontend-provided
+                    # per-click UUID) it becomes the Prisma row's PK and a
+                    # duplicate POST raises ``UniqueViolationError`` we
+                    # catch as the dedup signal.
+                    "id": row_id,
                     "role": msg.role,
                     "content": msg.content,
                     "name": msg.name,
@@ -1451,6 +1621,7 @@ async def _save_session_to_db(
                     "llm_credential_id": msg.llm_credential_id,
                     "trace_id": msg.trace_id,
                     "metadata": msg.metadata,
+                    "author_user_id": msg.author_user_id,
                 }
             )
         logger.info(
@@ -1505,7 +1676,15 @@ async def _save_session_to_db(
                 llm_auth_provider=msg.llm_auth_provider,
                 llm_credential_id=msg.llm_credential_id,
                 trace_id=msg.trace_id,
+                add_metadata=msg.metadata_to_add,
             )
+        except LiveResourceAccessRevoked:
+            # Checked in its own call (`SCOPED_WRITES`), as the rows were.
+            logger.info(
+                f"Back-fill of stamps for session {session.session_id} seq "
+                f"{msg.sequence} refused: access to its workspace ended"
+            )
+            return
         except Exception as e:
             logger.error(
                 f"Failed to back-fill stamps for session "
@@ -1514,6 +1693,7 @@ async def _save_session_to_db(
             return
         if updated:
             msg.stamps_pending_save = False
+            msg.metadata_to_add = None
 
     async def _backfill(msg: ChatMessage) -> None:
         assert msg.sequence is not None  # narrowed by the filter above
@@ -1523,6 +1703,12 @@ async def _save_session_to_db(
                 sequence=msg.sequence,
                 tool_calls=msg.tool_calls or [],
             )
+        except LiveResourceAccessRevoked:
+            logger.info(
+                f"Back-fill of tool_calls for session {session.session_id} seq "
+                f"{msg.sequence} refused: access to its workspace ended"
+            )
+            return
         except Exception as e:
             logger.error(
                 f"Failed to back-fill tool_calls for session "
@@ -1657,6 +1843,38 @@ async def append_and_save_message(
         return session
 
 
+async def extend_saved_session(
+    session_id: str, extend: Callable[[ChatSession], Awaitable[None]]
+) -> None:
+    """Save the messages *extend* appends to a chat, which it gets as saved.
+
+    The read, *extend* and the save hold the chat's lock together: *extend*
+    sees every save made before it, and none made meanwhile is lost from the
+    cache. Without the lock nothing is saved: that could put old data back.
+    """
+    async with _get_session_lock(session_id) as lock_acquired:
+        if not lock_acquired:
+            logger.warning(f"Session {session_id} not extended: no lock")
+            return
+        session = await get_chat_session(session_id)
+        if session is None:
+            return
+        saved = len(session.messages)
+        await extend(session)
+        if len(session.messages) == saved:
+            return
+        await _save_session_to_db(
+            session,
+            await chat_db().get_next_sequence(session_id),
+            skip_existence_check=True,
+        )
+        try:
+            await cache_chat_session(session)
+        except Exception as e:
+            logger.warning(f"Cache write failed for session {session_id}: {e}")
+            await invalidate_session_cache(session_id)
+
+
 def _next_sequence_held(messages: list[ChatMessage]) -> int | None:
     """The next message sequence, from a session read under its lock, when
     every message in it is saved (0 for a new chat); ``None`` asks the
@@ -1729,17 +1947,39 @@ async def create_chat_session(
             as-is: it is a constraint rather than a pick, so the flag does
             not drop it and the expert is not read a second time.
 
+    Returns:
+        The session as the database stores it, which a resend of the write,
+        or a create of the same chat at the same moment, answers with.
+
     Raises:
+        SessionIdConflictError: *session_id* names a chat another create
+            made: another user's, or one with any other setting.
+        NewChatUnavailableError: If Redis is out of reach. Nothing was
+            created, so the create can be sent again.
         DatabaseError: If the database write fails. We fail fast to ensure
             callers never receive a non-persisted session that only exists
             in cache (which would be lost when the cache expires).
     """
-    if expert_id is not None:
+    # None too for an expert of the person's own, which the next lines look for.
+    team_expert = await team_expert_actor(user_id, expert_id)
+    if team_expert is not None:
+        if not await team_expert_chats_enabled(user_id):
+            raise ExpertNotFoundError(team_expert.expert_id)
+        organization_id, team_id = team_expert.organization_id, team_expert.team_id
+        # The platform's model, never a sign-in of the person's own, whoever
+        # makes the chat: a subtask passes its parent's on.
+        llm_auth_provider, llm_credential_id = "platform", None
+    elif expert_id is not None:
         organization_id, team_id = await experts_db().resolve_private_expert_tenancy(
             user_id, expert_id
         )
     autopilot_mode = await _resolve_new_session_autopilot_mode(
-        user_id, expert_id, autopilot_mode, origin, inherited_autopilot_mode
+        user_id,
+        expert_id,
+        autopilot_mode,
+        origin,
+        inherited_autopilot_mode,
+        team_expert=team_expert is not None,
     )
 
     session = ChatSession.new(
@@ -1761,6 +2001,7 @@ async def create_chat_session(
         autopilot_mode=autopilot_mode,
         text_only_result=text_only_result,
     )
+    session.metadata.team_expert = team_expert is not None
 
     # Create in database first - fail fast if this fails
     try:
@@ -1772,20 +2013,27 @@ async def create_chat_session(
             metadata=session.metadata,
             expert_id=expert_id,
         )
-        # The row's tenancy is authoritative: without an org it got the personal one.
-        session.organization_id = persisted.organization_id
-        session.team_id = persisted.team_id
-        session.expert_id = persisted.expert_id
     except ExpertNotFoundError:
         # Domain error, not a persistence failure: the expert lost the
         # attribution race. Propagate so callers (scheduler skip path,
         # interactive 404) handle it as fail-closed, not as a 500.
         raise
+    except NewChatUnavailableError:
+        # Says itself that asking again is safe, which a 503 passes on.
+        raise
+    except UniqueViolationError as e:
+        # The insert was refused on the id: a chat this create would not
+        # have made holds it (`backend.copilot.db.create_chat_session`).
+        raise SessionIdConflictError(session.session_id) from e
     except Exception as e:
         logger.error(f"Failed to create session {session.session_id} in database: {e}")
         raise DatabaseError(
             f"Failed to create chat session {session.session_id} in database"
         ) from e
+
+    # The chat as stored, not as this call asked for it: a resend's answer,
+    # or a create's that raced this one, is the chat the first send made.
+    session = ChatSession(**persisted.model_dump(), messages=[])
 
     # Cache the session (best-effort optimization, DB is source of truth)
     try:
@@ -1802,6 +2050,8 @@ async def _resolve_new_session_autopilot_mode(
     requested: AutopilotMode | None,
     origin: ChatSessionOrigin,
     inherited: AutopilotMode | None = None,
+    *,
+    team_expert: bool = False,
 ) -> AutopilotMode | None:
     """Inherited > explicit request > the expert's default > None (platform default).
 
@@ -1809,6 +2059,11 @@ async def _resolve_new_session_autopilot_mode(
     scheduled follow-up or a block-opened session is not gated, so it is
     not looked up for one.
     """
+    if team_expert and expert_id is not None:
+        teams = await team_expert_chats_db().team_expert_autopilot_mode(
+            user_id, expert_id
+        )
+        return kept_to_the_teams(teams, inherited, requested)
     if inherited is not None:
         return inherited
     if requested is None and (expert_id is None or origin != "interactive"):
@@ -1854,6 +2109,7 @@ async def get_or_create_expert_kickoff_session(
         user_id,
         limit=1,
         organization_id=organization_id,
+        team_id=team_id,
         expert_id=expert_id,
         pinned_first=False,
     )
@@ -1890,7 +2146,9 @@ async def get_or_create_expert_kickoff_session(
             expert_id=expert_id,
             autopilot_mode=autopilot_mode,
         )
-    except DatabaseError:
+    except (DatabaseError, SessionIdConflictError):
+        # Another browser started this kickoff first, with its own settings,
+        # which the adopted kickoff keeps.
         existing = await get_chat_session(session_id, user_id)
         if existing is not None and existing.expert_id == expert_id:
             return existing
@@ -1926,7 +2184,9 @@ async def get_or_create_client_chat_session(
     Raises:
         SessionIdConflictError: the id belongs to another user's session, or
             to one this create could not have made: another expert, another
-            organization or team, or a builder-bound session.
+            organization or team, or a builder-bound session. A create that
+            races another for the id, and loses, is refused on any setting
+            the two differ in (`create_chat_session`).
     """
     existing = await get_chat_session(session_id, user_id)
     if existing is None:
@@ -2039,6 +2299,30 @@ def _client_session_in_scope(
     return session.organization_id == organization_id and session.team_id == team_id
 
 
+def _library_agent_matches_scope(
+    library_agent: Any,
+    organization_id: str | None,
+    team_id: str | None,
+) -> bool:
+    return library_agent is not None and (
+        library_agent.organization_id,
+        library_agent.team_id,
+    ) == (organization_id, team_id)
+
+
+def _builder_session_matches(
+    session: ChatSession | None,
+    graph_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+) -> bool:
+    return session is not None and (
+        session.organization_id,
+        session.team_id,
+        session.metadata.builder_graph_id,
+    ) == (organization_id, team_id, graph_id)
+
+
 async def get_or_create_builder_session(
     user_id: str,
     graph_id: str,
@@ -2048,53 +2332,104 @@ async def get_or_create_builder_session(
 ) -> ChatSession:
     """Return the user's builder session for *graph_id*, creating it if absent.
 
-    The session pointer is stored on
-    ``LibraryAgent.settings.builder_chat_session_id``. Ownership is enforced
-    by ``get_library_agent_by_graph_id`` (filters on ``userId``); a miss
-    raises :class:`NotFoundError` (HTTP 404), which also blocks graph-id
-    probing by unauthorized callers.
+    A person's own library entry points at their session
+    (``LibraryAgent.settings.builder_chat_session_id``). A team's or
+    organization's entry is shared by its members, so it holds no pointer:
+    each member keeps their own session, found among their chats.
+    ``get_library_agent_by_graph_id`` finds the entry where the caller works;
+    a miss raises :class:`NotFoundError` (HTTP 404), which also blocks
+    graph-id probing by unauthorized callers.
     """
-    library_agent = await library_db().get_library_agent_by_graph_id(
-        user_id=user_id, graph_id=graph_id
-    )
-    if library_agent is None:
+    if not await has_live_resource_access(user_id, organization_id, team_id, "execute"):
         raise NotFoundError(f"Graph {graph_id} not found")
 
-    existing_sid = library_agent.settings.builder_chat_session_id
-    if existing_sid:
-        session = await get_chat_session(existing_sid, user_id)
-        if session is not None:
-            return session
+    library_agent = await library_db().get_library_agent_by_graph_id(
+        user_id=user_id,
+        graph_id=graph_id,
+        organization_id=organization_id,
+        team_id_restriction=team_id,
+        exact_scope=True,
+    )
+    if library_agent is None or not _library_agent_matches_scope(
+        library_agent, organization_id, team_id
+    ):
+        raise NotFoundError(f"Graph {graph_id} not found")
+
+    session = await _existing_builder_session(
+        user_id, graph_id, organization_id, team_id, library_agent
+    )
+    if session is not None:
+        return session
 
     # Serialise create-and-claim so concurrent callers for the same
     # (user_id, graph_id) don't each mint a session and orphan one
     # (double-click / two-tab race — sentry 13632535).
-    async with _get_session_lock(f"builder:{user_id}:{graph_id}"):
-        library_agent = await library_db().get_library_agent_by_graph_id(
-            user_id=user_id, graph_id=graph_id
-        )
-        if library_agent is None:
-            raise NotFoundError(f"Graph {graph_id} not found")
-        existing_sid = library_agent.settings.builder_chat_session_id
-        if existing_sid:
-            session = await get_chat_session(existing_sid, user_id)
+    lock_scope = f"{organization_id or 'personal'}:{team_id or 'none'}"
+    async with _get_session_lock(f"builder:{user_id}:{lock_scope}:{graph_id}"):
+        async with live_resource_access_barrier(
+            user_id, organization_id, team_id, "create"
+        ) as allowed:
+            if not allowed:
+                raise NotFoundError(f"Graph {graph_id} not found")
+            library_agent = await library_db().get_library_agent_by_graph_id(
+                user_id=user_id,
+                graph_id=graph_id,
+                organization_id=organization_id,
+                team_id_restriction=team_id,
+                exact_scope=True,
+            )
+            if library_agent is None or not _library_agent_matches_scope(
+                library_agent, organization_id, team_id
+            ):
+                raise NotFoundError(f"Graph {graph_id} not found")
+            session = await _existing_builder_session(
+                user_id, graph_id, organization_id, team_id, library_agent
+            )
             if session is not None:
                 return session
 
-        session = await create_chat_session(
-            user_id,
-            dry_run=False,
-            builder_graph_id=graph_id,
-            organization_id=organization_id,
-            team_id=team_id,
-            autopilot_mode=autopilot_mode,
+            session = await create_chat_session(
+                user_id,
+                dry_run=False,
+                builder_graph_id=graph_id,
+                organization_id=organization_id,
+                team_id=team_id,
+                autopilot_mode=autopilot_mode,
+            )
+            if not _builder_session_matches(
+                session, graph_id, organization_id, team_id
+            ):
+                raise NotFoundError(f"Graph {graph_id} not found")
+            if not ownership.is_shared(library_agent.owner_type):
+                await library_db().update_library_agent(
+                    library_agent_id=library_agent.id,
+                    user_id=user_id,
+                    settings=GraphSettings(builder_chat_session_id=session.session_id),
+                )
+            return session
+
+
+async def _existing_builder_session(
+    user_id: str,
+    graph_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    library_agent: Any,
+) -> ChatSession | None:
+    """*user_id*'s builder session for *graph_id* here, if they have one: the
+    one their own entry points at, or on a shared entry their newest."""
+    if ownership.is_shared(library_agent.owner_type) and organization_id is not None:
+        session_id = await chat_db().get_builder_session_id(
+            user_id, graph_id, organization_id, team_id
         )
-        await library_db().update_library_agent(
-            library_agent_id=library_agent.id,
-            user_id=user_id,
-            settings=GraphSettings(builder_chat_session_id=session.session_id),
-        )
-        return session
+    else:
+        session_id = library_agent.settings.builder_chat_session_id
+    if not session_id:
+        return None
+    session = await get_chat_session(session_id, user_id)
+    if not _builder_session_matches(session, graph_id, organization_id, team_id):
+        return None
+    return session
 
 
 async def get_user_sessions(
@@ -2102,6 +2437,8 @@ async def get_user_sessions(
     limit: int = 50,
     offset: int = 0,
     organization_id: str | None = None,
+    team_id: str | None = None,
+    team_ids: list[str] | None = None,
     title_contains: str | None = None,
     expert_id: str | None = None,
     pinned_first: bool = True,
@@ -2129,6 +2466,8 @@ async def get_user_sessions(
             limit,
             offset,
             organization_id=organization_id,
+            team_id=team_id,
+            team_ids=team_ids,
             title_contains=title_contains,
             expert_id=expert_id,
             autopilot_only=autopilot_only,
@@ -2138,6 +2477,8 @@ async def get_user_sessions(
         db.get_user_session_count(
             user_id,
             organization_id=organization_id,
+            team_id=team_id,
+            team_ids=team_ids,
             expert_id=expert_id,
             autopilot_only=autopilot_only,
             pinned=pinned,
@@ -2159,6 +2500,8 @@ async def get_user_session_groups(
     fill_to: int,
     organization_id: str | None = None,
     pinned_separately: bool = False,
+    team_id: str | None = None,
+    team_ids: list[str] | None = None,
 ) -> tuple[list[ChatSessionGroup], list[ChatSessionInfo]]:
     """The sidebar's sessions: one group per expert, Otto's own included, most
     recently active first, each with its real total. Every group shows its
@@ -2172,7 +2515,12 @@ async def get_user_session_groups(
     db = chat_db()
     if not pinned_separately:
         groups = await db.get_user_chat_session_groups(
-            user_id, min_per_group, fill_to, organization_id=organization_id
+            user_id,
+            min_per_group,
+            fill_to,
+            organization_id=organization_id,
+            team_id=team_id,
+            team_ids=team_ids,
         )
         return groups, []
     groups, pinned = await asyncio.gather(
@@ -2181,6 +2529,8 @@ async def get_user_session_groups(
             min_per_group,
             fill_to,
             organization_id=organization_id,
+            team_id=team_id,
+            team_ids=team_ids,
             pinned=False,
         ),
         db.get_user_chat_sessions(
@@ -2188,6 +2538,8 @@ async def get_user_session_groups(
             MAX_PINNED_SESSIONS,
             0,
             organization_id=organization_id,
+            team_id=team_id,
+            team_ids=team_ids,
             pinned_first=False,
             pinned=True,
         ),
@@ -2199,6 +2551,7 @@ async def delete_chat_session(
     session_id: str,
     user_id: str | None = None,
     organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> bool:
     """Delete a chat session from both cache and database.
 
@@ -2212,10 +2565,11 @@ async def delete_chat_session(
     Returns:
         True if deleted successfully, False otherwise.
     """
-    # Delete from database first (with optional user_id validation)
-    # This confirms ownership before invalidating cache
     deleted = await chat_db().delete_chat_session(
-        session_id, user_id, organization_id=organization_id
+        session_id,
+        user_id,
+        organization_id=organization_id,
+        team_id=team_id,
     )
 
     if not deleted:
@@ -2245,7 +2599,11 @@ async def delete_chat_session(
             name=f"chat-embedding-delete-{session_id[:12]}",
         )
     spawn_background_task(
-        close_browser_session(session_id, user_id=user_id),
+        close_browser_session(
+            session_id,
+            user_id=user_id,
+            deleted_session_scope=(organization_id, team_id),
+        ),
         name=f"browser-close-{session_id[:12]}",
     )
 
@@ -2293,20 +2651,6 @@ async def update_session_title(
         except Exception as e:
             logger.warning(
                 f"Cache title update failed for session {session_id} (non-critical): {e}"
-            )
-
-        # Fire-and-forget: index the new title so /search/global can find
-        # this session. Local import keeps the heavy embedding deps
-        # (OpenAI client, prisma raw SQL) off the model import path.
-        try:
-            from backend.copilot.chat_session_embeddings import (
-                schedule_chat_session_embedding,
-            )
-
-            schedule_chat_session_embedding(session_id, user_id, title)
-        except Exception as e:
-            logger.warning(
-                f"Failed to schedule session title embedding for {session_id}: {e}"
             )
 
         return True
@@ -2375,25 +2719,59 @@ async def update_session_autopilot_mode(
             raise RedisError(
                 f"Could not serialize mode update for session {session_id}"
             )
+        return await _write_autopilot_mode(session_id, user_id, mode)
 
-        updated = await chat_db().update_chat_session_autopilot_mode(
-            session_id, user_id, mode
-        )
-        if not updated:
-            return False
 
-        try:
-            cached = await _get_session_from_cache(session_id)
-            if cached:
-                cached.metadata.autopilot_mode = mode
-                await cache_chat_session(cached)
-        except Exception as e:
-            logger.warning(
-                f"Cache mode update failed for session {session_id}; "
-                f"evicting so the next read takes the database's mode: {e}"
+async def keep_session_to_the_teams_mode(
+    session_id: str, user_id: str, teams: AutopilotMode | None
+) -> AutopilotMode:
+    """Move a chat with a team's expert to *teams*, the mode its managers set, if
+    the chat's own is looser, and answer with the one it has then.
+
+    Compared with the stored mode under the lock every change takes, so a
+    stricter one the person picks at the same moment stays.
+    """
+    async with _get_session_lock(session_id) as lock_acquired:
+        if not lock_acquired:
+            raise RedisError(
+                f"Could not serialize mode update for session {session_id}"
             )
-            await invalidate_session_cache(session_id)
-        return True
+        stored = await chat_db().get_chat_session_metadata(session_id)
+        chosen = stored.metadata.autopilot_mode if stored else None
+        mode = kept_to_the_teams(teams, chosen or DEFAULT_MODE)
+        if mode != (chosen or DEFAULT_MODE):
+            await _write_autopilot_mode(session_id, user_id, mode, instead_of=chosen)
+        return mode
+
+
+async def _write_autopilot_mode(
+    session_id: str,
+    user_id: str,
+    mode: AutopilotMode,
+    *,
+    instead_of: AutopilotMode | None = None,
+) -> bool:
+    """Under the session lock. *instead_of* is the mode the chat had, where the
+    person didn't ask for the change."""
+    updated = await chat_db().update_chat_session_autopilot_mode(
+        session_id, user_id, mode, instead_of
+    )
+    if not updated:
+        return False
+
+    try:
+        cached = await _get_session_from_cache(session_id)
+        if cached:
+            cached.metadata.autopilot_mode = mode
+            cached.metadata.autopilot_mode_before = instead_of
+            await cache_chat_session(cached)
+    except Exception as e:
+        logger.warning(
+            f"Cache mode update failed for session {session_id}; "
+            f"evicting so the next read takes the database's mode: {e}"
+        )
+        await invalidate_session_cache(session_id)
+    return True
 
 
 async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | None:
@@ -2411,6 +2789,7 @@ async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | N
         return session
     update = {
         "autopilot_mode": stored.metadata.autopilot_mode,
+        "autopilot_mode_before": stored.metadata.autopilot_mode_before,
         "onboarding_interview_stage": stored.metadata.onboarding_interview_stage,
         "onboarding_interview_ending": stored.metadata.onboarding_interview_ending,
         "onboarding_interview_first_task": (
@@ -2540,11 +2919,11 @@ async def update_session_pinned(
 
 
 @asynccontextmanager
-async def _get_session_lock(session_id: str) -> AsyncIterator[bool]:
+async def _get_session_lock(session_id: str) -> AsyncIterator[bool | None]:
     """Distributed Redis lock for a session, usable as an async context manager.
 
-    Yields True if the lock was acquired, False if it timed out or Redis was
-    unavailable. Callers should treat False as a degraded mode and prefer fresh
+    Yields True if the lock was acquired, False if it timed out and None if Redis
+    was unavailable. Callers should treat both as a degraded mode and prefer fresh
     DB reads over cache to avoid acting on stale state.
 
     Uses redis-py's built-in Lock (Lua-script acquire/release) so lock acquisition
@@ -2553,7 +2932,7 @@ async def _get_session_lock(session_id: str) -> AsyncIterator[bool]:
     """
     _lock_key = f"copilot:session_lock:{session_id}"
     lock = None
-    acquired = False
+    acquired: bool | None = False
     try:
         _redis = await get_redis_async()
         lock = _redis.lock(_lock_key, timeout=10, blocking_timeout=2)
@@ -2563,6 +2942,7 @@ async def _get_session_lock(session_id: str) -> AsyncIterator[bool]:
                 "Could not acquire session lock for %s within 2s", session_id
             )
     except Exception as e:
+        acquired = None
         logger.warning("Redis unavailable for session lock on %s: %s", session_id, e)
 
     try:

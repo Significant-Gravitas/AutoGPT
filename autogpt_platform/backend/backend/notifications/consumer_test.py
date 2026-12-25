@@ -15,9 +15,9 @@ import pytest
 from aio_pika.exceptions import ChannelInvalidStateError
 from postmarker.exceptions import ClientError
 
+from backend.notifications import briefing_runner
 from backend.notifications import notifications as delivery
 from backend.notifications.notifications import NotificationManager
-from backend.util import tasks
 from backend.util.process import AppProcess
 
 
@@ -263,57 +263,6 @@ async def test_one_failed_consumer_takes_its_siblings_with_it():
     assert all(task.cancelled() for task in survivors)
 
 
-@pytest.mark.asyncio
-async def test_a_failed_consumer_leaves_its_siblings_their_whole_grace(monkeypatch):
-    """The siblings a failure takes down each give their handlers
-    HANDLER_SHUTDOWN_GRACE_SECONDS to settle. On 3.11 the stop cancels again a
-    task still running after its interval, and a cancel inside that grace
-    redelivers a sent email as a second one."""
-    monkeypatch.setattr(tasks, "CANCELS_CAN_BE_LOST", True)
-    monkeypatch.setattr(tasks, "STOP_AGAIN_S", 0.01)
-    monkeypatch.setattr(delivery, "HANDLER_SHUTDOWN_GRACE_SECONDS", 0.2)
-    manager = _manager()
-    manager.rabbitmq_config = MagicMock()
-    started = asyncio.Event()
-    survivors: list[str] = []
-    cut: list[str] = []
-
-    async def consume(
-        _queue: Any, _handler: Any, name: str, _ordering: delivery.Ordering
-    ) -> None:
-        if name == delivery.PASS_WORK_QUEUE:
-            await started.wait()
-            raise ConnectionError("channel lost")
-        survivors.append(name)
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            try:
-                await asyncio.sleep(delivery.HANDLER_SHUTDOWN_GRACE_SECONDS)
-            except asyncio.CancelledError:
-                cut.append(name)
-            raise
-
-    channel = MagicMock(
-        set_qos=AsyncMock(), get_queue=AsyncMock(return_value=MagicMock())
-    )
-    rabbit = MagicMock(connect=AsyncMock(), get_channel=AsyncMock(return_value=channel))
-
-    with (
-        patch.object(delivery.rabbitmq, "AsyncRabbitMQ", return_value=rabbit),
-        patch.object(manager, "_consume_queue", consume),
-    ):
-        undecorated = inspect.unwrap(NotificationManager._run_service)
-        run = asyncio.create_task(undecorated(manager))
-        await asyncio.sleep(0.01)
-        assert len(survivors) == 3
-        started.set()
-        with pytest.raises(ConnectionError):
-            await asyncio.wait_for(run, timeout=30)
-
-    assert cut == []
-
-
 # ── one message cannot hold the channel open ───────────────────────────────
 
 
@@ -342,6 +291,40 @@ async def test_a_hung_handler_is_a_transient_failure_not_a_channel_loss(monkeypa
     assert attempts == delivery.MAX_CONSUMER_RETRY_ATTEMPTS
     message.reject.assert_awaited_once_with(requeue=False)
     message.ack.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_backoff")
+async def test_work_meant_to_run_again_is_retried_and_logged_at_info(monkeypatch):
+    """A briefing dropped for a scope lost while it was built asks to run
+    again (`RunAgain`): retried as a failure is, but logged at info, since
+    nothing went wrong, and acked once it runs."""
+    manager = _manager()
+    message = _message()
+    runs = 0
+
+    async def dropped_once(_: str) -> bool:
+        nonlocal runs
+        runs += 1
+        if runs == 1:
+            raise briefing_runner.BriefingScopeLost("a scope was lost")
+        return True
+
+    logger = MagicMock()
+    monkeypatch.setattr(delivery, "logger", logger)
+
+    await asyncio.wait_for(
+        manager._process_message_with_retry(message, dropped_once, "q"), timeout=30
+    )
+
+    assert runs == 2
+    message.ack.assert_awaited_once()
+    logger.warning.assert_not_called()
+    assert [
+        call.args[0]
+        for call in logger.info.call_args_list
+        if call.args[0].startswith("Running again")
+    ] == ["Running again on attempt 1/3 in q: a scope was lost. Retrying in 0s."]
 
 
 # ── the handlers are supervised ────────────────────────────────────────────

@@ -57,8 +57,8 @@ from backend.copilot.model import (
     ChatSession,
 )
 from backend.copilot.onboarding_interview import INTERVIEW_CLOSED
-from backend.util import tasks
 from backend.util.settings import BehaveAs
+from backend.util.testing import DroppedCancel, cancel_left_running
 from backend.voice_relay import locks, tokens
 from backend.voice_relay.conftest import MemoryRecordings, ScriptedTranscriber
 from backend.voice_relay.locks import TurnMark
@@ -678,51 +678,29 @@ async def test_a_long_hand_off_renews_its_claim(rig: Rig, mocker: MockerFixture)
     assert all(renewals)
 
 
-async def test_a_hand_off_ends_when_its_renewal_loses_a_cancellation(
-    rig: Rig, mocker: MockerFixture
+async def test_a_claim_is_let_go_when_its_renewal_drops_the_cancel(
+    mocker: MockerFixture,
 ):
-    """Python 3.11's ``wait_for``, which Redis's client sends every command
-    through, drops a cancellation that lands as the command finishes: the
-    renewal carries on past it, and the hand-off still ends."""
-    mocker.patch.object(tasks, "CANCELS_CAN_BE_LOST", True)
-    mocker.patch.object(voice_handoff, "HANDOFF_RENEW_S", 0.05)
-    hold = locks.hold_postcall
-    renewing = asyncio.Event()
+    """The hand-off's end stops the claim's renewal, and waits for it. A
+    renewal that drops that cancel, as redis-py's can on Python 3.11,
+    mustn't keep the renewal, and so the claim, going."""
+    mocker.patch.object(voice_handoff, "HANDOFF_RENEW_S", 0.01)
+    claim = voice_handoff.HandOffClaim(MagicMock(), "call-1", "holder-1")
+    renewal = DroppedCancel()
+    mocker.patch.object(claim, "check", new=renewal.call)
 
-    async def hold_dropping_a_cancel(*args, **kwargs):
-        held = await hold(*args, **kwargs)
-        task = asyncio.current_task()
-        renewal = task is not None and task.get_name().startswith(RENEWAL_TASK_PREFIX)
-        if renewal and not renewing.is_set():
-            renewing.set()
-            try:
-                await asyncio.Event().wait()
-            except asyncio.CancelledError:
-                pass
-        return held
+    async def hand_off() -> None:
+        async with claim.renewed():
+            await renewal.in_flight.wait()
 
-    mocker.patch.object(locks, "hold_postcall", new=hold_dropping_a_cancel)
-    judge = voice_handoff.close_voice_interview
+    handing_off = asyncio.create_task(hand_off())
+    try:
+        done, _ = await asyncio.wait([handing_off], timeout=10)
+    finally:
+        await cancel_left_running(handing_off)
 
-    async def judged_while_renewing(*args, **kwargs):
-        await renewing.wait()
-        return await judge(*args, **kwargs)
-
-    mocker.patch.object(
-        voice_handoff, "close_voice_interview", new=judged_while_renewing
-    )
-    call_id = await rig.call()
-
-    outcome = await asyncio.wait_for(
-        voice_handoff.hand_off_owed(call_id, trigger="status"), timeout=10
-    )
-
-    assert outcome == locks.HANDED_OFF
-    assert not [
-        task
-        for task in asyncio.all_tasks()
-        if task.get_name().startswith(RENEWAL_TASK_PREFIX)
-    ]
+    assert handing_off in done
+    assert renewal.dropped
 
 
 async def test_the_sweep_runs_only_where_the_relays_public_url_is_not_blank(
@@ -787,37 +765,34 @@ async def test_shutdown_cancels_a_hand_off_that_outlasts_its_wait(
     assert await locks.postcall_pending(rig.redis) == [call_id]
 
 
-async def test_shutdown_ends_a_hand_off_whose_cancellation_was_lost(
+async def test_shutdown_ends_a_hand_off_that_lost_its_cancel(
     rig: Rig, quality_gate: AsyncMock, monkeypatch
 ):
-    """A hand-off cancelled at shutdown inside a library that drops the
-    cancellation, as Python 3.11's ``wait_for`` does, is cancelled again."""
-    monkeypatch.setattr(tasks, "CANCELS_CAN_BE_LOST", True)
+    """A library can drop the cancel shutdown sends, and the hand-off then
+    goes on with its work: it is cancelled again rather than waited for."""
     monkeypatch.setattr(voice_handoff.settings.config, "voice_relay_public_url", "")
     monkeypatch.setattr(voice_handoff, "HANDOFF_SHUTDOWN_S", 0.1)
-    judging = asyncio.Event()
+    dropped = DroppedCancel()
 
-    async def rule_dropping_a_cancel(*args, **kwargs) -> None:
-        judging.set()
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            pass
-        await asyncio.Event().wait()
+    async def rule(*args, **kwargs) -> None:
+        await dropped.call()
+        await asyncio.sleep(60)
 
-    quality_gate.side_effect = rule_dropping_a_cancel
+    quality_gate.side_effect = rule
     call_id = await rig.call()
 
     async def shut_down() -> asyncio.Task:
         async with voice_handoff.sweeping():
             running = voice_handoff.settle_if_owed(await rig.read(call_id))
             assert running is not None
-            await asyncio.wait_for(judging.wait(), timeout=5)
+            await asyncio.wait_for(dropped.in_flight.wait(), timeout=5)
         return running
 
     running = await asyncio.wait_for(shut_down(), timeout=10)
 
+    assert dropped.dropped
     assert running.cancelled()
+    # It gave its claim up, for the next replica's read or sweep.
     assert await rig.redis.get(locks.postcall_claim_key(call_id)) is None
     assert await locks.postcall_pending(rig.redis) == [call_id]
 
@@ -1432,7 +1407,7 @@ async def test_an_accepted_call_cut_off_or_hung_up_leaves_the_interview_open(
     # Handed off all the same, so the person has a Home if they never return.
     assert dumps.row is not None and dumps.row.recordingId == f"interview-{call_id}"
     started = await interview.start_onboarding_interview(USER)
-    assert started.turn_id == "turn-1"
+    assert started is opening["session"]
 
 
 @pytest.mark.parametrize("end_reason", ["client_gone", HUNG_UP])
@@ -1539,7 +1514,7 @@ async def test_a_cut_off_call_whose_record_expired_leaves_typing_open(
     started = await interview.start_onboarding_interview(USER)
     await _type(stored)
 
-    assert started.turn_id == "turn-1"
+    assert started is opening["session"]
     assert not await rig.redis.exists(locks.call_record_key(call_id))
 
 
@@ -1560,7 +1535,7 @@ async def test_typing_after_a_call_ended_supersedes_its_late_hand_off(
     call_id = await rig.call(None)
 
     started = await interview.start_onboarding_interview(USER)
-    assert started.turn_id == "turn-1"
+    assert started is opening["session"]
     # The typed start claims nothing, and nor does a message before it is
     # dispatched.
     assert await locks.interview_of(rig.redis, call_id) is None

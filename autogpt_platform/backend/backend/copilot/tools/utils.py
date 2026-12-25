@@ -7,9 +7,6 @@ from collections.abc import Mapping
 from typing import Any
 
 from backend.api.features.library import model as library_model
-from backend.api.features.library.exceptions import (
-    LibraryAgentInAnotherOrganizationError,
-)
 from backend.copilot.context import is_unattended_turn
 from backend.copilot.credential_selection import (
     host_selection_key,
@@ -27,8 +24,14 @@ from backend.data.model import (
     OAuth2Credentials,
     is_refused_sdk_default,
 )
+from backend.integrations.credential_scope import (
+    CurrentCredentialScope,
+    acting_team_expert,
+    credential_organization_id,
+)
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.expert_connections import turn_connections
 from backend.integrations.oauth.refresh_failure import reconnect_required
 from backend.integrations.providers import ProviderName
 from backend.util.exceptions import NotFoundError
@@ -228,29 +231,33 @@ async def get_or_create_library_agent(
     Args:
         graph: The Graph to add to library
         user_id: The user's ID
-        organization_id, team_id: Tenancy for a new entry; None means the
-            user's default team. An existing entry in another organization
-            raises LibraryAgentInAnotherOrganizationError.
+        organization_id, team_id: The scope the entry belongs to. An entry is
+            reused only in exactly that scope, the one for ``graph``'s version
+            first; an entry in another scope is never reused, and a new one is
+            made in this scope instead.
 
     Returns:
         LibraryAgent instance; an archived entry is reused as it is.
     """
-    existing = await library_db().get_library_agent_by_graph_id(
-        graph_id=graph.id, user_id=user_id
-    ) or await library_db().get_library_agent_by_graph_id(
-        graph_id=graph.id, user_id=user_id, include_archived=True
-    )
-    if existing:
-        # Unique per user and graph, so another organization's entry can be
-        # neither reused here nor joined by a second one.
-        if organization_id is not None and existing.organization_id not in (
-            None,
-            organization_id,
-        ):
-            raise LibraryAgentInAnotherOrganizationError(
-                "This agent is already in your library in another organization"
+    # An entry in use first, then an archived one: making a new entry would
+    # restore the archived one with the upsert, which un-archives it.
+    for include_archived in (False, True):
+        for graph_version in (graph.version, None):
+            existing = await library_db().get_library_agent_by_graph_id(
+                graph_id=graph.id,
+                user_id=user_id,
+                graph_version=graph_version,
+                include_archived=include_archived,
+                organization_id=organization_id,
+                team_id_restriction=team_id,
+                exact_scope=True,
+                leave_out_teammates=True,
             )
-        return existing
+            if existing and (existing.organization_id, existing.team_id) == (
+                organization_id,
+                team_id,
+            ):
+                return existing
 
     library_agents = await library_db().create_library_agent(
         graph=graph,
@@ -337,10 +344,17 @@ async def match_credentials_to_requirements(
 
 
 async def get_user_credentials(
-    user_id: str, expert_id: str | None = None
+    user_id: str,
+    expert_id: str | None = None,
+    *,
+    organization_id: (
+        str | None | CurrentCredentialScope
+    ) = CurrentCredentialScope.CURRENT,
 ) -> list[Credentials]:
     """Get the credentials available for a user, scoped to an expert if given."""
-    credentials, granted = await credentials_with_grants(user_id, expert_id)
+    credentials, granted = await credentials_with_grants(
+        user_id, expert_id, organization_id=organization_id
+    )
     if granted is None:
         return credentials
 
@@ -350,7 +364,12 @@ async def get_user_credentials(
 
 
 async def credentials_with_grants(
-    user_id: str, expert_id: str | None
+    user_id: str,
+    expert_id: str | None,
+    *,
+    organization_id: (
+        str | None | CurrentCredentialScope
+    ) = CurrentCredentialScope.CURRENT,
 ) -> tuple[list[Credentials], set[str] | None]:
     """The account's credentials, and the ids *expert_id* was granted (``None``
     for a plain session, which keeps everything).
@@ -359,13 +378,29 @@ async def credentials_with_grants(
     ran one after the other. An expert's first grants read seeds its grants,
     a write, so that read still waits until the credentials have been read.
     """
-    store = IntegrationCredentialsManager().store
+    org_id = (
+        credential_organization_id()
+        if organization_id is CurrentCredentialScope.CURRENT
+        else organization_id
+    )
+    actor = acting_team_expert()
+    if actor is not None:
+        # A team's expert: what it was granted, and nobody's own list.
+        if expert_id != actor.expert_id:
+            raise NotFoundError(f"Expert #{expert_id} not found")
+        usable = await turn_connections().scoped(org_id).store.get_all_creds(user_id)
+        return usable, {c.id for c in usable}
+    store = IntegrationCredentialsManager().scoped(org_id).store
     if expert_id is None:
         return await store.get_all_creds(user_id), None
 
     from backend.data.db_accessors import experts_db
 
     experts = experts_db()
+    saved_org, _ = await experts.resolve_private_expert_tenancy(user_id, expert_id)
+    if organization_id is not CurrentCredentialScope.CURRENT and saved_org != org_id:
+        raise NotFoundError(f"Expert #{expert_id} not found")
+    store = store.scoped(saved_org)
     credentials, granted = await asyncio.gather(
         store.get_all_creds(user_id),
         experts.seeded_expert_credential_ids(user_id, expert_id),
@@ -572,6 +607,10 @@ async def match_user_credentials_to_graph(
     expert_id: str | None = None,
     session_id: str | None = None,
     available_credentials: list[Credentials] | None = None,
+    *,
+    organization_id: (
+        str | None | CurrentCredentialScope
+    ) = CurrentCredentialScope.CURRENT,
 ) -> tuple[dict[str, CredentialsMetaInput], list[str]]:
     """
     Match user's available credentials against graph's required credentials.
@@ -585,6 +624,8 @@ async def match_user_credentials_to_graph(
         expert_id: Optional expert whose credential grants constrain matching.
         session_id: Optional session whose credential selections apply.
         available_credentials: Pre-resolved credentials to reuse for this match.
+        organization_id: Omitted inherits trusted scope; None selects personal.
+            Unused when ``available_credentials`` is given.
 
     Returns:
         tuple[matched_credentials dict, missing_credential_descriptions list]
@@ -606,7 +647,9 @@ async def match_user_credentials_to_graph(
     # subsequent grant UI use the same data without repeated store reads.
     available_creds = available_credentials
     if available_creds is None:
-        available_creds = await get_user_credentials(user_id, expert_id)
+        available_creds = await get_user_credentials(
+            user_id, expert_id, organization_id=organization_id
+        )
     available_creds = keep_to_pins(available_creds)
     selected = await selected_credentials(session_id)
 

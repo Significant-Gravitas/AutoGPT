@@ -12,7 +12,7 @@ directly. Full retry-loop coverage lives in ``retry_scenarios_test.py``.
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -50,7 +50,8 @@ def _adapter_with_unresolved(responses: list[StreamToolOutputAvailable]):
     adapter = MagicMock()
     adapter.has_unresolved_tool_calls = bool(responses)
 
-    def _flush(out: list) -> None:
+    def _flush(out: list, *, interrupted: bool = False) -> None:
+        assert interrupted is True
         out.extend(responses)
         adapter.has_unresolved_tool_calls = False
 
@@ -67,6 +68,21 @@ def _builder_stub() -> MagicMock:
 
 
 class TestInterruptedAttemptCapture:
+    def test_the_rollback_reaches_a_copy_that_shares_the_messages(self):
+        """The executor's session, once a save handed the turn a copy of it."""
+        executors = _make_session(
+            [
+                ChatMessage(role="user", content="hi"),
+                ChatMessage(role="assistant", content="part-1"),
+            ]
+        )
+        session = executors.model_copy()
+        _InterruptedAttempt().capture(
+            session, _builder_stub(), object(), pre_attempt_msg_count=1
+        )
+        session.messages.append(ChatMessage(role="user", content="and Friday"))
+        assert [m.content for m in executors.messages] == ["hi", "and Friday"]
+
     def test_keeps_partial_when_no_marker_present(self):
         session = _make_session(
             [
@@ -78,6 +94,26 @@ class TestInterruptedAttemptCapture:
         attempt.capture(session, _builder_stub(), object(), pre_attempt_msg_count=1)
         assert [m.content for m in attempt.partial] == ["part-1"]
         assert [m.content for m in session.messages] == ["hi"]
+
+    @pytest.mark.parametrize("retry_added", [False, True])
+    def test_put_back_undoes_the_rollback_until_the_retry_adds_a_row(
+        self, retry_added: bool
+    ):
+        session = _make_session(
+            [
+                ChatMessage(role="user", content="hi"),
+                ChatMessage(role="user", content="and Friday"),
+            ]
+        )
+        attempt = _InterruptedAttempt()
+        attempt.capture(session, _builder_stub(), object(), pre_attempt_msg_count=1)
+        if retry_added:
+            session.messages.append(ChatMessage(role="assistant", content="Sure"))
+
+        attempt.put_back(session)
+
+        last = "Sure" if retry_added else "and Friday"
+        assert [m.content for m in session.messages] == ["hi", last]
 
     def test_strips_trailing_error_marker(self):
         # _run_stream_attempt may append a marker (idle timeout, circuit
@@ -365,3 +401,28 @@ class TestRetryableStreamErrorCodes:
     def test_unknown_codes_are_not_retryable(self):
         assert "sdk_error" not in _RETRYABLE_STREAM_ERROR_CODES
         assert "all_attempts_exhausted" not in _RETRYABLE_STREAM_ERROR_CODES
+
+
+def test_flush_unresolved_tool_calls_without_stash_marks_interrupted():
+    from backend.copilot.sdk.response_adapter import SDKResponseAdapter
+
+    adapter = SDKResponseAdapter(session_id="sess-test")
+    adapter.current_tool_calls["call_1"] = {
+        "name": "run_capability",
+        "input": {"capability": "countdown"},
+    }
+    responses = []
+    with patch(
+        "backend.copilot.sdk.response_adapter.pop_pending_tool_output",
+        return_value=None,
+    ):
+        adapter.flush_unresolved_tool_calls(responses, interrupted=True)
+
+    assert len(responses) == 1
+    assert responses[0].toolCallId == "call_1"
+    assert responses[0].success is False
+    # The chat page knows it by this type (`isInterruptedToolOutput`).
+    assert responses[0].output["type"] == "tool_call_interrupted"
+    # The call may have run, and the next turn must not simply repeat it.
+    assert "may have run" in responses[0].output["message"]
+    assert "Check whether it did" in responses[0].output["message"]

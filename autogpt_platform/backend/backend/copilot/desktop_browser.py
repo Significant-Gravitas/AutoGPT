@@ -52,10 +52,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend.blocks.desktop._api import DISPLAY
 from backend.data.redis_client import get_redis_async
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 from backend.util.e2b_template import AGENT_BROWSER_VERSION
 from backend.util.sandbox_login import LoginChainChanged, run_internal
 from backend.util.sandbox_output import read_sandbox_file
-from backend.util.tasks import stop_tasks
 
 CDP_PORT = 9222
 # agent-browser keeps a daemon per session, attached to one Chrome. A Chrome
@@ -701,7 +701,10 @@ async def call_lock(sandbox_id: str, hold_seconds: int) -> AsyncIterator[None]:
         await asyncio.sleep(_LOCK_POLL_SECONDS)
 
     async def renew() -> None:
+        # Stopped only by a cancel, which a renewal can drop; the call's end
+        # waits for it before unlocking.
         while True:
+            raise_a_dropped_cancel()
             await asyncio.sleep(_LOCK_RENEW_SECONDS)
             with contextlib.suppress(Exception):
                 await redis.eval(_RENEW_SCRIPT, 1, key, token, hold_seconds)
@@ -710,11 +713,11 @@ async def call_lock(sandbox_id: str, hold_seconds: int) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        try:
-            await stop_tasks([renewer])
-        finally:
-            with contextlib.suppress(Exception):
-                await redis.eval(_UNLOCK_SCRIPT, 1, key, token)
+        renewer.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await renewer
+        with contextlib.suppress(Exception):
+            await redis.eval(_UNLOCK_SCRIPT, 1, key, token)
 
 
 # ---------------------------------------------------------------- the box

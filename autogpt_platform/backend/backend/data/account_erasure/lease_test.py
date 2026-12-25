@@ -11,8 +11,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import RedisClusterException
 
 from backend.data.account_erasure import lease
-from backend.util import tasks
-from backend.util.tasks_test import ends_within, losing_the_first_cancel
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 USER_ID = "3f0b8c1e-4c2a-4f7e-9a51-0c6f2d8e1a77"
 
@@ -162,6 +161,33 @@ async def test_a_failed_beat_is_retried(locks, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_the_heartbeat_ends_when_a_renewal_drops_the_cancel(locks, monkeypatch):
+    """The erasure's end stops the heartbeat and waits for it. A renewal that
+    drops that cancel, as redis-py's can on Python 3.11, mustn't keep the
+    heartbeat, and so the lease, going. The erasure runs in a task of its own:
+    the wait swallows a cancel, so a timeout around it would never fire."""
+    made, _ = locks
+    monkeypatch.setattr(lease, "HEARTBEAT_SECONDS", 0.01)
+    held = await lease.acquire_erasure_lease(USER_ID)
+    assert held is not None
+    renewal = DroppedCancel()
+    made[0].refresh = renewal.call
+
+    async def erase() -> None:
+        async with lease.renew_in_background(held):
+            await renewal.in_flight.wait()
+
+    erasure = asyncio.create_task(erase())
+    try:
+        done, _ = await asyncio.wait([erasure], timeout=10)
+    finally:
+        await cancel_left_running(erasure)
+
+    assert erasure in done
+    assert renewal.dropped
+
+
+@pytest.mark.asyncio
 async def test_the_heartbeat_stops_when_the_erasure_raises(locks, monkeypatch):
     made, _ = locks
     monkeypatch.setattr(lease, "HEARTBEAT_SECONDS", 0.01)
@@ -175,23 +201,3 @@ async def test_the_heartbeat_stops_when_the_erasure_raises(locks, monkeypatch):
     renewals = made[0].refresh.await_count
     await asyncio.sleep(0.05)
     assert made[0].refresh.await_count == renewals
-
-
-@pytest.mark.asyncio
-async def test_the_heartbeat_stops_though_a_renewal_lost_its_cancellation(
-    locks, monkeypatch
-):
-    """On Python 3.11 a library can drop the heartbeat's cancellation: the
-    erasure step still ends."""
-    made, _ = locks
-    monkeypatch.setattr(lease, "HEARTBEAT_SECONDS", 0.01)
-    monkeypatch.setattr(tasks, "CANCELS_CAN_BE_LOST", True)
-    held = await lease.acquire_erasure_lease(USER_ID)
-    assert held is not None
-    made[0].refresh, renewing = losing_the_first_cancel(made[0].refresh)
-
-    async def step() -> None:
-        async with lease.renew_in_background(held):
-            await renewing.wait()
-
-    assert await ends_within(step(), 10)

@@ -18,17 +18,14 @@ from backend.integrations.codex.models import (
     CodexDeviceCodeDetails,
     CodexLoginCompletion,
 )
+from backend.integrations.credential_scope import credential_organization_id
 from backend.integrations.creds_manager import IntegrationCredentialsManager
-from backend.util.tasks import stop_tasks
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 
 logger = logging.getLogger(__name__)
 
 CodexDeviceLogin = CodexDeviceCodeDetails
 CodexLoginStatus = Literal["pending", "completed", "failed", "canceled"]
-
-# On 3.11 a sign-in still running this long after its cancel is cancelled
-# again; it must outlast the shielded credential commit, which that would cut.
-PERSIST_STOP_AGAIN_S = 30.0
 
 _COMPARE_DELETE_SCRIPT = """
 if redis.call('get', KEYS[1]) == ARGV[1] then
@@ -82,6 +79,7 @@ class CodexDeviceLoginState(BaseModel):
 
 
 class CodexSharedLoginState(CodexDeviceLoginState):
+    organization_id: str | None = None
     user_id: str
     credential_id: str | None = None
 
@@ -218,7 +216,11 @@ class CodexLoginCoordinator:
 
     async def start(self, user_id: str) -> CodexDeviceLogin:
         login_id = secrets.token_urlsafe(24)
-        state = CodexSharedLoginState(user_id=user_id, status="pending")
+        state = CodexSharedLoginState(
+            user_id=user_id,
+            status="pending",
+            organization_id=credential_organization_id(),
+        )
         async with self._state_store.locked(user_id):
             active_login_id = await self._state_store.get_active(user_id)
             if active_login_id is not None:
@@ -276,11 +278,9 @@ class CodexLoginCoordinator:
                 self._local_users.pop(login_id, None)
             raise
         finally:
-            await stop_tasks([startup_lease])
-            if not startup_lease.cancelled() and (error := startup_lease.exception()):
-                logger.warning(
-                    f"Codex sign-in owner lease failed with {type(error).__name__}"
-                )
+            startup_lease.cancel()
+            with suppress(asyncio.CancelledError):
+                await startup_lease
             self._startup_tasks.pop(login_id, None)
             self._startup_users.pop(login_id, None)
 
@@ -299,9 +299,9 @@ class CodexLoginCoordinator:
                 raise CodexLoginPendingError("Codex login is still pending")
             if state.status != "completed" or state.credential_id is None:
                 raise CodexLoginFailedError(state.error or "Codex login failed")
-            credentials = await self._credentials_manager.store.get_creds_by_id(
-                user_id, state.credential_id
-            )
+            credentials = await self._credentials_manager.scoped(
+                state.organization_id
+            ).store.get_creds_by_id(user_id, state.credential_id)
             if not _is_codex_credentials(credentials):
                 raise CodexLoginFailedError("Stored Codex credential is unavailable")
             await self._state_store.delete(user_id, login_id)
@@ -333,7 +333,16 @@ class CodexLoginCoordinator:
                 login_id,
                 "ChatGPT sign-in was interrupted by service shutdown",
             )
-            await stop_tasks([task])
+            if task is not asyncio.current_task():
+                task.cancel()
+        await asyncio.gather(
+            *(
+                task
+                for _, _, task in starting_logins
+                if task is not asyncio.current_task()
+            ),
+            return_exceptions=True,
+        )
 
         local_logins = [
             (login_id, user_id, session)
@@ -437,7 +446,10 @@ class CodexLoginCoordinator:
             child_tasks = [login_task, state_task]
             if persist_task is not None:
                 child_tasks.append(persist_task)
-            await stop_tasks(child_tasks, again_after_s=PERSIST_STOP_AGAIN_S)
+            for child_task in child_tasks:
+                if not child_task.done():
+                    child_task.cancel()
+            await asyncio.gather(*child_tasks, return_exceptions=True)
             try:
                 await session.close()
             finally:
@@ -456,7 +468,12 @@ class CodexLoginCoordinator:
         login_id: str,
         cancel_event: asyncio.Event,
     ) -> bool:
+        """Ends when the sign-in stops being pending or is cancelled by its
+        event, or when this task is cancelled, even by a cancel a check
+        dropped: `_wait_for_login` waits for it to end before it releases
+        the owner's slot."""
         while True:
+            raise_a_dropped_cancel()
             if cancel_event.is_set():
                 return True
             async with self._state_store.locked(user_id):
@@ -477,7 +494,11 @@ class CodexLoginCoordinator:
                 pass
 
     async def _keep_owner_lease_alive(self, user_id: str, login_id: str) -> None:
+        """Ends when the sign-in stops being pending, or when it is
+        cancelled, even by a cancel a refresh dropped: `start` waits for it
+        to end."""
         while True:
+            raise_a_dropped_cancel()
             await asyncio.sleep(self._state_poll_interval_seconds)
             async with self._state_store.locked(user_id):
                 state = await self._state_store.get(user_id, login_id)
@@ -497,9 +518,11 @@ class CodexLoginCoordinator:
     ) -> None:
         await enforce_codex_access(user_id)
         credentials = credentials_from_bundle(completion.bundle)
-        async with self._credentials_manager.locked_provider_credentials(
-            user_id, credentials.provider
-        ):
+        origin = await self._state_store.get(user_id, login_id)
+        if origin is None or origin.status != "pending":
+            return
+        manager = self._credentials_manager.scoped(origin.organization_id)
+        async with manager.locked_provider_credentials(user_id, credentials.provider):
             async with self._state_store.locked(user_id):
                 state = await self._state_store.get(user_id, login_id)
                 if state is None or state.status != "pending":
@@ -530,9 +553,9 @@ class CodexLoginCoordinator:
         state: CodexSharedLoginState,
         credentials: OAuth2Credentials,
     ) -> None:
-        stored = await self._credentials_manager.upsert_single_provider_locked(
-            user_id, credentials
-        )
+        stored = await self._credentials_manager.scoped(
+            state.organization_id
+        ).upsert_single_provider_locked(user_id, credentials)
         if not _is_codex_credentials(stored):
             raise RuntimeError("Stored Codex credential type changed")
         state.status = "completed"
