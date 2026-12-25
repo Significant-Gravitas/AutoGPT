@@ -356,7 +356,8 @@ def _xlsx_csv_lines(
                         "The sheet has more cells to convert than one read takes. "
                         "Read it in pages: set max_rows, and pass each read's "
                         "next_skip_rows as the next read's skip_rows. Use fewer rows "
-                        "a page, or skip some columns, if a page still refuses.",
+                        "a page if a page still refuses; skipping columns does not "
+                        "help, because their place in the row is still converted.",
                         "MAX_XLSX_CELLS_CONVERTED",
                         converted,
                         MAX_XLSX_CELLS_CONVERTED,

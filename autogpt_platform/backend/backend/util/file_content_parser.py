@@ -44,7 +44,8 @@ from collections.abc import Callable
 
 # posixpath.splitext handles forward-slash URI paths correctly on all platforms,
 # unlike os.path.splitext which uses platform-native separators.
-from posixpath import splitext
+from posixpath import join as posixjoin
+from posixpath import normpath, splitext
 from typing import IO, Any, Literal, Protocol, cast
 from xml.parsers import expat
 
@@ -93,6 +94,7 @@ MAX_XLSX_SHEET_XML_ELEMENTS = MAX_XLSX_SHEET_CELLS_LISTED + MAX_XLSX_SHEET_ROWS
 # What every member holds together: the cap above bounds one part, and a workbook
 # may hold any number. Measured: an 86 MB four-sheet text workbook holds 4,960,394.
 MAX_XLSX_WORKBOOK_XML_ELEMENTS = 20_000_000
+_ENTITY_DECLARED = "the member declares an XML entity"
 
 # ---------------------------------------------------------------------------
 # Extension / MIME → format label mapping
@@ -496,7 +498,7 @@ def _walk_sheet_reporting(
 
 
 class XlsxXmlEntityDeclared(ValueError):
-    """A workbook declares an XML entity, which openpyxl's own parser refuses."""
+    """A member declares an XML entity; the scan reads no further into it."""
 
 
 class XlsxSheetTooLarge(ValueError):
@@ -596,16 +598,17 @@ def check_xlsx_sheet_xml(
     if not zipfile.is_zipfile(file):
         return
     with zipfile.ZipFile(file) as archive:
+        sheets = _sheet_members(archive)
         spent = 0
         for member in archive.infolist():
-            spent += _scan_member_xml(archive, member, source, spent)
+            spent += _scan_member_xml(archive, member, source, spent, sheets)
 
 
 def _scan_member_xml(
-    archive: zipfile.ZipFile, member: Any, source: str, spent: int
+    archive: zipfile.ZipFile, member: Any, source: str, spent: int, sheets: set[str]
 ) -> int:
     try:
-        return _scan_xml(archive, member, spent)
+        return _scan_xml(archive, member, spent, member.filename in sheets)
     except XlsxSheetTooLarge as e:
         _report_xlsx_refusal(
             "xlsx sheet over size limit",
@@ -615,16 +618,9 @@ def _scan_member_xml(
             limit=e.limit,
         )
         raise
-    except XlsxXmlEntityDeclared:
-        _report_xlsx_refusal(
-            "xlsx workbook declares an XML entity",
-            "XLSX_XML_ENTITY_DECLARED",
-            source,
-        )
-        raise
 
 
-def _scan_xml(archive: zipfile.ZipFile, member: Any, spent: int) -> int:
+def _scan_xml(archive: zipfile.ZipFile, member: Any, spent: int, is_sheet: bool) -> int:
     """Check the element, row-cells, listed-cells and depth caps on one member's
     XML and the workbook budget ``spent`` leaves, counting cells as openpyxl
     reads them, and report the elements this member holds.
@@ -640,12 +636,17 @@ def _scan_xml(archive: zipfile.ZipFile, member: Any, spent: int) -> int:
     parser = expat.ParserCreate(namespace_separator=" ")
     parser.StartElementHandler = cells.start
     parser.EndElementHandler = cells.end
-    parser.EntityDeclHandler = _refuse_entity_declaration
+    parser.EntityDeclHandler = _stop_at_entity_declaration
     try:
         for chunk in iter_member(archive, member, max_bytes=MAX_XLSX_MEMBER_BYTES):
             parser.Parse(chunk, False)
         parser.Parse(b"", True)
-    except (XlsxSheetTooLarge, XlsxXmlEntityDeclared, ZipMemberError):
+    except XlsxXmlEntityDeclared:
+        # Only a sheet: openpyxl reads one with the standard library's iterparse,
+        # which resolves entities, while a media file may carry them legitimately.
+        if is_sheet:
+            raise
+    except (XlsxSheetTooLarge, ZipMemberError):
         raise  # the caps' own refusals, from a handler or from the member reader
     except (expat.ExpatError, ValueError, LookupError):
         # Not XML, malformed, or declaring an encoding expat refuses (ValueError
@@ -654,13 +655,41 @@ def _scan_xml(archive: zipfile.ZipFile, member: Any, spent: int) -> int:
     return cells.elements
 
 
-def _refuse_entity_declaration(*_: Any) -> None:
-    """openpyxl parses a workbook's XML with defusedxml, which refuses an entity
-    declaration, so the scan refuses one in any member too; ECMA-376 declares none."""
-    raise XlsxXmlEntityDeclared(
-        "The workbook declares an XML entity, which this reader does not resolve. "
-        "Re-save the file from a spreadsheet program."
-    )
+def _sheet_members(archive: zipfile.ZipFile) -> set[str]:
+    """The members openpyxl will read as sheets, by the workbook's own
+    relationships rather than by their names, which the file's author chooses."""
+    rels = "xl/_rels/workbook.xml.rels"
+    if rels not in archive.namelist():
+        return set()
+    targets: set[str] = set()
+
+    def relationship(tag: str, attributes: dict[str, str]) -> None:
+        if not tag.endswith(" Relationship"):
+            return
+        if not attributes.get("Type", "").endswith(("/worksheet", "/chartsheet")):
+            return
+        target = attributes.get("Target", "")
+        if target.startswith("/"):
+            targets.add(target.lstrip("/"))
+        else:
+            targets.add(normpath(posixjoin("xl", target)))
+
+    parser = expat.ParserCreate(namespace_separator=" ")
+    parser.StartElementHandler = relationship
+    try:
+        info = archive.getinfo(rels)
+        for chunk in iter_member(archive, info, max_bytes=MAX_XLSX_MEMBER_BYTES):
+            parser.Parse(chunk, False)
+        parser.Parse(b"", True)
+    except (expat.ExpatError, ValueError, LookupError, ZipMemberError):
+        return targets  # openpyxl's to refuse, by the part it needs
+    return targets
+
+
+def _stop_at_entity_declaration(*_: Any) -> None:
+    """End this member's scan: resolving an entity is work no cap here bounds, and
+    openpyxl, which alone knows the parts it parses, refuses one with defusedxml."""
+    raise XlsxXmlEntityDeclared(_ENTITY_DECLARED)
 
 
 class _SheetCells:

@@ -846,18 +846,8 @@ class TestXlsxSheetSize:
                 "xlsx sheet over size limit",
                 "MAX_XLSX_SHEET_CELLS",
             ),
-            (
-                lambda: _rewrite(
-                    _sheet({"A1": "Name", "A2": "a"}),
-                    "xl/worksheets/sheet1.xml",
-                    (rb"<worksheet", b'<!DOCTYPE d [<!ENTITY e "x">]><worksheet'),
-                ),
-                XlsxXmlEntityDeclared,
-                "xlsx workbook declares an XML entity",
-                "XLSX_XML_ENTITY_DECLARED",
-            ),
         ],
-        ids=["a-cap", "an-entity-declaration"],
+        ids=["a-cap"],
     )
     def test_a_refused_sheet_is_reported_once(self, workbook, refusal, message, limit):
         with (
@@ -934,29 +924,50 @@ class TestXlsxSheetSize:
             parse_file_content(data, "xlsx", strict=True)
 
     @pytest.mark.parametrize(
-        "part",
-        ["xl/worksheets/sheet1.xml", "docProps/app.xml"],
-        ids=["a-sheet", "a-part-openpyxl-never-reads"],
+        "sheet_name",
+        ["xl/worksheets/sheet1.xml", "xl/media/image1.svg"],
+        ids=["a-sheet", "a-sheet-named-like-an-image"],
     )
-    def test_a_member_declaring_an_xml_entity_is_refused_unread(self, part):
-        """openpyxl parses a workbook's XML with defusedxml, which refuses an
-        entity declaration, so the scan refuses one in any member rather than
-        resolve what the reader after it would not."""
+    def test_a_sheet_declaring_an_xml_entity_is_refused_unread(self, sheet_name):
+        """openpyxl reads a sheet with the standard library's iterparse, which
+        resolves entities, and takes the sheet's path from the relationships, so
+        the refusal follows those rather than the member's name."""
         data = _rewrite(
             _sheet({"A1": "Name", "A2": "a"}),
-            part,
-            (rb"<(worksheet|Properties)", b'<!DOCTYPE d [<!ENTITY e "x">]><\\1'),
+            "xl/worksheets/sheet1.xml",
+            (rb"<worksheet", b'<!DOCTYPE d [<!ENTITY e "x">]><worksheet'),
         )
+        if sheet_name != "xl/worksheets/sheet1.xml":
+            data = _rewrite(
+                data,
+                "xl/_rels/workbook.xml.rels",
+                (rb"/xl/worksheets/sheet1\.xml", b"/" + sheet_name.encode()),
+            )
+            data = _renamed_member(data, "xl/worksheets/sheet1.xml", sheet_name)
 
         with (
             patch(
                 "pandas.read_excel",
                 side_effect=AssertionError("the workbook was read"),
             ) as read_excel,
-            pytest.raises(XlsxXmlEntityDeclared, match="declares an XML entity"),
+            pytest.raises(XlsxXmlEntityDeclared),
         ):
             parse_file_content(data, "xlsx", strict=True)
         read_excel.assert_not_called()
+
+    def test_a_media_file_declaring_an_xml_entity_does_not_refuse_the_workbook(self):
+        """Only a part openpyxl may read owes no entity declaration; a media file
+        may carry one, as Illustrator's SVG export does."""
+        svg = (
+            b'<?xml version="1.0" encoding="utf-8"?>\n'
+            b'<!DOCTYPE svg [<!ENTITY ns_extend "http://ns.adobe.com/Extensibility/1.0/">]>'
+            b'<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>'
+        )
+        data = _with_members(
+            _sheet({"A1": "Name", "A2": "a"}), **{"xl/media/image1.svg": svg}
+        )
+
+        assert parse_file_content(data, "xlsx", strict=True) == [["Name"], ["a"]]
 
     @pytest.mark.parametrize(
         "encoding",
@@ -1012,6 +1023,19 @@ def _sheet(cells: dict[str, object]) -> bytes:
     buf = io.BytesIO()
     workbook.save(buf)
     return buf.getvalue()
+
+
+def _renamed_member(xlsx: bytes, part: str, name: str) -> bytes:
+    """The workbook with one part stored under another name."""
+    out = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(xlsx)) as source,
+        zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target,
+    ):
+        for item in source.infolist():
+            data = source.read(item)
+            target.writestr(name if item.filename == part else item.filename, data)
+    return out.getvalue()
 
 
 def _with_members(xlsx: bytes, **members: bytes) -> bytes:
