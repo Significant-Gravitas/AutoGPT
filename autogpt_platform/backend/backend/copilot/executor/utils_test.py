@@ -906,3 +906,13 @@ async def test_a_failed_publish_stays_unconfirmed_when_cleanup_fails_too() -> No
 
     # The node release failing must not skip the rest of the cleanup.
     delete_meta.assert_awaited_once()
+
+
+@pytest.fixture(autouse=True)
+def no_orphaned_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``schedule_turn`` first frees a chat a dead worker left running, which
+    reads the database and Redis; ``orphaned_turns_db_test.py`` covers it."""
+    monkeypatch.setattr(
+        "backend.copilot.orphaned_turns.release_orphaned_turn",
+        AsyncMock(return_value=False),
+    )

@@ -482,7 +482,8 @@ async def schedule_turn(
     Atomicity guarantees:
 
     * If another turn already owns the session, :class:`SessionNotIdle`
-      is raised without changing its durable turn ID or Redis stream.
+      is raised without changing its durable turn ID or Redis stream. A turn
+      whose worker died doesn't own it: its chat is released first.
     * If the user is at the configured concurrent-turn cap,
       :class:`ConcurrentTurnLimitError` is raised before any side-effects
       (no stream registry write, no queue publish). Caller maps to HTTP 429.
@@ -505,9 +506,12 @@ async def schedule_turn(
     with 5 running + 10 queued can't slip a 16th task through this
     path; ``acquire_turn_slot`` only sees the running pool.
     """
+    from backend.copilot.orphaned_turns import release_orphaned_turn
     from backend.copilot.turn_queue import count_inflight_turns
 
     if user_id:
+        # Before the count: a dead turn in this chat would take a place in it.
+        await release_orphaned_turn(user_id, session_id)
         inflight_cap = get_inflight_turn_limit()
         inflight = await count_inflight_turns(user_id)
         if inflight >= inflight_cap:

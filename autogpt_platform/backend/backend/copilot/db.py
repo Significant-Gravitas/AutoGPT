@@ -2479,6 +2479,23 @@ async def update_chat_session_status(
     return updated > 0
 
 
+async def release_orphaned_chat_session(
+    session_id: str, user_id: str, orphaned_since: datetime
+) -> bool:
+    """Flip a dead turn's chat running → idle, unless anything has written to
+    its row since ``orphaned_since``, as admitting a new turn does."""
+    released = await PrismaChatSession.prisma().update_many(
+        where={
+            "id": session_id,
+            "userId": user_id,
+            "chatStatus": CHAT_STATUS_RUNNING,
+            "updatedAt": orphaned_since,
+        },
+        data={"chatStatus": CHAT_STATUS_IDLE},
+    )
+    return released > 0
+
+
 async def close_queued_chat_turn(
     *,
     session_id: str,
