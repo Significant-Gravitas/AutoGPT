@@ -792,7 +792,11 @@ class NotificationManager(AppService):
                     # A suppressed or malformed address does not become
                     # deliverable by waiting six seconds; retrying only puts
                     # the dead-letter off and logs three warnings for one.
-                    logger.warning(
+                    # Any code but 406 can be our own malformed email, so it
+                    # is logged at ERROR, which reaches Sentry.
+                    inactive = e.error_code == INACTIVE_RECIPIENT_ERROR_CODE
+                    log = logger.warning if inactive else logger.error
+                    log(
                         f"Permanent delivery failure in {queue_name} "
                         f"(Postmark {e.error_code}), sending to DLQ"
                     )

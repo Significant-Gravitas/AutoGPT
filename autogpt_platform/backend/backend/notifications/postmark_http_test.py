@@ -145,6 +145,10 @@ async def test_a_notification_follows_no_redirect(
     ("answer", "requests_made"),
     [
         pytest.param({"ErrorCode": 406}, 1, id="inactive-recipient"),
+        # Not permanent, so the consumer logs the error's own text.
+        pytest.param(
+            {"ErrorCode": 10}, consumer.MAX_CONSUMER_RETRY_ATTEMPTS, id="bad-token"
+        ),
         pytest.param({}, consumer.MAX_CONSUMER_RETRY_ATTEMPTS, id="no-error-code"),
     ],
 )
