@@ -13,7 +13,6 @@ import math
 import os
 import re
 import shutil
-import sys
 import tempfile
 import uuid
 from collections.abc import AsyncGenerator, Iterable, Mapping, Sequence
@@ -3006,6 +3005,8 @@ async def stream_chat_completion_baseline(
         )
 
     _stream_error = False  # Track whether an error occurred during streaming
+    # Until the reply is through: a failed, stopped or closed turn never gets there.
+    _broke_off = True
     state = _BaselineStreamState(
         model=active_model,
         routing_source=routing_source,
@@ -3440,6 +3441,7 @@ async def stream_chat_completion_baseline(
             for evt in fallback_events:
                 yield evt
             state.assistant_text += fallback_text
+        _broke_off = False
     except Exception as e:
         _stream_error = True
         out_of_credits = _is_platform_out_of_credits(
@@ -3513,7 +3515,6 @@ async def stream_chat_completion_baseline(
         else:
             yield StreamError(errorText=error_msg, code="baseline_error")
     finally:
-        _broke_off = _stream_error or sys.exception() is not None
         # Cancel the inner task if we're unwinding early (client disconnect,
         # unexpected error in the consumer) so it doesn't keep streaming
         # tokens into a dead queue.

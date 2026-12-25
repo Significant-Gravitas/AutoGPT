@@ -307,27 +307,29 @@ async def files_of_the_task(
     calls: list[ToolCallEntry],
 ) -> list[WorkspaceFileInfoData] | None:
     """The files the task's *calls* wrote, as they are now: in the thread since the
-    message *task*, until it *went_on* without the task, if it did. None when the times
-    aren't known.
+    message *task*, until it *went_on* without the task, if it did. None when
+    they can't be told: an answer is given without them.
 
     The outputs of the calls name them. The time alone doesn't tell: the user can go on
     after the rows were read and before the files are."""
-    since = await _sent_at(inner_session_id, task)
-    until = await _sent_at(inner_session_id, went_on)
-    if since is None or (until is None and went_on is not None):
-        return None
     written = {file_id for call in calls for file_id in _file_ids(call.output)}
-    files = await list_sub_workspace_files(
-        user_id,
-        inner_session_id,
-        written_from=since,
-        written_until=until,
-        among=written,
-    )
-    if files is None:
+    try:
+        since = await _sent_at(inner_session_id, task)
+        until = await _sent_at(inner_session_id, went_on)
+        if since is None or (until is None and went_on is not None):
+            return None
+        files = await list_sub_workspace_files(
+            user_id,
+            inner_session_id,
+            written_from=since,
+            written_until=until,
+            among=written,
+        )
+    except Exception:
+        logger.warning("Could not look a task's files up", exc_info=True)
         return None
-    # Exact ids only: an older database service ignores the ones asked for.
-    return [file for file in files if file.file_id in written]
+    # Exact ids only: the database service may not honour the ones asked for.
+    return None if files is None else [f for f in files if f.file_id in written]
 
 
 def tool_call_entries(

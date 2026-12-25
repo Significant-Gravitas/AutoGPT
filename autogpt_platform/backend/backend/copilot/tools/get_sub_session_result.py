@@ -47,7 +47,7 @@ from backend.copilot.sdk.session_waiter import (
     wait_for_session_result,
 )
 from backend.copilot.tools.models import WorkspaceFileInfoData
-from backend.copilot.turn_ending import has_no_answer, how_it_ended
+from backend.copilot.turn_ending import has_no_answer, how_it_ended, last_said
 from backend.copilot.turn_queue import (
     cancel_queued_turn,
     queued_turn_refusal,
@@ -284,6 +284,11 @@ class GetSubSessionResultTool(BaseTool):
                 # What runs or waits there is another task's or the user's.
                 queued = turn_in_flight = False
         terminal_result = None if turn_in_flight else _already_terminal_result(sub)
+        has_ended_badly = (
+            not turn_in_flight
+            and bool(sub.messages)
+            and has_no_answer(how_it_ended(sub.messages))
+        )
         refusal = None if turn_in_flight else queued_turn_refusal(sub)
         # A background child is read from its record, not its transcript: its
         # answer comes from the turn recorded when it ended, so a later turn
@@ -364,12 +369,12 @@ class GetSubSessionResultTool(BaseTool):
             # save failed; its rows are cut as saved ones are.
             answer = answer_in(chat, delegator_id, actor, named)
             outcome, result, stopped = answer.outcome, answer.result, answer.stopped
-        elif terminal_result is not None:
+        elif not borrowed and (terminal_result is not None or has_ended_badly):
             # A turn that was stopped or failed has no answer to give back.
             stopped = sub if was_stopped(sub) else None
             outcome, result = (
                 ("failed", SessionResult())
-                if has_no_answer(how_it_ended(sub.messages))
+                if terminal_result is None or has_ended_badly
                 else ("completed", terminal_result)
             )
         elif is_over:
@@ -654,7 +659,7 @@ def _already_terminal_result(sub: ChatSession) -> SessionResult | None:
     """
     if not sub.messages:
         return None
-    last = sub.messages[-1]
+    last = last_said(sub.messages)
     if last.role != "assistant":
         return None
     if not last.content and not last.tool_calls:

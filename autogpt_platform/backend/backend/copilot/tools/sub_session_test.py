@@ -18,6 +18,7 @@ import pytest
 
 from backend.copilot import active_turns, turn_queue
 from backend.copilot.constants import STREAM_ERROR_MARKER, STREAM_INCOMPLETE_MARKER
+from backend.copilot.hidden_rows import HIDDEN_FROM_MODEL_KEY
 from backend.copilot.legacy_first_turn_memory_test_data import (
     legacy_first_message,
     master_warm,
@@ -2172,27 +2173,93 @@ async def test_no_files_are_looked_up_among_none(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_sub_that_broke_off_without_a_marker_is_not_completed(monkeypatch):
-    half = ChatMessage(role="assistant", content="Half an answer")
-    note_broke_off([half])
+@pytest.mark.parametrize("wait_if_running", [0, 30])
+@pytest.mark.parametrize("ends_on", ["its text", "a tool's result", "a thought"])
+async def test_a_sub_that_broke_off_without_a_marker_is_not_completed(
+    ends_on, wait_if_running, monkeypatch, mock_waiter
+):
+    written = {
+        "its text": [ChatMessage(role="assistant", content="Half an answer")],
+        "a tool's result": [
+            ChatMessage(role="assistant", content="Looking", tool_calls=[{"id": "a"}]),
+            ChatMessage(role="tool", content="{}", tool_call_id="a"),
+        ],
+        "a thought": [
+            ChatMessage(role="assistant", content="Half an answer"),
+            ChatMessage(role="reasoning", content="hm"),
+        ],
+    }[ends_on]
+    note_broke_off(written)
+
+    told = await _poll_own_sub(monkeypatch, written, wait_if_running)
+
+    assert (told.status, told.response) == ("error", None)
+    mock_waiter.result_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_answer_of_a_sub_is_what_it_said_last(monkeypatch, mock_waiter):
+    """Not what it thought after it, nor a notice of the platform's."""
+    notice = ChatMessage(
+        role="assistant",
+        content="A run was skipped",
+        metadata={HIDDEN_FROM_MODEL_KEY: True},
+    )
+    written = [
+        ChatMessage(role="assistant", content="The answer"),
+        ChatMessage(role="reasoning", content="hm"),
+        notice,
+    ]
+
+    told = await _poll_own_sub(monkeypatch, written, 30)
+
+    assert (told.status, told.response) == ("completed", "The answer")
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_runs_is_waited_for_after_one_that_broke_off(
+    monkeypatch, mock_waiter
+):
+    half = [ChatMessage(role="assistant", content="Half an answer")]
+    note_broke_off(half)
+    mock_waiter.result_mock.return_value = (
+        "completed",
+        SessionResult(response_text="The answer"),
+    )
+
+    told = await _poll_own_sub(monkeypatch, half, 30, running=True)
+
+    assert (told.status, told.response) == ("completed", "The answer")
+
+
+async def _poll_own_sub(
+    monkeypatch: pytest.MonkeyPatch,
+    written: list[ChatMessage],
+    wait_if_running: int,
+    *,
+    running: bool = False,
+) -> SubSessionStatusResponse:
+    """Ask for a subtask whose last turn that is over wrote *written*."""
     sub = MagicMock(
         session_id="inner-1",
         user_id="alice",
         organization_id=None,
         team_id=None,
         expert_id=None,
-        messages=[ChatMessage(role="user", content="look into Nova"), half],
+        messages=[ChatMessage(role="user", content="look into Nova"), *written],
     )
     sub.metadata.delegated_by_session_id = None
     poll = "backend.copilot.tools.get_sub_session_result"
     monkeypatch.setattr(f"{poll}.get_chat_session", AsyncMock(return_value=sub))
     monkeypatch.setattr(
-        f"{poll}.stream_registry.get_session", AsyncMock(return_value=None)
+        f"{poll}.stream_registry.get_session",
+        AsyncMock(return_value=MagicMock(status="running") if running else None),
     )
-
     told = await GetSubSessionResultTool()._execute(
-        user_id="alice", session=_session("alice"), sub_session_id="inner-1"
+        user_id="alice",
+        session=_session("alice"),
+        sub_session_id="inner-1",
+        wait_if_running=wait_if_running,
     )
-
     assert isinstance(told, SubSessionStatusResponse)
-    assert (told.status, told.response) == ("error", None)
+    return told

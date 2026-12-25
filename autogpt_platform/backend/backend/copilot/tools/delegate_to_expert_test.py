@@ -3173,9 +3173,7 @@ class TestASendThatFailed:
         assert told.expert and told.expert.id == "expert-b"
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "breaks", ["answer_after_waiting", "still_reaches", "files_of_the_task"]
-    )
+    @pytest.mark.parametrize("breaks", ["answer_after_waiting", "still_reaches"])
     async def test_an_answer_that_cannot_be_read_is_no_unconfirmed_send(
         self, breaks, roster, mock_turn, mock_sessions, monkeypatch
     ):
@@ -3199,6 +3197,30 @@ class TestASendThatFailed:
         assert (told.message or "").startswith("The task was sent.")
         assert f"(task_id: {told.task_id})" in (told.message or "")
         assert "The answer" not in told.model_dump_json()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("asked", ["waited for", "polled"])
+    async def test_an_answer_is_given_when_its_files_cannot_be_looked_up(
+        self, asked, roster, mock_turn, mock_sessions, monkeypatch
+    ):
+        parent, thread = await _delegate(mock_sessions)
+        broken = AsyncMock(side_effect=RuntimeError("db down"))
+
+        async def runs(**turn):
+            thread.messages = [
+                _handed(turn),
+                ChatMessage(role="assistant", content="The answer"),
+            ]
+            return "completed", SessionResult()
+
+        monkeypatch.setattr(delegated_answer, "list_sub_workspace_files", broken)
+        told = await _delegate_again(parent, thread, mock_turn, runs)
+        if asked == "polled":
+            told = await _poll(parent, thread, monkeypatch, listed=broken)
+
+        assert isinstance(told, SubSessionStatusResponse)
+        assert (told.status, told.response) == ("completed", "The answer")
+        assert not told.sub_workspace_files
 
     @pytest.mark.asyncio
     async def test_a_thread_is_kept_when_the_user_stops_the_send(
