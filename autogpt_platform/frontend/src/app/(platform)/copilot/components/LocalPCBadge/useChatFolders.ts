@@ -60,9 +60,17 @@ export function useChatFolders({ sessionID, machineID }: Props) {
     browseID: string,
     directory: DirectoryEntry,
   ) {
-    if (!sessionID || machine.machine_id !== machineID)
-      return Promise.resolve();
+    if (!sessionID) return Promise.resolve();
     setPickerOpen(false);
+    if (machine.machine_id !== machineID) {
+      toast({
+        variant: "destructive",
+        title: "Could not add the folder",
+        description:
+          "That folder is on another computer. A chat's folders are all on the computer it runs on.",
+      });
+      return Promise.resolve();
+    }
     setBusy(true);
     return postV2AddLocalFolder(
       sessionID,

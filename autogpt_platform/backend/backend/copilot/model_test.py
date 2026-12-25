@@ -359,6 +359,34 @@ async def test_upsert_keeps_an_approval_mode_changed_mid_turn(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_folder_removed_mid_turn_stays_removed_when_the_turn_ends(
+    setup_test_user, test_user_id
+):
+    s = ChatSession.new(
+        test_user_id,
+        dry_run=False,
+        execution_target=_local_pc_chat().metadata.execution_target,
+    )
+    s.messages = [message.model_copy() for message in messages]
+    s = await upsert_chat_session(s)
+    change = chat_model.update_session_local_folders
+    assert await change(s.session_id, test_user_id, lambda _: [_folder("f1")])
+    turn = await get_chat_session(s.session_id, test_user_id)
+    assert turn is not None
+    assert [f.folder_id for f in turn.metadata.local_folders] == ["f1"]
+
+    assert await change(s.session_id, test_user_id, lambda _: []) == []
+    await upsert_chat_session(turn)
+
+    cached = await get_chat_session(s.session_id, test_user_id)
+    await invalidate_session_cache(s.session_id)
+    stored = await get_chat_session(s.session_id, test_user_id)
+    for chat in (cached, stored):
+        assert chat is not None
+        assert chat.metadata.local_folders == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_mode_whose_cache_write_failed_is_not_undone_by_a_stale_turn(
     setup_test_user, test_user_id
 ):

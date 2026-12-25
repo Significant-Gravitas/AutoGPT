@@ -989,9 +989,11 @@ async def _handle_grep(args: dict[str, Any]) -> dict[str, Any]:
     # path handles quoting. Falls through with SHELL_NOT_AVAILABLE on
     # Windows-without-Git-Bash; the LLM can retry via bash_exec.
     if is_local_pc(sandbox):
+        # In the folder it searches, whose own session on the computer runs it.
+        folder = sandbox.shim_for_path(search_dir)
         try:
             result = await run_argv_via_shim(
-                sandbox, parts, cwd=sandbox.allowed_root, timeout=_GREP_TIMEOUT_SECONDS
+                sandbox, parts, cwd=folder.allowed_root, timeout=_GREP_TIMEOUT_SECONDS
             )
         except Exception as exc:
             return _mcp(f"Grep failed: {exc}", error=True)

@@ -323,12 +323,18 @@ describe("the folders of a running chat", () => {
   test("a computer that went away keeps its folders in the list, and says how to get it back", async () => {
     chatFolders = ["app", "docs"];
     connected = false;
-    const user = await openTheChat("disconnected");
+    await openTheChat("disconnected");
 
     expect(
       screen.getByText(/The Local PC selected for this chat is offline/),
     ).toBeDefined();
     expect(foldersShown()).toEqual(["app", "docs"]);
+    expect(addButton()).toBeNull();
+  });
+
+  test("a computer that goes away while they browse says so", async () => {
+    const user = await openTheChat();
+    connected = false;
 
     await user.click(addButton()!);
 
@@ -383,7 +389,7 @@ describe("the folders of a new chat", () => {
 
   test("a fourth is the last, and one taken off again isn't sent", async () => {
     const user = await startWith("app", "docs", "notes", "photos");
-    const another = { name: "Add another folder" };
+    const another = { name: "Add a folder" };
     expect(screen.queryByRole("button", another)).toBeNull();
 
     await user.click(removeButton("notes")!);
@@ -516,7 +522,7 @@ async function startWith(first: string, ...others: string[]) {
   await pick(user, first);
   for (const name of others) {
     await user.click(
-      await screen.findByRole("button", { name: "Add another folder" }),
+      await screen.findByRole("button", { name: "Add a folder" }),
     );
     await pick(user, name);
   }

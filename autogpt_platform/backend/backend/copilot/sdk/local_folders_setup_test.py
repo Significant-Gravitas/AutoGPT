@@ -156,13 +156,18 @@ async def test_a_folder_the_computer_refuses_is_left_out_not_fatal(restored):
 
     assert shim is not None
     assert set(shim.folder_shims) == {"f2"}
+    assert shim.unreachable_folders == ["/work/f1"]
 
 
 @pytest.mark.asyncio
-async def test_a_folder_that_never_connects_is_left_out(restored):
+async def test_a_folder_that_never_connects_is_told_as_unreachable_until_it_is_back(
+    restored, recorded
+):
     _asked, shims = restored
+    away = shims[f"{CHAT}-f1"]
     shims[f"{CHAT}-f1"] = ConnectionError("offline")
     session = _session("f1", "f2")
+    session.metadata.folder_notice_roots = ["/work/f1", "/work/f2"]
 
     shim = await _setup_local_pc_executor(
         CHAT, "user-1", MagicMock(), _target(), _extras(session)
@@ -170,6 +175,18 @@ async def test_a_folder_that_never_connects_is_left_out(restored):
 
     assert shim is not None
     assert set(shim.folder_shims) == {"f2"}
+    told = await _send(session, shim, "hi")
+    assert "additional_folder: /work/f2" in told
+    assert "unreachable_folder: /work/f1 (still one of this chat's" in told
+    assert await _send(session, shim, "and?") == "and?"
+
+    shims[f"{CHAT}-f1"] = away
+    shims[CHAT] = _shim("/work/one")
+    back = await _setup_local_pc_executor(
+        CHAT, "user-1", MagicMock(), _target(), _extras(session)
+    )
+    told = await _send(session, back, "again")
+    assert "additional_folder: /work/f1" in told and "unreachable" not in told
 
 
 @pytest.mark.asyncio

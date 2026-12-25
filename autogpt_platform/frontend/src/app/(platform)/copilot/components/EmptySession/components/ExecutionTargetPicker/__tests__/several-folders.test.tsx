@@ -82,9 +82,7 @@ describe("ExecutionTargetPicker with several folders", () => {
     browseTo("C:\\Work\\docs", "docs-ref", "browse-2");
     render(<ExecutionTargetPicker />);
 
-    await user.click(
-      screen.getByRole("button", { name: "Add another folder" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Add a folder" }));
     await screen.findByRole("dialog", {
       name: "Choose a Folder on Workstation",
     });
@@ -139,9 +137,7 @@ describe("ExecutionTargetPicker with several folders", () => {
     browseTo("C:\\Work\\app", "app-ref-again", "browse-2");
     render(<ExecutionTargetPicker />);
 
-    await user.click(
-      screen.getByRole("button", { name: "Add another folder" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Add a folder" }));
     await user.click(
       await screen.findByRole("button", { name: "Use This Folder" }),
     );
@@ -163,9 +159,7 @@ describe("ExecutionTargetPicker with several folders", () => {
     browseTo("C:\\Work\\x", "x", "bx");
     render(<ExecutionTargetPicker />);
 
-    expect(
-      screen.queryByRole("button", { name: "Add another folder" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add a folder" })).toBeNull();
   });
 
   it("does not offer another folder before the first is chosen", () => {
@@ -173,9 +167,7 @@ describe("ExecutionTargetPicker with several folders", () => {
     browseTo("C:\\Work\\x", "x", "bx");
     render(<ExecutionTargetPicker />);
 
-    expect(
-      screen.queryByRole("button", { name: "Add another folder" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add a folder" })).toBeNull();
   });
 
   it("leaves add mode when the chosen folder goes stale and comes back", async () => {
@@ -184,9 +176,7 @@ describe("ExecutionTargetPicker with several folders", () => {
     browseTo("C:\\Work\\docs", "docs-ref", "browse-2");
     render(<ExecutionTargetPicker />);
 
-    await user.click(
-      screen.getByRole("button", { name: "Add another folder" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Add a folder" }));
     await screen.findByRole("dialog", {
       name: "Choose a Folder on Workstation",
     });

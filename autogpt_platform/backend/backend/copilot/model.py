@@ -244,9 +244,9 @@ class ChatSessionMetadata(BaseModel):
     # folder's id stays retired, so a stale remove from another tab can never
     # hit a newer folder that took the same id. Written with ``local_folders``.
     last_folder_number: int = 0
-    # The folders after the first that the model was last told of, by the first
-    # message's ``<env_context>`` or a ``<folder_update>`` notice since. None
-    # until it has been told of any.
+    # The folders after the first as the model was last told of them, by the
+    # first message's ``<env_context>`` or a ``<folder_update>`` notice since
+    # (``local_executor.folders_to_name``). None until it has been told of any.
     folder_notice_roots: list[str] | None = None
 
     # Builder-panel binding: when set, the session is locked to the given

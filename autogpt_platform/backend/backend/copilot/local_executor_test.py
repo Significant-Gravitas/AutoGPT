@@ -3,6 +3,7 @@
 from backend.copilot.local_executor import (
     build_folder_update_notice,
     build_local_pc_env_context,
+    folders_to_name,
 )
 
 
@@ -23,6 +24,21 @@ def test_a_removed_folder_drops_out_of_the_notice():
     assert "(no additional folders)" in notice
 
 
+def test_a_folder_that_cannot_be_reached_is_told_as_that_and_not_as_removed():
+    both = folders_to_name(["/work/f1", "/work/f2"], [])
+    one_away = folders_to_name(["/work/f1"], ["/work/f2"])
+
+    notice = build_folder_update_notice(one_away, both)
+    assert "additional_folder: /work/f1" in notice
+    assert "unreachable_folder: /work/f2 (still one of this chat's folders" in notice
+    # Told once, and again when it is back or removed.
+    assert build_folder_update_notice(one_away, one_away) == ""
+    back = build_folder_update_notice(both, one_away)
+    assert "additional_folder: /work/f2" in back and "unreachable" not in back
+    removed = build_folder_update_notice(["/work/f1"], one_away)
+    assert removed and "/work/f2" not in removed
+
+
 def test_a_query_built_anew_names_the_folders_again():
     notice = build_folder_update_notice(["/work/f2"], ["/work/f2"], force=True)
     assert "additional_folder: /work/f2" in notice
@@ -36,6 +52,6 @@ def test_a_folder_name_with_markup_is_escaped():
     assert "&lt;a&amp;b&gt;" in notice
     assert "</folder_update>" in notice and notice.count("<folder_update>") == 1
     env = build_local_pc_env_context(
-        platform="linux", arch="x86_64", allowed_root="/work/one", extra_roots=[root]
+        platform="linux", arch="x86_64", allowed_root="/work/one", folders=[root]
     )
     assert "additional_folder: /work/&lt;a&amp;b&gt;" in env

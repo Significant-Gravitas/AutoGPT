@@ -55,6 +55,7 @@ from backend.api.features.local_executor.gating import is_computer_use_enabled
 from backend.copilot.local_executor import (
     build_folder_update_notice,
     build_local_pc_env_context,
+    folders_to_name,
 )
 from backend.copilot.sdk.computer_use_policy import guard_scope, local_pc_tool_names
 from backend.blocks.desktop._common import workspace_volume_mounts
@@ -5156,7 +5157,7 @@ async def _setup_local_pc_executor(
     The first folder is the chat's: without it there is no executor and the
     turn fails. The others connect together. One that cannot be reached (the
     computer refuses its grant, or it doesn't connect in time) is left out of
-    this turn with a note in the log, so a missing folder neither takes the
+    this turn, which tells the model so. A missing folder neither takes the
     chat's others down nor holds the turn up for long.
     """
     shim = await _setup_local_folder_executor(
@@ -5202,7 +5203,7 @@ async def _add_extra_folder(
     execution_target: LocalExecutionTargetMetadata,
 ) -> None:
     """Connect one of a chat's folders after the first and add it to *shim*, or
-    leave a note in the log when it is unavailable this turn."""
+    note there that it can't be reached this turn."""
     try:
         folder_shim = await _setup_local_folder_executor(
             folder.session_id,
@@ -5217,6 +5218,7 @@ async def _add_extra_folder(
         logger.warning(
             "[LocalPC] Folder session %s is unavailable this turn", folder.session_id
         )
+        shim.unreachable_folders.append(folder.allowed_root)
         return
     shim.add_folder_shim(folder.folder_id, folder_shim)
 
@@ -5557,6 +5559,17 @@ def _maybe_prepend_seen_capabilities(
     return notice + query_message if notice else query_message
 
 
+def _folders_to_name(shim: LocalPCShim) -> list[str]:
+    return folders_to_name(
+        [
+            folder.allowed_root
+            for folder in shim.folder_shims.values()
+            if folder.allowed_root
+        ],
+        shim.unreachable_folders,
+    )
+
+
 def _with_folder_update(
     session: ChatSession,
     is_user_message: bool,
@@ -5571,18 +5584,14 @@ def _with_folder_update(
     delivered; None when it names none.
 
     Only a Local PC turn has folders. The first message's ``<env_context>``
-    names them itself (*named_already*); a follow-up after a folder was added
-    or removed is told the current list. Query-only: never persisted,
+    names them itself (*named_already*); a follow-up after a folder was added,
+    removed, or lost or found again is told the current list. Query-only: never persisted,
     re-derived every turn. ``force`` puts that list on a rebuilt query even
     when the last delivered notice already named it.
     """
     if not is_user_message or not isinstance(sandbox, LocalPCShim):
         return query_message, None
-    current = [
-        folder.allowed_root
-        for folder in sandbox.folder_shims.values()
-        if folder.allowed_root
-    ]
+    current = _folders_to_name(sandbox)
     if named_already and not force:
         return query_message, current or None
     notice = build_folder_update_notice(
@@ -6442,11 +6451,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 platform=e2b_sandbox.platform,
                 arch=e2b_sandbox.arch,
                 allowed_root=e2b_sandbox.allowed_root,
-                extra_roots=[
-                    folder.allowed_root
-                    for folder in e2b_sandbox.folder_shims.values()
-                    if folder.allowed_root
-                ],
+                folders=_folders_to_name(e2b_sandbox),
             )
         elif not use_e2b and sdk_cwd:
             env_ctx_content = f"working_dir: {sdk_cwd}"

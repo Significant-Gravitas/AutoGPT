@@ -68,6 +68,26 @@ describe("useChatFolders refusals", () => {
     );
   });
 
+  test("says why a folder on another computer is refused, and asks no server", async () => {
+    const { result } = renderHook(
+      () => useChatFolders({ sessionID: "s1", machineID: "another" }),
+      { wrapper },
+    );
+    act(() => result.current.setPickerOpen(true));
+    await act(async () => {
+      await result.current.addFolder(machine, "browse", directory);
+    });
+
+    expect(postAdd).not.toHaveBeenCalled();
+    expect(result.current.isPickerOpen).toBe(false);
+    expect(toast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Could not add the folder",
+        description: expect.stringContaining("on another computer"),
+      }),
+    );
+  });
+
   test("keeps the connection advice for a transport failure", async () => {
     postAdd.mockRejectedValue(new TypeError("Failed to fetch"));
 

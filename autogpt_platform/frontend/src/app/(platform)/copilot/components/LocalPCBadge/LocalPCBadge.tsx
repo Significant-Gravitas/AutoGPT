@@ -37,7 +37,6 @@ export function LocalPCBadge({
   folders = [],
 }: Props) {
   const chatFolders = useChatFolders({ sessionID, machineID });
-  const canAddFolder = !!sessionID && folders.length < MAX_CHAT_FOLDERS;
   const {
     data: executor,
     isError,
@@ -47,6 +46,11 @@ export function LocalPCBadge({
   } = useLocalPCExecutor(sessionID);
 
   const connected = isSuccess && executor?.kind === "shim";
+  const canAddFolder =
+    connected &&
+    !!sessionID &&
+    !!machineID &&
+    folders.length < MAX_CHAT_FOLDERS;
   const platformLabel = executor?.platform
     ? (PLATFORM_DISPLAY[executor.platform] ?? executor.platform)
     : "unknown platform";
@@ -191,7 +195,7 @@ export function LocalPCBadge({
               </div>
             ) : null}
 
-            {canAddFolder && machineID ? (
+            {canAddFolder ? (
               <Button
                 type="button"
                 variant="secondary"

@@ -139,13 +139,12 @@ export function ExecutionTargetPicker() {
                 size="row"
                 tone="quiet"
                 leadingIcon={FolderAddIcon}
-                aria-label="Add another folder"
                 onClick={() => {
                   setAddingFolderFor(addFolderKey);
                   picker.setOpen(true);
                 }}
               >
-                <span className="shrink-0">Add folder</span>
+                <span className="shrink-0">Add a folder</span>
               </Button>
             ) : null}
           </>
