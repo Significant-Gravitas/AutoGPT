@@ -107,7 +107,7 @@ class AnySearchParallelSearchBlock(Block):
                 self.domain,
                 self.sub_domain,
                 self.sub_domain_params,
-                query_count=len(self.queries),
+                query_count=sum(1 for query in self.queries if query.strip()),
             )
             return self
 

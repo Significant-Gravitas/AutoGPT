@@ -23,7 +23,7 @@ The block sends the query to `POST https://api.anysearch.com/v1/search` and fail
 
 Leave `sub_domain` empty for a general search or enter a tag from AnySearch Domains. The optional `domain` is checked locally: if set, it must match the tag. A saved `security` selection loads as `cybersecurity`. For `asset`, `malware`, `threat_intel` and `vuln`, both search blocks also accept the old `security.` prefix, even without a domain selection. They send the current `cybersecurity.` tag and leave your parameters untouched.
 
-Results keep `title`, `url`, `snippet`, `content` and `published_at` as returned (never converted, so it may be relative text). AnySearch may return per-result statistics: when it does, the `metadata` output contains the returned count and processing time; when it does not, that output is not emitted and the search still succeeds. A successful empty response gives empty `results`/`context` and no `result`. Blank queries are rejected before any request is sent.
+Results keep `title`, `url`, `snippet`, `content` and `published_at` as returned (never converted, so it may be relative text). AnySearch may return request-level statistics (result count and search time): when it does, the `metadata` output contains them; when it does not, that output is not emitted and the search still succeeds. A successful empty response gives empty `results`/`context` and no `result`. Blank queries are rejected before any request is sent.
 <!-- END MANUAL -->
 
 ### Inputs

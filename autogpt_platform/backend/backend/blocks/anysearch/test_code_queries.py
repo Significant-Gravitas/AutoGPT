@@ -184,6 +184,33 @@ def test_parallel_shared_code_params_validated(params, match):
 
 
 @pytest.mark.asyncio
+async def test_parallel_blank_query_does_not_count_for_duplicate_read():
+    read_id = "github.com/fastapi/fastapi#issue:4681"
+    payloads = []
+
+    def spy(creds, payload):
+        payloads.append(payload)
+        return _search_response([_row()])
+
+    block = AnySearchParallelSearchBlock()
+    _mock_block(block, {"_search": spy})
+    outputs = await _collect(
+        block,
+        {
+            "queries": ["continue", "   "],
+            "sub_domain": "code.qa",
+            "sub_domain_params": {"read_id": read_id},
+        },
+    )
+
+    assert [p["query"] for p in payloads] == ["continue"]
+    assert [p["params"] for p in payloads] == [{"read_id": read_id}]
+    groups = outputs["results"]
+    assert groups[0].error == ""
+    assert groups[1].error == "query must not be empty or blank"
+
+
+@pytest.mark.asyncio
 async def test_parallel_single_query_reads_once():
     read_id = "github.com/fastapi/fastapi#issue:4681"
     payloads = []

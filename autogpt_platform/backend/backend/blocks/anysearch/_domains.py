@@ -5,7 +5,7 @@ from backend.sdk import BlockSchemaInput
 
 _RETIRED_DOMAIN = "security"
 _CURRENT_DOMAIN = "cybersecurity"
-_LEGACY_DOMAINS = {_RETIRED_DOMAIN: _CURRENT_DOMAIN}
+_LEGACY_DOMAINS: dict[str, str] = {_RETIRED_DOMAIN: _CURRENT_DOMAIN}
 _LEGACY_TAGS = {
     f"{_RETIRED_DOMAIN}.{suffix}": f"{_CURRENT_DOMAIN}.{suffix}"
     for suffix in ("asset", "malware", "threat_intel", "vuln")
@@ -50,10 +50,14 @@ def _normalize_saved_input(data: dict[str, Any]) -> dict[str, Any]:
         updates["domain"] = _LEGACY_DOMAINS[domain]
     domains = data.get("domains")
     if isinstance(domains, list) and all(isinstance(name, str) for name in domains):
-        normalized = []
+        normalized: list[str] = []
         seen: set[str] = set()
-        for name in domains:
-            current = _LEGACY_DOMAINS.get(name, name)
+        for raw_name in domains:
+            if not isinstance(raw_name, str):
+                continue
+            current = (
+                _LEGACY_DOMAINS[raw_name] if raw_name in _LEGACY_DOMAINS else raw_name
+            )
             if current not in seen:
                 seen.add(current)
                 normalized.append(current)

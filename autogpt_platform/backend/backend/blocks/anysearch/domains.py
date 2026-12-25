@@ -69,10 +69,10 @@ class AnySearchDomainsBlock(Block):
             "note it when recording discovered values"
         )
         request_id: str = SchemaField(description="Unique identifier for this request")
-        topology_generation: str | None = SchemaField(
+        topology_generation: str = SchemaField(
             description="Catalog generation to compare alongside the snapshot "
             "version; not emitted when the service omits it",
-            default=None,
+            default="",
         )
 
     def __init__(self):
@@ -161,7 +161,7 @@ class AnySearchDomainsBlock(Block):
             else:
                 try:
                     topology_version = int(raw_version)
-                except (TypeError, ValueError) as e:
+                except (TypeError, ValueError, OverflowError) as e:
                     raise ValueError(
                         "malformed AnySearch catalog: data.topology_version "
                         "is not an integer"

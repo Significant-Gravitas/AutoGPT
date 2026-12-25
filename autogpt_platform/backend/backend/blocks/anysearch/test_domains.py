@@ -216,7 +216,9 @@ async def test_domains_malformed_domains_raise_block_error(bad):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bad", [[9], "not-an-int"], ids=["list", "str"])
+@pytest.mark.parametrize(
+    "bad", [[9], "not-an-int", float("inf")], ids=["list", "str", "inf"]
+)
 async def test_domains_malformed_topology_version_raises_block_error(bad):
     block = AnySearchDomainsBlock()
     _mock_block(

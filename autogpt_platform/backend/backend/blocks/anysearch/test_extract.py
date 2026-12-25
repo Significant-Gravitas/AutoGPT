@@ -168,7 +168,7 @@ async def test_extract_strips_surrounding_whitespace(monkeypatch, raw):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("marker", ["...(content truncated)", ""])
-async def test_extract_preserves_marked_and_unmarked_content(monkeypatch, marker):
+async def test_extract_passes_through_marked_and_unmarked_content(monkeypatch, marker):
     content = "文" * (50_000 - len(marker)) + marker
     received = []
 
