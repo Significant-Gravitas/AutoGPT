@@ -382,20 +382,12 @@ class World:
         ``workspace``'s team or their own: the caller an MCP tool or API
         route builds from the app's credential."""
         if workspace is not None:
-            return ChatCaller(
-                user_id=account.user_id,
-                organization_id=workspace.org_id,
-                team_id=workspace.team_id,
-                client=client,
+            return ChatCaller.app(
+                account.user_id, workspace.org_id, workspace.team_id, client
             )
         org_id, team_id = await get_user_default_team(account.user_id)
         assert org_id is not None, account
-        return ChatCaller(
-            user_id=account.user_id,
-            organization_id=org_id,
-            team_id=team_id,
-            client=client,
-        )
+        return ChatCaller.app(account.user_id, org_id, team_id, client)
 
     async def handed_turns(self) -> list[dict[str, Any]]:
         """The turns handed to the executor for the scenario's chats since
@@ -693,16 +685,25 @@ def _running_listeners(chats: set[str]) -> list[asyncio.Task[Any]]:
     ]
 
 
-def _listened_chat(task: asyncio.Task[Any]) -> str | None:
+def _listened_chat(task: asyncio.Task[Any]) -> str:
     """The chat a listener task reads: the ``session_id`` its inner
-    ``_stream_listener`` was called with."""
+    ``_stream_listener`` was called with. A listener that keeps none there
+    fails the scenario: the registry's listener has changed shape, and the
+    scenario's own listeners would be left reading."""
     outer = task.get_coro()
-    if not inspect.iscoroutine(outer):
-        return None
-    inner = inspect.getcoroutinelocals(outer).get("listener")
-    if not inspect.iscoroutine(inner):
-        return None
-    return inspect.getcoroutinelocals(inner).get("session_id")
+    inner = (
+        inspect.getcoroutinelocals(outer).get("listener")
+        if inspect.iscoroutine(outer)
+        else None
+    )
+    chat = (
+        inspect.getcoroutinelocals(inner).get("session_id")
+        if inspect.iscoroutine(inner)
+        else None
+    )
+    if chat is None:
+        raise AssertionError(f"A stream listener keeps no chat id: {task!r}")
+    return chat
 
 
 def _restore_overrides(overrides: dict[Any, Any]) -> None:

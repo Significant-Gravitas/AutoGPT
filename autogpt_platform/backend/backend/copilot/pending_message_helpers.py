@@ -622,7 +622,7 @@ def client_message_in_progress_error() -> ChatRefusal:
     refused yet, so the client is told to retry, as for a degraded registry.
     """
     return ChatRefusal(
-        "temporarily_unavailable",
+        "still_sending",
         503,
         "Your message is still being sent, retry shortly",
         {"Retry-After": "5"},

@@ -67,7 +67,11 @@ async def admit_chat_action(
     """Refuse a paid action on a chat that starts no turn itself, such as its
     desktop or a turn set for the budget reset (admitted again when it
     fires): the plan of the organization the chat runs in (*org_id*) decides,
-    as for a turn. *on_screen* as in :func:`admit_chat_turn`."""
+    as for a turn. *on_screen* as in :func:`admit_chat_turn`.
+
+    For AutoGPT's own chat only: no outside app reaches these actions, so its
+    refusals are the paywall's own (``UserPaywalledError``), untyped, as the
+    web answers them."""
     await enforce_entitlement(user_id, org_id, name_the_owner=True, on_screen=on_screen)
 
 

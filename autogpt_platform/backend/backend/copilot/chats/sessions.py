@@ -32,7 +32,9 @@ async def get_owned_chat(
     )
     if not session:
         raise ChatNotFound(f"Session {session_id} not found.")
-    if scope is not None and not await _in_scope(session, user_id, scope, access):
+    if scope is not None and not await in_scope(
+        user_id, scope, session.organization_id, session.team_id, access
+    ):
         raise ChatNotFound(f"Session {session_id} not found.")
     return session
 
@@ -59,17 +61,22 @@ async def get_writable_chat(
     return session
 
 
-async def _in_scope(
-    session: ChatSessionInfo, user_id: str, scope: ChatScope, access: ResourceAccess
+async def in_scope(
+    user_id: str,
+    scope: ChatScope,
+    organization_id: str | None,
+    team_id: str | None,
+    access: ResourceAccess,
 ) -> bool:
-    """Whether the chat is in the workspace *scope* names, and *user_id* may
-    still take *access* in the chat's own."""
-    if session.organization_id != scope.organization_id:
+    """Whether the workspace of a chat or an expert, *organization_id* and
+    *team_id*, is in the one *scope* names, and *user_id* may still take
+    *access* in it."""
+    if organization_id != scope.organization_id:
         return False
-    if scope.team_id is not None and session.team_id != scope.team_id:
+    if scope.team_id is not None and team_id != scope.team_id:
         return False
     return await has_live_resource_access(
-        user_id, scope.organization_id, session.team_id, access
+        user_id, scope.organization_id, team_id, access
     )
 
 

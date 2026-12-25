@@ -7,7 +7,8 @@ What differs from a message the person sends in AutoGPT:
 
 - it carries only what an app may set: the text, its attachments and its
   retry key (:func:`narrowed`);
-- it goes only to a chat an app may write to (:func:`refuse_unsendable`);
+- it goes only to a chat an app may write to, one the person has to
+  themselves (:func:`refuse_unsendable`);
 - a Local PC chat takes it only while its computer is connected
   (``admission.refuse_disconnected_computer``);
 - it approves no card: only the person's own click does
@@ -41,15 +42,24 @@ def narrowed(request: OutgoingMessage) -> OutgoingMessage:
 
 
 def refuse_unsendable(session: ChatSessionInfo) -> None:
-    """An app writes only to an ordinary chat: not a subtask's, which the
-    chat that started it reads, and not the sign-up interview or another
-    special kind, which have their own surfaces in AutoGPT."""
+    """An app writes only to an ordinary chat the person has to themselves:
+    not one with other people in it, whoever made it, as they read and write
+    it in AutoGPT; not a subtask's, which the chat that started it reads; and
+    not the sign-up interview or another special kind, which have their own
+    surfaces in AutoGPT. A chat bound to a workflow in the builder, or linked
+    to Discord or Slack, is an ordinary chat."""
     metadata = session.metadata
-    if metadata.kind != "normal" or metadata.delegated_by_session_id is not None:
+    if (
+        session.is_multiplayer
+        or metadata.kind != "normal"
+        or metadata.delegated_by_session_id is not None
+    ):
         raise ChatRefusal("not_sendable", 409, OUTSIDE_MESSAGES["not_sendable"])
 
 
 def stamp(client: ChatClient) -> dict[str, Any]:
-    """The metadata an outside app's message is stored with, naming the app.
-    Not ``from_session_id``: that marks a message as not the person's."""
-    return {"client": client.model_dump(mode="json")}
+    """The metadata an outside app's message is stored with, naming the app:
+    its kind and name. Which app and credential made the chat is on the
+    chat's own metadata. Not ``from_session_id``: that marks a message as
+    not the person's."""
+    return {"client": client.model_dump(mode="json", include={"kind", "name"})}

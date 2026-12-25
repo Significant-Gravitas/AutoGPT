@@ -1317,9 +1317,7 @@ async def create_session(
             detail="builder_graph_id and expert_id are mutually exclusive",
         )
 
-    caller = ChatCaller(
-        user_id=user_id, organization_id=ctx.org_id, team_id=ctx.team_id
-    )
+    caller = ChatCaller.web(user_id, ctx.org_id, ctx.team_id)
     route = await prepare_new_chat(
         caller,
         expert_id,
@@ -2575,10 +2573,10 @@ async def stream_chat_post(
         f"user={user_id}, message_len={len(request.message)}",
         extra={"json_fields": log_meta},
     )
-    caller = ChatCaller(
-        user_id=user_id,
-        organization_id=ctx.org_id,
-        team_id=ctx.team_id,
+    caller = ChatCaller.web(
+        user_id,
+        ctx.org_id,
+        ctx.team_id,
         impersonated=is_impersonated_request(http_request),
     )
     # The chat service admits the message and starts, queues or steers its

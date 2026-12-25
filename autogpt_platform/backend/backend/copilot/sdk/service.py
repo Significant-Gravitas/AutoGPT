@@ -259,14 +259,13 @@ from ..tools.e2b_sandbox import (
     pause_sandbox_direct,
 )
 from ..tools.local_pc_machine import (
-    MachineNotConnectedError,
     MachineRootGrantRefusedError,
     MachineSessionBinding,
     detach_machine_session,
     get_machine_presence,
     restore_machine_session,
 )
-from ..tools.local_pc_reach import find_chat_computer
+from ..tools.local_pc_reach import find_chat_channel, local_pc_is_on
 from ..tools.local_pc_shim import LocalPCShim, get_shim_manager
 from ..tools.sandbox import WORKSPACE_PREFIX, make_session_path
 from ..tools.seen_capabilities import build_seen_capabilities_notice
@@ -5021,102 +5020,98 @@ async def _setup_local_pc_executor(
     Raises MachineRootGrantRefusedError when the machine is connected and
     refuses the chat's folder grant, which no reconnect fixes.
 
-    Whether the computer is there is :func:`find_chat_computer`'s answer,
-    the one an outside app's message to the chat was admitted on.
+    The flag and the data channel are read as ``local_pc_reach`` reads them
+    for an outside app's message to the chat.
     """
     if not user_id:
         return None
-    manager = get_shim_manager()
-    # Where RESTORE_SESSION asked the computer to attach this chat: a setup
-    # that fails after that detaches it again, as the end of a turn does.
-    restored_on = None
-    refused_grant: MachineRootGrantRefusedError | None = None
-    try:
-        computer = await find_chat_computer(
-            session_id,
-            user_id,
-            execution_target,
-            manager=manager,
-            client_id=chat_config.local_pc_executor_oauth_client_id,
-        )
-        if computer is None:
-            logger.debug(
-                "[LocalPC] [%s] session is local but the flag is off for user %s",
-                session_id[:12],
-                user_id[:12],
-            )
-            return None
-        if computer.stale_channel:
-            mismatched = await manager.get_or_create_shim_for_session(
-                session_id, timeout=1.0
-            )
-            await mismatched.kill()
-        if computer.channel is None:
-            presence = computer.presence
-            if presence is None:
-                raise MachineNotConnectedError(
-                    "MACHINE_NOT_CONNECTED",
-                    "The selected Local PC executor is not connected",
-                )
-            binding = MachineSessionBinding(
-                session_id=session_id,
-                allowed_root=execution_target.allowed_root,
-                fingerprint=execution_target.root_fingerprint,
-                revision=execution_target.revision,
-                root_grant=execution_target.root_grant,
-            )
-            restored_on = presence
-            restored = await restore_machine_session(presence, binding)
-            if restored != binding:
-                raise ConnectionError(
-                    "The Local PC executor restored a different binding"
-                )
-        shim = await LocalPCShim.for_session(
-            session_id,
-            manager=manager,
-            connect_timeout=30.0,
-        )
-        if (
-            shim.machine_id != execution_target.machine_id
-            or shim.allowed_root != execution_target.allowed_root
-        ):
-            await shim.kill()
-            raise ConnectionError(
-                "The Local PC executor data channel does not match the session binding"
-            )
-    except MachineRootGrantRefusedError as refused:
-        # The person's folder changed, not a platform fault: no error log.
-        refused_grant = refused
-        logger.info(
-            "[LocalPC] [%s] The computer refused the chat's folder grant: %s",
-            session_id[:12],
-            refused,
-        )
-    except Exception as shim_err:
-        logger.error(
-            "[LocalPC] [%s] Shim connection failed: %s",
-            session_id[:12],
-            shim_err,
-        )
-    else:
-        logger.info(
-            "[LocalPC] [%s] routed to shim (platform=%s arch=%s)",
-            session_id[:12],
-            shim.platform or "?",
-            shim.arch or "?",
-        )
-        return shim
-    if restored_on is not None:
+    local_pc_enabled = await local_pc_is_on(user_id)
+    if local_pc_enabled:
+        # Where RESTORE_SESSION asked the computer to attach this chat: a setup
+        # that fails after that detaches it again, as the end of a turn does.
+        restored_on = None
+        refused_grant: MachineRootGrantRefusedError | None = None
         try:
-            await detach_machine_session(restored_on, session_id)
-        except Exception:
-            logger.warning(
-                "[LocalPC] [%s] Failed to detach the session after a failed setup",
-                session_id[:12],
-                exc_info=True,
+            manager = get_shim_manager()
+            channel = await find_chat_channel(
+                session_id, execution_target, manager=manager
             )
-    if refused_grant is not None:
-        raise refused_grant
+            if channel.stale:
+                mismatched = await manager.get_or_create_shim_for_session(
+                    session_id, timeout=1.0
+                )
+                await mismatched.kill()
+            if channel.hello is None:
+                presence = await get_machine_presence(
+                    user_id,
+                    chat_config.local_pc_executor_oauth_client_id,
+                    execution_target.machine_id,
+                )
+                binding = MachineSessionBinding(
+                    session_id=session_id,
+                    allowed_root=execution_target.allowed_root,
+                    fingerprint=execution_target.root_fingerprint,
+                    revision=execution_target.revision,
+                    root_grant=execution_target.root_grant,
+                )
+                restored_on = presence
+                restored = await restore_machine_session(presence, binding)
+                if restored != binding:
+                    raise ConnectionError(
+                        "The Local PC executor restored a different binding"
+                    )
+            shim = await LocalPCShim.for_session(
+                session_id,
+                manager=manager,
+                connect_timeout=30.0,
+            )
+            if (
+                shim.machine_id != execution_target.machine_id
+                or shim.allowed_root != execution_target.allowed_root
+            ):
+                await shim.kill()
+                raise ConnectionError(
+                    "The Local PC executor data channel does not match the session binding"
+                )
+        except MachineRootGrantRefusedError as refused:
+            # The person's folder changed, not a platform fault: no error log.
+            refused_grant = refused
+            logger.info(
+                "[LocalPC] [%s] The computer refused the chat's folder grant: %s",
+                session_id[:12],
+                refused,
+            )
+        except Exception as shim_err:
+            logger.error(
+                "[LocalPC] [%s] Shim connection failed: %s",
+                session_id[:12],
+                shim_err,
+            )
+        else:
+            logger.info(
+                "[LocalPC] [%s] routed to shim (platform=%s arch=%s)",
+                session_id[:12],
+                shim.platform or "?",
+                shim.arch or "?",
+            )
+            return shim
+        if restored_on is not None:
+            try:
+                await detach_machine_session(restored_on, session_id)
+            except Exception:
+                logger.warning(
+                    "[LocalPC] [%s] Failed to detach the session after a failed setup",
+                    session_id[:12],
+                    exc_info=True,
+                )
+        if refused_grant is not None:
+            raise refused_grant
+        return None
+    logger.debug(
+        "[LocalPC] [%s] session is local but the flag is off for user %s",
+        session_id[:12],
+        (user_id or "anonymous")[:12],
+    )
     return None
 
 

@@ -15,6 +15,7 @@ from backend.copilot.chats.models import (
 from backend.copilot.chats.plan import admit_chat_turn, require_chatgpt_plan
 from backend.copilot.chats.refusals import ChatNotMade, ChatRefusal
 from backend.copilot.chats.send import send_message
+from backend.copilot.chats.sessions import in_scope
 from backend.copilot.config import CopilotLlmAuthProvider
 from backend.copilot.gate.policy import DEFAULT_MODE, strictest_mode
 from backend.copilot.model import (
@@ -37,8 +38,7 @@ async def start_chat(
 ) -> StartedChat:
     """Start a cloud chat on the user's default connection, as the web
     chat's create does, and send it its first message, as the web chat's
-    send does, in the workspace the chat was made in: a private expert's chat
-    is made in its expert's.
+    send does.
 
     A first message the chat refuses leaves the chat made: the refusal names
     it in ``details["chat_id"]``, and a retry with the same ``new.chat_id``
@@ -48,18 +48,29 @@ async def start_chat(
         caller, new.expert_id, None, autopilot_mode=new.autopilot_mode
     )
     chat = await create_cloud_chat(caller, new, route)
-    sender = caller.model_copy(
+    try:
+        outcome = await send_message(
+            _first_sender(caller, chat), chat.session_id, first_message
+        )
+    except ChatRefusal as refusal:
+        refusal.details["chat_id"] = chat.session_id
+        raise
+    return StartedChat(chat=chat, outcome=outcome)
+
+
+def _first_sender(caller: ChatCaller, chat: ChatSession) -> ChatCaller:
+    """Who sends the new chat its first message. An outside app's caller,
+    as it is: its chat is in the workspace its credential acts in. AutoGPT's
+    own caller, from the workspace the chat was made in: a private expert's
+    chat is made in its expert's."""
+    if caller.client is not None:
+        return caller
+    return caller.model_copy(
         update={
             "organization_id": chat.organization_id or caller.organization_id,
             "team_id": chat.team_id,
         }
     )
-    try:
-        outcome = await send_message(sender, chat.session_id, first_message)
-    except ChatRefusal as refusal:
-        refusal.details["chat_id"] = chat.session_id
-        raise
-    return StartedChat(chat=chat, outcome=outcome)
 
 
 async def prepare_new_chat(
@@ -76,8 +87,9 @@ async def prepare_new_chat(
     looked up side by side. Both lookups end before either is acted on, and
     the expert's failures come first: a failed lookup, then a missing or
     archived expert (404, or 409 saying why when the id is a team's expert),
-    then the connection's error. An outside app's *autopilot_mode* is held to
-    the mode the chat would start on without it. The plan of the
+    then the connection's error. An outside app starts chats only with
+    experts of the workspace its credential acts in, and its *autopilot_mode*
+    is held to the mode the chat would start on without it. The plan of the
     organization the chat will run in then admits it.
     """
     user_id = caller.user_id
@@ -99,6 +111,8 @@ async def prepare_new_chat(
         if refusal is not None:
             raise ChatRefusal("expert_not_available", 409, refusal)
         raise ChatRefusal("expert_not_found", 404, "Expert not found")
+    if caller.client is not None and expert is not None:
+        await _refuse_an_expert_of_another_workspace(caller, expert)
     if isinstance(resolved, BaseException):
         raise resolved
     if caller.client is not None and autopilot_mode is not None:
@@ -114,6 +128,20 @@ async def prepare_new_chat(
         on_screen=caller.organization_id,
     )
     return resolved
+
+
+async def _refuse_an_expert_of_another_workspace(
+    caller: ChatCaller, expert: Expert
+) -> None:
+    """An expert's chat is made, and runs, in its expert's organization and
+    team, on their plan, memory, files and logins. So an outside app starts
+    one only with an expert of the workspace its credential acts in, checked
+    as a chat of that workspace is (``sessions.in_scope``). Any other expert
+    is answered as one that doesn't exist."""
+    if not await in_scope(
+        caller.user_id, caller, expert.organization_id, expert.team_id, "execute"
+    ):
+        raise ChatRefusal("expert_not_found", 404, "Expert not found")
 
 
 def _refuse_a_looser_mode(requested: AutopilotMode, expert: Expert | None) -> None:

@@ -2023,7 +2023,9 @@ async def get_or_create_expert_kickoff_session(
     """Atomically create or adopt the canonical expert kickoff session.
 
     ``autopilot_mode`` only shapes a session created here; an adopted
-    kickoff keeps the mode it already has.
+    kickoff keeps the mode it already has. The kickoff is a chat of
+    AutoGPT's own apps: an outside app's chats with the expert are the
+    app's, and never adopted here.
     """
     sessions, _ = await get_user_sessions(
         user_id,
@@ -2032,6 +2034,7 @@ async def get_or_create_expert_kickoff_session(
         team_id=team_id,
         expert_id=expert_id,
         pinned_first=False,
+        made_in_autogpt=True,
     )
     if sessions:
         existing = await get_chat_session(sessions[0].session_id, user_id)
@@ -2042,12 +2045,15 @@ async def get_or_create_expert_kickoff_session(
     existing = await get_chat_session(session_id, user_id)
     # Resetting the expert archived that thread. The next kickoff gets an id
     # derived from it and its archive time: still the same id for every
-    # browser racing to start it, and a new one after each reset.
-    while existing is not None and existing.archived_at is not None:
+    # browser racing to start it, and a new one after each reset. An id an
+    # outside app's chat holds is passed over the same way.
+    while existing is not None and (
+        existing.archived_at is not None or existing.metadata.client is not None
+    ):
         session_id = str(
             uuid.uuid5(
                 _EXPERT_KICKOFF_SESSION_NAMESPACE,
-                f"{session_id}:{existing.archived_at.isoformat()}",
+                f"{session_id}:{_passed_over_because(existing)}",
             )
         )
         existing = await get_chat_session(session_id, user_id)
@@ -2070,9 +2076,21 @@ async def get_or_create_expert_kickoff_session(
         # Another browser started this kickoff first, with its own settings,
         # which the adopted kickoff keeps.
         existing = await get_chat_session(session_id, user_id)
-        if existing is not None and existing.expert_id == expert_id:
+        if (
+            existing is not None
+            and existing.expert_id == expert_id
+            and existing.metadata.client is None
+        ):
             return existing
         raise
+
+
+def _passed_over_because(session: ChatSession) -> str:
+    """What a kickoff id passed over is derived from: the archive time of a
+    reset expert's thread, or the outside app holding the id."""
+    if session.archived_at is not None:
+        return session.archived_at.isoformat()
+    return "outside-app"
 
 
 class SessionIdConflictError(Exception):
@@ -2206,12 +2224,15 @@ def _client_session_in_scope(
     external platform, delegation or handoff, so a session that has any of
     those came from another path and is never adopted. An expert session's
     tenancy comes from the expert (``create_chat_session`` pins it to the
-    owner's private tenancy), so the expert match covers it. Execution
-    locality is fixed at creation, so a Cloud create never adopts a Local PC
-    session or the other way round. A create adopts only a chat its own kind
-    of caller made: AutoGPT's own apps never adopt an outside app's chat, and
-    an outside app adopts only a chat its own connection (*client*'s
-    credential) made.
+    owner's private tenancy): in AutoGPT's own apps the expert match covers
+    it, and an outside app's create, which starts chats only with experts of
+    the workspace its credential acts in, adopts one only in that workspace
+    (its organization, and its team when the credential names one).
+    Execution locality is fixed at creation, so a Cloud create never adopts a
+    Local PC session or the other way round. A create adopts only a chat its
+    own kind of caller made: AutoGPT's own apps never adopt an outside app's
+    chat, and an outside app adopts only a chat its own connection
+    (*client*'s kind and credential) made.
     """
     metadata = session.metadata
     if not _made_by(metadata.client, client):
@@ -2227,17 +2248,22 @@ def _client_session_in_scope(
         or metadata.handed_off_from_expert_id
     ):
         return False
-    if expert_id is not None:
+    if expert_id is None:
+        return session.organization_id == organization_id and session.team_id == team_id
+    if client is None:
         return True
-    return session.organization_id == organization_id and session.team_id == team_id
+    return session.organization_id == organization_id and (
+        team_id is None or session.team_id == team_id
+    )
 
 
 def _made_by(maker: ChatClient | None, client: ChatClient | None) -> bool:
     """Whether a chat the app *maker* made (None: AutoGPT's own apps) is one
-    a create by *client* could have made."""
+    a create by *client* could have made: the same kind of credential, and
+    the same one."""
     if maker is None or client is None:
         return maker is client
-    return maker.credential_id == client.credential_id
+    return maker.kind == client.kind and maker.credential_id == client.credential_id
 
 
 def _library_agent_matches_scope(
@@ -2385,6 +2411,7 @@ async def get_user_sessions(
     pinned_first: bool = True,
     autopilot_only: bool = False,
     pinned: bool | None = None,
+    made_in_autogpt: bool = False,
 ) -> tuple[list[ChatSessionInfo], int]:
     """Get chat sessions for a user from the database with total count.
 
@@ -2395,6 +2422,7 @@ async def get_user_sessions(
     ``expert_id`` restricts the listing to sessions scoped to that expert,
     ``autopilot_only`` to Otto's own sessions (no expert). ``pinned`` keeps
     only pinned (``True``) or only unpinned (``False``) sessions.
+    ``made_in_autogpt`` leaves out the chats an outside app made.
 
     Returns:
         A tuple of (sessions, total_count) where total_count is the overall
@@ -2414,6 +2442,7 @@ async def get_user_sessions(
             autopilot_only=autopilot_only,
             pinned_first=pinned_first,
             pinned=pinned,
+            made_in_autogpt=made_in_autogpt,
         ),
         db.get_user_session_count(
             user_id,
@@ -2423,6 +2452,7 @@ async def get_user_sessions(
             expert_id=expert_id,
             autopilot_only=autopilot_only,
             pinned=pinned,
+            made_in_autogpt=made_in_autogpt,
         ),
     )
 

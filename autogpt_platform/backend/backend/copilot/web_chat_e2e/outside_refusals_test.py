@@ -3,8 +3,8 @@
 The refusal scenarios of the web sweep, sent through the chat service by an
 outside app instead (``outside_test.py`` says how), plus the refusals only an
 app meets. Each must raise a ``ChatRefusal`` whose code is the one listed:
-none may fall back to ``temporarily_unavailable`` for want of a code, and
-the words the app is told for it are copy, not the web's detail.
+none may fall back to a code for want of one, and the words the app is told
+for it are copy, not the web's detail.
 """
 
 import re
@@ -12,12 +12,17 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import prisma
+import prisma.models
 import pytest
+import redis.exceptions
 from prisma.enums import SubscriptionTier
 
 from backend.api.features.experts import experts_db
 from backend.api.features.experts.reset import _archive_chats
+from backend.copilot import pending_message_helpers, pending_messages
 from backend.copilot.active_turns import get_inflight_turn_limit, get_running_turn_limit
+from backend.copilot.billing_e2e.trial_account import TOTAL_LIMIT, active_trial
 from backend.copilot.chat_client import ChatClient
 from backend.copilot.chats.models import NewChat, OutgoingMessage
 from backend.copilot.chats.refusals import (
@@ -36,6 +41,7 @@ from backend.copilot.pending_message_helpers import (
     check_pending_call_rate,
 )
 from backend.copilot.pending_messages import MAX_PENDING_MESSAGES, claim_client_message
+from backend.util.exceptions import OrganizationBusyError
 
 from .harness import World
 
@@ -85,6 +91,10 @@ async def a_message_with_nothing_of_the_users_own(w: World) -> None:
 
 
 async def a_copy_of_a_send_still_being_scheduled(w: World) -> None:
+    # The first copy holds its id for the whole scenario, however slow the
+    # run, and the second waits a moment for it, not the product's seconds.
+    w.environment.setattr(pending_messages, "_CLIENT_MESSAGE_RESERVE_TTL_SECONDS", 600)
+    w.environment.setattr(pending_messages, "_CLIENT_MESSAGE_WAIT_SECONDS", 0.5)
     you = await w.account("you")
     chat = await w.chat(you, "chat")
     scoped = scoped_client_message_id(you.user_id, chat, "m-1")
@@ -114,6 +124,29 @@ async def a_send_without_a_plan(w: World) -> None:
     await send_message(await w.outside(you, APP), chat, PLAN)
 
 
+async def a_send_with_the_trials_allowance_spent(w: World) -> None:
+    # A running trial's allowance is spent; it never refills, as the trial
+    # ends first.
+    you = await w.account("you", tier=SubscriptionTier.TRIAL)
+    trial = active_trial(you.user_id, spent=TOTAL_LIMIT)
+    await prisma.models.SubscriptionTrial.prisma().create(
+        data={
+            "userId": you.user_id,
+            "offer": prisma.Json(trial.offer.model_dump(mode="json")),
+            "stripeCustomerId": trial.customer_id,
+            "checkoutSuccessUrl": trial.success_url,
+            "checkoutCancelUrl": trial.cancel_url,
+            "status": trial.status,
+            "cardVerifiedAt": trial.card_verified_at,
+            "startedAt": trial.started_at,
+            "endsAt": trial.ends_at,
+            "costMicrodollars": trial.cost_microdollars,
+        }
+    )
+    chat = await w.chat(you, "chat")
+    await send_message(await w.outside(you, APP), chat, PLAN)
+
+
 async def a_send_with_the_days_allowance_spent(w: World) -> None:
     you = await w.account("you")
     chat = await w.chat(you, "chat")
@@ -132,6 +165,8 @@ async def a_follow_up_with_the_queue_full(w: World) -> None:
 
 
 async def a_follow_up_past_the_per_minute_cap(w: World) -> None:
+    # The count holds for the whole scenario, however slow the run.
+    w.environment.setattr(pending_message_helpers, "PENDING_CALL_WINDOW_SECONDS", 600)
     you = await w.account("you")
     chat = await w.chat(you, "chat")
     await w.start(you, chat, "Plan my week")
@@ -172,6 +207,15 @@ async def a_message_while_someone_elses_turn_runs(w: World) -> None:
     chat = await w.chat(owner, "their chat", headers=team.team())
     await w.add_to_chat(owner, chat, you)
     await w.start(owner, chat, "Plan my week", headers=team.team())
+    await send_message(await w.outside(you, APP, team), chat, PLAN)
+
+
+async def a_message_to_your_own_chat_with_others_in_it(w: World) -> None:
+    friend = await w.account("friend")
+    you = await w.account("you")
+    team = await w.organization(you, friend)
+    chat = await w.chat(you, "your chat", headers=team.team())
+    await w.add_to_chat(you, chat, friend)
     await send_message(await w.outside(you, APP, team), chat, PLAN)
 
 
@@ -248,6 +292,18 @@ async def a_start_in_an_organization_whose_plan_ended(w: World) -> None:
     await start_chat(await w.outside(you, APP, team), NewChat(), PLAN)
 
 
+async def a_start_in_an_organization_you_were_removed_from(w: World) -> None:
+    owner = await w.account("owner")
+    you = await w.account("you")
+    team = await w.organization(owner, you)
+    app = await w.outside(you, APP, team)
+    await prisma.models.OrgMember.prisma().update_many(
+        where={"orgId": team.org_id, "userId": you.user_id},
+        data={"status": "REMOVED"},
+    )
+    await start_chat(app, NewChat(), PLAN)
+
+
 async def a_start_looser_than_the_platforms_mode(w: World) -> None:
     w.environment.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
     you = await w.account("you")
@@ -261,17 +317,20 @@ REFUSALS: tuple[tuple[Callable[[World], Awaitable[None]], str], ...] = (
     (a_fired_experts_chat, "expert_not_found"),
     (a_reset_experts_chat, "chat_not_found"),
     (a_message_with_nothing_of_the_users_own, "empty_message"),
-    (a_copy_of_a_send_still_being_scheduled, "temporarily_unavailable"),
+    (a_copy_of_a_send_still_being_scheduled, "still_sending"),
     (a_send_past_the_in_flight_cap, "too_many_running"),
     (a_send_without_a_plan, "plan_required"),
+    (a_send_with_the_trials_allowance_spent, "plan_required"),
     (a_send_with_the_days_allowance_spent, "usage_limit_reached"),
     (a_follow_up_with_the_queue_full, "too_many_queued"),
     (a_follow_up_past_the_per_minute_cap, "slow_down"),
     (a_chat_sent_from_another_organization, "chat_not_found"),
     (a_chat_sent_from_another_team, "chat_not_found"),
     (a_chat_in_a_team_you_left, "chat_not_found"),
-    (a_message_while_someone_elses_turn_runs, "chat_busy"),
-    (a_message_at_the_creators_running_cap, "too_many_running"),
+    # An app writes to no chat with other people in it.
+    (a_message_while_someone_elses_turn_runs, "not_sendable"),
+    (a_message_to_your_own_chat_with_others_in_it, "not_sendable"),
+    (a_message_at_the_creators_running_cap, "not_sendable"),
     (a_send_in_an_organization_whose_plan_ended, "plan_required"),
     (a_send_with_the_organizations_allowance_spent, "usage_limit_reached"),
     (a_send_to_the_sign_up_interview, "not_sendable"),
@@ -280,6 +339,7 @@ REFUSALS: tuple[tuple[Callable[[World], Awaitable[None]], str], ...] = (
     (a_start_without_a_plan, "plan_required"),
     (a_start_on_a_chat_id_someone_else_took, "chat_id_in_use"),
     (a_start_in_an_organization_whose_plan_ended, "plan_required"),
+    (a_start_in_an_organization_you_were_removed_from, "organization_not_available"),
     (a_start_looser_than_the_platforms_mode, "mode_looser_than_default"),
 )
 
@@ -303,6 +363,8 @@ async def test_every_refusal_an_app_meets_carries_its_code(
     assert refusal is error, f"refused without a code: {error!r}"
     assert refusal.code == code
     assert refusal.outside_message == OUTSIDE_MESSAGES[code]
+    # A reset time only for an allowance that refills.
+    assert ("resets_at" in refusal.details) == (code == "usage_limit_reached")
     if code == "usage_limit_reached":
         assert isinstance(refusal.details["resets_at"], int)
 
@@ -314,11 +376,38 @@ def test_every_code_has_words_an_apps_person_can_read() -> None:
         assert not _BARRED.search(words), (code, words)
 
 
-def test_a_refusal_without_a_code_falls_back_and_says_so(
-    caplog: pytest.LogCaptureFixture,
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ConnectionError("refused"),
+        TimeoutError(),
+        redis.exceptions.ConnectionError("gone"),
+        OrganizationBusyError(),
+    ],
+    ids=lambda failure: type(failure).__name__,
+)
+def test_a_failure_that_passes_is_answered_with_when_to_ask_again(
+    failure: BaseException, caplog: pytest.LogCaptureFixture
 ) -> None:
-    refusal: Any = outside_refusal(RuntimeError("boom"))
+    refusal: Any = outside_refusal(failure)
 
     assert (refusal.code, refusal.status_code) == ("temporarily_unavailable", 503)
     assert refusal.retry_after_seconds == 30
+    assert "without a code" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("boom at /srv/app"), KeyError("secret_key"), ValueError("bad 42")],
+    ids=lambda failure: type(failure).__name__,
+)
+def test_any_other_failure_is_answered_without_asking_again(
+    failure: BaseException, caplog: pytest.LogCaptureFixture
+) -> None:
+    refusal: Any = outside_refusal(failure)
+
+    assert (refusal.code, refusal.status_code) == ("request_failed", 500)
+    assert refusal.retry_after_seconds is None
+    assert str(failure) not in refusal.outside_message
+    assert str(failure) not in str(refusal.detail)
     assert "without a code" in caplog.text

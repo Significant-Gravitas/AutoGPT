@@ -45,6 +45,7 @@ async def test_a_sessions_page_and_its_total_are_read_side_by_side(
         autopilot_only=False,
         pinned_first=True,
         pinned=None,
+        made_in_autogpt=False,
     )
     db.get_user_session_count.assert_awaited_once_with(
         "user-1",
@@ -54,6 +55,7 @@ async def test_a_sessions_page_and_its_total_are_read_side_by_side(
         expert_id="expert-1",
         autopilot_only=False,
         pinned=None,
+        made_in_autogpt=False,
     )
 
 

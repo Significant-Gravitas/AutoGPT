@@ -132,16 +132,21 @@ class _Socket:
         return json.loads(message["text"])
 
     async def _next(self) -> Message:
-        """The app's next message; fails if the app ends the channel first."""
+        """The app's next message; fails if the app ends the channel first.
+        However the wait ends, cancelled too, the read it started is gone."""
         message = asyncio.ensure_future(self._from_app.get())
-        done, _ = await asyncio.wait(
-            {message, self._task},
-            timeout=_WAIT_SECONDS,
-            return_when=asyncio.FIRST_COMPLETED,
-        )
+        try:
+            done, _ = await asyncio.wait(
+                {message, self._task},
+                timeout=_WAIT_SECONDS,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            if not message.done():
+                message.cancel()
+                await asyncio.gather(message, return_exceptions=True)
         if message in done:
             return message.result()
-        message.cancel()
         if self._task in done:
             raise AssertionError(f"the app ended the channel: {self._task!r}")
         raise AssertionError("the app did not answer the computer")

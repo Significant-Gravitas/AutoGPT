@@ -26,7 +26,9 @@ from backend.copilot.chats.refusals import ChatRefusal
 from backend.copilot.model import ChatSession, SessionIdConflictError
 
 USER_ID = "user-1"
-CALLER = ChatCaller(user_id=USER_ID, organization_id="org-1", team_id="team-1")
+CHAT_ID = "5a0e8d2c-7b41-4c3e-9f6a-1d2b3c4e5f60"
+TAKEN_CHAT_ID = "9c3d1b7e-6a52-4e08-8f1b-2a3c4d5e6f70"
+CALLER = ChatCaller.web(USER_ID, "org-1", "team-1")
 FIRST = OutgoingMessage(message="Plan my week")
 STARTED = SendOutcome(
     delivery="started",
@@ -155,12 +157,7 @@ async def test_the_first_message_goes_to_the_workspace_the_chat_was_made_in(
     started = await start.start_chat(caller, NewChat(expert_id="expert-1"), FIRST)
 
     world.send.assert_awaited_once_with(
-        ChatCaller(
-            user_id=USER_ID,
-            organization_id="expert-org",
-            team_id="expert-team",
-            impersonated=True,
-        ),
+        ChatCaller.web(USER_ID, "expert-org", "expert-team", impersonated=True),
         started.chat.session_id,
         FIRST,
     )
@@ -265,7 +262,7 @@ async def test_a_chat_id_someone_else_holds_is_refused_and_nothing_is_sent(
     world.adopt.side_effect = SessionIdConflictError("taken")
 
     with pytest.raises(HTTPException) as refused:
-        await start.start_chat(CALLER, NewChat(chat_id="chat-taken"), FIRST)
+        await start.start_chat(CALLER, NewChat(chat_id=TAKEN_CHAT_ID), FIRST)
 
     assert (refused.value.status_code, refused.value.detail) == (
         409,
@@ -282,8 +279,8 @@ async def test_a_first_message_the_chat_refuses_leaves_the_chat_for_a_retry(
     world.send.side_effect = ChatRefusal("too_many_running", 429, "limit")
 
     with pytest.raises(ChatRefusal) as refused:
-        await start.start_chat(CALLER, NewChat(chat_id="chat-1"), FIRST)
+        await start.start_chat(CALLER, NewChat(chat_id=CHAT_ID), FIRST)
 
     assert refused.value.status_code == 429
-    assert refused.value.details == {"chat_id": "chat-1"}
+    assert refused.value.details == {"chat_id": CHAT_ID}
     world.adopt.assert_awaited_once()

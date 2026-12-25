@@ -20,13 +20,19 @@ import logging
 from collections.abc import Mapping
 from typing import Any, Literal, get_args
 
+import redis.exceptions
 from fastapi import HTTPException
+from redis.exceptions import RedisClusterException
 
 from backend.util.exceptions import (
     NEW_CHAT_UNAVAILABLE_MESSAGE,
     NewChatUnavailableError,
     NotFoundError,
     OrgAccessRefusedError,
+    OrganizationBusyError,
+    RequestSlotUnavailableError,
+    SchedulerUnavailableError,
+    ScopeLocksBusyError,
     UserPaywalledError,
 )
 
@@ -50,8 +56,10 @@ RefusalCode = Literal[
     "not_sendable",
     "organization_not_available",
     "plan_required",
+    "request_failed",
     "send_again",
     "slow_down",
+    "still_sending",
     "temporarily_unavailable",
     "too_many_queued",
     "too_many_running",
@@ -100,14 +108,15 @@ OUTSIDE_MESSAGES: dict[RefusalCode, str] = {
     ),
     "invalid_request": "This request can't be carried out as it was sent.",
     "mode_looser_than_default": (
-        "An app can't start a chat in a looser approval mode than the "
-        "expert's own. Start it in that mode or a stricter one, or change "
+        "An app can't start a chat in a looser approval mode than the one it "
+        "would start in. Start it in that mode or a stricter one, or change "
         "the mode in AutoGPT."
     ),
     "model_not_available": "That model isn't available on your plan.",
     "not_sendable": (
-        "This chat can't take messages from an app. A subtask's chat and "
-        "the sign-up interview are answered in AutoGPT only."
+        "This chat can't take messages from an app. A chat with other people "
+        "in it, a subtask's chat and the sign-up interview are answered in "
+        "AutoGPT only."
     ),
     "organization_not_available": (
         "You can't work in the organization this chat belongs to anymore. "
@@ -117,6 +126,10 @@ OUTSIDE_MESSAGES: dict[RefusalCode, str] = {
         "The plan this chat runs on doesn't allow this right now. Nothing "
         "was sent. Check the plan in AutoGPT."
     ),
+    "request_failed": (
+        "AutoGPT couldn't carry out this request. If it keeps happening, "
+        "contact AutoGPT support."
+    ),
     "send_again": (
         "A reply started or finished while this message was on its way, so "
         "it wasn't sent. Send it again."
@@ -125,9 +138,12 @@ OUTSIDE_MESSAGES: dict[RefusalCode, str] = {
         "The message was added to the chat, but too many messages were sent "
         "this minute. Wait a minute before sending the next one."
     ),
+    "still_sending": (
+        "This message is still being sent. Send it again with the same "
+        "message id in a moment: it won't be sent twice."
+    ),
     "temporarily_unavailable": (
-        "AutoGPT couldn't take this right now. Nothing was sent. Try again "
-        "in a moment."
+        "AutoGPT couldn't finish this just now. Try again in a moment."
     ),
     "too_many_queued": (
         "This chat already holds as many waiting messages as it can. "
@@ -192,22 +208,45 @@ def refused(
     )
 
 
+# Failures that pass on their own: a store or service out of reach for a
+# moment, or busy. Nothing was changed, so asking again shortly is safe.
+_PASSING_FAILURES: tuple[type[BaseException], ...] = (
+    ConnectionError,
+    TimeoutError,
+    redis.exceptions.ConnectionError,
+    redis.exceptions.TimeoutError,
+    RedisClusterException,
+    NewChatUnavailableError,
+    OrganizationBusyError,
+    RequestSlotUnavailableError,
+    SchedulerUnavailableError,
+    ScopeLocksBusyError,
+)
+
+
 def outside_refusal(error: BaseException) -> ChatRefusal:
     """What an outside caller is told for *error*, which a chat operation
-    raised: the refusal itself, or ``temporarily_unavailable`` for anything
-    without a code, logged as an error so it gets one."""
+    raised: the refusal itself; for a failure known to pass,
+    ``temporarily_unavailable`` and when to ask again; for any other,
+    ``request_failed``, which asking again won't mend. Either of the last
+    two is logged, so its path gets a code."""
     if isinstance(error, ChatRefusal):
         return error
+    if isinstance(error, _PASSING_FAILURES):
+        logger.warning(
+            f"A chat operation refused an outside caller without a code: {error!r}"
+        )
+        return ChatRefusal(
+            "temporarily_unavailable",
+            503,
+            "Chat service degraded, retry shortly",
+            {"Retry-After": "30"},
+        )
     logger.error(
         f"A chat operation refused an outside caller without a code: {error!r}",
         exc_info=error,
     )
-    return ChatRefusal(
-        "temporarily_unavailable",
-        503,
-        "Chat service degraded, retry shortly",
-        {"Retry-After": "30"},
-    )
+    return ChatRefusal("request_failed", 500, "Chat request failed")
 
 
 class _AnsweredByItsOwnHandler(ChatRefusal):

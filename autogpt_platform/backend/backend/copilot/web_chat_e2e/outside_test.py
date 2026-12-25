@@ -15,10 +15,9 @@ import prisma.models
 import pytest
 from prisma.enums import SubscriptionTier
 
-from backend.api.features.experts import experts_db
 from backend.copilot.active_turns import get_running_turn_limit
 from backend.copilot.chat_client import ChatClient
-from backend.copilot.chats.models import ChatCaller, NewChat, OutgoingMessage
+from backend.copilot.chats.models import NewChat, OutgoingMessage
 from backend.copilot.chats.refusals import ChatRefusal
 from backend.copilot.chats.send import send_message
 from backend.copilot.chats.start import start_chat
@@ -40,7 +39,9 @@ CLAUDE = ChatClient(
 CHATGPT = ChatClient(
     kind="oauth", id="chatgpt-app", name="ChatGPT", credential_id=str(uuid.uuid4())
 )
-STAMP = {"client": CLAUDE.model_dump(mode="json")}
+# A message names the app it came from; which credential made the chat is on
+# the chat alone.
+STAMP = {"client": {"kind": "oauth", "name": "Claude"}}
 PLAN = OutgoingMessage(message="Plan my week")
 
 
@@ -81,7 +82,8 @@ async def test_an_apps_message_is_the_persons_with_the_chats_own_settings(
     w: World,
 ) -> None:
     """An app sets the text and its attachments only: the chat keeps its
-    mode, the model tier is the default, and the message is the person's."""
+    mode, the model tier is the default, the message is the person's, typed,
+    and no day-one kickoff."""
     w.environment.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
     you = await w.account("you", tier=SubscriptionTier.PRO)
     chat = await w.chat(you, "chat", autopilot_mode="ask_first")
@@ -93,82 +95,23 @@ async def test_an_apps_message_is_the_persons_with_the_chats_own_settings(
         model="advanced",
         voice=True,
         context={"url": "https://example.com", "content": "A page"},
+        expert_kickoff=True,
     )
 
     sent = await send_message(app, chat, everything)
 
     assert sent.delivery == "started"
     [turn] = await w.handed_turns()
-    assert (turn["is_user_message"], turn["model"], turn["context"]) == (
-        True,
-        None,
-        None,
-    )
+    assert (
+        turn["is_user_message"],
+        turn["model"],
+        turn["context"],
+        turn["message"],
+    ) == (True, None, None, "Plan my week")
     read = await w.read_chat(you, chat)
     assert read["session"]["body"]["metadata"]["autopilot_mode"] == "ask_first"
     [message] = read["session"]["body"]["messages"]
     assert (message["role"], message["content"]) == ("user", "Plan my week")
-
-
-async def test_an_app_cannot_start_an_experts_chat_looser_than_its_mode(
-    w: World,
-) -> None:
-    w.environment.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
-    you = await w.account("you")
-    expert = await w.expert(you)
-    await experts_db.update_autopilot_mode(you.user_id, expert, "ask_first")
-    app = await w.outside(you, CLAUDE)
-    looser = _named(w)
-
-    with pytest.raises(ChatRefusal) as refused:
-        await start_chat(
-            app, NewChat(chat_id=looser, expert_id=expert, autopilot_mode="auto"), PLAN
-        )
-
-    assert (refused.value.code, refused.value.status_code) == (
-        "mode_looser_than_default",
-        403,
-    )
-    assert await get_chat_session(looser, you.user_id) is None
-    assert await _mode_of(w, you, app, expert, "ask_first") == "ask_first"
-    assert await _mode_of(w, you, app, expert, None) == "ask_first"
-    # AutoGPT's own chat picks any mode, as on dev.
-    made = await w.request(
-        you,
-        "POST",
-        "/api/chat/sessions",
-        {"expert_id": expert, "autopilot_mode": "unsupervised"},
-    )
-    assert made["body"]["metadata"]["autopilot_mode"] == "unsupervised", made
-
-
-async def test_an_apps_chat_starts_on_an_unsupervised_experts_own_mode(
-    w: World,
-) -> None:
-    w.environment.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
-    you = await w.account("you")
-    expert = await w.expert(you)
-    await experts_db.update_autopilot_mode(you.user_id, expert, "unsupervised")
-    app = await w.outside(you, CLAUDE)
-
-    assert await _mode_of(w, you, app, expert, None) == "unsupervised"
-    assert await _mode_of(w, you, app, expert, "unsupervised") == "unsupervised"
-    assert await _mode_of(w, you, app, expert, "auto") == "auto"
-
-
-async def test_an_app_asks_otto_for_the_platforms_mode_or_a_stricter_one(
-    w: World,
-) -> None:
-    w.environment.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
-    you = await w.account("you")
-    app = await w.outside(you, CLAUDE)
-
-    with pytest.raises(ChatRefusal) as refused:
-        await start_chat(app, NewChat(autopilot_mode="unsupervised"), PLAN)
-
-    assert refused.value.code == "mode_looser_than_default"
-    assert await _mode_of(w, you, app, None, "auto") == "auto"
-    assert await _mode_of(w, you, app, None, "ask_first") == "ask_first"
 
 
 async def test_a_retried_start_finds_its_own_chat_and_no_one_elses(w: World) -> None:
@@ -193,9 +136,13 @@ async def test_a_retried_start_finds_its_own_chat_and_no_one_elses(w: World) -> 
         {"detail": "Session id already in use"},
     )
     chatgpt = await w.outside(you, CHATGPT)
-    with pytest.raises(ChatRefusal) as refused:
-        await start_chat(chatgpt, NewChat(chat_id=chat), PLAN)
-    assert refused.value.code == "chat_id_in_use"
+    # An API key and an OAuth grant are different credentials, whatever
+    # their ids.
+    as_a_key = await w.outside(you, CLAUDE.model_copy(update={"kind": "api_key"}))
+    for other in (chatgpt, as_a_key):
+        with pytest.raises(ChatRefusal) as refused:
+            await start_chat(other, NewChat(chat_id=chat), PLAN)
+        assert refused.value.code == "chat_id_in_use"
 
     web_chat = _named(w)
     assert (
@@ -241,8 +188,13 @@ async def test_an_apps_chat_shows_no_feedback_card(w: World) -> None:
 
 
 async def test_an_app_writes_only_to_ordinary_chats(w: World) -> None:
+    """Not the sign-up interview, a subtask's chat, or a chat with other
+    people in it, whoever made it."""
     you = await w.account("you")
+    friend = await w.account("friend")
+    team = await w.organization(you, friend)
     app = await w.outside(you, CLAUDE)
+    in_team = await w.outside(you, CLAUDE, team)
     interview = await get_or_create_onboarding_interview_session(you.user_id)
     w.chats.add(interview.session_id)
     parent = await w.chat(you, "parent chat")
@@ -253,13 +205,39 @@ async def test_an_app_writes_only_to_ordinary_chats(w: World) -> None:
         delegated_by_session_id=parent,
     )
     w.chats.add(subtask.session_id)
+    yours_shared = await w.chat(you, "your shared chat", headers=team.team())
+    await w.add_to_chat(you, yours_shared, friend)
+    theirs_shared = await w.chat(friend, "their shared chat", headers=team.team())
+    await w.add_to_chat(friend, theirs_shared, you)
 
-    for chat in (interview.session_id, subtask.session_id):
+    for caller, chat, headers in (
+        (app, interview.session_id, None),
+        (app, subtask.session_id, None),
+        (in_team, yours_shared, team.team()),
+        (in_team, theirs_shared, team.team()),
+    ):
         with pytest.raises(ChatRefusal) as refused:
-            await send_message(app, chat, PLAN)
+            await send_message(caller, chat, PLAN)
         assert (refused.value.code, refused.value.status_code) == ("not_sendable", 409)
-        assert await _messages(w, you, chat) == []
+        assert await _messages(w, you, chat, headers) == []
     assert await w.handed_turns() == []
+
+
+async def test_an_app_writes_to_a_chat_linked_to_discord(w: World) -> None:
+    """A chat linked to Discord or Slack is an ordinary chat of the
+    person's."""
+    you = await w.account("you")
+    linked = await create_chat_session(
+        you.user_id, dry_run=False, source_platform="discord"
+    )
+    w.chats.add(linked.session_id)
+
+    sent = await send_message(await w.outside(you, CLAUDE), linked.session_id, PLAN)
+
+    assert sent.delivery == "started"
+    assert [m["metadata"] for m in await _messages(w, you, linked.session_id)] == [
+        STAMP
+    ]
 
 
 async def test_a_local_pc_chat_takes_an_apps_message_only_while_connected(
@@ -329,16 +307,6 @@ async def test_a_first_message_refused_names_the_chat_for_a_retry(w: World) -> N
     assert (retried.chat.session_id, retried.outcome.delivery) == (chat, "started")
 
 
-def test_an_apps_caller_is_never_an_admin_acting_as_the_user() -> None:
-    with pytest.raises(ValueError, match="never impersonated"):
-        ChatCaller(
-            user_id="user-1",
-            organization_id="org-1",
-            impersonated=True,
-            client=CLAUDE,
-        )
-
-
 @pytest.fixture
 def w(world: World) -> World:
     return world
@@ -352,26 +320,12 @@ def _named(w: World) -> str:
     return chat
 
 
-async def _messages(w: World, reader: Account, chat: str) -> list[dict[str, Any]]:
-    read = await w.read_chat(reader, chat)
+async def _messages(
+    w: World, reader: Account, chat: str, headers: dict[str, str] | None = None
+) -> list[dict[str, Any]]:
+    read = await w.read_chat(reader, chat, headers)
     assert read["session"]["status"] == 200, read
     return read["session"]["body"]["messages"]
-
-
-async def _mode_of(
-    w: World,
-    you: Account,
-    app: ChatCaller,
-    expert: str | None,
-    mode: Any,
-) -> str | None:
-    """The mode a chat the app starts with *mode* is stored on."""
-    started = await start_chat(
-        app, NewChat(chat_id=_named(w), expert_id=expert, autopilot_mode=mode), PLAN
-    )
-    stored = await get_chat_session(started.chat.session_id, you.user_id)
-    assert stored is not None
-    return stored.metadata.autopilot_mode
 
 
 def _approval_line(confirmation_id: str) -> OutgoingMessage:

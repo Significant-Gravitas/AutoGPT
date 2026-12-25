@@ -31,7 +31,7 @@ from backend.copilot.pending_message_helpers import (
 )
 from backend.copilot.provider_failure import ProviderFailure, ProviderFailureKind
 from backend.copilot.rate_limit import RateLimitExceeded, RateLimitUnavailable
-from backend.copilot.tools.local_pc_reach import find_chat_computer
+from backend.copilot.tools.local_pc_reach import chat_computer_connected
 from backend.copilot.tools.local_pc_shim import get_shim_manager
 from backend.data.entitlement import is_user_paywalled
 from backend.data.entitlement_limits import check_rate_limit, get_global_rate_limits
@@ -102,11 +102,15 @@ async def enforce_platform_allowance(user_id: str, org_id: str | None) -> None:
             auth_provider="platform",
             resets_at=int(e.resets_at.timestamp()),
         )
+        if e.refills_at is None:
+            # A trial's allowance, or a window the plan allows nothing in,
+            # never refills: only another plan lifts it.
+            raise ChatRefusal("plan_required", 429, failure.as_part()) from e
         raise ChatRefusal(
             "usage_limit_reached",
             429,
             failure.as_part(),
-            details={"resets_at": failure.resets_at},
+            details={"resets_at": int(e.refills_at.timestamp())},
         ) from e
     except RateLimitUnavailable as e:
         # Fail-closed on Redis brown-out: the user may already be at or
@@ -157,7 +161,7 @@ async def refuse_disconnected_computer(session: ChatSessionInfo, user_id: str) -
     if target.kind != "local":
         return
     try:
-        computer = await find_chat_computer(
+        connected = await chat_computer_connected(
             session.session_id,
             user_id,
             target,
@@ -166,7 +170,7 @@ async def refuse_disconnected_computer(session: ChatSessionInfo, user_id: str) -
         )
     except (RedisError, RedisClusterException, ConnectionError, OSError) as exc:
         raise chat_service_degraded() from exc
-    if computer is None or not computer.connected:
+    if not connected:
         raise ChatRefusal(
             "computer_not_connected", 409, OUTSIDE_MESSAGES["computer_not_connected"]
         )

@@ -3947,6 +3947,29 @@ def test_create_session_platform_route_still_enforces_paywall(
     mock_create.assert_not_awaited()
 
 
+def test_create_session_in_an_organization_the_person_may_not_act_in(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    """The plan check refuses an organization the person may no longer act
+    in with the app's 403, and no chat is made."""
+    mock_create = _mock_create_chat_session(mocker)
+    mocker.patch(
+        "backend.copilot.chats.plan.enforce_entitlement",
+        new_callable=AsyncMock,
+        side_effect=OrgAccessRefusedError(
+            "You can't work in this organization.", reason="not_member"
+        ),
+    )
+
+    response = client.post("/sessions", json={"llm_auth_provider": "platform"})
+
+    assert (response.status_code, response.json()) == (
+        403,
+        {"detail": "You can't work in this organization."},
+    )
+    mock_create.assert_not_awaited()
+
+
 # ─── Create session: expert_id ──────────────────────────────────────────
 
 
