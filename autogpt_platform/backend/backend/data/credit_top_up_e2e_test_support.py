@@ -159,7 +159,7 @@ class TopUpDatabaseManager(SmallPoolDatabaseManager):
     code logs written to `CREDIT_ERRORS` in *steps*."""
 
     # A service serves the methods its own class names, so name these.
-    spend_credits = DatabaseManager.spend_credits
+    spend_credits = vars(DatabaseManager)["spend_credits"]
     held_read = SmallPoolDatabaseManager.held_read
 
     def __init__(self, steps: str, stripe_url: str) -> None:

@@ -16,6 +16,7 @@ from prisma.models import UserBalance
 from pydantic import BaseModel
 
 from backend.data.db import query_raw_with_schema
+from backend.data.db_endpoints import db_endpoint
 from backend.data.notifications import NotificationScope
 from backend.util.exceptions import DatabaseError
 from backend.util.json import SafeJson
@@ -49,6 +50,7 @@ class ScoredRun(BaseModel):
     activity_status: str | None
 
 
+@db_endpoint
 async def get_agent_period_stats(
     user_id: str,
     start: datetime,
@@ -111,6 +113,7 @@ async def get_agent_period_stats(
         ) from e
 
 
+@db_endpoint
 async def get_top_scored_runs(
     user_id: str,
     start: datetime,
@@ -194,6 +197,7 @@ async def get_top_scored_runs(
         ) from e
 
 
+@db_endpoint
 async def count_active_agents(
     user_id: str, authorization_scopes: list[NotificationScope]
 ) -> int:
@@ -228,6 +232,7 @@ async def count_active_agents(
         ) from e
 
 
+@db_endpoint
 async def count_scheduled_agents(user_id: str) -> int:
     """Agents configured to run on their own — the ones that would silently
     stop if the credits ran out."""
@@ -259,6 +264,7 @@ async def count_scheduled_agents(user_id: str) -> int:
         ) from e
 
 
+@db_endpoint
 async def get_briefing_credit_balance(user_id: str) -> float:
     """Balance in credits (the stored figure is cents)."""
     try:
@@ -284,6 +290,7 @@ def _fallback_name(graph_id: str) -> str:
     return f"Workflow {graph_id[:8]}"
 
 
+@db_endpoint
 async def get_briefing_resource_scopes(
     user_id: str, start: datetime, end: datetime
 ) -> list[NotificationScope]:

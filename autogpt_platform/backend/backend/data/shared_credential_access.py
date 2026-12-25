@@ -19,6 +19,7 @@ from prisma.types import AuditLogCreateInput, IntegrationCredentialCreateInput
 
 from backend.data import ownership
 from backend.data.db import transaction
+from backend.data.db_endpoints import db_endpoint
 from backend.data.model import Credentials
 from backend.data.ownership import SharedAction
 from backend.data.shared_credentials import (
@@ -70,6 +71,7 @@ async def list_usable_shared_credentials(
     ]
 
 
+@db_endpoint
 async def get_usable_shared_credential(
     user_id: str, organization_id: str, credential_id: str
 ) -> SharedCredential | None:

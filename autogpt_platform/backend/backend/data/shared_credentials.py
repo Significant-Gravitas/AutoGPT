@@ -24,6 +24,7 @@ from prisma.types import IntegrationCredentialWhereInput
 from pydantic import BaseModel
 
 from backend.data.db import prisma
+from backend.data.db_endpoints import db_endpoint
 from backend.data.model import CREDENTIALS_ADAPTER, Credentials, OAuth2Credentials
 from backend.util.encryption import JSONCryptor
 from backend.util.exceptions import NotFoundError
@@ -107,6 +108,7 @@ async def get_shared_credential(
     return to_shared_credential(row) if row else None
 
 
+@db_endpoint
 async def get_owner_credentials(
     owner_key: str, organization_id: str
 ) -> list[Credentials]:
@@ -125,6 +127,7 @@ async def get_owner_credentials(
     return [shared.credentials for row in rows if (shared := to_shared_credential(row))]
 
 
+@db_endpoint
 async def get_owner_credential(
     owner_key: str, organization_id: str, credential_id: str
 ) -> Credentials | None:
@@ -145,6 +148,7 @@ async def get_owner_credential(
     return shared.credentials if shared else None
 
 
+@db_endpoint
 async def update_owner_credential(
     owner_key: str, organization_id: str, updated: Credentials
 ) -> None:
@@ -172,6 +176,7 @@ async def update_owner_credential(
         raise NotFoundError(f"Connection #{updated.id} not found")
 
 
+@db_endpoint
 async def get_near_expiry_shared_oauth_credentials(
     refresh_before: int,
 ) -> list[tuple[str, str, OAuth2Credentials]]:

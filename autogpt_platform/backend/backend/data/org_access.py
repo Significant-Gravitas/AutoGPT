@@ -35,6 +35,7 @@ from backend.data.db import (
     transaction,
 )
 from backend.data.db_accessors import org_access_db
+from backend.data.db_endpoints import db_endpoint
 from backend.util.cache import cached
 from backend.util.exceptions import NotFoundError
 from backend.util.json import SafeJson
@@ -112,6 +113,7 @@ async def has_org_access(user_id: str) -> bool:
     return await org_access_db().query_org_access(user_id)
 
 
+@db_endpoint
 async def query_org_access(user_id: str) -> bool:
     """The uncached read behind :func:`has_org_access`."""
     rows = await query_raw_with_schema(_HAS_ACCESS_QUERY, user_id)
@@ -125,6 +127,7 @@ async def has_own_org_access(user_id: str) -> bool:
     return await org_access_db().query_own_org_access(user_id)
 
 
+@db_endpoint
 async def query_own_org_access(user_id: str) -> bool:
     """The uncached read behind :func:`has_own_org_access`."""
     grant = await OrgAccessGrant.prisma().find_unique(where={"userId": user_id})

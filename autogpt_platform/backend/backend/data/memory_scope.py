@@ -5,12 +5,14 @@ from pydantic import BaseModel
 from backend.api.features.orgs.db import get_user_default_team
 from backend.copilot.graphiti.scope import MemoryScope
 from backend.data.db import query_raw_with_schema
+from backend.data.db_endpoints import db_endpoint
 
 
 class PersonalMemoryOrganization(BaseModel):
     organization_id: str
 
 
+@db_endpoint
 async def get_personal_memory_organization(user_id: str) -> str:
     rows = await query_raw_with_schema(
         'SELECT "organizationId" AS organization_id FROM {schema_prefix}"PersonalMemoryOrganization" WHERE "userId" = $1',
@@ -33,6 +35,7 @@ async def get_personal_memory_organization(user_id: str) -> str:
     return rows[0].organization_id
 
 
+@db_endpoint
 async def register_memory_scope(scope: MemoryScope) -> None:
     await query_raw_with_schema(
         '''INSERT INTO {schema_prefix}"MemoryScopeRegistry"
@@ -47,6 +50,7 @@ async def register_memory_scope(scope: MemoryScope) -> None:
     )
 
 
+@db_endpoint
 async def list_memory_scopes(user_id: str) -> list[MemoryScope]:
     return await query_raw_with_schema(
         '''SELECT "userId" AS owner_user_id, "organizationId" AS organization_id,

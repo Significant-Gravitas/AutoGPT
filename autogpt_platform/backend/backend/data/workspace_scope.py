@@ -16,6 +16,7 @@ from prisma.models import ChatSession as PrismaChatSession
 from prisma.models import Expert as PrismaExpert
 from pydantic import BaseModel, Field
 
+from backend.data.db_endpoints import db_endpoint
 from backend.data.expert_access import owner_access_where
 
 SESSIONS_ROOT = "/sessions/"
@@ -121,6 +122,7 @@ class WorkspaceScope(BaseModel):
         return any(path.startswith(prefix) for prefix in prefixes)
 
 
+@db_endpoint
 async def resolve_expert_workspace_scope(
     user_id: str, expert_id: str
 ) -> WorkspaceScope:

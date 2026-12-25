@@ -49,6 +49,7 @@ from backend.data.db import (
     prisma,
     query_raw_with_schema,
 )
+from backend.data.db_endpoints import db_endpoint
 from backend.data.db_errors import LOCK_NOT_AVAILABLE, sqlstate
 from backend.data.lock_policy import request_needs_locks
 from backend.data.org_migration import personal_org_tenancy
@@ -538,6 +539,7 @@ async def live_team_memberships(user_id: str, organization_id: str) -> list[Team
             return await active.tx.teammember.find_many(where=where)
 
 
+@db_endpoint
 async def has_live_tenancy(
     user_id: str,
     organization_id: str | None,
@@ -617,6 +619,7 @@ def context_without_live_tenancy_scopes() -> Context:
     return context
 
 
+@db_endpoint
 async def has_live_resource_access(
     user_id: str,
     organization_id: str | None,

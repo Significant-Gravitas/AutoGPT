@@ -22,6 +22,7 @@ from backend.api.features.library.exceptions import (
     FolderValidationError,
 )
 from backend.data.db import transaction
+from backend.data.db_endpoints import db_endpoint
 from backend.data.workspace import (
     WorkspaceFile,
     get_or_create_workspace,
@@ -153,6 +154,7 @@ async def _get_folder_record(
     return folder
 
 
+@db_endpoint
 async def list_workspace_folders(
     workspace_id: str,
     organization_id: str | None = None,

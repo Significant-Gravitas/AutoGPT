@@ -21,6 +21,7 @@ from prisma.types import IntegrationCredentialWhereInput
 from pydantic import BaseModel
 
 from backend.data.db import prisma
+from backend.data.db_endpoints import db_endpoint
 from backend.data.expert_access import team_expert_at_work_where
 from backend.data.shared_credentials import SharedCredential, to_shared_credential
 from backend.integrations.credential_scope import TeamExpertActor
@@ -34,6 +35,7 @@ class ConnectionPlace(BaseModel):
     team_id: str
 
 
+@db_endpoint
 async def is_team_expert(expert_id: str) -> bool | None:
     """Whether a team owns the expert, or None when there is no such expert.
     An expert's owner type never changes."""
@@ -47,6 +49,7 @@ class ChatTeamExpert(BaseModel):
     expert_id: str | None
 
 
+@db_endpoint
 async def team_expert_of_chat(session_id: str) -> ChatTeamExpert | None:
     """Which team's expert the chat is with; None when there is no such chat.
     Says nothing about who may work with it. A chat's expert never changes.
@@ -70,6 +73,7 @@ def _was_with_a_teams_expert(chat: ChatSession) -> bool:
     return isinstance(chat.metadata, dict) and chat.metadata.get("team_expert") is True
 
 
+@db_endpoint
 async def team_expert_actor(user_id: str, expert_id: str) -> TeamExpertActor:
     """The team's expert that a turn *user_id* started acts as.
 
@@ -87,6 +91,7 @@ async def team_expert_actor(user_id: str, expert_id: str) -> TeamExpertActor:
     )
 
 
+@db_endpoint
 async def list_team_expert_connections(
     user_id: str, expert_id: str
 ) -> list[SharedCredential]:
@@ -101,6 +106,7 @@ async def list_team_expert_connections(
     return [shared for row in rows if (shared := to_shared_credential(row))]
 
 
+@db_endpoint
 async def team_expert_connection_ids(user_id: str, expert_id: str) -> list[str]:
     """Which connections it may use, without reading what is in them: whether one
     is still granted is asked far more often than for the connection itself.
@@ -112,6 +118,7 @@ async def team_expert_connection_ids(user_id: str, expert_id: str) -> list[str]:
     return [row.id for row in await granted_rows(_place(expert), _granted_ids(expert))]
 
 
+@db_endpoint
 async def get_team_expert_connection(
     user_id: str, expert_id: str, credential_id: str
 ) -> SharedCredential | None:

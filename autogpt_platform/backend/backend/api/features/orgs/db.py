@@ -26,6 +26,7 @@ from backend.data.db import (
     prisma,
     transaction,
 )
+from backend.data.db_endpoints import db_endpoint
 from backend.data.expert_access import owned_rows_where
 from backend.data.org_access import forget_org_access_best_effort, holds_grant
 from backend.data.org_credit import forget_personal_org_owner
@@ -114,6 +115,7 @@ def _coerce_settings_dict(settings) -> dict:
     return {}
 
 
+@db_endpoint
 async def get_shared_memory_org_access(
     org_id: str, user_id: str
 ) -> SharedMemoryOrgAccess | None:
@@ -136,6 +138,7 @@ async def get_shared_memory_org_access(
     )
 
 
+@db_endpoint
 async def list_shared_memory_team_access(
     org_id: str, user_id: str
 ) -> list[SharedMemoryTeamAccess]:
@@ -175,6 +178,7 @@ async def list_shared_memory_team_access(
     ]
 
 
+@db_endpoint
 async def get_shared_memory_hold_buffer(org_id: str) -> bool:
     """Return the review-buffer setting, failing closed when it is unavailable."""
     org = await prisma.organization.find_unique(where={"id": org_id})
@@ -310,6 +314,7 @@ async def _bootstrap_personal_org(user_id: str) -> str | None:
             pass
 
 
+@db_endpoint
 async def get_user_default_team(
     user_id: str,
 ) -> tuple[str | None, str | None]:
@@ -408,6 +413,7 @@ async def get_personal_org_context(
     )
 
 
+@db_endpoint
 async def resolve_default_tenancy(user_id: str) -> tuple[str | None, str | None]:
     """Best-effort default org/team for tenanting newly created rows.
 
@@ -427,6 +433,7 @@ async def resolve_default_tenancy(user_id: str) -> tuple[str | None, str | None]
         return None, None
 
 
+@db_endpoint
 async def resolve_member_tenancy(
     user_id: str, organization_id: str | None, team_id: str | None
 ) -> tuple[str | None, str | None]:
@@ -450,6 +457,7 @@ async def resolve_member_tenancy(
     return await resolve_default_tenancy(user_id)
 
 
+@db_endpoint
 async def is_active_member(
     user_id: str, organization_id: str, team_id: str | None
 ) -> bool:

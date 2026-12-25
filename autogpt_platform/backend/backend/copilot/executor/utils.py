@@ -43,6 +43,7 @@ from backend.copilot.tree import (
 )
 from backend.copilot.trial_cost_context import TrialCostContext
 from backend.data.db_accessors import chat_db
+from backend.data.db_endpoints import db_endpoint
 from backend.data.rabbitmq import Exchange, ExchangeType, Queue, RabbitMQConfig
 from backend.data.tenancy import live_resource_access_barrier
 from backend.util import tracing
@@ -548,6 +549,7 @@ async def schedule_turn(
         )
 
 
+@db_endpoint
 async def schedule_turn_if_live(
     *,
     session_id: str,

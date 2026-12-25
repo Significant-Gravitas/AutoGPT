@@ -32,6 +32,7 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema
+from backend.data.db_endpoints import db_endpoint
 from backend.util import posthog_client
 from backend.util.product_analytics import set_marketing_consent
 
@@ -146,6 +147,7 @@ async def record_cookie_consent(
     )
 
 
+@db_endpoint
 async def get_cookie_marketing_consent(user_id: str) -> bool | None:
     """The account's marketing answer as stored now, read past every cache:
     what an event the Meta Ads destination forwards re-asserts."""

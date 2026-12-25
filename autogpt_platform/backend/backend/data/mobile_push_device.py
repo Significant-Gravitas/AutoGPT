@@ -11,6 +11,7 @@ from prisma.types import AuthSessionWhereInput
 from pydantic import BaseModel
 
 from backend.data.db import transaction
+from backend.data.db_endpoints import db_endpoint
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +43,7 @@ class MobilePushDeviceDTO(BaseModel):
         )
 
 
+@db_endpoint
 async def register_mobile_push_device(
     user_id: str,
     auth_session_id: str,
@@ -164,6 +166,7 @@ async def _make_room(tx: Prisma, user_id: str, expo_push_token: str) -> str | No
     return previous_owner
 
 
+@db_endpoint
 async def get_deliverable_mobile_push_devices(
     user_id: str,
 ) -> list[MobilePushDeviceDTO]:
@@ -185,6 +188,7 @@ def _deliverable_session() -> AuthSessionWhereInput:
     }
 
 
+@db_endpoint
 async def delete_mobile_push_device(user_id: str, expo_push_token: str) -> None:
     await MobilePushDevice.prisma().delete_many(
         where={"userId": user_id, "expoPushToken": expo_push_token}
@@ -198,6 +202,7 @@ class DeadPushToken(BaseModel):
     sent_at: datetime
 
 
+@db_endpoint
 async def delete_mobile_push_devices_by_token(dead: list[DeadPushToken]) -> int:
     """Delete the rows of tokens Expo reported as no longer registered.
 

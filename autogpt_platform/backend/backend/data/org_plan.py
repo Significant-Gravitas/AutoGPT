@@ -29,6 +29,7 @@ from pydantic import BaseModel
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.data.db import prisma
 from backend.data.db_accessors import org_plan_db
+from backend.data.db_endpoints import db_endpoint
 from backend.data.redis_helpers import as_str
 from backend.util.cache import cached, coalesce_uncached_read
 from backend.util.cache_redis import REDIS_OP_TIMEOUT_S, get_async_redis, get_redis
@@ -211,6 +212,7 @@ def _generation_key(org_id: str) -> str:
     return f"org-plan-generation:v2:{org_id}"
 
 
+@db_endpoint
 async def query_org_plan_snapshot(org_id: str) -> OrgPlanSnapshot:
     """The uncached read behind :func:`get_org_plan_snapshot`."""
     return await read_org_plan_snapshot(prisma, org_id)
@@ -234,6 +236,7 @@ async def read_org_plan_snapshot(client: Prisma, org_id: str) -> OrgPlanSnapshot
     )
 
 
+@db_endpoint
 async def query_active_membership(org_id: str, user_id: str) -> bool:
     """Whether *user_id* is an active member of *org_id*, read live."""
     member = await OrgMember.prisma().find_unique(
@@ -242,6 +245,7 @@ async def query_active_membership(org_id: str, user_id: str) -> bool:
     return member is not None and member.status == "ACTIVE"
 
 
+@db_endpoint
 async def query_renewal_role(org_id: str, user_id: str) -> RenewalRole:
     """Where an ended plan's refusal sends *user_id*, by their membership of
     *org_id*, read live: a ``renewer`` is an active owner, admin or billing
@@ -267,6 +271,7 @@ async def query_owner_name(org_id: str) -> str | None:
     return owner.name or owner.email
 
 
+@db_endpoint
 async def query_owner_display_name(org_id: str) -> str | None:
     """The display name of *org_id*'s active owner, which a refusal shows an
     active member, or None when they have none: a refusal never shows an
@@ -277,6 +282,7 @@ async def query_owner_display_name(org_id: str) -> str | None:
     return (owner.name or "").strip() or None
 
 
+@db_endpoint
 async def query_org_name(org_id: str) -> str | None:
     """*org_id*'s name, which a refusal for work there shows someone with
     another organization open, or None when it has none. Read live."""
@@ -296,6 +302,7 @@ async def _active_owner(org_id: str) -> User | None:
     return owner.User if owner is not None else None
 
 
+@db_endpoint
 async def query_member_org_ids(user_id: str) -> list[str]:
     """Every organization *user_id* has a membership row in, whatever its
     status, read live, the one they joined most recently first. The

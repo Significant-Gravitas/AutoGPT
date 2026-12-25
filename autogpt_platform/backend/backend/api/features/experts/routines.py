@@ -53,6 +53,7 @@ from backend.api.features.experts.routine_scope import (
 from backend.copilot.credential_selection import CredentialPin, CredentialPins
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.scheduled_chats.forget import forget_routine
+from backend.data.db_endpoints import db_endpoint
 from backend.data.expert_access import owned_rows_where
 from backend.data.keyed_writes import created_once
 from backend.data.scoped_writes import checked_writes, refuse_without_access
@@ -134,6 +135,7 @@ def _credential_pins(raw: object) -> CredentialPins:
     return pins
 
 
+@db_endpoint
 async def get_routine(
     routine_id: str,
     *,
@@ -199,6 +201,7 @@ async def install_routines(
     return failed
 
 
+@db_endpoint
 async def list_routines(
     user_id: str, expert_id: str | None = None, *, organization_id: str | None = None
 ) -> list[ExpertRoutine]:
@@ -211,6 +214,7 @@ async def list_routines(
     return [await to_model(row) for row in rows]
 
 
+@db_endpoint
 async def enable_routine(
     user_id: str,
     expert_id: str | None,
@@ -408,6 +412,7 @@ def _session_mode(value: str) -> prisma.enums.ExpertRoutineSession:
         return prisma.enums.ExpertRoutineSession.THREAD
 
 
+@db_endpoint
 async def create_routine(
     user_id: str,
     expert_id: str | None,
@@ -538,6 +543,7 @@ async def _create_routine(
     return await to_model(created)
 
 
+@db_endpoint
 async def disable_routine(
     user_id: str,
     expert_id: str | None,
@@ -602,6 +608,7 @@ async def get_owned_routine(
     return await to_model(await _owned_routine(user_id, expert_id, routine_id))
 
 
+@db_endpoint
 async def delete_routine(
     user_id: str,
     expert_id: str | None,

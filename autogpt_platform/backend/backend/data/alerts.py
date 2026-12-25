@@ -28,6 +28,7 @@ from prisma.types import AlertConditionWhereInput
 from pydantic import BaseModel
 
 from backend.data.db import prisma
+from backend.data.db_endpoints import db_endpoint
 from backend.data.notifications import NotificationScope
 from backend.data.tenancy import (
     agent_graph_attachment_barriers,
@@ -126,6 +127,7 @@ def _still_these_revisions(
     }
 
 
+@db_endpoint
 async def raise_alert_condition(
     user_id: str,
     cause: AlertCause,
@@ -272,6 +274,7 @@ async def raise_alert_condition(
         ) from e
 
 
+@db_endpoint
 async def get_alert_condition(user_id: str, cause_key: str) -> AlertConditionDTO | None:
     """The condition stored under `cause_key`, whatever its status."""
     try:
@@ -285,6 +288,7 @@ async def get_alert_condition(user_id: str, cause_key: str) -> AlertConditionDTO
         ) from e
 
 
+@db_endpoint
 async def resolve_alert_condition(user_id: str, cause_key: str) -> bool:
     """Mark a condition fixed. Returns whether a live row was cleared.
 
@@ -329,6 +333,7 @@ class MaturedAlertPage(BaseModel):
     exhausted: bool
 
 
+@db_endpoint
 async def get_users_with_matured_alerts(
     matured_before: datetime, after_user_id: str | None = None, limit: int = 1000
 ) -> MaturedAlertPage:
@@ -372,6 +377,7 @@ async def get_users_with_matured_alerts(
 MAX_CONDITIONS_PER_EMAIL = 50
 
 
+@db_endpoint
 async def get_pending_alert_conditions(
     user_id: str,
     authorization_scopes: list[NotificationScope] | None = None,
@@ -394,6 +400,7 @@ async def get_pending_alert_conditions(
         ) from e
 
 
+@db_endpoint
 async def count_alerts_sent_since(user_id: str, since: datetime) -> int:
     """How many Alert *emails* this user has already had since `since`.
 
@@ -414,6 +421,7 @@ async def count_alerts_sent_since(user_id: str, since: datetime) -> int:
         ) from e
 
 
+@db_endpoint
 async def finalize_alert_delivery(
     user_id: str,
     condition_ids: list[str],
@@ -452,6 +460,7 @@ async def finalize_alert_delivery(
         raise DatabaseError(f"Failed to finalize alert delivery: {e}") from e
 
 
+@db_endpoint
 async def mark_alert_conditions_deferred(condition_ids: list[str]) -> None:
     """Overflow past the daily cap folds into the Briefing rather than being
     dropped — nothing actionable is ever silently lost.
@@ -474,6 +483,7 @@ async def mark_alert_conditions_deferred(condition_ids: list[str]) -> None:
         raise DatabaseError(f"Failed to defer alert conditions: {e}") from e
 
 
+@db_endpoint
 async def get_briefing_alert_conditions(
     user_id: str,
     authorization_scopes: list[NotificationScope] | None = None,
@@ -500,6 +510,7 @@ async def get_briefing_alert_conditions(
         ) from e
 
 
+@db_endpoint
 async def finalize_briefing_delivery(
     user_id: str,
     condition_ids: list[str],
@@ -551,6 +562,7 @@ async def _stamp_last_briefing(
     )
 
 
+@db_endpoint
 async def get_alert_condition_source_graph_ids(
     user_id: str, condition_ids: list[str]
 ) -> list[str]:
@@ -572,6 +584,7 @@ async def get_alert_condition_source_graph_ids(
         raise DatabaseError(f"Failed to load alert source graphs: {e}") from e
 
 
+@db_endpoint
 async def alert_condition_sources_are_live(
     user_id: str,
     condition_ids: list[str],
@@ -585,6 +598,7 @@ async def alert_condition_sources_are_live(
     )
 
 
+@db_endpoint
 async def get_stale_alert_condition_ids(
     user_id: str,
     condition_ids: list[str],
@@ -641,6 +655,7 @@ async def get_stale_alert_condition_ids(
         raise DatabaseError(f"Failed to validate alert sources: {e}") from e
 
 
+@db_endpoint
 async def get_pending_alert_condition_scopes(
     user_id: str,
 ) -> list[NotificationScope]:
@@ -650,6 +665,7 @@ async def get_pending_alert_condition_scopes(
     )
 
 
+@db_endpoint
 async def get_briefing_alert_condition_scopes(
     user_id: str,
 ) -> list[NotificationScope]:
@@ -659,6 +675,7 @@ async def get_briefing_alert_condition_scopes(
     )
 
 
+@db_endpoint
 async def resolve_alert_conditions_for_scopes(
     user_id: str, scopes: list[NotificationScope]
 ) -> None:
@@ -679,6 +696,7 @@ async def resolve_alert_conditions_for_scopes(
         ) from e
 
 
+@db_endpoint
 async def resolve_alert_conditions_by_ids(
     user_id: str, condition_ids: list[str]
 ) -> None:

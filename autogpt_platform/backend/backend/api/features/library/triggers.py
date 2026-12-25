@@ -16,6 +16,7 @@ from typing import Any
 from backend.api.features.experts import experts_db
 from backend.api.features.orgs.db import resolve_member_tenancy
 from backend.data import tenancy
+from backend.data.db_endpoints import db_endpoint
 from backend.data.graph import get_graph
 from backend.data.integrations import Webhook, get_webhook
 from backend.data.keyed_writes import answering_a_resend
@@ -131,6 +132,7 @@ async def _resolve_private_expert_tenancy(
         raise MissingConfigError(_EXPERT_WORKSPACE_UNAVAILABLE) from e
 
 
+@db_endpoint
 async def setup_triggered_preset(
     *,
     user_id: str,
@@ -396,6 +398,7 @@ async def _setup_triggered_preset(
     return created
 
 
+@db_endpoint
 async def update_triggered_preset(
     *,
     user_id: str,
@@ -630,6 +633,7 @@ async def _prune_replaced(
         await _prune_dangling_webhook(user_id, replaced)
 
 
+@db_endpoint
 async def delete_preset_with_webhook_cleanup(
     *,
     user_id: str,

@@ -36,6 +36,7 @@ from backend.data.checked_calls import after_the_check
 from backend.data.credit_admin_lookup import search_history_keys, user_emails
 from backend.data.credit_history import get_credit_history
 from backend.data.db import query_raw_with_schema, transaction
+from backend.data.db_endpoints import db_endpoint
 from backend.data.db_errors import (
     UNIQUE_VIOLATION,
     database_out_of_reach,
@@ -3425,6 +3426,7 @@ def _is_stripe_reconcilable(user: AppUser) -> bool:
     )
 
 
+@db_endpoint
 async def reconcile_stripe_tier_for_user(user_id: str) -> bool:
     """Make Stripe the source of truth for a single reconcilable user's tier.
 
@@ -3644,6 +3646,7 @@ async def replaced_by_newer_plan(customer_id: str, subscription: dict) -> bool:
     return False
 
 
+@db_endpoint
 async def sync_subscription_from_stripe(
     stripe_subscription: dict, *, track_lifecycle: bool = True
 ) -> None:
@@ -4474,6 +4477,7 @@ SPEND_WINDOW_DAYS = 7
 MIN_SPEND_TRANSACTIONS = 3
 
 
+@db_endpoint
 async def get_recent_daily_spend(user_id: str, days: int = SPEND_WINDOW_DAYS) -> float:
     """Mean daily spend in credit-cents over the last `days`, or 0.0.
 

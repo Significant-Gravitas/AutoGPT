@@ -12,10 +12,12 @@ from backend.api.features.experts.experts_db import autopilot_mode_of, to_model
 from backend.api.features.experts.models import CheckedExpert
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.data.db import prisma
+from backend.data.db_endpoints import db_endpoint
 from backend.data.expert_access import team_expert_at_work_where
 from backend.util.exceptions import ExpertNotFoundError
 
 
+@db_endpoint
 async def check_team_expert(user_id: str, expert_id: str) -> CheckedExpert:
     """The team's expert, for a turn of *user_id*'s with it, and its place, which
     is the chat's.
@@ -32,6 +34,7 @@ async def check_team_expert(user_id: str, expert_id: str) -> CheckedExpert:
     )
 
 
+@db_endpoint
 async def team_expert_autopilot_mode(
     user_id: str, expert_id: str
 ) -> AutopilotMode | None:

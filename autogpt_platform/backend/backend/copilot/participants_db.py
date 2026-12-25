@@ -23,6 +23,7 @@ from prisma.types import (
 from pydantic import BaseModel
 
 from backend.data import db
+from backend.data.db_endpoints import db_endpoint
 
 # The most people one chat holds at once, its creator included.
 MAX_CHAT_PARTICIPANTS = 20
@@ -50,6 +51,7 @@ class ChatParticipant(BaseModel):
         )
 
 
+@db_endpoint
 async def is_chat_participant(session_id: str, user_id: str) -> bool:
     """Whether *user_id* is in the multiplayer chat *session_id* now."""
     row = await PrismaChatSessionParticipant.prisma().find_first(
@@ -58,6 +60,7 @@ async def is_chat_participant(session_id: str, user_id: str) -> bool:
     return row is not None
 
 
+@db_endpoint
 async def list_chat_participants(session_id: str) -> list[ChatParticipant]:
     """Everyone in the chat now: its creator first, then by when they joined."""
     rows = await PrismaChatSessionParticipant.prisma().find_many(

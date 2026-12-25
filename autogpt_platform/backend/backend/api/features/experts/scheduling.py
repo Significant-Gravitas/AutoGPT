@@ -24,6 +24,7 @@ from backend.api.features.experts.models import ExpertDetachPreview
 from backend.copilot import db as chat_db
 from backend.copilot.dream.registry import sync_expert_scope
 from backend.data.db_accessors import experts_db as expert_data
+from backend.data.db_endpoints import db_endpoint
 from backend.data.expert_access import owned_rows_where, owner_access_where
 from backend.data.expert_spend import (
     SpendWindow,
@@ -607,6 +608,7 @@ async def resume_expert_schedules(
     return True
 
 
+@db_endpoint
 async def enforce_expert_run_budget(
     user_id: str, expert_id: str, *, short_windows: bool = True
 ) -> None:

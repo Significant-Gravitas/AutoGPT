@@ -27,6 +27,7 @@ from prisma.models import CreditTransaction, User
 from pydantic import BaseModel
 
 from backend.data.credit import UserCredit
+from backend.data.db_endpoints import db_endpoint
 from backend.data.stripe_client import stripe_dict
 from backend.data.top_up_candidates import (
     GRACE_MINUTES,
@@ -89,6 +90,7 @@ class _Stop(BaseModel):
     inside: bool
 
 
+@db_endpoint
 async def run_top_up_reconciliation() -> None:
     """One run at the job's own budget, as the scheduler starts it."""
     await reconcile_paid_top_ups()

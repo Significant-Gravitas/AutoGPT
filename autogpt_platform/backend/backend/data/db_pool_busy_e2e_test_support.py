@@ -54,7 +54,7 @@ class SmallPoolDatabaseManager(DatabaseManager):
     creates a graph just after its transaction commits (``committed``)."""
 
     # A service serves the methods its own class names, so name the real ones.
-    create_graph_in_library = DatabaseManager.create_graph_in_library
+    create_graph_in_library = vars(DatabaseManager)["create_graph_in_library"]
 
     def __init__(self, steps: str) -> None:
         super().__init__()

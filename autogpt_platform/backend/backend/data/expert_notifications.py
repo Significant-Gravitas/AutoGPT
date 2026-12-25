@@ -7,7 +7,10 @@ is keyed by the person, so one teammate's switch never silences another's.
 from prisma.enums import ExpertNotificationScope
 from prisma.models import ExpertNotificationMute
 
+from backend.data.db_endpoints import db_endpoint
 
+
+@db_endpoint
 async def is_expert_muted(user_id: str, expert_id: str) -> bool:
     """Whether the person turned off notifications from this expert."""
     row = await ExpertNotificationMute.prisma().find_unique(
@@ -22,6 +25,7 @@ async def is_expert_muted(user_id: str, expert_id: str) -> bool:
     return row is not None
 
 
+@db_endpoint
 async def is_chat_muted(user_id: str, session_id: str) -> bool:
     """Whether the person turned off the expert this chat of theirs is with.
     A chat with Otto has no expert, so it always notifies."""
@@ -37,6 +41,7 @@ async def is_chat_muted(user_id: str, session_id: str) -> bool:
     return count > 0
 
 
+@db_endpoint
 async def is_graph_execution_muted(user_id: str, graph_exec_id: str) -> bool:
     """Whether the person turned off the expert a run of theirs was for."""
     count = await ExpertNotificationMute.prisma().count(

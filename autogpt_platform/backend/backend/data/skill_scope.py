@@ -2,6 +2,7 @@ from pydantic import BaseModel
 
 from backend.api.features.orgs.db import get_user_default_team
 from backend.data.db import prisma
+from backend.data.db_endpoints import db_endpoint
 from backend.data.expert_access import owner_access_where
 from backend.data.tenancy import has_live_resource_access
 from backend.util.exceptions import ExpertPrivateTenancyNotFoundError
@@ -12,6 +13,7 @@ class SkillRegistryScope(BaseModel):
     team_id: str | None
 
 
+@db_endpoint
 async def resolve_skill_registry_scope(
     user_id: str,
     expert_id: str | None = None,
