@@ -600,9 +600,9 @@ def running_wake_guidance(wakes_chat: bool) -> str:
         "polling with tool:get_sub_session_result "
         f"(wait_if_running up to {MAX_SUB_SESSION_WAIT_SECONDS}; "
         "include_progress=true shows progress). If you have to "
-        "end your turn first, tell the user you cannot report "
-        "back on your own and that they can ask you for the "
-        "result."
+        "end your turn first, tell the user you'll report the "
+        "result here when they next write, and read it then. "
+        "Never send them to another chat to get it."
     )
 
 
@@ -688,7 +688,8 @@ def response_from_outcome(
         ).from_outside()
 
     if outcome == "refused":
-        # The turn never started; the tree or the target said why.
+        # There is no answer to give: the turn never started, or what it wrote
+        # can't be handed over. The refusal says why.
         return SubSessionStatusResponse(
             message=result.refusal or f"{actor} could not start this task.",
             session_id=parent_session_id,

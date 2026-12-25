@@ -53,7 +53,6 @@ from backend.integrations.webhooks.graph_lifecycle_hooks import before_graph_act
 from backend.util.exceptions import InsufficientBalanceError
 from backend.util.models import MAX_PAGE
 from backend.util.settings import Settings
-from backend.util.timezone_utils import get_user_timezone_or_utc
 
 from .integrations import integrations_router
 from .tools import tools_router
@@ -206,7 +205,7 @@ async def _run_direct_block(
     # with the caller's identity and timezone.
     execution_context = ExecutionContext(
         user_id=auth.user_id,
-        user_timezone=get_user_timezone_or_utc(user_timezone),
+        user_timezone=user_timezone,
         organization_id=auth.organization_id,
         team_id=auth.team_id_restriction,
     )
@@ -282,7 +281,11 @@ async def create_graph(
         async with agent_graph_attachment_barrier(graph_model.id):
             # Validate BEFORE persisting so a credential issue can't leave the graph
             # and library agent half-saved.
-            graph_model = await before_graph_activate(graph_model, user_id=auth.user_id)
+            graph_model = await before_graph_activate(
+                graph_model,
+                user_id=auth.user_id,
+                organization_id=auth.organization_id,
+            )
 
             # Dual-write org/team tenancy to BOTH the graph and the library entry,
             # matching the internal create route. An org- or team-scoped API key must

@@ -3,6 +3,7 @@ import logging
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from time import monotonic
 from typing import (
     Annotated,
     Any,
@@ -50,6 +51,7 @@ from backend.util.background import spawn_background_task
 from backend.util.exceptions import (
     DatabaseError,
     ExpertNotFoundError,
+    NewChatUnavailableError,
     NotFoundError,
     RedisError,
 )
@@ -1238,6 +1240,29 @@ async def _get_session_from_cache(session_id: str) -> ChatSession | None:
         raise RedisError(f"Corrupted session data for {session_id}") from e
 
 
+# Each try for the lock waits up to two seconds (``_get_session_lock``).
+_SAVE_WAIT_TRIES = 5
+_SAVE_WAIT_SECONDS = 10
+
+
+async def get_saved_chat_session(session_id: str) -> ChatSession | None:
+    """A chat as the database has it, after a save that is under way. The cache can
+    hold rows whose save failed, and lacks those another pod is saving. Best effort:
+    a save that outlasts its lock, or Redis being down, isn't waited for. Whether the
+    caller may read the chat is theirs to check."""
+    started_at = monotonic()
+    for _ in range(_SAVE_WAIT_TRIES):
+        # Only waited for: a save must not wait for this read in turn.
+        async with _get_session_lock(session_id) as locked:
+            if locked:
+                break
+        # One try can take minutes on a Redis that is connected and doesn't answer.
+        # It isn't cancelled: a Redis call can swallow that.
+        if monotonic() - started_at >= _SAVE_WAIT_SECONDS:
+            break
+    return await _get_session_from_db(session_id)
+
+
 async def _get_session_from_db(session_id: str) -> ChatSession | None:
     """Get a chat session from the database, capped at MAX_LOADED_CHAT_MESSAGES.
 
@@ -1884,6 +1909,8 @@ async def create_chat_session(
     Raises:
         SessionIdConflictError: *session_id* names a chat another create
             made: another user's, or one with any other setting.
+        NewChatUnavailableError: If Redis is out of reach. Nothing was
+            created, so the create can be sent again.
         DatabaseError: If the database write fails. We fail fast to ensure
             callers never receive a non-persisted session that only exists
             in cache (which would be lost when the cache expires).
@@ -1930,6 +1957,9 @@ async def create_chat_session(
         # Domain error, not a persistence failure: the expert lost the
         # attribution race. Propagate so callers (scheduler skip path,
         # interactive 404) handle it as fail-closed, not as a 500.
+        raise
+    except NewChatUnavailableError:
+        # Says itself that asking again is safe, which a 503 passes on.
         raise
     except UniqueViolationError as e:
         # The insert was refused on the id: a chat this create would not

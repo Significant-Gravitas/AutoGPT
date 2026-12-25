@@ -4,12 +4,17 @@ PostHog is faked at the transport, so nothing here touches the network.
 """
 
 import datetime
+import io
 import json
+import os
 import pathlib
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 import urllib.error
+import urllib.parse
 from unittest import mock
 
 import yaml
@@ -21,7 +26,16 @@ REPO = SCRIPTS.parents[2]
 CI_WORKFLOW = SCRIPTS.parent / "platform-feature-flags-ci.yml"
 SNAPSHOT_WORKFLOW = SCRIPTS.parent / "platform-feature-flags-snapshot.yml"
 NOW = datetime.datetime(2026, 12, 7, 12, 0, tzinfo=datetime.timezone.utc)
-KEY = "phx_" + "k" * 40
+# What GitHub gives a job with id-token: write, to ask for its OIDC token.
+OIDC_URL = (
+    "https://pipelines.actions.githubusercontent.com/run1/idtoken/x?api-version=2.0"
+)
+OIDC_REQUEST_TOKEN = "r3qu3st" + "q" * 40
+OIDC_ENV = {
+    "ACTIONS_ID_TOKEN_REQUEST_URL": OIDC_URL,
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN": OIDC_REQUEST_TOKEN,
+}
+TOKEN_URL = "https://eu.posthog.com/oauth/token/"
 
 FLAG_FILE = "autogpt_platform/backend/backend/util/feature_flag/__init__.py"
 FRONTEND_FILE = "autogpt_platform/backend/backend/util/feature_flag/frontend.py"
@@ -99,17 +113,20 @@ class TempTree(unittest.TestCase):
         self.addCleanup(self._dir.cleanup)
         self.root = pathlib.Path(self._dir.name)
 
-    def check(self, snapshot: dict | None) -> Run:
+    def check(self, snapshot: dict | None, final: bool = True) -> Run:
+        """A check against *snapshot*: the final one by default, the answer
+        that counts; with final=False, the first look before a fresh read."""
         path = self.root / "snapshot.json"
         if snapshot is not None:
             path.write_text(json.dumps(snapshot), encoding="utf-8")
-        return Run(
-            {
-                "FLAG_CHECK_MODE": "check",
-                "FLAG_CHECK_ROOT": str(self.root),
-                "FLAG_SNAPSHOT_PATH": str(path),
-            }
-        )
+        env = {
+            "FLAG_CHECK_MODE": "check",
+            "FLAG_CHECK_ROOT": str(self.root),
+            "FLAG_SNAPSHOT_PATH": str(path),
+        }
+        if final:
+            env["FLAG_CHECK_FINAL"] = "1"
+        return Run(env)
 
 
 class TestTheRealRepository(unittest.TestCase):
@@ -414,8 +431,8 @@ class TestCheck(TempTree):
                 "State: default off or a payload flag -> disabled, 0% rollout, no payload. "
                 "Default on -> enabled, 100%, saved in one step.",
                 "No PostHog access? Ask a maintainer on the PR. Not your flag? It was removed from PostHog; tell the team.",
-                "The snapshot refreshes on every push to dev and every 30 minutes; a maintainer can run "
-                '"AutoGPT Platform - PostHog Flag Snapshot". Then re-run this check.',
+                "This check asked PostHog for a fresh read before failing, at most once every "
+                "10 minutes. Created the flag just now? Re-run this check in 10 minutes.",
                 "See docs/engineering/feature-flags.md#adding-a-flag",
                 "PostHog flags the code doesn't declare: Prod 0, Dev 0. Not a failure; the flag audit decides what to retire.",
             ],
@@ -457,13 +474,15 @@ class TestCheck(TempTree):
         )
 
     def test_an_unusable_snapshot_warns_and_passes(self):
-        stale = snapshot_doc(set(), set(), read_at=NOW - datetime.timedelta(hours=25))
+        stale = snapshot_doc(set(), set(), read_at=NOW - datetime.timedelta(hours=49))
+        ahead = snapshot_doc(set(), set(), read_at=NOW + datetime.timedelta(minutes=6))
         wrong_version = dict(snapshot_doc(set(), set()), version=2)
         not_digests = snapshot_doc(set(), set())
         not_digests["projects"]["prod"]["defined"] = ["a-flag"]
         cases = {
             "missing": (None, "No PostHog flag snapshot was found"),
-            "stale": (stale, "more than 24 hours old"),
+            "stale": (stale, "more than 48 hours old"),
+            "dated ahead": (ahead, "dated in the future"),
             "wrong version": (wrong_version, "unreadable"),
             "keys, not digests": (not_digests, "unreadable"),
             "no dev project": (
@@ -490,6 +509,7 @@ class TestCheck(TempTree):
         run = Run(
             {
                 "FLAG_CHECK_MODE": "check",
+                "FLAG_CHECK_FINAL": "1",
                 "FLAG_CHECK_ROOT": str(self.root),
                 "FLAG_SNAPSHOT_PATH": str(self.root / "snapshot.json"),
             }
@@ -509,20 +529,131 @@ class TestCheck(TempTree):
             run.lines,
         )
 
+    def test_a_first_look_asks_for_a_fresh_read_when_a_flag_is_missing(self):
+        for name, document in {
+            "missing": snapshot_doc(self.all_keys - {"b-flag"}, self.all_keys),
+            "not local": snapshot_doc(
+                self.all_keys, self.all_keys, not_local={"dev": {"a-flag"}}
+            ),
+        }.items():
+            with self.subTest(name):
+                run = self.check(document, final=False)
+
+                self.assertEqual(run.code, ffc.ASK_FOR_A_FRESH_READ)
+                self.assertEqual(
+                    run.lines,
+                    [
+                        "The newest snapshot doesn't hold 1 declared flags in a form the "
+                        "backend can use, so PostHog is asked for a fresh read before "
+                        "this check decides."
+                    ],
+                )
+
+    def test_a_first_look_without_a_usable_snapshot_warns_and_passes(self):
+        # Asking would only wait on a read that may write nothing, as before
+        # PostHog trusts the snapshot job, so there is nothing to ask for.
+        stale = snapshot_doc(
+            self.all_keys, self.all_keys, read_at=NOW - datetime.timedelta(hours=49)
+        )
+        for name, document in {"none": None, "stale": stale}.items():
+            with self.subTest(name):
+                (self.root / "snapshot.json").unlink(missing_ok=True)
+                run = self.check(document, final=False)
+
+                self.assertEqual(run.code, 0)
+                self.assertTrue(run.lines[-1].startswith("::warning::"), run.lines)
+
+    def test_a_snapshot_a_day_and_a_half_old_still_counts(self):
+        # Daily reads leave a snapshot up to a day old, more when one is late.
+        older = snapshot_doc(
+            self.all_keys, self.all_keys, read_at=NOW - datetime.timedelta(hours=36)
+        )
+
+        run = self.check(older)
+
+        self.assertEqual(run.code, 0)
+        self.assertIn(
+            "PostHog defines all 4 flags the code declares, in Prod and Dev.", run.lines
+        )
+
+    def test_a_first_look_that_settles_it_is_the_answer(self):
+        run = self.check(snapshot_doc(self.all_keys, self.all_keys), final=False)
+
+        self.assertEqual(run.code, 0)
+        self.assertIn(
+            "PostHog defines all 4 flags the code declares, in Prod and Dev.", run.lines
+        )
+
+    def test_errors_in_the_code_fail_at_once_whatever_the_snapshot(self):
+        # A fresh read can't fix them, so the first look is the answer.
+        small_tree(self.root, flag_body='A = "a-flag"\n    B = make_key()\n')
+
+        run = self.check(snapshot_doc(set(), set()), final=False)
+
+        self.assertEqual(run.code, 1)
+        self.assertIn(
+            f"::error file={FLAG_FILE},line=5::Can't read the key of Flag.B; write it as a string.",
+            run.lines,
+        )
+        self.assertIn(
+            f"::error file={FLAG_FILE},line=4::PostHog does not define a-flag (Flag.A) in Prod (117338) and Dev (281733).",
+            run.lines,
+        )
+
     def test_an_unknown_mode_fails(self):
         self.assertEqual(Run({"FLAG_CHECK_MODE": "nope"}).code, 2)
 
 
 class FakePostHog:
-    """Answers the flag list from pages per project, recording each request."""
+    """Answers the flag list from pages per project, recording each request.
 
-    def __init__(self, pages: dict[int, list[dict]], status: int = 200):
+    It also plays GitHub's OIDC issuer, which hands out a new token per
+    request, and PostHog's token exchange, which trades each for a token
+    that reads only the project it was traded for. *api* answers the flag
+    list instead of the pages.
+    """
+
+    def __init__(
+        self,
+        pages: dict[int, list[dict]],
+        status: int = 200,
+        exchange: list | None = None,
+        api=None,
+    ):
         self.pages = pages
         self.status = status
+        # Answers to give the exchange first; None lets that trade go through.
+        self.exchange = list(exchange or [])
+        self.api = api
         self.requests: list[tuple[str, dict]] = []
+        self.oidc_tokens: list[str] = []
+        self.trades: list[dict] = []
+        self.tokens: dict[str, int] = {}  # access token -> its project
 
-    def __call__(self, url, headers):
+    def __call__(self, url, headers, body=None):
+        if url.startswith(OIDC_URL):
+            assert body is None
+            assert headers["Authorization"] == f"Bearer {OIDC_REQUEST_TOKEN}"
+            token = f"0idc{len(self.oidc_tokens) + 1}." + "j" * 40
+            self.oidc_tokens.append(token)
+            return ffc.Response(200, json.dumps({"value": token}).encode())
+        if url == TOKEN_URL:
+            form = dict(urllib.parse.parse_qsl(body.decode()))
+            self.trades.append(form)
+            answer = self.exchange.pop(0) if self.exchange else None
+            if answer is not None:
+                return answer
+            token = f"phA{len(self.tokens) + 1}_" + "a" * 40
+            self.tokens[token] = int(form["resource"].rsplit("/", 1)[1])
+            return ffc.Response(200, json.dumps({"access_token": token}).encode())
+        assert body is None
         self.requests.append((url, dict(headers)))
+        project = int(re.search(r"/api/projects/(\d+)/", url).group(1))
+        given = headers.get("Authorization", "").removeprefix("Bearer ")
+        if self.tokens.get(given) != project:
+            return ffc.Response(401, b"")
+        if self.api is not None:
+            return self.api(url, headers)
         if self.status != 200:
             return ffc.Response(
                 self.status, b'{"detail": "secret detail from posthog"}'
@@ -537,6 +668,20 @@ class FakePostHog:
             index += 1
         page = pages[index] if index < len(pages) else {"results": [], "next": None}
         return ffc.Response(200, json.dumps(page).encode())
+
+
+def untrusted(code: str) -> "ffc.Response":
+    """PostHog's refusal when no trusted workload matches the job."""
+    return ffc.Response(
+        400,
+        json.dumps(
+            {
+                "error": "invalid_grant",
+                "error_code": code,
+                "error_description": "claims of someone@example.com",
+            }
+        ).encode(),
+    )
 
 
 def flag(key: str, **extra) -> dict:
@@ -574,7 +719,7 @@ class TestSnapshot(unittest.TestCase):
         self.env = {
             "FLAG_CHECK_MODE": "snapshot",
             "FLAG_SNAPSHOT_PATH": str(self.path),
-            "POSTHOG_FLAG_CHECK_READ_KEY": KEY,
+            **OIDC_ENV,
             "GITHUB_OUTPUT": str(self.output),
         }
         self.posthog = FakePostHog(
@@ -618,7 +763,7 @@ class TestSnapshot(unittest.TestCase):
         )
         self.assertEqual(self.output.read_text(encoding="utf-8"), "written=true\n")
 
-    def test_every_request_goes_to_posthog_by_offset_with_the_key(self):
+    def test_each_project_is_read_by_offset_with_a_token_traded_for_it(self):
         Run(self.env, transport=self.posthog)
 
         self.assertEqual(
@@ -629,78 +774,258 @@ class TestSnapshot(unittest.TestCase):
                 "https://eu.posthog.com/api/projects/281733/feature_flags/?limit=200&offset=0",
             ],
         )
-        self.assertTrue(
-            all(
-                headers["Authorization"] == f"Bearer {KEY}"
-                for _, headers in self.posthog.requests
-            )
+        # One trade per project, each with a fresh OIDC token whose audience
+        # is PostHog; FakePostHog refuses a token on the other project.
+        self.assertEqual(
+            self.posthog.trades,
+            [
+                {
+                    "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+                    "subject_token_type": "urn:ietf:params:oauth:token-type:id_token",
+                    "subject_token": self.posthog.oidc_tokens[0],
+                    "resource": "https://eu.posthog.com/api/projects/117338",
+                },
+                {
+                    "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+                    "subject_token_type": "urn:ietf:params:oauth:token-type:id_token",
+                    "subject_token": self.posthog.oidc_tokens[1],
+                    "resource": "https://eu.posthog.com/api/projects/281733",
+                },
+            ],
+        )
+
+    def test_the_oidc_token_is_asked_for_with_posthog_as_its_audience(self):
+        asked = []
+
+        def transport(url, headers, body=None):
+            if url.startswith(OIDC_URL):
+                asked.append(url)
+            return self.posthog(url, headers, body)
+
+        Run(self.env, transport=transport)
+
+        self.assertEqual(
+            asked, [OIDC_URL + "&audience=https%3A%2F%2Feu.posthog.com"] * 2
         )
 
     def test_nothing_posthog_returns_reaches_the_file_or_the_log(self):
         run = Run(self.env, transport=self.posthog)
         written = self.path.read_text(encoding="utf-8")
+        log = "\n".join(
+            line for line in run.lines if not line.startswith("::add-mask::")
+        )
 
-        for text in (written, run.text):
+        for text in (written, log):
             self.assertNotIn("@", text)
             self.assertNotIn("SECRETVALUE", text)
             self.assertNotIn("Some", text)
-            self.assertNotIn(KEY, text)
+            for token in [*self.posthog.oidc_tokens, *self.posthog.tokens]:
+                self.assertNotIn(token, text)
             for key in ("a-flag", "b-flag", "c-flag", "d-flag"):
                 self.assertNotIn(key, text)
         self.assertEqual(
-            run.lines,
+            log.splitlines(),
             [
                 "Prod: 4 flags defined, 3 outside local evaluation.",
                 "Dev: 1 flags defined, 0 outside local evaluation.",
                 "Snapshot written.",
             ],
         )
+        # Each token is masked as it arrives, before it is used.
+        prod, dev = list(self.posthog.tokens)
+        self.assertEqual(
+            [line for line in run.lines if line.startswith("::")],
+            [
+                f"::add-mask::{self.posthog.oidc_tokens[0]}",
+                f"::add-mask::{prod}",
+                f"::add-mask::{self.posthog.oidc_tokens[1]}",
+                f"::add-mask::{dev}",
+            ],
+        )
 
     def test_a_refusal_logs_only_its_status(self):
-        run = Run(self.env, transport=FakePostHog({}, status=401))
+        run = Run(self.env, transport=FakePostHog({}, status=403))
 
         self.assertEqual(run.code, 1)
         self.assertEqual(
-            run.lines, ["::error::PostHog answered 401 for the Prod flag list."]
+            [line for line in run.lines if not line.startswith("::add-mask::")],
+            ["::error::PostHog answered 403 for the Prod flag list."],
         )
         self.assertFalse(self.path.exists())
         self.assertFalse(self.output.exists())
 
     def test_an_unexpected_body_fails_without_details(self):
-        def transport(url, headers):
+        def api(url, headers):
             return ffc.Response(200, b'{"results": [{"name": "someone@example.com"}]}')
 
-        run = Run(self.env, transport=transport)
+        run = Run(self.env, transport=FakePostHog({}, api=api))
 
         self.assertEqual(run.code, 1)
         self.assertEqual(
-            run.lines,
+            [line for line in run.lines if not line.startswith("::add-mask::")],
             ["::error::PostHog's Prod flag list held an entry without a key."],
         )
 
     def test_a_list_that_never_ends_stops(self):
-        def transport(url, headers):
+        def api(url, headers):
             return ffc.Response(
                 200, json.dumps({"results": [flag("x")], "next": "more"}).encode()
             )
+
+        run = Run(self.env, transport=FakePostHog({}, api=api))
+
+        self.assertEqual(run.code, 1)
+        self.assertEqual(
+            [line for line in run.lines if not line.startswith("::add-mask::")],
+            ["::error::PostHog's Prod flag list had more than 50 pages."],
+        )
+
+    def test_until_posthog_trusts_the_job_it_writes_nothing_and_passes(self):
+        for code in ("workload_no_matching_policy", "workload_policy_request_pending"):
+            with self.subTest(code):
+                posthog = FakePostHog({}, exchange=[untrusted(code), untrusted(code)])
+
+                run = Run(self.env, transport=posthog)
+
+                self.assertEqual(run.code, 0)
+                self.assertEqual(posthog.requests, [])
+                self.assertFalse(self.path.exists())
+                self.assertFalse(self.output.exists())
+                self.assertEqual(
+                    [line for line in run.lines if not line.startswith("::add-mask::")],
+                    [
+                        f"::warning::PostHog doesn't trust this job for the Prod project ({code}): "
+                        "add a trusted workload to project 117338 for "
+                        "Significant-Gravitas/AutoGPT in the feature-flag-check environment.",
+                        f"::warning::PostHog doesn't trust this job for the Dev project ({code}): "
+                        "add a trusted workload to project 281733 for "
+                        "Significant-Gravitas/AutoGPT in the feature-flag-check environment.",
+                        "No snapshot was written.",
+                    ],
+                )
+                self.assertNotIn("someone@example.com", run.text)
+
+    def test_trust_in_one_project_only_fails_before_reading_either(self):
+        for refused, trusted in (("Prod", "Dev (281733)"), ("Dev", "Prod (117338)")):
+            with self.subTest(refused=refused):
+                answers = [untrusted("workload_no_matching_policy")]
+                if refused == "Dev":
+                    answers.insert(0, None)  # Prod's trade goes through
+                posthog = FakePostHog({}, exchange=answers)
+
+                run = Run(self.env, transport=posthog)
+
+                self.assertEqual(run.code, 1)
+                # Neither project is read: a snapshot of one would pass for both.
+                self.assertEqual(posthog.requests, [])
+                self.assertFalse(self.path.exists())
+                errors = [line for line in run.lines if line.startswith("::error::")]
+                self.assertEqual(len(errors), 2)
+                self.assertIn(f"for the {refused} project", errors[0])
+                self.assertEqual(
+                    errors[1],
+                    f"::error::PostHog trusts this job for {trusted} only, so no "
+                    "snapshot was written: trust it in both projects, or in neither.",
+                )
+
+    def test_a_refusal_of_the_trade_keeps_only_a_code_of_the_expected_form(self):
+        for answer, expected in (
+            (
+                {
+                    "error_code": "workload_audience_mismatch",
+                    "expected": "x@example.com",
+                },
+                "::error::PostHog refused the job's OIDC token for the Prod project "
+                "(workload_audience_mismatch).",
+            ),
+            (
+                {"error_code": "workload_<b>someone@example.com</b>"},
+                "::error::PostHog answered 400 to the Prod token exchange.",
+            ),
+            ([1, 2], "::error::PostHog answered 400 to the Prod token exchange."),
+        ):
+            with self.subTest(expected=expected):
+                posthog = FakePostHog(
+                    {}, exchange=[ffc.Response(400, json.dumps(answer).encode())]
+                )
+
+                run = Run(self.env, transport=posthog)
+
+                self.assertEqual(run.code, 1)
+                self.assertEqual(run.lines[1:], [expected])
+                self.assertNotIn("example.com", run.text)
+
+    def test_without_the_id_token_permission_it_fails_and_says_why(self):
+        without = {
+            name: value for name, value in self.env.items() if name not in OIDC_ENV
+        }
+        for env in (
+            without,
+            dict(without, ACTIONS_ID_TOKEN_REQUEST_URL=OIDC_URL),
+            # The request token is never sent over plain HTTP.
+            dict(
+                self.env,
+                ACTIONS_ID_TOKEN_REQUEST_URL=OIDC_URL.replace("https:", "http:"),
+            ),
+        ):
+            with self.subTest(sorted(env)):
+                posthog = FakePostHog({})
+
+                run = Run(env, transport=posthog)
+
+                self.assertEqual(run.code, 1)
+                self.assertEqual(posthog.oidc_tokens, [])
+                self.assertEqual(
+                    run.lines,
+                    [
+                        "::error::The job can't ask GitHub for an OIDC token: it needs the "
+                        "id-token: write permission."
+                    ],
+                )
+
+    def test_a_github_refusal_names_only_its_status(self):
+        def transport(url, headers, body=None):
+            if url.startswith(OIDC_URL):
+                return ffc.Response(500, b"")
+            return self.posthog(url, headers, body)
 
         run = Run(self.env, transport=transport)
 
         self.assertEqual(run.code, 1)
         self.assertEqual(
-            run.lines, ["::error::PostHog's Prod flag list had more than 50 pages."]
+            run.lines, ["::error::GitHub answered 500 to the OIDC token request."]
         )
 
-    def test_without_the_key_it_writes_nothing_and_passes(self):
-        env = dict(self.env, POSTHOG_FLAG_CHECK_READ_KEY="")
+    def test_a_token_that_isnt_one_line_is_neither_masked_nor_used(self):
+        oidc = "0idc." + "j" * 40 + "\nsecond line"
+        access = "phA_" + "a" * 40 + "\nsecond line"
+        for where, expected in (
+            ("oidc", "::error::GitHub's OIDC token answer held no usable token."),
+            (
+                "exchange",
+                "::error::PostHog's token exchange for the Prod project held no "
+                "usable token.",
+            ),
+        ):
+            with self.subTest(where):
+                posthog = FakePostHog(
+                    {},
+                    exchange=[
+                        ffc.Response(200, json.dumps({"access_token": access}).encode())
+                    ],
+                )
 
-        run = Run(env, transport=self.posthog)
+                def transport(url, headers, body=None):
+                    if where == "oidc" and url.startswith(OIDC_URL):
+                        return ffc.Response(200, json.dumps({"value": oidc}).encode())
+                    return posthog(url, headers, body)
 
-        self.assertEqual(run.code, 0)
-        self.assertEqual(self.posthog.requests, [])
-        self.assertFalse(self.path.exists())
-        self.assertFalse(self.output.exists())
-        self.assertTrue(run.lines[0].startswith("::notice::"))
+                run = Run(self.env, transport=transport)
+
+                self.assertEqual(run.code, 1)
+                self.assertEqual(run.lines[-1], expected)
+                self.assertNotIn("second line", run.text)
+                self.assertEqual(posthog.requests, [])
 
     def test_a_snapshot_it_writes_is_one_check_reads(self):
         Run(self.env, transport=self.posthog)
@@ -712,24 +1037,41 @@ class TestSnapshot(unittest.TestCase):
 
 class TestTransport(unittest.TestCase):
     def test_a_failed_request_names_nothing(self):
-        url = f"https://eu.posthog.com/api/projects/1/feature_flags/?token={KEY}"
+        secret = "phA_" + "s" * 40
+        url = f"https://eu.posthog.com/api/projects/1/feature_flags/?token={secret}"
         opener = mock.Mock()
         opener.open.side_effect = urllib.error.URLError(f"failed to reach {url}")
         with mock.patch.object(ffc.urllib.request, "build_opener", return_value=opener):
             with self.assertRaises(ffc.SnapshotError) as raised:
-                ffc.urllib_transport(url, {"Authorization": f"Bearer {KEY}"})
+                ffc.urllib_transport(url, {"Authorization": f"Bearer {secret}"})
 
         self.assertEqual(str(raised.exception), "Could not reach PostHog.")
 
-    def test_an_http_error_keeps_only_its_status(self):
+    def test_a_flag_list_error_keeps_only_its_status(self):
         opener = mock.Mock()
         opener.open.side_effect = urllib.error.HTTPError(
-            "https://x", 403, "Forbidden", {}, None
+            "https://x", 403, "Forbidden", {}, io.BytesIO(b'{"detail": "x"}')
         )
         with mock.patch.object(ffc.urllib.request, "build_opener", return_value=opener):
             response = ffc.urllib_transport("https://eu.posthog.com/x", {})
 
         self.assertEqual((response.status, response.body), (403, b""))
+        self.assertEqual(opener.open.call_args.args[0].get_method(), "GET")
+
+    def test_a_token_exchange_error_keeps_its_body_for_the_error_code(self):
+        refusal = b'{"error_code": "workload_no_matching_policy"}'
+        opener = mock.Mock()
+        opener.open.side_effect = urllib.error.HTTPError(
+            "https://x", 400, "Bad Request", {}, io.BytesIO(refusal)
+        )
+        with mock.patch.object(ffc.urllib.request, "build_opener", return_value=opener):
+            response = ffc.urllib_transport(TOKEN_URL, {}, b"grant_type=x")
+
+        self.assertEqual((response.status, response.body), (400, refusal))
+        request = opener.open.call_args.args[0]
+        self.assertEqual(
+            (request.get_method(), request.data), ("POST", b"grant_type=x")
+        )
 
     def test_a_redirect_is_refused(self):
         handler = ffc._NoRedirects()
@@ -779,6 +1121,19 @@ def load(path: pathlib.Path) -> dict:
 PINNED = re.compile(r"^[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}$")
 
 
+CHECK_SCRIPT = SCRIPTS / "flag_snapshot_check.sh"
+RUN_CHECK_SCRIPT = "bash .github/workflows/scripts/flag_snapshot_check.sh"
+
+
+def script_text() -> str:
+    return CHECK_SCRIPT.read_text(encoding="utf-8")
+
+
+def step_running(job: dict, command: str) -> dict:
+    (step,) = [step for step in job["steps"] if step.get("run") == command]
+    return step
+
+
 class TestWorkflows(unittest.TestCase):
     def test_the_pull_request_check_holds_no_secret(self):
         text = CI_WORKFLOW.read_text(encoding="utf-8")
@@ -788,26 +1143,27 @@ class TestWorkflows(unittest.TestCase):
         self.assertNotIn("secrets.", text)
         self.assertEqual(set(workflow["on"]), {"pull_request", "merge_group"})
         self.assertEqual(workflow["permissions"], {})
-        self.assertEqual(job["permissions"], {"contents": "read", "actions": "read"})
+        # Write, to ask the snapshot workflow for a fresh read; a pull request
+        # from a fork gets a read-only token whatever this says.
+        self.assertEqual(job["permissions"], {"contents": "read", "actions": "write"})
         self.assertNotIn("environment", job)
-        check = next(
-            step
-            for step in job["steps"]
-            if step.get("env", {}).get("FLAG_CHECK_MODE") == "check"
-        )
-        self.assertEqual(
-            check["run"], "python3 -I .github/workflows/scripts/feature_flag_check.py"
+        step = step_running(job, RUN_CHECK_SCRIPT)
+        self.assertEqual(step["env"], {"GH_TOKEN": "${{ github.token }}"})
+        self.assertIn(
+            ".github/workflows/scripts/flag_snapshot_check.sh",
+            workflow["on"]["pull_request"]["paths"],
         )
 
     def test_it_only_trusts_snapshots_from_dev_or_master(self):
-        text = CI_WORKFLOW.read_text(encoding="utf-8")
+        text = script_text()
 
         self.assertIn('.headBranch == "dev" or .headBranch == "master"', text)
         self.assertIn(
             '.event == "push" or .event == "schedule" or .event == "workflow_dispatch"',
             text,
         )
-        self.assertIn("--workflow platform-feature-flags-snapshot.yml", text)
+        self.assertIn('readonly workflow="platform-feature-flags-snapshot.yml"', text)
+        self.assertIn('--workflow "$workflow"', text)
         self.assertIn("--name posthog-flag-keys", text)
 
     def test_the_snapshot_runs_only_on_trusted_events(self):
@@ -816,30 +1172,119 @@ class TestWorkflows(unittest.TestCase):
         self.assertEqual(workflow["name"], ffc.SNAPSHOT_WORKFLOW)
         self.assertEqual(set(workflow["on"]), {"push", "schedule", "workflow_dispatch"})
         self.assertEqual(workflow["on"]["push"]["branches"], ["master", "dev"])
-        self.assertEqual(workflow["on"]["schedule"], [{"cron": "*/30 * * * *"}])
+        # Once a day; every other read is asked for by hand or by a check.
+        self.assertEqual(workflow["on"]["schedule"], [{"cron": "17 6 * * *"}])
         self.assertEqual(workflow["permissions"], {})
 
-    def test_only_the_snapshot_step_holds_the_key(self):
-        workflow = load(SNAPSHOT_WORKFLOW)
-        snapshot, drift = workflow["jobs"]["snapshot"], workflow["jobs"]["drift"]
-        holders = [step for step in snapshot["steps"] if "secrets." in json.dumps(step)]
+    def test_a_push_never_cancels_a_read(self):
+        concurrency = load(SNAPSHOT_WORKFLOW)["concurrency"]
 
-        self.assertEqual(snapshot["environment"], "feature-flag-check")
+        # One group per event as well as per branch. A push replaces an older
+        # push; reads asked for by checks queue rather than cancel each other.
+        self.assertEqual(
+            concurrency["group"],
+            "${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}",
+        )
+        self.assertEqual(
+            concurrency["cancel-in-progress"], "${{ github.event_name == 'push' }}"
+        )
+
+    def test_only_the_snapshot_job_can_get_a_posthog_token(self):
+        text = SNAPSHOT_WORKFLOW.read_text(encoding="utf-8")
+        jobs = load(SNAPSHOT_WORKFLOW)["jobs"]
+        snapshot, drift, push_check = (
+            jobs["snapshot"],
+            jobs["drift"],
+            jobs["push-check"],
+        )
+
+        # No key anywhere: PostHog trusts the job in its environment instead.
+        self.assertNotIn("secrets.", text)
+        self.assertEqual(snapshot["environment"], ffc.SNAPSHOT_ENVIRONMENT)
         self.assertIn(
             "github.repository == 'Significant-Gravitas/AutoGPT'", snapshot["if"]
         )
         self.assertIn("refs/heads/dev", snapshot["if"])
         self.assertIn("refs/heads/master", snapshot["if"])
-        self.assertEqual(snapshot["permissions"], {"contents": "read"})
-        self.assertEqual(len(holders), 1)
         self.assertEqual(
-            holders[0]["env"]["POSTHOG_FLAG_CHECK_READ_KEY"],
-            "${{ secrets.POSTHOG_FLAG_CHECK_READ_KEY }}",
+            snapshot["permissions"], {"contents": "read", "id-token": "write"}
         )
-        self.assertEqual(holders[0]["env"]["FLAG_CHECK_MODE"], "snapshot")
-        self.assertEqual(snapshot["steps"].index(holders[0]), 1)
-        self.assertNotIn("secrets.", json.dumps(drift))
+        self.assertEqual(drift["permissions"], {"contents": "read"})
         self.assertNotIn("environment", drift)
+        self.assertEqual(
+            push_check["permissions"], {"contents": "read", "actions": "write"}
+        )
+        self.assertNotIn("environment", push_check)
+
+    def test_a_push_reads_nothing_and_checks_like_a_pull_request(self):
+        jobs = load(SNAPSHOT_WORKFLOW)["jobs"]
+        snapshot, push_check = jobs["snapshot"], jobs["push-check"]
+        (pr_check,) = load(CI_WORKFLOW)["jobs"].values()
+
+        self.assertIn("github.event_name != 'push'", snapshot["if"])
+        self.assertIn("github.event_name == 'push'", push_check["if"])
+        step = step_running(push_check, RUN_CHECK_SCRIPT)
+        self.assertEqual(step["env"], step_running(pr_check, RUN_CHECK_SCRIPT)["env"])
+
+    def test_a_fresh_read_is_published_and_checked_on_its_own(self):
+        jobs = load(SNAPSHOT_WORKFLOW)["jobs"]
+        snapshot, drift = jobs["snapshot"], jobs["drift"]
+        publish = next(
+            step
+            for step in snapshot["steps"]
+            if step.get("uses", "").startswith("actions/upload-artifact@")
+        )
+        download = next(
+            step
+            for step in drift["steps"]
+            if step.get("uses", "").startswith("actions/download-artifact@")
+        )
+        check = next(
+            step
+            for step in drift["steps"]
+            if step.get("env", {}).get("FLAG_CHECK_MODE") == "check"
+        )
+
+        self.assertEqual(publish["with"]["name"], "posthog-flag-keys")
+        self.assertIs(publish["with"]["overwrite"], True)
+        self.assertEqual(download["with"]["name"], "posthog-flag-keys")
+        self.assertEqual(drift["needs"], "snapshot")
+        # PostHog was just read, so there is nothing fresher to ask for.
+        self.assertEqual(check["env"]["FLAG_CHECK_FINAL"], "1")
+
+    def test_each_try_downloads_into_a_folder_of_its_own(self):
+        # gh never overwrites a file, so half a download from one try would
+        # make the next fail; only the snapshot chosen is moved into place.
+        text = script_text()
+
+        self.assertIn('attempt="$RUNNER_TEMP/flag-snapshot-$lookup-from-$run_id"', text)
+        self.assertIn('--name posthog-flag-keys --dir "$attempt"', text)
+        self.assertIn('mv -f "$best/posthog-flag-keys.json" "$snapshot_dir/"', text)
+
+    def test_every_page_of_the_artifact_list_is_read(self):
+        # Same-name uploads from runs that don't count can't fill the first
+        # page and push an eligible snapshot out of sight.
+        self.assertIn(
+            'gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts'
+            '?name=posthog-flag-keys&per_page=100"',
+            script_text(),
+        )
+
+    def test_the_run_list_reaches_past_any_burst_of_pushes(self):
+        # The run that published the newest read must still be in the list.
+        # A read happens at least once a day, so 200 runs is plenty.
+        (limit,) = re.findall(r"--status completed --limit (\d+)", script_text())
+
+        self.assertGreaterEqual(int(limit), 100)
+
+    def test_a_fresh_read_is_asked_for_on_dev_at_most_every_10_minutes(self):
+        text = script_text()
+
+        self.assertIn(
+            'gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref dev', text
+        )
+        self.assertIn("since=$((now - 600))", text)
+        self.assertIn("FLAG_CHECK_FINAL=1 check_flags", text)
 
     def test_every_action_is_pinned_and_checkout_keeps_no_token(self):
         for path in (CI_WORKFLOW, SNAPSHOT_WORKFLOW):
@@ -851,6 +1296,531 @@ class TestWorkflows(unittest.TestCase):
                         self.assertRegex(step["uses"], PINNED)
                         if step["uses"].startswith("actions/checkout@"):
                             self.assertIs(step["with"]["persist-credentials"], False)
+
+
+def at(minute: int) -> str:
+    return f"2026-12-24T12:{minute:02d}:00Z"
+
+
+def snapshot_run(run_id: int, branch: str, event: str, started: str) -> dict:
+    """A run as `gh run list --json databaseId,headBranch,event,startedAt`
+    gives it. GitHub moves startedAt to the start of a re-run."""
+    return {
+        "databaseId": run_id,
+        "headBranch": branch,
+        "event": event,
+        "startedAt": started,
+    }
+
+
+def snapshot_artifact(run_id: int, created: str = at(0), expired: bool = False) -> dict:
+    """A posthog-flag-keys artifact as GitHub's artifact list gives it."""
+    return {
+        "name": "posthog-flag-keys",
+        "created_at": created,
+        "expired": expired,
+        "workflow_run": {"id": run_id, "head_branch": "dev"},
+    }
+
+
+@unittest.skipUnless(shutil.which("jq"), "needs jq, which GitHub's runners have")
+class TestSnapshotDiscovery(unittest.TestCase):
+    """The check script's own jq programs, run on made-up GitHub answers.
+    gh's --jq is gojq; the programs use only what both implement."""
+
+    def setUp(self):
+        text = script_text()
+        self.runs_filter = re.search(
+            r"--json databaseId,headBranch,event,startedAt \\\n\s*--jq '([^']*)'", text
+        ).group(1)
+        self.artifacts_filter = re.search(
+            r"per_page=100\" \\\n\s*--jq '([^']*)'", text
+        ).group(1)
+        self.pick, self.fallback = re.findall(
+            r"""jq -rn --argjson started "\$eligible" '([^']*)'""", text
+        )
+
+    def jq(self, program: str, data: str, *options: str) -> str:
+        return subprocess.run(
+            ["jq", *options, program],
+            input=data,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        ).stdout
+
+    def started(self, runs: list) -> str:
+        return self.jq(self.runs_filter, json.dumps(runs), "-c").strip()
+
+    def candidates(self, runs: list, artifacts: list) -> list[int]:
+        """The runs whose snapshots the script downloads to compare, in order."""
+        listed = self.jq(
+            self.artifacts_filter, json.dumps({"artifacts": artifacts}), "-c"
+        )
+        picked = self.jq(
+            self.pick, listed, "-rn", "--argjson", "started", self.started(runs)
+        )
+        return [int(line) for line in picked.split()]
+
+    def test_only_runs_on_dev_or_master_by_a_push_the_schedule_or_by_hand_count(self):
+        runs = [
+            snapshot_run(1, "dev", "push", at(1)),
+            snapshot_run(2, "dev", "pull_request", at(2)),  # a fork's dev
+            snapshot_run(3, "master", "schedule", at(3)),
+            snapshot_run(4, "feature", "push", at(4)),
+            snapshot_run(5, "master", "workflow_dispatch", at(5)),
+        ]
+
+        self.assertEqual(
+            json.loads(self.started(runs)), {"1": at(1), "3": at(3), "5": at(5)}
+        )
+
+    def test_unexpired_uploads_of_eligible_runs_newest_first(self):
+        runs = [snapshot_run(n, "dev", "push", at(n)) for n in (1, 3, 5)]
+        runs.append(snapshot_run(2, "dev", "pull_request", at(2)))
+        artifacts = [
+            snapshot_artifact(1, at(10)),
+            snapshot_artifact(2, at(40)),  # a pull request's own upload
+            snapshot_artifact(3, at(30), expired=True),
+            snapshot_artifact(5, at(20)),
+        ]
+
+        self.assertEqual(self.candidates(runs, artifacts), [5, 1])
+
+    def test_five_runs_are_compared_and_a_run_that_uploaded_twice_once(self):
+        runs = [snapshot_run(n, "master", "schedule", at(n)) for n in range(1, 9)]
+        artifacts = [snapshot_artifact(n, at(n)) for n in range(1, 9)]
+        artifacts.append(snapshot_artifact(8, at(30)))  # run 8, published again
+
+        self.assertEqual(self.candidates(runs, artifacts), [8, 7, 6, 5, 4])
+
+    def test_without_the_artifact_list_the_newest_eligible_runs_are_tried(self):
+        runs = [snapshot_run(n, "master", "schedule", at(n)) for n in range(1, 8)]
+        runs.append(snapshot_run(9, "dev", "pull_request", at(9)))
+        runs.append(snapshot_run(3, "master", "schedule", at(50)))  # re-run last
+
+        picked = self.jq(
+            self.fallback, "", "-rn", "--argjson", "started", self.started(runs)
+        )
+
+        self.assertEqual([int(n) for n in picked.split()], [3, 7, 6, 5, 4])
+
+    def test_without_an_eligible_artifact_nothing_is_tried(self):
+        pull_request_only = [snapshot_artifact(2)]
+
+        self.assertEqual(
+            self.candidates([snapshot_run(1, "dev", "push", at(1))], pull_request_only),
+            [],
+        )
+        self.assertEqual(self.candidates([], []), [])
+
+
+def find_bash() -> str | None:
+    """Git's bash on Windows, never the WSL launcher; bash elsewhere."""
+    if os.name == "nt":
+        root = pathlib.Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+        git_bash = root / "Git" / "bin" / "bash.exe"
+        return str(git_bash) if git_bash.is_file() else None
+    return shutil.which("bash")
+
+
+# A fake gh that serves made-up GitHub answers from $FAKE and records what the
+# script asks of it. A run with a `broken-<id>` file writes half a snapshot,
+# then fails; like gh, a download never overwrites a file already there.
+# Asking for a fresh read creates run 900, which reads PostHog at once unless
+# `no-read` exists (PostHog doesn't trust the job); with `replace-900`, run
+# 900 ends cancelled and run 901 takes its place.
+FAKE_GH = r"""#!/usr/bin/env bash
+set -euo pipefail
+args=("$@")
+filter=""
+dir=""
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case "${args[i]}" in
+    --jq) filter="${args[i + 1]}" ;;
+    --dir) dir="${args[i + 1]}" ;;
+  esac
+done
+stamp() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+add_run() {  # id: a dispatched run of the snapshot workflow on dev
+  local id="$1" now
+  now=$(stamp)
+  jq --argjson id "$id" --arg now "$now" '[{databaseId: $id, createdAt: $now}] + .' \
+    "$FAKE/dispatches.json" > "$FAKE/tmp" && mv "$FAKE/tmp" "$FAKE/dispatches.json"
+  if [ ! -f "$FAKE/no-read" ]; then
+    jq --argjson id "$id" --arg now "$now" \
+      '[{databaseId: $id, headBranch: "dev", event: "workflow_dispatch", startedAt: $now}] + .' \
+      "$FAKE/runs.json" > "$FAKE/tmp" && mv "$FAKE/tmp" "$FAKE/runs.json"
+    jq --argjson id "$id" --arg now "$now" \
+      '.artifacts = [{name: "posthog-flag-keys", created_at: $now, expired: false, workflow_run: {id: $id}}] + .artifacts' \
+      "$FAKE/artifacts.json" > "$FAKE/tmp" && mv "$FAKE/tmp" "$FAKE/artifacts.json"
+    printf '{"read_at": "%s"}' "$now" > "$FAKE/snapshot-$id.json"
+  fi
+}
+case "$1 $2" in
+  "run list")
+    if [[ " $* " == *" --event workflow_dispatch "* ]]; then
+      jq -c "$filter" "$FAKE/dispatches.json"
+    else
+      jq -c "$filter" "$FAKE/runs.json"
+    fi
+    ;;
+  "api --paginate")
+    if [ -f "$FAKE/artifact-list-down" ]; then
+      echo "HTTP 502: Bad Gateway" >&2
+      exit 1
+    fi
+    jq -c "$filter" "$FAKE/artifacts.json"
+    ;;
+  "run download")
+    echo "$3" >> "$FAKE/tried"
+    mkdir -p "$dir"
+    if [ -e "$dir/posthog-flag-keys.json" ]; then
+      echo "error extracting zip: posthog-flag-keys.json: file exists" >&2
+      exit 1
+    fi
+    if [ -f "$FAKE/broken-$3" ]; then
+      echo '{"version": 1, "read_' > "$dir/posthog-flag-keys.json"
+      exit 1
+    fi
+    if [ ! -f "$FAKE/snapshot-$3.json" ]; then
+      echo "no artifact matches any of the names or patterns provided" >&2
+      exit 1
+    fi
+    cp "$FAKE/snapshot-$3.json" "$dir/posthog-flag-keys.json"
+    ;;
+  "workflow run")
+    if [ -f "$FAKE/no-dispatch" ]; then
+      echo "HTTP 403: Resource not accessible by integration" >&2
+      exit 1
+    fi
+    echo "${args[*]}" >> "$FAKE/dispatched"
+    add_run 900
+    ;;
+  "run watch") echo "$3" >> "$FAKE/watched" ;;
+  "run view")
+    if [ "$3" = 900 ] && [ -f "$FAKE/replace-900" ]; then
+      rm "$FAKE/replace-900"
+      add_run 901
+      echo cancelled
+    else
+      echo success
+    fi
+    ;;
+  *) echo "unexpected gh call: $*" >&2; exit 2 ;;
+esac
+"""
+
+# Stands in for feature_flag_check.py with its exit codes: the code declares
+# a flag created at $FLAG_CREATED, so a snapshot read before then lacks it,
+# and a first look then exits 3. With no snapshot it warns and passes.
+FAKE_CHECKER = r"""#!/usr/bin/env bash
+final="${FLAG_CHECK_FINAL:-0}"
+echo "$final" >> "$FAKE/checks"
+if [ ! -f "$FLAG_SNAPSHOT_PATH" ]; then
+  echo "No snapshot; warning and passing."
+  exit 0
+fi
+read_at=$(jq -r '.read_at' "$FLAG_SNAPSHOT_PATH")
+if [[ "$read_at" < "${FLAG_CREATED:-0}" ]]; then
+  [ "$final" = 1 ] && { echo "PostHog does not define the flag."; exit 1; }
+  exit 3
+fi
+echo "PostHog defines every flag."
+"""
+
+# Windows jq ends its lines with \r\n; GitHub's runners don't.
+JQ_SHIM = r"""#!/usr/bin/env bash
+set -o pipefail
+"$REAL_JQ" "$@" | tr -d '\r'
+"""
+
+# The script waits between looks at GitHub; the fakes answer at once.
+NO_SLEEP = "#!/usr/bin/env bash\n"
+
+
+def now_stamp(minutes_ago: float = 0) -> str:
+    moment = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
+        minutes=minutes_ago
+    )
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@unittest.skipUnless(
+    shutil.which("jq") and find_bash(), "needs bash and jq, which GitHub's runners have"
+)
+class TestSnapshotCheckScript(unittest.TestCase):
+    """The whole check script, run by bash against a fake gh and checker."""
+
+    def setUp(self):
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        root = pathlib.Path(self._dir.name)
+        self.fake = root / "fake"
+        self.fake.mkdir()
+        self.temp = root / "runner-temp"
+        self.temp.mkdir()
+        self.bin = root / "bin"
+        self.bin.mkdir()
+        fakes = {
+            "gh": FAKE_GH,
+            "jq": JQ_SHIM,
+            "python3": FAKE_CHECKER,
+            "sleep": NO_SLEEP,
+        }
+        for name, text in fakes.items():
+            (self.bin / name).write_text(text, encoding="utf-8", newline="\n")
+            (self.bin / name).chmod(0o755)
+        self.checkout = root / "checkout"
+        script = self.checkout / ".github" / "workflows" / "scripts"
+        script.mkdir(parents=True)
+        (script / "flag_snapshot_check.sh").write_text(
+            script_text(), encoding="utf-8", newline="\n"
+        )
+        (self.fake / "dispatches.json").write_text("[]", encoding="utf-8")
+
+    def github(
+        self,
+        runs: list,
+        artifacts: list,
+        reads: dict,
+        broken=(),
+        marks=(),
+    ) -> None:
+        """Runs, the artifact list, a snapshot for each run in *reads* that
+        PostHog was read for at that time, and the fake's marker files."""
+        (self.fake / "runs.json").write_text(json.dumps(runs), encoding="utf-8")
+        (self.fake / "artifacts.json").write_text(
+            json.dumps({"artifacts": artifacts}), encoding="utf-8"
+        )
+        for run_id, read_at in reads.items():
+            document = snapshot_doc({f"flag-{run_id}"}, {f"flag-{run_id}"})
+            document["read_at"] = read_at
+            (self.fake / f"snapshot-{run_id}.json").write_text(
+                json.dumps(document), encoding="utf-8"
+            )
+        for run_id in broken:
+            (self.fake / f"broken-{run_id}").write_text("", encoding="utf-8")
+        for mark in marks:
+            (self.fake / mark).write_text("", encoding="utf-8")
+
+    def run_script(self, flag_created: str = "0") -> subprocess.CompletedProcess:
+        def posix(path) -> str:
+            return pathlib.Path(path).as_posix()
+
+        env = {
+            **os.environ,
+            "FAKE_BIN": posix(self.bin),
+            "FAKE": posix(self.fake),
+            "REAL_JQ": posix(shutil.which("jq")),
+            "FLAG_CREATED": flag_created,
+            "GITHUB_REPOSITORY": "Significant-Gravitas/AutoGPT",
+            "RUNNER_TEMP": posix(self.temp),
+        }
+        # The fakes go first on PATH from inside bash: Git's bash puts its
+        # own folders ahead of whatever PATH it was started with.
+        return subprocess.run(
+            [
+                find_bash(),
+                "-c",
+                'PATH="$(cd "$FAKE_BIN" && pwd):$PATH"; '
+                "bash .github/workflows/scripts/flag_snapshot_check.sh",
+            ],
+            cwd=self.checkout,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def lines(self, name: str) -> list[str]:
+        path = self.fake / name
+        return path.read_text(encoding="utf-8").split() if path.exists() else []
+
+    def used(self) -> str | None:
+        """The read time of the snapshot the script left for the checker."""
+        path = self.temp / "flag-snapshot" / "posthog-flag-keys.json"
+        if not path.exists():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))["read_at"]
+
+    def schedule(self, *ids: int) -> tuple[list, list, dict]:
+        """Scheduled runs that each read PostHog at minute <id> past 12:00."""
+        runs = [snapshot_run(n, "master", "schedule", at(n)) for n in ids]
+        return runs, [snapshot_artifact(n, at(n)) for n in ids], {n: at(n) for n in ids}
+
+    # --- Which snapshot -------------------------------------------------------
+
+    def test_the_snapshot_read_last_wins_and_a_broken_download_is_passed_over(self):
+        runs, artifacts, reads = self.schedule(1, 2, 3)
+        self.github(runs, artifacts, reads, broken=[3])
+
+        result = self.run_script()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.lines("tried"), ["3", "2", "1"])
+        self.assertEqual(self.used(), at(2))
+        self.assertIn(
+            f"Using the snapshot PostHog was read for at {at(2)}.", result.stdout
+        )
+
+    def test_a_re_run_of_only_the_drift_job_does_not_win_with_its_old_read(self):
+        # Run 5's drift job was re-run at 12:40, which moved its start, but its
+        # snapshot job and upload are from 12:05. Run 6 read PostHog at 12:06.
+        runs = [
+            snapshot_run(5, "master", "schedule", at(40)),
+            snapshot_run(6, "master", "schedule", at(6)),
+        ]
+        artifacts = [snapshot_artifact(5, at(5)), snapshot_artifact(6, at(6))]
+        self.github(runs, artifacts, {5: at(5), 6: at(6)})
+
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(self.used(), at(6))
+
+    def test_a_slow_upload_of_an_older_read_does_not_win(self):
+        # Push 10 read PostHog at 12:00 but uploaded at 12:05; manual run 11,
+        # started after a flag was created, read at 12:01 and uploaded at 12:02.
+        runs = [
+            snapshot_run(10, "dev", "push", at(0)),
+            snapshot_run(11, "dev", "workflow_dispatch", at(1)),
+        ]
+        artifacts = [snapshot_artifact(10, at(5)), snapshot_artifact(11, at(2))]
+        self.github(runs, artifacts, {10: at(0), 11: at(1)})
+
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(self.used(), at(1))
+
+    def test_a_snapshot_without_a_proper_read_time_is_passed_over(self):
+        runs, artifacts, _ = self.schedule(1, 2)
+        self.github(runs, artifacts, {1: at(1), 2: "9999-12-24 12:02::add-mask::x"})
+
+        result = self.run_script()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.used(), at(1))
+        self.assertNotIn("add-mask", result.stdout)
+
+    def test_at_most_five_runs_are_tried(self):
+        runs, artifacts, _ = self.schedule(*range(1, 8))
+        self.github(runs, artifacts, {}, broken=range(1, 8), marks=["no-dispatch"])
+
+        self.run_script()
+
+        self.assertEqual(self.lines("tried"), ["7", "6", "5", "4", "3"])
+        self.assertIsNone(self.used())
+
+    def test_when_the_artifact_list_fails_the_newest_runs_are_compared(self):
+        runs, _, _ = self.schedule(1, 2, 3)
+        # Run 3 reused nothing to download, as a run without a snapshot.
+        self.github(runs, [], {1: at(1), 2: at(2)}, marks=["artifact-list-down"])
+
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(self.lines("tried"), ["3", "2", "1"])
+        self.assertEqual(self.used(), at(2))
+
+    # --- A fresh read when the snapshot can't settle it -----------------------
+
+    def test_a_snapshot_that_settles_it_asks_for_no_fresh_read(self):
+        self.github(*self.schedule(1))
+
+        result = self.run_script(flag_created=at(0))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.lines("checks"), ["0"])
+        self.assertEqual(self.lines("dispatched"), [])
+
+    def test_a_flag_created_after_the_last_read_passes_after_a_fresh_one(self):
+        self.github(*self.schedule(1))
+        created = now_stamp(minutes_ago=1)
+
+        result = self.run_script(flag_created=created)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.lines("checks"), ["0", "1"])
+        self.assertIn(
+            "--ref dev", (self.fake / "dispatched").read_text(encoding="utf-8")
+        )
+        self.assertEqual(self.lines("watched"), ["900"])
+        self.assertGreater(self.used(), created)
+        self.assertIn("PostHog defines every flag.", result.stdout)
+
+    def test_a_flag_still_missing_after_the_fresh_read_fails(self):
+        self.github(*self.schedule(1))
+
+        result = self.run_script(flag_created="9999-01-01T00:00:00Z")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.lines("checks"), ["0", "1"])
+        self.assertIn("PostHog does not define the flag.", result.stdout)
+
+    def test_a_fresh_read_that_writes_nothing_leaves_the_newest_snapshot(self):
+        # PostHog doesn't trust the snapshot job yet, so run 900 reads nothing.
+        self.github(*self.schedule(1), marks=["no-read"])
+
+        result = self.run_script(flag_created=now_stamp(minutes_ago=1))
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.lines("watched"), ["900"])
+        self.assertEqual(self.used(), at(1))
+
+    def test_a_read_asked_for_in_the_last_10_minutes_is_waited_for_not_repeated(self):
+        self.github(*self.schedule(1))
+        (self.fake / "dispatches.json").write_text(
+            json.dumps([{"databaseId": 800, "createdAt": now_stamp(minutes_ago=4)}]),
+            encoding="utf-8",
+        )
+
+        result = self.run_script(flag_created=now_stamp(minutes_ago=1))
+
+        self.assertEqual(self.lines("dispatched"), [])
+        self.assertEqual(self.lines("watched"), ["800"])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("in the last 10 minutes (run 800)", result.stdout)
+
+    def test_a_read_asked_for_earlier_than_10_minutes_ago_is_asked_for_again(self):
+        self.github(*self.schedule(1))
+        (self.fake / "dispatches.json").write_text(
+            json.dumps([{"databaseId": 800, "createdAt": now_stamp(minutes_ago=11)}]),
+            encoding="utf-8",
+        )
+
+        result = self.run_script(flag_created=now_stamp(minutes_ago=1))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(self.lines("dispatched"), [])
+        self.assertEqual(self.lines("watched"), ["900"])
+
+    def test_a_replaced_read_sends_it_to_the_one_that_replaced_it(self):
+        self.github(*self.schedule(1), marks=["replace-900"])
+
+        result = self.run_script(flag_created=now_stamp(minutes_ago=1))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.lines("watched"), ["900", "901"])
+
+    def test_a_run_that_cannot_ask_lets_the_newest_snapshot_decide(self):
+        # A pull request from a fork gets a read-only token.
+        self.github(*self.schedule(1), marks=["no-dispatch"])
+
+        result = self.run_script(flag_created=now_stamp(minutes_ago=1))
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.lines("checks"), ["0", "1"])
+        self.assertEqual(self.lines("watched"), [])
+        self.assertIn("can't ask for a fresh read", result.stdout)
+
+    def test_with_no_snapshot_at_all_it_warns_and_passes_without_asking(self):
+        # Before PostHog trusts the snapshot job no read writes anything, so a
+        # check doesn't wait on one.
+        self.github([], [], {})
+
+        result = self.run_script()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.lines("checks"), ["0"])
+        self.assertEqual(self.lines("dispatched"), [])
+        self.assertIn("No snapshot; warning and passing.", result.stdout)
 
 
 if __name__ == "__main__":

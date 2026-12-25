@@ -14,11 +14,6 @@ AI_IMAGE_BLOCKS = [revid.AIAdMakerVideoCreatorBlock, revid.AIScreenshotToVideoAd
 async def test_revid_payload_names_no_openai_image_model(monkeypatch, block_class):
     block = block_class()
     render = AsyncMock(return_value={"pid": "test_pid"})
-    monkeypatch.setattr(
-        block,
-        "create_webhook",
-        AsyncMock(return_value=("test_uuid", "https://webhook.site/test_uuid")),
-    )
     monkeypatch.setattr(block, "create_video", render)
     monkeypatch.setattr(
         block,

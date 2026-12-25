@@ -31,7 +31,6 @@ from pydantic import Field
 
 from forge.config.ai_directives import AIDirectives
 from forge.config.ai_profile import AIProfile
-from forge.json.parsing import extract_dict_from_json
 from forge.llm.prompting import ChatPrompt, LanguageModelClassification
 from forge.llm.providers.schema import (
     AssistantChatMessage,
@@ -593,9 +592,6 @@ class ReflexionPromptStrategy(BaseMultiStepPromptStrategy):
         response: AssistantChatMessage,
     ) -> ReflexionActionProposal:
         """Parse the LLM response."""
-        if not response.content:
-            raise InvalidAgentResponseError("Assistant response has no text content")
-
         self.logger.debug(
             "LLM response content:"
             + (
@@ -605,7 +601,7 @@ class ReflexionPromptStrategy(BaseMultiStepPromptStrategy):
             )
         )
 
-        assistant_reply_dict = extract_dict_from_json(response.content)
+        assistant_reply_dict = self.read_reply(response, ReflexionThoughts)
         self.logger.debug(
             "Parsing object extracted from LLM response:\n"
             f"{json.dumps(assistant_reply_dict, indent=4)}"
@@ -620,7 +616,9 @@ class ReflexionPromptStrategy(BaseMultiStepPromptStrategy):
         if self.current_phase == ReflexionPhase.REFLECTING:
             # Check if this is a verbal reflection
             reflection_format = self._get_reflection_format()
-            if reflection_format == "verbal":
+            if not response.content:
+                self.logger.debug("Reflexion: The reply has no reflection to store")
+            elif reflection_format == "verbal":
                 # Extract verbal reflection text from response
                 # It starts after "Reflection: " prefix
                 verbal_text = response.content

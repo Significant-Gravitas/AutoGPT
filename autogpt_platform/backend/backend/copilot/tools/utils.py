@@ -26,10 +26,12 @@ from backend.data.model import (
 )
 from backend.integrations.credential_scope import (
     CurrentCredentialScope,
+    acting_team_expert,
     credential_organization_id,
 )
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.expert_connections import turn_connections
 from backend.integrations.oauth.refresh_failure import reconnect_required
 from backend.integrations.providers import ProviderName
 from backend.util.exceptions import NotFoundError
@@ -380,6 +382,13 @@ async def credentials_with_grants(
         if organization_id is CurrentCredentialScope.CURRENT
         else organization_id
     )
+    actor = acting_team_expert()
+    if actor is not None:
+        # A team's expert: what it was granted, and nobody's own list.
+        if expert_id != actor.expert_id:
+            raise NotFoundError(f"Expert #{expert_id} not found")
+        usable = await turn_connections().scoped(org_id).store.get_all_creds(user_id)
+        return usable, {c.id for c in usable}
     store = IntegrationCredentialsManager().scoped(org_id).store
     if expert_id is None:
         return await store.get_all_creds(user_id), None

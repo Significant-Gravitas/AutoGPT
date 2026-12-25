@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 
 from backend.copilot.background_task import (
+    BACKGROUND_NOTICE_KEY,
     BACKGROUND_TIMEOUT_MESSAGE,
     BackgroundChildResult,
     BackgroundOutcome,
@@ -355,7 +356,7 @@ async def enqueue_background_followup(
                 "connection changed. "
                 f"[Open the subtask](/copilot?sessionId={task.child_session_id}) for details."
             )
-            metadata = {"background_task_notice": task.id}
+            metadata = {BACKGROUND_NOTICE_KEY: task.id}
             terminal = True
         if terminal:
             await _append(
@@ -665,7 +666,7 @@ async def _finish_followup(tx: Prisma, task: BackgroundTask, error: str | None) 
             task.wake_id + "-notice",
             f"{notice} "
             f"[Open the subtask](/copilot?sessionId={task.child_session_id}) for details.",
-            {"background_task_notice": task.id},
+            {BACKGROUND_NOTICE_KEY: task.id},
             role="assistant",
         )
     return bool(changed)
