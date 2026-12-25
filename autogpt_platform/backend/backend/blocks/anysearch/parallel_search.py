@@ -190,7 +190,7 @@ class AnySearchParallelSearchBlock(Block):
             return AnySearchQueryResults(
                 query=query,
                 error=error_detail(e),
-                request_id=getattr(e, "request_id", request_id),
+                request_id=getattr(e, "request_id", None) or request_id,
             )
         return AnySearchQueryResults(
             query=query, results=results, request_id=request_id, metadata=metadata

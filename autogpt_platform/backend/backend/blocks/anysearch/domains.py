@@ -155,7 +155,17 @@ class AnySearchDomainsBlock(Block):
                     "list of entries"
                 )
             domains = raw_domains
-            topology_version = int(env.data.get("topology_version") or 0)
+            raw_version = env.data.get("topology_version")
+            if raw_version in (None, ""):
+                topology_version = 0
+            else:
+                try:
+                    topology_version = int(raw_version)
+                except (TypeError, ValueError) as e:
+                    raise ValueError(
+                        "malformed AnySearch catalog: data.topology_version "
+                        "is not an integer"
+                    ) from e
         except EXPECTED_ERRORS as e:
             hint = (
                 " (upstream catalog error; a selected domain may have been " "removed)"

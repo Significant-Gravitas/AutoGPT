@@ -43,13 +43,6 @@ class AnySearchDomain(Enum):
         return None
 
 
-def precision_enabled(params: dict[str, Any] | None) -> bool:
-    if not params:
-        return False
-    value = params.get("precision")
-    return value is True or (isinstance(value, str) and value == "true")
-
-
 def _normalize_saved_input(data: dict[str, Any]) -> dict[str, Any]:
     updates: dict[str, Any] = {}
     domain = data.get("domain")
@@ -62,9 +55,8 @@ def _normalize_saved_input(data: dict[str, Any]) -> dict[str, Any]:
         normalized = []
         for name in domains:
             current = _LEGACY_DOMAINS.get(name, name) if isinstance(name, str) else name
-            if current == _CURRENT_DOMAIN and current in normalized:
-                continue
-            normalized.append(current)
+            if current not in normalized:
+                normalized.append(current)
         updates["domains"] = normalized
     tag = data.get("sub_domain")
     if isinstance(tag, str) and tag in _LEGACY_TAGS:
@@ -73,15 +65,15 @@ def _normalize_saved_input(data: dict[str, Any]) -> dict[str, Any]:
 
 
 class AnySearchDomainInput(BlockSchemaInput):
-    """Inputs whose saved ``security`` selections load as ``cybersecurity``."""
+    """Inputs that normalize retired ``security`` selections to ``cybersecurity``.
+
+    ``fill_omitted_input`` runs when a saved node is loaded or executed.
+    ``validate_data`` runs on queue inputs before the base class validates
+    them against the JSON schema.
+    """
 
     @classmethod
     def fill_omitted_input(cls, data: dict[str, Any]) -> dict[str, Any]:
-        """Normalize a saved selection when a node is loaded or run.
-
-        Queue validation also calls ``validate_data`` before constructing a
-        Pydantic model, so both paths use the same normalization.
-        """
         return _normalize_saved_input(data)
 
     @classmethod

@@ -71,7 +71,7 @@ Add an AnySearch key (as_sk_... format) under Settings > Credentials (provider: 
 
 ## Quotas and pricing
 
-AnySearch sets the limits; check its official pages for current figures. At the time of writing: anonymous about 20 requests/day per IP (about 5 queries/second), free account about 1,000/day (about 10/second), verified student/developer about 2,000/day (about 20/second), Pro about $3 per 1,000 requests (about 20/second). One search costs one request, cache hits included; Parallel Search costs one per query. Catalog reads cost no search quota. These are charges on your AnySearch account, separate from platform billing; the blocks report no provider cost.
+AnySearch sets the limits; check its official pages for current figures. At the time of writing: anonymous about 20 requests/day per IP (about 5 queries/second), free account about 1,000/day (about 10/second), verified student/developer about 2,000/day (about 20/second), Pro about $3 per 1,000 requests (about 20/second). A successful search costs one credit, cache hits included; failed, timed-out or invalid searches use no credits. Parallel Search can use up to one credit per query. Catalog reads cost no search quota. These are charges on your AnySearch account, separate from platform billing; the blocks report no provider cost.
 
 ## Tags and parameters
 

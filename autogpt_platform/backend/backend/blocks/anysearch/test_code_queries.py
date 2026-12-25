@@ -87,6 +87,7 @@ async def test_search_code_precision_result_exposes_read_id(tag, content, read_i
         ),
         ({"read_id": ""}, "nonempty read_id"),
         ({"read_id": "   "}, "nonempty read_id"),
+        ({"read_id": None}, "nonempty read_id"),
         ({"read_id": 42}, "nonempty read_id"),
     ],
 )
@@ -139,6 +140,19 @@ def test_non_code_tag_rejects_a_read_id():
                 "sub_domain_params": {"read_id": "some-id"},
             }
         )
+
+
+@pytest.mark.parametrize("read_id", [None, "", "   "])
+def test_non_code_tag_allows_empty_read_id(read_id):
+    AnySearchBlock.Input.model_validate(
+        {
+            "credentials": TEST_CREDENTIALS_INPUT,
+            "query": "q",
+            "domain": "finance",
+            "sub_domain": "finance.quote",
+            "sub_domain_params": {"read_id": read_id},
+        }
+    )
 
 
 @pytest.mark.parametrize(

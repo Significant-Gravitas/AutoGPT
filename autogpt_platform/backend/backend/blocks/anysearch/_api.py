@@ -4,7 +4,7 @@ from urllib.parse import quote
 
 from backend.sdk import APIKeyCredentials, BaseModel, Requests, SchemaField
 
-from ._domains import _READ_PREFIXES, AnySearchDomain, precision_enabled
+from ._domains import _READ_PREFIXES, AnySearchDomain
 from ._http import response_body
 
 ANYSEARCH_API_URL = "https://api.anysearch.com"
@@ -210,6 +210,13 @@ def unwrap_envelope(
     return AnySearchEnvelope(data=data, request_id=rid)
 
 
+def precision_enabled(params: dict[str, Any] | None) -> bool:
+    if not params:
+        return False
+    value = params.get("precision")
+    return value is True or (isinstance(value, str) and value == "true")
+
+
 def result_from_dict(
     r: dict[str, Any],
     *,
@@ -254,7 +261,10 @@ def metadata_from_data(data: dict[str, Any]) -> AnySearchMetadata | None:
     elapsed = metadata.get("search_time_ms")
     if count is None and elapsed is None:
         return None
-    return AnySearchMetadata(total_results=count, search_time_ms=elapsed)
+    try:
+        return AnySearchMetadata(total_results=count, search_time_ms=elapsed)
+    except ValueError:
+        return None
 
 
 def check_vertical_inputs(
@@ -277,11 +287,16 @@ def check_vertical_inputs(
         )
     if not sub_domain_params or "read_id" not in sub_domain_params:
         return
-    if sub_domain not in _READ_PREFIXES:
-        raise ValueError(
-            "read_id is only supported for code.doc, code.qa and code.snippet"
-        )
     read_id = sub_domain_params["read_id"]
+    has_read_id = read_id is not None and (
+        not isinstance(read_id, str) or bool(read_id.strip())
+    )
+    if sub_domain not in _READ_PREFIXES:
+        if has_read_id:
+            raise ValueError(
+                "read_id is only supported for code.doc, code.qa and code.snippet"
+            )
+        return
     if not isinstance(read_id, str) or not read_id.strip():
         raise ValueError("Choose a result with a nonempty read_id to read its content")
     if precision_enabled(sub_domain_params):

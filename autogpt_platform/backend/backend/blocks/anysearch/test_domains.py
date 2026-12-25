@@ -208,6 +208,26 @@ async def test_domains_malformed_domains_raise_block_error(bad):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [[9], "not-an-int"], ids=["list", "str"])
+async def test_domains_malformed_topology_version_raises_block_error(bad):
+    block = AnySearchDomainsBlock()
+    _mock_block(
+        block,
+        {
+            "_catalog": lambda *a, **k: {
+                "code": 0,
+                "message": "success",
+                "request_id": "r",
+                "data": {"domains": [], "topology_version": bad},
+            }
+        },
+    )
+
+    with pytest.raises(BlockExecutionError, match="topology_version"):
+        await _collect(block, {"credentials": TEST_CREDENTIALS_INPUT})
+
+
+@pytest.mark.asyncio
 async def test_domains_server_error_carries_stale_catalog_hint():
     """A 5xx from the catalog endpoint surfaces the stale-selection hint:
     a domain our enum still lists can be retired upstream, and it fails

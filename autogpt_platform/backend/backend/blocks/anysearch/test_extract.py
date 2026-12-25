@@ -135,6 +135,12 @@ async def test_extract_runs_anonymously_without_credentials():
         "ftp://example.com/file",
         "https://",
         "https://example.com:99999/bad-port",
+        " https://example.com",
+        "https://example.com ",
+        "https://example.com\n",
+        "https://example.com/\x00",
+        "https://example.com/\x7f",
+        "http://[::1",
     ],
 )
 def test_extract_rejects_invalid_url(url):

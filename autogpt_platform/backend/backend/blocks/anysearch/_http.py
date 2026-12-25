@@ -40,7 +40,7 @@ def response_body(response: Response, operation: str) -> dict:
         )
     try:
         body = response.json()
-    except Exception as e:
+    except ValueError as e:
         raise ValueError(
             f"AnySearch {operation} response is not valid JSON: {type(e).__name__}"
         ) from None
@@ -61,7 +61,7 @@ def _error_message(status_code: int, request_id: str) -> str:
 def _request_id(response: Response) -> str:
     try:
         body = response.json()
-    except Exception:
+    except ValueError:
         body = None
     if isinstance(body, dict):
         request_id = _validated_request_id(body.get("request_id"))

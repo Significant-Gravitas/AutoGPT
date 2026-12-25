@@ -19,7 +19,7 @@ Runs several AnySearch queries in parallel (client-side concurrency via asyncio)
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Each query is its own `POST /v1/search`, so five queries can cost five quota units (see the Search page for auth, quotas and pricing). Results come back grouped per query, in input order; each group has its own error, `request_id`, and `metadata` when AnySearch returns it. A failed query fills only its own group's error — expected errors don't stop the others, but an unexpected exception fails the whole block and cancels the rest.
+Each query is its own `POST /v1/search`, so five successful queries can cost five credits; failed, timed-out or invalid queries use none (see the Search page for auth, quotas and pricing). Results come back grouped per query, in input order; each group has its own error, `request_id`, and `metadata` when AnySearch returns it. A failed query fills only its own group's error — expected errors don't stop the others, but an unexpected exception fails the whole block and cancels the rest.
 
 Shared inputs (tag, params, `zone`, `language`, `format`, `max_results`) apply to every query. Leave `sub_domain` empty for a general search, or give any live-catalog tag without `domain`; when `domain` is set it must match the tag's prefix. Blank queries are rejected individually in place (valid ones still run; all-blank sends nothing), while shared-input mistakes stop the batch before anything is sent.
 

@@ -195,6 +195,66 @@ async def test_search_no_metadata_output_when_absent():
 
 
 @pytest.mark.asyncio
+async def test_search_malformed_metadata_does_not_block_results():
+    block = AnySearchBlock()
+    _mock_block(
+        block,
+        {
+            "_search": lambda *a, **k: {
+                "code": 0,
+                "message": "success",
+                "request_id": "req-bad-meta",
+                "data": {
+                    "results": [_row()],
+                    "metadata": {
+                        "total_results": {"bad": 1},
+                        "search_time_ms": "not-a-number",
+                    },
+                },
+            }
+        },
+    )
+
+    outputs = await _collect(
+        block, {"credentials": TEST_CREDENTIALS_INPUT, "query": "q"}
+    )
+
+    assert len(outputs["results"]) == 1
+    assert "metadata" not in outputs
+
+
+@pytest.mark.asyncio
+async def test_parallel_malformed_metadata_keeps_results():
+    block = AnySearchParallelSearchBlock()
+    _mock_block(
+        block,
+        {
+            "_search": lambda *a, **k: {
+                "code": 0,
+                "message": "success",
+                "request_id": "rid-bad-meta",
+                "data": {
+                    "results": [_row()],
+                    "metadata": {
+                        "total_results": {"bad": 1},
+                        "search_time_ms": "not-a-number",
+                    },
+                },
+            }
+        },
+    )
+
+    outputs = await _collect(
+        block, {"credentials": TEST_CREDENTIALS_INPUT, "queries": ["q"]}
+    )
+
+    group = outputs["results"][0]
+    assert group.error == ""
+    assert len(group.results) == 1
+    assert group.metadata is None
+
+
+@pytest.mark.asyncio
 async def test_parallel_groups_carry_metadata_and_published_at():
     """Each succeeded group pins its own service metadata and per-result
     published_at/read_id; a response without metadata leaves it None."""
