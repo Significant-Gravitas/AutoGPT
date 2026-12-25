@@ -279,7 +279,8 @@ async def test_all_rejections_are_kept_and_never_in_the_clear(chat: Chat):
     assert await chat.run("ls") is None
     assert _compared_with(chat) == commands[:0:-1], "the newest"
     assert await _why(chat, commands[0]) == SAME
-    assert "npm" not in str(chat.redis.hashes) + str(chat.redis.strings)
+    # With its space, which the encrypted text never holds: "npm" can turn up in it.
+    assert "npm run" not in str(chat.redis.hashes) + str(chat.redis.strings)
     [left] = [t for key, t in chat.redis.expire_in.items() if ":declined:" in key]
     assert left == 90 * 24 * 60 * 60
 
