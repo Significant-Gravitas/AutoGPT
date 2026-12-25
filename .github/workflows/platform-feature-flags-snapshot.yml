@@ -6,35 +6,38 @@ name: AutoGPT Platform - PostHog Flag Snapshot
 # platform-feature-flags-ci.yml compares pull requests with the newest one.
 # Runbook: docs/engineering/feature-flags.md, "Adding a flag".
 #
+# PostHog is read once a day, by hand, and when a check asks for a fresh read
+# because the newest snapshot can't settle it (flag_snapshot_check.sh). A push
+# reads nothing: `push-check` compares the pushed code with the newest
+# snapshot and asks for a read only when it needs one.
+#
 # No PostHog key is stored anywhere. Only the `snapshot` job can ask GitHub
 # for an OIDC token, and PostHog's workload identity trusts this repository's
 # jobs in the feature-flag-check environment: it trades that token for one
 # that reads flags in one project for minutes. The environment allows
 # branches dev and master only, and the job's `if` says the same. The `drift`
-# job then checks this branch's code against the new snapshot, so a flag
-# deleted in PostHog turns dev or master red.
-#
-# The schedule and the manual run work once this file is on master, the
-# default branch; until then every push to dev refreshes the snapshot. While
-# PostHog trusts the job in neither project, it writes nothing and passes;
-# trusted in only one, it fails.
+# job then checks this branch's code against the fresh snapshot, so a flag
+# deleted in PostHog turns dev or master red. While PostHog trusts the job in
+# neither project, it writes nothing and passes; in only one, it fails.
 
 on:
   push:
     branches: [master, dev]
   schedule:
-    - cron: "*/30 * * * *"
+    - cron: "17 6 * * *"
   workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Per event too, so a push never cancels a read. A push replaces an older
+  # push on its branch; reads asked for by hand or by checks queue up.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   snapshot:
-    if: github.repository == 'Significant-Gravitas/AutoGPT' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master')
+    if: github.repository == 'Significant-Gravitas/AutoGPT' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master') && github.event_name != 'push'
     name: Read the flags PostHog defines
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -66,6 +69,7 @@ jobs:
           path: ${{ runner.temp }}/flag-snapshot/posthog-flag-keys.json
           retention-days: 3
           if-no-files-found: error
+          overwrite: true # a re-run of the job publishes again
 
   drift:
     needs: snapshot
@@ -85,8 +89,28 @@ jobs:
           name: posthog-flag-keys
           path: ${{ runner.temp }}/flag-snapshot
 
-      - name: Check this branch against the snapshot
+      - name: Check this branch against the fresh snapshot
         env:
           FLAG_CHECK_MODE: check
+          FLAG_CHECK_FINAL: "1" # PostHog was just read: nothing fresher to ask for
+          FLAG_CHECK_READ: own # the run's own read, which a re-run of this job reuses
           FLAG_SNAPSHOT_PATH: ${{ runner.temp }}/flag-snapshot/posthog-flag-keys.json
         run: python3 -I .github/workflows/scripts/feature_flag_check.py
+
+  push-check:
+    if: github.repository == 'Significant-Gravitas/AutoGPT' && github.event_name == 'push'
+    name: PostHog defines every flag the pushed code declares
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: write # find and download the snapshot, and ask for a fresh read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Check the pushed code against the newest snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/workflows/scripts/flag_snapshot_check.sh

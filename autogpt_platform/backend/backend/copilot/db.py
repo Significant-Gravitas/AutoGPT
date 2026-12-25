@@ -25,7 +25,10 @@ from prisma.types import (
 from pydantic import BaseModel
 
 from backend.data import db
-from backend.data.expert_attribution import resolve_attributable_expert
+from backend.data.expert_attribution import (
+    resolve_attributable_expert,
+    resolve_attributable_team_expert,
+)
 from backend.data.keyed_writes import answering_a_resend, created_once
 from backend.data.personal_scope import canonical_personal_scope
 from backend.data.tenancy import live_resource_access_barrier, tenancy_for_new_row
@@ -479,12 +482,17 @@ async def _create_chat_session_locked(
     async with db.transaction() as tx:
         if expert_id:
             requested_expert_id = expert_id
-            expert_id = await resolve_attributable_expert(
-                tx,
-                user_id,
-                requested_expert_id,
-                lock_for_update=True,
-            )
+            if metadata is not None and metadata.team_expert:
+                expert_id = await resolve_attributable_team_expert(
+                    tx, user_id, requested_expert_id
+                )
+            else:
+                expert_id = await resolve_attributable_expert(
+                    tx,
+                    user_id,
+                    requested_expert_id,
+                    lock_for_update=True,
+                )
             if expert_id is None:
                 # Fail closed: the expert vanished (archived/deleted/shared)
                 # between the caller's tenancy pre-check and this locked
@@ -720,18 +728,21 @@ async def update_chat_session_llm_route(
 
 
 async def update_chat_session_autopilot_mode(
-    session_id: str, user_id: str, mode: str
+    session_id: str, user_id: str, mode: str, before: str | None = None
 ) -> bool:
-    """Merge only the mode key into stored metadata, scoped to the owner."""
+    """Merge only the mode, and the one it had *before*, into stored metadata,
+    scoped to the owner."""
     result = await db.execute_raw_with_schema(
         'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
         "COALESCE(\"metadata\", '{{}}'::jsonb) || "
-        "jsonb_build_object('autopilot_mode', $3::text), "
+        "jsonb_build_object("
+        "'autopilot_mode', $3::text, 'autopilot_mode_before', $4::text), "
         '"updatedAt" = NOW() '
         'WHERE "id" = $1 AND "userId" = $2',
         session_id,
         user_id,
         mode,
+        before,
     )
     return result > 0
 
@@ -1152,6 +1163,7 @@ async def get_user_chat_sessions(
     pinned_first: bool = True,
     pinned: bool | None = None,
     experts_elsewhere: dict[str, str | None] | None = None,
+    without_team_experts: bool = False,
 ) -> list[ChatSessionInfo]:
     """Get chat sessions for a user, ordered by most recent.
 
@@ -1182,6 +1194,9 @@ async def get_user_chat_sessions(
     ``experts_elsewhere``, expert id to team id or None, adds to those of
     ``team_id`` the user's own private sessions with these experts, each in its
     expert's team, or in no team with its expert.
+
+    ``without_team_experts`` leaves out those with an expert a team owns, also
+    once that is gone.
     """
     where, params = _visible_sessions_where(
         user_id,
@@ -1194,6 +1209,7 @@ async def get_user_chat_sessions(
         experts_only=experts_only,
         pinned=pinned,
         experts_elsewhere=experts_elsewhere,
+        without_team_experts=without_team_experts,
     )
     params.extend((limit, offset))
     # "id" breaks ties: without a total order, LIMIT/OFFSET paging can skip or
@@ -1343,6 +1359,7 @@ def _visible_sessions_where(
     experts_only: bool = False,
     pinned: bool | None = None,
     experts_elsewhere: dict[str, str | None] | None = None,
+    without_team_experts: bool = False,
 ) -> tuple[str, list[Any]]:
     """The WHERE clause, and its parameters, for the sessions a user sees in
     lists. The session list, its count and the grouped read all build theirs
@@ -1361,6 +1378,9 @@ def _visible_sessions_where(
         _EXCLUDE_ONBOARDING_INTERVIEW_SQL,
         EXCLUDE_ARCHIVED_SESSIONS_SQL,
     ]
+    if without_team_experts:
+        # Not "<> 'true'", which is null, so no match, for a chat without the key.
+        conditions.append("(\"metadata\"->>'team_expert') IS DISTINCT FROM 'true'")
     if team_id is not None and team_ids is not None:
         raise ValueError("team_id and team_ids are mutually exclusive")
     if organization_id is not None:
@@ -2051,6 +2071,7 @@ async def update_chat_message_stamps(
     llm_auth_provider: str | None = None,
     llm_credential_id: str | None = None,
     trace_id: str | None = None,
+    add_metadata: dict[str, Any] | None = None,
 ) -> bool:
     """Back-fill the execution stamps on an already-persisted message row.
 
@@ -2059,10 +2080,11 @@ async def update_chat_message_stamps(
     analytics columns survive in the DB. Same mechanism and authorization
     reasoning as ``update_chat_message_tool_calls``.
 
-    The route and the trace are written only when known. Passing None for
-    the route would blank a row that a previous stamp already got right,
+    The route and the trace are written only when known. Passing None for the
+    route would blank a row that a previous stamp already got right,
     which is precisely the rewriting of history per-turn segments exist to
-    prevent.
+    prevent. *add_metadata* is merged into the row's metadata, which others
+    write to as well.
     """
     data: ChatMessageUpdateInput = {
         "model": model,
@@ -2074,6 +2096,15 @@ async def update_chat_message_stamps(
         data["llmCredentialId"] = llm_credential_id
     if trace_id is not None:
         data["traceId"] = trace_id
+    if add_metadata:
+        await db.execute_raw_with_schema(
+            'UPDATE {schema_prefix}"ChatMessage" SET "metadata" = '
+            "COALESCE(\"metadata\", '{{}}'::jsonb) || $3::jsonb "
+            'WHERE "sessionId" = $1 AND "sequence" = $2',
+            session_id,
+            sequence,
+            dumps(add_metadata),
+        )
     result = await PrismaChatMessage.prisma().update(
         where={"sessionId_sequence": {"sessionId": session_id, "sequence": sequence}},
         data=data,

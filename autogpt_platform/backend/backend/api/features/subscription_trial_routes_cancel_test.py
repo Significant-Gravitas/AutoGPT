@@ -14,8 +14,21 @@ from backend.data import subscription_trial_cancel as trial_cancel
 from backend.data.stripe_client import stripe_dict
 from backend.data.subscription_checkout import SubscriptionCheckoutUnavailable
 from backend.data.subscription_trial import TrialState
+from backend.data.subscription_trial_payment import SubscriptionSnapshot
 
 ENDED = "This trial has ended. Manage the plan in billing."
+CREDIT_CARD_TRIAL = SubscriptionSnapshot.model_validate(
+    {
+        "id": "sub_1",
+        "customer": "cus_1",
+        "status": "trialing",
+        "default_payment_method": {
+            "id": "pm_1",
+            "type": "card",
+            "card": {"exp_month": 12, "exp_year": 2099, "funding": "credit"},
+        },
+    }
+)
 
 billing_return_origin = routes_test.billing_return_origin
 track_checkout_started = routes_test.track_checkout_started
@@ -88,8 +101,8 @@ def live_stripe():
         ),
         patch.object(
             trial_cancel,
-            "subscription_card_can_be_charged",
-            AsyncMock(return_value=True),
+            "read_subscription_card",
+            AsyncMock(return_value=CREDIT_CARD_TRIAL),
         ),
     ):
         for name, mock in (

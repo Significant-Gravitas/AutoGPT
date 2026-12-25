@@ -285,6 +285,20 @@ def test_the_whole_thread_is_the_tasks(rows):
     assert delegated_turn(_loaded_from(0, rows), "delegator") is None
 
 
+@pytest.mark.parametrize("sender", ["child", "else"])
+def test_a_report_that_waited_does_not_cut_the_next_task(sender):
+    """The turn of a task saves what waited for the chat right after the task."""
+    first = [_ASKED, *_delegating("child"), _said("Asked Ada")]
+    second = [_user("a2", {**_TASK, TREE_KEY: _M}), _report(sender), _said("b2")]
+
+    turn = delegated_turn(_loaded_from(0, [*first, *second]), "delegator")
+
+    assert turn is None or turn.went_on is None
+    assert turn is None or [row.content for row in turn.messages] == [
+        row.content for row in second
+    ]
+
+
 # Rows from before the task: a card and background work of the user's.
 _BEFORE = [_user("mine"), _held("r0"), *_starting("t0"), _WAITING]
 
@@ -327,7 +341,6 @@ _BEFORE = [_user("mine"), _held("r0"), *_starting("t0"), _WAITING]
         ),
         pytest.param([_woken(None)], id="a card whose tree was lost"),
         pytest.param([_user("from another chat", {"from_session_id": "else"})]),
-        pytest.param([_report("else")], id="a chat of the user's reported back"),
     ],
 )
 @pytest.mark.parametrize(

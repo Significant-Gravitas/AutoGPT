@@ -18,6 +18,7 @@ import pytest
 
 from backend.copilot import (
     delegation_report,
+    expert_reach,
     pending_message_reconciliation,
     result_waiters,
     stream_registry,
@@ -67,6 +68,7 @@ from backend.copilot.sdk import session_waiter
 from backend.copilot.sdk.session_waiter import wait_for_session_result
 from backend.copilot.service import persist_current_user_message
 from backend.copilot.tools.expert_delegation import DELEGATED_TASK_KEY, is_card_retry
+from backend.copilot.turn_ending import note_broke_off
 from backend.copilot.turn_pause import TurnPause, append_pause_marker
 from backend.data import redis_client
 from backend.data.redis_client import get_redis_async
@@ -99,8 +101,23 @@ async def world(monkeypatch, ids):
     background: set[str] = set()
     pushes: list[str] = []
 
-    async def get_chat_session(session_id: str, user_id: str):
-        return sessions.get(session_id)
+    # Chats people were added to since the copy in ``sessions`` was cached.
+    joined: set[str] = set()
+
+    async def get_chat_session(session_id: str, user_id: str, *, participants=False):
+        session = sessions.get(session_id)
+        if session is None:
+            return None
+        may_read = session.user_id == user_id or (
+            participants and session.is_multiplayer
+        )
+        return session if may_read else None
+
+    async def get_stored_metadata(session_id: str):
+        session = sessions.get(session_id)
+        if session is None or session_id not in joined:
+            return session
+        return session.model_copy(update={"is_multiplayer": True})
 
     async def get_expert(user_id: str, expert_id: str, **_):
         return SimpleNamespace(name="Bit") if expert_id else None
@@ -137,6 +154,11 @@ async def world(monkeypatch, ids):
         "background_task_db",
         lambda: SimpleNamespace(background_child_result=background_child_result),
     )
+    monkeypatch.setattr(
+        expert_reach,
+        "chat_db",
+        lambda: SimpleNamespace(get_chat_session_metadata=get_stored_metadata),
+    )
     monkeypatch.setattr(session_waiter, "get_chat_session", get_chat_session)
     monkeypatch.setattr(delegation_report, "push_pending_report", recording_push)
     # The turn end's other steps reach the database; this file is about the report.
@@ -153,6 +175,7 @@ async def world(monkeypatch, ids):
         sessions=sessions,
         open_reviews=open_reviews,
         background=background,
+        joined=joined,
         pushes=pushes,
     )
 
@@ -714,9 +737,9 @@ async def test_the_chat_hears_its_turn_ended_before_the_judge_reads_the_report(
         order.append(type(chunk).__name__)
         return await publish(turn_id, chunk, **kwargs)
 
-    async def recording_read(session_id, user_id):
+    async def recording_read(session_id, user_id, **kwargs):
         order.append("read")
-        return await read(session_id, user_id)
+        return await read(session_id, user_id, **kwargs)
 
     async def judge(**_):
         order.append("judge")
@@ -774,6 +797,103 @@ async def test_no_report_for_a_chat_that_could_not_read_the_result(
     await end_turn(ids.bit, ids.turn)
 
     assert world.pushes == []
+
+
+async def test_a_report_that_waited_does_not_cost_the_next_task_its_own(world, ids):
+    """Work of an earlier task reports while the Expert is idle; the turn of the next
+    task saves that report right after the task."""
+    add_session(world, ids.bit, delegated_by=ids.otto)
+    bit = world.sessions[ids.bit]
+    add_session(world, ids.helper, delegated_by=ids.bit)
+    await end_turn(ids.helper, f"{ids.turn}-helper")
+    (waited,) = await next_turn(ids.bit)
+    bit.messages += [
+        asked("And the changelog?", ids.otto),
+        ChatMessage(
+            role="user", content=waited.content, metadata=waited.row_metadata()
+        ),
+        ChatMessage(role="assistant", content="The changelog is done."),
+    ]
+
+    await end_turn(ids.bit, ids.turn)
+
+    (report,) = await next_turn(ids.otto)
+    assert headline(report) == "Bit finished: The changelog is done."
+
+
+async def test_a_member_of_a_shared_chat_gets_the_report_of_what_they_asked(world, ids):
+    """In a multiplayer chat a turn runs as whoever sent it, and so does its Expert's."""
+    add_session(world, ids.bit, delegated_by=ids.otto)
+    otto = world.sessions[ids.otto]
+    otto.user_id, otto.is_multiplayer = "alice", True
+
+    await end_turn(ids.bit, ids.turn)
+
+    (report,) = await next_turn(ids.otto)
+    assert headline(report) == "Bit finished: Opened the draft PR and CI is green."
+
+
+async def test_a_members_report_is_judged_like_the_creators(world, ids, monkeypatch):
+    add_session(world, ids.bit, delegated_by=ids.otto)
+    otto = world.sessions[ids.otto]
+    otto.user_id, otto.is_multiplayer = "alice", True
+    monkeypatch.setattr(
+        delegation_report, "screen_mode", AsyncMock(return_value="enforce")
+    )
+    verdict = AsyncMock(return_value=ContentVerdict(held=True))
+    monkeypatch.setattr(delegation_report, "judge_content", verdict)
+
+    await end_turn(ids.bit, ids.turn)
+
+    (report,) = await next_turn(ids.otto)
+    assert headline(report) == "Bit finished."
+
+
+async def test_no_report_to_a_chat_others_joined_since_it_was_cached(
+    world, ids, monkeypatch
+):
+    """Its cached copy still reads as private, and reaches another team's chat then."""
+    add_session(world, ids.bit, delegated_by=ids.otto, team="another-team")
+    otto, bit = world.sessions[ids.otto], world.sessions[ids.bit]
+    otto.organization_id = bit.organization_id = "org"
+    expert = SimpleNamespace(id=bit.expert_id, team_id=bit.team_id)
+    monkeypatch.setattr(
+        expert_reach,
+        "experts_db",
+        lambda: SimpleNamespace(get_expert=AsyncMock(return_value=expert)),
+    )
+    monkeypatch.setattr(
+        expert_reach, "works_in_organization", AsyncMock(return_value=True)
+    )
+
+    await end_turn(ids.bit, ids.turn)
+    before = await next_turn(ids.otto)
+    world.joined.add(ids.otto)
+    await end_turn(ids.bit, f"{ids.turn}-2")
+
+    assert [headline(report) for report in before] == [
+        "Bit finished: Opened the draft PR and CI is green."
+    ]
+    assert await next_turn(ids.otto) == []
+
+
+async def test_a_turn_that_broke_off_is_not_reported_as_finished(world, ids):
+    add_session(world, ids.bit, delegated_by=ids.otto, reply="Looking at your calen")
+    note_broke_off(world.sessions[ids.bit].messages)
+
+    await end_turn(ids.bit, ids.turn)
+
+    (report,) = await next_turn(ids.otto)
+    assert headline(report) == "Bit stopped before finishing."
+
+
+async def test_a_wait_that_missed_a_broken_off_turn_does_not_give_its_text(world, ids):
+    add_session(world, ids.bit, delegated_by=ids.otto, reply="Looking at your calen")
+    note_broke_off(world.sessions[ids.bit].messages)
+
+    outcome, result = await wait_past_the_end(ids)
+
+    assert (outcome, result.response_text) == ("failed", "")
 
 
 async def test_a_wait_that_outlives_its_count_leaves_none_behind(ids):

@@ -52,7 +52,7 @@ from redis.asyncio import Redis
 
 from backend.copilot import database_manager_fixtures
 
-from . import recall_forget, rollout, scope_lock
+from . import forget_marker, recall_forget, rollout, scope_lock
 from .client import _build_graphiti
 from .config import graphiti_config
 from .falkordb_driver import AutoGPTFalkorDriver
@@ -157,12 +157,14 @@ def stub_graphiti_client():
 @pytest.fixture(autouse=True)
 def lock_redis(mocker: MockerFixture) -> FakeRedis:
     """Every test's own in-memory Redis for the graph write lock
-    (``scope_lock.py``), so no unit test reaches for a real one; the live
-    tests' ``scope_graph`` swaps in FalkorDB's own (``live_lock``)."""
+    (``scope_lock.py``) and the forget note (``forget_marker.py``), so no
+    unit test reaches for a real one; the live tests' ``scope_graph`` swaps
+    in FalkorDB's own for the lock (``live_lock``)."""
     redis = FakeRedis()
-    mocker.patch.object(
-        scope_lock, "get_redis_async", mocker.AsyncMock(return_value=redis)
-    )
+    for module in (scope_lock, forget_marker):
+        mocker.patch.object(
+            module, "get_redis_async", mocker.AsyncMock(return_value=redis)
+        )
     return redis
 
 
@@ -226,6 +228,16 @@ def falkordb_available() -> bool:
     return True
 
 
+@pytest.fixture
+def patient_connects(falkordb_available: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gives a live test longer to open a connection than production allows.
+
+    Ingestion opens several at once, and on a busy CI runner one can take
+    longer than the 1-second default. A test about that deadline sets its own.
+    """
+    monkeypatch.setattr(graphiti_config, "falkordb_socket_connect_timeout", 10.0)
+
+
 def _new_test_group_id() -> str:
     """Mint a unique group_id for the current test.
 
@@ -252,7 +264,7 @@ async def _drop_database(driver: AutoGPTFalkorDriver) -> None:
 
 @pytest_asyncio.fixture(loop_scope="function")
 async def clean_graph(
-    falkordb_available: bool,
+    patient_connects: None,
 ) -> AsyncIterator[tuple[AutoGPTFalkorDriver, str]]:
     """A per-test FalkorDB driver scoped to a fresh group_id.
 
@@ -288,7 +300,7 @@ async def clean_graph(
 
 @pytest_asyncio.fixture(loop_scope="function")
 async def scope_graph(
-    falkordb_available: bool,
+    patient_connects: None,
     live_lock: Redis,
 ) -> AsyncIterator[tuple[AutoGPTFalkorDriver, MemoryScope]]:
     """A fresh account scope and a driver on that scope's own database.

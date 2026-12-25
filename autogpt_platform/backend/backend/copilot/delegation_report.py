@@ -13,9 +13,8 @@ import uuid
 from pydantic import BaseModel
 
 from backend.copilot.background_task import BACKGROUND_TASK_KEY
-from backend.copilot.constants import STREAM_INCOMPLETE_MARKER
 from backend.copilot.expert_context import escape_prompt_xml_tags
-from backend.copilot.expert_reach import reaches_chat
+from backend.copilot.expert_reach import still_reaches
 from backend.copilot.gate import resolve_mode
 from backend.copilot.gate.content import judge_content
 from backend.copilot.gate.reads import judged_source, screen_mode
@@ -33,6 +32,7 @@ from backend.copilot.pending_messages import (
     report_block,
 )
 from backend.copilot.tools.delegated_turn import delegated_turn
+from backend.copilot.turn_ending import has_no_answer, how_it_ended
 from backend.copilot.turn_pause import pause_of
 from backend.data.db_accessors import background_task_db, experts_db, review_db
 from backend.data.redis_client import get_redis_async
@@ -85,13 +85,16 @@ async def _draft(
         return None
     recorded = await background_task_db().background_child_result(session_id, user_id)
     session = await get_chat_session(session_id, user_id)
-    delegator = await get_chat_session(delegator_id, user_id)
+    # In a multiplayer chat, whoever's turn it was can have delegated.
+    delegator = await get_chat_session(delegator_id, user_id, participants=True)
     if session is None or delegator is None:
+        logger.info(f"No report of {session_id}: {delegator_id} is out of reach")
         return None
     # A background subtask's end already wakes its parent with a follow-up turn.
     if recorded is not None and not _was_resumed(session, delegator_id):
         return None
     if not await _may_read_this_turn(user_id, session, delegator):
+        logger.info(f"No report of {session_id}: {delegator_id} may not read it")
         return None
     note_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{session_id}:{turn_id}"))
     if not await _claim(note_id):
@@ -127,7 +130,7 @@ async def _may_read_this_turn(
 ) -> bool:
     """Whether ``get_sub_session_result`` would give the delegator this turn: it
     still reaches the chat, and the user has not gone on there by themselves."""
-    if not await reaches_chat(user_id, session, delegator):
+    if not await still_reaches(user_id, session.session_id, delegator):
         return False
     return (
         session.expert_id == delegator.expert_id
@@ -171,11 +174,10 @@ async def _outcome(user_id: str, session: ChatSession, *, failed: bool) -> "_Out
         return _Outcome(title="is waiting on your answer", words=question.text)
     if pause is not None:
         return _Outcome(title="paused", detail=pause.summary)
-    # This turn's only: an earlier turn's reply would be reported as this one's.
-    closing = closing_text(turn)
-    if closing == STREAM_INCOMPLETE_MARKER:
+    if turn and has_no_answer(how_it_ended(turn[::-1])):
         return _Outcome(title="stopped before finishing")
-    return _Outcome(title="finished", words=closing)
+    # This turn's only: an earlier turn's reply would be reported as this one's.
+    return _Outcome(title="finished", words=closing_text(turn))
 
 
 def _note(name: str, draft: "ReportDraft", *, held: bool) -> str:
@@ -230,7 +232,9 @@ async def _held(user_id: str, delegator_id: str, words: str) -> bool:
     """Whether the content judge keeps the Expert's words from the delegator,
     as it would on the delegator's own read of them. A failure holds."""
     try:
-        delegator = await get_chat_session_metadata(delegator_id, user_id)
+        delegator = await get_chat_session_metadata(
+            delegator_id, user_id, participants=True
+        )
         if delegator is None or resolve_mode(delegator) == "unsupervised":
             return False
         if await screen_mode(user_id, delegator) != "enforce":

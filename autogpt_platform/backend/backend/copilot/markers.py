@@ -135,8 +135,7 @@ def starts_a_turn(message: ChatMessage) -> bool:
 
 
 def closing_text(turn: list[ChatMessage]) -> str:
-    """The last words of *turn*, given newest first. Of our own marker rows, only
-    the one for a turn that never finished counts."""
+    """The last words of *turn*, given newest first, and none of our own markers."""
     return next(
         (
             m.content
@@ -144,10 +143,7 @@ def closing_text(turn: list[ChatMessage]) -> str:
             if m.role == "assistant"
             and m.content
             and m.content.strip()
-            and (
-                not m.content.startswith(COPILOT_SYSTEM_PREFIX)
-                or m.content == STREAM_INCOMPLETE_MARKER
-            )
+            and not m.content.startswith(COPILOT_SYSTEM_PREFIX)
         ),
         "",
     )

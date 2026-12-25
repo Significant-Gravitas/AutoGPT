@@ -21,7 +21,6 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC
 from typing import TYPE_CHECKING, Any, Literal
@@ -40,7 +39,6 @@ from backend.copilot.llm_attribution import is_turn_impersonated
 from backend.copilot.markers import closing_text, this_turn
 from backend.copilot.model import (
     CHAT_STATUS_QUEUED,
-    ChatSession,
     _get_session_lock,
     get_chat_session,
 )
@@ -52,6 +50,7 @@ from backend.copilot.pending_messages import PENDING_BUFFER_FULL_REFUSAL
 from backend.copilot.response_model import StreamError, StreamFinish
 from backend.copilot.result_waiters import awaiting_result
 from backend.copilot.tree import SpawnRequest, TreeRefusal
+from backend.copilot.turn_ending import has_no_answer, how_it_ended
 from backend.copilot.turn_pause import TurnPause, pause_of
 from backend.copilot.turn_queue import queued_turn_refusal
 from backend.data.db_accessors import chat_db, credit_db
@@ -193,7 +192,10 @@ async def wait_for_session_result(
             # Its last events missed the listener; the stored reply is whole.
             sub = await get_chat_session(session_id, user_id)
             turn = this_turn(sub) if sub is not None else []
-            result.response_text = closing_text(turn) or result.response_text
+            if turn and has_no_answer(how_it_ended(turn[::-1])):
+                outcome, result.response_text = "failed", ""
+            else:
+                result.response_text = closing_text(turn) or result.response_text
             pause = pause or next(filter(None, map(pause_of, turn)), None)
         result.pause = pause
         if (
@@ -235,52 +237,6 @@ async def _outcome_at_deadline(
     if status == "failed":
         return "failed", True
     return "running", False
-
-
-def stored_turn_result(sub: ChatSession) -> SessionResult | None:
-    """Rebuild the aggregated result from the sub's persisted last turn,
-    when the last message is a terminal assistant message.
-
-    Lets ``get_sub_session_result`` short-circuit the subscribe+wait
-    when the agent polls well after the sub actually finished (a common
-    case when the user pauses and later asks "what's the result?").
-    Returns ``None`` if the last message isn't terminal.
-    """
-    if not sub.messages:
-        return None
-    last = sub.messages[-1]
-    if last.role != "assistant":
-        return None
-    if not last.content and not last.tool_calls:
-        return None
-    result = SessionResult()
-    result.response_text = last.content or ""
-    result.tool_calls = tool_call_entries(last.tool_calls or [])
-    return result
-
-
-def tool_call_entries(
-    raw_calls: list[dict[str, Any]],
-    outputs: Mapping[str | None, str | None] | None = None,
-) -> list[ToolCallEntry]:
-    """Persisted tool calls are OpenAI-shape dicts; translate to
-    ``ToolCallEntry`` so the downstream ``response_from_outcome`` can
-    ``.model_dump()`` them uniformly with the live-drain path. *outputs* are those
-    of the tool rows, by call id: a file is named by the output of its write."""
-    outputs = outputs or {}
-    entries: list[ToolCallEntry] = []
-    for tc in raw_calls:
-        fn = tc.get("function") or {}
-        entries.append(
-            ToolCallEntry(
-                tool_call_id=tc.get("id", ""),
-                tool_name=fn.get("name") or tc.get("name") or "",
-                input=fn.get("arguments") or tc.get("arguments") or tc.get("input"),
-                output=tc.get("output") or outputs.get(tc.get("id")),
-                success=tc.get("success"),
-            )
-        )
-    return entries
 
 
 def _budget_refusal(pause: TurnPause) -> str:

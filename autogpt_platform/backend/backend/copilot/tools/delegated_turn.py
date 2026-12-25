@@ -20,11 +20,10 @@ from backend.copilot.gate.held import (
     is_result_row,
     late_output,
 )
-from backend.copilot.hidden_rows import is_hidden_from_model
-from backend.copilot.markers import is_failure_marker
 from backend.copilot.model import CHAT_STATUS_IDLE, ChatMessage, ChatSession
-from backend.copilot.pending_messages import REPORT_METADATA_KEY, is_report_row
+from backend.copilot.pending_messages import is_report_row
 from backend.copilot.tree import HELD_IN_TREES_KEY, TREE_KEY
+from backend.copilot.turn_ending import has_no_answer, how_it_ended, last_said
 from backend.copilot.turn_queue import is_refusal_note
 from backend.util import json
 
@@ -34,8 +33,6 @@ from .seen_capabilities import call_name_and_args
 
 # The only tool that starts a background subtask.
 _LAUNCHER = "run_sub_session"
-# The tools that open a chat whose turn's end is reported back.
-_DELEGATORS = (_LAUNCHER, "delegate_to_expert")
 
 
 class DelegatedTurn(BaseModel):
@@ -75,28 +72,18 @@ def delegated_turn(
             is_own = task.goes_on_with(row)
         if is_own:
             continue
-        last = last_said(rows[start:index])
+        ending = how_it_ended(rows[start:index])
         return DelegatedTurn(
             messages=rows[start:index],
-            ended=is_refusal_note(last)
-            or is_failure_marker(last)
-            or (_is_an_ending(last) and not task.waits_for_something),
+            ended=ending == "refused"
+            or has_no_answer(ending)
+            or (
+                _is_an_ending(last_said(rows[start:index]))
+                and not task.waits_for_something
+            ),
             went_on=row,
         )
     return None
-
-
-def last_said(rows: list[ChatMessage]) -> ChatMessage:
-    """The last of *rows* that says or does something. What a model thought, what the
-    platform tells the user and another chat's report can come after it."""
-    said = [
-        row
-        for row in rows
-        if row.role != "reasoning"
-        and not is_hidden_from_model(row.metadata)
-        and not is_report_row(row.metadata)
-    ]
-    return next((r for r in reversed(said) if r.content or r.tool_calls), rows[-1])
 
 
 def task_message(
@@ -117,11 +104,9 @@ class _Task(BaseModel):
     """What the task's rows so far opened, as the results of its calls name it."""
 
     tree: str | None
-    # The tool of each call that can open a chat or start a background subtask.
-    # Another tool's output can look like one that did.
-    launches: dict[str, str] = {}
-    # The chats it handed work to, which report how that went.
-    chats: set[str] = set()
+    # Calls that can start a background subtask. Another tool's output can look like
+    # one that did.
+    launches: set[str] = set()
     # Approval cards whose call has not given its late result yet.
     cards: set[str] = set()
     # Background subtasks, and those that came back.
@@ -138,8 +123,11 @@ class _Task(BaseModel):
         as the task's, so a new kind of server note has to be told apart here."""
         metadata = row.metadata or {}
         if row.role == "tool":
-            tool = self.launches.get(row.tool_call_id or "")
-            self._note_opened(row.content or "", tool)
+            launches = row.tool_call_id in self.launches
+            self._note_opened(row.content or "", launches=launches)
+            return True
+        if is_report_row(metadata):
+            # It starts no turn: the turn that takes it up saves it after its own row.
             return True
         if is_refusal_note(row):
             # The gate can't name the tree of a card whose envelope was lost.
@@ -151,14 +139,9 @@ class _Task(BaseModel):
         ):
             self.came_back.add(subtask)
             return subtask in self.subtasks
-        if is_report_row(row.metadata):
-            # One from a chat the user had work sent to is not the delegator's.
-            return metadata[REPORT_METADATA_KEY].get("from_session_id") in self.chats
         if not is_answer_row(row):
             self.launches |= {
-                call.get("id", ""): tool
-                for call in row.tool_calls or []
-                if (tool := _tool_of(call)) in _DELEGATORS
+                call.get("id", "") for call in row.tool_calls or [] if _is_launch(call)
             }
             return row.role != "user"
         held_in = metadata.get(HELD_IN_TREES_KEY) or []
@@ -175,10 +158,10 @@ class _Task(BaseModel):
         if card not in self.cards:
             return False
         self.cards.remove(card)
-        self._note_opened(late_output(row), answered_tool(row))
+        self._note_opened(late_output(row), launches=answered_tool(row) == _LAUNCHER)
         return True
 
-    def _note_opened(self, output: str, tool: str | None) -> None:
+    def _note_opened(self, output: str, *, launches: bool) -> None:
         result = json.loads(output, fallback=None)
         if not isinstance(result, dict):
             return
@@ -186,18 +169,15 @@ class _Task(BaseModel):
         is_held = result.get("type") == ResponseType.APPROVAL_REQUIRED.value
         if is_held and (card := result.get("review_id")):
             self.cards.add(card)
-            return
-        if tool in _DELEGATORS and (chat := result.get("sub_session_id")):
-            self.chats.add(chat)
-        if tool == _LAUNCHER and (subtask := result.get(BACKGROUND_TASK_KEY)):
+        elif launches and (subtask := result.get(BACKGROUND_TASK_KEY)):
             self.subtasks.add(subtask)
 
 
-def _tool_of(call: dict[str, Any]) -> str:
+def _is_launch(call: dict[str, Any]) -> bool:
     """A saved call names the tool, or how it was reached."""
     name, args = call_name_and_args(call)
     dispatched = resolve_tool_dispatch(name, args)
-    return dispatched.name if dispatched else name
+    return (dispatched.name if dispatched else name) == _LAUNCHER
 
 
 def _asked_at(
