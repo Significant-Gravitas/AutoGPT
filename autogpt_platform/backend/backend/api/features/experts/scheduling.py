@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 import prisma.models
 import prisma.types
+from prisma import Prisma
 from prisma.enums import OwnerType
 
 from backend.api.features.experts import routine_jobs
@@ -549,11 +550,13 @@ async def pause_expert_schedules(user_id: str, expert_id: str, reason: str) -> b
 WEEKLY_PAUSE_REASON_PREFIX = "Weekly credit budget reached"
 
 
-async def has_open_weekly_budget_pause(expert_id: str) -> bool:
+async def has_open_weekly_budget_pause(
+    expert_id: str, client: Prisma | None = None
+) -> bool:
     """True when the expert's open pause was caused by the weekly budget (as
     opposed to a manual pause), the only pause a weekly-counter reset can
     safely lift."""
-    event = await prisma.models.ExpertPauseEvent.prisma().find_first(
+    event = await prisma.models.ExpertPauseEvent.prisma(client).find_first(
         where={"expertId": expert_id, "clearedAt": None},
         order={"createdAt": "desc"},
     )
@@ -683,6 +686,21 @@ async def _enforce_weekly_budget(user_id: str, expert: prisma.models.Expert) -> 
         )
     if spent >= int(budget * _BUDGET_WARN_FRACTION):
         await _post_budget_message(user_id, expert, spent, budget, breached=False)
+
+
+async def refuse_while_team_expert_is_stopped(user_id: str, expert_id: str) -> None:
+    """Raise what a run of the team's expert that is resumed now would be refused
+    with, for whoever is about to use up the one signal that resumes it. Nothing
+    for an expert of the person's own, or one they can't work with any more."""
+    expert = await prisma.models.Expert.prisma().find_first(
+        where={
+            "id": expert_id,
+            "ownerType": OwnerType.TEAM,
+            **team_expert_at_work_where(user_id),
+        }
+    )
+    if expert is not None:
+        await _enforce_team_budget(expert, short_windows=False)
 
 
 async def _enforce_team_budget(

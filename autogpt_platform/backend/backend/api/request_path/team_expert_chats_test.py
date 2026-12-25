@@ -704,7 +704,13 @@ async def test_who_only_sees_the_team_is_told_to_join_and_nobody_else_finds_it(
 
 @pytest.mark.parametrize(
     "now",
-    ["organizations off", "approvals off", "approvals in shadow", "approvals unread"],
+    [
+        "organizations off",
+        "approvals off",
+        "approvals in shadow",
+        "approvals unread",
+        "approvals read without the account",
+    ],
 )
 async def test_nobody_starts_one_or_goes_on_with_one_while_it_is_off(
     api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch, now: str
@@ -729,7 +735,11 @@ async def test_nobody_starts_one_or_goes_on_with_one_while_it_is_off(
         monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
     else:
         monkeypatch.delenv("FORCE_FLAG_COPILOT_AUTO_MODE")
-        answer = ("shadow", True) if "shadow" in now else (False, False)
+        answer = {
+            "approvals in shadow": ("shadow", True),
+            "approvals unread": (False, False),
+            "approvals read without the account": (True, False),
+        }[now]
         monkeypatch.setattr(
             feature_flag, "_evaluate_flag_value", AsyncMock(return_value=answer)
         )

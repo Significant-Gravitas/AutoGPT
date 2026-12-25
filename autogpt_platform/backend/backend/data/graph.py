@@ -3379,16 +3379,37 @@ async def get_graph_settings(
             },
             order=[{"isArchived": "asc"}, {"agentGraphVersion": "desc"}],
         )
-    if not lib or not lib.settings:
-        return GraphSettings()
+    return _entry_settings(lib)
 
+
+async def get_team_graph_settings(
+    graph_id: str, graph_version: int, organization_id: str, team_id: str
+) -> GraphSettings:
+    """Settings of the team's own library entry for the version being run, or for
+    its newest one when that version has none; the defaults without either. A
+    member's entry for the same workflow never counts."""
+    entries = await LibraryAgent.prisma().find_many(
+        where={
+            "userId": None,
+            "ownerType": OwnerType.TEAM,
+            "agentGraphId": graph_id,
+            "isDeleted": False,
+            "organizationId": organization_id,
+            "teamId": team_id,
+        },
+        order=[{"isArchived": "asc"}, {"agentGraphVersion": "desc"}],
+    )
+    running = [entry for entry in entries if entry.agentGraphVersion == graph_version]
+    return _entry_settings(next(iter(running or entries), None))
+
+
+def _entry_settings(entry: LibraryAgent | None) -> GraphSettings:
+    if entry is None or not entry.settings:
+        return GraphSettings()
     try:
-        return GraphSettings.model_validate(lib.settings)
+        return GraphSettings.model_validate(entry.settings)
     except Exception:
-        logger.warning(
-            f"Malformed settings for LibraryAgent user={user_id} graph={graph_id} "
-            f"version={graph_version} organization={organization_id} team={team_id}"
-        )
+        logger.warning(f"Malformed settings for LibraryAgent #{entry.id}")
         return GraphSettings()
 
 

@@ -1,6 +1,7 @@
 """A member runs the workflows of an expert their team owns, through the real
 app: whose the run is, what it works with, and what its team's limits stop."""
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
@@ -16,14 +17,23 @@ from prisma.enums import (
     AgentExecutionStatus,
     OwnerType,
     ResourceVisibility,
+    ReviewStatus,
     SubmissionStatus,
 )
 from pydantic import BaseModel, SecretStr
 from pytest_mock import MockerFixture
 
-from backend.api.features.experts import experts_db, scheduling, spend_approval
-from backend.api.request_path.conftest import Account, Accounts
+from backend.api.features.experts import (
+    experts_db,
+    scheduling,
+    spend_approval,
+    team_expert_spending,
+)
+from backend.api.features.experts.team_expert_writes import TeamExpertChange
+from backend.api.features.graph_executions.review import service as review_service
+from backend.api.request_path.conftest import LOCK_WAIT, Account, Accounts
 from backend.blocks._base import BlockEffect
+from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.github.issues import GithubListIssuesBlock
 from backend.blocks.io import AgentInputBlock
 from backend.blocks.time_blocks import GetCurrentTimeBlock
@@ -41,6 +51,7 @@ from backend.data import workspace as workspace_db
 from backend.data.db import prisma as db
 from backend.data.execution import ExecutionContext, GraphExecutionEntry
 from backend.data.expert_spend import add_weekly_spend, window_end
+from backend.data.human_review import get_or_create_human_review
 from backend.data.model import APIKeyCredentials
 from backend.data.org_credit import OrgCreditModel
 from backend.data.profile import ensure_profile
@@ -48,10 +59,10 @@ from backend.executor import utils as execution_utils
 from backend.integrations.credential_scope import acting_as, acting_team_expert
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.expert_connections import team_expert_actor
-from backend.util.exceptions import ExpertNotFoundError
-from backend.util.file import store_media_file
-from backend.util.json import loads
-from backend.util.testing import sql_statements
+from backend.util.exceptions import ExpertNotFoundError, ExpertRunPausedError
+from backend.util.file import separate_exec_files, store_media_file
+from backend.util.json import SafeJson, loads
+from backend.util.testing import cancel_left_running, sql_statements
 from backend.util.type import MediaFileType
 from backend.util.workspace import WorkspaceManager
 
@@ -305,7 +316,7 @@ async def test_a_workflow_the_team_didnt_give_it_isnt_run(
     assert not queue.entries
 
 
-@pytest.mark.parametrize("named_by", ["listing", "own entry"])
+@pytest.mark.parametrize("named_by", ["listing", "own entry", "own entry and version"])
 async def test_it_runs_the_version_the_team_gave_it(
     scene: Scene, queue: Queue, named_by: str
 ) -> None:
@@ -323,6 +334,7 @@ async def test_it_runs_the_version_the_team_gave_it(
     named = {
         "listing": {"username_agent_slug": slug},
         "own entry": {"library_agent_id": own.id},
+        "own entry and version": {"library_agent_id": own.id, "graph_version": 2},
     }[named_by]
     chat = await _chat(scene, scene.member)
 
@@ -331,6 +343,182 @@ async def test_it_runs_the_version_the_team_gave_it(
     assert answer["type"] == "execution_started", answer
     assert (await _only_run(scene)).agentGraphVersion == 1
     assert queue.entries[0].graph_version == 1
+
+
+async def test_nested_it_is_the_version_the_team_gave_too(
+    api: httpx.AsyncClient, scene: Scene, queue: Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In the team's workflow around it. One the member puts around a newer
+    version isn't the expert's to run."""
+    await _newer_version(scene)
+    await db.libraryagent.create(
+        data={
+            "userId": scene.member.user_id,
+            "agentGraphId": scene.graph_id,
+            "agentGraphVersion": 2,
+            "organizationId": scene.org_id,
+            "teamId": scene.squad,
+        }
+    )
+    chat = await _chat(scene, scene.member)
+
+    async def around(version: int, person: Account) -> str:
+        inside = {
+            "user_id": person.user_id,
+            "graph_id": scene.graph_id,
+            "graph_version": version,
+            "input_schema": {},
+            "output_schema": {},
+        }
+        step = graph_db.Node(block_id=AgentExecutorBlock().id, input_default=inside)
+        outer = graph_db.Graph(name="Around it", description="", nodes=[step])
+        made = await api.post(
+            "/api/graphs",
+            json={"graph": outer.model_dump(mode="json"), "source": "builder"},
+            headers=scene.headers(person),
+        )
+        assert made.status_code == 200, made.text
+        return made.json()["id"]
+
+    mine = await around(2, scene.member)
+    refused = await _tool(chat, "run_agent", library_agent_id=mine, use_defaults=True)
+    assert refused["error"] == "workflow_not_installed", refused
+
+    teams = await around(1, scene.admin)
+    entry = await db.libraryagent.find_first_or_raise(where={"agentGraphId": teams})
+    given = await api.post(
+        scene.path("/workflows"),
+        json={"library_agent_id": entry.id},
+        headers=scene.headers(scene.admin),
+    )
+    assert given.status_code == 200, given.text
+    started = await _tool(chat, "run_agent", library_agent_id=teams, use_defaults=True)
+    assert started["type"] == "execution_started", started
+
+    async def finished(*_: Any, **__: Any) -> AsyncIterator[tuple[str, Any]]:
+        return
+        yield
+
+    monkeypatch.setattr(AgentExecutorBlock, "_run", finished)
+    [outer] = queue.entries
+    step = await db.agentnode.find_first_or_raise(where={"agentGraphId": teams})
+    inside = {**step.constantInput, "user_id": scene.member.user_id}
+    async for _ in AgentExecutorBlock().run(
+        AgentExecutorBlock.Input(**inside),
+        graph_exec_id=outer.graph_exec_id,
+        execution_context=outer.execution_context,
+    ):
+        pass
+    nested = queue.entries[-1]
+    assert (nested.graph_id, nested.graph_version) == (scene.graph_id, 1)
+    assert queue.actors == [scene.expert_id] * 2
+
+
+@pytest.mark.parametrize("teams", [True, False])
+async def test_it_asks_as_the_teams_entry_says_and_not_the_members(
+    api: httpx.AsyncClient, scene: Scene, queue: Queue, teams: bool
+) -> None:
+    """Also when an answer resumes the run, which reads the member's own."""
+    entry = await db.libraryagent.find_first_or_raise(
+        where={"agentGraphId": scene.graph_id, "teamId": scene.squad}
+    )
+    saved = await api.patch(
+        f"/api/library/agents/{entry.id}",
+        json={"settings": {"human_in_the_loop_safe_mode": teams}},
+        headers=scene.headers(scene.admin),
+    )
+    assert saved.status_code == 200, saved.text
+    await db.libraryagent.create(
+        data={
+            "userId": scene.member.user_id,
+            "agentGraphId": scene.graph_id,
+            "agentGraphVersion": 1,
+            "organizationId": scene.org_id,
+            "teamId": scene.squad,
+            "settings": SafeJson({"human_in_the_loop_safe_mode": not teams}),
+        }
+    )
+    chat = await _chat(scene, scene.member)
+    await _run(scene, chat)
+    review = await _waits_for_an_answer(scene)
+    assert (await _answer(api, scene, review)).status_code == 200
+
+    asks = [e.execution_context.human_in_the_loop_safe_mode for e in queue.entries]
+    assert asks == [teams, teams]
+
+
+@pytest.mark.parametrize("why", ["by hand", "the weekly budget"])
+async def test_an_answer_isnt_used_up_while_the_expert_is_paused(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    queue: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+    why: str,
+) -> None:
+    monkeypatch.setattr(
+        spend_approval.settings.config, "expert_spend_approval_threshold_default", 0
+    )
+    chat = await _chat(scene, scene.member)
+    await _run(scene, chat)
+    review = await _waits_for_an_answer(scene)
+    headers = scene.headers(scene.admin)
+    if why == "by hand":
+        paused = await api.post(scene.path("/pause"), headers=headers)
+        assert paused.status_code == 200, paused.text
+    else:
+        await db.expert.update(
+            where={"id": scene.expert_id}, data={"weeklyBudget": 100}
+        )
+        await add_weekly_spend(scene.expert_id, 100)
+
+    refused = await _answer(api, scene, review)
+    assert refused.status_code == 409, refused.text
+    assert "paused" in refused.json()["detail"]
+    assert "give it again then" in refused.json()["detail"]
+    kept = await db.pendinghumanreview.find_unique_or_raise(
+        where={"nodeExecId": review}
+    )
+    assert kept.status == ReviewStatus.WAITING
+
+    resumed = await api.post(scene.path("/resume"), headers=headers)
+    assert resumed.status_code == 200, resumed.text
+    assert (await _answer(api, scene, review)).status_code == 200
+    assert len(queue.entries) == 2
+    assert (await _only_run(scene)).executionStatus == AgentExecutionStatus.QUEUED
+
+
+@pytest.mark.parametrize("meanwhile", ["paused", "archived"])
+async def test_a_run_refused_after_its_answer_ends_and_says_why(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    queue: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+    meanwhile: str,
+) -> None:
+    chat = await _chat(scene, scene.member)
+    await _run(scene, chat)
+    review = await _waits_for_an_answer(scene)
+    save_answer = review_service.process_all_reviews_for_execution
+
+    async def then_stopped(**answer: Any) -> Any:
+        saved = await save_answer(**answer)
+        stopped = {"isArchived": True}
+        if meanwhile == "paused":
+            stopped = {"schedulesPausedAt": MID_WINDOW}
+        await db.expert.update(where={"id": scene.expert_id}, data=stopped)
+        return saved
+
+    monkeypatch.setattr(
+        review_service, "process_all_reviews_for_execution", then_stopped
+    )
+    assert (await _answer(api, scene, review)).status_code == 200
+
+    run = await _only_run(scene)
+    assert run.executionStatus == AgentExecutionStatus.TERMINATED
+    said = str(run.stats)
+    assert "This run couldn't go on" in said
+    assert ("is paused" if meanwhile == "paused" else "isn't available") in said
+    assert len(queue.entries) == 1
 
 
 async def test_a_version_a_member_saves_is_checked_as_the_one_before(
@@ -514,6 +702,113 @@ async def test_one_approval_by_a_manager_lets_every_member_spend_on(
         assert (await _run(scene, chat))["type"] == "execution_started"
 
 
+async def test_a_workflow_inside_one_that_runs_waits_for_the_managers_too(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    queue: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another member's work may have passed the threshold since it started."""
+    monkeypatch.setattr(spend_approval.settings.config, "enable_credit", True)
+    monkeypatch.setattr(
+        spend_approval.settings.config, "expert_spend_approval_threshold_default", 50
+    )
+    chat = await _chat(scene, scene.member)
+    await _run(scene, chat)
+    [parent] = queue.entries
+    inner, _ = await _published(scene.publisher)
+    await add_weekly_spend(scene.expert_id, 50)
+
+    with pytest.raises(ExpertRunPausedError, match="can approve more"):
+        await _nested(scene, parent, inner)
+    assert len(queue.entries) == 1
+    assert not await db.pendinghumanreview.count(where={"organizationId": scene.org_id})
+
+    approved = await api.post(
+        scene.path("/spending/approve"), headers=scene.headers(scene.admin)
+    )
+    assert approved.status_code == 200, approved.text
+    await _nested(scene, parent, inner)
+    assert len(queue.entries) == 2
+
+
+async def test_a_weekly_reset_leaves_a_pause_made_by_hand_meanwhile(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It looks at the weekly pause. Then somebody resumes the expert, and pauses
+    it by hand."""
+    monkeypatch.setattr(
+        spend_approval.settings.config, "expert_spend_approval_threshold_default", 0
+    )
+    await db.expert.update(where={"id": scene.expert_id}, data={"weeklyBudget": 100})
+    chat = await _chat(scene, scene.member)
+    await add_weekly_spend(scene.expert_id, 100)
+    assert (await _run(scene, chat))["error"] == "expert_paused"
+    headers = scene.headers(scene.admin)
+    others: list[asyncio.Task[None]] = []
+
+    async def resume_and_pause() -> None:
+        for step in ("/resume", "/pause"):
+            answer = await api.post(scene.path(step), headers=headers)
+            assert answer.status_code == 200, answer.text
+
+    looked = scheduling.has_open_weekly_budget_pause
+
+    async def then_others_act(*asked: Any) -> bool:
+        found = await looked(*asked)
+        others.append(asyncio.create_task(resume_and_pause()))
+        async with asyncio.timeout(LOCK_WAIT):
+            while not others[0].done() and not await _waiting_for_a_row():
+                await asyncio.sleep(0.05)
+        return found
+
+    monkeypatch.setattr(scheduling, "has_open_weekly_budget_pause", then_others_act)
+    try:
+        reset = await api.post(
+            scene.path("/budget/reset"), json={"window": "week"}, headers=headers
+        )
+        assert reset.status_code == 200, reset.text
+        async with asyncio.timeout(LOCK_WAIT):
+            await others[0]
+    finally:
+        for task in others:
+            await cancel_left_running(task)
+
+    expert = await db.expert.find_unique_or_raise(where={"id": scene.expert_id})
+    assert expert.schedulesPausedAt is not None
+    [pause] = await db.expertpauseevent.find_many(
+        where={"expertId": scene.expert_id, "clearedAt": None}
+    )
+    assert pause.reason == "Paused by hand"
+
+
+@pytest.mark.parametrize("change", ["reset", "resume", "approve"])
+async def test_without_its_record_a_spending_decision_changes_nothing(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    await db.expert.update(
+        where={"id": scene.expert_id}, data={"schedulesPausedAt": MID_WINDOW}
+    )
+    await add_weekly_spend(scene.expert_id, 100)
+    monkeypatch.setattr(
+        TeamExpertChange, "record", AsyncMock(side_effect=RuntimeError("no audit"))
+    )
+    who = (scene.admin.user_id, scene.org_id, scene.squad, scene.expert_id)
+    with pytest.raises(RuntimeError, match="no audit"):
+        if change == "reset":
+            await team_expert_spending.restart_window(*who, "week")
+        elif change == "resume":
+            await team_expert_spending.resume(*who)
+        else:
+            await team_expert_spending.approve_more(*who)
+
+    assert await expert_spend.get_weekly_spend(scene.expert_id) == 100
+    window = spend_approval.approval_window()
+    assert not await expert_spend.spend_approved(scene.expert_id, window)
+    expert = await db.expert.find_unique_or_raise(where={"id": scene.expert_id})
+    assert expert.schedulesPausedAt is not None
+
+
 async def test_a_paid_step_in_the_chat_waits_for_the_managers_too(
     api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -671,7 +966,7 @@ async def test_a_run_opens_the_files_of_its_chat_and_no_others(
             return_format="for_external_api",
         )
 
-    with acting_as(actor):
+    with acting_as(actor), separate_exec_files(entry.graph_exec_id):
         assert (await opened(here, context)).startswith("data:text/plain")
         for file_id in kept.values():
             with pytest.raises((ValueError, FileNotFoundError, PermissionError)):
@@ -872,6 +1167,68 @@ async def _run(scene: Scene, chat: ChatSession, **asked: Any) -> dict[str, Any]:
         use_defaults=True,
         **asked,
     )
+
+
+async def _nested(scene: Scene, parent: GraphExecutionEntry, graph_id: str) -> None:
+    """As a step of *parent* starts a workflow: the expert is in its context."""
+    await execution_utils.add_graph_execution(
+        graph_id=graph_id,
+        graph_version=1,
+        user_id=parent.user_id,
+        execution_context=parent.execution_context.model_copy(
+            update={"parent_execution_id": parent.graph_exec_id}
+        ),
+        organization_id=scene.org_id,
+        team_id=scene.squad,
+        trigger=execution_utils.ExecutionTrigger.SUBGRAPH,
+        trigger_ref=parent.graph_exec_id,
+    )
+
+
+async def _waits_for_an_answer(scene: Scene) -> str:
+    """The member's one run, as a step that asks them leaves it; the review."""
+    run = await _only_run(scene)
+    step = await db.agentnodeexecution.find_first_or_raise(
+        where={"agentGraphExecutionId": run.id}
+    )
+    review = AgentExecutionStatus.REVIEW
+    await db.agentnodeexecution.update(
+        where={"id": step.id}, data={"executionStatus": review}
+    )
+    await db.agentgraphexecution.update(
+        where={"id": run.id}, data={"executionStatus": review}
+    )
+    await get_or_create_human_review(
+        user_id=run.userId,
+        node_exec_id=step.id,
+        input_data={"text": "Go?"},
+        message="Go?",
+        editable=False,
+        graph_exec_id=run.id,
+        graph_id=run.agentGraphId,
+        graph_version=run.agentGraphVersion,
+        organization_id=run.organizationId,
+        team_id=run.teamId,
+    )
+    return step.id
+
+
+async def _answer(api: httpx.AsyncClient, scene: Scene, review: str) -> httpx.Response:
+    return await api.post(
+        "/api/review/action",
+        json={"reviews": [{"node_exec_id": review, "approved": True}]},
+        headers=scene.headers(scene.member),
+    )
+
+
+async def _waiting_for_a_row() -> bool:
+    """Whether a session waits for a row another transaction has locked."""
+    [row] = await db.query_raw(
+        "SELECT count(*)::int AS n FROM pg_stat_activity "
+        "WHERE datname = current_database() AND wait_event_type = 'Lock' "
+        "AND wait_event IN ('transactionid', 'tuple')"
+    )
+    return row["n"] > 0
 
 
 async def _start_run(scene: Scene, person: Account) -> None:

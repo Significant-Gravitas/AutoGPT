@@ -15,6 +15,7 @@ import hashlib
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -80,7 +81,7 @@ from backend.integrations.expert_connections import (
     team_expert_actor,
 )
 from backend.integrations.service_identity import UNKNOWN_MCP_SERVICE
-from backend.util import e2b_network
+from backend.util import cache, e2b_network, feature_flag
 from backend.util import service as service_module
 from backend.util.exceptions import ExpertNotFoundError
 from backend.util.json import SafeJson
@@ -1252,13 +1253,23 @@ async def test_the_proxy_swaps_in_the_teams_key_and_no_persons(
 
 
 @pytest.mark.parametrize(
-    "now", ["organizations off", "approvals off", "not read", "not read in time"]
+    "now",
+    [
+        "organizations off",
+        "approvals off",
+        "read without the account",
+        "not read",
+        "not read in time",
+    ],
 )
 async def test_with_the_chats_off_only_the_teams_swaps_end(
     scene: Scene, monkeypatch: pytest.MonkeyPatch, chats_on: None, now: str
 ) -> None:
     """A person's own never ask about it: not when it's off, and not when nothing
     can say."""
+    # An answer is kept for a moment, however long this test takes.
+    monkeypatch.setattr(cache, "time", SimpleNamespace(time=lambda: 1_000_000.0))
+    swap_credentials._team_expert_chats_on.cache_clear()
     person = scene.member.user_id
     await _grant(scene, scene.github)
     [own, *_] = await _own_ids(scene.member, scene.org_id)
@@ -1291,6 +1302,11 @@ async def test_with_the_chats_off_only_the_teams_swaps_end(
         monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "false")
     elif now == "approvals off":
         monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
+    elif now == "read without the account":
+        monkeypatch.delenv("FORCE_FLAG_COPILOT_AUTO_MODE")
+        monkeypatch.setattr(
+            feature_flag, "_evaluate_flag_value", AsyncMock(return_value=(True, False))
+        )
     elif now == "not read":
         asked = AsyncMock(side_effect=RuntimeError("PostHog is down"))
     else:

@@ -4,6 +4,9 @@ Its limits and the approval to go past the threshold count the work of every
 member together (`scheduling.enforce_expert_run_budget`, `spend_approval`), so
 one member's answer can't stand for the rest: these are for whoever manages the
 team's experts, and each leaves an audit row.
+
+The counters are in Redis, which no transaction takes back, so each is changed
+last: when the record or the pause can't be written, no counter has changed.
 """
 
 from backend.api.features.experts import scheduling
@@ -33,14 +36,14 @@ async def restart_window(
         BudgetResetFailedError: the counter couldn't be reached; nothing changed.
     """
     async with changing_team_experts(user_id, organization_id, team_id) as change:
-        await change.expert(expert_id)
-        if not await reset_window_spend(expert_id, window):
-            raise BudgetResetFailedError(expert_id)
+        await change.lock_expert(expert_id)
         if window == "week" and await scheduling.has_open_weekly_budget_pause(
-            expert_id
+            expert_id, change.tx
         ):
             await change.clear_pause(expert_id)
         await change.record("TEAM_EXPERT_BUDGET_RESET", expert_id, window=window)
+        if not await reset_window_spend(expert_id, window):
+            raise BudgetResetFailedError(expert_id)
 
 
 async def resume(
@@ -55,10 +58,10 @@ async def resume(
     async with changing_team_experts(user_id, organization_id, team_id) as change:
         if (await change.expert(expert_id)).schedulesPausedAt is None:
             return
-        if not await reset_weekly_spend(expert_id):
-            raise BudgetResetFailedError(expert_id)
         await change.clear_pause(expert_id)
         await change.record("TEAM_EXPERT_RESUMED", expert_id)
+        if not await reset_weekly_spend(expert_id):
+            raise BudgetResetFailedError(expert_id)
 
 
 async def approve_more(
@@ -73,6 +76,6 @@ async def approve_more(
     async with changing_team_experts(user_id, organization_id, team_id) as change:
         await change.expert(expert_id)
         window = approval_window()
+        await change.record("TEAM_EXPERT_SPENDING_APPROVED", expert_id, window=window)
         if not await approve_spend(expert_id, window):
             raise BudgetResetFailedError(expert_id)
-        await change.record("TEAM_EXPERT_SPENDING_APPROVED", expert_id, window=window)

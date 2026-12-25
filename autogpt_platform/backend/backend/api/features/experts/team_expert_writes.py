@@ -17,7 +17,7 @@ from prisma import Prisma
 from prisma.types import ExpertUpdateManyMutationInput
 
 from backend.api.features.experts.experts_db import WORKFLOW_INCLUDE
-from backend.data.db import transaction
+from backend.data.db import query_raw_with_schema, transaction
 from backend.data.expert_access import (
     ExpertAccess,
     TeamExpertStanding,
@@ -88,6 +88,20 @@ class TeamExpertChange:
         if row is None:
             raise NotFoundError(EXPERT_NOT_FOUND)
         return row
+
+    async def lock_expert(self, expert_id: str) -> prisma.models.Expert:
+        """The team's expert, whose pause stays as it is read from here on: every
+        pause and its end write its row, so they wait for this change.
+
+        Raises:
+            NotFoundError: the team has no such expert, or it's archived.
+        """
+        await query_raw_with_schema(
+            'SELECT 1 FROM {schema_prefix}"Expert" WHERE "id" = $1 FOR UPDATE',
+            expert_id,
+            client=self.tx,
+        )
+        return await self.expert(expert_id)
 
     async def update(
         self, expert_id: str, data: ExpertUpdateManyMutationInput

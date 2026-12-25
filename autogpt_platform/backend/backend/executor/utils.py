@@ -59,7 +59,7 @@ from backend.data.execution import (
     NodesInputMasks,
     check_node_input_counts,
 )
-from backend.data.graph import GraphModel, Node
+from backend.data.graph import GraphModel, GraphSettings, Node
 from backend.data.model import (
     PLATFORM_FUNDED_COST_KEY,
     APIKeyCredentials,
@@ -2359,11 +2359,10 @@ async def _add_graph_execution(
         parent_exec_id = (
             execution_context.parent_execution_id if execution_context else None
         )
-        # Nested runs were gated with their parent; admin requeues are exempt.
-        asks_for_approval = not (
+        # Admin requeues are exempt.
+        spends = not (
             dry_run
             or (execution_context and execution_context.dry_run)
-            or parent_exec_id is not None
             or bypass_paywall
         )
         if execution_context and parent_exec_id is not None:
@@ -2380,7 +2379,9 @@ async def _add_graph_execution(
             await _enforce_expert_credential_scope(
                 user_id, expert_id, graph_credentials_inputs
             )
-            if asks_for_approval and acting_team_expert() is not None:
+            # Nested runs too: other members' work may have passed the threshold
+            # since the run around this one started.
+            if spends and acting_team_expert() is not None:
                 await _refuse_unapproved_spend(user_id, expert_id)
 
         if not organization_id and team_id is None:
@@ -2502,8 +2503,14 @@ async def _add_graph_execution(
 
         # Spend approval (SECRT-2599): once the expert has reached her
         # threshold the run is held, unpublished, until the user approves it.
-        # One a team owns was refused before the run was made.
-        if expert_id and asks_for_approval and acting_team_expert() is None:
+        # Nested runs were gated with their parent, and one a team owns was
+        # refused before the run was made.
+        if (
+            expert_id
+            and spends
+            and parent_exec_id is None
+            and acting_team_expert() is None
+        ):
             if needed := await _spend_approval_required(user_id, expert_id):
                 await _park_for_spend_approval(
                     user_id=user_id,
@@ -2524,13 +2531,7 @@ async def _add_graph_execution(
         # The workspace may be created, so it waits until both reads succeed.
         user, settings = await asyncio.gather(
             udb.get_user_by_id(user_id),
-            gdb.get_graph_settings(
-                user_id=user_id,
-                graph_id=graph_id,
-                graph_version=graph_exec.graph_version,
-                organization_id=graph_exec.organization_id,
-                team_id=graph_exec.team_id,
-            ),
+            _run_settings(gdb, user_id, graph_exec),
         )
         workspace = await wdb.get_or_create_workspace(user_id)
 
@@ -2623,6 +2624,13 @@ async def _add_graph_execution(
             "files_session_id": files_session_id,
         }
     )
+
+    if not is_new_execution and acting_team_expert() is not None:
+        # Whoever resumes the run read the member's own settings.
+        settings = await _run_settings(gdb, user_id, graph_exec)
+        execution_context = execution_context.model_copy(
+            update={"human_in_the_loop_safe_mode": settings.human_in_the_loop_safe_mode}
+        )
 
     if nesting:
         execution_context = await _keep_nesting_safe_modes(
@@ -2800,6 +2808,25 @@ async def nesting_runs(
     return runs
 
 
+async def _run_settings(gdb, user_id: str, run: GraphExecutionMeta) -> GraphSettings:
+    """The settings the run's workflow has where the run is: for a team's expert,
+    those whoever manages the team's experts gave it, never the member's own."""
+    if (actor := acting_team_expert()) is not None:
+        return await gdb.get_team_graph_settings(
+            graph_id=run.graph_id,
+            graph_version=run.graph_version,
+            organization_id=actor.organization_id,
+            team_id=actor.team_id,
+        )
+    return await gdb.get_graph_settings(
+        user_id=user_id,
+        graph_id=run.graph_id,
+        graph_version=run.graph_version,
+        organization_id=run.organization_id,
+        team_id=run.team_id,
+    )
+
+
 async def _keep_nesting_safe_modes(
     execution_context: ExecutionContext,
     nesting: list[GraphExecutionMeta | None],
@@ -2816,10 +2843,14 @@ async def _keep_nesting_safe_modes(
         if parent is None:
             hitl = True
             break
-        settings = await gdb.get_graph_settings(
-            user_id=user_id,
-            graph_id=parent.graph_id,
-            graph_version=parent.graph_version,
+        settings = (
+            await _run_settings(gdb, user_id, parent)
+            if acting_team_expert() is not None
+            else await gdb.get_graph_settings(
+                user_id=user_id,
+                graph_id=parent.graph_id,
+                graph_version=parent.graph_version,
+            )
         )
         hitl = hitl or settings.human_in_the_loop_safe_mode
     return execution_context.model_copy(update={"human_in_the_loop_safe_mode": hitl})

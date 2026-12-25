@@ -2328,6 +2328,16 @@ async def update_library_agent(
                 or _changes_settings(current, settings)
             ):
                 await shared_entries.require_may_change(current, user_id)
+            elif ownership.is_shared(current.ownerType):
+                # Nothing to change, so nobody was asked whether they may, and
+                # nothing is written: it could undo what somebody else is changing
+                # right now.
+                return await get_library_agent(
+                    id=library_agent_id,
+                    user_id=user_id,
+                    organization_id=candidate.organizationId,
+                    team_id_restriction=candidate.teamId,
+                )
             return await _update_library_agent_locked(
                 library_agent_id=library_agent_id,
                 user_id=user_id,

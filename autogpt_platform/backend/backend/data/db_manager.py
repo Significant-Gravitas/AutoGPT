@@ -207,6 +207,7 @@ from backend.data.graph import (
     get_node,
     get_owned_graph_scopes,
     get_store_listed_graphs,
+    get_team_graph_settings,
     is_graph_version_owner,
     reads_as_owner,
     validate_graph_execution_permissions,
@@ -608,6 +609,7 @@ class DatabaseManager(AppService):
     get_copied_graph_ids = _(get_copied_graph_ids)
     get_graph_metadata = _(get_graph_metadata)
     get_graph_settings = _(get_graph_settings)
+    get_team_graph_settings = _(get_team_graph_settings)
     get_owned_graph_scopes = _(get_owned_graph_scopes)
     get_store_listed_graphs = _(get_store_listed_graphs)
     is_graph_version_owner = _(is_graph_version_owner)
@@ -1355,6 +1357,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_copied_graph_ids = d.get_copied_graph_ids
     get_graph_metadata = d.get_graph_metadata
     get_graph_settings = d.get_graph_settings
+    get_team_graph_settings = d.get_team_graph_settings
     get_owned_graph_scopes = d.get_owned_graph_scopes
     is_graph_version_owner = d.is_graph_version_owner
     reads_as_owner = d.reads_as_owner
