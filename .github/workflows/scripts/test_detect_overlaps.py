@@ -140,6 +140,23 @@ class OverlapCheck(unittest.TestCase):
         self.assertEqual(overlap.conflict_type, "conflict")
         self.assertEqual(overlap.conflict_files, ["file.txt"])
 
+    def test_conflict_says_who_deleted_the_file(self) -> None:
+        self.push("refs/heads/dev", text())
+        self.push("refs/pull/1/head", text(line_1="one"))
+        self.git("checkout", "-q", "--detach", self.first)
+        self.git("rm", "-q", "file.txt")
+        self.git("commit", "-q", "-m", "delete")
+        self.git("push", "-q", "origin", "HEAD:refs/pull/2/head")
+
+        overlap = self.check()
+
+        self.assertEqual(overlap.conflict_type, "conflict", self.output.getvalue())
+        [detail] = overlap.conflict_details
+        self.assertEqual(
+            detect_overlaps.format_conflict_size(detail),
+            " (modified here, deleted there)",
+        )
+
     def test_conflict_with_the_base_branch(self) -> None:
         self.push("refs/heads/dev", text(line_1="dev"))
         self.push("refs/pull/1/head", text(line_1="one"))
@@ -171,6 +188,7 @@ class OverlapCheck(unittest.TestCase):
         overlap = self.check()
 
         self.assertFalse(overlap.has_merge_conflict)
+        self.assertIn("Merge with PR #2 not tested", self.output.getvalue())
         self.assertIn("refusing to merge unrelated", self.output.getvalue())
 
     def test_a_diff_that_is_too_large_is_left_to_the_merge_test(self) -> None:

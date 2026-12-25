@@ -155,15 +155,7 @@ def find_overlapping_prs(
     prs_needing_merge_test = []
 
     for pr_data, shared_files in candidates:
-        overlap, pr_changes = analyze_pr_overlap(
-            owner,
-            repo,
-            base_branch,
-            current_pr,
-            pr_data,
-            shared_files,
-            skip_merge_test=True,  # Always skip in first pass
-        )
+        overlap, pr_changes = analyze_pr_overlap(current_pr, pr_data, shared_files)
         if overlap:
             overlaps.append(overlap)
             all_changes[pr_data["number"]] = pr_changes
@@ -213,11 +205,17 @@ def run_batch_merge_tests(
             )
             return
 
-        # A conflict with the base branch affects every merge with the current PR
-        checkout_base(tmpdir, base_branch)
-        if conflict := try_merge_pr(tmpdir, current_pr.number):
-            for overlap in overlaps:
-                set_merge_conflict(overlap, conflict, "pr_a_conflicts_base")
+        base = f"origin/{base_branch}"
+        try:
+            # A conflict with the base branch affects every merge with the current PR
+            reset_to(tmpdir, base)
+            if conflict := try_merge_pr(tmpdir, current_pr.number):
+                for overlap in overlaps:
+                    set_merge_conflict(overlap, conflict, "pr_a_conflicts_base")
+                return
+            commit_merge(tmpdir, current_pr.number, branch="with-current-pr")
+        except MergeTestFailed as error:
+            print(f"Warning: No merge conflict tested. {error}", file=sys.stderr)
             return
 
         for overlap in overlaps:
@@ -245,28 +243,49 @@ def run_batch_merge_tests(
                 )
                 continue
 
-            # Merge the other PR first. If that fails, the current PR is not the cause.
-            checkout_base(tmpdir, base_branch)
-            if try_merge_pr(tmpdir, other_pr.number):
-                print(f"PR #{other_pr.number} conflicts with {base_branch} by itself")
-                continue
+            try:
+                # If the other PR conflicts by itself, the current one is not the cause
+                reset_to(tmpdir, base)
+                if try_merge_pr(tmpdir, other_pr.number):
+                    print(
+                        f"PR #{other_pr.number} conflicts with {base_branch} by itself"
+                    )
+                    continue
 
-            # Commit and try merging the current PR
-            run_git(
-                ["commit", "-m", f"Merge PR #{other_pr.number}"],
-                cwd=tmpdir,
-                check=False,
-            )
-            if conflict := try_merge_pr(tmpdir, current_pr.number):
-                set_merge_conflict(overlap, conflict, "conflict")
+                reset_to(tmpdir, "with-current-pr")
+                if conflict := try_merge_pr(tmpdir, other_pr.number):
+                    set_merge_conflict(overlap, conflict, "conflict")
+            except MergeTestFailed as error:
+                print(
+                    f"Warning: Merge with PR #{other_pr.number} not tested. {error}",
+                    file=sys.stderr,
+                )
 
 
-def checkout_base(tmpdir: str, base_branch: str):
-    """Go back to the base branch, whatever state the last merge left."""
+class MergeTestFailed(Exception):
+    """A test merge failed for another reason than a conflict."""
+
+
+def reset_to(tmpdir: str, ref: str):
+    """Start from this commit, whatever state the last merge left."""
     run_git(["merge", "--abort"], cwd=tmpdir, check=False)
-    run_git(["checkout", base_branch], cwd=tmpdir, check=False)
-    run_git(["reset", "--hard", f"origin/{base_branch}"], cwd=tmpdir, check=False)
     run_git(["clean", "-fdx"], cwd=tmpdir, check=False)
+    result = run_git(["reset", "--hard", ref], cwd=tmpdir, check=False)
+    if result.returncode != 0:
+        raise MergeTestFailed(f"Could not check out {ref}: {result.stderr.strip()}")
+
+
+def commit_merge(tmpdir: str, pr_number: int, branch: str):
+    """Commit the merge in progress, and keep it as a branch."""
+    for command in (
+        ["commit", "--allow-empty", "-m", f"Merge PR #{pr_number}"],
+        ["branch", branch],
+    ):
+        result = run_git(command, cwd=tmpdir, check=False)
+        if result.returncode != 0:
+            raise MergeTestFailed(
+                f"Could not commit the merge of PR #{pr_number}: {result.stderr.strip()}"
+            )
 
 
 def set_merge_conflict(
@@ -281,13 +300,9 @@ def set_merge_conflict(
 
 
 def analyze_pr_overlap(
-    owner: str,
-    repo: str,
-    base_branch: str,
     current_pr: "PullRequest",
     other_pr_data: dict,
     shared_files: list[str],
-    skip_merge_test: bool,
 ) -> tuple[Optional["Overlap"], dict[str, "ChangedFile"]]:
     """Analyze overlap between current PR and another PR."""
     # Filter out ignored files
@@ -322,17 +337,6 @@ def analyze_pr_overlap(
         overlapping_files=non_ignored_shared,
         line_overlaps=line_overlaps,
     )
-
-    # Test for actual merge conflicts if we have line overlaps
-    if line_overlaps and not skip_merge_test:
-        print(f"Testing merge conflict with PR #{other_pr.number}...", flush=True)
-        has_conflict, conflict_files, conflict_details, error_type = (
-            test_merge_conflict(owner, repo, base_branch, current_pr, other_pr)
-        )
-        overlap.has_merge_conflict = has_conflict
-        overlap.conflict_files = conflict_files
-        overlap.conflict_details = conflict_details
-        overlap.conflict_type = error_type
 
     return overlap, other_pr.changed_ranges
 
@@ -748,35 +752,6 @@ def merge_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
 # =============================================================================
 
 
-def test_merge_conflict(
-    owner: str, repo: str, base_branch: str, pr_a: "PullRequest", pr_b: "PullRequest"
-) -> tuple[bool, list[str], list["ConflictInfo"], str]:
-    """Test if merging both PRs would cause a conflict."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        # Clone repo
-        if not clone_repo(owner, repo, base_branch, tmpdir):
-            return False, [], [], None
-
-        configure_git(tmpdir)
-        if not fetch_pr_branches(tmpdir, pr_a.number, pr_b.number):
-            # Fetch failed for one or both PRs - can't test merge
-            return False, [], [], None
-
-        # Try merging PR A first
-        conflict_result = try_merge_pr(tmpdir, pr_a.number)
-        if conflict_result:
-            return True, conflict_result[0], conflict_result[1], "pr_a_conflicts_base"
-
-        # Commit and try merging PR B
-        run_git(["commit", "-m", f"Merge PR #{pr_a.number}"], cwd=tmpdir, check=False)
-
-        conflict_result = try_merge_pr(tmpdir, pr_b.number)
-        if conflict_result:
-            return True, conflict_result[0], conflict_result[1], "conflict"
-
-        return False, [], [], None
-
-
 def clone_repo(owner: str, repo: str, branch: str, tmpdir: str) -> bool:
     """Clone the repository, with the contents of old files left out."""
     clone_url = f"https://github.com/{owner}/{repo}.git"
@@ -810,28 +785,13 @@ def configure_git(tmpdir: str):
     run_git(["config", "user.name", "github-actions[bot]"], cwd=tmpdir, check=False)
 
 
-def fetch_pr_branches(tmpdir: str, pr_a: int, pr_b: int) -> bool:
-    """Fetch both PR branches. Returns False if any fetch fails."""
-    success = True
-    for pr_num in (pr_a, pr_b):
-        result = run_git(
-            ["fetch", "origin", f"pull/{pr_num}/head:pr-{pr_num}"],
-            cwd=tmpdir,
-            check=False,
-        )
-        if result.returncode != 0:
-            print(
-                f"Warning: Could not fetch PR #{pr_num}: {result.stderr.strip()}",
-                file=sys.stderr,
-            )
-            success = False
-    return success
-
-
 def try_merge_pr(
     tmpdir: str, pr_number: int
 ) -> Optional[tuple[list[str], list["ConflictInfo"]]]:
-    """Try to merge a PR. Returns conflict info if conflicts, None if success."""
+    """Try to merge a PR. Returns conflict info if conflicts, None if success.
+
+    Raises MergeTestFailed if it fails for another reason.
+    """
     result = run_git(
         ["merge", "--no-commit", "--no-ff", f"pr-{pr_number}"], cwd=tmpdir, check=False
     )
@@ -842,12 +802,9 @@ def try_merge_pr(
     conflict_files, conflict_details = extract_conflict_info(tmpdir, result.stderr)
     run_git(["merge", "--abort"], cwd=tmpdir, check=False)
     if not conflict_files:
-        # The merge failed for another reason, which says nothing about conflicts
-        print(
-            f"Warning: Could not merge PR #{pr_number}: {result.stderr.strip()}",
-            file=sys.stderr,
+        raise MergeTestFailed(
+            f"Could not merge PR #{pr_number}: {result.stderr.strip()}"
         )
-        return None
 
     return conflict_files, conflict_details
 
