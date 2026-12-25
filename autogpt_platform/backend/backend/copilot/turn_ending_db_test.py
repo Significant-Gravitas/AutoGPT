@@ -158,6 +158,7 @@ async def test_the_note_leaves_the_rest_of_a_saved_row_alone(chat: ChatSession) 
     note_broke_off(chat.messages)
     await upsert_chat_session(chat)
 
+    assert asked.metadata_to_add is None
     [stored] = await _stored(chat)
     assert how_it_ended([stored]) == "broke off"
     assert stored.metadata is not None

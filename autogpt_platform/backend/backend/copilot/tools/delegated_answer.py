@@ -329,8 +329,8 @@ async def files_of_the_task(
         # Not None: files would be named from what the calls once gave back.
         logger.warning("Could not look a task's files up", exc_info=True)
         return []
-    # Exact ids only: the database service may not honour the ones asked for. None is
-    # a look-up that failed.
+    # ``list_sub_workspace_files`` gives None when its look-up fails: no files are named
+    # then. Exact ids only, as the database service may not honour the ones asked for.
     return [file for file in files or [] if file.file_id in written]
 
 

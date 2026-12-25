@@ -1693,6 +1693,7 @@ async def _save_session_to_db(
             return
         if updated:
             msg.stamps_pending_save = False
+            msg.metadata_to_add = None
 
     async def _backfill(msg: ChatMessage) -> None:
         assert msg.sequence is not None  # narrowed by the filter above
