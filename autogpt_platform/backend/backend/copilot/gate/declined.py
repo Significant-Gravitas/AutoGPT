@@ -33,7 +33,7 @@ COMPARED = 5
 # As long as a rule stands.
 _TTL_SECONDS = 90 * 24 * 60 * 60
 _KEY = "copilot:gate:declined:"
-# Before the key of a command that was approved, and not rejected.
+# Before the key of a command that was approved.
 _ACCEPTED = "accepted:"
 
 
@@ -70,27 +70,25 @@ class Declined(BaseModel):
 class Answers(BaseModel):
     """What a user answered about the commands of a chat, each by its key."""
 
-    # Newest first.
+    # Newest first, without the ones they approved since.
     rejected: dict[str, Declined] = {}
-    # Those they approved though they were taken for another way to do what was rejected,
-    # with when they were compared.
+    # Those they approved though they asked because of a rejection, with when they were
+    # compared.
     accepted: dict[str, datetime] = {}
 
     def against(self, key: str) -> list[Declined]:
         """The rejected commands to compare one with: for one that was accepted, only
         those rejected since."""
         since = self.accepted.get(key)
-        newest = [one for one in self.rejected.values() if not one.variant][:COMPARED]
+        rejected = self.rejected.values()
+        newest = [one for one in rejected if one.command and not one.variant][:COMPARED]
         return [one for one in newest if since is None or one.declined_at > since]
 
 
-# One that cannot be read. By its key, the very same text still asks. Held against more
-# than that, it would hold every command for months.
+# One that cannot be read. By its key, the very same text still asks. Its own text is lost,
+# so it is not compared with, which would hold every command for months.
 _UNREAD = Declined(
-    command="",
-    held_for="",
-    declined_at=datetime.min.replace(tzinfo=UTC),
-    variant=True,
+    command="", held_for="", declined_at=datetime.min.replace(tzinfo=UTC)
 )
 
 
@@ -114,20 +112,14 @@ async def decline(
 
 async def approve(session_id: str, user_id: str, card: PendingHumanReviewModel) -> None:
     """What no longer asks, once the user approved ``card``: the command they had rejected,
-    or this one alone, where it was only taken for another way to do that."""
+    or this one alone, where it was only taken for another way to do that. It is noted and
+    nothing is deleted, so what was rejected since it was compared still counts."""
     again = _repeat_on(card)
     if again is None or again.code == "declined_unchecked":
         return
-    key = _key(session_id, user_id)
     try:
-        if again.code == "declined_alike":
-            await _put(key, _ACCEPTED + again.command, again.at.isoformat())
-            return
-        one = (await in_chat(session_id, user_id)).rejected.get(again.command)
-        # Not if it was rejected since, on another card with the same text.
-        if one is not None and one.declined_at <= again.at:
-            redis = await get_redis_async()
-            await redis.hdel(key, again.command)
+        key = _key(session_id, user_id)
+        await _put(key, _ACCEPTED + again.command, again.at.isoformat())
     except Exception:
         # It asks once more than it has to.
         logger.warning(
@@ -155,7 +147,12 @@ async def in_chat(session_id: str, user_id: str) -> Answers:
     newest_first = sorted(
         answers.rejected.items(), key=lambda item: item[1].declined_at, reverse=True
     )
-    answers.rejected = dict(newest_first)
+    accepted = answers.accepted
+    answers.rejected = {
+        key: one
+        for key, one in newest_first
+        if key not in accepted or one.declined_at > accepted[key]
+    }
     return answers
 
 

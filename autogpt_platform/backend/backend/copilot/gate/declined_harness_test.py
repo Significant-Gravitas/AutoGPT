@@ -8,7 +8,7 @@ the answer in.
 """
 
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -180,6 +180,8 @@ class _Redis:
         self.strings: dict[str, str] = {}
         self.hashes: dict[str, dict[str, str]] = {}
         self.expire_in: dict[str, int] = {}
+        # What else runs right after the rejected commands are next read or written.
+        self.meanwhile: Callable[[], Awaitable[object]] | None = None
 
     async def setex(self, key: str, ttl: int, value: str) -> None:
         self.strings[key] = value
@@ -188,7 +190,9 @@ class _Redis:
         return [self.strings.get(key) for key in keys]
 
     async def hgetall(self, key: str) -> dict[str, str]:
-        return dict(self.hashes.get(key, {}))
+        found = dict(self.hashes.get(key, {}))
+        await self.let_others(key)
+        return found
 
     async def hdel(self, key: str, *fields: str) -> int:
         found = self.hashes.get(key, {})
@@ -197,10 +201,16 @@ class _Redis:
     def pipeline(self, transaction: bool) -> "_Transaction":
         return _Transaction(self)
 
+    async def let_others(self, key: str) -> None:
+        if ":declined:" in key and (run := self.meanwhile):
+            self.meanwhile = None
+            await run()
+
 
 class _Transaction:
     def __init__(self, redis: _Redis) -> None:
         self.redis = redis
+        self.key = ""
 
     async def __aenter__(self) -> "_Transaction":
         return self
@@ -218,9 +228,11 @@ class _Transaction:
             self.redis.hashes.get(key, {}).pop(field, None)
 
     def expire(self, key: str, ttl: int) -> None:
+        self.key = key
         self.redis.expire_in[key] = ttl
 
-    async def execute(self) -> None: ...
+    async def execute(self) -> None:
+        await self.redis.let_others(self.key)
 
 
 class _Cards:

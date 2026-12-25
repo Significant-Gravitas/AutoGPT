@@ -104,6 +104,11 @@ async def test_the_files_are_read_once_for_both_judges(rejected: Chat):
 async def test_approved_after_all_it_runs_and_is_a_command_like_any_other(
     rejected: Chat,
 ):
+    """What else was rejected before does not hold it either."""
+    assert await rejected.run("npm run ship:docs")
+    await rejected.answer(ReviewStatus.REJECTED)
+    rejected.alike[SHIP] = 0.9
+
     assert await _why(rejected, SHIP) == SAME
     [heard] = await rejected.answer(ReviewStatus.APPROVED)
     assert "ran" in heard and rejected.shell.ran == [SHIP]
@@ -276,6 +281,18 @@ async def test_of_two_cards_for_it_the_rejected_one_counts(rejected: Chat):
     assert await _why(rejected, SHIP) == SAME
 
 
+async def test_a_rejection_kept_while_another_card_is_approved_counts(rejected: Chat):
+    """The same, where two calls of one turn meet both answers at once."""
+    assert await rejected.run(SHIP)
+    assert await rejected.run(SHIP, timeout=60)
+    first, second = rejected.waiting()
+    first.status, second.status = ReviewStatus.APPROVED, ReviewStatus.REJECTED
+    rejected.redis.meanwhile = lambda: rejected.run(SHIP, timeout=60)
+    await rejected.run(SHIP)
+    assert rejected.shell.ran == [SHIP] and rejected.redis.meanwhile is None
+    assert await _why(rejected, SHIP) == SAME
+
+
 async def test_a_command_with_a_broken_character_is_kept_too(chat: Chat):
     command = f"{SHIP} # \ud83d"
     assert await chat.run(command)
@@ -284,8 +301,8 @@ async def test_a_command_with_a_broken_character_is_kept_too(chat: Chat):
 
 
 async def test_an_outage_stops_neither_answer(rejected: Chat):
-    """What cannot be kept is judged as before, and what cannot be forgotten asks once
-    more."""
+    """A rejection that cannot be kept leaves the command to the judges, and an approval
+    that cannot be kept asks once more."""
     down = AsyncMock(side_effect=ConnectionError)
     assert await rejected.run("npm run ship:docs")
     with patch.object(declined, "get_redis_async", down):
@@ -316,13 +333,18 @@ async def test_a_card_about_the_rules_leaves_no_reason_to_compare_by(chat: Chat)
     assert [(one.command, one.held_for) for one in await _kept()] == [(SHIP, "")]
 
 
+@pytest.mark.parametrize(
+    "answer, command, why",
+    [(ReviewStatus.APPROVED, SHIP, WHY), (ReviewStatus.REJECTED, _UPLOAD, ALIKE)],
+)
 async def test_one_that_cannot_be_read_asks_by_its_text_and_holds_nothing_else(
-    rejected: Chat,
+    rejected: Chat, answer: ReviewStatus, command: str, why: str
 ):
+    """Until it is answered again."""
     [kept] = [h for key, h in rejected.redis.hashes.items() if ":declined:" in key]
     kept[declined.key_of(SHIP)] = kept["accepted:x"] = "not what was stored"
     assert await rejected.run("ls") is None
     rejected.jev.assert_not_awaited()
     assert await _why(rejected, SHIP) == SAME
-    await rejected.answer(ReviewStatus.APPROVED)
-    assert await _why(rejected, SHIP) == WHY
+    await rejected.answer(answer)
+    assert await _why(rejected, command) == why
