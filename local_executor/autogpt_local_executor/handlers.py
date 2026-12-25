@@ -811,12 +811,13 @@ class CommandHandler:
         msg: ExecuteCommandMessage,
         *,
         received_at: float | None = None,
-        in_slot: Callable[[Callable[[bool], Awaitable[Any]]], Awaitable[Any]] | None = None,
+        in_slot: Callable[[Callable[[bool], Awaitable[Any]], float], Awaitable[Any]] | None = None,
     ) -> CommandResultMessage | ErrorMessage:
         """Run a command. `received_at` is when the daemon got it (loop time),
         where the command's time starts. `in_slot`, if given, runs the work
         in one of the machine's request slots, taking it only once the command
-        has its place: it calls the work with whether the slot was waited for."""
+        has its place: it calls the work with whether the slot was waited for,
+        and waits for one no later than the loop time it is given."""
         if not self.config.enable_shell:
             return make_error(
                 msg.id,
@@ -844,9 +845,11 @@ class CommandHandler:
         )
         loop = asyncio.get_running_loop()
         arrived = loop.time() if received_at is None else received_at
+        # Past this it has too little time left to run.
+        latest_start = arrived + budget - MIN_COMMAND_RUN_SECONDS
         wait_budget = float(budget)
         if self._concurrency.wait_seconds > 0:
-            wait_budget = max(budget - MIN_COMMAND_RUN_SECONDS - (loop.time() - arrived), 0.0)
+            wait_budget = max(latest_start - loop.time(), 0.0)
         turned, queued = await self._concurrency.admit(max_wait=wait_budget)
         if turned is not None:
             await self._audit(
@@ -890,7 +893,7 @@ class CommandHandler:
         try:
             if in_slot is None:
                 return await run(False)
-            return await in_slot(run)
+            return await in_slot(run, latest_start)
         finally:
             self._concurrency.release()
 

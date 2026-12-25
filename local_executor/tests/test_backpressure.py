@@ -398,6 +398,50 @@ async def test_a_request_that_finds_every_machine_slot_held_is_refused(
     assert machine.locked()  # the held slot stays held
 
 
+async def test_a_command_waits_for_a_machine_slot_no_longer_than_it_has(
+    shim_config: ShimConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its sender waits for its timeout and a little more. The machine's own
+    wait is out of the way here, so without the command's this would hang."""
+    import autogpt_local_executor.daemon as daemon_module
+    from autogpt_local_executor.protocol import ExecuteCommandMessage, ExecuteCommandPayload
+
+    monkeypatch.setattr(daemon_module, "MACHINE_WORK_WAIT_SECONDS", 600)
+    shim_config.enable_shell = True
+    shim_config.command_wait_seconds = 300
+    machine = asyncio.Semaphore(1)
+    await machine.acquire()  # held by another chat's work
+    child = _child(shim_config, machine)
+    child._granted_capabilities = frozenset({"shell"})
+    ran: list[str] = []
+
+    async def execute(msg: Any) -> AckMessage:
+        ran.append(msg.id)
+        return make_ack(msg.id)
+
+    monkeypatch.setattr(child._command_handler, "_execute", execute)
+
+    async def answer_to(request: str) -> Any:
+        command = ExecuteCommandMessage(
+            id=request,
+            ts=now_ts(),
+            payload=ExecuteCommandPayload(argv=["make"], timeout_seconds=2),
+        )
+        ws = _FakeWS()
+        await asyncio.wait_for(child._dispatch(ws, command), timeout=30)
+        [answer] = [parse_message(raw) for raw in ws.sent]
+        return answer
+
+    refused = await answer_to("while busy")
+    assert refused.type == MessageType.ERROR
+    assert refused.payload.details == {"reason": "machine_busy"}
+    assert child._command_handler._concurrency.running == 0
+
+    machine.release()
+    assert (await answer_to("once free")).type == MessageType.ACK
+    assert ran == ["once free"]
+
+
 async def test_a_computer_call_takes_no_machine_slot(
     shim_config: ShimConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
