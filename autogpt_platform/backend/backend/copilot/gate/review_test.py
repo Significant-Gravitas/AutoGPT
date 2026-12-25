@@ -271,8 +271,8 @@ def test_a_schedule_card_offers_no_judge_rule():
     assert payload["chat_rules_allowed"] == ["allow"]
 
 
-def test_a_shell_command_held_by_an_old_rule_offers_to_replace_it():
-    """In a shared chat it may be anybody's, and then only a new rule ends it."""
+def test_a_shell_command_held_by_a_rule_nobody_can_read_offers_a_new_one():
+    """An old one in a shared chat may be anybody's, and only a new rule ends it."""
     payload = review_payload("bash_exec", {}, reason_kind="rule")
     assert payload["chat_rules_allowed"] == ["allow", "judge"]
 

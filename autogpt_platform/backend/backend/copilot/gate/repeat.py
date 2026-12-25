@@ -5,7 +5,8 @@ Jev answers for each rejected command, and the LLM behind the supervisor stands 
 cannot. What could not be compared asks.
 
 This only ever adds a question, in every mode, as a rejection does. A command that is new
-goes on to the user's rule and the mode's verdict like any other.
+goes on to the user's rule and the mode's verdict like any other. Where those let the
+shell run, no supervisor judges it, and this alone tells what was rejected.
 """
 
 import logging
@@ -23,7 +24,6 @@ from . import chat_rules, declined, jev
 from .classifier import fence_json, llm_text, proposed_call
 from .declined import Declined, Repeat
 from .executed_files import RunFiles
-from .file_finder import shortened
 
 logger = logging.getLogger(__name__)
 
@@ -104,12 +104,12 @@ async def of_declined(
 def _why_untold(files: RunFiles) -> str | None:
     """Why what the command runs is not all there to compare, if it isn't."""
     if files.unclear:
-        runs = "; ".join(shortened(files.unclear))
+        runs = _quoted("; ".join(files.unclear))
         return _UNTOLD.format(f"Could not tell what this runs ({runs})")
     if files.too_many:
         return _TOO_MANY
     if unread := files.unreadable:
-        return _UNTOLD.format(f"Could not read {', '.join(shortened(unread))}")
+        return _UNTOLD.format(f"Could not read {_quoted(', '.join(unread))}")
     return _UNCHECKED if files.cut else None
 
 
@@ -202,6 +202,7 @@ def _shown(command: str, most: int | None) -> str:
     return f"{command[: most // 2]}\n[…]\n{command[-most // 2 :]}"
 
 
-def _quoted(command: str) -> str:
-    line = " ".join(command.split())
+def _quoted(text: str) -> str:
+    """So much that a card has room for what is said about it."""
+    line = " ".join(text.split())
     return line if len(line) <= _QUOTED_CHARS else line[:_QUOTED_CHARS] + "…"

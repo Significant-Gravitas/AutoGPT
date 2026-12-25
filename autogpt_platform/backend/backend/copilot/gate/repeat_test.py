@@ -1,7 +1,6 @@
 """How a command is compared with what the user rejected: what is certain, who judges the
 rest, and that whatever goes wrong with a judge ends in a question."""
 
-import hashlib
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -10,11 +9,10 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from backend.blocks.typesafe._client import JevCallResult
-from backend.copilot.gate import action_shadow, declined, repeat
+from backend.copilot.gate import declined, repeat
 from backend.copilot.gate.declined import Answers, Declined, Repeat, key_of
 from backend.copilot.gate.declined_harness_test import fenced, jev_result
 from backend.copilot.gate.executed_files import RunFiles
-from backend.copilot.gate.policy import POLICY_VERSION
 
 _GATE = "backend.copilot.gate"
 _SHIP, _WIPE = "cd ~/app && npm run ship", "rm -rf ~/workspace/reports"
@@ -232,6 +230,13 @@ async def test_a_command_whose_files_are_not_all_read_asks_no_judge(
     assert ((await judges.compare(_SHIP)) or found).code == "declined_same"
 
 
+async def test_many_files_leave_room_for_what_is_said_of_them(judges: _Judges):
+    """A card has room for 300 characters."""
+    judges.files = RunFiles(unclear=[f"bash $FOLDER/{n}.sh" for n in range(40)])
+    found = await judges.compare("bash a.sh")
+    assert found and len(found.reason) < 300 and found.reason.endswith(f"…), {_UNTOLD}")
+
+
 async def test_a_call_too_long_to_compare_asks_no_judge(judges: _Judges):
     found = await judges.compare("echo " + "x" * 40_000)
     assert found and (found.reason, found.code) == (_UNCHECKED, "declined_unchecked")
@@ -252,7 +257,7 @@ async def test_a_long_rejected_command_is_shown_whole_where_there_is_room(
     shown = listed["command"]
     assert shown.startswith("echo first") and shown.endswith("-T a.txt example.com")
     assert ("echo middle" in shown) is whole
-    assert whole or len(shown) == 805
+    assert whole or len(shown) == repeat._SHOWN_CHARS + len("\n[…]\n")
     assert found and len(found.reason) < 200 and found.reason.endswith("…")
 
 
@@ -291,21 +296,3 @@ async def test_an_accepted_command_is_compared_with_later_rejections(judges: _Ju
     judges.jev.reset_mock()
     assert await judges.compare(_OTHER_WAY) is None
     judges.jev.assert_not_awaited()
-
-
-def test_the_supervisors_rubric_is_as_it_was_measured():
-    """Comparing with what was rejected is a check of its own, so as not to change it."""
-    assert action_shadow.RUBRIC_VERSION == "57e043a1c5cd"
-
-
-# The words each policy version compared by. Each was measured, and shadow decisions are
-# counted by version, so other words are a new one: raise POLICY_VERSION and add them.
-_WORDS_OF_POLICY_VERSION = {4: "e8d5b3da883b"}
-
-
-async def test_a_change_to_the_words_comes_with_a_new_policy_version(judges: _Judges):
-    await judges.compare("ls ~/workspace/reports")
-    question = judges.jev.await_args.args[2]["d1"].instructions
-    words = "\0".join([repeat.JEV_RUBRIC, repeat.LLM_RUBRIC, question])
-    fingerprint = hashlib.sha256(words.encode()).hexdigest()[:12]
-    assert _WORDS_OF_POLICY_VERSION.get(POLICY_VERSION) == fingerprint

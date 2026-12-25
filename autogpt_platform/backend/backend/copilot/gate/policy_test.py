@@ -7,6 +7,7 @@ from typing import get_args
 import pytest
 
 from backend.copilot.autopilot_mode import AutopilotMode
+from backend.copilot.gate import action_shadow, repeat
 from backend.copilot.gate.policy import (
     MCP_COMPUTER_READ_TOOLS,
     MCP_FILE_READ_TOOLS,
@@ -34,6 +35,9 @@ _TABLE_OF_POLICY_VERSION = {
     3: "4aebe009aea2",
     4: "4aebe009aea2",
 }
+# The words each compared a command by with those the user rejected (``repeat``). They were
+# measured, so others are a new policy as well.
+_WORDS_OF_POLICY_VERSION = {4: "e8d5b3da883b"}
 
 
 def test_every_registry_tool_has_an_effect():
@@ -87,6 +91,21 @@ def test_a_change_to_the_mode_table_comes_with_a_new_policy_version():
         f"The mode table is now {fingerprint}: raise POLICY_VERSION and map the "
         "new version to it, so shadow verdicts from each table stay apart."
     )
+
+
+def test_other_words_to_compare_by_come_with_a_new_policy_version():
+    question = repeat._question(1).instructions
+    words = "\0".join([repeat.JEV_RUBRIC, repeat.LLM_RUBRIC, question])
+    fingerprint = hashlib.sha256(words.encode()).hexdigest()[:12]
+    assert _WORDS_OF_POLICY_VERSION.get(POLICY_VERSION) == fingerprint, (
+        f"The words are now {fingerprint}: measure them, raise POLICY_VERSION and map "
+        "the new version to them."
+    )
+
+
+def test_the_supervisors_rubric_is_as_it_was_measured():
+    """The comparison is a question of its own, so as not to change this one."""
+    assert action_shadow.RUBRIC_VERSION == "57e043a1c5cd"
 
 
 def test_only_a_rule_on_the_shell_is_one_on_every_command():

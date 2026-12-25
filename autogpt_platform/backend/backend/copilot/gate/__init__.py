@@ -411,7 +411,7 @@ async def rule_on(
         )
     rule = hit.rule if hit else None
     if rule == "ask" and is_shell(rule_key):
-        # From before a rejection was kept by its command: it held every command.
+        # Only a rejection from before it was kept by its command, which held them all.
         rule = "judge"
     if hit and rule in ("ask", "unreadable"):
         return Ruling(run=False, reason=hit.reason, reason_kind="rule", by="rule")

@@ -97,11 +97,11 @@ async def decline(
     """What asks from now on, once the user rejected ``card``: every call of its subject,
     or in the shell the one command."""
     session_id, expert_id = session.session_id, session.expert_id
-    command = args.get("command")
-    if not is_shell(rule_key) or not isinstance(command, str):
+    if not is_shell(rule_key):
         await chat_rules.set_ask(session_id, rule_key, user_id, expert_id)
         return
-    await _remember(session_id, user_id, command, card)
+    if isinstance(command := args.get("command"), str):
+        await _remember(session_id, user_id, command, card)
     await chat_rules.take_back_allow(session_id, rule_key, user_id, expert_id)
 
 
@@ -115,6 +115,7 @@ async def approve(session_id: str, user_id: str, card: PendingHumanReviewModel) 
     try:
         redis = await get_redis_async()
         if again.code == "declined_same":
+            # One text has one card, so it was not rejected since.
             await redis.hdel(key, again.command)
         else:
             await _put(key, _ACCEPTED + again.command, again.at.isoformat())
