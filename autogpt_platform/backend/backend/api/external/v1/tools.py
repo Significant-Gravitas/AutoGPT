@@ -82,10 +82,15 @@ def _create_ephemeral_session(
     organization_id: str | None = None,
     team_id: str | None = None,
 ) -> ChatSession:
-    """Create an ephemeral session for stateless API requests."""
+    """Create an ephemeral session for stateless API requests.
+
+    An automation session: nobody is watching to answer an approval card, so
+    the key's permissions are the authorization, as over MCP.
+    """
     return ChatSession.new(
         user_id,
         dry_run=False,
+        origin="automation",
         organization_id=organization_id,
         team_id=team_id,
     )
