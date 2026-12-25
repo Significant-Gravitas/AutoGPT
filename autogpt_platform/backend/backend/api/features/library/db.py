@@ -756,6 +756,7 @@ async def get_library_agent_id_by_graph_id(
             "teamId": team_id,
             "isDeleted": False,
         },
+        order=_OLDEST_FIRST,
     )
     agent = _nearest_entry(entries, user_id)
     return agent.id if agent else None
@@ -922,6 +923,13 @@ async def get_library_agent_refs_by_graph_ids(
     return list(newest_by_scope.values())
 
 
+# So that a tie never depends on the database.
+_OLDEST_FIRST: list[prisma.types.LibraryAgentOrderByInput] = [
+    {"createdAt": "asc"},
+    {"id": "asc"},
+]
+
+
 def _distance(entry: prisma.models.LibraryAgent, user_id: str) -> int:
     if entry.userId == user_id:
         return 0
@@ -933,7 +941,7 @@ def _nearest_entry(
 ) -> prisma.models.LibraryAgent | None:
     """Which of several entries for one workflow is meant: the user's own, else the
     one its team or organization keeps, else a teammate's, which the user may see
-    and copy. Of several alike, the first."""
+    and copy. Of several alike, the first, which is the oldest."""
     return min(entries, key=lambda entry: _distance(entry, user_id), default=None)
 
 
@@ -990,7 +998,10 @@ async def get_library_agent_by_graph_id(
     if graph_version is not None:
         filter["agentGraphVersion"] = graph_version
     if leave_out_teammates:
-        filter["OR"] = [{"userId": user_id}, {"userId": None}]
+        filter["AND"] = [
+            *filter.get("AND", []),
+            {"OR": [{"userId": user_id}, {"userId": None}]},
+        ]
     if owner_of_version is not None:
         owner = await _version_entry_owner(
             user_id, graph_id, owner_of_version, organization_id, team_id_restriction
@@ -998,7 +1009,10 @@ async def get_library_agent_by_graph_id(
         filter = {**filter, **owner}
 
     agent = _nearest_entry(
-        await prisma.models.LibraryAgent.prisma().find_many(where=filter), user_id
+        await prisma.models.LibraryAgent.prisma().find_many(
+            where=filter, order=_OLDEST_FIRST
+        ),
+        user_id,
     )
     if not agent and include_granted and organization_id is not None:
         grants = await resolve_graph_grants(

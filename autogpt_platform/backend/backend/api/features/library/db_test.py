@@ -122,7 +122,8 @@ async def test_get_library_agent_id_by_graph_id_uses_exact_scope(mocker):
             "organizationId": "org-1",
             "teamId": "team-b",
             "isDeleted": False,
-        }
+        },
+        order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
 
 

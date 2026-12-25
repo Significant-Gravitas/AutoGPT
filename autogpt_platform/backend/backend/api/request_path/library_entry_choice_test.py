@@ -25,6 +25,7 @@ from backend.blocks.time_blocks import GetCurrentTimeBlock
 from backend.copilot import tools
 from backend.copilot.model import create_chat_session, get_or_create_builder_session
 from backend.copilot.tools import run_agent
+from backend.copilot.tools.utils import get_or_create_library_agent
 from backend.data import graph as graph_db
 from backend.data.db import prisma
 from backend.data.execution import GraphExecutionEntry
@@ -326,6 +327,30 @@ async def test_the_builders_chat_is_noted_in_the_persons_own_entry_only(
             person.user_id, made.graph_id, *place
         )
         assert found.session_id == chats[person.user_id].session_id
+
+
+async def test_otto_takes_the_teams_entry_and_adds_none_beside_it(scene: Scene) -> None:
+    made = await _anns_too(scene)
+    graph = await graph_db.get_graph(
+        made.graph_id,
+        1,
+        user_id=scene.ben.user_id,
+        organization_id=scene.org_id,
+        team_id=scene.team_id,
+    )
+    assert graph is not None
+
+    entry = await get_or_create_library_agent(
+        graph,
+        scene.ben.user_id,
+        organization_id=scene.org_id,
+        team_id=scene.team_id,
+    )
+
+    assert entry.id == made.teams
+    assert not await prisma.libraryagent.count(
+        where={"agentGraphId": made.graph_id, "userId": scene.ben.user_id}
+    )
 
 
 async def test_a_workflow_a_teammate_added_too_runs_from_the_persons_own_entry(
