@@ -448,6 +448,7 @@ describe("getThisWeekSpendLabel", () => {
     expect(getThisWeekSpendLabel(withSpend(null, 250))).toBe(
       "$2.50 spent, no cap",
     );
-    expect(getThisWeekSpendLabel(withSpend(null, 0))).toBe("$0 spent");
+    expect(getThisWeekSpendLabel(withSpend(null, 0))).toBe("$0 spent, no cap");
+    expect(getThisWeekSpendLabel(withSpend(0, 0))).toBe("$0 spent, no cap");
   });
 });

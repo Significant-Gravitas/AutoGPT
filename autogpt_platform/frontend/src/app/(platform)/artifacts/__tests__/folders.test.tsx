@@ -37,6 +37,7 @@ vi.mock("framer-motion", async (importActual) => {
   return { ...actual, useReducedMotion: () => true };
 });
 
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import ArtifactsPage from "../page";
 
 const PROXY = "/api/proxy/api/workspace";
@@ -283,6 +284,67 @@ describe("ArtifactsPage - folders", () => {
 
     await waitFor(() => expect(patchedName).toBe("Invoices"));
   });
+
+  test.each(["renaming", "creating"])(
+    "a name the server refuses when %s is explained in its own words",
+    async (doing) => {
+      useStorageHandler();
+      const refuse = () =>
+        HttpResponse.json(
+          {
+            detail: [
+              {
+                type: "value_error",
+                loc: ["body", "name"],
+                msg: "Value error, Name contains an invisible character that can't be saved",
+              },
+            ],
+          },
+          { status: 422 },
+        );
+      server.use(
+        getListWorkspaceFilesMockHandler({
+          files: [],
+          offset: 0,
+          has_more: false,
+        }),
+        getListWorkspaceFoldersMockHandler({
+          folders: [makeFolder({ id: "fld-1", name: "Reports" })],
+        }),
+        http.patch(`${PROXY}/folders/fld-1`, refuse),
+        http.post(`${PROXY}/folders`, refuse),
+      );
+
+      render(
+        <>
+          <ArtifactsPage />
+          <Toaster />
+        </>,
+      );
+
+      if (doing === "renaming") {
+        await openFolderMenu();
+        fireEvent.click(await screen.findByTestId("folder-rename-menu"));
+      } else {
+        await openCreateFolderDialog();
+      }
+      const input = await screen.findByLabelText(/folder name/i);
+      fireEvent.change(input, { target: { value: "Q3" } });
+      fireEvent.click(await screen.findByTestId("folder-form-submit"));
+
+      expect(
+        await screen.findByText(
+          "Name contains an invisible character that can't be saved",
+        ),
+      ).toBeDefined();
+      expect(screen.queryByText(/Value error|already exist/)).toBeNull();
+      // Still open, with what they typed.
+      expect(screen.getByLabelText(/folder name/i)).toHaveProperty(
+        "value",
+        "Q3",
+      );
+    },
+  );
 
   test("deleting a folder calls the delete endpoint", async () => {
     useStorageHandler();

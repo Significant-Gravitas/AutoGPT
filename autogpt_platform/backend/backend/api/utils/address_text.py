@@ -1,0 +1,16 @@
+"""Text a request carries in its address: an id in the path, or a filter."""
+
+from typing import Annotated
+
+from pydantic import AfterValidator
+
+
+def _without_nul(value: str) -> str:
+    if "\x00" in value:
+        raise ValueError("Contains an invisible character that can't be used here")
+    return value
+
+
+# In an address %00 is a NUL. Postgres takes none in a value it is sent, so
+# looking one up would fail as our fault; this answers 422 instead.
+AddressText = Annotated[str, AfterValidator(_without_nul)]

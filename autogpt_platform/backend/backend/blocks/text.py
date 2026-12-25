@@ -410,7 +410,7 @@ class FileReadBlock(Block):
             advanced=True,
         )
         size_limit: int = SchemaField(
-            description="Maximum size in bytes per chunk to yield (0 for no limit)",
+            description="Maximum number of characters per chunk to yield (0 for no limit)",
             default=0,
             advanced=True,
         )
@@ -535,9 +535,14 @@ class FileReadBlock(Block):
         size = max(input_data.size_limit, 0)
         count = sum(-(-len(item) // size) or 1 if size else 1 for item in items)
         if count > MAX_ROW_OUTPUTS:
+            advice = (
+                "Lower the row limit, and use skip rows to read the rest"
+                if input_data.row_limit > 0
+                else "Set a row limit to read it in parts"
+            )
             message = (
                 f"The file would give {count:,} outputs, over the limit of "
-                f"{MAX_ROW_OUTPUTS:,}. Set a row limit to read it in parts"
+                f"{MAX_ROW_OUTPUTS:,}. {advice}"
             )
             if size:
                 message += ", or raise the size limit so each row is cut less"

@@ -184,9 +184,7 @@ export function getThisWeekSpendLabel(expert: Expert) {
   if (budgeted) {
     return `${creditsToUsdLabel(budgeted.spent)} / ${creditsToUsdLabel(budgeted.budget)}`;
   }
-  const spent = expert.weekly_spend ?? 0;
-  if (spent > 0) return `${creditsToUsdLabel(spent)} spent, no cap`;
-  return "$0 spent";
+  return `${creditsToUsdLabel(expert.weekly_spend ?? 0)} spent, no cap`;
 }
 
 export type ShortSpendWindow = "day" | "fivehour";
