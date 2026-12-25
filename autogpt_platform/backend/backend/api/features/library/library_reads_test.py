@@ -61,6 +61,7 @@ async def test_a_library_page_counts_its_runs_while_its_schedules_are_read() -> 
 async def test_a_library_page_gives_each_entry_its_workflows_run_count() -> None:
     row = SimpleNamespace(
         id="ua1",
+        userId=USER_ID,
         agentGraphId="g1",
         agentGraphVersion=2,
         organizationId="org-1",
@@ -166,6 +167,7 @@ async def test_a_failed_role_read_leaves_can_delete_unchecked_not_the_read_faile
             agentGraphVersion=2,
             organizationId="org-1",
             teamId=team_id,
+            isArchived=False,
             AgentGraph=SimpleNamespace(id="g1"),
         )
 
