@@ -15,6 +15,7 @@ from backend.sdk import (
 from backend.util.exceptions import BlockExecutionError
 
 from ._api import (
+    EMPTY_QUERY_ERROR,
     AnySearchAuth,
     AnySearchClient,
     AnySearchMetadata,
@@ -94,8 +95,10 @@ class AnySearchBlock(Block):
         @model_validator(mode="after")
         def _check_vertical_inputs(self):
             if not self.query.strip():
-                raise ValueError("query must not be empty or blank")
-            check_vertical_inputs(self.domain, self.sub_domain, self.sub_domain_params)
+                raise ValueError(EMPTY_QUERY_ERROR)
+            check_vertical_inputs(
+                self.domain, self.sub_domain, self.sub_domain_params, query_count=1
+            )
             return self
 
     class Output(BlockSchemaOutput):
@@ -108,8 +111,8 @@ class AnySearchBlock(Block):
         )
         request_id: str = SchemaField(description="Unique identifier for this request")
         metadata: AnySearchMetadata | None = SchemaField(
-            description="Service-reported result count and search time for "
-            "this request, when the service returns them",
+            description="Service-reported result count and search time for this "
+            "request; not emitted when the service returns no metadata",
             default=None,
         )
 
@@ -217,5 +220,6 @@ class AnySearchBlock(Block):
             f"[{r.title}]({r.url})\n{r.snippet or r.content or ''}" for r in results
         )
         yield "request_id", env.request_id
+        # Optional output: do not invent statistics the service did not return.
         if metadata is not None:
             yield "metadata", metadata

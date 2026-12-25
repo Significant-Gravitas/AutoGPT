@@ -49,6 +49,20 @@ def test_team_experts_can_discover_the_public_catalog():
 
 
 @pytest.mark.asyncio
+async def test_domains_omits_empty_generation(monkeypatch):
+    async def handler(request):
+        return web.json_response(
+            {"code": 0, "data": {"domains": [], "topology_generation": ""}}
+        )
+
+    async with anysearch_server(monkeypatch, handler):
+        outputs = await _collect(AnySearchDomainsBlock(), {})
+
+    assert "topology_generation" not in outputs
+    assert outputs["topology_version"] == 0
+
+
+@pytest.mark.asyncio
 async def test_saved_selection_uses_current_catalog_name(monkeypatch):
     generation = "87f25322-5c01-45d9-83e3-59a49bdecf73"
     selected = []

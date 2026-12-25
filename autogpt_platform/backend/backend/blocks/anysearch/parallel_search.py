@@ -15,6 +15,7 @@ from backend.sdk import (
 )
 
 from ._api import (
+    EMPTY_QUERY_ERROR,
     AnySearchAuth,
     AnySearchClient,
     AnySearchQueryResults,
@@ -26,7 +27,7 @@ from ._api import (
 )
 from ._config import anysearch
 from ._domains import AnySearchDomain, AnySearchDomainInput
-from ._http import EXPECTED_ERRORS, AnySearchHTTPClientError, AnySearchHTTPServerError
+from ._http import EXPECTED_ERRORS
 
 
 class AnySearchParallelSearchBlock(Block):
@@ -173,9 +174,7 @@ class AnySearchParallelSearchBlock(Block):
     ) -> AnySearchQueryResults:
         query = payload["query"]
         if not query.strip():
-            return AnySearchQueryResults(
-                query=query, error="query must not be empty or blank"
-            )
+            return AnySearchQueryResults(query=query, error=EMPTY_QUERY_ERROR)
         request_id = ""
         try:
             response = await self._search(credentials, payload)
@@ -185,15 +184,13 @@ class AnySearchParallelSearchBlock(Block):
             env = unwrap_envelope(response, required="results")
             results = search_results(env.data, payload)
             metadata = metadata_from_data(env.data)
-        except (AnySearchHTTPClientError, AnySearchHTTPServerError) as e:
-            return AnySearchQueryResults(
-                query=query, error=str(e), request_id=e.request_id
-            )
         except EXPECTED_ERRORS as e:
+            # Validated HTTP-error IDs take precedence; envelope and transport
+            # failures keep the ID captured from the response, if any.
             return AnySearchQueryResults(
                 query=query,
                 error=error_detail(e),
-                request_id=request_id,
+                request_id=getattr(e, "request_id", request_id),
             )
         return AnySearchQueryResults(
             query=query, results=results, request_id=request_id, metadata=metadata

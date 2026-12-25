@@ -1,6 +1,9 @@
 from backend.sdk import ProviderBuilder
 
-# Vendor quotas vary by account and endpoint, not a fixed platform base cost.
+# AnySearch sets its own tiers (https://www.anysearch.com/docs/usage-and-rate-limits);
+# charges are on the user's AnySearch account, separate from AutoGPT platform
+# billing, so this provider registers no base_cost and its blocks report no
+# provider_cost. Platform-side cost accounting is unchanged.
 anysearch = (
     ProviderBuilder("anysearch")
     .with_description(

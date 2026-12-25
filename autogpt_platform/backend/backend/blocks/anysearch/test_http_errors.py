@@ -255,3 +255,21 @@ async def test_http_auth_errors_keep_consumer_classification(
     assert exc.value.__cause__.status_code == status
     assert credential_rejection_status(exc.value) == (401 if status == 401 else None)
     assert_no_credentials("".join(traceback.format_exception(exc.value)))
+
+
+@pytest.mark.asyncio
+async def test_non_json_response_is_an_expected_error(monkeypatch):
+    raw = "<html><body>proxy error</body></html>"
+
+    async def handler(request):
+        return web.Response(text=raw, status=200, content_type="text/html")
+
+    async with anysearch_server(monkeypatch, handler):
+        with pytest.raises(BlockExecutionError) as exc:
+            await _collect(AnySearchBlock(), {"query": "q"})
+        groups = await _collect(AnySearchParallelSearchBlock(), {"queries": ["q"]})
+
+    assert "not valid JSON" in str(exc.value)
+    assert raw not in str(exc.value)
+    assert "not valid JSON" in groups["results"][0].error
+    assert raw not in groups["results"][0].error

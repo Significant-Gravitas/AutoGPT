@@ -1,11 +1,20 @@
 from enum import Enum
 from typing import Any
 
-from pydantic import field_validator
-
 from backend.sdk import BlockSchemaInput
 
 _RETIRED_DOMAIN = "security"
+_CURRENT_DOMAIN = "cybersecurity"
+_LEGACY_DOMAINS = {_RETIRED_DOMAIN: _CURRENT_DOMAIN}
+_LEGACY_TAGS = {
+    f"{_RETIRED_DOMAIN}.{suffix}": f"{_CURRENT_DOMAIN}.{suffix}"
+    for suffix in ("asset", "malware", "threat_intel", "vuln")
+}
+_READ_PREFIXES = {
+    "code.doc": "> read_id: ",
+    "code.qa": "> read_id: ",
+    "code.snippet": "// read_id: ",
+}
 
 
 class AnySearchDomain(Enum):
@@ -13,7 +22,7 @@ class AnySearchDomain(Enum):
     AGRICULTURE = "agriculture"
     BUSINESS = "business"
     CODE = "code"
-    CYBERSECURITY = "cybersecurity"
+    CYBERSECURITY = _CURRENT_DOMAIN
     ENERGY = "energy"
     ENVIRONMENT = "environment"
     FILM = "film"
@@ -29,45 +38,52 @@ class AnySearchDomain(Enum):
 
     @classmethod
     def _missing_(cls, value: object):
-        if value == _RETIRED_DOMAIN:
-            return cls.CYBERSECURITY
+        if isinstance(value, str) and (current := _LEGACY_DOMAINS.get(value)):
+            return cls(current)
         return None
 
 
-_LEGACY_TAGS = {
-    f"{_RETIRED_DOMAIN}.{suffix}": f"{AnySearchDomain.CYBERSECURITY.value}.{suffix}"
-    for suffix in ("asset", "malware", "threat_intel", "vuln")
-}
+def precision_enabled(params: dict[str, Any] | None) -> bool:
+    if not params:
+        return False
+    value = params.get("precision")
+    return value is True or (isinstance(value, str) and value == "true")
+
+
+def _normalize_saved_input(data: dict[str, Any]) -> dict[str, Any]:
+    updates: dict[str, Any] = {}
+    domain = data.get("domain")
+    if isinstance(domain, str) and domain in _LEGACY_DOMAINS:
+        updates["domain"] = _LEGACY_DOMAINS[domain]
+    domains = data.get("domains")
+    if isinstance(domains, list) and any(
+        isinstance(name, str) and name in _LEGACY_DOMAINS for name in domains
+    ):
+        normalized = []
+        for name in domains:
+            current = _LEGACY_DOMAINS.get(name, name) if isinstance(name, str) else name
+            if current == _CURRENT_DOMAIN and current in normalized:
+                continue
+            normalized.append(current)
+        updates["domains"] = normalized
+    tag = data.get("sub_domain")
+    if isinstance(tag, str) and tag in _LEGACY_TAGS:
+        updates["sub_domain"] = _LEGACY_TAGS[tag]
+    return {**data, **updates} if updates else data
 
 
 class AnySearchDomainInput(BlockSchemaInput):
-    """Normalize saved selections without offering retired names in the editor."""
-
-    @field_validator("sub_domain", check_fields=False)
-    @classmethod
-    def current_tag(cls, tag: str | None) -> str | None:
-        return _LEGACY_TAGS.get(tag, tag) if tag else tag
+    """Inputs whose saved ``security`` selections load as ``cybersecurity``."""
 
     @classmethod
     def fill_omitted_input(cls, data: dict[str, Any]) -> dict[str, Any]:
-        domains = data.get("domains")
-        if isinstance(domains, list) and _RETIRED_DOMAIN in domains:
-            current = AnySearchDomain.CYBERSECURITY.value
-            normalized = []
-            for name in domains:
-                if name == _RETIRED_DOMAIN:
-                    name = current
-                if name != current or current not in normalized:
-                    normalized.append(name)
-            return {**data, "domains": normalized}
-        if data.get("domain") == _RETIRED_DOMAIN:
-            data = {**data, "domain": AnySearchDomain.CYBERSECURITY.value}
-        tag = data.get("sub_domain")
-        if isinstance(tag, str) and tag in _LEGACY_TAGS:
-            data = {**data, "sub_domain": _LEGACY_TAGS[tag]}
-        return data
+        """Normalize a saved selection when a node is loaded or run.
+
+        Queue validation also calls ``validate_data`` before constructing a
+        Pydantic model, so both paths use the same normalization.
+        """
+        return _normalize_saved_input(data)
 
     @classmethod
     def validate_data(cls, data, exclude_fields=None):
-        # Queue validation can precede both node loading and Pydantic coercion.
         return super().validate_data(cls.fill_omitted_input(data), exclude_fields)

@@ -38,9 +38,14 @@ def response_body(response: Response, operation: str) -> dict:
         raise ValueError(
             f"AnySearch {operation} request failed with HTTP {response.status}"
         )
-    body = response.json()
+    try:
+        body = response.json()
+    except Exception as e:
+        raise ValueError(
+            f"AnySearch {operation} response is not valid JSON: {type(e).__name__}"
+        ) from None
     if isinstance(body, dict) and body.get("request_id") in (None, ""):
-        if request_id := _validated_request_id(response.headers.get("X-Request-ID")):
+        if request_id := _header_request_id(response):
             body["request_id"] = request_id
     return body
 
@@ -56,12 +61,16 @@ def _error_message(status_code: int, request_id: str) -> str:
 def _request_id(response: Response) -> str:
     try:
         body = response.json()
-    except ValueError:
+    except Exception:
         body = None
     if isinstance(body, dict):
         request_id = _validated_request_id(body.get("request_id"))
         if request_id:
             return request_id
+    return _header_request_id(response)
+
+
+def _header_request_id(response: Response) -> str:
     return _validated_request_id(response.headers.get("X-Request-ID"))
 
 

@@ -70,7 +70,8 @@ class AnySearchDomainsBlock(Block):
         )
         request_id: str = SchemaField(description="Unique identifier for this request")
         topology_generation: str | None = SchemaField(
-            description="Catalog generation to compare alongside the snapshot version",
+            description="Catalog generation to compare alongside the snapshot "
+            "version; not emitted when the service omits it",
             default=None,
         )
 

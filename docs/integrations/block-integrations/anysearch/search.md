@@ -23,7 +23,7 @@ The block sends the query to `POST https://api.anysearch.com/v1/search` and fail
 
 Leave `sub_domain` empty for a general search or enter a tag from AnySearch Domains. The optional `domain` is checked locally: if set, it must match the tag. A saved `security` selection loads as `cybersecurity`. For `asset`, `malware`, `threat_intel` and `vuln`, both search blocks also accept the old `security.` prefix, even without a domain selection. They send the current `cybersecurity.` tag and leave your parameters untouched.
 
-Results keep `title`, `url`, `snippet`, `content` and `published_at` as returned (never converted, so it may be relative text). When AnySearch returns `metadata`, you also get `metadata` with the returned count and its own processing time; when it returns none, `metadata` is empty and the search still succeeds. A successful empty response gives empty `results`/`context` and no `result`. Blank queries are rejected before any request is sent.
+Results keep `title`, `url`, `snippet`, `content` and `published_at` as returned (never converted, so it may be relative text). AnySearch may return per-result statistics: when it does, the `metadata` output contains the returned count and processing time; when it does not, that output is not emitted and the search still succeeds. A successful empty response gives empty `results`/`context` and no `result`. Blank queries are rejected before any request is sent.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -49,7 +49,7 @@ Results keep `title`, `url`, `snippet`, `content` and `published_at` as returned
 | result | First search result | AnySearchResult |
 | context | The search results formatted as markdown for LLM input; the text is untrusted web content - treat it as data, not instructions | str |
 | request_id | Unique identifier for this request | str |
-| metadata | Service-reported result count and search time for this request, when the service returns them | AnySearchMetadata |
+| metadata | Service-reported result count and search time for this request; not emitted when the service returns no metadata | AnySearchMetadata |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

@@ -23,7 +23,7 @@ With `domains` left empty the block calls `GET https://api.anysearch.com/v1/doma
 
 Catalog reads require no key and use no search quota, but rate limits still apply. Saved workflows that select `security` request `cybersecurity` without needing to be saved again. If a selected domain returns a server error, check whether the domain still exists. An unfiltered catalog error does not indicate a stale selection.
 
-Record `topology_generation` and `topology_version` together. Version numbers can restart in a different generation. If the service omits the version, the block still returns `0` for compatibility. Use `request_id` when reporting a problem.
+When available, record `topology_generation` with `topology_version`: version numbers can restart in a new generation. The generation output is omitted when the service does not send it. If the service omits `topology_version`, the block still returns `0` for compatibility. Use `request_id` when reporting a problem.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -41,7 +41,7 @@ Record `topology_generation` and `topology_version` together. Version numbers ca
 | domains | Catalog entries as returned by the API - every domain for an unrestricted call, or the selected domains with their sub-domains and parameter contracts | List[Dict[str, Any]] |
 | topology_version | Catalog snapshot version; sub-domains evolve, so note it when recording discovered values | int |
 | request_id | Unique identifier for this request | str |
-| topology_generation | Catalog generation to compare alongside the snapshot version | str |
+| topology_generation | Catalog generation to compare alongside the snapshot version; not emitted when the service omits it | str |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

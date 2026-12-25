@@ -174,6 +174,12 @@ def test_read_id_is_not_inferred_from_ordinary_content():
         {"content": "\n" + marker}, tag="code.qa", params={"precision": "true"}
     )
     assert result.read_id is None
+    empty = result_from_dict(
+        {"content": "> read_id:  \n"},
+        tag="code.qa",
+        params={"precision": "true"},
+    )
+    assert empty.read_id is None
 
 
 def test_result_from_dict_defaults():

@@ -3,6 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
+from backend.blocks.anysearch._api import result_from_dict
 from backend.blocks.anysearch.parallel_search import AnySearchParallelSearchBlock
 from backend.blocks.anysearch.search import AnySearchBlock
 from backend.blocks.anysearch.test_helpers import (
@@ -80,6 +81,10 @@ async def test_search_code_precision_result_exposes_read_id(tag, content, read_i
             {"precision": "true", "read_id": "some-id"},
             "Do not send precision and read_id together",
         ),
+        (
+            {"precision": True, "read_id": "some-id"},
+            "Do not send precision and read_id together",
+        ),
         ({"read_id": ""}, "nonempty read_id"),
         ({"read_id": "   "}, "nonempty read_id"),
         ({"read_id": 42}, "nonempty read_id"),
@@ -94,6 +99,44 @@ def test_search_code_read_params_validated(params, match):
                 "domain": "code",
                 "sub_domain": "code.doc",
                 "sub_domain_params": params,
+            }
+        )
+
+
+@pytest.mark.parametrize("precision", ["false", False, None])
+def test_disabled_precision_allows_a_code_read_id(precision):
+    AnySearchBlock.Input.model_validate(
+        {
+            "credentials": TEST_CREDENTIALS_INPUT,
+            "query": "q",
+            "domain": "code",
+            "sub_domain": "code.doc",
+            "sub_domain_params": {"precision": precision, "read_id": "some-id"},
+        }
+    )
+
+
+@pytest.mark.parametrize("precision", ["true", True])
+def test_precision_enabled_accepts_documented_values(precision):
+    result = result_from_dict(
+        {"content": "> read_id: github.com/fastapi/fastapi#issue:4681\n"},
+        tag="code.qa",
+        params={"precision": precision},
+    )
+    assert result.read_id == "github.com/fastapi/fastapi#issue:4681"
+
+
+def test_non_code_tag_rejects_a_read_id():
+    with pytest.raises(
+        ValidationError, match="only supported for code.doc, code.qa and code.snippet"
+    ):
+        AnySearchBlock.Input.model_validate(
+            {
+                "credentials": TEST_CREDENTIALS_INPUT,
+                "query": "q",
+                "domain": "finance",
+                "sub_domain": "finance.quote",
+                "sub_domain_params": {"read_id": "some-id"},
             }
         )
 

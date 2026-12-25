@@ -1,7 +1,7 @@
 from typing import Any
 from urllib.parse import urlparse
 
-from pydantic import model_validator
+from pydantic import field_validator
 
 from backend.sdk import (
     APIKeyCredentials,
@@ -48,17 +48,22 @@ class AnySearchExtractBlock(Block):
             "from (nonempty, with a host)"
         )
 
-        @model_validator(mode="after")
-        def _check_url(self):
+        @field_validator("url")
+        @classmethod
+        def _check_url(cls, value: str) -> str:
             message = "url must be an absolute http(s) URL with a host"
+            if value != value.strip() or any(
+                ord(char) < 0x20 or ord(char) == 0x7F for char in value
+            ):
+                raise ValueError(message)
             try:
-                parsed = urlparse(self.url)
+                parsed = urlparse(value)
                 _ = parsed.port  # urllib defers port validation until access.
             except ValueError as e:
                 raise ValueError(message) from e
             if parsed.scheme not in ("http", "https") or not parsed.hostname:
                 raise ValueError(message)
-            return self
+            return value
 
     class Output(BlockSchemaOutput):
         url: str = SchemaField(description="URL of the extracted page")

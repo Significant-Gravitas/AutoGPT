@@ -4,7 +4,7 @@ from urllib.parse import quote
 
 from backend.sdk import APIKeyCredentials, BaseModel, Requests, SchemaField
 
-from ._domains import AnySearchDomain
+from ._domains import _READ_PREFIXES, AnySearchDomain, precision_enabled
 from ._http import response_body
 
 ANYSEARCH_API_URL = "https://api.anysearch.com"
@@ -13,6 +13,7 @@ ANYSEARCH_API_URL = "https://api.anysearch.com"
 # traffic attribution (their server-side analytics; upstream issue #40).
 # Static constant on purpose - it is not tied to the backend package version.
 ANYSEARCH_CLIENT = "autogpt-platform/1.0.0"
+EMPTY_QUERY_ERROR = "query must not be empty or blank"
 
 
 class AnySearchAuth(str, Enum):
@@ -209,13 +210,6 @@ def unwrap_envelope(
     return AnySearchEnvelope(data=data, request_id=rid)
 
 
-_READ_PREFIXES = {
-    "code.doc": "> read_id: ",
-    "code.qa": "> read_id: ",
-    "code.snippet": "// read_id: ",
-}
-
-
 def result_from_dict(
     r: dict[str, Any],
     *,
@@ -227,7 +221,7 @@ def result_from_dict(
     content = r.get("content")
     read_id = None
     # Precision responses put the ID on the first line, not in a JSON field.
-    if tag and params and params.get("precision") in ("true", True):
+    if tag and precision_enabled(params):
         prefix = _READ_PREFIXES.get(tag)
         if prefix and isinstance(content, str) and content.startswith(prefix):
             end = content.find("\n")
@@ -245,7 +239,7 @@ def result_from_dict(
 def search_results(
     data: dict[str, Any], payload: dict[str, Any]
 ) -> list[AnySearchResult]:
-    rows = data["results"]
+    rows = data.get("results")
     if not isinstance(rows, list):
         raise ValueError("AnySearch response data.results is not a list")
     tag, params = payload.get("tag"), payload.get("params")
@@ -267,11 +261,13 @@ def check_vertical_inputs(
     domain: AnySearchDomain | None,
     sub_domain: str | None,
     sub_domain_params: dict[str, Any] | None,
-    query_count: int = 1,
+    *,
+    query_count: int,
 ) -> None:
-    """Shared domain/sub_domain consistency check for the search blocks.
+    """Validate shared search settings; ``query_count`` is the batch size.
 
-    domain is validated locally only - it is never sent to the API.
+    ``domain`` is local only. One code ``read_id`` cannot be reused across a
+    batch because every query would read the same result.
     """
     if domain and not sub_domain:
         raise ValueError("sub_domain is required when domain is set")
@@ -282,11 +278,13 @@ def check_vertical_inputs(
     if not sub_domain_params or "read_id" not in sub_domain_params:
         return
     if sub_domain not in _READ_PREFIXES:
-        return
+        raise ValueError(
+            "read_id is only supported for code.doc, code.qa and code.snippet"
+        )
     read_id = sub_domain_params["read_id"]
     if not isinstance(read_id, str) or not read_id.strip():
         raise ValueError("Choose a result with a nonempty read_id to read its content")
-    if "precision" in sub_domain_params:
+    if precision_enabled(sub_domain_params):
         raise ValueError("Do not send precision and read_id together")
     if query_count > 1:
         raise ValueError("Use a single query to avoid reading the same read_id twice")
