@@ -28,8 +28,8 @@ async def _spend(metadata: UsageTransactionMetadata) -> None:
     await UserCredit().spend_credits(user_id="u1", cost=5, metadata=metadata)
 
 
-@pytest.mark.asyncio
-async def test_each_chat_gets_its_own_auto_top_up(top_ups):
+@pytest.mark.asyncio(loop_scope="session")
+async def test_each_chat_gets_its_own_auto_top_up(server, top_ups):
     await _spend(UsageTransactionMetadata(chat_session_id="chat-1"))
     await _spend(UsageTransactionMetadata(chat_session_id="chat-2"))
     await _spend(UsageTransactionMetadata(graph_exec_id="run-1", graph_id="g"))
