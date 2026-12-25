@@ -196,6 +196,11 @@ async def test_a_failed_role_read_leaves_can_delete_unchecked_not_the_read_faile
         ),
         patch.object(library_db, "_fetch_store_listing", AsyncMock(return_value=None)),
         patch.object(_get_many, "_fetch_store_listing", AsyncMock(return_value=None)),
+        patch.object(
+            _get_many,
+            "places_open_to",
+            AsyncMock(return_value={("org-1", None), ("org-1", "team-1")}),
+        ),
         patch.object(graph_db, "get_sub_graphs", AsyncMock(return_value=[])),
         patch.object(graph_db, "graph_model_reusing_sub_graph_models"),
         patch.object(
