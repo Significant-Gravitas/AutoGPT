@@ -1093,6 +1093,9 @@ async def get_library_agent_by_graph_id(
     result = library_model.LibraryAgent.from_db(
         agent, sub_graphs=sub_graphs, schedule_info=schedule_info
     )
+    if not resolved_via_grant and agent.userId not in (None, user_id):
+        # Nobody runs with a teammate's settings: these are the ones that count.
+        result = result.model_copy(update={"settings": GraphSettings()})
     if resolved_via_grant:
         assert organization_id is not None
         assert granted_graph is not None

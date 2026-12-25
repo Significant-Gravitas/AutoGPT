@@ -449,13 +449,15 @@ async def test_a_workflow_a_teammate_added_too_runs_from_the_persons_own_entry(
     )
 
 
-async def test_a_run_is_named_and_linked_by_the_nearest_entry(scene: Scene) -> None:
+async def test_a_run_is_named_and_linked_by_the_nearest_entry(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
     """Ann keeps a newer version, under a name of her own."""
     await _add(scene, "ann", version=2)
     teams = await _add(scene, "team")
     place = (scene.org_id, scene.team_id)
 
-    async def named() -> tuple[str | None, list[str]]:
+    async def named() -> tuple[str, str | None, list[str]]:
         person = scene.ben.user_id
         refs = await library_db.get_library_agent_refs_by_graph_ids(
             person, [scene.graph_id], *place
@@ -463,11 +465,47 @@ async def test_a_run_is_named_and_linked_by_the_nearest_entry(scene: Scene) -> N
         linked = await library_db.get_library_agent_id_by_graph_id(
             person, scene.graph_id, *place
         )
-        return linked, [ref.id for ref in refs]
+        opened = await api.get(
+            f"/api/library/agents/by-graph/{scene.graph_id}",
+            headers=scene.headers(scene.ben),
+        )
+        return opened.json()["id"], linked, [ref.id for ref in refs]
 
-    assert await named() == (teams, [teams])
-    own = await _add(scene, "ben")
-    assert await named() == (own, [own])
+    assert await named() == (teams, teams, [teams])
+    own = await _add(scene, "ben", version=2)
+    assert await named() == (own, own, [own])
+    # An older version, added later: no version is named, so the newer one.
+    await _add(scene, "ben", version=1)
+    assert await named() == (own, own, [own])
+
+
+async def test_a_teammates_setting_is_neither_shown_nor_changed(
+    api: httpx.AsyncClient, accounts: Accounts, scene: Scene
+) -> None:
+    """Ben can open a workflow of Ann's own. What the page says is what counts for
+    him, who has no entry for it."""
+    graph_id = await accounts.own_workflow(scene.ann, scene.org_id, scene.team_id)
+    await _save(api, scene, scene.ann, graph_id, False, "builder")
+
+    async def shown_to(person: Account) -> dict[str, Any]:
+        opened = await api.get(
+            f"/api/library/agents/by-graph/{graph_id}", headers=scene.headers(person)
+        )
+        assert opened.status_code == 200, opened.text
+        return opened.json()
+
+    anns, bens = await shown_to(scene.ann), await shown_to(scene.ben)
+    # The same entry, which he can copy.
+    assert bens["id"] == anns["id"]
+    assert anns["settings"]["human_in_the_loop_safe_mode"] is False
+    assert bens["settings"] == graph_db.GraphSettings().model_dump()
+    refused = await api.patch(
+        f"/api/graphs/{graph_id}/settings",
+        json={"human_in_the_loop_safe_mode": True},
+        headers=scene.headers(scene.ben),
+    )
+    assert refused.status_code == 404, refused.text
+    assert (await shown_to(scene.ann))["settings"] == anns["settings"]
 
 
 async def test_in_the_personal_space_each_version_has_its_entry(

@@ -3347,6 +3347,7 @@ async def get_graph_settings(
             "organizationId": organization_id,
             "teamId": team_id,
         },
+        order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
     # Archived entries stay eligible -- an archived agent still runs -- but the
     # running version's entry wins, so a hidden version can never turn the user's
