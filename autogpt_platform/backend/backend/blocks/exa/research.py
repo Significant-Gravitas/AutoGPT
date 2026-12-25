@@ -16,6 +16,7 @@ Run", "Wait for Exa Agent Run", "List Exa Agent Runs"), which expose every
 Agent option. See research_models.py for the fields Exa Agent no longer reports.
 """
 
+from backend.blocks._person import PersonUse
 from backend.blocks._platform_credentials import refuse_platform_credentials
 from backend.sdk import (
     APIKeyCredentials,
@@ -68,6 +69,8 @@ _COMPLETED = ResearchTaskModel.from_agent_run(parse_run(SAMPLE_COMPLETED_RUN))
 
 class ExaCreateResearchBlock(Block):
     """Create a research task (now an Exa Agent run) and optionally wait for it."""
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     refuses_platform_credentials = True
     # Let the longest timeout input finish before the executor cancels run().
@@ -233,6 +236,8 @@ class ExaCreateResearchBlock(Block):
 
 class ExaListResearchBlock(Block):
     """List research tasks (Exa Agent runs) with pagination support."""
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     refuses_platform_credentials = True
 

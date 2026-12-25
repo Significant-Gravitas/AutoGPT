@@ -21,6 +21,7 @@ from backend.copilot.rate_limit import (
     SubscriptionTier,
     get_stripe_sweep_revert_warning,
     get_tier_multipliers,
+    read_under_one_plan,
     set_user_tier,
 )
 from backend.data.entitlement import get_user_tier, works_in_org
@@ -76,6 +77,7 @@ async def _resolve_user_id(
 
     Returns (user_id, email). Accepts either user_id or email; at least one
     must be provided.  When both are provided, ``email`` takes precedence.
+    Raises 404 when no such user exists.
     """
     if email:
         user = await get_user_by_email(email)
@@ -91,13 +93,15 @@ async def _resolve_user_id(
             detail="Either user_id or email query parameter is required.",
         )
 
-    # We have a user_id; try to look up their email for display purposes.
-    # This is non-critical -- a failure should not block the response.
+    # The email is for display: a lookup that fails should not block the
+    # response, but one that finds no user means there is nobody to show.
     try:
         resolved_email = await get_user_email_by_id(user_id)
     except Exception:
         logger.warning("Failed to resolve email for user %s", user_id, exc_info=True)
-        resolved_email = None
+        return user_id, None
+    if resolved_email is None:
+        raise HTTPException(status_code=404, detail=f"User {user_id} not found")
     return user_id, resolved_email
 
 
@@ -139,27 +143,7 @@ async def get_user_rate_limit(
         org_id,
     )
 
-    daily_limit, weekly_limit, tier = await get_global_rate_limits(
-        resolved_id,
-        config.daily_cost_limit_microdollars,
-        config.weekly_cost_limit_microdollars,
-        org_id,
-    )
-    usage = await get_usage_status(
-        resolved_id, daily_limit, weekly_limit, tier=tier, org_id=org_id
-    )
-    multipliers = await get_tier_multipliers()
-
-    return UserRateLimitResponse(
-        user_id=resolved_id,
-        user_email=resolved_email,
-        daily_cost_limit_microdollars=daily_limit,
-        weekly_cost_limit_microdollars=weekly_limit,
-        daily_cost_used_microdollars=usage.daily.used,
-        weekly_cost_used_microdollars=usage.weekly.used,
-        tier=tier,
-        tier_multipliers=multipliers,
-    )
+    return await _read_rate_limit(resolved_id, resolved_email, org_id)
 
 
 @router.post(
@@ -186,6 +170,7 @@ async def reset_user_rate_limit(
         org_id,
         reset_weekly,
     )
+    _, resolved_email = await _resolve_user_id(user_id, None)
 
     try:
         await reset_user_usage(user_id, reset_weekly=reset_weekly, org_id=org_id)
@@ -193,33 +178,34 @@ async def reset_user_rate_limit(
         logger.exception("Failed to reset user usage")
         raise HTTPException(status_code=500, detail="Failed to reset usage") from e
 
-    daily_limit, weekly_limit, tier = await get_global_rate_limits(
-        user_id,
-        config.daily_cost_limit_microdollars,
-        config.weekly_cost_limit_microdollars,
-        org_id,
-    )
-    usage = await get_usage_status(
-        user_id, daily_limit, weekly_limit, tier=tier, org_id=org_id
-    )
-    multipliers = await get_tier_multipliers()
+    return await _read_rate_limit(user_id, resolved_email, org_id)
 
-    try:
-        resolved_email = await get_user_email_by_id(user_id)
-    except Exception:
-        logger.warning("Failed to resolve email for user %s", user_id, exc_info=True)
-        resolved_email = None
 
-    return UserRateLimitResponse(
-        user_id=user_id,
-        user_email=resolved_email,
-        daily_cost_limit_microdollars=daily_limit,
-        weekly_cost_limit_microdollars=weekly_limit,
-        daily_cost_used_microdollars=usage.daily.used,
-        weekly_cost_used_microdollars=usage.weekly.used,
-        tier=tier,
-        tier_multipliers=multipliers,
-    )
+async def _read_rate_limit(
+    user_id: str, user_email: str | None, org_id: str | None
+) -> UserRateLimitResponse:
+    async def read() -> UserRateLimitResponse:
+        daily_limit, weekly_limit, tier = await get_global_rate_limits(
+            user_id,
+            config.daily_cost_limit_microdollars,
+            config.weekly_cost_limit_microdollars,
+            org_id,
+        )
+        usage = await get_usage_status(
+            user_id, daily_limit, weekly_limit, tier=tier, org_id=org_id
+        )
+        return UserRateLimitResponse(
+            user_id=user_id,
+            user_email=user_email,
+            daily_cost_limit_microdollars=daily_limit,
+            weekly_cost_limit_microdollars=weekly_limit,
+            daily_cost_used_microdollars=usage.daily.used,
+            weekly_cost_used_microdollars=usage.weekly.used,
+            tier=tier,
+            tier_multipliers=await get_tier_multipliers(),
+        )
+
+    return await read_under_one_plan(read)
 
 
 @router.get(

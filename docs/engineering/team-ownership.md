@@ -3,8 +3,8 @@
 A team, or an organization itself, can own things. A person's departure,
 or the erasure of their account, never takes away what their team owns.
 
-Stage 1 covers workflows and their library entries. Schedules, triggers,
-runs and connections follow, then experts, chats and files (see "Not yet"
+It covers workflows and their library entries, connections and experts.
+Schedules, triggers and runs follow, then chats and files (see "Not yet"
 below).
 
 ## Model
@@ -26,7 +26,9 @@ Two separate questions:
 | `ORG` | the organization | null | in the org's home |
 
 A database check keeps owner and placement consistent:
-`AgentGraph_owner_matches_placement` and `LibraryAgent_owner_matches_placement`.
+`AgentGraph_owner_matches_placement`, `LibraryAgent_owner_matches_placement`
+and `Expert_owner_matches_placement`. An expert's person is its `ownerUserId`,
+and no organization owns one yet.
 
 Because a team's or org's row has no `userId`, it never cascades with an
 account. `AgentGraph.createdByUserId` records who saved each version. It is
@@ -92,6 +94,15 @@ found", as their reads do.
 - **Library.** A team's workflow has one library entry where it lives, owned
   like the workflow. It sits in no folder, because folders are a person's.
   The API reports each entry's `owner_type`.
+- **Shared with another team.** A share opens the workflow to that team as a
+  shared copy, in the version it was shared at or, if it follows the latest,
+  the active one. "Can view" only opens it. "Can run" also runs it, in the
+  team it was shared with, as the person running it and on connections they
+  may use. The API lets them schedule it too; the builder offers only Run.
+  Neither lets them change it. The builder offers no Duplicate, whose route
+  answers "not found", but they can export the workflow and import it as
+  their own copy, without its owner's connections or secret inputs. Whether
+  a share should offer Duplicate is still open.
 - **Builder chat.** Each member keeps their own chat with Otto in the builder.
   A person's entry points at their chat (`settings.builder_chat_session_id`);
   the team's entry points at no one's, so a member's newest builder chat for
@@ -161,8 +172,161 @@ written one row at a time (`backend/data/shared_credentials.py`,
   Someone running a workflow shared with their team (a grant) does the same:
   a run never reads its workflow owner's own connections (SECRT-3068).
 
+## Experts
+
+A team can own an expert (`backend/api/features/experts/team_experts.py`). It
+has `ownerType` TEAM, `visibility` TEAM and no `ownerUserId`.
+`createdByUserId` is who hired it: kept when they leave, null once their
+account is erased.
+
+An expert's team says nothing about its owner: a person's hire in a company
+sits in the General team and is still theirs alone. `ownerType` decides.
+
+- **Who may do what.** Everyone who may see the team reads its experts, prompts
+  included. The spending limits and who hired it are left out for someone who
+  only looks at the team, except the org's owner and admins. One team
+  setting, `Team.expertManagers`, says who manages them, meaning hires, changes,
+  pauses, resumes and archives them: the team's admins (the default) or every
+  member. The team's settings are changed by its admins and by the org's owner
+  and admins. The org's owner and admins may also pause and archive a team's
+  expert without being in the team, and nothing else there; the audit row
+  then has `fromOutsideTheTeam`. Changing the setting is audit-logged as
+  `TEAM_EXPERT_MANAGERS_CHANGED`.
+- **Plan.** The organization's plan decides, not the person's. Hiring, raising,
+  adding a workflow and resuming need one. Reading, changing, pausing, archiving
+  and removing don't.
+- **Pictures.** Built-in ones only. An upload is private to whoever made it, so
+  opening it to the team needs a check that it belongs to whoever set it.
+- **The rule.** `expert_access` in `backend/data/expert_access.py` answers for a
+  row, and `team_expert_standing` for a person in a team. Every write goes
+  through `changing_team_experts`, which takes the shared side of the tenancy
+  locks, reads the role and writes in one transaction.
+- **Separate from a person's.** `get_expert`, `list_experts` and everything built
+  on them ask for the person's own expert and don't find a team's. A team's
+  have their own routes, under
+  `/api/orgs/{org_id}/workspaces/{ws_id}/experts`. A feature is opened to
+  team experts by giving it a check of its own, not by widening
+  `owner_access_where`.
+- **Hiring.** A team hires each roster template once, by a partial unique index
+  (`Expert_teamId_sourceTemplateId_team_owned_key`), and hires take a lock per
+  team. The caps are a person's numbers, counted per team: 20 active, 100
+  raised.
+- **Workflows.** Those of a team's expert are library entries the team owns. An
+  entry made or brought back for a marketplace workflow is hidden from the
+  library, because members can't open or run it yet. Only who manages the team's
+  experts may hide, archive or favorite an entry one of them has.
+- **Connections.** It uses the ones it was given (`ExpertCredential`), one at a
+  time, by whoever manages the team's experts, who may give it a connection its
+  team or its organization owns (`team_expert_grants.py`). Giving needs a plan.
+  Each time one is given or taken away leaves an audit row. A connection is read
+  with its owner every time (`backend/data/team_expert_connections.py`), so one
+  that was removed or moved is gone at the next call, in the middle of a turn
+  too. It's looked at again after every wait for a lock or a refresh, and nothing
+  of it is cached: a swap or a shell command that asks about several reads them
+  once (`one_look`). With organizations switched off for them, whoever manages the
+  experts can still take a connection back. Someone who only looks at the team
+  sees which services, not which accounts, and not the address of an MCP server
+  the team added itself.
+  Archiving the expert takes its connections away, and hiring it again doesn't
+  bring them back.
+- **Never a person's own.** Where work starts (a chat turn, a tool, a run, a step
+  of it, the proxy that puts keys into a sandbox's requests), `acting_as` says a
+  team's expert is at work, once it's checked that the person is in its team.
+  While it does, `turn_connections`
+  (`backend/integrations/expert_connections.py`) reads only what the expert was
+  given, and the person's own store refuses to open
+  (`PersonalConnectionsClosedError`). The expert's connections answer only for the
+  person who started the work. A team's expert with nobody who may start its work
+  is refused, and a tool call says so. One whose row is gone was a person's own (a
+  team's is only ever archived), and its work goes on as before. `architecture_team_expert_connections_test.py`
+  lists every module that opens a store and what a team's expert gets there.
+- **What that leaves out.** Its chats run on the platform's model, never on a
+  member's ChatGPT or Copilot sign-in. Its shell holds no key: in a box
+  behind the swap proxy it gets placeholders, and in any other no connection at
+  all, which it says. The proxy can be on for some people's boxes only, so this
+  goes by the box, not by the setting. It can't post through a posting profile,
+  which belongs to one person, and its computer doesn't mount the person's files.
+- **Chats.** Where approvals are enforced for them, a member of the team
+  chats with it. The chat is theirs, private to them, and sits in the expert's
+  organization and team (`team_expert_chats.py`). Whether they may still work
+  with it is asked for every turn, so leaving the team or archiving the expert
+  ends the chat at the next message. Someone who only looks at the team is told
+  to join it. What such a chat holds stays readable for its person while they are
+  in the team, also once the expert is archived or approvals are switched off, as with
+  their own expert's.
+  - `ChatSessionMetadata.team_expert` marks the chat. The server sets it, and it
+    decides what the chat is given; it is never the permission.
+  - It calls only the tools in `TEAM_EXPERT_ALLOWED_TOOLS`
+    (`copilot/session_permissions.py`). `tools/base.py` refuses any other,
+    however it is called.
+  - Its computer is the chat's own, with no volume, so nothing one member did is
+    there for another. It's stamped with the expert, so a chat with anybody else
+    never goes on with it, one that reuses the chat's id included. The same
+    person's new chat with the same expert and that id still can, until the
+    clean-up of the deleted chat has forgotten or ended it.
+  - The page shows it, and a link to its screen, good for a day, opens, only while
+    the person may go on with the chat. Closing one that is open already when they leave comes with SECRT-4360.
+  - The swap proxy and the box's set-up learn the expert from the chat
+    (`chat_actor`).
+  - It neither reads nor feeds anybody's memory, and learns no skill. Nor is it
+    told what the person told Otto about themselves, or which experts and chat
+    platforms are theirs.
+  - A block is handed the person's id, so it could use what is kept under that
+    with no connection. A team's expert runs only a block that says it does
+    nothing with it: by its `person_use`, or in `blocks/_person_unaware.py` for
+    those there were before a block had to say. **A new block that says nothing is
+    refused for a team's expert**, by name, and for nobody else. `Block.execute`
+    refuses it, in a chat and in a workflow. `architecture_block_person_test.py`
+    reads the blocks' source and checks one thing: whether a block can tell whose
+    run it is. It can't see whether one that can uses what is the person's:
+    `NOTHING_OF_THEIRS` is for the author and the reviewer to check. What
+    "Persist information" saves is kept apart for each expert and person.
+  - The approval mode its managers give it is the loosest a chat with it may
+    have. A member may choose a stricter one. Asking for a looser one answers
+    409. An open chat that is looser moves to it at its next turn, and a page
+    that still names the old mode with its messages isn't refused. A member's
+    standing answers ("always allow") only count where they ask more: those for
+    all their Experts don't reach these chats, and the cards here offer none.
+    If approvals are switched off, or can't be read, while a turn runs, every
+    call an approval could have been asked for is refused (`copilot/gate`). Only
+    one whose card the person has already approved still runs, once.
+  - The person's own Otto neither finds the chat nor writes into it. The files the
+    chat saves are the person's, in the team, so their Otto there can read and
+    change them. The expert takes no temporary upload, only files of its chat.
+  - `POST /api/chat/sessions` refuses it (409) unless `llm_auth_provider` is
+    `platform`, so the page has to send that, whatever sign-in the person uses
+    by default.
+  - Not allowed: a Local PC, other people in the chat, a link to it, and handing
+    work over, either way.
+  - **After leaving the team** the person can neither read nor delete the chat,
+    since it may hold what the team's accounts answered. It stays, and so does
+    its computer, paused, which nobody can open anew. Erasing the person's account
+    removes both (`data/account_erasure`: the rows, the files, the computers).
+    Deleting the chat while still in the team removes both too. Archiving the
+    expert or deleting the team removes neither.
+  - **Who has it.** No flag of its own: whoever has organizations on and
+    approvals enforced (`copilot-auto-mode` on, or its variant `enforce`; `shadow`
+    counts as off). Without approvals the expert would ask nothing, so these chats
+    are refused. `team_expert_chats_enabled` (`api/features/orgs/rollout.py`) is
+    the only place that decides it, so a flag of its own can go back in there.
+    **Enforcing approvals for people who use organizations therefore opens these
+    chats to them.** An older worker has none of these checks, so first the
+    database manager, the copilot and graph executors and the credential swap
+    service all run this release. **Also first SECRT-4345** where the swap proxy is
+    on: a key the expert no longer has is still removed from answers. With either
+    switched off, no new chat, no new message and no waiting turn starts; a turn
+    that runs finishes, without what an approval could have been asked for.
+- **What it can't do yet.** Remember, learn a skill, run a routine or run a
+  workflow. Those work on a person's memory, skills and schedules.
+- **Leaving and erasure.** Nothing happens to it when its hirer leaves. Erasing
+  someone who is the only member of an org deletes the experts its teams own.
+- **Deleting a team** archives its experts in the same write, each with an audit
+  row, and takes their connections. They stay with the team, out of reach, as its workflows.
+
 ## Not yet
 
+- Giving your own expert to a team. Its memory and skills are stored under its
+  person and would go with their account.
 - Team-owned runs. A run of a team's workflow is still its starter's, on the
   connections the starter may use; running as the team comes next.
 - Team-owned schedules, triggers and webhooks. Today a member's schedule on a
@@ -173,4 +337,8 @@ written one row at a time (`backend/data/shared_credentials.py`,
   expire or someone revokes them there.
 - Publishing a team's workflow to the marketplace. Submission looks the
   workflow up by its person.
-- Experts, chats, files and folders.
+- Chats, files and folders. A file is private to its person and kept
+  where it was made: one uploaded on the Files page in the workspace that is
+  open (the organization's home, or the selected team), a chat's in the
+  chat's team. At the organization's home, the Files page lists the person's files
+  in the home and in every team they're in (`include_team_files`).

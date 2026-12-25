@@ -25,6 +25,7 @@ unconfirmed with its thread and never sent a second time.
 """
 
 import logging
+import uuid
 from typing import Literal
 
 from backend.api.features.experts.models import Expert
@@ -37,7 +38,13 @@ from .delegate_to_expert import (
     run_delegated_turn,
 )
 from .expert_change_messages import joined_verb
-from .expert_delegation import chain_refusal, is_first_task, resolve_target_expert
+from .expert_delegation import (
+    chain_refusal,
+    handles,
+    is_first_task,
+    resolve_target_expert,
+    unconfirmed_send,
+)
 from .models import (
     ExpertChangeAppliedResponse,
     ExpertHandoffOutcome,
@@ -78,12 +85,21 @@ async def hand_off_to_new_hire(
         first_task = await is_first_task(user_id, target.id)
         thread = await open_delegation_thread(user_id, session, target)
     except _NotStarted as e:
-        return _report(session, applied, task, "failed", None, e.reason, e.retry)
+        return _report(
+            session, applied, task, "failed", None, reason=e.reason, retry=e.retry
+        )
     except Exception:
         logger.warning("Hand-off to a new hire could not open", exc_info=True)
         return _report(
-            session, applied, task, "failed", None, "It could not be sent.", True
+            session,
+            applied,
+            task,
+            "failed",
+            None,
+            reason="It could not be sent.",
+            retry=True,
         )
+    task_id = str(uuid.uuid4())
     try:
         sent = await run_delegated_turn(
             user_id=user_id,
@@ -94,21 +110,37 @@ async def hand_off_to_new_hire(
             opened_here=True,
             wait_for_result=0,
             first_task=first_task,
+            task_id=task_id,
         )
     except TurnNotDispatched:
         logger.warning("Hand-off to a new hire was not sent", exc_info=True)
         return _report(
-            session, applied, task, "failed", None, "It could not be sent.", True
+            session,
+            applied,
+            task,
+            "failed",
+            None,
+            reason="It could not be sent.",
+            retry=True,
         )
     except Exception:
+        # A safety net: a send that may have gone out comes back as "unconfirmed". The
+        # hire is done by now, so nothing here may make it look as if it wasn't.
         logger.warning("Hand-off to a new hire is unconfirmed", exc_info=True)
-        return _report(session, applied, task, "unconfirmed", thread)
+        return _report(
+            session, applied, task, "unconfirmed", thread, target, task_id=task_id
+        )
     if not isinstance(sent, SubSessionStatusResponse) or sent.status == "error":
         # A refusal (tree budget or depth, a full set of task slots) says
         # itself what has to change first.
-        return _report(session, applied, task, "failed", None, sent.message, False)
-    status = "sent" if sent.status in _SENT else "queued"
-    return _report(session, applied, task, status, sent.sub_session_id)
+        return _report(session, applied, task, "failed", None, reason=sent.message)
+    if sent.status == "unconfirmed":
+        status = "unconfirmed"
+    else:
+        status = "sent" if sent.status in _SENT else "queued"
+    return _report(
+        session, applied, task, status, sent.sub_session_id, target, task_id=task_id
+    )
 
 
 def with_hire_only(
@@ -134,8 +166,8 @@ def _kind(applied: ExpertChangeAppliedResponse) -> Literal["hire", "raise"]:
 
 
 async def _target(user_id: str, session: ChatSession, expert_id: str) -> Expert:
-    """The hire, if it can take delegated work; ``delegate_to_expert``'s rules,
-    the hire's workspace being this chat's among them."""
+    """The hire, if it can take delegated work, by ``delegate_to_expert``'s
+    rules."""
     target = await resolve_target_expert(user_id, expert_id, session)
     if target is None or target.is_archived:
         raise _NotStarted("They are not on the team right now.", retry=False)
@@ -152,17 +184,25 @@ def _report(
     task: ExpertHandoffTask,
     status: Literal["sent", "queued", "unconfirmed", "failed"],
     thread: str | None,
+    target: Expert | None = None,
+    *,
     reason: str = "",
     retry: bool = False,
+    task_id: str | None = None,
 ) -> ExpertChangeAppliedResponse:
     expert = applied.expert
     kind = _kind(applied)
-    # The thread opens in this chat's workspace (``open_delegation_thread``).
-    link = _sub_session_link(thread, session.organization_id, session.team_id)
+    # The thread is in the expert's place, whatever this chat's is.
+    link = (
+        _sub_session_link(thread, target.organization_id, target.team_id)
+        if target
+        else None
+    )
     if status == "failed":
         message = _failed_message(kind, expert.name, task, reason, retry)
     else:
-        message = _sent_message(status, kind, expert.name, task, thread or "", link)
+        asks = handles(thread, task_id)
+        message = _sent_message(status, kind, expert.name, task, asks, link)
     return applied.model_copy(
         update={
             "message": message,
@@ -182,19 +222,13 @@ def _sent_message(
     kind: Literal["hire", "raise"],
     name: str,
     task: ExpertHandoffTask,
-    thread: str,
+    asks: str,
     link: str | None,
 ) -> str:
     where = f"their own chat at {link}"
     joined = joined_verb(kind)
     if status == "unconfirmed":
-        return (
-            f"{name} is {joined}. {task.title} was sent to {where}, but whether it "
-            "started could not be confirmed. Check it with "
-            f"tool:get_sub_session_result (sub_session_id: {thread}) before "
-            "anything else, and don't hand it over again: it may already be "
-            "running."
-        )
+        return f"{name} is {joined}. {unconfirmed_send(task.title, where, asks)}"
     state = (
         f"{task.title} was sent to {where}"
         if status == "sent"
@@ -211,7 +245,7 @@ def _sent_message(
         f"it is with {name} and where to follow along. Don't ask whether to hand "
         "it over: they chose that on the card. Nothing sends their result back "
         "to this chat: read it with tool:get_sub_session_result "
-        f"(sub_session_id: {thread}) when you need it.{installing}"
+        f"{asks} when you need it.{installing}"
     )
 
 

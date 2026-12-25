@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import prisma.enums
 import prisma.models
 import pytest
 
@@ -11,9 +12,9 @@ from backend.api.features.experts.models import Expert
 @pytest.mark.asyncio
 async def test_lists_live_credential_providers_in_one_owner_scoped_batch():
     experts = [
-        prisma.models.Expert.model_construct(id="expert-1", ownerUserId="owner-1"),
-        prisma.models.Expert.model_construct(id="expert-2", ownerUserId="owner-1"),
-        prisma.models.Expert.model_construct(id="foreign", ownerUserId="owner-2"),
+        _hired("expert-1", "owner-1"),
+        _hired("expert-2", "owner-1"),
+        _hired("foreign", "owner-2"),
     ]
     grant_query = AsyncMock(
         return_value=[
@@ -64,12 +65,8 @@ async def test_lists_live_credential_providers_in_one_owner_scoped_batch():
 @pytest.mark.asyncio
 async def test_a_grant_resolves_only_against_its_experts_organization():
     experts = [
-        prisma.models.Expert.model_construct(
-            id="expert-a", ownerUserId="owner-1", organizationId="org-a"
-        ),
-        prisma.models.Expert.model_construct(
-            id="expert-b", ownerUserId="owner-1", organizationId="org-b"
-        ),
+        _hired("expert-a", "owner-1", "org-a"),
+        _hired("expert-b", "owner-1", "org-b"),
     ]
     credentials_by_org = {
         "org-a": [SimpleNamespace(id="cred-a", provider="github")],
@@ -126,9 +123,7 @@ async def test_an_mcp_grant_is_listed_under_its_service_icon():
         scopes=[],
         metadata={"mcp_server_url": linear.mcp_server.server_url},
     )
-    experts = [
-        prisma.models.Expert.model_construct(id="expert-1", ownerUserId="owner-1")
-    ]
+    experts = [_hired("expert-1", "owner-1")]
     with (
         patch.object(credential_counts, "_seed_if_needed", new=AsyncMock()),
         patch.object(
@@ -186,7 +181,7 @@ async def test_roster_includes_providers_only_when_metrics_are_requested(
         patch.object(experts_db, "_latest_runs", new=AsyncMock(return_value={})),
         patch.object(experts_db, "_weekly_spends", new=AsyncMock(return_value={})),
         patch.object(
-            experts_db, "_to_model", return_value=Expert.model_construct(id=row.id)
+            experts_db, "to_model", return_value=Expert.model_construct(id=row.id)
         ),
         patch.object(
             experts_db,
@@ -235,7 +230,7 @@ async def test_single_expert_includes_providers_only_when_asked(
         patch.object(experts_db, "_latest_runs", new=AsyncMock(return_value={})),
         patch.object(experts_db, "get_weekly_spend", new=AsyncMock(return_value=0)),
         patch.object(
-            experts_db, "_to_model", return_value=Expert.model_construct(id=row.id)
+            experts_db, "to_model", return_value=Expert.model_construct(id=row.id)
         ),
         patch.object(
             experts_db,
@@ -264,3 +259,16 @@ async def test_single_expert_includes_providers_only_when_asked(
         counts.assert_awaited_once_with("owner-1", [row])
     else:
         counts.assert_not_awaited()
+
+
+def _hired(
+    expert_id: str, owner: str, organization_id: str | None = None
+) -> prisma.models.Expert:
+    return prisma.models.Expert.model_construct(
+        id=expert_id,
+        ownerType=prisma.enums.OwnerType.USER,
+        ownerUserId=owner,
+        organizationId=organization_id,
+        isTemplate=False,
+        visibility=prisma.enums.ResourceVisibility.PRIVATE,
+    )

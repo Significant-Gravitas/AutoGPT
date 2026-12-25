@@ -14,6 +14,7 @@ from pydantic_core import PydanticUndefined
 
 from backend.blocks import BlockType, get_block
 from backend.blocks._base import AnyBlockSchema
+from backend.blocks._person import refusal_for_a_teams_expert
 from backend.blocks.helpers.review import ReviewReadError
 from backend.copilot.capabilities import block_meta
 from backend.copilot.capabilities.block_meta import get_block_provider
@@ -46,6 +47,7 @@ from backend.data.db_accessors import (
 from backend.data.execution import ExecutionContext
 from backend.data.expert_spend import SpendReceipt, add_weekly_spend
 from backend.data.model import (
+    USER_TIMEZONE_NOT_SET,
     APIKeyCredentials,
     CredentialsFieldInfo,
     CredentialsMetaInput,
@@ -53,6 +55,7 @@ from backend.data.model import (
 from backend.executor.auto_credentials import (
     MissingAutoCredentialsError,
     acquire_auto_credentials,
+    picked_credential_ids,
 )
 from backend.executor.billing import (
     _block_has_paid_cost_entry,
@@ -66,11 +69,13 @@ from backend.integrations.credential_lease import (
     CredentialLease,
     iterate_with_credential_lease_guard,
 )
+from backend.integrations.credential_scope import acting_team_expert
 from backend.integrations.credentials_store import (
     is_system_credential,
     provider_matches,
 )
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.expert_connections import turn_connections
 from backend.integrations.oauth.refresh_failure import CredentialsNeedReconnectError
 from backend.integrations.providers import ProviderName
 from backend.util.exceptions import (
@@ -82,8 +87,7 @@ from backend.util.file import separate_exec_files
 from backend.util.json import to_dict
 from backend.util.request import HTTPClientError
 from backend.util.settings import Settings
-from backend.util.timezone_utils import get_user_timezone_or_utc
-from backend.util.type import coerce_inputs_to_schema
+from backend.util.type import ConversionError, coerce_inputs_to_schema
 
 from .ayrshare_managed import is_ayrshare, is_not_linked_error
 from .ayrshare_managed import not_linked_response as ayrshare_not_linked_response
@@ -408,6 +412,8 @@ async def execute_block(
                 is_dry_run=True,
                 session_id=session_id,
             ).from_outside(encoded)
+        except ConversionError as e:
+            return _bad_input_response(block, e, session_id)
         except Exception as e:
             logger.error("Dry-run simulation failed: %s", e, exc_info=True)
             return ErrorResponse(
@@ -418,14 +424,12 @@ async def execute_block(
 
     try:
         workspace = await workspace_db().get_or_create_workspace(user_id)
-        # get_user_by_id raises ValueError on missing user; fall back to UTC
-        # so an orphaned-session block call still runs instead of crashing.
+        # get_user_by_id raises ValueError on missing user; an orphaned
+        # session's block call still runs, with no profile timezone.
         try:
-            user_timezone = get_user_timezone_or_utc(
-                (await user_db().get_user_by_id(user_id)).timezone
-            )
+            user_timezone = (await user_db().get_user_by_id(user_id)).timezone
         except ValueError:
-            user_timezone = "UTC"
+            user_timezone = USER_TIMEZONE_NOT_SET
 
         synthetic_graph_id = f"{COPILOT_SESSION_PREFIX}{session_id}"
         synthetic_node_id = f"{COPILOT_NODE_PREFIX}{block_id}"
@@ -461,9 +465,22 @@ async def execute_block(
         }
 
         # Inject credentials
-        creds_manager = IntegrationCredentialsManager().scoped(organization_id)
+        creds_manager = turn_connections(IntegrationCredentialsManager()).scoped(
+            organization_id
+        )
         credential_leases: dict[str, CredentialLease] = {}
         credential_field_name = "credentials"
+        # A file from the picker names the login the block runs with, so that
+        # one stands in for the matched one here and in a reconnect card.
+        picked = picked_credential_ids(block.input_schema, input_data)
+        matched_credentials = {
+            name: (
+                meta.model_copy(update={"id": picked[name], "title": None})
+                if name in picked and picked[name] != meta.id
+                else meta
+            )
+            for name, meta in matched_credentials.items()
+        }
         try:
             for field_name, cred_meta in matched_credentials.items():
                 credential_field_name = field_name
@@ -471,6 +488,10 @@ async def execute_block(
                 # credential below, so the input it is priced on must name
                 # that same credential, not whatever the model passed.
                 input_data[field_name] = cred_meta.model_dump()
+                if field_name in picked:
+                    # acquire_auto_credentials leases it below; a lease here
+                    # too would make that one wait for this run's own lock.
+                    continue
                 if cred_meta.provider == ProviderName.CODEX:
                     lease = await creds_manager.acquire_lease(user_id, cred_meta.id)
                     credential_leases[field_name] = lease
@@ -568,6 +589,18 @@ async def execute_block(
                 creds_manager=creds_manager,
                 user_id=user_id,
                 expert_id=expert_id,
+            )
+        except HTTPClientError as e:
+            # The picked login's refresh was refused: the same card as above.
+            await _release_credential_leases(credential_leases)
+            return _credential_rejected_response(
+                block=block,
+                block_id=block_id,
+                input_data=input_data,
+                matched_credentials=matched_credentials,
+                session_id=session_id,
+                status_code=credential_rejection_status(e),
+                exc=e,
             )
         except MissingAutoCredentialsError as e:
             await _release_credential_leases(credential_leases)
@@ -785,6 +818,8 @@ async def execute_block(
             error=str(e),
             session_id=session_id,
         ).from_outside(str(e))
+    except ConversionError as e:
+        return _bad_input_response(block, e, session_id)
     except Exception as e:
         logger.error("Unexpected error executing block: %s", e, exc_info=True)
         return ErrorResponse(
@@ -792,6 +827,19 @@ async def execute_block(
             error=str(e),
             session_id=session_id,
         ).from_outside(str(e))
+
+
+def _bad_input_response(
+    block: AnyBlockSchema, error: ConversionError, session_id: str
+) -> ToolResponseBase:
+    """An input the block can't take is the caller's mistake, not a fault: the
+    model is told which one, and the log leaves the value out."""
+    logger.warning(f"Block {block.name} was given an input it can't take")
+    return ErrorResponse(
+        message=f"Failed to execute block: {error}",
+        error=str(error),
+        session_id=session_id,
+    ).from_outside(str(error))
 
 
 def _encode_outputs(outputs: dict[str, list[Any]]) -> dict[str, list[Any]]:
@@ -1214,6 +1262,15 @@ def _build_credential_rejected_card(
             f"The saved {provider_name} credential{named} could not be "
             "refreshed. Reconnect it or pick a different one, then re-run."
         )
+    picker_inputs: list[dict[str, Any]] = []
+    if picked_credential_ids(block.input_schema, input_data):
+        # The file names its own login, so another account alone changes nothing.
+        picker_inputs = get_picker_inputs_from_schema(
+            block.input_schema.jsonschema(),
+            exclude_fields=set(block.input_schema.get_credentials_fields()),
+            input_data=input_data,
+        )
+        message += " To use a different account, also choose the file again with it."
     return SetupRequirementsResponse(
         message=message,
         session_id=session_id,
@@ -1227,7 +1284,7 @@ def _build_credential_rejected_card(
             ),
             requirements={
                 "credentials": list(missing_creds_dict.values()),
-                "inputs": [],
+                "inputs": picker_inputs,
                 "execution_modes": ["immediate"],
             },
         ),
@@ -1771,6 +1828,13 @@ def block_run_refusal(
             message=f"Block '{block.name}' cannot be run directly.{hint}",
             session_id=session_id,
         ).from_outside()
+    if acting_team_expert() is not None:
+        if refusal := refusal_for_a_teams_expert(block):
+            return ErrorResponse(
+                message=f"{refusal} Say so plainly.",
+                error="not_for_team_experts",
+                session_id=session_id,
+            ).from_outside()
     if denied := _permission_denied(block_id, block.name, session_id):
         return denied
     return _provider_denied(block, block_id, session_id)

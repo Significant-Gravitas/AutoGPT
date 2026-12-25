@@ -75,6 +75,8 @@ def organizations_on(monkeypatch: pytest.MonkeyPatch, set_platform_payment):
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
     set_platform_payment(True)
     pin_usage_clock(monkeypatch)
+    # Off the cloud, a chat opens only with a provider key, and fork CI has none.
+    monkeypatch.setattr(transports.settings.config, "behave_as", BehaveAs.CLOUD)
 
 
 @pytest_asyncio.fixture

@@ -4,15 +4,15 @@ from datetime import datetime
 from email.utils import getaddresses
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
+from backend.api.features.store import media as store_media
 from backend.util.text_limits import (
     MAX_DESCRIPTION_LENGTH,
     MAX_EMAIL_LENGTH,
     MAX_ID_LENGTH,
     MAX_LIST_ENTRIES,
     MAX_NAME_LENGTH,
-    MAX_URL_LENGTH,
     IDText,
 )
 
@@ -28,6 +28,13 @@ class CreateOrgRequest(BaseModel):
         pattern=r"^[a-z0-9][a-z0-9-]*$",
     )
     description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)
+    for_team_plan: bool = Field(
+        default=False,
+        description=(
+            "Create it only together with the team plan AutoGPT set up for the "
+            "caller (`team_plan_waiting`); refused (409) when that can't start."
+        ),
+    )
 
 
 class UpdateOrgRequest(BaseModel):
@@ -39,11 +46,18 @@ class UpdateOrgRequest(BaseModel):
         pattern=r"^[a-z0-9][a-z0-9-]*$",
     )
     description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)
-    avatar_url: str | None = Field(default=None, max_length=MAX_URL_LENGTH)
     # Shared-memory hold buffer toggle. None → leave unchanged. Persisted to
     # Organization.settings["memory"]["holdBuffer"] — the exact key
     # copilot/graphiti/tiers.hold_buffer_enabled reads.
     memory_hold_buffer: bool | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _pictures_are_uploaded(cls, data: object) -> object:
+        """Refused rather than ignored, so a caller doesn't take it for saved."""
+        if isinstance(data, dict) and "avatar_url" in data:
+            raise ValueError("Upload the organization's picture instead")
+        return data
 
 
 class UpdateOrgData(BaseModel):
@@ -83,6 +97,15 @@ def _hold_buffer_from_settings(settings) -> bool:
     return bool(memory.get("holdBuffer", True))
 
 
+def _uploaded_avatar(org_id: str, avatar_url: str | None) -> str | None:
+    """The organization's picture if it is one it uploaded
+    (`store_media.upload_media`), else None: a stored address that points
+    anywhere else is never given out."""
+    if avatar_url and store_media.is_org_avatar_path(org_id, avatar_url):
+        return avatar_url
+    return None
+
+
 class OrgResponse(BaseModel):
     id: str
     name: str
@@ -101,7 +124,7 @@ class OrgResponse(BaseModel):
             id=org.id,
             name=org.name,
             slug=org.slug,
-            avatar_url=org.avatarUrl,
+            avatar_url=_uploaded_avatar(org.id, org.avatarUrl),
             description=org.description,
             is_personal=org.isPersonal,
             member_count=member_count,
@@ -139,6 +162,21 @@ class DefaultOrgResponse(OrgResponse):
             "organization would ask them for a plan (none of their own, "
             "payments on). A device with no workspace saved opens it rather "
             "than that paywall. Null otherwise, and with organizations off."
+        ),
+    )
+    team_plan_waiting: bool | None = Field(
+        default=False,
+        description=(
+            "AutoGPT set up a team plan for the caller, which starts when they "
+            "create their team organization. The paywall offers that first. "
+            "Null when that couldn't be read."
+        ),
+    )
+    team_plan_organization_name: str | None = Field(
+        default=None,
+        description=(
+            "The name that organization has to have, when the plan was set up "
+            "for one."
         ),
     )
 
@@ -212,12 +250,17 @@ class CreateInvitationRequest(BaseModel):
     def _normalize_email(cls, email: str) -> str:
         # One address, stored lowercase: it goes to the email provider's To
         # field as it is, and the invitee's pending list matches it exactly.
-        email = email.strip().lower()
-        if not email:
-            raise ValueError("email must not be blank")
-        if not _one_address(email):
-            raise ValueError("email must be one email address")
-        return email
+        return one_email_address(email)
+
+
+def one_email_address(email: str) -> str:
+    """*email* trimmed and lowercased, refused unless it is one address."""
+    email = email.strip().lower()
+    if not email:
+        raise ValueError("email must not be blank")
+    if not _one_address(email):
+        raise ValueError("email must be one email address")
+    return email
 
 
 def _one_address(email: str) -> bool:

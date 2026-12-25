@@ -190,8 +190,8 @@ Loaded from `.env` file in the working directory:
 OPENAI_API_KEY=sk-...
 
 # Optional LLM settings
-SMART_LLM=gpt-4o                    # Model for complex reasoning
-FAST_LLM=gpt-4o-mini                # Model for simple tasks
+SMART_LLM=gpt-6.2-sol               # Model for complex reasoning
+FAST_LLM=gpt-6-luna                 # Model for simple tasks
 EMBEDDING_MODEL=text-embedding-3-small
 
 # Optional search providers (for web search component)
@@ -212,19 +212,20 @@ FILE_STORAGE_BACKEND=local          # local, s3, or gcs
 Workspace-wide permissions that apply to **all agents** in this workspace:
 
 ```yaml
-allow:
-  - read_file({workspace}/**)
-  - write_to_file({workspace}/**)
-  - list_folder({workspace}/**)
-  - web_search(*)
-
-deny:
-  - read_file(**.env)
-  - read_file(**.env.*)
-  - read_file(**.key)
-  - read_file(**.pem)
-  - execute_shell(rm -rf:*)
-  - execute_shell(sudo:*)
+permissions:
+  allow:
+    - read_file({workspace}/**)
+    - write_file({workspace}/**)
+    - list_folder({workspace}/**)
+    - web_search(**)
+    - finish(*)
+  deny:
+    - read_file(**.env)
+    - read_file(**.env.*)
+    - read_file(**.key)
+    - read_file(**.pem)
+    - execute_shell(rm:-rf **)
+    - execute_shell(sudo:**)
 ```
 
 Auto-generated with sensible defaults if missing.
@@ -234,12 +235,13 @@ Auto-generated with sensible defaults if missing.
 Agent-specific permission overrides:
 
 ```yaml
-allow:
-  - execute_python(*)
-  - web_search(*)
-
-deny:
-  - execute_shell(*)
+permissions:
+  allow:
+    - execute_python_code(**)
+    - execute_python_file(**)
+    - web_search(**)
+  deny:
+    - execute_shell(**)
 ```
 
 ## Permissions
@@ -262,15 +264,17 @@ Format: `command_name(glob_pattern)`
 | Pattern | Description |
 |---------|-------------|
 | `read_file({workspace}/**)` | Read any file in workspace (recursive) |
-| `write_to_file({workspace}/*.txt)` | Write only .txt files in workspace root |
+| `write_file({workspace}/*.txt)` | Write only .txt files in workspace root |
 | `execute_shell(python:**)` | Execute Python commands only |
-| `execute_shell(git:*)` | Execute any git command |
-| `web_search(*)` | Allow all web searches |
+| `execute_shell(git:**)` | Execute any git command |
+| `web_search(**)` | Allow all web searches |
 
 Special tokens:
 - `{workspace}` - Replaced with actual workspace path
-- `**` - Matches any path including `/`
-- `*` - Matches any characters except `/`
+- `**` - Matches anything, including `/`
+- `*` - Matches any characters except `/`. `finish(*)` allows any reason.
+
+Listing a folder includes its subfolders, also those that `list_folder` is denied for. To hide their names, deny listing every folder above them too.
 
 ### Interactive Approval Scopes
 

@@ -270,8 +270,9 @@ def test_execute_block_rejects_out_of_range_date_offset(
     assert response.json()["detail"] == "Days Offset is out of range"
 
 
+@pytest.mark.parametrize("user_timezone", ["Europe/Amsterdam", "not-set"])
 def test_execute_block_forwards_execution_context(
-    monkeypatch: pytest.MonkeyPatch, test_user_id: str
+    monkeypatch: pytest.MonkeyPatch, test_user_id: str, user_timezone: str
 ):
     """Regression for #12648: blocks that read ``execution_context`` (e.g.
     time blocks) crashed because this route didn't forward one. The route
@@ -286,7 +287,7 @@ def test_execute_block_forwards_execution_context(
 
     user = MagicMock()
     user.id = test_user_id
-    user.timezone = "Europe/Amsterdam"
+    user.timezone = user_timezone
     monkeypatch.setattr(
         "backend.api.external.v1.routes.user_db.get_user_by_id",
         AsyncMock(return_value=user),
@@ -298,7 +299,7 @@ def test_execute_block_forwards_execution_context(
     assert "execution_context" in captured
     ctx = captured["execution_context"]
     assert ctx.user_id == test_user_id
-    assert ctx.user_timezone == "Europe/Amsterdam"
+    assert ctx.user_timezone == user_timezone
 
 
 def test_execute_block_past_the_time_budget_returns_504(
@@ -711,6 +712,7 @@ def test_execute_graph_org_home_key_rejects_team_only_graph(
         "backend.api.features.library.db.get_library_agent_by_graph_id",
         exact_lookup,
     )
+    monkeypatch.setattr(routes_mod.graph_db, "get_graph", AsyncMock(return_value=None))
     monkeypatch.setattr(routes_mod, "resolve_graph_grant", resolve_grant)
     monkeypatch.setattr(routes_mod, "add_graph_execution", add_execution)
 
@@ -751,6 +753,7 @@ def test_execute_graph_team_key_accepts_exact_team_grant(
         "backend.api.features.library.db.get_library_agent_by_graph_id",
         AsyncMock(return_value=None),
     )
+    monkeypatch.setattr(routes_mod.graph_db, "get_graph", AsyncMock(return_value=None))
     grant = MagicMock(principalId="team-from-key")
     resolve_grant = AsyncMock(return_value=grant)
     add_execution = AsyncMock(return_value=MagicMock(id="exec-1"))

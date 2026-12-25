@@ -242,6 +242,11 @@ def get_current_envelope() -> "TurnEnvelope | None":
     return _current_envelope.get()
 
 
+def set_current_envelope(envelope: "TurnEnvelope") -> None:
+    """Replace it with a narrower one, for the call that asks and what it starts."""
+    _current_envelope.set(envelope)
+
+
 def get_current_hidden_tools() -> frozenset[str]:
     """Short tool names hidden from the model this turn."""
     return _current_hidden_tools.get()
@@ -287,6 +292,8 @@ def get_sdk_cwd() -> str:
 
 
 E2B_WORKDIR = "/home/user"
+# The PATH a bash_exec command starts with. The box's login files can add to it.
+E2B_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 E2B_ALLOWED_DIRS: tuple[str, ...] = (E2B_WORKDIR, "/tmp")
 E2B_ALLOWED_DIRS_STR: str = " or ".join(E2B_ALLOWED_DIRS)
 

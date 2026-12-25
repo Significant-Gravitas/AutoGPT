@@ -435,13 +435,6 @@ async def live_paths(workspace_id: str, prefix: str) -> dict[str, str]:
     return {row.path: row.storagePath for row in rows if row.path.startswith(prefix)}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="Release D removes this: The same skill path in two teams is refused (status 'taken') until "
-    "data step 3 drops the old per-workspace path key "
-    "(data_steps/20261219150000_data_step_3).",
-)
 @pytest.mark.asyncio(loop_scope="session")
 async def test_package_replacement_preserves_other_team_files(workspace_id: str):
     org = await db.prisma.organization.create(

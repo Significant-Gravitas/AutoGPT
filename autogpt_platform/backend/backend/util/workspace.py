@@ -79,8 +79,8 @@ _WRITTEN_HERE = (workspace_rows, workspace_skill_rows)
 # How the file row's own trigger (`enforce_workspace_artifact_scope`) refuses
 # a row whose owner has lost the organization or team: a check violation, in
 # these words, copied from the trigger's definition in migration
-# `20261219160000_data_step_4`. A migration that rewords them must change them
-# here too, or these refusals go back to being raw `DataError`s.
+# `20261222120202_tenancy_guards`. A migration that rewords them must change
+# them here too, or these refusals go back to being raw `DataError`s.
 _CHECK_VIOLATION = "23514"
 _LOST_ACCESS_REFUSALS = (
     "workspace artifact owner lacks live organization access",
@@ -185,9 +185,9 @@ class WorkspaceManager:
         viewer couldn't, and a caller's stricter scope is never loosened. In
         a process with its own database connection, such as the API's,
         nothing reads ``acting_for``: there each write takes the scope's
-        barrier itself (`_checked_where_it_writes`). Once data step 4 is in,
-        the file row's own trigger (``enforce_workspace_artifact_scope``)
-        refuses such a row too, which is answered as the guard's refusal is
+        barrier itself (`_checked_where_it_writes`). The file row's own
+        trigger (``enforce_workspace_artifact_scope``) refuses such a row too,
+        which is answered as the guard's refusal is
         (`LiveResourceAccessRevoked`)."""
         if self.user_global_config or self.organization_id is None:
             return await action
@@ -1066,6 +1066,8 @@ class WorkspaceManager:
         include_internal: bool = True,
         created_after: Optional[datetime] = None,
         created_before: Optional[datetime] = None,
+        with_team_ids: Optional[list[str]] = None,
+        file_ids: Optional[list[str]] = None,
     ) -> list[WorkspaceFile]:
         """
         List files in workspace.
@@ -1106,6 +1108,10 @@ class WorkspaceManager:
             created_after: Only files written at or after this instant.
             created_before: Only files written before this instant. Both
                 apply in the query, ahead of ``limit``.
+            with_team_ids: At an organization's home, also list the user's
+                files in these teams, which the caller has checked they are
+                active in.
+            file_ids: Only these files, ahead of ``limit``.
 
         Returns:
             List of WorkspaceFile instances
@@ -1128,6 +1134,8 @@ class WorkspaceManager:
                 include_internal=include_internal,
                 created_after=created_after,
                 created_before=created_before,
+                with_team_ids=with_team_ids,
+                file_ids=file_ids,
             )
         )
 
@@ -1149,6 +1157,8 @@ class WorkspaceManager:
         include_internal: bool = True,
         created_after: Optional[datetime] = None,
         created_before: Optional[datetime] = None,
+        with_team_ids: Optional[list[str]] = None,
+        file_ids: Optional[list[str]] = None,
     ) -> list[WorkspaceFile]:
         effective_path = self._get_effective_path(
             path,
@@ -1177,6 +1187,8 @@ class WorkspaceManager:
             include_internal=include_internal,
             created_after=created_after,
             created_before=created_before,
+            with_team_ids=with_team_ids,
+            file_ids=file_ids,
         )
 
     async def delete_file(self, file_id: str) -> bool:
