@@ -131,6 +131,9 @@ interface Props {
   /** The roster is still loading for an expert-scoped session, so the
    *  header must not yet claim the thread is Otto's. */
   isResolvingExpertIdentity?: boolean;
+  /** Whose chat this is, as a report another chat left in it names its
+   *  reader. Left out where the surface doesn't know, or doesn't know yet. */
+  reportRecipient?: string | null;
   /** Where this thread's opening task came from (session-level delegation
    *  metadata). Shown on the row that opened the thread (DB sequence 0) when
    *  that row carries no provenance of its own. */
@@ -316,6 +319,7 @@ export function ChatMessagesContainer({
   fileUrlBuilder,
   expertIdentity,
   isResolvingExpertIdentity = false,
+  reportRecipient = null,
   sessionSentFrom = null,
   floatingControls,
   variant = "default",
@@ -387,9 +391,6 @@ export function ChatMessagesContainer({
     ? PENDING_UPLOAD_MESSAGE_ID
     : (renderRows.findLast(isTypedByUser)?.id ?? null);
   const reviewTargets = extractReviewTargets(messages);
-  const reportRecipient = isResolvingExpertIdentity
-    ? null
-    : (expertIdentity?.name ?? "Otto");
 
   // The backend appends a persisted error marker to ``session.messages`` AND
   // yields a ``StreamError`` SSE event on final-failure paths. Both surface

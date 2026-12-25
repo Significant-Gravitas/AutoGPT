@@ -841,5 +841,6 @@ async def _close_turn(session_id: str, turn_id: str) -> None:
         await stream_registry.mark_session_completed(
             session_id, error_message=_REJECTED_TURN_MESSAGE, turn_id=turn_id
         )
+        await stream_registry.reports_sent()
     except Exception as close_err:
         logger.error(f"Could not close rejected turn {turn_id}: {close_err}")

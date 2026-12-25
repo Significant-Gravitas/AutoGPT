@@ -1809,26 +1809,22 @@ describe("ChatMessagesContainer — mid-turn follow-up", () => {
 });
 
 describe("ChatMessagesContainer — held call rows", () => {
-  const bitIdentity = {
-    id: "expert-bit",
-    name: "Bit",
-    avatarUrl: null,
-    role: null,
-    isArchived: false,
-    readOnlyReason: null,
-  };
-
   it.each([
-    ["Otto's chat", {}, "Report to Otto", "What Otto received:"],
+    [
+      "Otto's chat",
+      { reportRecipient: "Otto" },
+      "Report to Otto",
+      "What Otto received:",
+    ],
     [
       "an Expert's chat",
-      { expertIdentity: bitIdentity },
+      { reportRecipient: "Bit" },
       "Report to Bit",
       "What Bit received:",
     ],
     [
-      "an Expert's chat still resolving its name",
-      { isResolvingExpertIdentity: true },
+      "a chat that doesn't say whose it is",
+      {},
       "Report",
       "What this chat received:",
     ],

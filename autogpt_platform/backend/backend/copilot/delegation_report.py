@@ -9,19 +9,18 @@ turn.
 
 import logging
 import uuid
-from itertools import takewhile
 
 from pydantic import BaseModel
 
-from backend.copilot.constants import COPILOT_SYSTEM_PREFIX, STREAM_INCOMPLETE_MARKER
-from backend.copilot.continuation import KICKOFF_NOTES
+from backend.copilot.background_task import BACKGROUND_TASK_KEY
+from backend.copilot.constants import STREAM_INCOMPLETE_MARKER
 from backend.copilot.expert_context import escape_prompt_xml_tags
 from backend.copilot.expert_reach import reaches_chat
 from backend.copilot.gate import resolve_mode
 from backend.copilot.gate.content import judge_content
 from backend.copilot.gate.reads import judged_source, screen_mode
+from backend.copilot.markers import closing_text, starts_a_turn, this_turn
 from backend.copilot.model import (
-    ChatMessage,
     ChatSession,
     get_chat_session,
     get_chat_session_metadata,
@@ -84,15 +83,13 @@ async def _draft(
     # A handoff gives the thread to the Expert; nobody is waiting for a report.
     if delegator_id is None or info.metadata.handed_off_from_expert_id:
         return None
-    # A background subtask's end already wakes its parent with a follow-up turn.
-    if (
-        await background_task_db().background_child_result(session_id, user_id)
-        is not None
-    ):
-        return None
+    recorded = await background_task_db().background_child_result(session_id, user_id)
     session = await get_chat_session(session_id, user_id)
     delegator = await get_chat_session(delegator_id, user_id)
     if session is None or delegator is None:
+        return None
+    # A background subtask's end already wakes its parent with a follow-up turn.
+    if recorded is not None and not _was_resumed(session, delegator_id):
         return None
     if not await _may_read_this_turn(user_id, session, delegator):
         return None
@@ -110,6 +107,18 @@ async def _draft(
             else session.expert_id
         ),
         outcome=await _outcome(user_id, session, failed=failed),
+        result_is_read=recorded is None,
+    )
+
+
+def _was_resumed(session: ChatSession, delegator_id: str) -> bool:
+    """Whether a background subtask's last turn is one its parent asked for after
+    the task it was started on. That task and the subtask's own wakes name no sender."""
+    asked = next(filter(starts_a_turn, reversed(session.messages)), None)
+    metadata = (asked.metadata if asked else None) or {}
+    return (
+        metadata.get("from_session_id") == delegator_id
+        and BACKGROUND_TASK_KEY not in metadata
     )
 
 
@@ -136,7 +145,7 @@ async def _send(user_id: str, draft: "ReportDraft") -> None:
         draft.delegator_id,
         PendingMessage(
             id=draft.note_id,
-            content=report_block(_note(name, draft.session_id, outcome, held=held)),
+            content=report_block(_note(name, draft, held=held)),
             report=PendingReport(
                 from_session_id=draft.session_id,
                 from_name=name,
@@ -152,8 +161,8 @@ async def _outcome(user_id: str, session: ChatSession, *, failed: bool) -> "_Out
         session.session_id, user_id
     )
     question = session.metadata.pending_question
-    this_turn = _this_turn(session)
-    pause = next(filter(None, map(pause_of, this_turn)), None)
+    turn = this_turn(session)
+    pause = next(filter(None, map(pause_of, turn)), None)
     if reviews:
         return _Outcome(title="is waiting on your approval")
     if failed:
@@ -162,14 +171,16 @@ async def _outcome(user_id: str, session: ChatSession, *, failed: bool) -> "_Out
         return _Outcome(title="is waiting on your answer", words=question.text)
     if pause is not None:
         return _Outcome(title="paused", detail=pause.summary)
-    closing = _closing_text(this_turn)
+    # This turn's only: an earlier turn's reply would be reported as this one's.
+    closing = closing_text(turn)
     if closing == STREAM_INCOMPLETE_MARKER:
         return _Outcome(title="stopped before finishing")
     return _Outcome(title="finished", words=closing)
 
 
-def _note(name: str, session_id: str, outcome: "_Outcome", *, held: bool) -> str:
+def _note(name: str, draft: "ReportDraft", *, held: bool) -> str:
     """What Otto reads; ``report_block`` wraps it."""
+    outcome = draft.outcome
     headline = f"{escape_prompt_xml_tags(name)} {outcome.title}"
     if outcome.words and not held:
         headline += f": {_clip(outcome.words)}"
@@ -178,9 +189,14 @@ def _note(name: str, session_id: str, outcome: "_Outcome", *, held: bool) -> str
     else:
         headline += "."
     pointer = "tool:get_sub_session_result has the full result."
+    if not draft.result_is_read:
+        pointer = (
+            "tool:get_sub_session_result still gives its first result; ask for the "
+            "rest of this one with tool:run_sub_session."
+        )
     if held:
         pointer = f"The content judge held its words. {pointer}"
-    return f"{headline}\n(From the chat {session_id}. {pointer})"
+    return f"{headline}\n(From the chat {draft.session_id}. {pointer})"
 
 
 class _Outcome(BaseModel):
@@ -198,38 +214,9 @@ class ReportDraft(BaseModel):
     session_id: str
     expert_id: str | None
     outcome: _Outcome
-
-
-def _this_turn(session: ChatSession) -> list[ChatMessage]:
-    """The rows after the message that started the turn, newest first."""
-    return list(takewhile(lambda m: not _starts_a_turn(m), reversed(session.messages)))
-
-
-def _starts_a_turn(message: ChatMessage) -> bool:
-    # "Keep going" and the resume at a budget reset run as a turn whose
-    # message is a note rather than the user's; a report starts none.
-    return message.is_typed_by_user() or (
-        message.role == "assistant" and message.content in KICKOFF_NOTES
-    )
-
-
-def _closing_text(this_turn: list[ChatMessage]) -> str:
-    # This turn's only: an earlier turn's reply would be reported as this one's.
-    # Of our own marker rows, only the one for a turn that never finished counts.
-    return next(
-        (
-            m.content
-            for m in this_turn
-            if m.role == "assistant"
-            and m.content
-            and m.content.strip()
-            and (
-                not m.content.startswith(COPILOT_SYSTEM_PREFIX)
-                or m.content == STREAM_INCOMPLETE_MARKER
-            )
-        ),
-        "",
-    )
+    # False for a background subtask's later turn: ``get_sub_session_result`` reads
+    # what was recorded when the task it was started on ended.
+    result_is_read: bool
 
 
 def _clip(text: str) -> str:

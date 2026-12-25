@@ -621,6 +621,11 @@ export const ChatContainer = ({
                     bottomContentPadding={usageCardHeight + composerTabInset}
                     expertIdentity={expertIdentity}
                     isResolvingExpertIdentity={isResolvingExpertIdentity}
+                    reportRecipient={
+                      isResolvingExpertIdentity
+                        ? null
+                        : (expertIdentity?.name ?? "Otto")
+                    }
                     floatingControls={floatingControls}
                   />
                   {archivedExpertIdentity ? (

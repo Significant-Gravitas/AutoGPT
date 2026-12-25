@@ -161,6 +161,7 @@ function ChatPanelBody({ target, identity, chat }: BodyProps) {
               isTurnSettling={chat.isTurnSettling}
               variant="compact"
               showThreadHeader={false}
+              reportRecipient={target.name}
             />
           </div>
         ) : (

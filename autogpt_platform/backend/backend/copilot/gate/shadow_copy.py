@@ -25,7 +25,7 @@ def rows_before(
         if message.role == "assistant":
             rows.extend(assistant_rows(message.content, message.tool_calls))
         elif (
-            message.role == "user"
+            message.is_typed_by_user()
             and message.content
             and not held.is_answer_row(message)
         ):

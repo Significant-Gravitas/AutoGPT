@@ -29,7 +29,11 @@ vi.mock("@/app/(platform)/copilot/components/ChatInput/ChatInput", () => ({
 vi.mock(
   "@/app/(platform)/copilot/components/ChatMessagesContainer/ChatMessagesContainer",
   () => ({
-    ChatMessagesContainer: () => <div data-testid="messages" />,
+    ChatMessagesContainer: ({
+      reportRecipient,
+    }: {
+      reportRecipient?: string | null;
+    }) => <div data-testid="messages">{reportRecipient}</div>,
   }),
 );
 
@@ -118,6 +122,33 @@ function ExpertThreadHarness({ activeExpertId }: { activeExpertId: string }) {
 }
 
 describe("Copilot expert thread — fail-closed identity", () => {
+  it("names a report's reader only once the expert's name is known", async () => {
+    let releaseRequest: () => void = () => undefined;
+    const requestGate = new Promise<void>((resolve) => {
+      releaseRequest = resolve;
+    });
+    server.use(
+      http.get("*/api/experts/identities", async () => {
+        await requestGate;
+        return HttpResponse.json([maria]);
+      }),
+    );
+
+    render(<ExpertThreadHarness activeExpertId="expert-maria" />);
+
+    expect(screen.getByTestId("messages").textContent).toBe("");
+    releaseRequest();
+    await waitFor(() =>
+      expect(screen.getByTestId("messages").textContent).toBe("Maria"),
+    );
+  });
+
+  it("names Otto as a report's reader in Otto's own chat", () => {
+    render(<ChatContainer {...baseProps} />);
+
+    expect(screen.getByTestId("messages").textContent).toBe("Otto");
+  });
+
   it("keeps a fired expert's thread read-only with their real name", async () => {
     let requestedUrl: string | null = null;
     server.use(

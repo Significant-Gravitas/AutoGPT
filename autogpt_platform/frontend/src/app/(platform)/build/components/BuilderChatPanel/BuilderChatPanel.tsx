@@ -149,6 +149,7 @@ export function BuilderChatPanel({ className }: Props) {
                         sessionID={sessionId}
                         queuedMessages={queuedMessages}
                         isTurnSettling={isTurnSettling}
+                        reportRecipient="Otto"
                       />
                     </div>
                     <div className="relative shrink-0 border-t border-separator bg-surface px-3 pt-2 pb-2">

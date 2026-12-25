@@ -994,7 +994,7 @@ async def persist_current_user_message(
     # Scan in reverse so we target the current turn's user message, not
     # an older one that may exist when pending messages have been drained.
     for session_msg in reversed(session_messages):
-        if session_msg.role == "user":
+        if session_msg.is_typed_by_user():
             # Only touch the DB / in-memory state when the content actually
             # needs to change — avoids an unnecessary write on the common
             # "no attacker tag, no understanding" path.

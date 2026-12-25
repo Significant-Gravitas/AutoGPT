@@ -40,6 +40,7 @@ from backend.copilot.background_task import (
     BackgroundTask,
 )
 from backend.copilot.context import set_current_turn_id, set_execution_context
+from backend.copilot.delegation_report import draft_report
 from backend.copilot.executor import processor, utils
 from backend.copilot.executor.utils import (
     CoPilotExecutionEntry,
@@ -59,6 +60,7 @@ from backend.copilot.pending_messages import PendingMessage
 from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.response_model import StreamError, StreamTextDelta
 from backend.copilot.tool_call_context import tool_call_context
+from backend.copilot.tools.expert_delegation import sent_from_metadata
 from backend.copilot.tools.get_sub_session_result import GetSubSessionResultTool
 from backend.copilot.tools.helpers import _permission_denied
 from backend.copilot.tools.models import WorkspaceFileInfoData
@@ -171,6 +173,28 @@ async def test_result_outlives_parent_and_wakes_once_with_original_limits(world:
         where={"sessionId": world.parent.session_id}
     )
     assert len([r for r in rows if r.id == task.wake_id]) == 1
+
+
+async def test_only_a_turn_its_parent_asked_for_later_has_a_report(world: World):
+    """The first turn's end wakes the parent; nothing tells it a resumed one ended."""
+    task = await world.launch()
+    await world.finish_child(task)
+    child, owner = task.child_session_id, world.user_id
+    first = await draft_report(owner, child, task.child_turn_id, failed=False)
+
+    for row in (
+        ChatMessage(
+            role="user",
+            content="Now double it.",
+            metadata=sent_from_metadata(world.parent),
+        ),
+        ChatMessage(role="assistant", content="It is 84."),
+    ):
+        await append_and_save_message(child, row)
+    resumed = await draft_report(owner, child, str(uuid4()), failed=False)
+
+    assert first is None
+    assert resumed and resumed.outcome.words == "It is 84."
 
 
 async def test_completion_waits_for_a_busy_parent(world: World):

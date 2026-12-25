@@ -13,7 +13,7 @@ interface Props {
   content: string;
   readOnly: boolean;
   /** Whose chat this is: Otto, or the Expert another chat reported to. Null
-   * while an Expert's chat is still resolving its name. */
+   * where that isn't known, as in a shared copy. */
   recipient: string | null;
 }
 

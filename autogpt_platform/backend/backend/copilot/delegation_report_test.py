@@ -7,6 +7,7 @@ the content judge are stood in for.
 """
 
 import asyncio
+import threading
 import time
 import uuid
 from datetime import UTC, datetime
@@ -21,12 +22,14 @@ from backend.copilot import (
     result_waiters,
     stream_registry,
 )
-from backend.copilot.background_task import BackgroundChildResult
+from backend.copilot.background_task import BACKGROUND_TASK_KEY, BackgroundChildResult
 from backend.copilot.constants import COPILOT_SYSTEM_PREFIX, STREAM_INCOMPLETE_MARKER
 from backend.copilot.continuation import KEEP_GOING_NOTE, RESUMED_AT_RESET_NOTE
+from backend.copilot.executor import manager
 from backend.copilot.gate import _typed_messages, held
 from backend.copilot.gate.content import ContentVerdict
 from backend.copilot.gate.review import turn_of
+from backend.copilot.markers import this_turn
 from backend.copilot.model import ChatMessage, ChatSession, PendingQuestion
 from backend.copilot.pending_message_helpers import (
     combine_pending_with_current,
@@ -55,9 +58,14 @@ from backend.copilot.pending_messages import (
     push_pending_report,
     report_block,
 )
+from backend.copilot.response_model import (
+    StreamBaseResponse,
+    StreamToolInputAvailable,
+)
 from backend.copilot.result_waiters import awaiting_result, is_result_awaited
 from backend.copilot.sdk import session_waiter
 from backend.copilot.sdk.session_waiter import wait_for_session_result
+from backend.copilot.service import persist_current_user_message
 from backend.copilot.tools.expert_delegation import DELEGATED_TASK_KEY, is_card_retry
 from backend.copilot.turn_pause import TurnPause, append_pause_marker
 from backend.data import redis_client
@@ -247,6 +255,29 @@ async def test_a_wait_that_runs_out_after_the_turn_ended_returns_its_outcome(
     assert (outcome, result.response_text) == (status, answer)
 
 
+async def test_a_wait_that_missed_a_refused_turns_pause_still_says_refused(world, ids):
+    add_session(world, ids.bit, delegated_by=ids.otto, reply="An earlier answer.")
+    session = world.sessions[ids.bit]
+    session.messages.append(asked("Now the docs.", ids.otto))
+    append_pause_marker(session, TurnPause(reason="daily", started=False))
+
+    outcome, result = await wait_past_the_end(ids)
+
+    assert (outcome, result.response_text) == ("refused", "")
+    assert result.refusal.startswith("Not started: out of today's budget.")
+
+
+async def test_a_wait_that_missed_the_finish_keeps_the_calls_it_saw(world, ids):
+    add_session(world, ids.bit, delegated_by=ids.otto)
+
+    _, result = await wait_past_the_end(
+        ids, StreamToolInputAvailable(toolCallId="c1", toolName="open_pr", input={})
+    )
+
+    assert result.response_text == "Opened the draft PR and CI is green."
+    assert [call.tool_name for call in result.tool_calls] == ["open_pr"]
+
+
 # A background subtask's end wakes its parent with a follow-up turn of its own.
 @pytest.mark.parametrize(
     "delegated, handed_off, background",
@@ -264,10 +295,62 @@ async def test_no_report_where_none_is_owed(
     )
     if background:
         world.background.add(ids.bit)
+        # What its start writes on the task, which names no sender.
+        world.sessions[ids.bit].messages[0].metadata = {BACKGROUND_TASK_KEY: "task-1"}
 
     await end_turn(ids.bit, ids.turn)
 
     assert world.pushes == []
+
+
+@pytest.mark.parametrize("resumed_by_delegator", [True, False])
+async def test_a_later_turn_of_a_background_subtask_reports_when_its_parent_asked(
+    world, ids, resumed_by_delegator
+):
+    add_session(world, ids.bit, delegated_by=ids.otto, subtask=True)
+    world.background.add(ids.bit)
+    session = world.sessions[ids.bit]
+    session.messages[0].metadata = {BACKGROUND_TASK_KEY: "task-1"}
+    session.messages += [
+        asked("Now the docs.", ids.otto if resumed_by_delegator else None),
+        ChatMessage(role="assistant", content="Updated the docs."),
+    ]
+
+    await end_turn(ids.bit, ids.turn)
+
+    reports = await next_turn(ids.otto)
+    if not resumed_by_delegator:
+        assert reports == []
+        return
+    (report,) = reports
+    assert headline(report) == "Subtask finished: Updated the docs."
+    # That tool reads a background subtask's recorded first result only.
+    assert "tool:get_sub_session_result has the full result" not in report.content
+    assert "tool:run_sub_session" in report.content
+
+
+def test_a_turn_closed_from_a_loop_of_its_own_still_reports(world, ids, monkeypatch):
+    add_session(world, ids.bit, delegated_by=ids.otto)
+    send = delegation_report.send_report
+    sent: list[str] = []
+
+    async def slow_send(user_id, draft):
+        await asyncio.sleep(0.2)
+        await send(user_id, draft)
+        sent.append(draft.session_id)
+
+    monkeypatch.setattr(delegation_report, "send_report", slow_send)
+
+    async def reject():
+        await stream_registry.create_session(ids.bit, USER, "", "", turn_id=ids.turn)
+        await manager._close_turn(ids.bit, ids.turn)
+
+    # As ``_close_rejected_turn`` runs it: the loop is gone once this returns.
+    thread = threading.Thread(target=lambda: asyncio.run(reject()))
+    thread.start()
+    thread.join(timeout=30)
+
+    assert sent == [ids.bit]
 
 
 @pytest.mark.parametrize(
@@ -586,7 +669,23 @@ def test_a_report_row_is_neither_the_users_newest_message_nor_a_turn():
 
     assert is_card_retry(session, "Bit")
     assert turn_of(session) == 1
-    assert delegation_report._this_turn(session) == session.messages[1:][::-1]
+    assert this_turn(session) == session.messages[1:][::-1]
+
+
+async def test_a_rerun_turn_keeps_its_message_apart_from_a_report_read_after_it():
+    # A turn's first look puts a waiting report behind the message it answers.
+    rows = [
+        ChatMessage(role="user", content="/brief me"),
+        ChatMessage(
+            role="user",
+            content="Bit finished.",
+            metadata={"report": {"from_session_id": "b", "from_name": "Bit"}},
+        ),
+    ]
+
+    await persist_current_user_message("otto", rows, "The skill. /brief me", "test")
+
+    assert [row.content for row in rows] == ["The skill. /brief me", "Bit finished."]
 
 
 async def test_the_same_turn_ending_twice_leaves_one_report(world, ids):
@@ -882,12 +981,29 @@ async def end_turn(session_id: str, turn_id: str, error: str | None = None) -> N
 
 async def reports_sent() -> None:
     """Until every report a turn end handed to a task of its own has gone."""
-    await asyncio.wait_for(asyncio.gather(*stream_registry._report_sends), timeout=30)
+    await asyncio.wait_for(stream_registry.reports_sent(), timeout=30)
 
 
 async def next_turn(session_id: str) -> list[PendingMessage]:
     """What the session's next turn takes at its first look, as both engines do."""
     return await drain_pending_safe(session_id, drain_backlog=True)
+
+
+async def wait_past_the_end(ids, *seen: StreamBaseResponse):
+    """A wait that runs out once the turn's status has flipped, with only *seen* of
+    its events and not its finish."""
+    await stream_registry.create_session(ids.bit, USER, "", "", turn_id=ids.turn)
+    waiter = asyncio.create_task(
+        wait_for_session_result(session_id=ids.bit, user_id=USER, timeout=5)
+    )
+    await until_awaited(ids.bit)
+    for event in seen:
+        await stream_registry.publish_chunk(ids.turn, event)
+    redis = await get_redis_async()
+    await redis.hset(
+        stream_registry.get_session_meta_key(ids.bit), "status", "completed"
+    )
+    return await waiter
 
 
 async def until_awaited(session_id: str) -> None:

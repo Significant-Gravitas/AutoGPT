@@ -126,7 +126,7 @@ export const MessageRow = memo(function MessageRow({
   teamId,
   onRetry,
   expert,
-  reportRecipient = "Otto",
+  reportRecipient = null,
   authorLabel,
 }: Props) {
   const {

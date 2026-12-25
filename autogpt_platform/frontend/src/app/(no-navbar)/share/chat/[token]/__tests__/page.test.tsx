@@ -281,6 +281,8 @@ describe("SharedChatPage", () => {
 
     const row = await screen.findByTestId("report-row");
     expect(row.textContent).toContain("Bit finished");
+    // The page isn't told whose chat it shows.
+    expect(row.textContent).not.toContain("Otto");
     expect(screen.queryByText(/Bit finished: the PR is open/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /^Bit finished/ }));
     expect(

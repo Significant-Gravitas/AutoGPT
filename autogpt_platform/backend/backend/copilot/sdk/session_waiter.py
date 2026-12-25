@@ -37,6 +37,7 @@ from backend.copilot.executor.utils import (
 )
 from backend.copilot.limit_tracking import BlockedSurface, track_turn_cap
 from backend.copilot.llm_attribution import is_turn_impersonated
+from backend.copilot.markers import closing_text, this_turn
 from backend.copilot.model import (
     CHAT_STATUS_QUEUED,
     ChatSession,
@@ -51,7 +52,7 @@ from backend.copilot.pending_messages import PENDING_BUFFER_FULL_REFUSAL
 from backend.copilot.response_model import StreamError, StreamFinish
 from backend.copilot.result_waiters import awaiting_result
 from backend.copilot.tree import SpawnRequest, TreeRefusal
-from backend.copilot.turn_pause import TurnPause
+from backend.copilot.turn_pause import TurnPause, pause_of
 from backend.copilot.turn_queue import queued_turn_refusal
 from backend.data.db_accessors import chat_db, credit_db
 from backend.data.redis_helpers import RedisListCapacityExceeded
@@ -187,14 +188,14 @@ async def wait_for_session_result(
         result.prompt_tokens = acc.prompt_tokens
         result.completion_tokens = acc.completion_tokens
         result.total_tokens = acc.total_tokens
+        pause = acc.pause
         if settled_by_status and outcome == "completed" and user_id:
             # Its last events missed the listener; the stored reply is whole.
             sub = await get_chat_session(session_id, user_id)
-            stored = stored_turn_result(sub) if sub is not None else None
-            if stored is not None:
-                result.response_text = stored.response_text
-                result.tool_calls = stored.tool_calls
-        result.pause = pause = acc.pause
+            turn = this_turn(sub) if sub is not None else []
+            result.response_text = closing_text(turn) or result.response_text
+            pause = pause or next(filter(None, map(pause_of, turn)), None)
+        result.pause = pause
         if (
             outcome == "completed"
             and pause is not None

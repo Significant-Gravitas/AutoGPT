@@ -1403,6 +1403,14 @@ async def mark_session_completed(
     return True
 
 
+async def reports_sent() -> None:
+    """Until the reports of the turns this loop ended are sent. A loop that closes
+    after a turn's end has to wait: the report is claimed and won't be sent again."""
+    loop = asyncio.get_running_loop()
+    if sends := [send for send in _report_sends.copy() if send.get_loop() is loop]:
+        await asyncio.wait(sends)
+
+
 async def _trim_to_last_checkpoint(
     redis: Any, turn_id: str, started_at: datetime
 ) -> None:
