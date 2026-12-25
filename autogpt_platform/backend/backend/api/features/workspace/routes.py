@@ -489,7 +489,7 @@ async def rename_workspace_file_route(
 async def upload_file(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
     file: UploadFile,
-    session_id: str | None = Query(default=None),
+    session_id: AddressText | None = Query(default=None),
     overwrite: bool = Query(default=False),
 ) -> WorkspaceFileUploadResponse:
     """

@@ -123,6 +123,11 @@ async def test_an_address_with_a_nul_is_refused_and_changes_nothing(
         )
         for method, path, body in requests
     }
+    answers["upload"] = await site.post(
+        f"{WORKSPACE}/files/upload?session_id=x%00",
+        headers=desk.headers,
+        files={"file": ("other.txt", b"hello", "text/plain")},
+    )
 
     wrong = {
         name: (answer.status_code, answer.text)

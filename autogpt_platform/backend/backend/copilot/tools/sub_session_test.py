@@ -863,6 +863,12 @@ class TestGetSubSessionResult:
             ({"wait_for_result": 25}, 25),
             ({"wait_for_result": 25, "wait_if_running": 10}, 10),
             ({"wait_for_result": 0}, 0),
+            # As text, which a model may send.
+            ({"wait_for_result": "25"}, 25),
+            ({"wait_if_running": "0", "wait_for_result": "25"}, 0),
+            ({"wait_for_result": "a minute"}, 60),
+            ({"wait_for_result": ""}, 60),
+            ({"wait_for_result": "inf"}, 60),
             ({"wait_for_result": MAX_SUB_SESSION_WAIT_SECONDS + 999}, None),
         ],
     )
