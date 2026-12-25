@@ -15,7 +15,6 @@ import tempfile
 from dataclasses import dataclass
 from typing import Optional
 
-
 # =============================================================================
 # MAIN ENTRY POINT
 # =============================================================================
@@ -109,7 +108,7 @@ def fetch_pr_details(owner: str, repo: str, pr_number: int) -> "PullRequest":
     data = json.loads(result.stdout)
     files = [f["path"] for f in data["files"]]
     if len(files) >= FILES_PER_PAGE:
-        files = get_pr_files(owner, repo, pr_number) or files
+        files = get_pr_files(owner, repo, pr_number)
 
     pr = PullRequest(
         number=data["number"],
@@ -162,8 +161,12 @@ def find_overlapping_prs(
         if overlap:
             overlaps.append(overlap)
             all_changes[pr_data["number"]] = pr_changes
-            # Track PRs that need merge testing. Without both diffs, only that can tell.
-            lines_known = bool(current_pr.changed_ranges and pr_changes)
+            # Track PRs that need merge testing. If the changed lines of a shared file
+            # aren't known, only that can tell.
+            lines_known = all(
+                path in current_pr.changed_ranges and path in pr_changes
+                for path in overlap.overlapping_files
+            )
             if (overlap.line_overlaps or not lines_known) and not skip_merge_test:
                 prs_needing_merge_test.append(overlap)
 
@@ -248,6 +251,7 @@ def run_batch_merge_tests(
                     f"Warning: Could not fetch PR #{other_pr.number}: {result.stderr.strip()}",
                     file=sys.stderr,
                 )
+                overlap.not_tested = "its branch couldn't be fetched"
                 continue
 
             try:
@@ -442,7 +446,7 @@ def format_comment(
         f"\n**Summary:** {len(conflicts)} conflict(s), {len(medium_risk)} medium risk, {len(low_risk)} low risk, {len(not_tested)} not tested (out of {total} PRs with file overlap)"
     )
     lines.append(
-        "\n---\n*Auto-generated on push. Ignores: `openapi.json`, lock files.*"
+        "\n---\n*Auto-generated on push. Ignores: `openapi.json`, lock files, and all but the first 100 files of other PRs.*"
     )
 
     return "\n".join(lines)
@@ -456,7 +460,7 @@ def format_base_conflicts(overlaps: list["Overlap"], lines: list[str]):
         lines.append("Conflicts will need to be resolved before merging:\n")
         first = base_conflicts[0]
         for f in first.conflict_files[:10]:
-            lines.append(f"- `{f}`")
+            lines.append(f"- {as_code(f)}")
         if len(first.conflict_files) > 10:
             lines.append(f"- ... and {len(first.conflict_files) - 10} more files")
         lines.append("\n")
@@ -509,7 +513,7 @@ def format_medium_risk_section(
             file_a = changes_current.get(file_path)
             file_b = other_changes.get(file_path)
             if (file_a and file_a.is_rename) or (file_b and file_b.is_rename):
-                lines.append(f"  - ⚠️ `{file_path}` is being renamed/moved")
+                lines.append(f"  - ⚠️ {as_code(file_path)} is being renamed/moved")
                 break
 
         if o.line_overlaps:
@@ -517,11 +521,13 @@ def format_medium_risk_section(
                 range_strs = [
                     f"L{r[0]}-{r[1]}" if r[0] != r[1] else f"L{r[0]}" for r in ranges
                 ]
-                lines.append(f"  - `{file_path}`: {', '.join(range_strs)}")
+                lines.append(f"  - {as_code(file_path)}: {', '.join(range_strs)}")
         else:
             non_ignored = [f for f in o.overlapping_files if not should_ignore_file(f)]
             if non_ignored:
-                lines.append(f"  - Shared files: `{'`, `'.join(non_ignored[:5])}`")
+                lines.append(
+                    f"  - Shared files: {', '.join(map(as_code, non_ignored[:5]))}"
+                )
         lines.append("")
 
 
@@ -546,9 +552,11 @@ def format_low_risk_section(low_risk: list[tuple], current_pr: int, lines: list[
                         f"L{r[0]}-{r[1]}" if r[0] != r[1] else f"L{r[0]}"
                         for r in ranges
                     ]
-                    lines.append(f"  - `{file_path}`: {', '.join(range_strs)}")
+                    lines.append(f"  - {as_code(file_path)}: {', '.join(range_strs)}")
             else:
-                lines.append(f"  - Shared files: `{'`, `'.join(non_ignored[:5])}`")
+                lines.append(
+                    f"  - Shared files: {', '.join(map(as_code, non_ignored[:5]))}"
+                )
             lines.append("")  # Add blank line between entries
 
     lines.append("</details>\n")
@@ -585,20 +593,20 @@ def format_conflict_details(overlap: "Overlap", lines: list[str]):
         all_paths = [d.path for d in overlap.conflict_details]
         common_prefix = find_common_prefix(all_paths)
         if common_prefix:
-            lines.append(f"  - 📁 `{common_prefix}`")
+            lines.append(f"  - 📁 {as_code(common_prefix)}")
         for detail in overlap.conflict_details:
             display_path = (
                 detail.path[len(common_prefix) :] if common_prefix else detail.path
             )
             size_str = format_conflict_size(detail)
-            lines.append(f"    - `{display_path}`{size_str}")
+            lines.append(f"    - {as_code(display_path)}{size_str}")
     elif overlap.conflict_files:
         common_prefix = find_common_prefix(overlap.conflict_files)
         if common_prefix:
-            lines.append(f"  - 📁 `{common_prefix}`")
+            lines.append(f"  - 📁 {as_code(common_prefix)}")
         for f in overlap.conflict_files:
             display_path = f[len(common_prefix) :] if common_prefix else f
-            lines.append(f"    - `{display_path}`")
+            lines.append(f"    - {as_code(display_path)}")
 
 
 def format_conflict_size(detail: "ConflictInfo") -> str:
@@ -624,12 +632,12 @@ def format_line_overlaps(line_overlaps: dict[str, list[tuple]], lines: list[str]
     all_paths = list(line_overlaps.keys())
     common_prefix = find_common_prefix(all_paths) if len(all_paths) > 1 else ""
     if common_prefix:
-        lines.append(f"  - 📁 `{common_prefix}`")
+        lines.append(f"  - 📁 {as_code(common_prefix)}")
     for file_path, ranges in line_overlaps.items():
         display_path = file_path[len(common_prefix) :] if common_prefix else file_path
         range_strs = [f"L{r[0]}-{r[1]}" if r[0] != r[1] else f"L{r[0]}" for r in ranges]
         indent = "    " if common_prefix else "  "
-        lines.append(f"{indent}- `{display_path}`: {', '.join(range_strs)}")
+        lines.append(f"{indent}- {as_code(display_path)}: {', '.join(range_strs)}")
 
 
 # =============================================================================
@@ -1014,7 +1022,7 @@ def query_open_prs(owner: str, repo: str, base_branch: str) -> list[dict]:
                             author {{ login }}
                             headRefName
                             baseRefName
-                            files(first: {FILES_PER_PAGE}) {{
+                            files(first: 100) {{
                                 nodes {{ path }}
                                 pageInfo {{ hasNextPage }}
                             }}
@@ -1039,9 +1047,13 @@ def query_open_prs(owner: str, repo: str, base_branch: str) -> list[dict]:
         pr_data = data["data"]["repository"]["pullRequests"]
         for edge in pr_data["edges"]:
             node = edge["node"]
-            files = [f["path"] for f in node["files"]["nodes"]]
-            if node["files"]["pageInfo"]["hasNextPage"]:
-                files = get_pr_files(owner, repo, node["number"]) or files
+            files_data = node["files"]
+            # Warn if PR has more than 100 files (API limit, we only fetch first 100)
+            if files_data.get("pageInfo", {}).get("hasNextPage"):
+                print(
+                    f"Warning: PR #{node['number']} has >100 files, overlap detection may be incomplete",
+                    file=sys.stderr,
+                )
             prs.append(
                 {
                     "number": node["number"],
@@ -1051,7 +1063,7 @@ def query_open_prs(owner: str, repo: str, base_branch: str) -> list[dict]:
                     "author": node["author"]["login"] if node["author"] else "unknown",
                     "head_ref": node["headRefName"],
                     "base_ref": node["baseRefName"],
-                    "files": files,
+                    "files": [f["path"] for f in files_data["nodes"]],
                 }
             )
 
@@ -1063,15 +1075,10 @@ def query_open_prs(owner: str, repo: str, base_branch: str) -> list[dict]:
 
 
 def get_pr_files(owner: str, repo: str, pr_number: int) -> list[str]:
-    """Get the paths of all files in a PR, for PRs with more than a page of them."""
+    """Get the paths of all files in a PR, for a PR with more than a page of them."""
     path = f"repos/{owner}/{repo}/pulls/{pr_number}/files?per_page={FILES_PER_PAGE}"
-    result = run_gh(["api", "--paginate", path, "--jq", ".[].filename"], check=False)
-    if result.returncode != 0:
-        print(
-            f"Warning: PR #{pr_number} is only compared by its first {FILES_PER_PAGE} files: {result.stderr.strip()}",
-            file=sys.stderr,
-        )
-    return result.stdout.splitlines() if result.returncode == 0 else []
+    result = run_gh(["api", "--paginate", path, "--jq", ".[].filename"])
+    return result.stdout.splitlines()
 
 
 def get_pr_diff(pr_number: int) -> str:
@@ -1266,6 +1273,11 @@ def find_common_prefix(paths: list[str]) -> str:
             break
 
     return "/".join(common) + "/" if common else ""
+
+
+def as_code(path: str) -> str:
+    """Put a path in backticks. One in the path itself would end them early."""
+    return f"`{path.replace('`', '')}`"
 
 
 def format_relative_time(iso_timestamp: str) -> str:

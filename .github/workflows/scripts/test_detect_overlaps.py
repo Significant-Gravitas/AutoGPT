@@ -95,11 +95,16 @@ class OverlapCheck(unittest.TestCase):
             text=True,
         ).stdout.strip()
 
-    def push(self, ref: str, content: str, commits: int = 1) -> None:
+    def push(
+        self, ref: str, content: str, commits: int = 1, picture: bytes = b""
+    ) -> None:
         """Push commits on top of the first one, with this content of the file."""
         self.git("checkout", "-q", "--detach", self.first)
         (self.work / "file.txt").write_text(content)
-        self.git("commit", "-q", "-a", "--allow-empty", "-m", "change")
+        if picture:
+            (self.work / "picture.png").write_bytes(picture)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "change")
         for _ in range(commits - 1):
             self.git("commit", "-q", "--allow-empty", "-m", "more")
         self.git("push", "-q", "origin", f"HEAD:{ref}")
@@ -121,6 +126,32 @@ class OverlapCheck(unittest.TestCase):
             )
         self.report = detect_overlaps.format_comment(overlaps, 1, {}, {})
         return overlaps
+
+    def find(self, diffs: dict[int, str], files: list[str]):
+        """Look for overlaps between pull requests 1 and 2. Returns the overlap."""
+        current = pull_request(1)
+        current.files = files
+        current.changed_ranges = detect_overlaps.parse_diff_ranges(diffs[1])
+        fields = ("title", "url", "author", "head_ref", "base_ref")
+        other = dict.fromkeys(fields, "") | {"number": 2, "files": files}
+        self.output = io.StringIO()
+        with (
+            mock.patch.object(detect_overlaps, "query_open_prs", return_value=[other]),
+            contextlib.redirect_stdout(self.output),
+            contextlib.redirect_stderr(self.output),
+        ):
+            [overlap], _ = detect_overlaps.find_overlapping_prs(
+                "owner", "repo", "dev", current, 1, skip_merge_test=False
+            )
+        return overlap
+
+    def diffs(self) -> dict[int, str]:
+        """What GitHub sends as the diffs of pull requests 1 and 2."""
+        self.git("fetch", "-q", "origin", "refs/pull/*:refs/pull/*")
+        return {
+            number: self.git("diff", self.first, f"refs/pull/{number}/head")
+            for number in (1, 2)
+        }
 
     def test_no_conflict_between_old_branches_that_merge_cleanly(self) -> None:
         self.push("refs/heads/dev", text(line_20="dev"), commits=60)
@@ -221,6 +252,14 @@ class OverlapCheck(unittest.TestCase):
         self.assertIn("- #2 (someone): the test merge didn't work", self.report)
         self.assertNotIn("Low Risk", self.report)
 
+    def test_a_branch_that_cannot_be_fetched_is_reported(self) -> None:
+        self.push("refs/heads/dev", text())
+        self.push("refs/pull/1/head", text(line_1="one"))
+
+        self.check(2)
+
+        self.assertIn("- #2 (someone): its branch couldn't be fetched", self.report)
+
     def test_a_diff_that_is_too_large_is_left_to_the_merge_test(self) -> None:
         self.push("refs/heads/dev", text(line_20="dev"))
         self.push("refs/pull/1/head", text(line_1="one"))
@@ -230,56 +269,70 @@ class OverlapCheck(unittest.TestCase):
         gh = commands / "gh"
         gh.write_text('#!/bin/sh\necho "HTTP 406: the diff is too large" >&2\nexit 1\n')
         gh.chmod(0o755)
-        current = pull_request(1)
-        current.changed_ranges = {
-            "file.txt": detect_overlaps.ChangedFile("file.txt", [(1, 1)], [(1, 1)])
-        }
-        fields = ("title", "url", "author", "head_ref", "base_ref")
-        other = dict.fromkeys(fields, "") | {"number": 2, "files": ["file.txt"]}
 
-        output = io.StringIO()
+        with mock.patch.dict(os.environ, PATH=f"{commands}:{os.environ['PATH']}"):
+            overlap = self.find(self.diffs(), ["file.txt"])
+
+        self.assertIn("the diff is too large", self.output.getvalue())
+        self.assertEqual(overlap.conflict_type, "conflict")
+
+    def test_a_file_without_line_numbers_is_left_to_the_merge_test(self) -> None:
+        self.push("refs/heads/dev", text())
+        self.push("refs/pull/1/head", text(line_1="one"), picture=b"\0one")
+        self.push("refs/pull/2/head", text(line_40="two"), picture=b"\0two")
+        diffs = self.diffs()
+
+        with mock.patch.object(detect_overlaps, "get_pr_diff", diffs.get):
+            overlap = self.find(diffs, ["file.txt", "picture.png"])
+
+        self.assertEqual(overlap.line_overlaps, {})
+        self.assertEqual(overlap.conflict_files, ["picture.png"])
+
+    def test_changes_to_different_lines_need_no_merge_test(self) -> None:
+        self.push("refs/heads/dev", text())
+        self.push("refs/pull/1/head", text(line_1="one"))
+        self.push("refs/pull/2/head", text(line_40="two"))
+        diffs = self.diffs()
+
         with (
-            mock.patch.dict(os.environ, PATH=f"{commands}:{os.environ['PATH']}"),
-            mock.patch.object(detect_overlaps, "query_open_prs", return_value=[other]),
-            contextlib.redirect_stdout(output),
-            contextlib.redirect_stderr(output),
+            mock.patch.object(detect_overlaps, "get_pr_diff", diffs.get),
+            mock.patch.object(detect_overlaps, "run_batch_merge_tests") as merge_tests,
         ):
-            overlaps, _ = detect_overlaps.find_overlapping_prs(
-                "owner", "repo", "dev", current, 1, skip_merge_test=False
-            )
+            overlap = self.find(diffs, ["file.txt"])
 
-        self.assertIn("the diff is too large", output.getvalue())
-        self.assertEqual([o.conflict_type for o in overlaps], ["conflict"])
+        merge_tests.assert_not_called()
+        self.assertEqual(overlap.line_overlaps, {})
 
 
-class FilesOfLargePullRequests(unittest.TestCase):
-    def test_all_of_them_are_compared(self) -> None:
+class OtherParts(unittest.TestCase):
+    def test_all_files_of_a_large_pull_request_are_compared(self) -> None:
         paths = [f"file-{number}.txt" for number in range(250)]
-        first_page = {
-            "nodes": [{"path": path} for path in paths[:100]],
-            "pageInfo": {"hasNextPage": True},
-        }
-        node = {"number": 2, "title": "", "url": "", "author": None}
-        node |= {"headRefName": "", "baseRefName": "dev", "files": first_page}
-        pull_requests = {"edges": [{"node": node}], "pageInfo": {"hasNextPage": False}}
-        answers = {
-            "api graphql": {"data": {"repository": {"pullRequests": pull_requests}}},
-            "pr view": node | {"files": first_page["nodes"]},
-        }
+        details = {"number": 1, "title": "", "url": "", "author": None}
+        details |= {"headRefName": "", "baseRefName": "dev"}
+        details["files"] = [{"path": path} for path in paths[:100]]
+        files = "repos/owner/repo/pulls/1/files?per_page=100"
 
         def run_gh(arguments: list[str], check: bool = True):
-            command = " ".join(arguments[:2])
-            output = "\n".join(paths) + "\n" if command == "api --paginate" else ""
-            if command in answers:
-                output = json.dumps(answers[command])
+            output = ""
+            if arguments[:3] == ["pr", "view", "1"]:
+                output = json.dumps(details)
+            elif arguments == ["api", "--paginate", files, "--jq", ".[].filename"]:
+                output = "\n".join(paths) + "\n"
             return subprocess.CompletedProcess(arguments, 0, output, "")
 
         with mock.patch.object(detect_overlaps, "run_gh", run_gh):
             current = detect_overlaps.fetch_pr_details("owner", "repo", 1)
-            [other] = detect_overlaps.query_open_prs("owner", "repo", "dev")
 
         self.assertEqual(current.files, paths)
-        self.assertEqual(other["files"], paths)
+
+    def test_a_backtick_in_a_path_stays_in_the_code(self) -> None:
+        overlap = detect_overlaps.Overlap(
+            pull_request(1), pull_request(2), ["a`b.txt"], {}
+        )
+
+        report = detect_overlaps.format_comment([overlap], 1, {}, {})
+
+        self.assertIn("  - Shared files: `ab.txt`\n", report)
 
 
 if __name__ == "__main__":
