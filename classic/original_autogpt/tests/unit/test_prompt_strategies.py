@@ -323,30 +323,47 @@ async def test_plan_execute_makes_a_new_plan_after_three_failures(
     assert "Current Step: Write its content to the target" in after_it
 
 
-async def test_plan_execute_completes_a_failed_step_only_with_its_own_command(
+async def test_plan_execute_completes_a_step_only_with_its_own_command(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
 ) -> None:
     agent = agent_using("plan_execute", monkeypatch, request)
     await give_default_permissions(agent, tmp_path)
-    plan = tool_call_without_text("read_file", filename="missing.txt")  # fails
-    plan.content = PLAN_EXECUTE_PLAN
+    take_notes = tool_call_without_text("write_file", filename="n.txt", contents="Hm")
+    plan = take_notes.model_copy(update={"content": PLAN_EXECUTE_PLAN})
     prompts = script_replies(
         agent,
         monkeypatch,
         plan,
-        tool_call_without_text("write_file", filename="notes.txt", contents="Hm"),
+        tool_call_without_text("read_file", filename="missing.txt"),  # fails
+        take_notes,
         tool_call_without_text("read_file", filename="source.txt"),
         tool_call_without_text("finish", reason="done"),
     )
 
-    for _ in range(3):
+    for _ in range(4):
         await agent.execute(await agent.propose_action())
     await agent.propose_action()
 
-    after_failing, after_the_notes, after_reading = (p[-1].content for p in prompts[1:])
-    assert "Current Step: Read the source file" in after_failing
-    assert "Current Step: Read the source file" in after_the_notes
+    *others, after_reading = (prompt[-1].content for prompt in prompts[1:])
+    for prompt in others:
+        assert "Current Step: Read the source file" in prompt
     assert "Current Step: Write its content to the target" in after_reading
+
+
+async def test_plan_execute_accepts_any_command_for_a_step_that_names_none(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    agent = agent_using("plan_execute", monkeypatch, request)
+    await give_default_permissions(agent, tmp_path)
+    plan = tool_call_without_text("read_file", filename="source.txt")
+    plan.content = PLAN_EXECUTE_PLAN.replace("Command: read_file", "Command: none")
+    done = tool_call_without_text("finish", reason="done")
+    prompts = script_replies(agent, monkeypatch, plan, done)
+
+    await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    assert "Current Step: Write its content to the target" in prompts[-1][-1].content
 
 
 async def test_a_new_task_gets_a_new_plan(

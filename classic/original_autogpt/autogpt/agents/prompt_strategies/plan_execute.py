@@ -781,13 +781,12 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
     def _completes_current_step(self) -> bool:
         """Whether the current step is done, now that the proposed command has worked.
 
-        After a failure, the model may first look around with another command. That does
-        not complete the step, if the plan says which command it takes.
+        Models often look around first, with another command than the one that the plan
+        names for the step. That does not complete it.
         """
         step = self.current_plan.get_current_step() if self.current_plan else None
         return (
             step is None
-            or step.status != "failed"
             or step.tool_name not in self._commands
             or step.tool_name == self._proposed_command
         )
