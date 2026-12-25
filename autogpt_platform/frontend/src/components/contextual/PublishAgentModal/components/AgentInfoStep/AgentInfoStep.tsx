@@ -42,6 +42,8 @@ export function AgentInfoStep({
   onSuccess,
   selectedAgentId,
   selectedAgentVersion,
+  selectedAgentOrganizationId,
+  selectedAgentTeamId,
   initialData,
   isMarketplaceUpdate,
 }: Props) {
@@ -59,6 +61,8 @@ export function AgentInfoStep({
     onSuccess,
     selectedAgentId,
     selectedAgentVersion,
+    selectedAgentOrganizationId,
+    selectedAgentTeamId,
     initialData,
     isMarketplaceUpdate,
   });
@@ -305,6 +309,8 @@ export function AgentInfoStep({
               <AccordionContent>
                 <ThumbnailImages
                   agentId={agentId}
+                  organizationId={selectedAgentOrganizationId}
+                  teamId={selectedAgentTeamId}
                   onImagesChange={handleImagesChange}
                   initialImages={initialImages}
                   initialSelectedImage={initialSelectedImage}

@@ -5,9 +5,9 @@ pipeline (engine, tool routing and execution, persistence, streaming and
 resume, cost accounting) while this server plays the model, turn by turn, from
 a script. `CHAT_TEST_MODE`'s canned reply skips all of that.
 
-It is also the journeys stack's Stripe, Postmark and MCP server: see
-[Fake Stripe](#fake-stripe), [Fake Postmark](#fake-postmark) and
-[Fake MCP server](#fake-mcp-server).
+It is also the journeys stack's Stripe, Postmark, PostHog and MCP server: see
+[Fake Stripe](#fake-stripe), [Fake Postmark](#fake-postmark),
+[Fake PostHog](#fake-posthog) and [Fake MCP server](#fake-mcp-server).
 
 It only runs where `docker-compose.journeys.yml` is added: CI's journeys leg
 and local test stacks. Self-hosted and hosted deployments never start it.
@@ -21,7 +21,7 @@ side calls come here:
 | Caller | Request | Dialect |
 | --- | --- | --- |
 | SDK engine (the Claude Agent SDK's CLI, the default) | `POST /api/v1/messages` | Anthropic Messages, streamed |
-| Baseline engine (`FORCE_FLAG_COPILOT_SDK=false`) | `POST /api/v1/chat/completions` | OpenAI chat completions, streamed |
+| Baseline engine (`CHAT_USE_CLAUDE_AGENT_SDK=false`) | `POST /api/v1/chat/completions` | OpenAI chat completions, streamed |
 | Side calls (session title) | `POST /api/v1/chat/completions` | non-streamed, no tools |
 | Memory extraction | `POST /api/v1/responses` | OpenAI Responses, structured output |
 | Memory search | `POST /api/v1/embeddings` | OpenAI Embeddings |
@@ -187,8 +187,9 @@ a `sk_test_` key and a webhook secret), so a journey buys credits and plans
 through checkout and webhooks without a Stripe account. Objects live in
 memory for the stack's lifetime, so ids stay the same across create, retrieve
 and list: the backend reads Stripe back often. Objects take the shapes of the
-API version the platform's SDK pins (`2025-02-24.acacia`): a subscription's
-period is on the subscription, an invoice's subscription on the invoice.
+API version the platform's SDK pins (`2026-11-18.endive`): a subscription's
+period is on its items, an invoice's subscription under its `parent`, and an
+invoice lists its payments only when asked to expand them.
 
 **Plans.** The fake starts with the products and prices in
 `scripted_model/fake_stripe/catalog.json` for sale, under fixed ids (Pro and
@@ -202,7 +203,7 @@ on purpose: a price on a page is the one Stripe charges.
 | --- | --- |
 | `Customer.create` (its idempotency key too), `retrieve`, `modify`, `list` | keeps customers |
 | `checkout.Session.create`, `retrieve` (with `expand`), `list`, `expire` | keeps sessions; a session's `url` is the fake's checkout page |
-| `PaymentIntent.retrieve`, `PaymentMethod.list` | the payment a checkout took, and the card it saved |
+| `PaymentIntent.retrieve`, `PaymentMethod.list` | the payment a checkout or a plan's invoice took, and the card it saved |
 | `Price.retrieve` | the catalogue's prices |
 | `Subscription.list`/`retrieve` | the subscriptions checkouts started; a list leaves out cancelled ones unless `status` asks |
 | `Subscription.modify` with `cancel_at_period_end`, `metadata`, `cancellation_details` | changes it, then sends `customer.subscription.updated` with `previous_attributes` |
@@ -215,8 +216,9 @@ Anything else gets Stripe's 404 for an unknown URL and is listed at
 fake serves with parameters it doesn't model, refused with a 400 that says
 so: a subscription's price change (`items`) or trial end, a final invoice on
 cancelling, an inline price or a one-time price on a subscription checkout,
-a subscription checkout without a customer or with `subscription_data`
-beyond its metadata (a trial). Subscription schedules (paid
+a subscription checkout without a customer, with `subscription_data`
+beyond its metadata and billing mode (a trial), or in flexible billing mode,
+which is what Stripe takes one without a billing mode for. Subscription schedules (paid
 downgrades) aren't modelled at all. That list is never trimmed. A journey
 reads `GET /__stripe__/requests/cursor` when it starts and checks that nothing
 after that is unserved. A request needs a test key (`sk_test_…`); a live key
@@ -224,7 +226,8 @@ is refused. As Stripe does, the fake refuses an inline price (`price_data`)
 without a product (`product` or `product_data`) or an amount (`unit_amount`
 or `unit_amount_decimal`), a recurring price in payment mode, and a
 subscription checkout whose prices recur on different intervals (that takes
-flexible billing, which this API version lacks). It keeps no result under an
+flexible billing). It also refuses what this API version dropped: a checkout's
+`payment_method_types` and the `ui_mode` value `hosted`. It keeps no result under an
 idempotency key for a request it refused. It totals a line as
 Stripe does: the unit price times the quantity, rounded up to a whole minor
 unit.
@@ -339,6 +342,36 @@ warning in the container log.
 
 Messages live in memory for the stack's lifetime, the oldest dropped past
 5,000.
+
+## Fake PostHog
+
+`docker-compose.journeys.yml` points every backend service's PostHog client
+here (`POSTHOG_HOST=http://scripted_model:4010`, with a placeholder
+`POSTHOG_API_KEY`), so every event the backend sends stays in the stack, where
+a journey can read it. It also replaces real values a local `backend/.env`
+may hold, so a journeys stack never sends real analytics.
+
+| Platform call | What the fake does |
+| --- | --- |
+| `capture` (`POST /batch/`, gzipped or not) | keeps each event, in the order received; a batch without the project key gets PostHog's 401 |
+| A flag read (`POST /flags/?v=2`) | no flag is defined, so every read falls back to its default, as with PostHog off; a `FORCE_FLAG_<NAME>` value still wins before the read |
+
+With the key set and no `POSTHOG_SECRET_KEY`, each backend flag read is one
+such request instead of none, and `/api/feature-flags` says `configured`; the
+values are the same as with PostHog off.
+
+**The inbox** (`frontend/src/playwright/journeys/fake-posthog.ts` wraps it):
+
+- `GET /__posthog__/events?distinct_id=<id>`: the events received for the
+  person, oldest first: `event`, `distinct_id`, `properties` (`$set` and
+  `$set_once` among them, as the client sends them), `timestamp`, `uuid` and
+  `received_at`. Without `distinct_id`, every event.
+- `DELETE /__posthog__/events?distinct_id=<id>`: forgets the person's events.
+  It needs the id, so journeys running at the same time keep theirs.
+
+Events live in memory for the stack's lifetime, the oldest dropped past
+50,000. The browser's PostHog never comes here: a journey that reads it
+answers its host in the browser context (`analytics-capture.ts`).
 
 ## Fake MCP server
 

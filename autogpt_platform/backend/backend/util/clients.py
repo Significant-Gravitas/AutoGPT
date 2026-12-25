@@ -50,12 +50,13 @@ if TYPE_CHECKING:
 
 
 @thread_cached
-def get_database_manager_client() -> "DatabaseManagerClient":
-    """Get a thread-cached DatabaseManagerClient with request retry enabled."""
+def get_database_manager_client(should_retry: bool = True) -> "DatabaseManagerClient":
+    """Get a thread-cached DatabaseManagerClient, which retries its requests
+    unless *should_retry* is False."""
     from backend.data.db_manager import DatabaseManagerClient
     from backend.util.service import get_service_client
 
-    return get_service_client(DatabaseManagerClient, request_retry=True)
+    return get_service_client(DatabaseManagerClient, request_retry=should_retry)
 
 
 @thread_cached
@@ -156,6 +157,25 @@ def get_notification_manager_client() -> "NotificationManagerClient":
     from backend.util.service import get_service_client
 
     return get_service_client(NotificationManagerClient)
+
+
+# How long a request waits on the notification service when it can go on
+# without it, rather than the RPC default meant for background work.
+QUICK_NOTIFICATION_CALL_TIMEOUT_SECONDS = 10
+
+
+@thread_cached
+def get_quick_notification_manager_client() -> "NotificationManagerClient":
+    """A thread-cached NotificationManagerClient whose calls give up after
+    ``QUICK_NOTIFICATION_CALL_TIMEOUT_SECONDS``, for a request that waits on
+    one and has a fallback when it fails."""
+    from backend.notifications.notifications import NotificationManagerClient
+    from backend.util.service import get_service_client
+
+    return get_service_client(
+        NotificationManagerClient,
+        call_timeout=QUICK_NOTIFICATION_CALL_TIMEOUT_SECONDS,
+    )
 
 
 @thread_cached
@@ -323,6 +343,22 @@ def get_openai_client(*, prefer_openrouter: bool = False) -> "AsyncOpenAI | None
         if openrouter_key:
             return _openai_client(openrouter_key, OPENROUTER_BASE_URL)
     return None
+
+
+@per_loop_cached
+def get_embedding_client() -> "AsyncOpenAI | None":
+    """The client the content embeddings service sends ``/v1/embeddings`` to.
+
+    ``STORE_EMBEDDING_BASE_URL`` set: a client for that endpoint on every
+    transport, so a chat-only local server (``CHAT_USE_LOCAL=true``) never
+    receives embedding calls. Unset: ``get_openai_client()``, unchanged.
+    The key is ``STORE_EMBEDDING_API_KEY``; the SDK rejects an empty key, so a
+    placeholder stands in for servers that do not check one.
+    """
+    base_url = settings.config.store_embedding_base_url
+    if not base_url:
+        return get_openai_client()
+    return _openai_client(settings.secrets.store_embedding_api_key or "local", base_url)
 
 
 def _openai_client(api_key: str, base_url: str | None = None) -> "AsyncOpenAI":

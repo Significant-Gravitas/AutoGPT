@@ -161,6 +161,7 @@ from .recording import (
 from .recording.consent import CONSENT_TOKEN_TTL_SECONDS
 from .recording.crypto import RecordingCipher
 from .task_ends import cancel_and_wait
+from .work_limits import WorkLimits
 
 logger = logging.getLogger(__name__)
 
@@ -302,6 +303,9 @@ def _jailed_link_target_mode(link: Path, allowed_root: str | os.PathLike[str]) -
     except OSError:
         return None
 
+
+# The least a command that waited out most of its time is still given to run.
+MIN_COMMAND_RUN_SECONDS = 1.0
 
 # How long a command's process group has to exit after SIGTERM before SIGKILL.
 _TERMINATE_GRACE_SECONDS = 2.0
@@ -732,21 +736,6 @@ async def _start_with_command_line(
     return asyncio.subprocess.Process(transport, protocol, loop)
 
 
-class _CommandConcurrency:
-    def __init__(self, limit: int) -> None:
-        self.limit = limit
-        self.active = 0
-
-    def acquire(self) -> bool:
-        if self.active >= self.limit:
-            return False
-        self.active += 1
-        return True
-
-    def release(self) -> None:
-        self.active = max(self.active - 1, 0)
-
-
 class CommandHandler:
     def __init__(
         self,
@@ -756,7 +745,11 @@ class CommandHandler:
         self.config = config
         self.audit = audit
         self._command_rate = _SlidingWindowRateLimiter(config.max_commands_per_minute)
-        self._concurrency = _CommandConcurrency(config.max_concurrent_commands)
+        self._concurrency = WorkLimits(
+            config.max_concurrent_commands,
+            wait_seconds=config.command_wait_seconds,
+            max_cpu_percent=config.max_cpu_percent,
+        )
         # The reads of what commands left running write (_keep_draining),
         # each held with its command's process until its pipes close, at
         # most _MAX_OUTPUT_DRAINS of them.
@@ -813,12 +806,22 @@ class CommandHandler:
         reads[read] = proc
         read.add_done_callback(lambda done: reads.pop(done, None))
 
-    async def handle(self, msg: ExecuteCommandMessage) -> CommandResultMessage | ErrorMessage:
+    async def handle(
+        self,
+        msg: ExecuteCommandMessage,
+        *,
+        received_at: float | None = None,
+        in_slot: Callable[[Callable[[bool], Awaitable[Any]]], Awaitable[Any]] | None = None,
+    ) -> CommandResultMessage | ErrorMessage:
+        """Run a command. `received_at` is when the daemon got it (loop time),
+        where the command's time starts. `in_slot`, if given, runs the work
+        in one of the machine's request slots, taking it only once the command
+        has its place: it calls the work with whether the slot was waited for."""
         if not self.config.enable_shell:
             return make_error(
                 msg.id,
                 ErrorCode.CAPABILITY_NOT_GRANTED,
-                "Shell execution is disabled. Restart the shim with --enable-shell to opt in.",
+                "Commands are turned off on this computer.",
             )
         if not self._command_rate.allow():
             await self._audit(
@@ -832,7 +835,20 @@ class CommandHandler:
                 ErrorCode.SHIM_OVERLOADED,
                 f"Command rate limit exceeded ({self.config.max_commands_per_minute}/minute).",
             )
-        if not self._concurrency.acquire():
+        # A command's timeout runs from when it arrived, so the wait for a
+        # place counts against it: the caller, which waits that long and a
+        # short grace more, is always answered, with the result or the reason.
+        budget = min(
+            msg.payload.timeout_seconds or self.config.command_timeout_seconds,
+            self.config.command_timeout_seconds,
+        )
+        loop = asyncio.get_running_loop()
+        arrived = loop.time() if received_at is None else received_at
+        wait_budget = float(budget)
+        if self._concurrency.wait_seconds > 0:
+            wait_budget = max(budget - MIN_COMMAND_RUN_SECONDS - (loop.time() - arrived), 0.0)
+        turned, queued = await self._concurrency.admit(max_wait=wait_budget)
+        if turned is not None:
             await self._audit(
                 msg.id,
                 msg.payload,
@@ -842,10 +858,39 @@ class CommandHandler:
             return make_error(
                 msg.id,
                 ErrorCode.SHIM_OVERLOADED,
-                "Concurrent command limit exceeded.",
+                turned.message,
+                details={"reason": f"command_{turned.reason}_limit"},
             )
+
+        async def run(slot_waited: bool) -> CommandResultMessage | ErrorMessage:
+            command = msg
+            # Only a command that waited (for its turn or a slot) has had its
+            # time cut: one that started at once runs for all of it.
+            if self._concurrency.wait_seconds > 0 and (queued or slot_waited):
+                left = budget - (loop.time() - arrived)
+                if left < MIN_COMMAND_RUN_SECONDS:
+                    await self._audit(
+                        command.id,
+                        command.payload,
+                        cwd=command.payload.cwd or str(self.config.allowed_root),
+                        result=_err_result(0, ErrorCode.SHIM_OVERLOADED.value),
+                    )
+                    return make_error(
+                        command.id,
+                        ErrorCode.SHIM_OVERLOADED,
+                        "This computer held the command until too little of its "
+                        "time limit remained to run it. Try again shortly.",
+                        details={"reason": "command_wait_limit"},
+                    )
+                command = command.model_copy(
+                    update={"payload": command.payload.model_copy(update={"timeout_seconds": left})}
+                )
+            return await self._execute(command)
+
         try:
-            return await self._execute(msg)
+            if in_slot is None:
+                return await run(False)
+            return await in_slot(run)
         finally:
             self._concurrency.release()
 
@@ -2155,6 +2200,9 @@ class ComputerUseHandler:
         # driver (share_with): a chat's later sessions use the same driver,
         # which refuses the labels it ended until it restarts.
         self._label_renewals: dict[str, int] = {}
+        # Whether the last look for the driver that HELLO waited for
+        # outlasted its wait (driver_found_for_hello).
+        self.driver_look_stalled = False
 
     @property
     def shares_a_driver(self) -> bool:
@@ -2162,25 +2210,55 @@ class ComputerUseHandler:
         driver (share_with)."""
         return not self._owns_driver
 
-    async def hello_snapshot(self) -> DriverSnapshot:
+    def hello_deadline(self) -> float:
+        """By when (loop time) a HELLO that begins now has done with what
+        comes before the driver runs: the look for it, the read of the
+        desktop's display and its start together (HELLO_DRIVER_SECONDS).
+        The screen's size, asked of a driver that has started, has
+        HELLO_SCREEN_SECONDS after that and no more (screen_size), so
+        everything HELLO waits for is inside one deadline, their sum."""
+        return asyncio.get_running_loop().time() + HELLO_DRIVER_SECONDS
+
+    async def hello_snapshot(self, by: float | None = None) -> DriverSnapshot:
         """What this session's HELLO advertises. HELLO waits for the driver at
         most _hello_wait: after a chat's call overran, the driver can take up
         to a minute to start again, longer than the platform waits for HELLO.
         Past that it goes on with what the driver offered when it last ran,
-        which its next start lists again."""
-        wait = self._hello_wait
-        if wait is None:
-            return await self.driver.snapshot()
+        which its next start lists again.
+
+        And never past `by`, HELLO's own deadline for the driver (loop
+        time; hello_deadline's where none is given). The owner's first
+        start, which nothing earlier can stand in for, was waited for with
+        no limit, for as long as the driver took to start and list its
+        tools: a minute, for one that hangs. The platform closes a
+        connection whose HELLO hasn't come in ten seconds, so a computer
+        with a slow driver could not connect, for files or anything else,
+        until the driver had started or been given up. Past the deadline a
+        driver that has never started is left out of this HELLO
+        (DriverUnavailable). Its start goes on by itself, and the daemon
+        says HELLO again once it has started.
+
+        A start is begun here even where HELLO's time was used up before
+        this was called (a look for the driver that took it all, or the
+        read of the display after it): the wait for the tool list gives
+        up before it begins one then, so HELLO said the driver was still
+        starting when nothing was, and nothing was under way for the
+        daemon to say HELLO again after."""
         loop = asyncio.get_running_loop()
+        deadline = self.hello_deadline() if by is None else by
+        wait = self._hello_wait
+        if wait is not None:
+            deadline = min(deadline, loop.time() + wait)
         try:
-            return await self.driver.snapshot(deadline=loop.time() + wait)
+            return await self.driver.snapshot(deadline=deadline)
         except CallNotStarted:
             last = self.driver.last_snapshot
             if last is None:
+                self.driver.begin_start()
                 raise DriverUnavailable("cua-driver is still starting") from None
             return last
 
-    async def driver_found_for_hello(self) -> bool:
+    async def driver_found_for_hello(self, by: float | None = None) -> bool:
         """Whether the driver is installed, for HELLO, from the bridge's
         look (CuaDriverBridge.find_binary, one look at a time), within
         HELLO's wait and DRIVER_LOOKUP_SECONDS at most.
@@ -2194,14 +2272,17 @@ class ComputerUseHandler:
         if that has come since (kept for driver.LATE_ANSWER_SECONDS)."""
         wait = self._hello_wait
         timeout = DRIVER_LOOKUP_SECONDS if wait is None else min(DRIVER_LOOKUP_SECONDS, wait)
+        if by is not None:
+            # Within what HELLO has for the driver in all (hello_snapshot).
+            timeout = min(timeout, max(by - asyncio.get_running_loop().time(), 0.0))
+        self.driver_look_stalled = False
         try:
             async with asyncio.timeout(timeout):
                 return await self.driver.find_binary() is not None
         except TimeoutError:
-            logger.warning(
-                "Not advertising computer_use: looking for cua-driver took longer than %g s",
-                timeout,
-            )
+            # HELLO's caller says why computer use is left out: the look
+            # outlasted the wait, which is not a driver that isn't there.
+            self.driver_look_stalled = True
             return False
 
     @property
@@ -2209,8 +2290,9 @@ class ComputerUseHandler:
         """How long HELLO waits for the driver: CHILD_DRIVER_WAIT_SECONDS for
         a chat's session, which the platform undoes in about eight seconds,
         and for the owner's once the driver has run, since the platform
-        closes a connection whose HELLO hasn't come in ten. The owner's first
-        start is waited for in full: nothing earlier can stand in for it."""
+        closes a connection whose HELLO hasn't come in ten. None for the
+        owner's first start, which nothing earlier can stand in for: that
+        one has until HELLO's own deadline for the driver (hello_snapshot)."""
         if self.shares_a_driver or self.driver.last_snapshot is not None:
             return CHILD_DRIVER_WAIT_SECONDS
         return None
@@ -2239,19 +2321,33 @@ class ComputerUseHandler:
         other.clipboard_writeback = self.clipboard_writeback
         other._label_renewals = self._label_renewals
 
-    async def screen_size(self) -> tuple[int, int] | None:
+    async def screen_size(self, by: float | None = None) -> tuple[int, int] | None:
         """The main display's logical size, from the driver, for HELLO. The
         whole call fits in HELLO's wait, its run as well as its start, and
         the stop of a driver that overran it isn't waited for: a driver that
         takes the call and stalls, or is slow to go, would otherwise hold
         HELLO past the point the platform gives up on it, for a size HELLO
-        can leave out."""
+        can leave out.
+
+        And it ends by `by` (loop time), where HELLO gives one: the end of
+        everything it waits for. Asked for its own two seconds whatever
+        had gone before, the size came on top of a look for the driver
+        and a read of the display that had run to their ends, ten seconds
+        in all, which is as long as the platform waits. With no time left
+        it isn't asked."""
         wait = self._hello_wait
+        timeout = SCREEN_SIZE_SECONDS if wait is None else min(SCREEN_SIZE_SECONDS, wait)
+        if by is not None:
+            left = by - asyncio.get_running_loop().time()
+            if left <= 0:
+                return None
+            timeout = min(timeout, left)
+            wait = left if wait is None else min(wait, left)
         try:
             raw = await self.call_driver(
                 "get_screen_size",
                 {"session": self.session_label},
-                timeout=SCREEN_SIZE_SECONDS if wait is None else min(SCREEN_SIZE_SECONDS, wait),
+                timeout=timeout,
                 start_within=wait,
                 wait_for_stop=False,
             )
@@ -2353,7 +2449,7 @@ class ComputerUseHandler:
             return make_error(
                 msg.id,
                 ErrorCode.CAPABILITY_NOT_GRANTED,
-                "Computer use is not enabled on this shim.",
+                "Computer use is turned off on this computer.",
             )
         if isinstance(msg, ComputerToolsRequestMessage):
             return await self._tools(msg)
@@ -3071,6 +3167,19 @@ class ComputerUseHandler:
 
 # How long HELLO waits for the driver's screen size.
 SCREEN_SIZE_SECONDS = 10.0
+# How long a HELLO has, from when it begins, for what comes before the
+# driver runs: the look for it, the read of the desktop's display (a Linux
+# service that started before the desktop) and its start. The platform
+# closes a connection whose HELLO hasn't come in ten seconds
+# (HELLO_TIMEOUT_SECONDS in the platform's websocket.py, close code 4408),
+# and a computer's files and commands wait for that connection.
+HELLO_DRIVER_SECONDS = 5.0
+# And how long after that for the screen's size, asked once the driver has
+# started. Everything HELLO waits for ends by the two together, seven
+# seconds from when it began, which leaves three of the platform's ten for
+# HELLO to be built and to reach it. Each wait HELLO makes is given what is
+# left of these, and none a time of its own on top.
+HELLO_SCREEN_SECONDS = 2.0
 # How long HELLO waits for the look for the driver (CuaDriverBridge.find_binary)
 # at most: well within the ten seconds the platform waits for HELLO.
 DRIVER_LOOKUP_SECONDS = 5.0

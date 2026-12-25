@@ -334,7 +334,7 @@ class TestExecute:
         ), patch(_COMPLETE, completion):
             result = await self._run()
         completion.assert_not_awaited()
-        spend_refusal.assert_awaited_once_with("u-1")
+        spend_refusal.assert_awaited_once_with("u-1", None)
         assert isinstance(result, ConsultVerdictResponse)
         assert result.verdict == "insufficient"
         assert "daily usage limit" in result.reason
@@ -507,6 +507,7 @@ def test_the_verdict_runs_without_reasoning_on_the_aux_model():
     # Haiku 5.5's thinking hit the 400-token cap on 7 verdicts in 9 and cut
     # the JSON off.
     model = ChatConfig.model_fields["title_model"].default
-    assert small_call_reasoning(model, consult_audit.MAX_OUTPUT_TOKENS) == {
-        "reasoning": {"enabled": False}
-    }
+    assert small_call_reasoning(model, consult_audit.MAX_OUTPUT_TOKENS) == (
+        {"reasoning": {"enabled": False}},
+        consult_audit.MAX_OUTPUT_TOKENS,
+    )

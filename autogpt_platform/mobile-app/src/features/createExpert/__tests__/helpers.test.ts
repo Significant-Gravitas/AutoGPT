@@ -6,6 +6,7 @@ import {
   createErrorMessage,
   createExpertBody,
   defaultAvatarPath,
+  starterSkillsFor,
 } from "../helpers";
 
 interface Catalog {
@@ -78,24 +79,39 @@ describe("canCreate", () => {
 });
 
 describe("createExpertBody", () => {
-  it("sends the family's colour token and role with its avatar", () => {
-    expect(
-      createExpertBody({ name: " Juno ", jobTitle: " Inbox triage ", family: "marketing" }),
-    ).toEqual({
+  it("sends the name and the area, and leaves the job for the server to work out", () => {
+    expect(createExpertBody({ name: " Juno ", family: "marketing" })).toEqual({
       name: "Juno",
       role: "Marketer",
-      job_title: "Inbox triage",
       avatar_url: "/autogpt-characters/v2.1/expert-zara/neutral/128.webp",
       color: "orange-300",
+      category: "marketing",
+      kickoff: true,
     });
   });
 
-  it("sends no job title when it is blank", () => {
-    expect(createExpertBody({ name: "Ada", jobTitle: "  ", family: "general" })).toMatchObject({
-      job_title: null,
+  it("sends General as an area of its own", () => {
+    expect(createExpertBody({ name: "Ada", family: "general" })).toMatchObject({
       role: "Assistant",
       color: "amber-300",
+      category: "general",
     });
+  });
+});
+
+describe("starterSkillsFor", () => {
+  const areas = [
+    { category: "general", skills: [{ slug: "notes", title: "Notes", description: "" }] },
+    { category: "finance", skills: [{ slug: "ledger", title: "Ledger", description: "" }] },
+  ];
+
+  it("picks the chosen area's skills", () => {
+    expect(starterSkillsFor(areas, "finance").map((skill) => skill.slug)).toEqual(["ledger"]);
+  });
+
+  it("has none before the list loads, or for an area the server left out", () => {
+    expect(starterSkillsFor(undefined, "finance")).toEqual([]);
+    expect(starterSkillsFor(areas, "sales")).toEqual([]);
   });
 });
 

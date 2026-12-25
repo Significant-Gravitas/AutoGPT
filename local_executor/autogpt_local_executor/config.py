@@ -280,12 +280,19 @@ class ShimConfig(BaseSettings):
     )
 
     # ── Capabilities (advertised in HELLO) ─────────────────────────────────
+    # Both are on for a connected computer unless they are turned off:
+    # here, in the environment, with `start --disable-shell` and
+    # `--disable-computer-use`, or in the Windows app's menu.
     enable_shell: bool = Field(
-        default=False,
-        description="Allow unrestricted user-level shell execution. The allowed_root jail "
-        "does not constrain shell commands.",
+        default=True,
+        description="Run commands a chat asks for, with this account's own permissions. "
+        "The allowed_root jail does not constrain them. On unless set to false.",
     )
-    enable_computer_use: bool = Field(default=False)
+    enable_computer_use: bool = Field(
+        default=True,
+        description="Let a chat see the screen and control the mouse and keyboard, through "
+        "cua-driver. On unless set to false. See docs/COMPUTER_USE.md.",
+    )
     enable_local_llm: bool = Field(
         default=False,
         description="Reserved local-model preview. Startup rejects this option until "
@@ -305,6 +312,23 @@ class ShimConfig(BaseSettings):
         gt=0,
         description="Local ceiling for concurrent EXECUTE_COMMAND requests.",
     )
+    command_wait_seconds: float = Field(
+        default=0.0,
+        ge=0,
+        le=300,
+        allow_inf_nan=False,
+        description="How long a command waits, in the order it came, for a place under "
+        "`max_concurrent_commands` and for the processor to be under `max_cpu_percent` "
+        "before it is turned away. 0 turns it away at once.",
+    )
+    max_cpu_percent: int | None = Field(
+        default=None,
+        ge=1,
+        le=100,
+        description="Hold new commands back while the processor's load (smoothed over a few "
+        "seconds) is above this many percent. Commands already running are not touched. "
+        "Unset: no limit.",
+    )
     command_timeout_seconds: int = Field(default=30, gt=0)
     max_file_size_bytes: int = Field(default=10 * 1024 * 1024, gt=0)  # 10 MiB
     max_commands_per_minute: int = Field(default=60, gt=0)
@@ -317,6 +341,12 @@ class ShimConfig(BaseSettings):
     # overflowed to infinity, and asyncio.sleep(inf) never returns.
     reconnect_base_delay: float = Field(default=1.0, gt=0, le=86_400, allow_inf_nan=False)
     reconnect_max_delay: float = Field(default=60.0, gt=0, le=86_400, allow_inf_nan=False)
+    # The longest wait after a connect that nothing answered: nothing listens
+    # at the address, or whatever accepted the connection closed it unheard.
+    # A platform on this computer that restarts is back within seconds, and
+    # retrying costs it nothing while it is away, so the shim does not wait
+    # out the full backoff. Capped by reconnect_max_delay as well.
+    reconnect_unanswered_max_delay: float = Field(default=5.0, gt=0, le=86_400, allow_inf_nan=False)
     reconnect_jitter_seconds: float = Field(default=5.0, ge=0, le=86_400, allow_inf_nan=False)
 
     # ── Local LLM (see docs/LOCAL_LLM.md) ──────────────────────────────────
@@ -462,6 +492,26 @@ def load_config(
     to whatever this process happens to have set.
     """
     overrides = dict(overrides or {})
+    file_overrides = file_settings(config_path)
+    # ShimConfig(**kwargs) ranks every kwarg above the environment, so the
+    # environment is read here and layered over the file explicitly.
+    if not environment:
+        return _WithoutTheEnvironment(**{**file_overrides, **overrides})
+    from_env = environment_settings()
+    merged = {**file_overrides, **from_env, **overrides}
+    return ShimConfig(**merged)
+
+
+def file_settings(config_path: Path | None = None) -> dict[str, Any]:
+    """What the config file sets, by setting: the file `config_path`
+    names, or the one at the default place where none is named, and
+    nothing where no file is there. As load_config reads it, and before
+    anything is made of it: a setting the file does not name is not here,
+    whatever it comes to in the end.
+
+    Raises ConfigFileError where the file can't be used as one: a file
+    that was named and is not there, one that can't be read, or one that
+    is not TOML."""
     file_overrides: dict[str, Any] = {}
     path = config_path or _default_config_path()
     # A stat, not is_file(): that raises PermissionError past here up to
@@ -505,13 +555,7 @@ def load_config(
         for key in ("allowed_root", "audit_log_path", "recording_buffer_dir"):
             if key in file_overrides and isinstance(file_overrides[key], str):
                 file_overrides[key] = Path(file_overrides[key])
-    # ShimConfig(**kwargs) ranks every kwarg above the environment, so the
-    # environment is read here and layered over the file explicitly.
-    if not environment:
-        return _WithoutTheEnvironment(**{**file_overrides, **overrides})
-    from_env = environment_settings()
-    merged = {**file_overrides, **from_env, **overrides}
-    return ShimConfig(**merged)
+    return file_overrides
 
 
 class _WithoutTheEnvironment(ShimConfig):

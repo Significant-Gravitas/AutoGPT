@@ -3,14 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureFrameDocuments } from "@/tests/integrations/sandboxed-frame";
 import { SandboxedHtmlFrame } from "../SandboxedHtmlFrame";
 
-const SHARE_TOKEN = "share-token-0123456789abcdef";
+const CHAT_ID = "chat-0123456789abcdef";
 
 describe("SandboxedHtmlFrame", () => {
   let initialPath: string;
 
   beforeEach(() => {
     initialPath = window.location.pathname;
-    window.history.pushState({}, "", `/share/chat/${SHARE_TOKEN}`);
+    window.history.pushState({}, "", `/copilot/${CHAT_ID}`);
   });
 
   afterEach(() => {
@@ -32,7 +32,7 @@ describe("SandboxedHtmlFrame", () => {
     const iframe = await screen.findByTitle("Preview");
     expect(iframe.hasAttribute("srcdoc")).toBe(false);
     expect(iframe.getAttribute("src")).toMatch(/^blob:/);
-    expect(iframe.getAttribute("src")).not.toContain(SHARE_TOKEN);
+    expect(iframe.getAttribute("src")).not.toContain(CHAT_ID);
     expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
     expect(iframe.getAttribute("referrerpolicy")).toBe("no-referrer");
 
@@ -43,8 +43,8 @@ describe("SandboxedHtmlFrame", () => {
     expect(document).toContain('<meta name="referrer" content="no-referrer">');
     expect(document).toContain(`<base href="${window.location.origin}/">`);
     expect(document).toContain("fetch(document.baseURI)");
-    expect(document).not.toContain(SHARE_TOKEN);
-    expect(document).not.toContain("/share/chat");
+    expect(document).not.toContain(CHAT_ID);
+    expect(document).not.toContain("/copilot");
   });
 
   it("wraps a fragment without a head in a full document", async () => {
@@ -103,7 +103,7 @@ describe("SandboxedHtmlFrame", () => {
       expect(parsed.querySelector("base[target]")?.getAttribute("target")).toBe(
         "_blank",
       );
-      expect(source).not.toContain(SHARE_TOKEN);
+      expect(source).not.toContain(CHAT_ID);
     },
   );
 

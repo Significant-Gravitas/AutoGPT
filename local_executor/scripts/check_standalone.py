@@ -117,6 +117,7 @@ SIGNED_OUT_MENU = [
     "Sign in…",
     "Pause",
     "Computer use",
+    "Commands",
     "Open logs",
     "Start at login",
     "Quit",
@@ -923,6 +924,18 @@ def check_tray(folder: Path, at_home: dict[str, str], work: Path, scratch: Path)
             )
             menu = [row.get("label") for row in said.get("menu", [])]
             expect(menu == SIGNED_OUT_MENU, f"{where}'s menu is {SIGNED_OUT_MENU} ({menu})")
+            # A connected computer has both on: nothing was chosen here,
+            # and nothing set, so both are ticked and can be chosen.
+            switches = {
+                row.get("label"): (row.get("checked"), row.get("enabled"))
+                for row in said.get("menu", [])
+                if row.get("label") in ("Computer use", "Commands")
+            }
+            expect(
+                switches == {"Computer use": (True, True), "Commands": (True, True)},
+                f"{where}'s menu has computer use and commands ticked from the start "
+                f"({switches})",
+            )
             import ctypes
 
             if ctypes.WinDLL("user32").FindWindowW("Shell_TrayWnd", None):

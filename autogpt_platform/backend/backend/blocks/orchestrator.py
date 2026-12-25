@@ -1,5 +1,6 @@
 import asyncio
 import contextvars
+import copy
 import logging
 import os
 import re
@@ -16,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import anthropic
 import openai
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import backend.blocks.llm as llm
 from backend.blocks._base import (
@@ -28,6 +29,7 @@ from backend.blocks._base import (
     BlockSchemaOutput,
     BlockType,
 )
+from backend.blocks._person import PersonUse
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.llm_errors import is_invalid_model_error
 from backend.copilot.sdk.anthropic_key_relay import ANTHROPIC_API_URL, AnthropicKeyRelay
@@ -44,6 +46,7 @@ from backend.data.dynamic_fields import (
     get_dynamic_field_schema,
     is_dynamic_field,
     is_tool_pin,
+    merge_execution_input,
 )
 from backend.data.execution import ExecutionContext
 from backend.data.llm_registry.llm_models import retired_model_fallback
@@ -96,6 +99,23 @@ class ToolInfo(BaseModel):
     tool_def: dict[str, Any]  # The tool definition from tool_functions
     input_data: dict[str, Any]  # Processed input data ready for tool execution
     field_mapping: dict[str, str]  # Field name mapping for the tool
+    # Inputs the model gave no value for, which are None in input_data.
+    left_out: set[str] = Field(default_factory=set)
+
+    def merge_dynamic_pins(self, inputs: dict[str, Any]) -> dict[str, Any]:
+        """A copy of *inputs* with each dynamic pin merged into the input it
+        belongs to, as the executor does for a queued node. One the model left
+        out adds nothing; a null it did send is a value like any other.
+
+        Raises ValueError on an unsafe or oversized dynamic path."""
+        if not any(is_dynamic_field(name) for name in inputs):
+            return dict(inputs)
+        given = {
+            name: value
+            for name, value in inputs.items()
+            if value is not None or name not in self.left_out
+        }
+        return {**inputs, **merge_execution_input(copy.deepcopy(given))}
 
 
 class ExecutionParams(BaseModel):
@@ -475,6 +495,9 @@ class OrchestratorBlock(Block):
     re-raise carve-out for this reason.
     """
 
+    # The steps it runs each answer for themselves.
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     # OrchestratorBlock bills via BlockCostType.TOKENS + compute_token_credits,
     # which aggregates input_token_count / output_token_count / cache_read /
     # cache_creation across every LLM iteration into one post-flight charge.
@@ -663,11 +686,14 @@ class OrchestratorBlock(Block):
         """
         field_mapping = tool_def["function"].get("_field_mapping", {})
         input_data: dict[str, Any] = {}
+        left_out: set[str] = set()
         if "function" in tool_def and "parameters" in tool_def["function"]:
             expected_args = tool_def["function"]["parameters"].get("properties", {})
             for clean_name in expected_args:
                 original = field_mapping.get(clean_name, clean_name)
                 input_data[original] = tool_args.get(clean_name)
+                if clean_name not in tool_args:
+                    left_out.add(original)
 
         mock_tc = types.SimpleNamespace(
             id=tool_call_id,
@@ -682,6 +708,7 @@ class OrchestratorBlock(Block):
             tool_def=tool_def,
             input_data=input_data,
             field_mapping=field_mapping,
+            left_out=left_out,
         )
 
     @staticmethod
@@ -1200,13 +1227,28 @@ class OrchestratorBlock(Block):
         # The LLM only passes values it decides to fill (e.g., "value"), but
         # static defaults like "name" on Agent Output Blocks must be included
         # so the execution record is complete for from_db() reconstruction.
+        # A dynamic pin the model left out is None, which would hide its default.
         merged_input_data = apply_input_defaults(
-            raw_input_data, target_node.input_default
+            {
+                name: value
+                for name, value in raw_input_data.items()
+                if not (
+                    name in tool_info.left_out
+                    and is_dynamic_field(name)
+                    and name in target_node.input_default
+                )
+            },
+            target_node.input_default,
         )
 
         # Add all inputs to the execution
         if not merged_input_data:
             raise ValueError(f"Tool call has no input data: {tool_call}")
+
+        # Refuse a call whose own pins can't be merged with the node's defaults
+        # before any row is written. This doesn't cover inputs an interrupted
+        # call left on an unfinished row that this one is then added to.
+        tool_info.merge_dynamic_pins(merged_input_data)
 
         for input_name, input_value in merged_input_data.items():
             node_exec_result, final_input_data = await db_client.upsert_execution_input(
@@ -1247,13 +1289,25 @@ class OrchestratorBlock(Block):
         nodes_input_masks = execution_processor.nodes_input_masks
         if not isinstance(nodes_input_masks, Mapping):
             nodes_input_masks = None
-        if nodes_input_masks and (
-            node_input_mask := nodes_input_masks.get(sink_node_id)
-        ):
-            node_exec_entry.inputs.update(node_input_mask)
 
         # Use the execution manager to execute the tool node
         try:
+            # The model's pins are merged first and the run's mask laid over the
+            # result, whole fields at a time: a pin under a masked field must
+            # neither change the mask's value nor reach the mask, which every
+            # node and later call shares. Before the charge, which prices the
+            # input the block runs on.
+            node_input_mask = copy.deepcopy(
+                (nodes_input_masks or {}).get(sink_node_id) or {}
+            )
+            merged_input = tool_info.merge_dynamic_pins(node_exec_entry.inputs)
+            node_exec_entry.inputs = {**merged_input, **node_input_mask}
+            node_exec_entry.input_to_store = {
+                name: value
+                for name, value in merged_input.items()
+                if name not in node_input_mask
+            }
+
             # Charge the pre-flight cost BEFORE running the tool, as the main
             # execution queue does. Tools spawned by the orchestrator bypass
             # that queue, so we must charge here to avoid free tool execution.
@@ -1838,7 +1892,16 @@ class OrchestratorBlock(Block):
 
         sdk_error: Exception | None = None
         try:
-            sdk_env = await key_relay.start()
+            # As the copilot's ``build_sdk_env`` does: the CLI's experimental
+            # betas hide MCP tools behind its ToolSearch (the model then sees
+            # none of the graph's tools until it searches) and send the
+            # context-management beta OpenRouter refuses, and its nonessential
+            # traffic turns on built-ins such as DesignSync.
+            sdk_env = {
+                **await key_relay.start(),
+                "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            }
             # Build SDK options
             options = ClaudeAgentOptions(
                 system_prompt=input_data.sys_prompt or "",
@@ -1846,10 +1909,15 @@ class OrchestratorBlock(Block):
                 allowed_tools=allowed_tools,
                 disallowed_tools=disallowed_tools,
                 cwd=sdk_cwd,
-                env=sdk_env,
+                # The CLI writes the step's transcript and logs into these two
+                # dirs; inside sdk_cwd, the rmtree below removes them with it.
+                env={
+                    **sdk_env,
+                    "CLAUDE_CONFIG_DIR": os.path.join(sdk_cwd, ".claude-config"),
+                    "XDG_CACHE_HOME": os.path.join(sdk_cwd, ".cache"),
+                },
                 model=input_data.model.value or None,
-                # No settings files or MCP servers from the CLI's config dir:
-                # every run on this host shares it.
+                # No settings files or MCP servers from any source.
                 setting_sources=[],
                 extra_args={
                     "strict-mcp-config": None,
@@ -2236,7 +2304,7 @@ class OrchestratorBlock(Block):
 
         # One-off mode: single LLM call and yield tool calls for external execution
         current_prompt = list(prompt)
-        max_attempts = max(1, int(input_data.retry))
+        max_attempts = max(1, min(int(input_data.retry), llm.MAX_LLM_RETRIES))
         response = None
 
         last_error = None

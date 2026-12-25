@@ -3,6 +3,7 @@ CLI entry point — `autogpt-shim <command>`
 
 Commands:
     auth       Run the OAuth flow to authenticate with the AutoGPT platform
+    connect    Sign in if needed, start at login, start now, and wait until connected
     start      Start the shim daemon (foreground)
     status     Show whether this computer is connected, and the configuration
     pause      Close the connection, and make none until `resume`
@@ -25,11 +26,12 @@ import signal
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
 if TYPE_CHECKING:
+    from . import local_state
     from .config import ShimConfig
 
 
@@ -37,11 +39,23 @@ def main() -> None:
     parser = _build_parser()
     args = parser.parse_args()
     _configure_logging(args.log_level)
+    if args.command == "connect":
+        # The one command the setup card gives a Mac or a Linux computer.
+        # It is run here, before the warning every other command begins
+        # with, so that a run of `connect` prints none, however it is
+        # started and however it ends: the page a person approves its
+        # sign-in on says what they are giving access to, and what it
+        # prints is read by people who were shown one command and no part
+        # of the program. It loads the config itself, and says what it
+        # can't do in its own words (connect).
+        from . import connect
+
+        sys.exit(connect.run(args))
 
     print("WARNING: This is experimental, untested software.")
-    print("   It can give the AutoGPT platform access to local files and optional capabilities.")
-    print("   Shell access, when explicitly enabled, is unrestricted at your user account level.")
-    print("   Read docs/SECURITY.md before continuing.\n")
+    print("   A connected computer lets AutoGPT chats work with files in the folders you choose,")
+    print("   run commands with your own permissions, and see and control the screen.")
+    print("   Commands and computer use can each be turned off. Read docs/SECURITY.md first.\n")
 
     # install / uninstall don't need a full config load — they only need the
     # config path so the rendered autostart file points at the right file.
@@ -61,6 +75,9 @@ def main() -> None:
 
         sys.exit(supervise.run_supervised(sys.argv[1:]))
 
+    taken_from = None
+    if args.command == "status":
+        args, taken_from = _status_options_that_load(args)
     config = _config_or_exit(lambda: _build_config(args))
 
     if args.command == "auth":
@@ -72,13 +89,13 @@ def main() -> None:
         if exit_code:
             sys.exit(exit_code)
     elif args.command == "status":
-        _cmd_status(config, args)
+        _cmd_status(config, args, taken_from=taken_from)
     elif args.command in ("pause", "resume"):
         exit_code = _cmd_pause(config, paused=args.command == "pause")
         if exit_code:
             sys.exit(exit_code)
     elif args.command == "revoke":
-        exit_code = asyncio.run(_cmd_revoke(config))
+        exit_code = asyncio.run(_cmd_revoke(config, args))
         if exit_code:
             sys.exit(exit_code)
     elif args.command == "doctor":
@@ -152,6 +169,21 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("auth", help="Authenticate with the AutoGPT platform (OAuth)")
+    connect_p = sub.add_parser(
+        "connect",
+        help="Connect this computer in one step (macOS and Linux): sign it in if it isn't, "
+        "set AutoGPT to start at login, start it, and wait until it is connected",
+    )
+    for option in ("--platform-url", "--platform-oauth-url"):
+        connect_p.add_argument(
+            option,
+            default=argparse.SUPPRESS,
+            help=f"As {option} before the command, which is where the setup card's one "
+            "command gives it.",
+        )
+    # Written into the start-at-login entry, for the service's `start`
+    # (connect.switches_for_the_entry).
+    _add_switches(connect_p)
     start_p = sub.add_parser("start", help="Start the shim daemon")
     start_p.add_argument(
         "--session-id",
@@ -159,19 +191,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="Legacy direct copilot session (also accepted globally).",
     )
-    start_p.add_argument(
-        "--enable-shell",
-        action="store_true",
-        default=False,
-        help="Enable unrestricted user-level shell execution. allowed_root does not sandbox it.",
-    )
-    start_p.add_argument(
-        "--enable-computer-use",
-        action="store_true",
-        default=False,
-        help="Advertise the computer_use capability, served by cua-driver "
-        "(see docs/CUA_DRIVER.md).",
-    )
+    _add_switches(start_p)
     start_p.add_argument(
         "--enable-clipboard",
         action="store_true",
@@ -225,6 +245,8 @@ def _build_parser() -> argparse.ArgumentParser:
         default=True,
         help="Trigger autostart at login (default; v0 supports no other trigger).",
     )
+    # Handed on to the service's `start` (_service_start_args).
+    _add_switches(install_p)
     sub.add_parser(
         "uninstall",
         help="Stop the service `autogpt-shim install` set up, and remove its autostart entry",
@@ -256,6 +278,61 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     return parser
+
+
+# Commands and computer use, which a connected computer has on: the
+# setting each is, the option that turns it off and the one that asks for
+# it, and what the options' help calls it.
+_SWITCHES = (
+    (
+        "enable_shell",
+        "shell",
+        "commands a chat asks for, which run with this account's own permissions and are "
+        "not kept to the folders a chat was given",
+    ),
+    (
+        "enable_computer_use",
+        "computer-use",
+        "computer use: a chat sees the screen and controls the mouse and keyboard "
+        "(docs/COMPUTER_USE.md)",
+    ),
+)
+
+
+def _add_switches(parser: argparse.ArgumentParser) -> None:
+    """`--disable-shell` and `--disable-computer-use`, and the options that
+    ask for each. Both are on unless something turns them off, so asking
+    for one changes nothing where nothing did; the option stays for the
+    commands and services written when they were off unless asked for, and
+    turns on what a config file or the environment turned off."""
+    for _field, name, what in _SWITCHES:
+        parser.add_argument(
+            f"--disable-{name}",
+            action="store_true",
+            default=False,
+            help=f"Turn off {what}. On by default.",
+        )
+        parser.add_argument(
+            f"--enable-{name}",
+            action="store_true",
+            default=False,
+            help=f"Turn on {what}: the default, so this is needed only over a config file or "
+            f"an environment variable that turns it off. --disable-{name} wins over it.",
+        )
+
+
+def _switches_given(args) -> dict[str, bool]:
+    """What the command line says of commands and computer use, by
+    setting: nothing for one it doesn't name. Off wins where both options
+    are given, in whatever order."""
+    given: dict[str, bool] = {}
+    for field, name, _what in _SWITCHES:
+        option = name.replace("-", "_")
+        if getattr(args, f"disable_{option}", False):
+            given[field] = False
+        elif getattr(args, f"enable_{option}", False):
+            given[field] = True
+    return given
 
 
 def _installed_version() -> str:
@@ -310,10 +387,7 @@ def _build_config(args, *, environment: bool = True):
         overrides["session_id"] = args.session_id
     # Subcommand-specific flags (start) — argparse only sets them when
     # the corresponding subparser ran, so guard with hasattr.
-    if getattr(args, "enable_computer_use", False):
-        overrides["enable_computer_use"] = True
-    if getattr(args, "enable_shell", False):
-        overrides["enable_shell"] = True
+    overrides.update(_switches_given(args))
     if getattr(args, "enable_clipboard", False):
         overrides["enable_clipboard"] = True
     if getattr(args, "enable_clipboard_read_foreign", False):
@@ -372,6 +446,12 @@ async def _cmd_start(config) -> int:
     )
 
     daemon = None
+    # What this start is, by name, and the sign-in it uses: asked before it
+    # gives itself any setting (local_state.name_of_a_start).
+    named = (
+        local_state.name_of_a_start(config, sys.argv[1:]),
+        local_state.name_of_a_sign_in(config),
+    )
     # What this computer's other programs read of the machine's connection
     # (local_state), and the reason its last word gives for the stop.
     state = None
@@ -409,6 +489,10 @@ async def _cmd_start(config) -> int:
                 state = local_state.DaemonState.open(config)
             except local_state.AlreadyRunning as exc:
                 return _already_running(exc.pid)
+            # Its own word of what it was started as and of the sign-in it
+            # uses, which `connect` holds the service manager's start to
+            # (local_state.name_of_a_start, name_of_a_sign_in).
+            state.started_as(*named)
         # The shim's own ID for this computer, unless the person set one: the
         # first start makes the value it is derived from (machine_identity).
         # Of all the commands, only this one does.
@@ -418,14 +502,20 @@ async def _cmd_start(config) -> int:
             print(f"Allowed root: {config.allowed_root}")
         else:
             print("Mode: persistent machine control (folders are selected per chat)")
-        if config.enable_shell:
-            print("WARNING: shell is enabled and can access anything your user account can access.")
+        for line in _what_is_on(config):
+            print(line)
         if config.enable_hardware:
             print("Note: enable_hardware has no effect yet; no hardware access is offered.")
         print("Press Ctrl+C to stop.\n")
-        daemon = ShimDaemon(
-            config=config, token_store=KeychainTokenStore(config), local_state=state
-        )
+        # Building it reads the audit log's key from the keychain, here and
+        # now, on this thread. A keychain that asks a person first (macOS,
+        # of an item another build wrote) holds that read for as long as
+        # the person takes: said, and the state kept young meanwhile, so
+        # that nothing reads a daemon that waits as one that is not running.
+        with state.reading_the_keychain() if state is not None else contextlib.nullcontext():
+            daemon = ShimDaemon(
+                config=config, token_store=KeychainTokenStore(config), local_state=state
+            )
         await daemon.run()
         why = getattr(daemon, "ended_why", None) or "ended"
     except DaemonPreflightError as exc:
@@ -485,6 +575,39 @@ async def _cmd_start(config) -> int:
     return 0
 
 
+def _what_is_on(config) -> list[str]:
+    """What `start` says a connected computer lets AutoGPT do, as the
+    Windows app's first window says it (what_is_on): what is on, that
+    commands and computer use reach past the folders a chat was given,
+    and the option that turns each off."""
+    from . import what_is_on
+
+    computer_use, commands = config.enable_computer_use, config.enable_shell
+    one_chat = bool(config.session_id and config.session_id.strip())
+    files, folders = what_is_on.WORKS_WITH_FILES, "those folders"
+    if one_chat:
+        # A connection for one chat alone is kept to one folder (Allowed
+        # root, above), and has no folders chosen in a chat.
+        files, folders = f"work with files in {config.allowed_root}", "that folder"
+    said = [what_is_on.can_do(computer_use=computer_use, commands=commands, files=files)]
+    beyond = what_is_on.beyond_the_folders(
+        computer_use=computer_use, commands=commands, folders=folders
+    )
+    if beyond is not None:
+        on = [
+            (name, option)
+            for name, option, is_on in (
+                (what_is_on.COMPUTER_USE, "--disable-computer-use", computer_use),
+                (what_is_on.COMMANDS, "--disable-shell", commands),
+            )
+            if is_on
+        ]
+        turn = what_is_on.to_turn([name for name, _option in on], [True] * len(on))
+        options = " or ".join(option for _name, option in on)
+        said.append(f"{beyond} {turn}, start with {options}.")
+    return said
+
+
 def _already_running(pid: int | None) -> int:
     """Say that this deployment's daemon runs already, and give the exit
     status no supervisor starts the shim again after: 78, as for a setting
@@ -506,24 +629,115 @@ def _already_running(pid: int | None) -> int:
     return 78
 
 
-def _cmd_status(config, args) -> None:
-    from . import local_state
+def _status_options_that_load(args) -> tuple[Any, Path | None]:
+    """`_status_options`, where the settings taken from the entry load. Where
+    they don't (its config file no longer parses, or holds a value that is
+    not valid), that is said, naming the entry, and status answers by the
+    run's own options as it did before there was an entry: a report, not a
+    configuration error about a file the run never named."""
+    from .config import ConfigFileError
+    from .doctor import _printable
+
+    taken, taken_from = _status_options(args)
+    if taken_from is None:
+        return args, None
+    try:
+        _build_config(taken)
+    except ValidationError as exc:
+        error = exc.errors(include_input=False, include_context=False, include_url=False)[0]
+        why = f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+    except ConfigFileError as exc:
+        why = str(exc)
+    else:
+        return taken, taken_from
+    print(
+        _printable(
+            f"The start-at-login entry {taken_from} starts AutoGPT with settings that "
+            f"can't be read ({why}), so this answers for the AutoGPT this run names."
+        ),
+        file=sys.stderr,
+    )
+    return args, None
+
+
+def _status_options(args) -> tuple[Any, Path | None]:
+    """The options `status` goes by, and the start-at-login entry they were
+    taken from, or None where they are the run's own.
+
+    On a Mac and on Linux, a run that names no AutoGPT address (by option,
+    by its environment or in the config file it names) goes by what the
+    entry in place holds and the run did not give, as `connect` takes it
+    (connect.taking_what_it_holds): the entry's addresses, and the config
+    file it names, which may be where its address is. So a bare `status`
+    answers for the AutoGPT the entry connects this computer to. Where
+    there is no entry, or it can't be read or taken over, the run's own
+    options stand."""
+    from . import connect, install
+    from .config import ConfigFileError, environment_settings
+
+    if args.platform_url is not None or args.platform_oauth_url is not None:
+        return args, None
+    plat = install._current_platform_for_install()
+    if plat not in ("linux", "wsl2", "darwin"):
+        return args, None
+    try:
+        said = {*environment_settings(), *connect._said_in_its_file(args)}
+        # A WebSocket address the run gives is an address too: it picks the
+        # state folder status reads, so the entry's addresses would name an
+        # AutoGPT other than the one whose state is shown.
+        if {"platform_url", "platform_oauth_url", "platform_ws_url"} & said:
+            return args, None
+        in_place = connect.entry_in_place(plat)
+        if in_place is None:
+            return args, None
+        taken = connect.taking_what_it_holds(args, in_place, said)
+    except (ConfigFileError, connect.EntryNotRead, connect.NotTakenOver):
+        return args, None
+    if (taken.platform_url, taken.platform_oauth_url, taken.config) == (None, None, args.config):
+        return args, None
+    return taken, in_place.where
+
+
+def _cmd_status(config, args, taken_from: Path | None = None) -> None:
+    from . import connect, local_state
+    from .doctor import _printable
 
     where = local_state.folder(config)
     state = local_state.read(where)
+    # What the service manager says of the service, asked once, for the
+    # first line and for the lines about the entry.
+    runs, on = _asked_of_the_service_manager()
     if config.session_id and config.session_id.strip():
         # Its daemon keeps no state here, and "Not running." of a session
         # that is connected would be wrong.
         print("This computer: a legacy session's connection is not reported here.")
     else:
-        print(f"This computer: {local_state.describe(state)}")
-        others = 0 if state is not None and state.live else _running_for_another_address(where)
+        others = [] if state is not None and state.live else _running_for_other_addresses(where)
+        described = local_state.describe(state)
+        if described == local_state.NOT_RUNNING and runs and not others:
+            # The daemon has said nothing that stands, and the service
+            # manager says it runs: the first line never says "Not
+            # running." over an entry's line that says it runs. (Unless
+            # one runs for another address, which the service may be the
+            # one of.)
+            described = _RUNS_AND_HAS_NOT_SAID
+        if others and described == local_state.NOT_RUNNING:
+            # "Not running" is of the address that was asked about, and
+            # says so: a plain `status` asks about the hosted AutoGPT
+            # where no start-at-login entry names another
+            # (_status_options), on a computer that may be connected to
+            # another. A WebSocket address, where one is set, is the one the
+            # state was read for.
+            asked = config.platform_ws_url or config.platform_url
+            described = f"Not running for {asked}, the AutoGPT this was asked about."
+        print(_printable(f"This computer: {described}"))
         if others:
-            # "Not running." is said of this address alone.
+            how = "; ".join(local_state.describe(other) for other in others)
             print(
-                f"  {others} other `autogpt-shim start` {'is' if others == 1 else 'are'} "
-                "running on this computer for another AutoGPT address: `status` with "
-                "the --platform-url or --config it was started with shows it."
+                f"  {len(others)} other `autogpt-shim start` "
+                f"{'is' if len(others) == 1 else 'are'} running on this computer for another "
+                f"AutoGPT address ({how}): `status` with the --platform-url or --config it "
+                "was started with shows it."
             )
         # The persistent daemon's, and said of it alone: a legacy session
         # for the same address reads none of this, and its connection is
@@ -531,17 +745,74 @@ def _cmd_status(config, args) -> None:
         if state is not None and (state.live or state.phase == local_state.STOPPED):
             if state.signed_in is not None:
                 print(f"  Signed in: {'yes' if state.signed_in else 'no'}")
-            print(f"  Computer use: {'on' if state.computer_use else 'off'}")
+            for line in local_state.on_or_off(state):
+                print(f"  {line}")
+            # The counts are those of the last snapshot: a stopped daemon is
+            # running nothing, whatever it last saw.
+            if state.live:
+                for line in local_state.work_lines(state):
+                    print(f"  {line}")
         if local_state.is_paused(where):
-            print("  Paused: no connection is made until `autogpt-shim resume`.")
-    print(f"Configured platform: {config.platform_url}")
+            # Typed with the options this run went by, which may be the
+            # entry's (_status_options): a bare `resume` takes away the
+            # pause of the AutoGPT a bare command names, which can be
+            # another, and says "Resumed." all the same.
+            resume = connect.typed_with(args)("resume")
+            # As `revoke` says its command: a config file's name this
+            # output can't carry must not end status before the rest.
+            says = f"  Paused: no connection is made until `{resume}`."
+            shown = _printable(says)
+            print(shown)
+            if shown != says:
+                print(f"  {_NOT_EXACT}")
+    # Escaped as the Paused line is: an address or a name this output can't
+    # carry must not end status.
+    print(_printable(f"Configured platform: {config.platform_url}"))
+    if config.platform_ws_url:
+        # A WebSocket address picks the AutoGPT it connects to, and the state
+        # this status read, whatever the configured platform says.
+        source = f", as {taken_from} starts it" if taken_from is not None else ""
+        print(_printable(f"  It connects to {config.platform_ws_url}{source}."))
+    elif "platform_url" not in config.model_fields_set:
+        # Whatever was taken from the entry: one that names only the sign-in
+        # pages, or a config file without an address, starts it for the
+        # hosted AutoGPT too.
+        print("  No --platform-url given: this is the hosted default.")
+    elif taken_from is not None:
+        print(
+            _printable(
+                f"  No --platform-url given: the address is the one {taken_from} starts it with."
+            )
+        )
     if config.session_id and config.session_id.strip():
         print(f"Legacy session: {config.session_id.strip()}")
         print(f"Configured allowed_root: {config.allowed_root}")
     else:
         print("Mode: persistent machine control; allowed roots are selected per chat")
     print()
-    _print_autostart_status()
+    _print_autostart_status(on)
+
+
+# What `status` says of a service that the service manager runs and that
+# has written nothing that stands: not yet, or not for a while.
+_RUNS_AND_HAS_NOT_SAID = "AutoGPT is running, but it has not said yet how it is doing."
+
+
+def _asked_of_the_service_manager() -> tuple[bool, bool]:
+    """Whether the service manager says it runs AutoGPT, and whether it
+    also starts it at each login (connect.runs_and_is_on). Neither where
+    there is no entry, where this OS has no service manager `connect`
+    asks, and where it could not be asked."""
+    from . import install as _install
+
+    plat = _install._current_platform_for_install()
+    if plat not in ("linux", "wsl2", "darwin") or not _install.status_for(plat).installed:
+        return False, False
+    from . import connect
+
+    return connect.runs_and_is_on(
+        plat, run=_install.run_command, uid=getattr(os, "getuid", lambda: 0)()
+    )
 
 
 def _cmd_pause(config, *, paused: bool) -> int:
@@ -609,18 +880,26 @@ def _running_for_another_address(where: Path) -> int:
     """How many daemons run for another address than `where`'s: each has a
     state folder of its own beside it (local_state.folder), which a pause
     here doesn't reach."""
+    return len(_running_for_other_addresses(where))
+
+
+def _running_for_other_addresses(where: Path) -> list[local_state.State]:
+    """What each daemon says of itself that runs for another address than
+    `where`'s."""
     from . import local_state
 
     try:
-        beside = [folder for folder in where.parent.iterdir() if folder != where]
+        beside = sorted(folder for folder in where.parent.iterdir() if folder != where)
     except OSError:
-        return 0
-    return sum(
-        1 for folder in beside if (state := local_state.read(folder)) is not None and state.live
-    )
+        return []
+    states = (local_state.read(folder) for folder in beside)
+    return [state for state in states if state is not None and state.live]
 
 
-async def _cmd_revoke(config) -> int:
+async def _cmd_revoke(config, args=None) -> int:
+    """`args` is the parsed command line the settings came from, for the
+    line that says how to sign in again; with none, that line names
+    `auth`."""
     from .auth import CredentialScopeError, KeychainTokenStore, OAuthFlow, SignInBusyError
 
     store = KeychainTokenStore(config)
@@ -648,8 +927,36 @@ async def _cmd_revoke(config) -> int:
             "before `revoke`."
         )
         return 0
-    print("Tokens revoked. Run `autogpt-shim auth` to re-authenticate.")
+    from . import connect
+    from .doctor import _printable
+
+    # `connect` signs in and starts it again, in one step. `auth` where
+    # `connect` would only refuse (a session_id, a setting the service
+    # would not get) or does nothing (Windows).
+    command = "connect" if args is not None and connect.takes(args) else "auth"
+    # Typed as `connect` types its own commands, with the options this
+    # `revoke` was given: a bare command is for the hosted AutoGPT.
+    # `connect` would set this computer to start for that one, and `auth`
+    # sign in to it, where the sign-in just ended was another's.
+    again = connect.typed_with(args)(command) if args is not None else f"autogpt-shim {command}"
+    then = "to sign in and connect again" if command == "connect" else "to re-authenticate"
+    # The sign-in is ended by now: a config file's name that this output
+    # can't carry must not end the command before it says how to go on.
+    says = f"Tokens revoked. Run `{again}` {then}."
+    shown = _printable(says)
+    print(shown)
+    if shown != says:
+        # What was shown in the place of a character names another file:
+        # the command is no longer one to run as it stands.
+        print(_NOT_EXACT)
     return 0
+
+
+# Said after a command that could not be shown as it is.
+_NOT_EXACT = (
+    "The file's name has a character this terminal can't show, so the command above is not "
+    "exact: type the real name in its place."
+)
 
 
 def _config_or_exit(load: Callable[[], ShimConfig]) -> ShimConfig:
@@ -723,6 +1030,7 @@ def _cmd_install(args) -> None:
             at_login=args.at_login,
             config_path=args.config,
             global_args=_service_global_args(args, environment),
+            start_args=_service_start_args(args, environment, config),
         )
     except _install.AutostartError as exc:
         print(f"Could not write the autostart entry: {exc}.", file=sys.stderr)
@@ -746,6 +1054,7 @@ def _cmd_install(args) -> None:
     for note in status.notes:
         say(f"\nNote: {note}")
     carried = {field for _flag, field in _SERVICE_OPTIONS}
+    carried.update(field for field, _name, _what in _SWITCHES)
     for field in sorted(set(environment) - carried):
         say(
             f"\nNote: {environment_variable(field)} is set in this shell, but the service "
@@ -773,6 +1082,25 @@ def _service_global_args(args, environment: dict[str, object]) -> tuple[str, ...
             # the home directory, as the config reads it.
             value = _install._absolute_as_given(os.path.expanduser(str(value)))
         out += [flag, str(value)]
+    return tuple(out)
+
+
+def _service_start_args(args, environment: dict[str, object], config) -> tuple[str, ...]:
+    """The options the service's `start` gets for commands and computer
+    use: the ones `install` was given, else the ones this shell's
+    environment sets, since the service never sees that environment.
+
+    Both are on unless something turns them off. So a computer whose shell
+    turns commands off (AUTOGPT_SHIM_ENABLE_SHELL=false) would run them
+    under the service if the setting were left behind here: said once in a
+    note, as the other settings of the environment are, it would be on
+    until somebody read the note. `config` is what `install` came to with
+    its own options over the environment, so it has each one's value."""
+    given = _switches_given(args)
+    out: list[str] = []
+    for field, name, _what in _SWITCHES:
+        if field in given or field in environment:
+            out.append(f"--{'enable' if getattr(config, field) else 'disable'}-{name}")
     return tuple(out)
 
 
@@ -825,23 +1153,39 @@ def _cmd_uninstall(args) -> int:
     return 1 if failed else 0
 
 
-def _print_autostart_status() -> None:
+def _print_autostart_status(on: bool | None = None) -> None:
+    """The lines about the start-at-login entry. `on` is whether the
+    service manager has it turned on and runs it now, where the caller
+    asked already (_asked_of_the_service_manager)."""
     from . import install as _install
+    from .doctor import _printable
 
     plat = _install._current_platform_for_install()
+    if on is None:
+        _runs, on = _asked_of_the_service_manager()
     status = _install.status_for(plat)
     marker = "installed" if status.installed else "not installed"
     print(f"Autostart entry ({status.platform}): {marker}")
-    print(f"  path: {status.target_path}")
+    # A folder's name this output can't carry must not end status here.
+    print(_printable(f"  path: {status.target_path}"))
     if not status.installed:
         # The enable command names the entry's file, and the notes describe it.
         print("  set up with: autogpt-shim install")
         return
-    if status.enable_command:
+    # Where the service manager has it turned on and runs it now, the step
+    # that turns it on is done, and is not offered as one left to do. Where
+    # it does not, or could not be asked, the step is given as before.
+    if on:
+        by = "launchd has it loaded" if plat == "darwin" else "systemd has it turned on"
+        print(f"  starts at login: yes ({by}, and runs it now)")
+    elif status.enable_command:
         print(f"  enable: {status.enable_command}")
     if status.disable_command:
         print(f"  disable: {status.disable_command}")
     for note in status.notes:
+        if on and status.enable_command and status.enable_command in note:
+            # A note that gives the same command, for the same step.
+            continue
         print(f"  note: {note}")
 
 

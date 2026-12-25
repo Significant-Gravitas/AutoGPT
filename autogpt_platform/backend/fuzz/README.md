@@ -12,6 +12,7 @@ runs `fuzz/build.sh` inside the Python builder image.
 | `fuzz_json_util.py` | `SafeJson`, `sanitize_json` and `nesting_depth` |
 | `fuzz_regex.py` | `compile_user_regex` |
 | `fuzz_text_format.py` | The template sandbox's format and repeat caps |
+| `fuzz_truncate.py` | `truncate`, the size cap on published and shown values |
 | `fuzz_type_convert.py` | `convert`, the block input coercion |
 | `fuzz_url.py` | The SSRF guard in `Requests`, through aiohttp |
 | `fuzz_url_redaction.py` | Credential masking in logged URLs |

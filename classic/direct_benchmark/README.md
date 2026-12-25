@@ -104,35 +104,29 @@ poetry run direct-benchmark list-strategies
 | `rewoo` | Reasoning with observations |
 | `plan_execute` | Plan then execute |
 | `reflexion` | Self-reflection loop |
-| `tree_of_thoughts` | Multiple reasoning paths |
+| `tree_of_thoughts` | Multiple reasoning paths (Claude 5 refuses to write these out) |
 
 ## Available Model Presets
 
 ### Claude
-- `claude`: sonnet-4 smart, haiku fast (default)
-- `claude-smart`: sonnet-4 for both
-- `claude-fast`: haiku for both
-- `claude-opus`: opus smart, sonnet fast
-- `claude-opus-only`: opus for both
+- `claude`: sonnet-5-6 smart, haiku-5-5 fast (default)
+- `claude-smart`: sonnet-5-6 for both
+- `claude-fast`: haiku-5-5 for both
+- `claude-opus`: opus-5-6 smart, sonnet-5-6 fast
+- `claude-opus-only`: opus-5-6 for both
 
-### Claude with Extended Thinking
-- `claude-thinking-10k`: 10k thinking tokens
-- `claude-thinking-25k`: 25k thinking tokens
-- `claude-thinking-50k`: 50k thinking tokens
-- `claude-opus-thinking`: opus with 25k thinking
-- `claude-opus-thinking-50k`: opus with 50k thinking
+### Claude with an Effort Level
+- `claude-low`, `claude-medium`, `claude-high`: sonnet-5-6 with reasoning effort
+- `claude-opus-high`: opus-5-6 with high reasoning effort
 
 ### OpenAI
-- `openai`: gpt-4o smart, gpt-4o-mini fast
-- `openai-smart`: gpt-4o for both
-- `openai-fast`: gpt-4o-mini for both
-- `gpt5`: gpt-5 smart, gpt-4o fast
-- `gpt5-only`: gpt-5 for both
+- `openai`: gpt-6.2-sol smart, gpt-6-luna fast
+- `openai-smart`: gpt-6.2-sol for both
+- `openai-fast`: gpt-6-luna for both
+- `gpt6-astra`: gpt-6.3-astra smart, gpt-6.2-sol fast
 
 ### OpenAI Reasoning Models
-- `o1`, `o1-mini`: o1 variants
-- `o1-low`, `o1-medium`, `o1-high`: o1 with reasoning effort
-- `o3-low`, `o3-medium`, `o3-high`: o3 with reasoning effort
+- `gpt6-low`, `gpt6-medium`, `gpt6-high`: gpt-6.2-sol with reasoning effort
 
 ## Reports
 

@@ -16,10 +16,17 @@ working.
 
 ## Turning it on
 
-Computer use is off by default. It needs cua-driver, at the version the
-shim was reviewed with, and on macOS the three pyobjc packages the
-permission checks use. Whether the shim has them depends on how it was
-installed.
+Computer use is on for a connected computer: there is nothing to turn on,
+and [Turning it off](#turning-it-off) says how to turn it off. A chat can
+then see this computer's screen and control its mouse and keyboard, with
+your access to everything on it, outside the folders the chat was given
+too ([SECURITY.md](SECURITY.md#what-a-connected-computer-allows)).
+
+What it takes to work is cua-driver, at the version the shim was reviewed
+with, and on macOS the three pyobjc packages the permission checks use.
+Whether the shim has them depends on how it was installed. A computer
+without them still connects, for files and commands: the shim goes on
+without computer use and says why ([When it can't work](#when-it-cant-work)).
 
 ### An install made with the install script
 
@@ -91,26 +98,90 @@ Windows `cmd.exe` and PowerShell too: both take the double quotes.
 
 ### Then, for either
 
-Turn computer use on in the config, `enable_computer_use = true` (or
-`AUTOGPT_SHIM_ENABLE_COMPUTER_USE=true` in the environment), and run
-`autogpt-shim doctor`. Doctor reads only those: `--enable-computer-use` is a
-flag of `start`, so with the flag alone doctor skips the driver, display
-and permission checks (it reports computer use "not requested in config")
-and can pass. The platform still has to grant the `computer_use` capability
-to each chat session; the shim advertises it only once cua-driver has
-started.
+Run `autogpt-shim doctor`: it checks the driver, the display and, on
+macOS, the permissions. The platform still has to grant the `computer_use`
+capability to each chat session; the shim advertises it only once
+cua-driver has started.
 
-On Windows the tray program's menu has **Computer use**
-([README](../README.md#in-the-tray-windows)). Turning it on there asks
-once, saying what it allows, and starts the connection again with
-`--enable-computer-use`; it stays on, for the tray program's connection,
-until it is turned off there. The entry is ticked and greyed where the
-config file or the environment turns computer use on: that is turned off
-where it was turned on.
+Doctor goes by the config file and the environment, and takes no options
+of `start`. Where computer use is on only because nothing turned it off,
+doctor reports what keeps it from working as a warning and exits 0, since
+the shim connects without it. Where `enable_computer_use = true` is set
+(or `AUTOGPT_SHIM_ENABLE_COMPUTER_USE=true`), you have said this computer
+is meant to have it, and doctor fails (exit 78) on what keeps it from
+working. With `enable_computer_use = false` it skips those checks and
+reports computer use "turned off in config".
+
+## Turning it off
+
+Any of these turns computer use off, and none of them touches commands or
+files:
+
+- `enable_computer_use = false` in the config file.
+- `AUTOGPT_SHIM_ENABLE_COMPUTER_USE=false` in the environment the shim
+  starts in.
+- `autogpt-shim start --disable-computer-use`. `autogpt-shim install
+  --disable-computer-use` writes the option into the autostart service's
+  command, and so does `install` run in a shell that has the variable set:
+  the service never sees that shell's environment.
+- `autogpt-shim connect --disable-computer-use`, on a Mac or a Linux
+  computer the setup card's command set up. It writes the option into the
+  start-at-login entry and starts the service again with it, and a later
+  `connect` without the option keeps it: only `connect
+  --enable-computer-use` turns it on again
+  ([README](../README.md#turning-commands-and-computer-use-off)).
+- On Windows, **Computer use** in the tray program's menu
+  ([README](../README.md#in-the-tray-windows)). It is ticked from the
+  start. Choosing it turns computer use off and starts the connection
+  again with `--disable-computer-use`; choosing it again turns it back on.
+  Neither asks anything, and the choice is kept across restarts. The entry
+  is greyed where the config file or the environment sets
+  `enable_computer_use`, ticked or not as they have it: that is changed
+  where it was set. Turned off in the menu, or by a service the app took
+  the place of, it stays off where one of them turns it on: the entry is
+  then unticked and can be chosen, which is what turns it on.
+
+`--enable-computer-use` is still accepted, by `start`, `install` and
+`connect`. It asks for what a computer has anyway, so it changes something only over a
+config file or a variable that turns computer use off. Where both options
+are given, `--disable-computer-use` wins.
+
+Turned off, the shim doesn't look for the driver, doesn't start it, and
+doesn't offer computer use to the platform; a computer-use request that
+arrives all the same is refused.
+
+## When it can't work
+
+Computer use is on from the start, so a computer where it can't work is
+an ordinary one, not a setup that failed. The shim connects there, with
+files and commands as they are, leaves computer use out of what it offers
+the platform, and says why:
+
+- In its log: `Going on without computer use, for files and commands: ...`,
+  with what to do.
+- In `autogpt-shim status`, and on Windows in the tray program's menu, as
+  a line that starts "Computer use is not working:". Each chat's session
+  says what it finds when it starts, so a driver that was removed, or a
+  permission that was taken away, while the shim runs shows there from
+  the next chat on. A connection made for one chat with `--session-id`
+  keeps nothing for `status` to read: its log has it.
+
+| What is said | What it means, and what to do |
+|---|---|
+| A part it needs is missing from this computer | No cua-driver. Add it ([Turning it on](#turning-it-on)); the log has the command for this install. |
+| A part it needs did not start | The driver is there and didn't start, didn't answer in time, or is another release than the shim works with. The log says which; `autogpt-shim doctor` checks it. |
+| AutoGPT found no desktop to control on this computer | Linux with no display in the shim's environment ([Linux](#linux)), or WSL2. |
+| macOS has not allowed it | Accessibility, Screen Recording, or both, are not granted ([macOS](#macos)). |
+
+To stop the shim looking, and saying so, on a computer that will never
+have a desktop, turn computer use off.
+
+## Settings
 
 | Setting | Default | Effect |
 |---|---|---|
-| `--enable-computer-use` | off | Offer computer use. |
+| `--disable-computer-use` | not given | Turn computer use off. |
+| `--enable-computer-use` | not given | Ask for computer use, which is on anyway. `--disable-computer-use` wins over it. |
 | `--enable-clipboard` | off | Also offer `clipboard_read` and `clipboard_write`. |
 | `--enable-clipboard-read-foreign` | off | Let `clipboard_read` return what you copied, not only what the agent wrote. See [Clipboard](#clipboard). |
 | `max_screenshots_per_minute` | 10 | Screenshots sent to the platform per minute, across all sessions. |
@@ -172,11 +243,31 @@ which has no Python). It doesn't use a CuaDriver.app you may have
 installed for other tools (see [CUA_DRIVER.md](CUA_DRIVER.md#how-the-driver-runs)).
 
 `autogpt-shim doctor` reports both permissions and asks macOS to show the
-prompts for any that are missing. If computer use is on and a
-permission is missing when the shim starts, it exits with code 78 and
-launchd starts it again, every ten seconds or so, each time checking again;
-grant the permission in System Settings → Privacy & Security and it
-connects on the next try.
+prompts for any that are missing. A shim that starts with a permission
+missing connects all the same, for files and commands, without computer
+use: it does not ask macOS for anything by itself, and says which
+permission is missing in its log and in `autogpt-shim status`. Grant it in
+System Settings → Privacy & Security, then start the shim again (for the
+autostart service, `launchctl kickstart -k gui/$(id -u)/co.agpt.shim`). The
+shim checks once when it starts and once at the start of each chat's
+session, and offers computer use from the first check that passes; macOS
+can keep a running program from seeing a permission it was given after it
+started, which is why the restart. The start waits five seconds for the
+driver to be found, and five for it to start and answer; a slower one
+doesn't hold the connection, and computer use is offered, with a
+reconnect, once its check has passed. A connection that went without
+computer use for a missing permission says HELLO again once a later
+check finds it given. A
+permission taken away while the
+shim runs is found gone by the next chat's check: computer use is not
+offered from then on, to that chat or a later one, and `status` says which
+permission is missing.
+
+Until 2026-12 a shim with computer use on and a permission missing exited
+with code 78, and launchd started it again every ten seconds or so until
+the permission was there. Computer use was off unless asked for then; now
+that it is on from the start, that would keep every Mac nobody has
+granted anything on from connecting at all.
 
 ## Windows
 
@@ -318,8 +409,8 @@ Start with `autogpt-shim doctor`. Then:
 
 | Symptom | Cause |
 |---|---|
-| The platform doesn't offer computer use for this computer | The shim wasn't started with `--enable-computer-use`, cua-driver isn't installed, or it didn't start; the shim log says which (`Not advertising computer_use: ...`). On Linux, no display in the shim's environment. Or looking for the driver stalled (`Looking for cua-driver took longer than ...`): a folder on PATH, or one Python imports from, may be on a mount that isn't answering. |
-| The shim exits with code 78 at start | A macOS permission is missing, or there is no usable cua-driver: none installed, or on macOS one of another release. `doctor` says which. For a permission, launchd starts the shim again on its own. A missing or incompatible driver isn't retried: the LaunchAgent exits 0 instead, and the systemd unit doesn't restart on 78, so restart the service once the driver is fixed (`launchctl kickstart -k gui/$(id -u)/co.agpt.shim`, or `systemctl --user restart autogpt-shim`). |
+| The platform doesn't offer computer use for this computer | Computer use is turned off ([Turning it off](#turning-it-off)), or it can't work here: cua-driver isn't installed, it didn't start, macOS hasn't granted a permission, or on Linux there is no display in the shim's environment. `autogpt-shim status` says which, and so does the shim log (`Going on without computer use, for files and commands: ...`). Or looking for the driver stalled (`Looking for cua-driver took longer than ...`): a folder on PATH, or one Python imports from, may be on a mount that isn't answering. See [When it can't work](#when-it-cant-work). |
+| Computer use still isn't offered after the driver was added or a permission granted | The shim looks when it starts and when it connects. Restart it (`launchctl kickstart -k gui/$(id -u)/co.agpt.shim`, `systemctl --user restart autogpt-shim`, or Quit and start the Windows app again). |
 | `DEPENDENCY_MISSING` | No cua-driver, or one of another release. Add computer use's packages to the install ("Turning it on" above). With `cua_driver_path` set, the shim runs the driver that setting names and no other: the packages don't change which one that is, so correct the setting, or take it out to use the packages' driver. |
 | Windows look empty to the agent (`degraded: true`) on Linux | AT-SPI unreachable: the session bus isn't in the shim's environment, or the app doesn't expose accessibility. |
 | Results arrive without screenshots | The per-minute screenshot budget is spent; the result says so. |
