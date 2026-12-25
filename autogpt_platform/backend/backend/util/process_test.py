@@ -250,9 +250,17 @@ def test_local_starts_no_flags(mocker):
 
 @pytest.fixture
 def unfrozen_heap():
+    """Left as it was found: frozen, as the tests after it need
+    (``pytest_collection_finish`` in ``backend/conftest.py``), or not."""
+    # Python 3.12 has a few hundred objects frozen from the start.
+    was_frozen = gc.get_freeze_count() > len(gc.get_objects(generation=2))
     gc.unfreeze()
     yield
-    gc.unfreeze()
+    if was_frozen:
+        gc.collect()
+        gc.freeze()
+    else:
+        gc.unfreeze()
 
 
 def test_freezing_exempts_the_live_heap_from_full_collections(unfrozen_heap):
