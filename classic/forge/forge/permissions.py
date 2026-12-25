@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Callable
 
 from forge.config.workspace_settings import AgentPermissions, WorkspaceSettings
@@ -280,9 +280,9 @@ class CommandPermissionManager:
 
         # Expand {workspace} placeholder
         args_pattern = args_pattern.replace("{workspace}", str(self.workspace))
-        if cmd in FILE_COMMANDS:
-            # Windows paths have to be compared with forward slashes, like the wildcards
-            args_pattern = Path(args_pattern).as_posix()
+        if cmd in FILE_COMMANDS and isinstance(self.workspace, PureWindowsPath):
+            # Compare with forward slashes, like the wildcards
+            args_pattern = args_pattern.replace("\\", "/")
 
         # Convert glob pattern to regex
         # ** matches anything (including / and line breaks)
@@ -344,7 +344,8 @@ class CommandPermissionManager:
             match = re.match(r"https?://[^/]+", args_str)
             if match:
                 return f"read_webpage({match.group()}/**)"
-            return "read_webpage(**)"
+            # Without http(s) there is no site to generalize to
+            return f"read_webpage({args_str})"
 
         # Generic: use ** wildcard to match any arguments including those with /
         return f"{command_name}(**)"

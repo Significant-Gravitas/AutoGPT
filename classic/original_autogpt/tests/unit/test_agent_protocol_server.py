@@ -220,10 +220,13 @@ async def test_a_denied_command_does_not_run_if_the_model_fails_after_it(
         command("finish", reason=""),
     )
 
-    task_id, _ = await take_steps(server, "Leave that file alone", "")
+    task_id, (_, failed, _) = await take_steps(server, "Leave that file alone", "")
 
     assert not server._get_task_agent_file_workspace(task_id).exists("log.txt")
     assert "Leave that file alone" in prompts[-1]
+    assert failed.additional_output
+    result = failed.additional_output["last_action"]["result"]
+    assert result["status"] == "interrupted_by_human"
 
 
 async def test_an_answer_reaches_the_agent_if_the_model_fails_after_it(
@@ -236,9 +239,13 @@ async def test_an_answer_reaches_the_agent_if_the_model_fails_after_it(
         command("finish", reason=""),
     )
 
-    await take_steps(server, "Turquoise", "")
+    _, (_, failed, _) = await take_steps(server, "Turquoise", "")
 
     assert "Turquoise" in prompts[-1]
+    assert failed.output and "returned:" not in failed.output
+    assert failed.additional_output
+    result = failed.additional_output["last_action"]["result"]
+    assert result["outputs"] == "Turquoise"
 
 
 async def test_input_after_a_failed_step_reaches_the_agent(

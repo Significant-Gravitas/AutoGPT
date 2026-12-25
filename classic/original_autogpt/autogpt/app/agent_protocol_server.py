@@ -281,7 +281,7 @@ class AgentProtocolServer:
             agent.event_history.append_user_feedback(user_input)
 
         # Save this before anything else can fail. Otherwise, the next request would
-        # find the proposal still open, and carry it out (again).
+        # find the proposal still open, and carry it out.
         await agent.file_manager.save_state()
 
         # Report the result of the previously proposed action

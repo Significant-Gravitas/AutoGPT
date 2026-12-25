@@ -327,6 +327,15 @@ class TestGeneralizePattern:
         )
         assert result == "read_webpage(https://example.com/**)"
 
+    def test_generalize_incomplete_url(
+        self, permission_manager: CommandPermissionManager
+    ):
+        """An address that has no site to generalize to should not allow all sites."""
+        result = permission_manager._generalize_pattern(
+            "read_webpage", "example.com/page"
+        )
+        assert result == "read_webpage(example.com/page)"
+
     def test_generalize_unknown_command(
         self, permission_manager: CommandPermissionManager
     ):
@@ -345,6 +354,7 @@ class TestDefaultSettings:
             ("write_file", {"filename": "src/main.py", "contents": ""}),
             ("list_folder", {"folder": "."}),
             ("list_folder", {"folder": ""}),
+            ("list_folder", {}),
             ("list_folder", {"folder": "src"}),
             ("finish", {"reason": "Done"}),
             ("finish", {"reason": "Wrote src/main.py.\nSee https://example.com"}),
@@ -380,6 +390,20 @@ class TestDefaultSettings:
         link = permission_manager.workspace / "link-to-outside"
         link.symlink_to(tmp_path, target_is_directory=True)
         assert not permission_manager.check_command(command, arguments).allowed
+
+
+@pytest.mark.parametrize("pattern", ["./**", "./*", "."])
+def test_a_relative_pattern_does_not_allow_other_folders(
+    permission_manager: CommandPermissionManager, pattern: str
+):
+    rules = PermissionsConfig(
+        allow=[f"read_file({pattern})", f"list_folder({pattern})"]
+    )
+    permission_manager.workspace_settings.permissions = rules
+
+    for command, name in (("read_file", "filename"), ("list_folder", "folder")):
+        for path in ("..", "../notes.txt", "/"):
+            assert not permission_manager.check_command(command, {name: path}).allowed
 
 
 class WindowsPath(PureWindowsPath):
@@ -418,13 +442,14 @@ def test_default_settings_with_windows_paths(
     assert manager.check_command(command, arguments).allowed == allowed
 
 
+@pytest.mark.parametrize("pattern", [r"D:\data\notes.txt", r"D:\data\*", r"**\data\*"])
 def test_a_pattern_with_backslashes_matches_a_windows_path(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, pattern: str
 ):
     """Earlier versions saved such patterns."""
     monkeypatch.setattr("forge.permissions.Path", WindowsPath)
     workspace = cast(Path, WindowsPath(r"C:\Users\me\project"))
-    allowed = PermissionsConfig(allow=[r"read_file(D:\data\notes.txt)"])
+    allowed = PermissionsConfig(allow=[f"read_file({pattern})"])
     manager = CommandPermissionManager(
         workspace, workspace, WorkspaceSettings(permissions=allowed), AgentPermissions()
     )
