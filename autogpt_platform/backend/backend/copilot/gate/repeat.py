@@ -10,6 +10,8 @@ goes on to the user's rule and the mode's verdict like any other.
 
 import logging
 import re
+from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -75,18 +77,19 @@ async def of_declined(
     """None for a command that is new. ``read`` gives the call's arguments as the
     supervisor is shown them, and the files it runs."""
     own_key = declined.key_of(command)
+    # The time before they are read: one that is rejected meanwhile was rejected since.
+    asks = partial(Repeat, command=own_key, at=datetime.now(UTC))
     try:
         answers = await declined.in_chat(session_id, user_id)
     except Exception:
         logger.warning(
             f"Gate could not read what was declined in {session_id}", exc_info=True
         )
-        return _unchecked(own_key, chat_rules.UNREADABLE)
+        return asks(reason=chat_rules.UNREADABLE, code="declined_unchecked")
     if same := answers.rejected.get(own_key):
-        return Repeat(
+        return asks(
             reason=_SAME,
             code="declined_same",
-            command=own_key,
             held_for=same.held_for,
             variant=same.variant,
         )
@@ -94,8 +97,8 @@ async def of_declined(
         return None
     args, files = await read()
     if reason := _why_untold(files):
-        return _unchecked(own_key, reason, held_for=reason)
-    return await _judged(own_key, proposed_call(tool_name, args), rejected, tool_name)
+        return asks(reason=reason, code="declined_unchecked", held_for=reason)
+    return await _judged(asks, proposed_call(tool_name, args), rejected, tool_name)
 
 
 def _why_untold(files: RunFiles) -> str | None:
@@ -111,7 +114,7 @@ def _why_untold(files: RunFiles) -> str | None:
 
 
 async def _judged(
-    own_key: str, call: str, rejected: list[Declined], tool_name: str
+    asks: Callable[..., Repeat], call: str, rejected: list[Declined], tool_name: str
 ) -> Repeat | None:
     questions: jev.Questions = {
         f"d{n}": _question(n) for n in range(1, len(rejected) + 1)
@@ -121,23 +124,16 @@ async def _judged(
         answer = await _jev_says(prompt, questions)
         answer = answer or await _llm_says(tool_name, prompt, len(rejected))
     if answer is None:
-        return _unchecked(own_key, _UNCHECKED)
+        return asks(reason=_UNCHECKED, code="declined_unchecked")
     repeats, closest = answer
     if not repeats:
         return None
     one = rejected[closest - 1]
-    return Repeat(
+    return asks(
         reason=_ALIKE.format(_quoted(one.command)),
         code="declined_alike",
-        command=own_key,
         held_for=one.held_for,
         variant=True,
-    )
-
-
-def _unchecked(own_key: str, reason: str, held_for: str = "") -> Repeat:
-    return Repeat(
-        reason=reason, code="declined_unchecked", command=own_key, held_for=held_for
     )
 
 

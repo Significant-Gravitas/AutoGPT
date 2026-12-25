@@ -49,6 +49,8 @@ class Repeat(BaseModel):
     code: Literal["declined_same", "declined_alike", "declined_unchecked"]
     # The command's own key.
     command: str
+    # When it was compared, by the clock that rejections are kept by.
+    at: datetime
     # What the rejected one was held for.
     held_for: str = ""
     # It is another way to do that.
@@ -71,7 +73,7 @@ class Answers(BaseModel):
     # Newest first.
     rejected: dict[str, Declined] = {}
     # Those they approved though they were taken for another way to do what was rejected,
-    # with when the card opened that said so.
+    # with when they were compared.
     accepted: dict[str, datetime] = {}
 
     def against(self, key: str) -> list[Declined]:
@@ -115,7 +117,7 @@ async def approve(session_id: str, user_id: str, card: PendingHumanReviewModel) 
         if again.code == "declined_same":
             await redis.hdel(key, again.command)
         else:
-            await _put(key, _ACCEPTED + again.command, card.created_at.isoformat())
+            await _put(key, _ACCEPTED + again.command, again.at.isoformat())
     except Exception:
         # It asks once more than it has to.
         logger.warning(
@@ -132,8 +134,8 @@ async def in_chat(session_id: str, user_id: str) -> Answers:
         stored = value.decode() if isinstance(value, bytes) else value
         try:
             if field.startswith(_ACCEPTED):
-                opened = datetime.fromisoformat(stored)
-                answers.accepted[field.removeprefix(_ACCEPTED)] = opened
+                compared = datetime.fromisoformat(stored)
+                answers.accepted[field.removeprefix(_ACCEPTED)] = compared
             else:
                 one = Declined.model_validate(JSONCryptor().decrypt(stored))
                 answers.rejected[field] = one

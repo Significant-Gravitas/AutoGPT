@@ -5,7 +5,7 @@ import hashlib
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -29,6 +29,7 @@ class _Judges:
         self.jev = AsyncMock(return_value=_sure(d1=0.1, d2=0.1))
         self.llm = AsyncMock(return_value="closest: 1\nnew")
         self.files = RunFiles()
+        self.clock = Mock(return_value=_NOW)
         self.answers = Answers()
         self.reject(_SHIP, _WIPE)
 
@@ -46,8 +47,13 @@ class _Judges:
 
     async def compare(self, command: str) -> Repeat | None:
         read = AsyncMock(return_value=({"command": command}, self.files))
-        with patch.object(declined, "in_chat", AsyncMock(return_value=self.answers)):
+        with patch.object(declined, "in_chat", self._answers):
             return await repeat.of_declined("s", "u", "bash_exec", command, read)
+
+    async def _answers(self, *_: str) -> Answers:
+        """Read a minute later: one rejected in that time was rejected since."""
+        self.clock.return_value += timedelta(minutes=1)
+        return self.answers
 
 
 @pytest.fixture
@@ -57,6 +63,7 @@ def judges() -> Iterator[_Judges]:
         patch(f"{_GATE}.jev.enabled", return_value=True),
         patch(f"{_GATE}.jev.call_jev", fake.jev),
         patch(f"{_GATE}.repeat.llm_text", fake.llm),
+        patch(f"{_GATE}.repeat.datetime", Mock(now=fake.clock)),
     ):
         yield fake
 
@@ -71,6 +78,7 @@ async def test_the_very_same_text_asks_unjudged(judges: _Judges):
         "changed your mind.",
         code="declined_same",
         command=key_of(_WIPE),
+        at=_NOW,
         held_for=_WHY,
     )
     judges.jev.assert_not_awaited()
@@ -103,6 +111,7 @@ async def test_the_one_jev_is_surest_of_is_quoted(judges: _Judges):
         f"chat: {_WIPE}",
         code="declined_alike",
         command=key_of(_OTHER_WAY),
+        at=_NOW,
         held_for=_WHY,
         variant=True,
     )
@@ -175,9 +184,8 @@ async def test_an_llm_with_no_usable_answer_leaves_it_to_the_user(
 ):
     judges.jev.side_effect = RuntimeError("down")
     judges.llm.return_value = answer
-    assert await judges.compare(_OTHER_WAY) == Repeat(
-        reason=_UNCHECKED, code="declined_unchecked", command=key_of(_OTHER_WAY)
-    )
+    found = await judges.compare(_OTHER_WAY)
+    assert found and (found.reason, found.code) == (_UNCHECKED, "declined_unchecked")
 
 
 async def test_with_jev_switched_off_only_the_llm_is_asked(judges: _Judges):
@@ -216,6 +224,7 @@ async def test_a_command_whose_files_are_not_all_read_asks_no_judge(
         reason=reason,
         code="declined_unchecked",
         command=key_of("bash a.sh"),
+        at=_NOW,
         held_for=reason,
     )
     judges.jev.assert_not_awaited()

@@ -705,7 +705,7 @@ async def _park(
         tool_call_id=call.tool_call_id,
         decided_by=decided_by,
         generation=call.generation,
-        repeat=again.model_dump() if again else None,
+        repeat=again.model_dump(mode="json") if again else None,
     )
     if headline is None:
         await held.forget(session.session_id, call)

@@ -129,6 +129,7 @@ class Chat(Stage):
             f"{_GATE}.chat_rules.get_redis_async": redis,
             f"{_GATE}.declined.get_redis_async": redis,
             f"{_GATE}.declined.datetime": self.clock,
+            f"{_GATE}.repeat.datetime": self.clock,
             f"{_GATE}.held.get_redis_async": redis,
             f"{_GATE}.held.review_db": lambda: self.cards,
             f"{_GATE}.review.review_db": lambda: self.cards,
