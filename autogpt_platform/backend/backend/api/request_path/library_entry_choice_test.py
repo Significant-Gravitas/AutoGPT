@@ -173,7 +173,8 @@ async def test_a_run_asks_as_the_person_saved_it(
 async def test_a_setting_holds_for_a_run_of_each_version(
     api: httpx.AsyncClient, scene: Scene, queue: AsyncMock, way: str, whose: str
 ) -> None:
-    """With an entry for each of two versions, whose settings differ."""
+    """With an entry for each of two versions, whose settings differ. What isn't sent
+    stays as each entry has it."""
     person = scene.ann if whose == "the person's own" else scene.ben
     made = await _anns_too(scene)
     owner = {"userId": person.user_id}
@@ -194,9 +195,26 @@ async def test_a_setting_holds_for_a_run_of_each_version(
             "agentGraphVersion": 2,
             "organizationId": scene.org_id,
             "teamId": scene.team_id,
-            "settings": SafeJson({"human_in_the_loop_safe_mode": False}),
+            "settings": SafeJson(
+                {"human_in_the_loop_safe_mode": False, "builder_chat_session_id": "v2"}
+            ),
         }
     )
+    await prisma.libraryagent.update(
+        where={"id": made.anns if person == scene.ann else made.teams},
+        data={"settings": SafeJson({"builder_chat_session_id": "v1"})},
+    )
+
+    async def chats() -> dict[int, str | None]:
+        rows = await prisma.libraryagent.find_many(
+            where={"agentGraphId": made.graph_id, "userId": owner.get("userId")}
+        )
+        return {
+            row.agentGraphVersion: graph_db.GraphSettings.model_validate(
+                row.settings
+            ).builder_chat_session_id
+            for row in rows
+        }
 
     async def asks(version: int) -> bool:
         started = await api.post(
@@ -213,6 +231,7 @@ async def test_a_setting_holds_for_a_run_of_each_version(
     for wanted in (True, False):
         await _save(api, scene, person, made.graph_id, wanted, way)
         assert [await asks(1), await asks(2)] == [wanted, wanted]
+        assert await chats() == {1: "v1", 2: "v2"}
 
 
 @pytest.mark.parametrize("asks", [True, False])
