@@ -48043,13 +48043,6 @@
             ],
             "title": "Description"
           },
-          "avatar_url": {
-            "anyOf": [
-              { "type": "string", "maxLength": 2048 },
-              { "type": "null" }
-            ],
-            "title": "Avatar Url"
-          },
           "memory_hold_buffer": {
             "anyOf": [{ "type": "boolean" }, { "type": "null" }],
             "title": "Memory Hold Buffer"
