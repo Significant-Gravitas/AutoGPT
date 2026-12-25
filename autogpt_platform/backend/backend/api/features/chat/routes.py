@@ -28,7 +28,6 @@ from pydantic import (
 )
 
 from backend.api.credential_scope import credential_user_id
-from backend.api.features.chat.admission import admit_chat_action, admit_chat_turn
 from backend.api.features.chat.local_create_lock import client_named_local_create
 from backend.api.features.chat.removed_chat import (
     CHAT_REMOVED_RESPONSE,
@@ -65,6 +64,7 @@ from backend.copilot.chats.models import (
     NewChat,
     OutgoingMessage,
 )
+from backend.copilot.chats.plan import admit_chat_action, admit_chat_turn
 from backend.copilot.chats.send import send_message
 from backend.copilot.chats.sessions import get_owned_chat, get_writable_chat
 from backend.copilot.chats.start import create_cloud_chat, prepare_new_chat
@@ -1317,9 +1317,7 @@ async def create_session(
             detail="builder_graph_id and expert_id are mutually exclusive",
         )
 
-    caller = ChatCaller(
-        user_id=user_id, organization_id=ctx.org_id, team_id=ctx.team_id
-    )
+    caller = ChatCaller.web(user_id, ctx.org_id, ctx.team_id)
     route = await prepare_new_chat(
         caller,
         expert_id,
@@ -2575,10 +2573,10 @@ async def stream_chat_post(
         f"user={user_id}, message_len={len(request.message)}",
         extra={"json_fields": log_meta},
     )
-    caller = ChatCaller(
-        user_id=user_id,
-        organization_id=ctx.org_id,
-        team_id=ctx.team_id,
+    caller = ChatCaller.web(
+        user_id,
+        ctx.org_id,
+        ctx.team_id,
         impersonated=is_impersonated_request(http_request),
     )
     # The chat service admits the message and starts, queues or steers its

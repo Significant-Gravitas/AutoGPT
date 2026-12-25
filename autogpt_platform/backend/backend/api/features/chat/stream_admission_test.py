@@ -1077,6 +1077,8 @@ def test_a_follow_up_carries_the_request_to_the_running_turn(
         expert_id=None,
         client_message_id=scoped_client_message_id(world.user_id, CHAT_ID, "click-2"),
         on_queued=None,
+        # Only an outside app's message is stamped.
+        metadata=None,
     )
     world.schedule.assert_not_awaited()
 

@@ -15,7 +15,10 @@ from typing import Any
 import pytest
 from pytest_snapshot.plugin import Snapshot
 
-from backend.copilot.pending_message_helpers import check_pending_call_rate
+from backend.copilot.pending_message_helpers import (
+    PENDING_CALL_LIMIT,
+    check_pending_call_rate,
+)
 from backend.copilot.pending_messages import MAX_PENDING_MESSAGES
 
 from .harness import Account, World
@@ -107,7 +110,7 @@ async def a_follow_up_past_the_per_minute_cap(w: World) -> dict[str, Any]:
     chat = await w.chat(you, "chat")
     await w.start(you, chat, "Plan my week")
     # This minute's follow-ups so far, counted as each one is.
-    for _ in range(30):
+    for _ in range(PENDING_CALL_LIMIT):
         await check_pending_call_rate(you.user_id)
     return await w.observe(you, chat, {"message": "Add Friday too"}, reader=you)
 

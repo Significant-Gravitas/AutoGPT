@@ -14,7 +14,6 @@ from autogpt_libs import auth
 from fastapi import APIRouter, HTTPException, Security
 from pydantic import BaseModel, Field
 
-from backend.api.features.chat.admission import admit_chat_turn
 from backend.api.features.onboarding_dump.interview import (
     admit_onboarding_interview_turn,
 )
@@ -25,6 +24,7 @@ from backend.copilot.chats.admission import (
     enforce_model_entitlement,
     enforce_platform_allowance,
 )
+from backend.copilot.chats.plan import admit_chat_turn
 from backend.copilot.chats.sessions import get_writable_chat
 from backend.copilot.config import CopilotLLMModel
 from backend.copilot.continuation import KEEP_GOING_NOTE

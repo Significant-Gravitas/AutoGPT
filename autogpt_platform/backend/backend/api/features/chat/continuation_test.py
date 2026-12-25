@@ -9,12 +9,12 @@ import fastapi.testclient
 import pytest
 import pytest_mock
 
-from backend.api.features.chat import admission
 from backend.api.features.chat import continuation as continuation_routes
 from backend.copilot import model as chat_model
 from backend.copilot.active_turns import ConcurrentTurnLimitError
 from backend.copilot.at_reset import cancel_resume_at_reset_in_background
 from backend.copilot.chats import admission as chat_admission
+from backend.copilot.chats import plan
 from backend.copilot.constants import COPILOT_SYSTEM_PREFIX
 from backend.copilot.continuation import KEEP_GOING_NOTE
 from backend.copilot.executor import utils as executor_utils
@@ -62,9 +62,7 @@ def chat(mocker: pytest_mock.MockerFixture):
         "get_writable_chat",
         new=AsyncMock(return_value=_session()),
     )
-    mocks.paywall = mocker.patch.object(
-        admission, "enforce_entitlement", new=AsyncMock()
-    )
+    mocks.paywall = mocker.patch.object(plan, "enforce_entitlement", new=AsyncMock())
     mocks.codex_access = mocker.patch.object(
         continuation_routes, "enforce_codex_access_http", new=AsyncMock()
     )

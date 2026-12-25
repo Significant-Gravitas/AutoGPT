@@ -1,11 +1,8 @@
-"""Starting a chat: who may start one with which expert and connection, and
-making it."""
+"""Starting a chat: who may start one with which expert, connection and
+approval mode, and making it."""
 
 import asyncio
 
-from fastapi import HTTPException
-
-from backend.api.features.chat.admission import admit_chat_turn
 from backend.api.features.experts import experts_db, team_experts
 from backend.api.features.experts.models import Expert
 from backend.copilot.chats.models import (
@@ -15,9 +12,14 @@ from backend.copilot.chats.models import (
     OutgoingMessage,
     StartedChat,
 )
+from backend.copilot.chats.plan import admit_chat_turn, require_chatgpt_plan
+from backend.copilot.chats.refusals import ChatNotMade, ChatRefusal
 from backend.copilot.chats.send import send_message
+from backend.copilot.chats.sessions import in_scope
 from backend.copilot.config import CopilotLlmAuthProvider
+from backend.copilot.gate.policy import DEFAULT_MODE, strictest_mode
 from backend.copilot.model import (
+    AutopilotMode,
     ChatSession,
     SessionIdConflictError,
     create_chat_session,
@@ -28,25 +30,47 @@ from backend.copilot.transports import (
     get_chat_transports,
     is_deployment_chat_available,
 )
-from backend.integrations.codex.access import enforce_codex_access_http
+from backend.util.exceptions import NewChatUnavailableError
 
 
 async def start_chat(
     caller: ChatCaller, new: NewChat, first_message: OutgoingMessage
 ) -> StartedChat:
-    """Start a cloud chat, as the web chat's create does, and send it its
-    first message, as the web chat's send does, in the workspace the chat was
-    made in: a private expert's chat is made in its expert's."""
-    route = await prepare_new_chat(caller, new.expert_id, new.route)
+    """Start a cloud chat on the user's default connection, as the web
+    chat's create does, and send it its first message, as the web chat's
+    send does.
+
+    A first message the chat refuses leaves the chat made: the refusal names
+    it in ``details["chat_id"]``, and a retry with the same ``new.chat_id``
+    adopts it and sends the message again.
+    """
+    route = await prepare_new_chat(
+        caller, new.expert_id, None, autopilot_mode=new.autopilot_mode
+    )
     chat = await create_cloud_chat(caller, new, route)
-    sender = caller.model_copy(
+    try:
+        outcome = await send_message(
+            _first_sender(caller, chat), chat.session_id, first_message
+        )
+    except ChatRefusal as refusal:
+        refusal.details["chat_id"] = chat.session_id
+        raise
+    return StartedChat(chat=chat, outcome=outcome)
+
+
+def _first_sender(caller: ChatCaller, chat: ChatSession) -> ChatCaller:
+    """Who sends the new chat its first message. An outside app's caller,
+    as it is: its chat is in the workspace its credential acts in. AutoGPT's
+    own caller, from the workspace the chat was made in: a private expert's
+    chat is made in its expert's."""
+    if caller.client is not None:
+        return caller
+    return caller.model_copy(
         update={
             "organization_id": chat.organization_id or caller.organization_id,
             "team_id": chat.team_id,
         }
     )
-    outcome = await send_message(sender, chat.session_id, first_message)
-    return StartedChat(chat=chat, outcome=outcome)
 
 
 async def prepare_new_chat(
@@ -55,6 +79,7 @@ async def prepare_new_chat(
     route: ChatRoute | None,
     *,
     builder: bool = False,
+    autopilot_mode: AutopilotMode | None = None,
 ) -> ChatRoute:
     """Check a new chat may be made, and resolve the connection it runs on.
 
@@ -62,8 +87,10 @@ async def prepare_new_chat(
     looked up side by side. Both lookups end before either is acted on, and
     the expert's failures come first: a failed lookup, then a missing or
     archived expert (404, or 409 saying why when the id is a team's expert),
-    then the connection's error. The plan of the organization the chat will
-    run in then admits it.
+    then the connection's error. An outside app starts chats only with
+    experts of the workspace its credential acts in, and its *autopilot_mode*
+    is held to the mode the chat would start on without it. The plan of the
+    organization the chat will run in then admits it.
     """
     user_id = caller.user_id
     expert, resolved = await asyncio.gather(
@@ -82,10 +109,14 @@ async def prepare_new_chat(
             else None
         )
         if refusal is not None:
-            raise HTTPException(status_code=409, detail=refusal)
-        raise HTTPException(status_code=404, detail="Expert not found")
+            raise ChatRefusal("expert_not_available", 409, refusal)
+        raise ChatRefusal("expert_not_found", 404, "Expert not found")
+    if caller.client is not None and expert is not None:
+        await _refuse_an_expert_of_another_workspace(caller, expert)
     if isinstance(resolved, BaseException):
         raise resolved
+    if caller.client is not None and autopilot_mode is not None:
+        _refuse_a_looser_mode(autopilot_mode, expert)
     # A private expert's chat runs in the organization the expert was hired
     # into, so that one's plan decides, as for every message after it,
     # whichever organization the request names.
@@ -99,14 +130,44 @@ async def prepare_new_chat(
     return resolved
 
 
+async def _refuse_an_expert_of_another_workspace(
+    caller: ChatCaller, expert: Expert
+) -> None:
+    """An expert's chat is made, and runs, in its expert's organization and
+    team, on their plan, memory, files and logins. So an outside app starts
+    one only with an expert of the workspace its credential acts in, checked
+    as a chat of that workspace is (``sessions.in_scope``). Any other expert
+    is answered as one that doesn't exist."""
+    if not await in_scope(
+        caller.user_id, caller, expert.organization_id, expert.team_id, "execute"
+    ):
+        raise ChatRefusal("expert_not_found", 404, "Expert not found")
+
+
+def _refuse_a_looser_mode(requested: AutopilotMode, expert: Expert | None) -> None:
+    """An outside app may start a chat in the mode it would start on anyway,
+    the expert's own default or the platform's, or in a stricter one; never
+    in a looser one. Only the person changes a mode, in AutoGPT."""
+    default = (expert.autopilot_mode if expert is not None else None) or DEFAULT_MODE
+    if strictest_mode(requested, default) != requested:
+        raise ChatRefusal(
+            "mode_looser_than_default",
+            403,
+            f"The chat would start in {default}; an outside app can't start it "
+            f"in the looser {requested}.",
+        )
+
+
 async def create_cloud_chat(
     caller: ChatCaller, new: NewChat, route: ChatRoute
 ) -> ChatSession:
-    """Make the chat: a plain one, or one scoped to the user's expert.
+    """Make the chat on *route*: a plain one, or one scoped to the user's
+    expert, marked with the outside app the caller acts through, if any.
 
     ``new.chat_id`` makes the create idempotent: a retry after a lost
     response adopts the chat the first attempt committed (409 if the id is
-    someone else's or scoped to another expert).
+    someone else's, scoped to another expert, or made by another kind of
+    caller: another app's connection, or AutoGPT's own app).
     """
     try:
         if new.chat_id:
@@ -120,6 +181,7 @@ async def create_cloud_chat(
                 llm_credential_id=route.credential_id,
                 expert_id=new.expert_id,
                 autopilot_mode=new.autopilot_mode,
+                client=caller.client,
             )
         return await create_chat_session(
             caller.user_id,
@@ -130,16 +192,20 @@ async def create_cloud_chat(
             llm_credential_id=route.credential_id,
             expert_id=new.expert_id,
             autopilot_mode=new.autopilot_mode,
+            client=caller.client,
         )
     except SessionIdConflictError as e:
-        raise HTTPException(status_code=409, detail="Session id already in use") from e
+        raise ChatRefusal("chat_id_in_use", 409, "Session id already in use") from e
     except experts_db.ExpertNotFoundError as e:
-        raise HTTPException(status_code=404, detail="Expert not found") from e
+        raise ChatRefusal("expert_not_found", 404, "Expert not found") from e
     except experts_db.ExpertPrivateTenancyNotFoundError as e:
-        raise HTTPException(
-            status_code=503,
-            detail="Your expert workspace is still being set up. Try again shortly.",
+        raise ChatRefusal(
+            "temporarily_unavailable",
+            503,
+            "Your expert workspace is still being set up. Try again shortly.",
         ) from e
+    except NewChatUnavailableError as e:
+        raise ChatNotMade(str(e)) from e
 
 
 async def resolve_chat_route(
@@ -149,17 +215,17 @@ async def resolve_chat_route(
     else the user's default. A builder chat runs on the platform only."""
     chosen = route or ChatRoute()
     if chosen.auth_provider == "codex":
-        await enforce_codex_access_http(user_id)
+        await require_chatgpt_plan(user_id)
     if builder:
         if chosen.auth_provider != "platform" or chosen.credential_id is not None:
-            raise HTTPException(
-                status_code=422,
-                detail=f"{chosen.auth_provider}_builder_session_unsupported",
+            raise ChatRefusal(
+                "invalid_request",
+                422,
+                f"{chosen.auth_provider}_builder_session_unsupported",
             )
         if not is_deployment_chat_available():
-            raise HTTPException(
-                status_code=503,
-                detail="chat_transport_not_configured",
+            raise ChatRefusal(
+                "connection_not_available", 503, "chat_transport_not_configured"
             )
         return ChatRoute()
 
@@ -176,14 +242,10 @@ async def resolve_chat_route(
             credential_id=default_route.credential_id,
         )
     if any(transport.available for transport in transports):
-        raise HTTPException(
-            status_code=409,
-            detail="chat_transport_selection_required",
+        raise ChatRefusal(
+            "connection_choice_needed", 409, "chat_transport_selection_required"
         )
-    raise HTTPException(
-        status_code=503,
-        detail="chat_transport_not_configured",
-    )
+    raise ChatRefusal("connection_not_available", 503, "chat_transport_not_configured")
 
 
 def _picked_route(
@@ -192,14 +254,10 @@ def _picked_route(
     auth_provider: CopilotLlmAuthProvider = route.auth_provider
     credential_id = route.credential_id
     if auth_provider == "platform" and credential_id is not None:
-        raise HTTPException(
-            status_code=422,
-            detail="codex_credential_not_allowed",
-        )
+        raise ChatRefusal("invalid_request", 422, "codex_credential_not_allowed")
     if auth_provider != "platform" and credential_id is None:
-        raise HTTPException(
-            status_code=422,
-            detail=f"{auth_provider}_credential_required",
+        raise ChatRefusal(
+            "invalid_request", 422, f"{auth_provider}_credential_required"
         )
     selected_route = next(
         (
@@ -213,13 +271,13 @@ def _picked_route(
     )
     if selected_route is None:
         if auth_provider != "platform":
-            raise HTTPException(
-                status_code=404,
-                detail=f"{auth_provider}_credential_not_found",
+            raise ChatRefusal(
+                "connection_not_available",
+                404,
+                f"{auth_provider}_credential_not_found",
             )
-        raise HTTPException(
-            status_code=503,
-            detail="chat_transport_not_configured",
+        raise ChatRefusal(
+            "connection_not_available", 503, "chat_transport_not_configured"
         )
     return route
 

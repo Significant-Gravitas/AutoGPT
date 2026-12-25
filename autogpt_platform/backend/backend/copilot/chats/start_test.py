@@ -14,7 +14,7 @@ import pytest_mock
 from fastapi import HTTPException
 
 from backend.api.features.experts import experts_db, team_experts
-from backend.copilot.chats import start
+from backend.copilot.chats import plan, start
 from backend.copilot.chats.models import (
     ChatCaller,
     ChatRoute,
@@ -22,10 +22,13 @@ from backend.copilot.chats.models import (
     OutgoingMessage,
     SendOutcome,
 )
+from backend.copilot.chats.refusals import ChatRefusal
 from backend.copilot.model import ChatSession, SessionIdConflictError
 
 USER_ID = "user-1"
-CALLER = ChatCaller(user_id=USER_ID, organization_id="org-1", team_id="team-1")
+CHAT_ID = "5a0e8d2c-7b41-4c3e-9f6a-1d2b3c4e5f60"
+TAKEN_CHAT_ID = "9c3d1b7e-6a52-4e08-8f1b-2a3c4d5e6f70"
+CALLER = ChatCaller.web(USER_ID, "org-1", "team-1")
 FIRST = OutgoingMessage(message="Plan my week")
 STARTED = SendOutcome(
     delivery="started",
@@ -78,7 +81,7 @@ class _World:
         )
         self.plan = mocker.patch.object(start, "admit_chat_turn", new=AsyncMock())
         self.codex_plan = mocker.patch.object(
-            start, "enforce_codex_access_http", new=AsyncMock()
+            plan, "enforce_codex_access_http", new=AsyncMock()
         )
         self.create = mocker.patch.object(
             start,
@@ -122,6 +125,7 @@ async def test_a_chat_is_made_where_the_caller_works_and_sent_its_first_message(
         llm_credential_id=None,
         expert_id="expert-1",
         autopilot_mode="ask_first",
+        client=None,
     )
     world.adopt.assert_not_awaited()
     world.expert.assert_awaited_once_with(USER_ID, "expert-1")
@@ -153,12 +157,7 @@ async def test_the_first_message_goes_to_the_workspace_the_chat_was_made_in(
     started = await start.start_chat(caller, NewChat(expert_id="expert-1"), FIRST)
 
     world.send.assert_awaited_once_with(
-        ChatCaller(
-            user_id=USER_ID,
-            organization_id="expert-org",
-            team_id="expert-team",
-            impersonated=True,
-        ),
+        ChatCaller.web(USER_ID, "expert-org", "expert-team", impersonated=True),
         started.chat.session_id,
         FIRST,
     )
@@ -201,19 +200,21 @@ async def test_a_chat_on_the_users_default_connection_bills_there(
 
 
 async def test_a_picked_connection_needs_its_plan(world: _World) -> None:
+    """``start_chat`` runs on the user's default connection; the web chat's
+    create picks one through the same ``prepare_new_chat``."""
     world.transports.return_value = [_transport("codex", "cred-codex", default=False)]
     world.codex_plan.side_effect = HTTPException(status_code=402, detail="plan")
 
-    with pytest.raises(HTTPException) as refused:
-        await start.start_chat(
+    with pytest.raises(ChatRefusal) as refused:
+        await start.prepare_new_chat(
             CALLER,
-            NewChat(route=ChatRoute(auth_provider="codex", credential_id="cred-codex")),
-            FIRST,
+            None,
+            ChatRoute(auth_provider="codex", credential_id="cred-codex"),
         )
 
-    assert refused.value.status_code == 402
-    world.create.assert_not_awaited()
-    world.send.assert_not_awaited()
+    assert (refused.value.status_code, refused.value.code) == (402, "plan_required")
+    world.transports.assert_not_awaited()
+    world.plan.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -261,7 +262,7 @@ async def test_a_chat_id_someone_else_holds_is_refused_and_nothing_is_sent(
     world.adopt.side_effect = SessionIdConflictError("taken")
 
     with pytest.raises(HTTPException) as refused:
-        await start.start_chat(CALLER, NewChat(chat_id="chat-taken"), FIRST)
+        await start.start_chat(CALLER, NewChat(chat_id=TAKEN_CHAT_ID), FIRST)
 
     assert (refused.value.status_code, refused.value.detail) == (
         409,
@@ -273,12 +274,13 @@ async def test_a_chat_id_someone_else_holds_is_refused_and_nothing_is_sent(
 async def test_a_first_message_the_chat_refuses_leaves_the_chat_for_a_retry(
     world: _World,
 ) -> None:
-    """The chat stays made: a retry with the same chat id adopts it and sends
-    the message again."""
-    world.send.side_effect = HTTPException(status_code=429, detail="limit")
+    """The chat stays made, and the refusal names it: a retry with the same
+    chat id adopts it and sends the message again."""
+    world.send.side_effect = ChatRefusal("too_many_running", 429, "limit")
 
-    with pytest.raises(HTTPException) as refused:
-        await start.start_chat(CALLER, NewChat(chat_id="chat-1"), FIRST)
+    with pytest.raises(ChatRefusal) as refused:
+        await start.start_chat(CALLER, NewChat(chat_id=CHAT_ID), FIRST)
 
     assert refused.value.status_code == 429
+    assert refused.value.details == {"chat_id": CHAT_ID}
     world.adopt.assert_awaited_once()

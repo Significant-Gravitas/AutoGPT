@@ -2,16 +2,12 @@
 
 from typing import Any
 
-from fastapi import HTTPException
-
 from backend.api.features.onboarding_dump.interview import typed_message_accepted
 from backend.copilot.chats.models import ChatCaller, OutgoingMessage, SendOutcome
+from backend.copilot.chats.refusals import ChatRefusal
 from backend.copilot.model import ChatSessionInfo
 from backend.copilot.onboarding_interview import InterviewTurnPlan
-from backend.copilot.pending_message_helpers import (
-    SomeoneElsesTurnError,
-    queue_pending_for_http,
-)
+from backend.copilot.pending_message_helpers import queue_pending_for_http
 from backend.copilot.permissions import CopilotPermissions
 
 
@@ -80,6 +76,9 @@ class SendAttempt:
                 folder_ids=self.request.folder_ids,
                 expert_id=self.session.expert_id,
                 client_message_id=self.client_message_id,
+                # An outside app's stamp; a message sent in AutoGPT queues
+                # with none.
+                metadata=self.message_metadata if self.caller.client else None,
                 # Queued, the message is in the interview all the same.
                 on_queued=(
                     (lambda: typed_message_accepted(user_id))
@@ -87,11 +86,11 @@ class SendAttempt:
                     else None
                 ),
             )
-        except SomeoneElsesTurnError:
-            # Also a 409, but the message mustn't start a turn as those below do.
-            raise
-        except HTTPException as exc:
-            if exc.status_code != 409:
+        except ChatRefusal as refusal:
+            # The turn ended before the message joined it: the message starts
+            # the next one. Any other refusal, someone else's running turn
+            # among them, is the send's answer.
+            if refusal.code != "send_again":
                 raise
             return False
         return True

@@ -151,6 +151,8 @@ def _can_show_card(session: ChatSession) -> bool:
         # A row from before ``origin`` existed has None; those are web chats.
         and metadata.origin != "automation"
         and metadata.delegated_by_session_id is None
+        # An outside app's chat is read in the app, which shows no card.
+        and metadata.client is None
     )
 
 

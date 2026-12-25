@@ -187,7 +187,7 @@ class TestExecutorSetup:
         with (
             patch("backend.copilot.sdk.service.get_shim_manager", return_value=manager),
             patch(
-                "backend.copilot.sdk.service.is_feature_enabled",
+                "backend.copilot.tools.local_pc_reach.is_feature_enabled",
                 new_callable=AsyncMock,
                 return_value=True,
             ),
@@ -228,7 +228,7 @@ class TestExecutorSetup:
         )
         with (
             patch(
-                "backend.copilot.sdk.service.is_feature_enabled",
+                "backend.copilot.tools.local_pc_reach.is_feature_enabled",
                 new_callable=AsyncMock,
                 return_value=False,
             ),
@@ -269,7 +269,7 @@ class TestExecutorSetup:
         with (
             patch.object(shim, "kill", new_callable=AsyncMock) as kill,
             patch(
-                "backend.copilot.sdk.service.is_feature_enabled",
+                "backend.copilot.tools.local_pc_reach.is_feature_enabled",
                 new_callable=AsyncMock,
                 return_value=True,
             ),
@@ -342,7 +342,7 @@ class TestExecutorSetup:
         with (
             patch.object(shim, "kill", new_callable=AsyncMock),
             patch(
-                "backend.copilot.sdk.service.is_feature_enabled",
+                "backend.copilot.tools.local_pc_reach.is_feature_enabled",
                 new_callable=AsyncMock,
                 return_value=True,
             ),
@@ -382,7 +382,7 @@ class TestExecutorSetup:
         manager.get_hello_async = AsyncMock(return_value=None)
         with (
             patch(
-                "backend.copilot.sdk.service.is_feature_enabled",
+                "backend.copilot.tools.local_pc_reach.is_feature_enabled",
                 new_callable=AsyncMock,
                 return_value=True,
             ),
@@ -432,7 +432,7 @@ class TestExecutorSetup:
 
         with (
             patch(
-                "backend.copilot.sdk.service.is_feature_enabled",
+                "backend.copilot.tools.local_pc_reach.is_feature_enabled",
                 new_callable=AsyncMock,
                 return_value=True,
             ),
@@ -467,6 +467,68 @@ class TestExecutorSetup:
         )
         mismatched.kill.assert_awaited_once()
         restore.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_mismatched_data_channel_is_closed_when_the_computer_is_not_found(
+        self,
+    ):
+        """The channel bound to another computer or folder is closed before
+        the chat's computer is looked up, so one the relay can't find leaves
+        no such channel open."""
+        chat_config = MagicMock(
+            local_pc_executor_oauth_client_id="autogpt-local-executor",
+        )
+        mismatched = SimpleNamespace(kill=AsyncMock())
+        manager = MagicMock()
+        manager.get_hello_async = AsyncMock(
+            return_value=SimpleNamespace(
+                machine_id="different-machine",
+                allowed_root="/different-root",
+            )
+        )
+        manager.get_or_create_shim_for_session = AsyncMock(return_value=mismatched)
+        with (
+            patch(
+                "backend.copilot.tools.local_pc_reach.is_feature_enabled",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "backend.copilot.sdk.service.get_shim_manager",
+                return_value=manager,
+            ),
+            patch(
+                "backend.copilot.sdk.service.get_machine_presence",
+                new_callable=AsyncMock,
+                side_effect=ConnectionError("relay unreachable"),
+            ),
+        ):
+            result = await _setup_local_pc_executor(
+                "session-1", "user-1", chat_config, self._local_target()
+            )
+
+        assert result is None
+        mismatched.kill.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_flag_that_cannot_be_read_is_raised_before_any_setup(self):
+        """The flag is read before the setup's own failures are caught: an
+        error reading it is raised to the turn, not logged as a failed shim
+        connection."""
+        with (
+            patch(
+                "backend.copilot.tools.local_pc_reach.is_feature_enabled",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("flags unreadable"),
+            ),
+            patch("backend.copilot.sdk.service.get_shim_manager") as get_manager,
+        ):
+            with pytest.raises(RuntimeError, match="flags unreadable"):
+                await _setup_local_pc_executor(
+                    "session-1", "user-1", MagicMock(), self._local_target()
+                )
+
+        get_manager.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_turn_detach_finishes_when_caller_is_cancelled(self):

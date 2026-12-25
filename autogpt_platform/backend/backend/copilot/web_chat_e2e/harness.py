@@ -12,6 +12,7 @@ running until a scenario ends it the way the executor does.
 
 import asyncio
 import gc
+import inspect
 import json
 import sys
 import uuid
@@ -29,12 +30,15 @@ from prisma.enums import SubscriptionTier
 from pydantic import BaseModel
 
 from backend.api.features.experts import experts_db
-from backend.api.features.orgs.db import create_org
+from backend.api.features.orgs.db import create_org, get_user_default_team
 from backend.api.rest_api import app
 from backend.copilot import participants_db, rate_limit, stream_registry
+from backend.copilot.chat_client import ChatClient
+from backend.copilot.chats.models import ChatCaller
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import (
     ChatMessage,
+    LocalExecutionTargetMetadata,
     append_and_save_message,
     create_chat_session,
     invalidate_session_cache,
@@ -51,6 +55,7 @@ from backend.data.user import get_or_create_user
 from backend.util.background import _background_tasks
 from backend.util.settings import BehaveAs, Settings
 
+from .computer import connected_computer, register_local_pc_app
 from .records import UNRECORDED_HEADERS, recorded
 from .transport import StreamingASGITransport, opens_a_turn, read_frames
 from .turns import TurnTap
@@ -124,6 +129,10 @@ class World:
         self._templates: list[str] = []
         self._experts: list[str] = []
         self._orgs: list[str] = []
+        # The computer each Local PC chat works on, and the Local PC app when
+        # the scenario registered it.
+        self._computers: dict[str, str] = {}
+        self._local_pc_app: str | None = None
         self.chats: set[str] = set()
         # Settings an operator sets: payment on the platform's model, and the
         # environment's per-flag overrides.
@@ -332,6 +341,58 @@ class World:
         )
         self.chats.add(made.session_id)
         return self.name(made.session_id, f"<{label}>")
+
+    async def chat_on_local_pc(self, owner: Account, label: str) -> str:
+        """A Local PC chat of ``owner``'s, working in a folder on their
+        computer, made in the data layer: picking the folder takes the
+        desktop app."""
+        machine_id = self.name(f"machine-{uuid.uuid4().hex[:12]}", "<computer>")
+        made = await create_chat_session(
+            owner.user_id,
+            dry_run=False,
+            execution_target=LocalExecutionTargetMetadata(
+                machine_id=machine_id,
+                directory_ref=self.name(str(uuid.uuid4()), "<folder>"),
+                allowed_root="/home/you/work",
+                root_fingerprint="0" * 64,
+                root_grant="folder-grant",
+            ),
+        )
+        self.chats.add(made.session_id)
+        self._computers[made.session_id] = machine_id
+        await self._name_workspace(owner, made.session_id)
+        return self.name(made.session_id, f"<{label}>")
+
+    @asynccontextmanager
+    async def computer(self, owner: Account, chat_id: str) -> AsyncIterator[None]:
+        """The computer ``owner``'s Local PC chat works on, connected as the
+        desktop app connects it for as long as the block runs, then gone."""
+        if self._local_pc_app is None:
+            self._local_pc_app = await register_local_pc_app()
+        async with connected_computer(app, owner.user_id, self._computers[chat_id]):
+            yield
+
+    async def outside(
+        self,
+        account: Account,
+        client: ChatClient,
+        workspace: Workspace | None = None,
+    ) -> ChatCaller:
+        """``account`` acting through the outside app ``client``, in
+        ``workspace``'s team or their own: the caller an MCP tool or API
+        route builds from the app's credential."""
+        if workspace is not None:
+            return ChatCaller.app(
+                account.user_id, workspace.org_id, workspace.team_id, client
+            )
+        org_id, team_id = await get_user_default_team(account.user_id)
+        assert org_id is not None, account
+        return ChatCaller.app(account.user_id, org_id, team_id, client)
+
+    async def handed_turns(self) -> list[dict[str, Any]]:
+        """The turns handed to the executor for the scenario's chats since
+        the last look."""
+        return await self._turns.taken(self.chats)
 
     async def _name_workspace(self, owner: Account, chat_id: str) -> None:
         """Name the organization and team the chat was made in after its
@@ -550,7 +611,8 @@ class World:
             )
 
     async def _stop_listeners(self) -> None:
-        """Stop every stream listener still reading when the scenario ends.
+        """Stop the stream listeners of the scenario's chats still reading
+        when it ends.
 
         The chat stream route stops its turn's listener when the stream's
         generator closes. A browser that leaves only drops that generator, and
@@ -559,16 +621,16 @@ class World:
         session's event loop closes and cuts it off mid-command, which leaves
         the loop's Redis client open and fails the session's last test.
         Collecting closes the dropped generators, as a running app eventually
-        does. Every listener still reading after that is cancelled, including
-        one an earlier test in the session left behind: the sweep runs last,
-        and nothing that runs after a scenario ends is waiting on one. A cancel
-        that doesn't land is sent again; a listener still reading after
-        ``SETTLE_SECONDS`` fails the scenario."""
+        does. Every listener of the scenario's chats still reading after that
+        is cancelled; another test's listeners are left to that test, so the
+        sweep holds wherever it runs in its shard. A cancel that doesn't land
+        is sent again; a listener still reading after ``SETTLE_SECONDS`` fails
+        the scenario."""
         gc.collect()
         for _ in range(3):
             await asyncio.sleep(0)  # let the closes the collection scheduled run
         deadline = asyncio.get_running_loop().time() + SETTLE_SECONDS
-        while listeners := _running_listeners():
+        while listeners := _running_listeners(self.chats):
             if asyncio.get_running_loop().time() > deadline:
                 raise AssertionError(
                     f"{len(listeners)} stream listener(s) still reading after "
@@ -600,19 +662,48 @@ class World:
         await prisma.models.Organization.prisma().delete_many(
             where={"id": {"in": self._orgs}}
         )
+        # Only a Local PC app this scenario registered; its tokens went with
+        # their accounts.
+        if self._local_pc_app is not None:
+            await prisma.models.OAuthApplication.prisma().delete_many(
+                where={"id": self._local_pc_app}
+            )
 
 
-def _running_listeners() -> list[asyncio.Task[Any]]:
-    """Every task reading a chat's stream for a subscriber, whether or not the
-    registry still lists it. An unsubscribe takes the listener out of the
-    registry before it cancels it, so one whose cancel didn't land reads on
-    unlisted."""
+def _running_listeners(chats: set[str]) -> list[asyncio.Task[Any]]:
+    """Every task reading the stream of one of *chats* for a subscriber,
+    whether or not the registry still lists it. An unsubscribe takes the
+    listener out of the registry before it cancels it, so one whose cancel
+    didn't land reads on unlisted."""
     listener = stream_registry._without_child_spans.__code__
     return [
         task
         for task in asyncio.all_tasks()
-        if not task.done() and getattr(task.get_coro(), "cr_code", None) is listener
+        if not task.done()
+        and getattr(task.get_coro(), "cr_code", None) is listener
+        and _listened_chat(task) in chats
     ]
+
+
+def _listened_chat(task: asyncio.Task[Any]) -> str:
+    """The chat a listener task reads: the ``session_id`` its inner
+    ``_stream_listener`` was called with. A listener that keeps none there
+    fails the scenario: the registry's listener has changed shape, and the
+    scenario's own listeners would be left reading."""
+    outer = task.get_coro()
+    inner = (
+        inspect.getcoroutinelocals(outer).get("listener")
+        if inspect.iscoroutine(outer)
+        else None
+    )
+    chat = (
+        inspect.getcoroutinelocals(inner).get("session_id")
+        if inspect.iscoroutine(inner)
+        else None
+    )
+    if chat is None:
+        raise AssertionError(f"A stream listener keeps no chat id: {task!r}")
+    return chat
 
 
 def _restore_overrides(overrides: dict[Any, Any]) -> None:

@@ -1,12 +1,10 @@
 """Finding a user's chat, and whether they may still send to it."""
 
-from fastapi import HTTPException
-
 from backend.api.features.experts import experts_db
 from backend.copilot.chats.models import ChatScope
+from backend.copilot.chats.refusals import ChatNotFound, ChatRefusal
 from backend.copilot.model import ChatSessionInfo, get_chat_session_metadata
 from backend.data.tenancy import ResourceAccess, has_live_resource_access
-from backend.util.exceptions import NotFoundError
 
 
 async def get_owned_chat(
@@ -25,16 +23,19 @@ async def get_owned_chat(
 
     Metadata only: a caller that needs the messages loads them with
     ``get_chat_session``, so an ownership check skips a multi-KB cache read.
-    Raises :class:`NotFoundError` for a missing chat, for another user's, and
-    for one outside *scope*.
+    Raises :class:`~backend.copilot.chats.refusals.ChatNotFound`, a
+    ``NotFoundError``, for a missing chat, for another user's, and for one
+    outside *scope*.
     """
     session = await get_chat_session_metadata(
         session_id, user_id, participants=participants
     )
     if not session:
-        raise NotFoundError(f"Session {session_id} not found.")
-    if scope is not None and not await _in_scope(session, user_id, scope, access):
-        raise NotFoundError(f"Session {session_id} not found.")
+        raise ChatNotFound(f"Session {session_id} not found.")
+    if scope is not None and not await in_scope(
+        user_id, scope, session.organization_id, session.team_id, access
+    ):
+        raise ChatNotFound(f"Session {session_id} not found.")
     return session
 
 
@@ -60,24 +61,29 @@ async def get_writable_chat(
     return session
 
 
-async def _in_scope(
-    session: ChatSessionInfo, user_id: str, scope: ChatScope, access: ResourceAccess
+async def in_scope(
+    user_id: str,
+    scope: ChatScope,
+    organization_id: str | None,
+    team_id: str | None,
+    access: ResourceAccess,
 ) -> bool:
-    """Whether the chat is in the workspace *scope* names, and *user_id* may
-    still take *access* in the chat's own."""
-    if session.organization_id != scope.organization_id:
+    """Whether the workspace of a chat or an expert, *organization_id* and
+    *team_id*, is in the one *scope* names, and *user_id* may still take
+    *access* in it."""
+    if organization_id != scope.organization_id:
         return False
-    if scope.team_id is not None and session.team_id != scope.team_id:
+    if scope.team_id is not None and team_id != scope.team_id:
         return False
     return await has_live_resource_access(
-        user_id, scope.organization_id, session.team_id, access
+        user_id, scope.organization_id, team_id, access
     )
 
 
 def _refuse_archived(session: ChatSessionInfo) -> None:
     """A reset expert's archived chat cannot be continued."""
     if session.archived_at is not None:
-        raise NotFoundError(f"Session {session.session_id} not found.")
+        raise ChatNotFound(f"Session {session.session_id} not found.")
 
 
 async def _refuse_unwritable_expert(session: ChatSessionInfo, user_id: str) -> None:
@@ -91,4 +97,4 @@ async def _refuse_unwritable_expert(session: ChatSessionInfo, user_id: str) -> N
     if session.expert_id is None:
         return
     if not await experts_db.owns_active_expert(user_id, session.expert_id):
-        raise HTTPException(status_code=404, detail="Expert not found")
+        raise ChatRefusal("expert_not_found", 404, "Expert not found")

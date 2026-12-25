@@ -266,6 +266,7 @@ from ..tools.local_pc_machine import (
     get_machine_presence,
     restore_machine_session,
 )
+from ..tools.local_pc_reach import find_chat_channel, local_pc_is_on
 from ..tools.local_pc_shim import LocalPCShim, get_shim_manager
 from ..tools.sandbox import WORKSPACE_PREFIX, make_session_path
 from ..tools.seen_capabilities import build_seen_capabilities_notice
@@ -5022,14 +5023,13 @@ async def _setup_local_pc_executor(
 
     Raises MachineRootGrantRefusedError when the machine is connected and
     refuses the chat's folder grant, which no reconnect fixes.
+
+    The flag and the data channel are read as ``local_pc_reach`` reads them
+    for an outside app's message to the chat.
     """
     if not user_id:
         return None
-    local_pc_enabled = await is_feature_enabled(
-        Flag.LOCAL_PC_EXECUTOR,
-        user_id or "anonymous",
-        default=False,
-    )
+    local_pc_enabled = await local_pc_is_on(user_id)
     if local_pc_enabled:
         # Where RESTORE_SESSION asked the computer to attach this chat: a setup
         # that fails after that detaches it again, as the end of a turn does.
@@ -5037,17 +5037,15 @@ async def _setup_local_pc_executor(
         refused_grant: MachineRootGrantRefusedError | None = None
         try:
             manager = get_shim_manager()
-            hello = await manager.get_hello_async(session_id)
-            if hello is not None and (
-                hello.machine_id != execution_target.machine_id
-                or hello.allowed_root != execution_target.allowed_root
-            ):
+            channel = await find_chat_channel(
+                session_id, execution_target, manager=manager
+            )
+            if channel.stale:
                 mismatched = await manager.get_or_create_shim_for_session(
                     session_id, timeout=1.0
                 )
                 await mismatched.kill()
-                hello = None
-            if hello is None:
+            if channel.hello is None:
                 presence = await get_machine_presence(
                     user_id,
                     chat_config.local_pc_executor_oauth_client_id,
