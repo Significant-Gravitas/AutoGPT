@@ -272,6 +272,7 @@ async def test_by_default_only_the_tuned_judge_runs(capture, judges, mocker):
     declared = ChatConfig.model_fields["gate_shadow_arms"]
     rates = declared.get_default(call_default_factory=True)
     mocker.patch(f"{_ARMS}.rates", return_value=rates)
+    mocker.patch.object(shadow_arms.config, "gate_shadow_sample_rate", 1.0)
 
     shadow_arms.launch("user-1", _READ, dict(_EVENT))
     await _settled()
