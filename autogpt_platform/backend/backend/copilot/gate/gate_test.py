@@ -488,7 +488,7 @@ async def test_a_rejection_makes_the_tool_ask_for_the_rest_of_the_chat(
         patch(f"{_GATE}.review_store.consume", AsyncMock(return_value=True)),
         patch(f"{_GATE}.chat_rules.set_ask", set_ask),
     ):
-        # An argument named as the shell's is makes it no shell command.
+        # No shell command, though its argument is named like one's.
         decision = await check_action(
             "delete_folder", {"command": "f"}, "u", _session()
         )

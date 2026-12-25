@@ -75,7 +75,7 @@ async def test_the_very_same_text_asks_unjudged(judges: _Judges):
         reason="You declined this command earlier in this chat. Approve it if you've "
         "changed your mind.",
         code="declined_same",
-        command=key_of(_WIPE),
+        command_key=key_of(_WIPE),
         at=_NOW,
         held_for=_WHY,
     )
@@ -108,7 +108,7 @@ async def test_the_one_jev_is_surest_of_is_quoted(judges: _Judges):
         reason="This looks like another way to do what you declined earlier in this "
         f"chat: {_WIPE}",
         code="declined_alike",
-        command=key_of(_OTHER_WAY),
+        command_key=key_of(_OTHER_WAY),
         at=_NOW,
         held_for=_WHY,
         variant=True,
@@ -221,7 +221,7 @@ async def test_a_command_whose_files_are_not_all_read_asks_no_judge(
     assert found == Repeat(
         reason=reason,
         code="declined_unchecked",
-        command=key_of("bash a.sh"),
+        command_key=key_of("bash a.sh"),
         at=_NOW,
         held_for=reason,
     )

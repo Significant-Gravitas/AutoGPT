@@ -365,7 +365,10 @@ async def test_a_card_about_the_rules_leaves_no_reason_to_compare_by(chat: Chat)
 async def test_one_that_cannot_be_read_asks_by_its_text_and_holds_nothing_else(
     rejected: Chat, answer: ReviewStatus, command: str, why: str
 ):
-    """Until it is answered again."""
+    """Until it is answered again. This one had been approved in between."""
+    for earlier in (ReviewStatus.APPROVED, ReviewStatus.REJECTED):
+        assert await rejected.run(SHIP)
+        await rejected.answer(earlier)
     [kept] = [h for key, h in rejected.redis.hashes.items() if ":declined:" in key]
     kept[declined.key_of(SHIP)] = kept["accepted:x"] = "not what was stored"
     assert await rejected.run("ls") is None

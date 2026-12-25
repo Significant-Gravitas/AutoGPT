@@ -47,8 +47,8 @@ class Repeat(BaseModel):
     reason: str
     # ``reason`` as a fixed code, for the shadow gate's events.
     code: Literal["declined_same", "declined_alike", "declined_unchecked"]
-    # The command's own key.
-    command: str
+    # The command's own (``key_of``).
+    command_key: str
     # When it was compared, by the clock that rejections are kept by.
     at: datetime
     # What the rejected one was held for.
@@ -125,7 +125,7 @@ async def approve(session_id: str, user_id: str, card: PendingHumanReviewModel) 
         return
     try:
         key = _key(session_id, user_id)
-        await _put(key, _ACCEPTED + again.command, again.at.isoformat())
+        await _put(key, _ACCEPTED + again.command_key, again.at.isoformat())
     except Exception:
         # It asks once more than it has to.
         logger.warning(
@@ -181,17 +181,20 @@ async def _remember(
     key, field = _key(session_id, user_id), key_of(command)
     try:
         # Encrypted, as a held call's arguments are: a command can hold a credential.
-        await _put(key, field, JSONCryptor().encrypt(declined.model_dump(mode="json")))
+        stored = JSONCryptor().encrypt(declined.model_dump(mode="json"))
+        await _put(key, field, stored, takes_back=_ACCEPTED + field)
     except Exception:
         logger.warning(
             f"Gate could not keep a declined command of {session_id}", exc_info=True
         )
 
 
-async def _put(key: str, field: str, value: str) -> None:
+async def _put(key: str, field: str, value: str, takes_back: str | None = None) -> None:
     redis = await get_redis_async()
     async with redis.pipeline(transaction=True) as pipe:
         pipe.hset(key, field, value)
+        if takes_back is not None:
+            pipe.hdel(key, takes_back)
         pipe.expire(key, _TTL_SECONDS)
         await pipe.execute()
 

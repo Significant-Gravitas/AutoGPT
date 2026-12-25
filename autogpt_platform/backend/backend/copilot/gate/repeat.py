@@ -78,7 +78,7 @@ async def of_declined(
     supervisor is shown them, and the files it runs."""
     own_key = declined.key_of(command)
     # The time before they are read: one that is rejected meanwhile was rejected since.
-    asks = partial(Repeat, command=own_key, at=datetime.now(UTC))
+    asks = partial(Repeat, command_key=own_key, at=datetime.now(UTC))
     try:
         answers = await declined.in_chat(session_id, user_id)
     except Exception:

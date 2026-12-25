@@ -221,7 +221,7 @@ async def check_action(
 ) -> Decision:
     """``subject_of`` resolves what the call acts on; it runs only once no
     approval answers the call, so an approved call is never re-derived.
-    ``context_of`` reads the files the call runs, for the supervisor only.
+    ``context_of`` reads the files the call runs, for the judges only.
     ``args_bound``: the tool already resolved ``args``, which a held call keeps
     so its replay does not resolve them again.
 
@@ -425,7 +425,7 @@ async def rule_on(
     rule = hit.rule if hit else None
     if rule == "ask" and is_shell(rule_key):
         # Only a rejection from before it was kept by its command, which held them all.
-        # The last of those expires 90 days after POLICY_VERSION 4; then this can go.
+        # A rule lasts 90 days, so this can go from April 2027.
         rule = "judge"
     if hit and rule in ("ask", "unreadable"):
         return Ruling(run=False, reason=hit.reason, reason_kind="rule", by="rule")

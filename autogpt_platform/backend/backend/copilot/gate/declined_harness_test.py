@@ -231,6 +231,9 @@ class _Transaction:
     def hsetnx(self, key: str, field: str, value: str) -> None:
         self.redis.hashes.setdefault(key, {}).setdefault(field, value)
 
+    def hdel(self, key: str, field: str) -> None:
+        self.redis.hashes[key].pop(field, None)
+
     def expire(self, key: str, ttl: int) -> None:
         self.key = key
         self.redis.expire_in[key] = ttl
