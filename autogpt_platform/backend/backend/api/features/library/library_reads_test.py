@@ -167,6 +167,7 @@ async def test_a_failed_role_read_leaves_can_delete_unchecked_not_the_read_faile
             agentGraphVersion=2,
             organizationId="org-1",
             teamId=team_id,
+            isArchived=False,
             AgentGraph=SimpleNamespace(id="g1"),
         )
 
