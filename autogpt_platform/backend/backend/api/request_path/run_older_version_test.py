@@ -9,16 +9,17 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 import pytest_asyncio
-from prisma.enums import OrgMemberStatus, OwnerType
+from prisma.enums import APIKeyPermission, OrgMemberStatus, OwnerType
 from pydantic import BaseModel
 from pytest_mock import MockerFixture
 
 from backend.api.features.graphs.run_access import runs_as_an_owner
 from backend.api.features.library import db as library_db
 from backend.api.features.schedules import routes as schedule_routes
-from backend.api.request_path.conftest import Account, Accounts
+from backend.api.request_path.conftest import USER_HEADER, Account, Accounts
 from backend.blocks.time_blocks import GetCurrentTimeBlock
 from backend.data import graph as graph_db
+from backend.data.auth.api_key import create_api_key
 from backend.data.db import prisma
 from backend.data.execution import GraphExecutionEntry
 from backend.data.includes import AGENT_GRAPH_INCLUDE
@@ -28,7 +29,8 @@ from backend.executor.scheduler import GraphExecutionJobInfo
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-WAYS = ["run", "schedule"]
+IN_THE_APP = ["run", "schedule"]
+WAYS = [*IN_THE_APP, "external API"]
 
 
 class Scene(BaseModel):
@@ -125,11 +127,11 @@ async def test_each_version_of_a_teams_workflow_is_its_members_to_run(
         answer = await _start(api, way, graph_id, version, headers)
         assert answer.status_code == 200, answer.text
 
-    handed = started.runs if way == "run" else started.schedules
+    handed = started.schedules if way == "schedule" else started.runs
     assert handed == [(graph_id, version, scene.team_id)] * 2
 
 
-@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("way", IN_THE_APP)
 @pytest.mark.parametrize(
     "who",
     ["not in the team", "from another space", "suspended in the team"],
@@ -179,7 +181,7 @@ async def test_an_older_version_in_a_personal_space_still_runs(
     answer = await _start(api, way, graph_id, 1, maker.headers())
 
     assert answer.status_code == 200, answer.text
-    handed = started.runs if way == "run" else started.schedules
+    handed = started.schedules if way == "schedule" else started.runs
     assert handed == [(graph_id, 1, maker.team_id)]
 
 
@@ -197,6 +199,52 @@ async def test_a_workflow_the_team_removed_from_its_library_isnt_run(
 
     assert answer.status_code == 404, answer.text
     assert started == Started()
+
+
+@pytest.mark.parametrize("whose", ["suspended since", "for the organization"])
+async def test_nobody_elses_key_runs_an_older_version(
+    api: httpx.AsyncClient, scene: Scene, started: Started, whose: str
+) -> None:
+    """A teammate's from before they were suspended, and a colleague's who isn't in the
+    team."""
+    graph_id = await _two_versions(api, scene.maker, scene.org_id, scene.team_id)
+    suspended = whose == "suspended since"
+    _, plaintext = await create_api_key(
+        name="Theirs",
+        user_id=(scene.teammate if suspended else scene.colleague).user_id,
+        permissions=[APIKeyPermission.EXECUTE_GRAPH],
+        organization_id=scene.org_id,
+        team_id_restriction=scene.team_id if suspended else None,
+    )
+    if suspended:
+        await prisma.teammember.update_many(
+            where={"teamId": scene.team_id, "userId": scene.teammate.user_id},
+            data={"status": OrgMemberStatus.SUSPENDED},
+        )
+
+    answer = await _run_with_a_key(api, plaintext, graph_id, 1)
+
+    assert answer.status_code in (401, 403, 404), answer.text
+    assert started == Started()
+
+
+@pytest.mark.parametrize("version", [1, 2])
+async def test_a_key_from_before_organizations_runs_each_version(
+    api: httpx.AsyncClient, scene: Scene, started: Started, version: int
+) -> None:
+    """It names no organization, and acts in its owner's own space."""
+    maker = scene.maker
+    graph_id = await _two_versions(api, maker, maker.org_id, maker.team_id)
+    _, plaintext = await create_api_key(
+        name="An old key",
+        user_id=maker.user_id,
+        permissions=[APIKeyPermission.EXECUTE_GRAPH],
+    )
+
+    answer = await _run_with_a_key(api, plaintext, graph_id, version)
+
+    assert answer.status_code == 200, answer.text
+    assert started.runs == [(graph_id, version, maker.team_id)]
 
 
 async def test_who_is_one_of_its_owners(
@@ -258,6 +306,16 @@ def _clock(name: str) -> dict[str, Any]:
     )
 
 
+async def _run_with_a_key(
+    api: httpx.AsyncClient, plaintext: str, graph_id: str, version: int
+) -> httpx.Response:
+    return await api.post(
+        f"/external-api/v1/graphs/{graph_id}/execute/{version}",
+        json={"node_input": {}},
+        headers={"X-API-Key": plaintext},
+    )
+
+
 async def _start(
     api: httpx.AsyncClient,
     way: str,
@@ -265,6 +323,15 @@ async def _start(
     version: int,
     headers: dict[str, str],
 ) -> httpx.Response:
+    if way == "external API":
+        _, plaintext = await create_api_key(
+            name="A key for one team",
+            user_id=headers[USER_HEADER],
+            permissions=[APIKeyPermission.EXECUTE_GRAPH],
+            organization_id=headers["X-Org-Id"],
+            team_id_restriction=headers["X-Team-Id"],
+        )
+        return await _run_with_a_key(api, plaintext, graph_id, version)
     if way == "run":
         return await api.post(
             f"/api/graphs/{graph_id}/execute/{version}",
