@@ -830,12 +830,8 @@ async def update_graph_settings(
     if not library_agent:
         raise HTTPException(404, f"Workflow #{graph_id} not found in user's library")
 
-    updated_agent = await library_db.update_library_agent(
-        library_agent_id=library_agent.id,
-        user_id=user_id,
-        settings=settings,
-        organization_id=ctx.org_id,
-        team_id_restriction=target_team_id,
+    updated_agent = await library_db.save_graph_settings(
+        library_agent, user_id, settings
     )
 
     return GraphSettings.model_validate(updated_agent.settings)

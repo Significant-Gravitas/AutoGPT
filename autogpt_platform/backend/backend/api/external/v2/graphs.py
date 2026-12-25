@@ -427,13 +427,8 @@ async def update_graph_settings(
     library_agent = await _library_agent_in_tenant(
         graph_id, auth, f"Workflow #{graph_id}"
     )
-    organization_id, team_id = pinned_scope(auth)
-    updated_agent = await library_db.update_library_agent(
-        user_id=auth.user_id,
-        library_agent_id=library_agent.id,
-        settings=settings.to_internal(),
-        organization_id=organization_id,
-        team_id_restriction=team_id,
+    updated_agent = await library_db.save_graph_settings(
+        library_agent, auth.user_id, settings.to_internal()
     )
 
     return GraphSettings(

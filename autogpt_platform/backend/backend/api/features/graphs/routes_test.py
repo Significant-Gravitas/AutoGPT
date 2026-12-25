@@ -876,21 +876,20 @@ def test_update_graph_settings_scopes_the_write_to_the_caller(
     mocker: pytest_mock.MockFixture,
     test_user_id: str,
 ) -> None:
+    entry = Mock(id="lib-1")
     mocker.patch(
         "backend.api.features.graphs.routes.library_db.get_library_agent_by_graph_id",
-        AsyncMock(return_value=Mock(id="lib-1")),
+        AsyncMock(return_value=entry),
     )
-    update = mocker.patch(
-        "backend.api.features.graphs.routes.library_db.update_library_agent",
+    save = mocker.patch(
+        "backend.api.features.graphs.routes.library_db.save_graph_settings",
         AsyncMock(return_value=Mock(settings={})),
     )
 
     response = client.patch("/graphs/graph-1/settings", json={})
 
     assert response.status_code == 200
-    kwargs = update.await_args.kwargs
-    assert kwargs["library_agent_id"] == "lib-1"
-    assert kwargs["user_id"] == test_user_id
+    assert save.await_args.args[:2] == (entry, test_user_id)
 
 
 def test_execute_graph_refuses_a_zero_balance(

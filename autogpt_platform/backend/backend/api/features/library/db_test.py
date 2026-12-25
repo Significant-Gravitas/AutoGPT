@@ -107,7 +107,7 @@ async def test_list_presets_filters_exact_expert_scope(mocker, expert_id):
 @pytest.mark.asyncio
 async def test_get_library_agent_id_by_graph_id_uses_exact_scope(mocker):
     row = MagicMock(id="library-team-b")
-    client = MagicMock(find_first=AsyncMock(return_value=row))
+    client = MagicMock(find_many=AsyncMock(return_value=[row]))
     mocker.patch("prisma.models.LibraryAgent.prisma", return_value=client)
 
     result = await db.get_library_agent_id_by_graph_id(
@@ -115,14 +115,15 @@ async def test_get_library_agent_id_by_graph_id_uses_exact_scope(mocker):
     )
 
     assert result == "library-team-b"
-    client.find_first.assert_awaited_once_with(
+    client.find_many.assert_awaited_once_with(
         where={
             "agentGraphId": "graph-1",
             "OR": [{"userId": "user-1"}, {"userId": None}],
             "organizationId": "org-1",
             "teamId": "team-b",
             "isDeleted": False,
-        }
+        },
+        order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
 
 
@@ -133,6 +134,8 @@ async def test_library_agent_refs_keep_same_graph_in_each_scope(mocker):
             return_value=[
                 SimpleNamespace(
                     id="library-a",
+                    userId="user-1",
+                    isArchived=False,
                     agentGraphId="graph-1",
                     agentGraphVersion=1,
                     name="Team A",
@@ -143,6 +146,8 @@ async def test_library_agent_refs_keep_same_graph_in_each_scope(mocker):
                 ),
                 SimpleNamespace(
                     id="library-b",
+                    userId="user-1",
+                    isArchived=False,
                     agentGraphId="graph-1",
                     agentGraphVersion=1,
                     name="Team B",
@@ -947,13 +952,13 @@ async def test_add_agent_to_library_not_found(mocker):
 @pytest.mark.asyncio
 async def test_get_library_agent_by_graph_id_excludes_archived(mocker):
     mock_library_agent = mocker.patch("prisma.models.LibraryAgent.prisma")
-    mock_library_agent.return_value.find_first = mocker.AsyncMock(return_value=None)
+    mock_library_agent.return_value.find_many = mocker.AsyncMock(return_value=[])
 
     result = await db.get_library_agent_by_graph_id("test-user", "agent1", 7)
 
     assert result is None
-    mock_library_agent.return_value.find_first.assert_called_once()
-    where = mock_library_agent.return_value.find_first.call_args.kwargs["where"]
+    mock_library_agent.return_value.find_many.assert_called_once()
+    where = mock_library_agent.return_value.find_many.call_args.kwargs["where"]
     assert where == {
         "agentGraphId": "agent1",
         "userId": "test-user",
@@ -966,7 +971,7 @@ async def test_get_library_agent_by_graph_id_excludes_archived(mocker):
 @pytest.mark.asyncio
 async def test_get_library_agent_by_graph_id_can_include_archived(mocker):
     mock_library_agent = mocker.patch("prisma.models.LibraryAgent.prisma")
-    mock_library_agent.return_value.find_first = mocker.AsyncMock(return_value=None)
+    mock_library_agent.return_value.find_many = mocker.AsyncMock(return_value=[])
 
     result = await db.get_library_agent_by_graph_id(
         "test-user",
@@ -976,8 +981,8 @@ async def test_get_library_agent_by_graph_id_can_include_archived(mocker):
     )
 
     assert result is None
-    mock_library_agent.return_value.find_first.assert_called_once()
-    where = mock_library_agent.return_value.find_first.call_args.kwargs["where"]
+    mock_library_agent.return_value.find_many.assert_called_once()
+    where = mock_library_agent.return_value.find_many.call_args.kwargs["where"]
     assert where == {
         "agentGraphId": "agent1",
         "userId": "test-user",
@@ -989,7 +994,7 @@ async def test_get_library_agent_by_graph_id_can_include_archived(mocker):
 @pytest.mark.asyncio
 async def test_get_library_agent_by_graph_id_can_require_exact_org_home_scope(mocker):
     mock_library_agent = mocker.patch("prisma.models.LibraryAgent.prisma")
-    mock_library_agent.return_value.find_first = mocker.AsyncMock(return_value=None)
+    mock_library_agent.return_value.find_many = mocker.AsyncMock(return_value=[])
     get_team_ids = mocker.patch.object(
         db, "get_user_team_ids", new=AsyncMock(return_value=["team-a", "team-b"])
     )
@@ -1004,7 +1009,7 @@ async def test_get_library_agent_by_graph_id_can_require_exact_org_home_scope(mo
 
     assert result is None
     get_team_ids.assert_not_awaited()
-    where = mock_library_agent.return_value.find_first.await_args.kwargs["where"]
+    where = mock_library_agent.return_value.find_many.await_args.kwargs["where"]
     assert where == {
         "agentGraphId": "agent1",
         "organizationId": "org-1",
@@ -1286,8 +1291,9 @@ async def test_get_library_agent_by_graph_id_resolves_granted_source_row(mocker)
         teamId="owner-team",
     )
     library_client = mocker.patch("prisma.models.LibraryAgent.prisma")
+    library_client.return_value.find_many = AsyncMock(return_value=[])
     library_client.return_value.find_first = AsyncMock(
-        side_effect=[None, granted_agent, granted_agent]
+        side_effect=[granted_agent, granted_agent]
     )
     grant = MagicMock(
         organizationId="org-1",
@@ -1336,7 +1342,7 @@ async def test_get_library_agent_by_graph_id_resolves_granted_source_row(mocker)
         where={"id": "agent1", "organizationId": "org-1", "version": 7},
         order={"version": "desc"},
     )
-    assert library_client.return_value.find_first.await_args_list[1].kwargs[
+    assert library_client.return_value.find_first.await_args_list[0].kwargs[
         "where"
     ] == {
         "agentGraphId": "agent1",
@@ -1357,12 +1363,38 @@ async def test_get_library_agent_by_graph_id_resolves_granted_source_row(mocker)
 
 
 @pytest.mark.asyncio
+async def test_a_teammates_entry_is_left_out_through_a_grant_too(mocker):
+    library_client = mocker.patch("prisma.models.LibraryAgent.prisma")
+    library_client.return_value.find_many = AsyncMock(return_value=[])
+    grant = MagicMock(organizationId="org-1", followLatest=False, agentGraphVersion=7)
+    mocker.patch.object(db, "resolve_graph_grants", AsyncMock(return_value=[grant]))
+    graph_client = mocker.patch("prisma.models.AgentGraph.prisma")
+    graph_client.return_value.find_first = AsyncMock(
+        return_value=MagicMock(version=7, userId="teammate", organizationId="org-1")
+    )
+
+    result = await db.get_library_agent_by_graph_id(
+        "viewer-user",
+        "agent1",
+        7,
+        organization_id="org-1",
+        team_id_restriction="viewer-team",
+        exact_scope=True,
+        include_granted=True,
+        leave_out_teammates=True,
+    )
+
+    assert result is None
+    library_client.return_value.find_first.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_get_library_agent_by_graph_id_conceals_ungranted_source_row(mocker):
     mocker.patch.object(
         db, "get_user_team_ids", new=AsyncMock(return_value=["viewer-team"])
     )
     library_client = mocker.patch("prisma.models.LibraryAgent.prisma")
-    library_client.return_value.find_first = AsyncMock(return_value=None)
+    library_client.return_value.find_many = AsyncMock(return_value=[])
     resolve_grants = mocker.patch.object(
         db, "resolve_graph_grants", new=AsyncMock(return_value=[])
     )
@@ -1378,7 +1410,8 @@ async def test_get_library_agent_by_graph_id_conceals_ungranted_source_row(mocke
 
     assert result is None
     resolve_grants.assert_awaited_once()
-    assert library_client.return_value.find_first.await_count == 1
+    library_client.return_value.find_many.assert_awaited_once()
+    library_client.return_value.find_first.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1449,6 +1482,7 @@ async def test_update_graph_in_library_allows_archived_library_agent(mocker):
         organization_id=None,
         team_id_restriction=None,
         exact_scope=True,
+        owner_of_version=1,
     )
     # The entry goes with the version, into the personal org a pre-org
     # workflow's new version is saved in.
