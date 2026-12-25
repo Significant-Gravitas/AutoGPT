@@ -802,16 +802,16 @@ class TestTheUserGoesOnInTheThread:
         assert isinstance(told, SubSessionStatusResponse), told
         assert told.status == "completed", told
         named = [file.name for file in told.sub_workspace_files or []]
-        # Without a list, only a write says where its file is.
-        assert named == ([name] if listed or name == "report.md" else [])
+        # What can't be looked up isn't named: the file can be gone by now.
+        assert named == ([name] if listed else [])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("tool", ["delegate_to_expert", "get_sub_session_result"])
     @pytest.mark.parametrize("went_on", [False, True])
-    async def test_its_files_are_named_when_they_cannot_be_listed(
+    async def test_no_files_are_named_when_they_cannot_be_listed(
         self, went_on, tool, roster, mock_turn, mock_sessions, monkeypatch
     ):
-        """The writes in the saved rows name them, those of the task's part only."""
+        """A file its call once wrote can be gone, and the user's are not told at all."""
         parent, thread = await _delegate(mock_sessions)
         rows = [
             *_written("report.md"),
@@ -841,7 +841,7 @@ class TestTheUserGoesOnInTheThread:
 
         assert isinstance(waited, SubSessionStatusResponse), waited
         assert (waited.status, waited.response) == ("completed", "It is in the report")
-        assert [f.name for f in waited.sub_workspace_files or []] == ["report.md"]
+        assert not waited.sub_workspace_files
         assert "private" not in waited.model_dump_json().lower()
 
     @pytest.mark.asyncio
