@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator, Awaitable
+from contextlib import AsyncExitStack
 from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
@@ -131,6 +132,10 @@ async def _seed(driver: AutoGPTFalkorDriver, group_id: str, foreign: str) -> Non
     )
 
 
+async def _delete_graph(driver: AutoGPTFalkorDriver) -> None:
+    await cast(Awaitable[None], driver._get_graph(None).delete())
+
+
 @pytest_asyncio.fixture(loop_scope="function")
 async def expert_scopes(
     scope_graph: tuple[AutoGPTFalkorDriver, MemoryScope],
@@ -145,15 +150,15 @@ async def expert_scopes(
     ]
     groups = [account.group_id, *(scope.group_id for scope in scopes)]
     assert len(set(groups)) == 3
-    drivers = [open_driver(scope) for scope in scopes]
-    try:
-        for i, opened in enumerate([driver, *drivers]):
-            await _seed(opened, groups[i], foreign=groups[i - 1])
+    await _seed(driver, account.group_id, foreign=groups[-1])
+    # Each graph is deleted and each driver closed even if another one fails to.
+    async with AsyncExitStack() as cleanup:
+        for i, scope in enumerate(scopes):
+            opened = open_driver(scope)
+            cleanup.push_async_callback(opened.close)
+            cleanup.push_async_callback(_delete_graph, opened)
+            await _seed(opened, scope.group_id, foreign=groups[i])
         yield scopes
-    finally:
-        for opened in drivers:
-            await cast(Awaitable[None], opened._get_graph(None).delete())
-            await opened.close()
 
 
 @pytest.mark.integration
