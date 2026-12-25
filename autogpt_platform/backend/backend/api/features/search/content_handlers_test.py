@@ -154,12 +154,9 @@ async def test_store_agent_handler_get_stats(mocker):
     """Test StoreAgentHandler returns correct stats."""
     handler = StoreAgentHandler()
 
-    mock_approved = [{"count": 50}]
-    mock_embedded = [{"count": 30}]
-
     with patch(
         "backend.api.features.search.content_handlers.query_raw_with_schema",
-        side_effect=[mock_approved, mock_embedded],
+        return_value=[{"total": 50, "with_embeddings": 30}],
     ):
         stats = await handler.get_stats()
 
@@ -753,14 +750,9 @@ async def test_library_agent_handler_stats():
     """get_stats counts total non-deleted/non-hidden library agents vs.
     those with an embedding row."""
 
-    async def fake_query_raw(sql: str, *args, **kwargs):
-        if "uce" in sql or "UnifiedContentEmbedding" in sql:
-            return [{"count": 4}]
-        return [{"count": 10}]
-
     with patch(
         "backend.api.features.search.content_handlers.query_raw_with_schema",
-        side_effect=fake_query_raw,
+        return_value=[{"total": 10, "with_embeddings": 4}],
     ):
         stats = await LibraryAgentHandler().get_stats()
 

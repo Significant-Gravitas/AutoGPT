@@ -727,7 +727,6 @@ async def cleanup_orphaned_embeddings() -> dict[str, Any]:
     - BLOCK: Removes embeddings for blocks no longer registered
     - DOCUMENTATION: Removes embeddings for deleted doc files
     - LIBRARY_AGENT: Removes embeddings for soft-deleted/hidden library agents
-      (matches the LibraryAgentHandler.get_missing_items filter)
 
     Returns:
         Dict with cleanup statistics per content type
