@@ -412,6 +412,7 @@ async def rule_on(
     rule = hit.rule if hit else None
     if rule == "ask" and is_shell(rule_key):
         # Only a rejection from before it was kept by its command, which held them all.
+        # The last of those expires 90 days after POLICY_VERSION 4; then this can go.
         rule = "judge"
     if hit and rule in ("ask", "unreadable"):
         return Ruling(run=False, reason=hit.reason, reason_kind="rule", by="rule")

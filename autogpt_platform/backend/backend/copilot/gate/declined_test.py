@@ -186,11 +186,16 @@ async def test_only_what_was_rejected_asks_in_every_mode(rejected: Chat, mode):
     assert await _why(rejected, SHIP, mode=mode) == SAME
 
 
+@pytest.mark.parametrize("scope", ["chat", "team"])
 async def test_an_ask_stored_for_the_whole_shell_leaves_it_to_the_supervisor(
-    chat: Chat,
+    chat: Chat, scope: str
 ):
-    """What a rejection stored before it was kept by its command."""
-    await chat_rules.set_ask("session-1", "bash_exec", "user-1", None)
+    """What a rejection stored before it was kept by its command, a wider one too where
+    it took back a wider rule."""
+    if scope == "team":
+        await chat_rules.set_scoped_rule("team", "user-1", None, "bash_exec", "ask")
+    else:
+        await chat_rules.set_ask("session-1", "bash_exec", "user-1", None)
     assert await chat.run("ls") is None
     chat.supervisor.assert_awaited_once()
     assert await _why(chat, SHIP) == WHY
