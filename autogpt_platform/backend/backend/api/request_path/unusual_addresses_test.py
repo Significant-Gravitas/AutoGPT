@@ -1,7 +1,7 @@
-"""A file or folder looked up by an address with ``%00`` in it, a NUL, which
-Postgres can't be asked for. The real app refuses it as the caller's mistake,
-and nothing is changed, whether the person works in their own organization or
-in a company's, on the site or with an API key."""
+"""A file or folder looked up by an id with a NUL in it, ``%00`` in an address or
+``\\u0000`` in a body, which Postgres can't be asked for. The real app refuses
+it as the caller's mistake, and nothing is changed, whether the person works in
+their own organization or in a company's, on the site or with an API key."""
 
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -21,6 +21,7 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 WORKSPACE = "/api/workspace"
 V2_FILES = "/api/v2/files"
+MOVE = f"{WORKSPACE}/folders/files/bulk-move"
 
 
 class Desk(BaseModel):
@@ -109,13 +110,17 @@ async def test_an_address_with_a_nul_is_refused_and_changes_nothing(
             ("GET", f"{WORKSPACE}/files?{name}=x%00", None)
             for name in ("folder_id", "session_id", "expert_id")
         ),
+        ("POST", f"{WORKSPACE}/folders", {"name": "Q3", "parent_id": "x\0"}),
+        ("PATCH", f"{WORKSPACE}/folders/{desk.reports}", {"parent_id": "x\0"}),
+        ("POST", MOVE, {"file_ids": [desk.note], "folder_id": "x\0"}),
+        ("POST", MOVE, {"file_ids": ["x\0"], "folder_id": desk.reports}),
         ("GET", f"{V2_FILES}/{note}", None),
         ("GET", f"{V2_FILES}/{note}/download", None),
         ("DELETE", f"{V2_FILES}/{note}", None),
     ]
 
     answers = {
-        f"{method} {path}": await site.request(
+        f"{method} {path} {body}": await site.request(
             method,
             path,
             headers=desk.key if path.startswith(V2_FILES) else desk.headers,

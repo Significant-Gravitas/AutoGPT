@@ -13,7 +13,7 @@ import fastapi
 from autogpt_libs.auth.dependencies import get_request_context, requires_user
 from autogpt_libs.auth.models import RequestContext
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from backend.api.utils.address_text import AddressText
 from backend.data.db_accessors import LiveResourceAccessRevoked, credit_db
@@ -28,7 +28,7 @@ from backend.data.workspace_folder import (
     delete_folder,
     list_workspace_folders,
 )
-from backend.util.text_limits import MAX_ID_LENGTH, MAX_NAME_LENGTH, IDText
+from backend.util.text_limits import MAX_ID_LENGTH, MAX_NAME_LENGTH
 
 router = fastapi.APIRouter(
     dependencies=[fastapi.Security(requires_user)],
@@ -58,7 +58,9 @@ class WorkspaceFolderCreateRequest(BaseModel):
     icon: str | None = Field(default=None, max_length=MAX_NAME_LENGTH)
     # None = create at the workspace root. Reject "" so it cannot bypass the
     # truthiness-based ownership check (422 instead of a foreign-key error).
-    parent_id: str | None = Field(default=None, min_length=1, max_length=MAX_ID_LENGTH)
+    parent_id: AddressText | None = Field(
+        default=None, min_length=1, max_length=MAX_ID_LENGTH
+    )
 
 
 class WorkspaceFolderUpdateRequest(BaseModel):
@@ -67,14 +69,18 @@ class WorkspaceFolderUpdateRequest(BaseModel):
     # Present-but-null means "move to the root", absent means "leave where it
     # is", which a plain default cannot express — the handler reads
     # ``model_fields_set`` to tell them apart.
-    parent_id: str | None = Field(default=None, min_length=1, max_length=MAX_ID_LENGTH)
+    parent_id: AddressText | None = Field(
+        default=None, min_length=1, max_length=MAX_ID_LENGTH
+    )
 
 
 class BulkMoveFilesRequest(BaseModel):
-    file_ids: list[IDText]
+    file_ids: list[Annotated[AddressText, StringConstraints(max_length=MAX_ID_LENGTH)]]
     # None = move to root. Reject "" so it can't bypass the truthiness-based
     # ownership check and hit a foreign-key error (returns 422 instead).
-    folder_id: str | None = Field(default=None, min_length=1, max_length=MAX_ID_LENGTH)
+    folder_id: AddressText | None = Field(
+        default=None, min_length=1, max_length=MAX_ID_LENGTH
+    )
 
 
 class WorkspaceFolderListResponse(BaseModel):
