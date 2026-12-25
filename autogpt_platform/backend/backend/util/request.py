@@ -60,6 +60,18 @@ class ResponseTooLargeError(ValueError):
         self.limit = limit
 
 
+class ReplyBytes(BaseModel):
+    """What the replies to some requests have come to, and the most they may.
+    A reply that would pass *limit* is refused while it is read."""
+
+    read: int = 0
+    limit: int | None = None
+
+    @property
+    def left(self) -> int | None:
+        return None if self.limit is None else max(self.limit - self.read, 0)
+
+
 # Default User-Agent for all requests
 DEFAULT_USER_AGENT = "AutoGPT-Platform/1.0 (https://github.com/Significant-Gravitas/AutoGPT; info@agpt.co) aiohttp"
 
@@ -996,8 +1008,12 @@ class Requests:
         max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
         sensitive_headers: Iterable[str] = (),
         keep_post_on_same_origin_redirect: bool = False,
+        reply_bytes: ReplyBytes | None = None,
     ):
         self.max_response_bytes = max_response_bytes
+        # Each body read counts toward it, and has what is left of it as its
+        # limit: a retry's reply too, whose caller sees only the last.
+        self.reply_bytes = reply_bytes
         self.keep_post_on_same_origin_redirect = keep_post_on_same_origin_redirect
         # Headers bound to the request's origin under names neither
         # ``SENSITIVE_HEADERS`` nor ``is_credential_header`` knows: a
@@ -1216,9 +1232,7 @@ class Requests:
                     try:
                         response.raise_for_status()
                     except ClientResponseError as e:
-                        body = await _read_body(
-                            response, self.max_response_bytes, max_body_bytes
-                        )
+                        body = await self._read_body(response, max_body_bytes)
                         raise http_status_error(
                             response.status, response.reason, body
                         ) from e
@@ -1233,9 +1247,7 @@ class Requests:
                         return Response(
                             response=response,
                             url=original_url,
-                            body=await _read_body(
-                                response, self.max_response_bytes, max_body_bytes
-                            ),
+                            body=await self._read_body(response, max_body_bytes),
                         )
 
                     return _next_hop(
@@ -1264,10 +1276,17 @@ class Requests:
                 return Response(
                     response=response,
                     url=original_url,
-                    body=await _read_body(
-                        response, self.max_response_bytes, max_body_bytes
-                    ),
+                    body=await self._read_body(response, max_body_bytes),
                 )
+
+    async def _read_body(self, response: ClientResponse, cut_at: int | None) -> bytes:
+        counted, limit = self.reply_bytes, self.max_response_bytes
+        if counted is not None and counted.left is not None:
+            limit = min(limit, counted.left)
+        body = await _read_body(response, limit, cut_at)
+        if counted is not None:
+            counted.read += len(body)
+        return body
 
     async def _checked_url(self, url: str) -> tuple[URL, bool, list[str]]:
         """*url* through the checks each send makes of it: the SSRF checks,

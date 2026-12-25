@@ -768,7 +768,7 @@ class SendDiscordFileBlock(Block):
                 scanned = False
 
                 if file.startswith("data:"):
-                    decoded = decode_data_uri(file)
+                    decoded = decode_data_uri(file, max_bytes=MAX_FILE_SIZE_BYTES)
                     if decoded is None:
                         raise ValueError(
                             "Invalid data URI format. "

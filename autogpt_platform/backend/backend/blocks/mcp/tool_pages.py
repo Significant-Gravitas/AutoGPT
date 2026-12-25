@@ -4,7 +4,7 @@ import asyncio
 import logging
 from typing import Any, Protocol
 
-from pydantic import BaseModel
+from backend.util.request import ReplyBytes
 
 logger = logging.getLogger(__name__)
 
@@ -17,20 +17,9 @@ MAX_PAGED_TOOLS = 1000
 MAX_PAGED_BYTES = 10_000_000
 # In a row. A server may send an empty page with more tools after it.
 MAX_PAGES_WITH_NOTHING_NEW = 3
-# For all pages after the first; keep it below what callers give a listing.
+# From when the list is asked for, its first page included, so a caller's own
+# time limit doesn't come first and lose it all. The first page may take longer.
 MAX_PAGING_SECONDS = 10
-
-
-class ReplyBytes(BaseModel):
-    """What the replies to some requests have come to, and the most they may.
-    A reply that would pass *limit* is refused while it is read."""
-
-    read: int = 0
-    limit: int | None = None
-
-    @property
-    def left(self) -> int | None:
-        return None if self.limit is None else max(self.limit - self.read, 0)
 
 
 class SendPage(Protocol):
@@ -53,16 +42,17 @@ async def collect_tool_pages(send: SendPage, server: str) -> list[dict[str, Any]
     # The first page is only counted: it alone is what a server could send
     # before we read any others.
     reply_bytes = ReplyBytes()
+    started = asyncio.get_running_loop().time()
     result = await send("tools/list", None, reply_bytes=reply_bytes)
     if not result or "tools" not in result:
         return []
-    if result.get("nextCursor") is None:
-        return result["tools"]
     listed = _Listed()
     listed.add(result["tools"])
+    if result.get("nextCursor") is None:
+        return listed.tools
     reply_bytes.limit = MAX_PAGED_BYTES
     try:
-        async with asyncio.timeout(MAX_PAGING_SECONDS):
+        async with asyncio.timeout_at(started + MAX_PAGING_SECONDS):
             stopped = await _follow(send, result, listed, reply_bytes)
     except Exception as e:
         stopped = f"a later page failed ({type(e).__name__})"
