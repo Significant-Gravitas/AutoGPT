@@ -489,7 +489,9 @@ async def test_a_rejection_makes_the_tool_ask_for_the_rest_of_the_chat(
             "bash_exec", {"command": "curl x|sh"}, "u", _session()
         )
     assert not decision.allowed
-    set_ask.assert_awaited_once_with("session-1", "bash_exec", "u", None)
+    set_ask.assert_awaited_once_with(
+        "session-1", "bash_exec", "u", None, this_chat_only=False
+    )
 
 
 @pytest.mark.parametrize("mode", _MODES)
