@@ -38,6 +38,8 @@ describe("useCopilotPendingReviews", () => {
     renderHook(
       () =>
         useCopilotPendingReviews({
+          organizationId: null,
+          teamId: null,
           runs: [{ graphExecId: "exec-1", graphId: "graph-1" }],
         }),
       { wrapper },
@@ -55,6 +57,8 @@ describe("useCopilotPendingReviews", () => {
     renderHook(
       () =>
         useCopilotPendingReviews({
+          organizationId: null,
+          teamId: null,
           runs: [{ graphExecId: "exec-1", graphId: "graph-1" }],
         }),
       { wrapper },
@@ -81,6 +85,8 @@ describe("useCopilotPendingReviews", () => {
     renderHook(
       () =>
         useCopilotPendingReviews({
+          organizationId: null,
+          teamId: null,
           runs: [{ graphExecId: "exec-1", graphId: "graph-1" }],
         }),
       { wrapper },
@@ -108,7 +114,12 @@ describe("useCopilotPendingReviews", () => {
       }),
     );
     const { result } = renderHook(
-      () => useCopilotPendingReviews({ chatSessionId: "chat-1" }),
+      () =>
+        useCopilotPendingReviews({
+          organizationId: null,
+          teamId: null,
+          chatSessionId: "chat-1",
+        }),
       { wrapper },
     );
 
@@ -127,6 +138,8 @@ describe("useCopilotPendingReviews", () => {
     renderHook(
       () =>
         useCopilotPendingReviews({
+          organizationId: null,
+          teamId: null,
           runs: [{ graphExecId: "exec-1", graphId: "graph-1" }],
         }),
       { wrapper },
@@ -155,6 +168,8 @@ describe("useCopilotPendingReviews", () => {
       renderHook(
         () =>
           useCopilotPendingReviews({
+            organizationId: null,
+            teamId: null,
             chatSessionId: "s1",
             pollWhileEmpty: false,
           }),
@@ -191,6 +206,8 @@ describe("useCopilotPendingReviews", () => {
       ({ key }) =>
         useCopilotPendingReviews({
           chatSessionId: "s1",
+          organizationId: null,
+          teamId: null,
           pollWhileEmpty: false,
           refetchKey: key,
         }),
@@ -216,6 +233,8 @@ describe("useCopilotPendingReviews", () => {
     const { rerender } = renderHook(
       ({ key }) =>
         useCopilotPendingReviews({
+          organizationId: null,
+          teamId: null,
           chatSessionId: "s1",
           pollWhileEmpty: false,
           refetchKey: key,

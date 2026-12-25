@@ -8,10 +8,19 @@ import {
   getPaginatedTotalCount,
   unpaginate,
 } from "@/app/api/helpers";
-import { useGetV1ListGraphExecutionsInfinite } from "@/app/api/__generated__/endpoints/graphs/graphs";
-import { useGetV2ListTriggerAgents } from "@/app/api/__generated__/endpoints/library/library";
+import {
+  getGetV1ListGraphExecutionsQueryKey,
+  useGetV1ListGraphExecutionsInfinite,
+} from "@/app/api/__generated__/endpoints/graphs/graphs";
+import {
+  getGetV2ListTriggerAgentsQueryKey,
+  useGetV2ListTriggerAgents,
+} from "@/app/api/__generated__/endpoints/library/library";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
-import { useGetV1ListExecutionSchedulesForAGraph } from "@/app/api/__generated__/endpoints/schedules/schedules";
+import {
+  getGetV1ListExecutionSchedulesForAGraphQueryKey,
+  useGetV1ListExecutionSchedulesForAGraph,
+} from "@/app/api/__generated__/endpoints/schedules/schedules";
 import {
   activeItemParamFor,
   isWebhookPreset,
@@ -27,6 +36,10 @@ import { useSchedulerOutage } from "@/services/schedules/useSchedulerOutage";
 import { useSchedulerQueryOptions } from "@/services/schedules/useSchedulerQueryOptions";
 import { useQueryClient } from "@tanstack/react-query";
 import { parseAsString, useQueryStates } from "nuqs";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 import { useRunsReadAfterReconnect } from "./useRunsReadAfterReconnect";
 
 function parseTab(
@@ -66,6 +79,8 @@ export function useSidebarRunsList({
 }: Args) {
   const graphId = agent.graph_id;
   const libraryAgentID = agent.id;
+  const organizationId = agent.organization_id ?? null;
+  const teamId = agent.team_id ?? null;
   const [{ activeItem, activeTab: activeTabRaw }] = useQueryStates({
     activeItem: parseAsString,
     activeTab: parseAsString,
@@ -78,7 +93,19 @@ export function useSidebarRunsList({
     graphId,
     { page: 1, page_size: 20 },
     {
+      request: getTenantRequestInit(organizationId, teamId),
       query: {
+        // The organization and team come before the page, so a refresh of
+        // this workflow's runs in its organization and team, which names no
+        // page, still matches the list.
+        queryKey: [
+          ...getTeamScopedQueryKey(
+            getGetV1ListGraphExecutionsQueryKey(graphId),
+            organizationId,
+            teamId,
+          ),
+          { page: 1, page_size: 20 },
+        ],
         enabled: !!graphId,
         refetchOnWindowFocus: false,
         getNextPageParam: getPaginationNextPageNumber,
@@ -88,18 +115,34 @@ export function useSidebarRunsList({
 
   const schedulerQueryOptions = useSchedulerQueryOptions();
   const schedulesQuery = useGetV1ListExecutionSchedulesForAGraph(graphId, {
+    request: getTenantRequestInit(organizationId, teamId),
     query: {
+      queryKey: getTeamScopedQueryKey(
+        getGetV1ListExecutionSchedulesForAGraphQueryKey(graphId),
+        organizationId,
+        teamId,
+      ),
       enabled: !!graphId,
       select: okData,
       ...schedulerQueryOptions,
     },
   });
 
-  const presetsQuery = useAgentPresetsQuery(graphId || undefined);
+  const presetsQuery = useAgentPresetsQuery(
+    graphId || undefined,
+    organizationId,
+    teamId,
+  );
 
   const triggerAgentsEnabled = useGetFlag(Flag.GENERIC_TRIGGER_AGENTS);
   const triggerAgentsQuery = useGetV2ListTriggerAgents(libraryAgentID, {
+    request: getTenantRequestInit(organizationId, teamId),
     query: {
+      queryKey: getTeamScopedQueryKey(
+        getGetV2ListTriggerAgentsQueryKey(libraryAgentID),
+        organizationId,
+        teamId,
+      ),
       enabled: triggerAgentsEnabled && !!libraryAgentID,
       select: okData,
       retry: retryUnlessClientError,
@@ -174,6 +217,8 @@ export function useSidebarRunsList({
   // Update query cache when execution events arrive via websocket
   useExecutionEvents({
     graphId: graphId || undefined,
+    organizationId: agent.organization_id ?? null,
+    teamId: agent.team_id ?? null,
     enabled: !!graphId && tabValue === "runs",
     // Refetching the infinite query reloads every loaded page in turn, so a
     // burst of events is folded into one refetch now and one at the end.

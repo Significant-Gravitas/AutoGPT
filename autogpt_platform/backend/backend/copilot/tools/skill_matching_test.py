@@ -54,7 +54,13 @@ def available_skills(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 
 
 def expert_session() -> ChatSession:
-    return ChatSession.new("user-1", dry_run=False, expert_id="expert-a")
+    return ChatSession.new(
+        "user-1",
+        dry_run=False,
+        expert_id="expert-a",
+        organization_id="org-1",
+        team_id="team-1",
+    )
 
 
 @pytest.mark.parametrize(
@@ -85,7 +91,9 @@ async def test_ticket_request_and_paraphrases_match_task_skills(
     assert "invoice-reconciliation" not in notice
     assert "Check the relationship" not in notice
     assert "before acting" in notice
-    available_skills.assert_awaited_once_with("user-1", "expert-a")
+    available_skills.assert_awaited_once_with(
+        "user-1", "expert-a", organization_id="org-1"
+    )
 
 
 @pytest.mark.parametrize("task", ["", "Hello", "What is the weather?", "partner"])

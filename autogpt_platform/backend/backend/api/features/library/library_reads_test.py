@@ -3,14 +3,19 @@ stand-in below answers only once all of them are being awaited."""
 
 import asyncio
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import prisma.models
 import pytest
+from prisma.enums import OwnerType
 
+from backend.api.features.library import _get_many
 from backend.api.features.library import db as library_db
 from backend.api.features.library import model as library_model
+from backend.api.features.library import shared_entries
 from backend.data import graph as graph_db
+from backend.data import ownership
 from backend.util.testing import Rendezvous
 
 USER_ID = "user-1"
@@ -54,30 +59,60 @@ async def test_a_library_page_counts_its_runs_while_its_schedules_are_read() -> 
 
 @pytest.mark.asyncio
 async def test_a_library_page_gives_each_entry_its_workflows_run_count() -> None:
-    row = SimpleNamespace(id="ua1", agentGraphId="g1")
+    row = SimpleNamespace(
+        id="ua1",
+        agentGraphId="g1",
+        agentGraphVersion=2,
+        organizationId="org-1",
+        teamId="team-1",
+    )
     agents = MagicMock()
     agents.find_many = AsyncMock(return_value=[row])
     agents.count = AsyncMock(return_value=1)
-    execution_counts = AsyncMock(return_value={"g1": 7})
+    # Runs count per graph version and scope, so another scope's runs of the
+    # same workflow don't reach this entry.
+    execution_counts = AsyncMock(
+        return_value={("g1", 2, "org-1", "team-1"): 7, ("g1", 2, "org-1", None): 3}
+    )
     entry = library_model.LibraryAgent.model_construct(id="ua1")
     from_db = MagicMock(return_value=entry)
     with (
         patch.object(prisma.models.LibraryAgent, "prisma", return_value=agents),
         patch.object(library_db, "_fetch_schedule_info", AsyncMock(return_value={})),
         patch.object(library_db, "_fetch_execution_counts", execution_counts),
+        patch.object(
+            library_db,
+            "_fetch_matching_store_version_ids",
+            AsyncMock(return_value={("g1", 2): "listing-version-1"}),
+        ),
+        patch.object(
+            shared_entries, "deletable_entries", AsyncMock(return_value={"ua1": True})
+        ),
         patch.object(library_model.LibraryAgent, "from_db", from_db),
     ):
         response = await library_db.list_library_agents(USER_ID)
 
     assert response.agents == [entry]
-    execution_counts.assert_awaited_once_with(USER_ID, ["g1"])
-    from_db.assert_called_once_with(row, execution_count_override=7, schedule_info={})
+    execution_counts.assert_awaited_once_with(USER_ID, [row])
+    from_db.assert_called_once_with(
+        row,
+        execution_count_override=7,
+        schedule_info={},
+        store_listing_version_id="listing-version-1",
+        can_delete=True,
+    )
 
 
 @pytest.mark.asyncio
 async def test_a_library_agents_sub_graphs_and_schedule_are_read_side_by_side() -> None:
     meeting = Rendezvous(2)
-    row = SimpleNamespace(agentGraphId="g1", AgentGraph=SimpleNamespace(id="g1"))
+    row = SimpleNamespace(
+        id="ua1",
+        agentGraphId="g1",
+        organizationId=None,
+        teamId=None,
+        AgentGraph=SimpleNamespace(id="g1"),
+    )
     agents = MagicMock()
     agents.find_first = AsyncMock(return_value=row)
     from_db = MagicMock(return_value="library agent")
@@ -112,3 +147,78 @@ async def test_a_presets_page_and_its_total_are_read_side_by_side() -> None:
         4,
         2,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["listed", "by ids", "one"])
+async def test_a_failed_role_read_leaves_can_delete_unchecked_not_the_read_failed(
+    read: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    def entry(entry_id: str, team_id: str | None) -> SimpleNamespace:
+        return SimpleNamespace(
+            id=entry_id,
+            userId=USER_ID,
+            ownerType=OwnerType.USER,
+            agentGraphId="g1",
+            agentGraphVersion=2,
+            organizationId="org-1",
+            teamId=team_id,
+            AgentGraph=SimpleNamespace(id="g1", version=2),
+        )
+
+    # Only the one in a team needs the person's role there.
+    rows = [entry("mine", None), entry("in-a-team", "team-1")]
+    agents = MagicMock()
+    agents.find_many = AsyncMock(return_value=rows)
+    agents.count = AsyncMock(return_value=2)
+    agents.find_first = AsyncMock(side_effect=rows)
+
+    def from_db(
+        row: SimpleNamespace, can_delete: bool | None, **_: object
+    ) -> library_model.LibraryAgent:
+        return library_model.LibraryAgent.model_construct(
+            id=row.id, can_delete=can_delete
+        )
+
+    with (
+        patch.object(prisma.models.LibraryAgent, "prisma", return_value=agents),
+        patch.object(library_db, "_fetch_schedule_info", AsyncMock(return_value={})),
+        patch.object(_get_many, "_fetch_schedule_info", AsyncMock(return_value={})),
+        patch.object(library_db, "_fetch_execution_counts", AsyncMock(return_value={})),
+        patch.object(_get_many, "_fetch_execution_counts", AsyncMock(return_value={})),
+        patch.object(library_db, "attach_latest_runs", AsyncMock()),
+        patch.object(_get_many, "attach_latest_runs", AsyncMock()),
+        patch.object(
+            library_db, "_fetch_matching_store_version_ids", AsyncMock(return_value={})
+        ),
+        patch.object(library_db, "_fetch_store_listing", AsyncMock(return_value=None)),
+        patch.object(_get_many, "_fetch_store_listing", AsyncMock(return_value=None)),
+        patch.object(graph_db, "get_sub_graphs", AsyncMock(return_value=[])),
+        patch.object(graph_db, "graph_model_reusing_sub_graph_models"),
+        patch.object(
+            _get_many,
+            "_AgentDetails",
+            lambda **details: SimpleNamespace(**details),
+        ),
+        patch.object(library_model.LibraryAgent, "from_db", from_db),
+        patch.object(
+            ownership, "deletable_places", AsyncMock(side_effect=RuntimeError("db"))
+        ),
+    ):
+        if read == "listed":
+            found = (await library_db.list_library_agents(USER_ID)).agents
+        elif read == "by ids":
+            found = await _get_many.get_library_agents_by_ids(
+                ["mine", "in-a-team"], USER_ID
+            )
+        else:
+            found = [
+                (await library_db._get_checked_library_agent(row, USER_ID))({})
+                for row in cast(list[prisma.models.LibraryAgent], rows)
+            ]
+
+    assert [(agent.id, agent.can_delete) for agent in found] == [
+        ("mine", True),
+        ("in-a-team", None),
+    ]
+    assert "Could not check whether user" in caplog.text

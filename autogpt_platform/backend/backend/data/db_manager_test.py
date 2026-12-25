@@ -28,7 +28,11 @@ from backend.copilot.model import ChatSessionSaveFields
 from backend.util.json import to_dict
 from backend.util.service import EXPOSED_FLAG
 
-from .db_manager import DatabaseManager, DatabaseManagerAsyncClient
+from .db_manager import (
+    DatabaseManager,
+    DatabaseManagerAsyncClient,
+    DatabaseManagerClient,
+)
 from .dream_pass_models import (
     DreamPassApplied,
     DreamPassOperations,
@@ -89,6 +93,17 @@ def test_the_copilot_finds_a_parked_runs_card_chat_over_the_rpc() -> None:
 def test_add_store_agent_rpc_request_schema_is_constructible() -> None:
     manager = DatabaseManager()
     manager._create_fastapi_endpoint(manager.add_store_agent_to_library)
+
+
+def test_shared_memory_access_is_registered_on_rpc_clients() -> None:
+    for method in (
+        "get_shared_memory_org_access",
+        "list_shared_memory_team_access",
+        "get_shared_memory_hold_buffer",
+    ):
+        assert method in DatabaseManager.__dict__
+        assert method in DatabaseManagerClient.__dict__
+        assert method in DatabaseManagerAsyncClient.__dict__
 
 
 def test_every_exposed_method_has_a_constructible_rpc_schema() -> None:

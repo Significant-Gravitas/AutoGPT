@@ -6,11 +6,13 @@ the test user owns; the route must serve exactly its committed frames.
 
 import json
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import fastapi
 import pytest
+from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from httpx import ASGITransport, AsyncClient
 
@@ -36,14 +38,38 @@ app.include_router(chat_routes.router)
 @pytest.fixture(autouse=True)
 def auth(mock_jwt_user):
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    # The request comes from the chat's workspace, as the chat page sends it.
+    app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
     yield
     app.dependency_overrides.clear()
 
 
 @pytest.fixture(autouse=True)
-def chat(test_user_id, monkeypatch):
-    """The stored session's chat row, still open; a test archives it."""
+def reader_keeps_access(mocker, chat_access_holds, chat_lookups_read_routes):
+    """Each read re-checks live, against the membership tables, that the
+    reader may still see the chat in its workspace; that access holds here."""
+
+    @asynccontextmanager
+    async def held(*_args, **_kwargs):
+        yield
+
+    @asynccontextmanager
+    async def granted(*_args, **_kwargs):
+        yield True
+
+    mocker.patch("backend.api.live_auth.live_resource_permission_barrier", granted)
+    mocker.patch.object(
+        chat_routes, "has_live_resource_access", AsyncMock(return_value=True)
+    )
+    mocker.patch.object(chat_routes, "_live_chat_session_action", held)
+
+
+@pytest.fixture(autouse=True)
+def chat(mock_jwt_user, test_user_id, monkeypatch):
+    """The stored session's chat row, still open; a test archives it. It lives
+    in the workspace the requests come from."""
     now = datetime.now(UTC)
+    context = mock_jwt_user["get_request_context"]()
     chat = ChatSessionInfo(
         session_id="resume",
         user_id=test_user_id,
@@ -51,6 +77,8 @@ def chat(test_user_id, monkeypatch):
         started_at=now,
         updated_at=now,
         metadata=ChatSessionMetadata(),
+        organization_id=context.org_id,
+        team_id=context.team_id,
     )
     monkeypatch.setattr(
         chat_routes, "get_chat_session_metadata", AsyncMock(return_value=chat)

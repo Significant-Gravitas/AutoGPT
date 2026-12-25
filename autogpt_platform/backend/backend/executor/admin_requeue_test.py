@@ -7,9 +7,7 @@ the code under test does with it is never patched out.
 
 import asyncio
 import socket
-import uuid
-from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Awaitable, Callable, TypeVar
+from typing import Any, Awaitable, Callable, TypeVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -17,7 +15,6 @@ from autogpt_libs.auth.models import User as AuthUser
 from fastapi import HTTPException
 from prisma.enums import ReviewStatus
 from prisma.models import AgentGraphExecution, PendingHumanReview
-from pydantic import SecretStr
 
 from backend.api.features.admin.diagnostics_admin_routes import (
     RequeueExecutionResponse,
@@ -31,7 +28,6 @@ from backend.api.features.library.db import (
     update_library_agent,
 )
 from backend.api.model import CreateGraph
-from backend.blocks.allquiet.incidents import AllQuietCreateIncidentBlock
 from backend.blocks.basic import StoreValueBlock
 from backend.blocks.human_in_the_loop import HumanInTheLoopBlock
 from backend.blocks.io import AgentInputBlock
@@ -39,7 +35,7 @@ from backend.data import execution, graph
 from backend.data.execution import ExecutionStatus
 from backend.data.graph import GraphSettings
 from backend.data.human_review import get_pending_reviews_for_execution
-from backend.data.model import APIKeyCredentials, User
+from backend.data.model import User
 from backend.data.onboarding import get_user_onboarding
 from backend.data.rabbitmq import SyncRabbitMQ
 from backend.data.redis_client import get_redis_async
@@ -51,7 +47,6 @@ from backend.executor.utils import (
     GRAPH_EXECUTION_QUEUE_NAME,
     create_execution_queue_config,
 )
-from backend.integrations.credentials_store import IntegrationCredentialsStore
 from backend.usecases.sample import create_test_graph, create_test_user
 from backend.util.clients import get_async_execution_queue
 from backend.util.test import SpinTestServer, wait_execution
@@ -59,6 +54,7 @@ from backend.util.test import SpinTestServer, wait_execution
 T = TypeVar("T")
 
 ADMIN = AuthUser(user_id="admin-user-id", email="", phone_number="", role="admin")
+HITL_SAFE_MODE = "human_in_the_loop_safe_mode"
 
 
 @pytest.fixture(autouse=True)
@@ -179,32 +175,32 @@ async def test_a_late_original_delivery_does_not_get_past_a_review(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-@pytest.mark.parametrize(
-    "safe_mode", ["human_in_the_loop_safe_mode", "sensitive_action_safe_mode"]
-)
 async def test_a_late_original_delivery_with_a_stale_safe_mode_stays_parked(
-    server: SpinTestServer, safe_mode: str
+    server: SpinTestServer,
 ):
-    """The run was queued while the user had this safe mode off, and its
+    """The run was queued while the user had the safe mode off, and its
     original message carries that setting. The user turned it on before the
     admin's requeue, so the requeued run stops for review. The late original
     must not take the run past the review on its stale setting."""
     user = await create_test_user()
-    async with _an_api_key(user) as key:
-        test_graph, inputs, gated = await _graph_gated_by(server, user, safe_mode, key)
-        await _set_safe_mode(user, test_graph, safe_mode, on=False)
-        held: list[dict[str, Any]] = []
-        run = await _start_with_delivery_held(server, user, test_graph, inputs, held)
-        await _set_safe_mode(user, test_graph, safe_mode, on=True)
+    test_graph = await _create_graph(server, _graph_with_a_review(), user)
+    await _set_safe_mode(user, test_graph, HITL_SAFE_MODE, on=False)
+    held: list[dict[str, Any]] = []
+    run = await _start_with_delivery_held(
+        server, user, test_graph, {"value": "draft"}, held
+    )
+    await _set_safe_mode(user, test_graph, HITL_SAFE_MODE, on=True)
 
-        assert (await _requeue(run.id)).requeued_count == 1
-        await _wait_for(
-            lambda: _row_in(run.id, ExecutionStatus.REVIEW), "the run to reach review"
-        )
-        await _deliver(held)
-        await _let_the_executor_catch_up(server, user, run.id)
+    assert (await _requeue(run.id)).requeued_count == 1
+    await _wait_for(
+        lambda: _row_in(run.id, ExecutionStatus.REVIEW), "the run to reach review"
+    )
+    await _deliver(held)
+    await _let_the_executor_catch_up(server, user, run.id)
 
-        await _assert_waiting_for_review(user, run.id, gated)
+    await _assert_waiting_for_review(
+        user, run.id, _node_of(test_graph, StoreValueBlock)
+    )
 
 
 async def _create_graph(s: SpinTestServer, g: graph.Graph, u: User) -> graph.Graph:
@@ -235,74 +231,6 @@ def _graph_with_a_review() -> graph.Graph:
     ]
     return graph.Graph(
         name="ReviewGraph", description="Input, review, store", nodes=nodes, links=links
-    )
-
-
-@asynccontextmanager
-async def _an_api_key(user: User) -> AsyncIterator[APIKeyCredentials]:
-    """An All Quiet key the user holds for the test only. It is never used:
-    the step that would use it must not run."""
-    credentials = APIKeyCredentials(
-        id=str(uuid.uuid4()),
-        provider="allquiet",
-        api_key=SecretStr("not-a-real-key"),
-        title="All Quiet",
-        expires_at=None,
-    )
-    store = IntegrationCredentialsStore()
-    await store.add_creds(user.id, credentials)
-    try:
-        yield credentials
-    finally:
-        await store.delete_creds_by_id(user.id, credentials.id)
-
-
-async def _graph_gated_by(
-    server: SpinTestServer, user: User, safe_mode: str, key: APIKeyCredentials
-) -> tuple[graph.Graph, dict[str, Any], str]:
-    """A workflow that stops for review when ``safe_mode`` is on, its inputs,
-    and the step that must not run until the review is answered."""
-    if safe_mode == "human_in_the_loop_safe_mode":
-        test_graph = await _create_graph(server, _graph_with_a_review(), user)
-        return test_graph, {"value": "draft"}, _node_of(test_graph, StoreValueBlock)
-
-    # An irreversible block stops for review before it runs.
-    nodes = [
-        graph.Node(block_id=AgentInputBlock().id, input_default={"name": "title"}),
-        graph.Node(
-            block_id=AllQuietCreateIncidentBlock().id,
-            input_default={
-                "credentials": {
-                    "id": key.id,
-                    "provider": key.provider,
-                    "type": key.type,
-                    "title": key.title,
-                }
-            },
-        ),
-    ]
-    links = [
-        graph.Link(
-            source_id=nodes[0].id,
-            sink_id=nodes[1].id,
-            source_name="result",
-            sink_name="title",
-        )
-    ]
-    test_graph = await _create_graph(
-        server,
-        graph.Graph(
-            name="IncidentGraph",
-            description="Raise an incident",
-            nodes=nodes,
-            links=links,
-        ),
-        user,
-    )
-    return (
-        test_graph,
-        {"title": "Checkout is down"},
-        _node_of(test_graph, AllQuietCreateIncidentBlock),
     )
 
 

@@ -1,12 +1,18 @@
 """Tests for inbox discovery orchestration, Redis caching, and PostHog analytics."""
 
 import asyncio
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from pydantic import SecretStr
 
 from backend.data.model import OAuth2Credentials
+from backend.integrations.credential_scope import (
+    credential_organization_id,
+    credential_scope,
+)
 from backend.integrations.inbox_discovery import service
 from backend.integrations.inbox_discovery.models import (
     InboxMessageHeader,
@@ -659,3 +665,181 @@ async def test_a_slug_the_catalog_cannot_detect_is_not_stored():
 
     assert await service.get_dismissed_tool_slugs("user-1", redis=redis) == set()
     assert redis.sets == {}
+
+
+# --------------- per organization --------------- #
+
+PERSONAL_ORG = "org-personal"
+GITHUB = InboxMessageHeader(
+    from_email="GitHub <notifications@github.com>", subject="Pull request #1"
+)
+LINEAR = InboxMessageHeader(
+    from_email="Linear <notifications@linear.app>", subject="Issue assigned"
+)
+
+
+@pytest.fixture
+def personal_organization(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The test user's personal organization is PERSONAL_ORG; any other one
+    is a team organization."""
+
+    async def is_personal_scope(user_id: str) -> bool:
+        return credential_organization_id() in (None, PERSONAL_ORG)
+
+    monkeypatch.setattr(
+        service._creds_manager.store, "is_personal_scope", is_personal_scope
+    )
+
+
+@contextmanager
+def _scanning(
+    scan: Callable[..., Awaitable[tuple[list[InboxMessageHeader], InboxScanStats]]],
+) -> Iterator[AsyncMock]:
+    """Gmail scans answered by *scan*; yields the stand-in scanner."""
+    with (
+        patch.object(service, "is_feature_enabled", AsyncMock(return_value=True)),
+        patch.object(
+            service, "scan_gmail_inbox", AsyncMock(side_effect=scan)
+        ) as scanner,
+        patch.object(service.product_analytics, "track"),
+    ):
+        yield scanner
+
+
+async def _finds_github(token: str, client=None):
+    return [GITHUB], InboxScanStats(queries_run=1, messages_inspected=1)
+
+
+async def _discover(redis: _FakeRedis, user_id: str = "user-1") -> None:
+    """A scan of the Gmail inbox connected in the organization this runs in."""
+    mailbox = _make_oauth_cred(
+        ProviderName.GOOGLE, ["https://www.googleapis.com/auth/gmail.readonly"]
+    )
+    await service.discover_inbox_tools(
+        user_id,
+        provider="google",
+        creds_manager=_make_creds_manager({ProviderName.GOOGLE: [mailbox]}),
+        redis=redis,
+    )
+
+
+async def _detected(redis: _FakeRedis, user_id: str = "user-1") -> list[str]:
+    _, tools = await service.get_detected_tools(user_id, redis=redis)
+    return [tool.slug for tool in tools]
+
+
+@pytest.mark.asyncio
+async def test_what_a_team_organization_s_mailbox_shows_stays_in_that_organization(
+    personal_organization: None,
+):
+    redis = _FakeRedis()
+    with _scanning(_finds_github), credential_scope("org-team-a"):
+        await _discover(redis)
+        assert await _detected(redis) == ["github"]
+
+    for elsewhere in (PERSONAL_ORG, None, "org-team-b"):
+        with credential_scope(elsewhere):
+            assert await _detected(redis) == [], elsewhere
+
+
+@pytest.mark.asyncio
+async def test_a_dismissal_applies_only_in_its_organization(
+    personal_organization: None,
+):
+    redis = _FakeRedis()
+    with _scanning(_finds_github):
+        for organization_id in (PERSONAL_ORG, "org-team-a"):
+            with credential_scope(organization_id):
+                await _discover(redis)
+
+    with credential_scope("org-team-a"):
+        assert await service.dismiss_detected_tool("user-1", "github", redis=redis)
+        assert await _detected(redis) == []
+    with credential_scope(PERSONAL_ORG):
+        assert await service.get_dismissed_tool_slugs("user-1", redis=redis) == set()
+        assert await _detected(redis) == ["github"]
+
+
+@pytest.mark.asyncio
+async def test_the_personal_organization_keeps_the_keys_from_before_organizations(
+    personal_organization: None,
+):
+    """What an account stored under the person alone still applies in their
+    personal organization, and what is found or dismissed there is stored
+    the same way: nothing changes for an account with organizations off."""
+    redis = _FakeRedis()
+    redis.store["inbox-tool-discovery:user-1"] = _google_result(
+        GITHUB, LINEAR
+    ).model_dump_json()
+    redis.sets["inbox-tool-discovery:dismissed-set:user-1"] = {"linear"}
+
+    for organization_id in (None, PERSONAL_ORG):
+        with credential_scope(organization_id):
+            assert await _detected(redis) == ["github"]
+
+    with _scanning(_finds_github), credential_scope(PERSONAL_ORG):
+        await _discover(redis, user_id="user-2")
+        assert await service.dismiss_detected_tool("user-2", "github", redis=redis)
+    assert "inbox-tool-discovery:user-2" in redis.store
+    assert redis.sets["inbox-tool-discovery:dismissed-set:user-2"] == {"github"}
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_read_or_written_while_the_personal_organization_cant_be_told(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A guessed key could file a result or a dismissal where the next read
+    doesn't look, so while the lookup fails nothing is scanned, stored or
+    shown, in the personal organization or a team one."""
+
+    async def lookup_fails(user_id: str) -> bool:
+        raise ConnectionError("database unavailable")
+
+    monkeypatch.setattr(service._creds_manager.store, "is_personal_scope", lookup_fails)
+    redis = _FakeRedis()
+    before = {"inbox-tool-discovery:user-1": _google_result(GITHUB).model_dump_json()}
+    redis.store.update(before)
+
+    with _scanning(_finds_github) as scanner:
+        for organization_id in (PERSONAL_ORG, "org-team-a"):
+            with credential_scope(organization_id):
+                await _discover(redis)
+                assert not await service.dismiss_detected_tool(
+                    "user-1", "github", redis=redis
+                )
+                assert await _detected(redis) == [], organization_id
+
+    scanner.assert_not_awaited()
+    assert redis.store == before
+    assert redis.sets == {}
+
+
+@pytest.mark.asyncio
+async def test_a_scan_runs_while_another_organization_s_scan_is_under_way(
+    personal_organization: None,
+):
+    """Each organization's mailbox is its own, so a scan under way in one
+    doesn't stop the scan of another's."""
+    redis = _FakeRedis()
+    team_a_scanning = asyncio.Event()
+    team_a_may_finish = asyncio.Event()
+
+    async def scan(token: str, client=None):
+        if credential_organization_id() == "org-team-a":
+            team_a_scanning.set()
+            await team_a_may_finish.wait()
+        return await _finds_github(token)
+
+    with _scanning(scan):
+        with credential_scope("org-team-a"):
+            team_a = asyncio.create_task(_discover(redis))
+        try:
+            async with asyncio.timeout(5):
+                await team_a_scanning.wait()
+            with credential_scope("org-team-b"):
+                await _discover(redis)
+                assert await _detected(redis) == ["github"]
+        finally:
+            team_a_may_finish.set()
+            async with asyncio.timeout(5):
+                await team_a
