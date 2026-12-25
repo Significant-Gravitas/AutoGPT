@@ -58,10 +58,7 @@ vi.mock("@/app/api/__generated__/endpoints/admin/admin", () => ({
   useGetV2GetAgentDiagnostics: api.useGetV2GetAgentDiagnostics,
   useGetV2GetScheduleDiagnostics: api.useGetV2GetScheduleDiagnostics,
   useGetV2GetMemoryHealth: api.useGetV2GetMemoryHealth,
-  getGetV2GetMemoryHealthQueryKey: (params?: { refresh?: boolean }) => [
-    "/api/admin/memory/health",
-    ...(params ? [params] : []),
-  ],
+  getGetV2GetMemoryHealthQueryKey: () => ["/api/admin/memory/health"],
   useGetV2ListRunningExecutions: api.useGetV2ListRunningExecutions,
   useGetV2ListOrphanedExecutions: api.useGetV2ListOrphanedExecutions,
   useGetV2ListFailedExecutions: api.useGetV2ListFailedExecutions,

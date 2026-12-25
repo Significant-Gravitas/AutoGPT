@@ -4,9 +4,18 @@ import asyncio
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
+import openai
 import pytest
 
-from backend.copilot.graphiti.health import USER_KEY_REJECTED, USER_NOT_SET_UP
+from backend.copilot.graphiti import health
+from backend.copilot.graphiti.health import (
+    USER_KEY_REJECTED,
+    USER_MODEL_NOT_ALLOWED,
+    USER_NO_CREDIT,
+    USER_NOT_SET_UP,
+    ProbeResult,
+)
 from backend.copilot.model import ChatSession
 from backend.copilot.tools.graphiti_store import MemoryStoreTool
 from backend.copilot.tools.models import ErrorResponse, MemoryStoreResponse
@@ -93,6 +102,47 @@ async def test_store_with_a_rejected_extraction_key_says_so_and_queues_nothing()
     assert isinstance(result, ErrorResponse)
     assert result.message == USER_KEY_REJECTED
     mock_enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("probe", ["probe_embedder", "probe_llm"])
+@pytest.mark.parametrize(
+    ("code", "says"), [(402, USER_NO_CREDIT), (403, USER_MODEL_NOT_ALLOWED)]
+)
+async def test_store_says_why_when_a_refusal_would_lose_the_memory(probe, code, says):
+    mock_enqueue = AsyncMock(return_value=True)
+    refused = ProbeResult("refused", "for the admin", 0.0, http_status=code)
+    with (
+        patch(
+            f"backend.copilot.tools.graphiti_store.{probe}",
+            new=AsyncMock(return_value=refused),
+        ),
+        patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue),
+    ):
+        result = await _store()
+
+    assert isinstance(result, ErrorResponse)
+    assert result.message == says
+    mock_enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("probe", ["probe_embedder", "probe_llm"])
+@pytest.mark.parametrize("code", [429, 500, 503])
+async def test_store_still_queues_on_a_refusal_that_may_pass(probe, code):
+    mock_enqueue = AsyncMock(return_value=True)
+    refused = ProbeResult("refused", "for the admin", 0.0, http_status=code)
+    with (
+        patch(
+            f"backend.copilot.tools.graphiti_store.{probe}",
+            new=AsyncMock(return_value=refused),
+        ),
+        patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue),
+    ):
+        result = await _store()
+
+    assert isinstance(result, MemoryStoreResponse)
+    mock_enqueue.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -206,3 +256,50 @@ async def test_store_still_queues_when_a_check_itself_fails(probe, failure):
 
     assert isinstance(result, MemoryStoreResponse)
     mock_enqueue.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_slow_check_that_ends_rejected_stops_the_next_save():
+    """The first save cannot wait for the answer. The next one has it, without
+    asking the provider again."""
+    release = asyncio.Event()
+    asked = 0
+
+    async def answer_late(_request: httpx.Request) -> httpx.Response:
+        nonlocal asked
+        asked += 1
+        await release.wait()
+        return httpx.Response(401, json={"error": {"message": "bad key"}})
+
+    client = openai.AsyncOpenAI(
+        api_key="k",
+        max_retries=0,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer_late)),
+    )
+    config = MagicMock(embedder_model="text-embedding-3-small")
+    config.resolve_embedder_api_key.return_value = "k"
+    mock_enqueue = AsyncMock(return_value=True)
+    health.reset_for_tests()
+    try:
+        with (
+            patch.object(health, "graphiti_config", config),
+            patch.object(health.openai, "AsyncOpenAI", return_value=client),
+            patch(
+                "backend.copilot.tools.graphiti_store.probe_embedder",
+                health.probe_embedder,
+            ),
+            patch("backend.copilot.tools.graphiti_store._KEY_CHECK_WAIT_SECONDS", 0.05),
+            patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue),
+        ):
+            first = await _store()
+            release.set()
+            await asyncio.wait_for(health.probe_embedder(), 10)
+            second = await _store()
+    finally:
+        health.reset_for_tests()
+
+    assert isinstance(first, MemoryStoreResponse)
+    assert isinstance(second, ErrorResponse)
+    assert second.message == USER_KEY_REJECTED
+    mock_enqueue.assert_awaited_once()
+    assert asked == 1

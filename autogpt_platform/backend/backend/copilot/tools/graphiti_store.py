@@ -6,9 +6,9 @@ from typing import Any
 
 from backend.copilot.graphiti.client import derive_org_group_id, derive_team_group_id
 from backend.copilot.graphiti.health import (
-    USER_KEY_REJECTED,
     probe_embedder,
     probe_llm,
+    user_save_problem,
     user_setup_problem,
 )
 from backend.copilot.graphiti.ingest import (
@@ -399,11 +399,9 @@ class MemoryStoreTool(BaseTool):
         if problem is not None:
             return ErrorResponse(message=problem, session_id=session.session_id)
         # A key that is set but refused would fail the same way later.
-        if await _a_key_is_refused():
-            return ErrorResponse(
-                message=USER_KEY_REJECTED,
-                session_id=session.session_id,
-            )
+        problem = await _provider_refusal()
+        if problem is not None:
+            return ErrorResponse(message=problem, session_id=session.session_id)
 
         queued = await enqueue_episode(
             memory_scope,
@@ -441,8 +439,9 @@ class MemoryStoreTool(BaseTool):
         )
 
 
-async def _a_key_is_refused() -> bool:
-    """Whether a provider refuses one of the two keys memory needs.
+async def _provider_refusal() -> str | None:
+    """The chat line when a provider refuses one of the two keys memory needs
+    in a way that would lose the memory, or None.
 
     Both are asked at once, and a save waits only ``_KEY_CHECK_WAIT_SECONDS``
     for them. A slower check finishes on its own; its answer is cached for a
@@ -453,10 +452,11 @@ async def _a_key_is_refused() -> bool:
         spawn_background_task(probe_embedder(), name="memory embedder key check"),
         spawn_background_task(probe_llm(), name="memory extraction key check"),
     ]
-    done, _still_running = await asyncio.wait(checks, timeout=_KEY_CHECK_WAIT_SECONDS)
-    return any(
-        not check.cancelled()
-        and check.exception() is None
-        and check.result().status == "rejected"
-        for check in done
-    )
+    await asyncio.wait(checks, timeout=_KEY_CHECK_WAIT_SECONDS)
+    for check in checks:
+        if not check.done() or check.cancelled() or check.exception() is not None:
+            continue
+        problem = user_save_problem(check.result())
+        if problem is not None:
+            return problem
+    return None

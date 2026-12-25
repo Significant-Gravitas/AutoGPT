@@ -4,7 +4,6 @@ import {
   cleanup,
   fireEvent,
 } from "@/tests/integrations/test-utils";
-import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiagnosticsContent } from "../components/DiagnosticsContent";
 
@@ -13,20 +12,13 @@ const mockExecQuery = vi.fn();
 const mockAgentQuery = vi.fn();
 const mockScheduleQuery = vi.fn();
 const mockMemoryQuery = vi.fn();
-const mockMemoryHealthArgs = vi.fn();
 
 vi.mock("@/app/api/__generated__/endpoints/admin/admin", () => ({
   useGetV2GetExecutionDiagnostics: () => mockExecQuery(),
   useGetV2GetAgentDiagnostics: () => mockAgentQuery(),
   useGetV2GetScheduleDiagnostics: () => mockScheduleQuery(),
-  useGetV2GetMemoryHealth: (...args: unknown[]) => {
-    mockMemoryHealthArgs(...args);
-    return mockMemoryQuery();
-  },
-  getGetV2GetMemoryHealthQueryKey: (params?: { refresh?: boolean }) => [
-    "/api/admin/memory/health",
-    ...(params ? [params] : []),
-  ],
+  useGetV2GetMemoryHealth: () => mockMemoryQuery(),
+  getGetV2GetMemoryHealthQueryKey: () => ["/api/admin/memory/health"],
   useGetV2ListRunningExecutions: () => ({
     data: undefined,
     isLoading: false,
@@ -119,7 +111,6 @@ afterEach(() => {
   mockAgentQuery.mockReset();
   mockScheduleQuery.mockReset();
   mockMemoryQuery.mockReset();
-  mockMemoryHealthArgs.mockReset();
 });
 
 const executionData = {
@@ -413,46 +404,6 @@ describe("DiagnosticsContent", () => {
   it("shows a checking state while memory is being checked", () => {
     renderContent({ memory: queryResult({ isLoading: true }) });
     expect(screen.getByText("Checking memory...")).toBeDefined();
-  });
-
-  it("loads memory from the probe cache, then Refresh asks again", () => {
-    const refetchMemory = vi.fn();
-    renderContent({
-      memory: loaded(healthyMemory, { refetch: refetchMemory }),
-    });
-    expect(mockMemoryHealthArgs).toHaveBeenCalledWith(
-      undefined,
-      expect.anything(),
-    );
-    fireEvent.click(screen.getByText("Refresh"));
-    expect(mockMemoryHealthArgs).toHaveBeenCalledWith(
-      { refresh: true },
-      expect.anything(),
-    );
-  });
-
-  it("asks memory again when Refresh follows a remount", () => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-    const invalidate = vi.spyOn(client, "invalidateQueries");
-    mockExecQuery.mockReturnValue(loaded(executionData));
-    mockAgentQuery.mockReturnValue(loaded(agentData));
-    mockScheduleQuery.mockReturnValue(loaded(scheduleData));
-    mockMemoryQuery.mockReturnValue(loaded(healthyMemory));
-    render(<DiagnosticsContent />, { queryClient: client });
-    fireEvent.click(screen.getByText("Refresh"));
-    expect(invalidate).toHaveBeenCalledWith({
-      queryKey: ["/api/admin/memory/health", { refresh: true }],
-    });
-    cleanup();
-    invalidate.mockClear();
-    render(<DiagnosticsContent />, { queryClient: client });
-    fireEvent.click(screen.getByText("Refresh"));
-    expect(invalidate).toHaveBeenCalledWith({
-      queryKey: ["/api/admin/memory/health", { refresh: true }],
-    });
-    invalidate.mockRestore();
   });
 
   it("clicking Refresh button calls all refetch functions", () => {

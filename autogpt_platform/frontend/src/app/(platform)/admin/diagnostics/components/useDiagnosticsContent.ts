@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   useGetV2GetExecutionDiagnostics,
   useGetV2GetAgentDiagnostics,
   useGetV2GetScheduleDiagnostics,
   useGetV2GetMemoryHealth,
+  getV2GetMemoryHealth,
   getGetV2GetMemoryHealthQueryKey,
 } from "@/app/api/__generated__/endpoints/admin/admin";
 import type { ExecutionDiagnosticsResponse } from "@/app/api/__generated__/models/executionDiagnosticsResponse";
@@ -14,7 +15,7 @@ import type { ScheduleHealthMetrics } from "@/app/api/__generated__/models/sched
 
 export function useDiagnosticsContent() {
   const queryClient = useQueryClient();
-  const [memoryRefresh, setMemoryRefresh] = useState(false);
+  const askMemoryAgain = useRef(false);
   const {
     data: executionResponse,
     isLoading: isLoadingExecutions,
@@ -41,14 +42,23 @@ export function useDiagnosticsContent() {
 
   // Memory is checked on its own: a failing check must not hide the rest of
   // the page, and the check costs one tiny embedding request, so it is not
-  // refetched on every window focus.
+  // refetched on every window focus. Only a press of Refresh skips the server's
+  // cached answer; every other load reuses it.
   const {
     data: memoryResponse,
     isLoading: isLoadingMemory,
     isError: isMemoryError,
     refetch: refetchMemory,
-  } = useGetV2GetMemoryHealth(memoryRefresh ? { refresh: true } : undefined, {
-    query: { refetchOnWindowFocus: false, retry: false },
+  } = useGetV2GetMemoryHealth(undefined, {
+    query: {
+      refetchOnWindowFocus: false,
+      retry: false,
+      queryFn: ({ signal }) => {
+        const params = askMemoryAgain.current ? { refresh: true } : undefined;
+        askMemoryAgain.current = false;
+        return getV2GetMemoryHealth(params, { signal });
+      },
+    },
   });
 
   const isLoading =
@@ -66,15 +76,17 @@ export function useDiagnosticsContent() {
 
   const memoryHealth = memoryResponse?.data as MemoryHealthResponse | undefined;
 
+  async function recheckMemory() {
+    // A load already under way would answer for this one, without the recheck.
+    await queryClient.cancelQueries({
+      queryKey: getGetV2GetMemoryHealthQueryKey(),
+    });
+    askMemoryAgain.current = true;
+    await refetchMemory();
+  }
+
   const refresh = () => {
-    if (memoryRefresh) {
-      refetchMemory();
-    } else {
-      void queryClient.invalidateQueries({
-        queryKey: getGetV2GetMemoryHealthQueryKey({ refresh: true }),
-      });
-      setMemoryRefresh(true);
-    }
+    void recheckMemory();
     refetchExecutions();
     refetchAgents();
     refetchSchedules();

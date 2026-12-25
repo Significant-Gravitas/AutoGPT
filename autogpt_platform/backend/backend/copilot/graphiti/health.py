@@ -71,6 +71,14 @@ USER_NOT_SET_UP = "Memory isn't set up. Ask whoever runs this instance to finish
 USER_KEY_REJECTED = (
     "Memory isn't working. Ask whoever runs this instance to check the keys."
 )
+USER_NO_CREDIT = (
+    "Memory isn't working: the AI provider's account has no credit left. Ask "
+    "whoever runs this instance to add some."
+)
+USER_MODEL_NOT_ALLOWED = (
+    "Memory isn't working: the key isn't allowed to use the model memory needs. "
+    "Ask whoever runs this instance to check the keys."
+)
 
 # How long a repeated failure stays quiet in the logs.
 _LOG_INTERVAL_SECONDS = 600.0
@@ -91,6 +99,9 @@ _REFUSALS = {
     404: "it does not have this model, or the address is wrong",
     429: "there were too many requests, or the quota is used up",
 }
+# The refusals that waiting does not fix: the ingest worker would drop the
+# memory, so a save says so instead. The others may pass, and are queued.
+_LASTING_REFUSALS = {402: USER_NO_CREDIT, 403: USER_MODEL_NOT_ALLOWED}
 
 
 def embedder_setup_problem() -> str | None:
@@ -196,12 +207,29 @@ def log_startup_problem() -> None:
 
 
 class ProbeResult:
-    __slots__ = ("status", "message", "checked_at")
+    __slots__ = ("status", "message", "checked_at", "http_status")
 
-    def __init__(self, status: ProbeStatus, message: str | None, checked_at: float):
+    def __init__(
+        self,
+        status: ProbeStatus,
+        message: str | None,
+        checked_at: float,
+        http_status: int | None = None,
+    ):
         self.status = status
         self.message = message
         self.checked_at = checked_at
+        self.http_status = http_status
+
+
+def user_save_problem(result: ProbeResult) -> str | None:
+    """The chat line when this answer means a saved memory would be lost, or
+    None."""
+    if result.status == "rejected":
+        return USER_KEY_REJECTED
+    if result.status == "refused" and result.http_status is not None:
+        return _LASTING_REFUSALS.get(result.http_status)
+    return None
 
 
 _probe_cache: ProbeResult | None = None
@@ -291,7 +319,10 @@ def _probe_refused(service: str, exc: openai.APIStatusError, now: float) -> Prob
         "it has a problem of its own" if code >= 500 else "it refused the request"
     )
     return ProbeResult(
-        "refused", f"{service} answered a test request with HTTP {code}: {reason}.", now
+        "refused",
+        f"{service} answered a test request with HTTP {code}: {reason}.",
+        now,
+        http_status=code,
     )
 
 

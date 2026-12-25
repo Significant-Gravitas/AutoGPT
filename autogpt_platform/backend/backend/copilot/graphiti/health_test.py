@@ -504,6 +504,27 @@ class TestAnAnsweredRefusal:
         assert says in result.message
         assert "did not answer" not in result.message
         assert "raw provider text" not in result.message
+        assert result.http_status == code
+
+
+class TestUserSaveProblem:
+    @pytest.mark.parametrize(
+        ("code", "says"),
+        [
+            (402, health.USER_NO_CREDIT),
+            (403, health.USER_MODEL_NOT_ALLOWED),
+            (429, None),
+            (500, None),
+            (503, None),
+        ],
+    )
+    def test_only_a_lasting_refusal_stops_a_save(self, code, says):
+        result = health.ProbeResult("refused", "m", 0.0, http_status=code)
+        assert health.user_save_problem(result) == says
+
+    @pytest.mark.parametrize("status", ["ok", "missing_key", "unreachable"])
+    def test_other_answers_do_not(self, status):
+        assert health.user_save_problem(health.ProbeResult(status, None, 0.0)) is None
 
 
 class TestUserFailureMessage:
@@ -553,45 +574,28 @@ class TestProbeDatabase:
 
     @pytest.mark.asyncio
     async def test_construction_and_the_query_share_one_budget(self):
+        """Building the client spends all but 0.05 s of the budget. A query
+        given a budget of its own would hang here for an hour."""
         client = MagicMock()
         client.aclose = AsyncMock()
-
+        client.list_graphs = asyncio.Event().wait
         clock = {"now": 0.0}
 
-        async def finished_build(_factory):
-            clock["now"] = 0.08
+        async def slow_build(_factory):
+            clock["now"] = 3599.95
             return client
 
-        async def hang_list():
-            await asyncio.Event().wait()
-
-        client.list_graphs = hang_list
-        seen: list[float] = []
-        real_wait_for = asyncio.wait_for
-
-        async def record_wait_for(awaitable, timeout=None):
-            seen.append(timeout)
-            if timeout is not None and timeout <= 0.02:
-                if asyncio.iscoroutine(awaitable):
-                    awaitable.close()
-                raise TimeoutError
-            return await real_wait_for(awaitable, timeout=timeout)
-
         with (
-            patch.object(health, "_PROBE_TIMEOUT_SECONDS", 0.1),
+            patch.object(health, "_PROBE_TIMEOUT_SECONDS", 3600.0),
             patch.object(health, "monotonic", side_effect=lambda: clock["now"]),
-            patch.object(health.asyncio, "wait_for", record_wait_for),
             patch(
                 "backend.copilot.graphiti.falkordb_connect.build_off_loop",
-                finished_build,
+                slow_build,
             ),
         ):
-            message = await health.probe_database()
+            message = await asyncio.wait_for(health.probe_database(), 10)
         assert message is not None
         assert "TimeoutError" in message
-        assert any(
-            timeout is not None and abs(timeout - 0.02) < 1e-9 for timeout in seen
-        )
         client.aclose.assert_awaited()
 
     @pytest.mark.asyncio
