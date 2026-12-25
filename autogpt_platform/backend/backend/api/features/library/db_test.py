@@ -1058,6 +1058,7 @@ async def test_update_agent_version_isolated_to_exact_library_scope(mocker):
         yield MagicMock()
 
     mocker.patch.object(db, "transaction", fake_transaction)
+    mocker.patch.object(db.graph_db, "lock_library_entries", AsyncMock())
     mocker.patch("prisma.models.LibraryAgent.prisma", return_value=client)
     mocker.patch(
         "prisma.models.ExpertWorkflow.prisma",
@@ -1926,6 +1927,7 @@ async def test_get_library_agent_exposes_matching_store_version_id(mocker):
         teamId=None,
         agentGraphId="graph-id",
         agentGraphVersion=7,
+        isArchived=False,
         AgentGraph=agent_graph,
     )
     mock_library_agent = mocker.patch("prisma.models.LibraryAgent.prisma")
@@ -2051,6 +2053,7 @@ async def test_get_library_agent_loads_the_graphs_store_listing(mocker):
         teamId=None,
         agentGraphId="graph-1",
         agentGraphVersion=1,
+        isArchived=False,
         AgentGraph=MagicMock(id="graph-1"),
     )
     mock_library_agent = mocker.patch("prisma.models.LibraryAgent.prisma")
@@ -4567,6 +4570,7 @@ def library_rows(mocker):
         yield tx
 
     mocker.patch("backend.api.features.library.db.transaction", transaction)
+    mocker.patch.object(db.graph_db, "lock_library_entries", AsyncMock())
     mocker.patch(
         "backend.api.features.library.db._fetch_schedule_info",
         new=AsyncMock(return_value={}),

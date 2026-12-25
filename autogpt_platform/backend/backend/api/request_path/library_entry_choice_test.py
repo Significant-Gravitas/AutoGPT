@@ -3,14 +3,16 @@ person's own, else the one the team keeps, else a teammate's. End to end through
 the real app and Postgres, with a marketplace workflow two members and the team
 itself have added."""
 
+import asyncio
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Coroutine
 from typing import Any, Literal
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
 import pytest_asyncio
+from prisma.actions import LibraryAgentActions
 from prisma.enums import AgentExecutionStatus, OwnerType, SubmissionStatus
 from pydantic import BaseModel
 from pytest_mock import MockerFixture
@@ -19,7 +21,13 @@ from backend.api.external.v2 import graphs as v2_graphs
 from backend.api.external.v2.tenancy import TenantContext
 from backend.api.features.graph_executions.review import service as review_service
 from backend.api.features.library import db as library_db
-from backend.api.request_path.conftest import Account, Accounts
+from backend.api.features.library._get_many import get_library_agents_by_ids
+from backend.api.request_path.conftest import (
+    LOCK_HOLD,
+    LOCK_WAIT,
+    Account,
+    Accounts,
+)
 from backend.blocks.io import AgentInputBlock
 from backend.blocks.time_blocks import GetCurrentTimeBlock
 from backend.copilot import tools
@@ -27,12 +35,18 @@ from backend.copilot.model import create_chat_session, get_or_create_builder_ses
 from backend.copilot.tools import run_agent
 from backend.copilot.tools.utils import get_or_create_library_agent
 from backend.data import graph as graph_db
+from backend.data.checked_writes_test_support import (
+    lock_held,
+    sessions_waiting_behind,
+)
 from backend.data.db import prisma
 from backend.data.execution import GraphExecutionEntry
 from backend.data.org_credit import OrgCreditModel
 from backend.data.profile import ensure_profile
 from backend.executor import utils as execution_utils
+from backend.util.exceptions import NotFoundError
 from backend.util.json import SafeJson, loads
+from backend.util.testing import cancel_left_running
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -232,6 +246,414 @@ async def test_a_setting_holds_for_a_run_of_each_version(
         await _save(api, scene, person, made.graph_id, wanted, way)
         assert [await asks(1), await asks(2)] == [wanted, wanted]
         assert await chats() == {1: "v1", 2: "v2"}
+
+
+@pytest.mark.parametrize(
+    ("archived", "counts"),
+    [
+        ([], "anns"),
+        (["anns"], "teams"),
+        (["teams"], "anns"),
+        (["anns", "teams"], "anns"),
+    ],
+)
+async def test_a_live_entry_comes_before_an_archived_one(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    queue: AsyncMock,
+    archived: list[str],
+    counts: str,
+) -> None:
+    """The team's before Ann's own archived one: what the page shows is what a run
+    does."""
+    made = await _anns_too(scene)
+    ids = {"anns": made.anns, "teams": made.teams}
+    for whose, entry_id in ids.items():
+        await prisma.libraryagent.update(
+            where={"id": entry_id},
+            data={
+                "isArchived": whose in archived,
+                "settings": SafeJson({"human_in_the_loop_safe_mode": whose != counts}),
+            },
+        )
+    place = (scene.org_id, scene.team_id)
+    person = scene.ann.user_id
+
+    opened = await api.get(
+        f"/api/library/agents/by-graph/{made.graph_id}",
+        headers=scene.headers(scene.ann),
+    )
+    settings = await graph_db.get_graph_settings(person, made.graph_id, 1, *place)
+    assert settings.human_in_the_loop_safe_mode is False
+    refs = await library_db.get_library_agent_refs_by_graph_ids(
+        person, [made.graph_id], *place
+    )
+    assert [ref.id for ref in refs] == [ids[counts]]
+    linked = await library_db.get_library_agent_id_by_graph_id(
+        person, made.graph_id, *place
+    )
+    assert linked == ids[counts]
+    for entry_id in ids.values():
+        # Opened by its own address too, and as a card in a chat.
+        if entry_id == made.anns or entry_id == ids[counts]:
+            await _shows_it_doesnt_ask(api, scene, entry_id, made.anns)
+    if len(archived) == 2:
+        # Neither opened nor started from the team's pages.
+        assert opened.status_code == 404, opened.text
+        return
+    assert opened.json()["id"] == ids[counts]
+    started = await api.post(
+        f"/api/graphs/{made.graph_id}/execute/1",
+        json={"inputs": {}, "credentials_inputs": {}},
+        headers=scene.headers(scene.ann),
+    )
+    assert started.status_code == 200, started.text
+    message = queue.await_args.kwargs["message"]
+    context = GraphExecutionEntry.model_validate_json(message).execution_context
+    assert context.human_in_the_loop_safe_mode is False
+
+
+async def test_a_setting_is_saved_for_every_version_or_for_none(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entries = [await _add(scene, "ben", version) for version in (1, 2)]
+    asks_not = graph_db.GraphSettings(human_in_the_loop_safe_mode=False)
+    write = LibraryAgentActions.update
+    written: list[str] = []
+
+    async def only_the_first(self: LibraryAgentActions, **kwargs: Any) -> Any:
+        if written:
+            raise RuntimeError("cut off")
+        row = await write(self, **kwargs)
+        assert row and row.settings == asks_not.model_dump()
+        written.append(row.id)
+        return row
+
+    with monkeypatch.context() as cut:
+        cut.setattr(LibraryAgentActions, "update", only_the_first)
+        with pytest.raises(RuntimeError, match="cut off"):
+            await library_db.save_graph_settings(
+                entries[0], scene.ben.user_id, asks_not
+            )
+    assert len(written) == 1
+    assert await _stored(entries) == [graph_db.GraphSettings()] * 2
+
+    await library_db.save_graph_settings(entries[0], scene.ben.user_id, asks_not)
+    assert await _stored(entries) == [asks_not] * 2
+
+
+async def test_a_save_answers_with_what_it_stored(scene: Scene) -> None:
+    """Without the characters the database can't keep."""
+    entry = await _add(scene, "ben")
+    answered = await library_db.save_graph_settings(
+        entry,
+        scene.ben.user_id,
+        graph_db.GraphSettings(builder_chat_session_id="cha\x00t"),
+    )
+    assert answered.builder_chat_session_id == "chat"
+    assert await _stored([entry]) == [answered]
+
+
+async def test_two_saves_go_one_after_the_other(
+    accounts: Accounts, scene: Scene
+) -> None:
+    """The second keeps what the first one set, and all versions end alike. Each takes
+    the entries by id, so that neither holds one the other took first."""
+    _, entries = await _two_versions(accounts, scene, newer_first=True)
+    earlier, last = entries
+    saves: list[asyncio.Task] = []
+    try:
+        async with prisma.tx(timeout=LOCK_HOLD) as first:
+            await first.execute_raw(_SET, last, '{"builder_chat_session_id": "first"}')
+            for entry, asks in zip(entries, (True, False)):
+                save = library_db.save_graph_settings(
+                    entry,
+                    scene.ben.user_id,
+                    graph_db.GraphSettings(human_in_the_loop_safe_mode=asks),
+                )
+                saves.append(asyncio.create_task(save))
+            async with asyncio.timeout(LOCK_WAIT):
+                while await sessions_waiting_behind(first) < 2:
+                    await asyncio.sleep(0.05)
+            # Asked here: this one and the two saves have every connection CI gives.
+            free = await first.query_raw(f"{_HOLD} SKIP LOCKED", earlier)
+            assert not free, "a save waits for the later entry without the earlier one"
+        await asyncio.gather(*saves)
+    finally:
+        await cancel_left_running(*saves)
+
+    stored = dict(zip(entries, await _stored(entries)))
+    assert stored[last].builder_chat_session_id == "first"
+    assert stored[earlier].builder_chat_session_id is None
+    assert len({each.human_in_the_loop_safe_mode for each in stored.values()}) == 1
+
+
+@pytest.mark.parametrize("version", [None, 2], ids=["alone", "with a new version"])
+async def test_noting_the_builders_chat_keeps_a_setting_saved_meanwhile(
+    scene: Scene, no_embedding: None, version: int | None
+) -> None:
+    """Asking first, switched on while the chat is being noted, stays on."""
+    entry = await _add(scene, "ben")
+    await library_db.save_graph_settings(
+        entry,
+        scene.ben.user_id,
+        graph_db.GraphSettings(human_in_the_loop_safe_mode=False),
+    )
+    switched_on = '{"human_in_the_loop_safe_mode": true}'
+    async with lock_held(_SET, entry, switched_on) as saving:
+        noting = asyncio.create_task(
+            library_db.update_library_agent(
+                entry,
+                scene.ben.user_id,
+                graph_version=version,
+                settings=graph_db.GraphSettings(builder_chat_session_id="chat"),
+            )
+        )
+        try:
+            await saving.let_go(waiters=1)
+            await noting
+        finally:
+            await cancel_left_running(noting)
+
+    assert await _stored([entry]) == [
+        graph_db.GraphSettings(
+            human_in_the_loop_safe_mode=True, builder_chat_session_id="chat"
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "a new version",
+        "deleting its folder",
+        "moving it to a folder",
+        "deleting the workflow",
+        "deleting the team's workflow",
+        "giving it to the team",
+    ],
+)
+async def test_a_save_and_another_change_of_the_entries_never_block_each_other(
+    accounts: Accounts, scene: Scene, no_embedding: None, change: str
+) -> None:
+    """Of two entries, the later one is held until both wait. A change that took that
+    one first would then want the other, which the save holds."""
+    ben, place = scene.ben.user_id, (scene.org_id, scene.team_id)
+    folder = await library_db.create_folder(ben, "Briefs", None, None, None, *place)
+    teams = change == "deleting the team's workflow"
+    graph_id, entries = await _two_versions(
+        accounts,
+        scene,
+        teams=teams,
+        folder_id=folder.id if change == "deleting its folder" else None,
+        # Found by version there, so the later one has to come first by version.
+        newer_first=change == "deleting the workflow",
+    )
+    changes: dict[str, Callable[[], Coroutine[Any, Any, Any]]] = {
+        "a new version": lambda: library_db.update_library_agent(
+            entries[0], ben, graph_version=2
+        ),
+        "deleting its folder": lambda: library_db.delete_folder(
+            folder.id, ben, True, *place
+        ),
+        "moving it to a folder": lambda: library_db.bulk_move_agents_to_folder(
+            entries, folder.id, ben, *place
+        ),
+        "deleting the workflow": lambda: graph_db.delete_graph_permanently(
+            graph_id, ben, *place
+        ),
+        "deleting the team's workflow": lambda: (
+            graph_db.delete_shared_graph_permanently(graph_id, *place)
+        ),
+        "giving it to the team": lambda: graph_db.give_graph_to_team(
+            graph_id, user_id=ben, organization_id=scene.org_id
+        ),
+    }
+    async with lock_held(_HOLD, entries[1]) as held:
+        changing = asyncio.create_task(changes[change]())
+        saving: list[asyncio.Task] = []
+        try:
+            await held.waiting(1)
+            saving.append(
+                asyncio.create_task(
+                    library_db.save_graph_settings(
+                        entries[0],
+                        ben,
+                        graph_db.GraphSettings(human_in_the_loop_safe_mode=False),
+                    )
+                )
+            )
+            await held.let_go(waiters=2)
+            await changing
+            [saved] = await asyncio.gather(*saving, return_exceptions=True)
+        finally:
+            await cancel_left_running(changing, *saving)
+
+    left = await prisma.libraryagent.find_many(
+        where={"agentGraphId": graph_id, "userId": None if teams else ben}
+    )
+    if change in ("a new version", "deleting its folder", "moving it to a folder"):
+        assert saved == graph_db.GraphSettings(human_in_the_loop_safe_mode=False)
+        assert await _stored([row.id for row in left]) == [saved] * len(left)
+        assert len(left) == (1 if change == "a new version" else 2)
+    else:
+        # Theirs no more when the save's turn came.
+        assert isinstance(saved, NotFoundError), saved
+        assert not left
+
+
+async def test_only_entries_that_are_held_and_still_match_come_back(
+    scene: Scene,
+) -> None:
+    """While they are waited for, one is deleted and another is restored."""
+    stays, goes, comes = entries = [
+        await _add(scene, "ben"),
+        await _add(scene, "ann"),
+        await _add(scene, "team"),
+    ]
+    await prisma.libraryagent.update(where={"id": comes}, data={"isDeleted": True})
+
+    async def held_entries() -> list[str]:
+        async with prisma.tx() as tx:
+            held = await graph_db.lock_library_entries(
+                tx, {"id": {"in": entries}, "isDeleted": False}
+            )
+            return [entry.id for entry in held]
+
+    async with lock_held(_DELETE_ONLY, entries, goes) as change:
+        taking = asyncio.create_task(held_entries())
+        try:
+            await change.let_go(waiters=1)
+            assert await taking == [stays]
+        finally:
+            await cancel_left_running(taking)
+
+
+async def test_an_entry_moving_elsewhere_takes_the_one_it_replaces_there_in_order(
+    accounts: Accounts, scene: Scene, no_embedding: None
+) -> None:
+    """A save puts the workflow's new version in Ben's own space, where he has an
+    entry for it, while he takes both entries out of their folders."""
+    ben, own = scene.ben.user_id, (scene.ben.org_id, scene.ben.team_id)
+    graph_id, [there, moving] = await _two_versions(accounts, scene, newer_first=True)
+    place = {"organizationId": own[0], "teamId": own[1]}
+    newer = {"id": graph_id, "version": 2}
+    await prisma.libraryagent.delete_many(where={"id": there})
+    await prisma.agentgraph.update_many(where=newer, data=place)
+    await prisma.libraryagent.create(
+        data={
+            "id": there,
+            "userId": ben,
+            "agentGraphId": graph_id,
+            "agentGraphVersion": 2,
+            **place,
+        }
+    )
+    for entry_id, at in ((there, own), (moving, (scene.org_id, scene.team_id))):
+        folder = await library_db.create_folder(ben, "Briefs", None, None, None, *at)
+        await prisma.libraryagent.update_many(
+            where={"id": entry_id}, data={"folderId": folder.id}
+        )
+
+    async with lock_held(_HOLD, moving) as held:
+        changing = asyncio.create_task(
+            library_db.update_agent_version_in_library(
+                ben,
+                graph_id,
+                2,
+                scene.org_id,
+                scene.team_id,
+                moving,
+                version_tenancy=own,
+            )
+        )
+        beside: list[asyncio.Task] = []
+        try:
+            await held.waiting(1)
+            beside.append(
+                asyncio.create_task(
+                    library_db.bulk_move_agents_to_folder([there, moving], None, ben)
+                )
+            )
+            await held.let_go(waiters=2)
+            await asyncio.gather(changing, *beside)
+        finally:
+            await cancel_left_running(changing, *beside)
+
+    [left] = await prisma.libraryagent.find_many(where={"agentGraphId": graph_id})
+    assert (left.id, left.agentGraphVersion, left.folderId) == (moving, 2, None)
+    assert (left.organizationId, left.teamId) == own
+
+
+async def _two_versions(
+    accounts: Accounts,
+    scene: Scene,
+    *,
+    teams: bool = False,
+    folder_id: str | None = None,
+    newer_first: bool = False,
+) -> tuple[str, list[str]]:
+    """A workflow of Ben's or the team's own, with an entry for each of two versions,
+    in the order they are locked in. The first is the last one written."""
+    graph_id = await accounts.own_workflow(scene.ben, scene.org_id, scene.team_id)
+    await prisma.libraryagent.delete_many(where={"agentGraphId": graph_id})
+    place = {"organizationId": scene.org_id, "teamId": scene.team_id}
+    owner = {"userId": scene.ben.user_id}
+    await prisma.agentgraph.create(
+        data={"id": graph_id, "version": 2, **owner, **place}
+    )
+    if teams:
+        owner = {"ownerType": OwnerType.TEAM}
+        await prisma.agentgraph.update_many(
+            where={"id": graph_id}, data={"userId": None, **owner}
+        )
+    entries = [f"a-{uuid.uuid4()}", f"b-{uuid.uuid4()}"]
+    versions = (2, 1) if newer_first else (1, 2)
+    for entry_id, version in reversed(list(zip(entries, versions))):
+        await prisma.libraryagent.create(
+            data={
+                "id": entry_id,
+                "agentGraphId": graph_id,
+                "agentGraphVersion": version,
+                "folderId": folder_id,
+                **owner,
+                **place,
+            }
+        )
+    return graph_id, entries
+
+
+_HOLD = 'SELECT 1 FROM "LibraryAgent" WHERE "id" = $1 FOR UPDATE'
+_DELETE_ONLY = (
+    'UPDATE "LibraryAgent" SET "isDeleted" = ("id" = $2) WHERE "id" = ANY($1::text[])'
+)
+_SET = 'UPDATE "LibraryAgent" SET "settings" = $2::jsonb WHERE "id" = $1'
+
+
+async def test_who_may_only_look_at_the_teams_workflow_saves_nothing(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """An admin of the organization who isn't in the team."""
+    made = await _anns_too(scene)
+    ben = {"userId": scene.ben.user_id}
+    await prisma.teammember.delete_many(where={"teamId": scene.team_id, **ben})
+    await prisma.orgmember.update_many(
+        where={"orgId": scene.org_id, **ben}, data={"isAdmin": True}
+    )
+    refused = await api.patch(
+        f"/api/graphs/{made.graph_id}/settings",
+        json={"human_in_the_loop_safe_mode": False},
+        headers=scene.headers(scene.ben),
+    )
+    assert refused.status_code == 403, refused.text
+    # And where it is saved, whoever asks.
+    with pytest.raises(NotFoundError):
+        await library_db.save_graph_settings(
+            made.teams,
+            scene.ben.user_id,
+            graph_db.GraphSettings(human_in_the_loop_safe_mode=False),
+        )
+    assert await _stored([made.teams]) == [graph_db.GraphSettings()]
 
 
 @pytest.mark.parametrize("asks", [True, False])
@@ -492,6 +914,11 @@ async def test_a_teammates_setting_is_neither_shown_nor_changed(
             f"/api/library/agents/by-graph/{graph_id}", headers=scene.headers(person)
         )
         assert opened.status_code == 200, opened.text
+        listed = await api.get("/api/library/agents", headers=scene.headers(person))
+        assert listed.status_code == 200, listed.text
+        [entry] = [e for e in listed.json()["agents"] if e["graph_id"] == graph_id]
+        assert entry["id"] == opened.json()["id"]
+        assert entry["settings"] == opened.json()["settings"]
         return opened.json()
 
     anns, bens = await shown_to(scene.ann), await shown_to(scene.ben)
@@ -528,6 +955,25 @@ async def test_in_the_personal_space_each_version_has_its_entry(
         assert found.json()["id"] == entry, found.text
 
 
+async def _shows_it_doesnt_ask(
+    api: httpx.AsyncClient, scene: Scene, entry_id: str, own: str
+) -> None:
+    page = await api.get(
+        f"/api/library/agents/{entry_id}", headers=scene.headers(scene.ann)
+    )
+    assert page.status_code == 200, page.text
+    assert page.json()["settings"]["human_in_the_loop_safe_mode"] is False
+    if entry_id == own:
+        [card] = await get_library_agents_by_ids([entry_id], scene.ann.user_id)
+        assert card.settings.human_in_the_loop_safe_mode is False
+
+
+async def _stored(entries: list[str]) -> list[graph_db.GraphSettings]:
+    rows = await prisma.libraryagent.find_many(where={"id": {"in": entries}})
+    settings = {row.id: row.settings for row in rows}
+    return [graph_db.GraphSettings.model_validate(settings[each]) for each in entries]
+
+
 async def _add(scene: Scene, whose: Whose, version: int = 1) -> str:
     person = {"ann": scene.ann, "ben": scene.ben, "team": None}[whose]
     return await _entry(scene, person, scene.org_id, scene.team_id, version)
@@ -551,19 +997,19 @@ async def _save(
         assert answer.status_code == 200, answer.text
         assert answer.json()["human_in_the_loop_safe_mode"] is asks
         return
-    saved = await v2_graphs.update_graph_settings(
-        graph_id,
-        v2_graphs.GraphSettings(human_in_the_loop_safe_mode=asks),
-        TenantContext(
-            user_id=person.user_id,
-            scopes=[],
-            type="api_key",
-            organization_id=scene.org_id,
-            team_id=scene.team_id,
-            team_id_restriction=scene.team_id,
-        ),
+    key = TenantContext(
+        user_id=person.user_id,
+        scopes=[],
+        type="api_key",
+        organization_id=scene.org_id,
+        team_id=scene.team_id,
+        team_id_restriction=scene.team_id,
     )
-    assert saved.human_in_the_loop_safe_mode is asks
+    # Sending nothing changes nothing, and answers with what is saved.
+    for sent in (asks, None):
+        settings = v2_graphs.GraphSettings(human_in_the_loop_safe_mode=sent)
+        saved = await v2_graphs.update_graph_settings(graph_id, settings, key)
+        assert saved.human_in_the_loop_safe_mode is asks
 
 
 def _clock(graph_id: str | None = None) -> graph_db.Graph:
