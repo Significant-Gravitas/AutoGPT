@@ -7040,6 +7040,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 # interrupted.capture / snapshot restore here. Detection
                 # cannot re-fire: guide_in_system_prompt flips True on
                 # success, building_mode_requested flips False either way.
+                # The reply goes on, also when its end was sent already.
+                turn_finished = False
                 expert_identity_validated = False
                 restart_status = await _apply_building_mode_restart(
                     session=session,
