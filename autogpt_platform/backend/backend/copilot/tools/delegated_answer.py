@@ -329,8 +329,9 @@ async def files_of_the_task(
         # Not None: files would be named from what the calls once gave back.
         logger.warning("Could not look a task's files up", exc_info=True)
         return []
-    # Exact ids only: the database service may not honour the ones asked for.
-    return None if files is None else [f for f in files if f.file_id in written]
+    # Exact ids only: the database service may not honour the ones asked for. None is
+    # a look-up that failed.
+    return [file for file in files or [] if file.file_id in written]
 
 
 def tool_call_entries(

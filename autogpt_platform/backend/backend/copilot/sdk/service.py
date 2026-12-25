@@ -5692,6 +5692,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
     # the loop (post-stream upload guards, finally-block bookkeeping) sees a
     # bound name even when the loop never enters its happy path.
     ended_with_stream_error = False
+    # Set before the event goes out: a Stop can close the turn right there, and what
+    # it wrote is whole.
+    turn_finished = False
     final_checkpoint: StreamCheckpoint | None = None
     # Built with the CLI options below; read after the loop to keep a paused
     # turn from auto-continuing.
@@ -7014,6 +7017,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                             message="Primary model overloaded — "
                             "using fallback model for this request"
                         )
+                    if isinstance(event, StreamFinish):
+                        turn_finished = True
                     yield event
                 # Discard any state captured from prior failed attempts so
                 # outer cleanup paths don't replay pre-retry content.
@@ -7579,7 +7584,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 pre_turn_message_count,
                 turn_segment,
             )
-            if turn_error is not None or ended_with_stream_error:
+            if ended_with_stream_error or (
+                turn_error is not None and not turn_finished
+            ):
                 note_broke_off(session.messages[pre_turn_message_count:])
             try:
                 await asyncio.shield(upsert_chat_session(session))
