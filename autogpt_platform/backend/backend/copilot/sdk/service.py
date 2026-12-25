@@ -5008,6 +5008,12 @@ _LOCAL_PC_FOLDER_CHANGED = (
 )
 
 
+_LOCAL_PC_IS_THE_CREATORS = (
+    "This chat runs on the computer of the person who started it, so only they "
+    "can send messages in it."
+)
+
+
 async def _setup_local_pc_executor(
     session_id: str,
     user_id: str | None,
@@ -5741,6 +5747,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         owner_teams_expert_id = session.box_teams_expert_id
         team_expert = session.metadata.team_expert
         execution_target = session.metadata.execution_target
+        # The computer is its creator's, whoever sent this turn's message.
+        is_on_someone_elses_pc = execution_target.kind == "local" and (
+            user_id is not None and user_id != session.user_id
+        )
         e2b_refusal: SandboxLimitError | SandboxUnavailableError | None = None
         local_pc_folder_refused = False
 
@@ -5748,6 +5758,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             """Set up the turn's executor: the bound Local PC for a Local PC
             chat, otherwise the E2B sandbox if configured. Returns it or None."""
             nonlocal e2b_sandbox, e2b_refusal, local_pc_folder_refused
+            if is_on_someone_elses_pc:
+                return None
             if execution_target.kind == "local":
                 try:
                     e2b_sandbox = await _setup_local_pc_executor(
@@ -5885,6 +5897,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             _append_error_marker(session, str(e2b_refusal), retryable=True)
             setup_failure = StreamError(
                 errorText=str(e2b_refusal), code=e2b_refusal.code
+            )
+        elif is_on_someone_elses_pc:
+            _append_error_marker(session, _LOCAL_PC_IS_THE_CREATORS)
+            setup_failure = StreamError(
+                errorText=_LOCAL_PC_IS_THE_CREATORS, code="local_pc_is_the_creators"
             )
         elif local_pc_folder_refused:
             # The computer is connected, and a folder attaches only when a

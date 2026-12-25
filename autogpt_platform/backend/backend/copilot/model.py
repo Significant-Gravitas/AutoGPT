@@ -161,6 +161,7 @@ class PublicCloudExecutionTargetMetadata(BaseModel):
 class PublicLocalExecutionTargetMetadata(BaseModel):
     kind: Literal["local"]
     machine_id: str
+    # Empty for anyone but the chat's creator, whose folder it is.
     allowed_root: str
     revision: int
 
@@ -342,14 +343,15 @@ class PublicChatSessionMetadata(BaseModel):
     onboarding_interview_first_task: str | None = None
 
     @classmethod
-    def from_internal(cls, metadata: ChatSessionMetadata) -> Self:
+    def from_internal(cls, metadata: ChatSessionMetadata, *, for_creator: bool) -> Self:
+        """*metadata* as the chat's creator sees it, or anyone else in the chat."""
         target = metadata.execution_target
         public_target: PublicExecutionTargetMetadata
         if target.kind == "local":
             public_target = PublicLocalExecutionTargetMetadata(
                 kind="local",
                 machine_id=target.machine_id,
-                allowed_root=target.allowed_root,
+                allowed_root=target.allowed_root if for_creator else "",
                 revision=target.revision,
             )
         else:

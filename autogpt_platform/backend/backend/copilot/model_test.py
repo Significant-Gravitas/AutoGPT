@@ -130,7 +130,9 @@ def test_public_local_session_metadata_redacts_restore_credentials() -> None:
         ),
     )
 
-    public = PublicChatSessionMetadata.from_internal(metadata).model_dump()
+    public = PublicChatSessionMetadata.from_internal(
+        metadata, for_creator=True
+    ).model_dump()
 
     assert public["execution_target"] == {
         "kind": "local",
@@ -155,7 +157,7 @@ def test_public_session_metadata_carries_the_interview_stage() -> None:
         onboarding_interview_stage=INTERVIEW_STAGE_CLOSED,
     )
 
-    public = PublicChatSessionMetadata.from_internal(metadata)
+    public = PublicChatSessionMetadata.from_internal(metadata, for_creator=True)
 
     assert public.kind == ONBOARDING_INTERVIEW_KIND
     assert public.onboarding_interview_stage == INTERVIEW_STAGE_CLOSED

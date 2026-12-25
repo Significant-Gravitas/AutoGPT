@@ -51,6 +51,7 @@ Engineering calls for the first version:
   answering is refused (409) for the client to send again once the reply
   ends; the sender's own follow-ups still join their running turn.
 - Expert chats can't become multiplayer yet.
+- Neither can a chat on someone's computer: it is for the person who started it.
 
 ## How it works
 
