@@ -23,6 +23,7 @@ from backend.copilot.gate import (
     action_shadow,
     active_mode,
     chat_rules,
+    declined,
     gate_mode,
     held,
     jev,
@@ -185,6 +186,7 @@ def stores():
     """No rule, approval or review yet; what would hold a call is recorded."""
     fakes = SimpleNamespace(
         rule_for=AsyncMock(return_value=None),
+        declined=AsyncMock(return_value={}),
         find_review=AsyncMock(return_value=None),
         remember=AsyncMock(return_value=True),
         open_review=AsyncMock(return_value=Headline(ask="Run it")),
@@ -192,6 +194,7 @@ def stores():
     )
     with (
         patch.object(chat_rules, "rule_for", fakes.rule_for),
+        patch.object(declined, "in_chat", fakes.declined),
         patch.object(review_store, "find_review", fakes.find_review),
         patch.object(review_store, "open_review", fakes.open_review),
         patch.object(held, "remember", fakes.remember),
@@ -520,6 +523,27 @@ async def test_a_chat_rule_decides_in_shadow_as_it_would_enforced(stores, events
         "rule",
         "rule_run",
     )
+    models.jev.assert_not_awaited()
+
+
+async def test_a_command_the_user_rejected_asks_in_shadow_in_every_mode(stores, events):
+    rejected = declined.Declined(
+        command=_COMMAND, held_for="", declined_at=datetime.now(UTC)
+    )
+    stores.declined.return_value = {declined.key_of(_COMMAND): rejected}
+    with _flags("shadow"), _judges("allow", "allow") as models:
+        await _call(_Action())
+        await _settled()
+
+    (event,) = _recorded(events)
+    assert {event[f"verdict_{mode}"] for mode in action_shadow.MODES} == {"ask"}
+    assert (event["verdict"], event["decided_by"], event["reason_code"]) == (
+        "ask",
+        "rule",
+        "declined_same",
+    )
+    # One reading of what was rejected serves every mode, and is certain by itself.
+    stores.declined.assert_awaited_once()
     models.jev.assert_not_awaited()
 
 

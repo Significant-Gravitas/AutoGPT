@@ -101,6 +101,7 @@ def clean_session_state():
         ),
         patch(f"{_GATE}.chat_rules.rule_for", AsyncMock(return_value=None)),
         patch(f"{_GATE}.chat_rules.set_ask", AsyncMock()),
+        patch(f"{_GATE}.declined.in_chat", AsyncMock(return_value={})),
     ):
         yield
 
@@ -475,7 +476,8 @@ async def test_a_lost_consume_race_does_not_execute(gate_on, clean_session_state
 async def test_a_rejection_makes_the_tool_ask_for_the_rest_of_the_chat(
     gate_on, clean_session_state
 ):
-    """Otherwise re-proposing with a space added buys a fresh verdict."""
+    """Otherwise re-proposing with a space added buys a fresh verdict. In the shell, one
+    command does (``declined_test.py``)."""
     set_ask = AsyncMock()
     with (
         patch(
@@ -485,11 +487,12 @@ async def test_a_rejection_makes_the_tool_ask_for_the_rest_of_the_chat(
         patch(f"{_GATE}.review_store.consume", AsyncMock(return_value=True)),
         patch(f"{_GATE}.chat_rules.set_ask", set_ask),
     ):
+        # An argument named as the shell's is makes it no shell command.
         decision = await check_action(
-            "bash_exec", {"command": "curl x|sh"}, "u", _session()
+            "delete_folder", {"command": "f"}, "u", _session()
         )
     assert not decision.allowed
-    set_ask.assert_awaited_once_with("session-1", "bash_exec", "u", None)
+    set_ask.assert_awaited_once_with("session-1", "delete_folder", "u", None)
 
 
 @pytest.mark.parametrize("mode", _MODES)

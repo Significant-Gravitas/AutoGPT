@@ -16,6 +16,7 @@ from backend.copilot.gate.policy import (
     Verdict,
     classified_tools,
     effect_for,
+    is_shell,
     strictest_mode,
     verdict_for,
     verdict_for_effect,
@@ -25,8 +26,14 @@ from backend.copilot.tools import TOOL_REGISTRY
 # The mode table each policy version decided with. Shadow decisions are counted
 # by version, so a new table is a new policy: raise POLICY_VERSION and add it.
 # Version 2 kept the table: it finds the script in commands version 1 asked about.
-# So did version 3, which reads more of the files a command runs.
-_TABLE_OF_POLICY_VERSION = {1: "4aebe009aea2", 2: "4aebe009aea2", 3: "4aebe009aea2"}
+# So did version 3, which reads more of the files a command runs, and version 4, where a
+# rejection in the shell holds that command and not every later one.
+_TABLE_OF_POLICY_VERSION = {
+    1: "4aebe009aea2",
+    2: "4aebe009aea2",
+    3: "4aebe009aea2",
+    4: "4aebe009aea2",
+}
 
 
 def test_every_registry_tool_has_an_effect():
@@ -80,6 +87,11 @@ def test_a_change_to_the_mode_table_comes_with_a_new_policy_version():
         f"The mode table is now {fingerprint}: raise POLICY_VERSION and map the "
         "new version to it, so shadow verdicts from each table stay apart."
     )
+
+
+def test_only_a_rule_on_the_shell_is_one_on_every_command():
+    assert [tool for tool in classified_tools() if is_shell(tool)] == ["bash_exec"]
+    assert not is_shell("some_new_tool")
 
 
 def test_an_unclassified_tool_is_a_platform_edit():

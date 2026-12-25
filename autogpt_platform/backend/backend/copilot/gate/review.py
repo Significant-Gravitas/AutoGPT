@@ -32,7 +32,7 @@ from backend.data.db_accessors import review_db
 
 from .classifier import DecidedBy
 from .headline import Headline, headline_for
-from .policy import DEFAULT_MODE, PARKABLE, effect_for, is_irreversible
+from .policy import DEFAULT_MODE, PARKABLE, effect_for, is_irreversible, is_shell
 from .references import Reference, listed_ids, resolve_references
 
 if TYPE_CHECKING:
@@ -48,6 +48,8 @@ CARD_ARGUMENT_CHARS = _MAX_ARG_CHARS
 GATE_NODE_PREFIX = f"{COPILOT_NODE_PREFIX}gate-"
 # Where a held call's card carries the generation of the park that opened it.
 HELD_GENERATION = "held_generation"
+# Where a card carries the key of the rejected command its call repeats (``repeat``).
+DECLINED_COMMAND = "declined_command"
 
 ReasonKind = Literal["mode", "subject", "supervisor", "rule", "spend", "content"]
 
@@ -207,6 +209,13 @@ def is_spend_card(review: PendingHumanReviewModel) -> bool:
     return isinstance(review.payload, dict) and review.payload.get(_SPEND) is not None
 
 
+def declined_key(review: PendingHumanReviewModel) -> str | None:
+    """The rejected command this card asks about again, by its key (``declined``)."""
+    payload = review.payload if isinstance(review.payload, dict) else {}
+    key = payload.get(DECLINED_COMMAND)
+    return key if isinstance(key, str) else None
+
+
 async def find_decision(
     review_id: str, user_id: str, session_id: str
 ) -> ReviewStatus | None:
@@ -295,9 +304,11 @@ async def open_review(
     tool_call_id: str = "",
     decided_by: DecidedBy | None = None,
     generation: str | None = None,
+    declined: str | None = None,
 ) -> Headline | None:
     """Park the call for approval; the card's headline, or None if nothing was
-    recorded. ``generation`` is stamped on a new card, as its held call has it."""
+    recorded. ``generation`` is stamped on a new card, as its held call has it, and so is
+    ``declined``, the key of the rejected command the call repeats."""
     try:
         references = await resolve_references(tool_name, args, user_id, session)
         payload = review_payload(
@@ -323,6 +334,8 @@ async def open_review(
     headline = Headline.model_validate(payload["headline"])
     if generation is not None:
         payload[HELD_GENERATION] = generation
+    if declined is not None:
+        payload[DECLINED_COMMAND] = declined
     if not await open_review_row(review_id, user_id, session, payload, headline.text):
         return None
     return headline
@@ -372,6 +385,9 @@ def _rules_offered(
 ) -> list[Literal["allow", "judge"]]:
     # A money card or a held read rules on nothing: neither consults a rule.
     if spend is not None or reason_kind == "content":
+        return []
+    # The shell asks so about a command the user rejected, whatever rule there is.
+    if reason_kind == "rule" and is_shell(tool_name):
         return []
     if (subject.effect if subject else effect_for(tool_name)) not in PARKABLE:
         return []

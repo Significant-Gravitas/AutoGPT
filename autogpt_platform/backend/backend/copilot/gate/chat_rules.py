@@ -1,7 +1,8 @@
 """Chat rules: the user's own word on a subject from now on.
 
-A rejection sets ``ask``; a card answered with a rule sets ``allow`` or
-``judge``. A rule holds in its chat, or wider when the user picks a scope: every
+A rejection sets ``ask``, but for a shell command, which is kept by itself
+(``declined``); a card answered with a rule sets ``allow`` or ``judge``. A rule
+holds in its chat, or wider when the user picks a scope: every
 chat with that Expert (or with Otto), or every Expert on their team. The
 narrowest rule on record decides, and the latest answer replaces a rule.
 
@@ -99,6 +100,17 @@ async def set_ask(
             continue
         if held:
             await _set_scoped(key, "ask")
+
+
+async def take_back_allow(
+    session_id: str, rule_key: str, user_id: str, expert_id: str | None
+) -> None:
+    """After a rejection that sets no ``ask``: a rule that would have run the call no
+    longer runs others in this chat unseen. They go to the supervisor. A wider rule
+    stands in the other chats, where nothing was rejected."""
+    hit = await rule_for(session_id, rule_key, user_id, expert_id)
+    if hit is not None and hit.rule in ("allow", "unreadable"):
+        await set_rule(session_id, user_id, rule_key, "judge")
 
 
 async def set_rule(
