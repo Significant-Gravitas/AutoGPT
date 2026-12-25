@@ -62,7 +62,6 @@ from backend.data.execution import (
 from backend.data.graph import GraphModel, Node
 from backend.data.model import (
     PLATFORM_FUNDED_COST_KEY,
-    USER_TIMEZONE_NOT_SET,
     APIKeyCredentials,
     CredentialsFieldInfo,
     CredentialsMetaInput,
@@ -2118,6 +2117,7 @@ async def _add_graph_execution(
 
     is_new_execution = graph_exec_id is None
     nesting: list[GraphExecutionMeta | None] = []
+    started_safe_mode: bool | None = None
     context_expert_id = execution_context.expert_id if execution_context else None
     if expert_id is not None and context_expert_id not in (None, expert_id):
         raise ValueError(
@@ -2169,6 +2169,9 @@ async def _add_graph_execution(
             dry_run = graph_exec.is_dry_run
 
         nesting = await nesting_runs(graph_exec, user_id, edb)
+        # Whether it asked when it started. A read that fails stops the resume: a
+        # run never goes on without asking because of an error.
+        started_safe_mode = await edb.get_started_safe_mode(user_id, graph_exec.id)
 
         if graph_id != graph_exec.graph_id:
             raise ValueError(
@@ -2468,9 +2471,7 @@ async def _add_graph_execution(
             human_in_the_loop_safe_mode=settings.human_in_the_loop_safe_mode,
             dry_run=dry_run,
             # User settings
-            user_timezone=(
-                user.timezone if user.timezone != USER_TIMEZONE_NOT_SET else "UTC"
-            ),
+            user_timezone=user.timezone,
             # Execution hierarchy
             root_execution_id=root_exec_id,
             parent_execution_id=parent_exec_id,
@@ -2549,6 +2550,11 @@ async def _add_graph_execution(
         }
     )
 
+    if started_safe_mode:
+        execution_context = execution_context.model_copy(
+            update={"human_in_the_loop_safe_mode": True}
+        )
+
     if nesting:
         execution_context = await _keep_nesting_safe_modes(
             execution_context, nesting, user_id, gdb
@@ -2583,6 +2589,12 @@ async def _add_graph_execution(
         # when update_tenancy=True with no organization_id, which would
         # fail the whole requeue — the exact case the admin fallback serves.
         persist_tenancy = expert_id is not None and organization_id is not None
+        # Kept from the first time it is queued.
+        safe_mode_to_keep = (
+            execution_context.human_in_the_loop_safe_mode
+            if started_safe_mode is None
+            else None
+        )
         if admin_requeue:
             # QUEUED is not a valid source for the QUEUED compare-and-set the
             # other branch makes, so admin recovery publishes directly
@@ -2600,12 +2612,13 @@ async def _add_graph_execution(
                     f"Execution #{graph_exec.id} was not requeued: it is "
                     f"{current.status if current else 'gone'}, not QUEUED"
                 )
-            if persist_tenancy:
+            if persist_tenancy or safe_mode_to_keep is not None:
                 await edb.update_graph_execution_stats(
                     graph_exec_id=graph_exec.id,
-                    update_tenancy=True,
-                    organization_id=organization_id,
-                    team_id=team_id,
+                    update_tenancy=persist_tenancy,
+                    organization_id=organization_id if persist_tenancy else None,
+                    team_id=team_id if persist_tenancy else None,
+                    human_in_the_loop_safe_mode=safe_mode_to_keep,
                 )
         else:
             # Update execution status to QUEUED BEFORE publishing to prevent race condition
@@ -2616,6 +2629,7 @@ async def _add_graph_execution(
                 update_tenancy=persist_tenancy,
                 organization_id=organization_id if persist_tenancy else None,
                 team_id=team_id if persist_tenancy else None,
+                human_in_the_loop_safe_mode=safe_mode_to_keep,
             )
 
             # Verify the status update succeeded (prevents duplicate queueing in race conditions)
@@ -2731,9 +2745,9 @@ async def _keep_nesting_safe_modes(
     user_id: str,
     gdb,
 ) -> ExecutionContext:
-    """A sub-graph run starts under the safe mode of the run that nested it,
-    so a resumed one keeps the nesting runs' mode as a floor over its own
-    graph's setting. When a parent run is gone, the mode stays on."""
+    """A sub-graph run starts under the safe mode of the run that nested it, so a
+    resumed one also asks when the setting is on now for a run it is nested in, read
+    where that run is. When a parent run is gone, the mode stays on."""
     hitl = execution_context.human_in_the_loop_safe_mode
     for parent in nesting:
         if hitl:
@@ -2745,6 +2759,8 @@ async def _keep_nesting_safe_modes(
             user_id=user_id,
             graph_id=parent.graph_id,
             graph_version=parent.graph_version,
+            organization_id=parent.organization_id,
+            team_id=parent.team_id,
         )
         hitl = hitl or settings.human_in_the_loop_safe_mode
     return execution_context.model_copy(update={"human_in_the_loop_safe_mode": hitl})

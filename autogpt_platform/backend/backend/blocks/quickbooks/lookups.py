@@ -3,6 +3,7 @@
 import logging
 from typing import TypeVar
 
+from backend.blocks._person import PersonUse
 from backend.blocks.quickbooks._api import (
     QuickBooksClient,
     QuickBooksCustomer,
@@ -58,6 +59,8 @@ _TEST_ITEM = QuickBooksItem(
 
 class QuickBooksFindCustomersBlock(Block):
     """Find customers by name or email, for their ids and open balances."""
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     class Input(BlockSchemaInput):
         credentials: QuickBooksCredentialsInput = quickbooks.credentials_field(
@@ -130,6 +133,8 @@ class QuickBooksFindCustomersBlock(Block):
 
 class QuickBooksFindVendorsBlock(Block):
     """Find vendors (suppliers) by name or email, for their ids and open balances."""
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     class Input(BlockSchemaInput):
         credentials: QuickBooksCredentialsInput = quickbooks.credentials_field(

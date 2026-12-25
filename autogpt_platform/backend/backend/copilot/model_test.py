@@ -2949,6 +2949,7 @@ async def test_save_session_to_db_backfills_stamps_on_flushed_rows(
         llm_auth_provider=None,
         llm_credential_id=None,
         trace_id=None,
+        add_metadata=None,
     )
     assert flushed.stamps_pending_save is False
 

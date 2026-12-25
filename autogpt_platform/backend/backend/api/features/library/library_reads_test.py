@@ -61,6 +61,7 @@ async def test_a_library_page_counts_its_runs_while_its_schedules_are_read() -> 
 async def test_a_library_page_gives_each_entry_its_workflows_run_count() -> None:
     row = SimpleNamespace(
         id="ua1",
+        userId=USER_ID,
         agentGraphId="g1",
         agentGraphVersion=2,
         organizationId="org-1",
@@ -108,12 +109,16 @@ async def test_a_library_agents_sub_graphs_and_schedule_are_read_side_by_side() 
     meeting = Rendezvous(2)
     row = SimpleNamespace(
         id="ua1",
+        userId=USER_ID,
         agentGraphId="g1",
+        agentGraphVersion=1,
+        isArchived=False,
         organizationId=None,
         teamId=None,
         AgentGraph=SimpleNamespace(id="g1"),
     )
     agents = MagicMock()
+    agents.find_many = AsyncMock(return_value=[row])
     agents.find_first = AsyncMock(return_value=row)
     from_db = MagicMock(return_value="library agent")
     with (
@@ -163,6 +168,7 @@ async def test_a_failed_role_read_leaves_can_delete_unchecked_not_the_read_faile
             agentGraphVersion=2,
             organizationId="org-1",
             teamId=team_id,
+            isArchived=False,
             AgentGraph=SimpleNamespace(id="g1", version=2),
         )
 
@@ -193,6 +199,11 @@ async def test_a_failed_role_read_leaves_can_delete_unchecked_not_the_read_faile
         ),
         patch.object(library_db, "_fetch_store_listing", AsyncMock(return_value=None)),
         patch.object(_get_many, "_fetch_store_listing", AsyncMock(return_value=None)),
+        patch.object(
+            _get_many,
+            "places_open_to",
+            AsyncMock(return_value={("org-1", None), ("org-1", "team-1")}),
+        ),
         patch.object(graph_db, "get_sub_graphs", AsyncMock(return_value=[])),
         patch.object(graph_db, "graph_model_reusing_sub_graph_models"),
         patch.object(
