@@ -191,23 +191,27 @@ class FailureAnalyzer:
             if not results:
                 continue
 
-            result = results[0]
-            success = result.get("success", False)
-            n_steps = result.get("n_steps", 0)
-            cost = result.get("cost", 0)
+            # A report from a multi-attempt run holds one entry per attempt;
+            # count and analyse every attempt, not just the first.
+            for result in results:
+                success = result.get("success", False)
+                n_steps = result.get("n_steps", 0)
+                cost = result.get("cost", 0)
 
-            total_steps += n_steps
-            total_cost += cost or 0
+                total_steps += n_steps
+                total_cost += cost or 0
 
-            if success:
-                passed += 1
-            else:
-                failed += 1
-                test_result = self._parse_test_result(
-                    test_name, strategy, test_data, result
-                )
-                failed_tests.append(test_result)
-                self.test_comparison[test_name][strategy] = test_result
+                if success:
+                    passed += 1
+                else:
+                    failed += 1
+                    test_result = self._parse_test_result(
+                        test_name, strategy, test_data, result
+                    )
+                    failed_tests.append(test_result)
+                    self.test_comparison[test_name].setdefault(
+                        strategy, test_result
+                    )
 
         total_tests = passed + failed
         return StrategyAnalysis(
