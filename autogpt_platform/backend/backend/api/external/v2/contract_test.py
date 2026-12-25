@@ -901,7 +901,9 @@ def _mock_review_db(
     mocker.patch.object(
         review_service,
         "get_graph_execution_meta",
-        new=mock.AsyncMock(return_value=mock.Mock(status=ExecutionStatus.REVIEW)),
+        new=mock.AsyncMock(
+            return_value=mock.Mock(status=ExecutionStatus.REVIEW, expert_id=None)
+        ),
     )
     # The transaction that answers the reviews decides whether the run resumes.
     mocker.patch.object(
