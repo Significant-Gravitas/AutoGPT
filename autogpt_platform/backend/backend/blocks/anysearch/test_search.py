@@ -218,6 +218,30 @@ def test_search_code_read_params_validated(params, match):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["asset", "malware", "threat_intel", "vuln"])
+@pytest.mark.parametrize("domain", [None, "security", "cybersecurity"])
+async def test_saved_tag_only_changes_the_search_tag(suffix, domain):
+    saved = {
+        "query": "q",
+        "domain": domain,
+        "sub_domain": f"security.{suffix}",
+        "sub_domain_params": {"domain": "security"},
+    }
+    block = AnySearchBlock()
+    captured = {}
+
+    def spy(creds, payload):
+        captured.update(payload)
+        return _search_response([])
+
+    _mock_block(block, {"_search": spy})
+    await _collect(block, saved)
+    assert captured["tag"] == f"cybersecurity.{suffix}"
+    assert captured["params"] == {"domain": "security"}
+    assert saved["sub_domain"] == f"security.{suffix}"
+
+
+@pytest.mark.asyncio
 async def test_search_old_security_domain_matches_cybersecurity_tag():
     """A workflow saved with domain=security loads as cybersecurity and
     matches cybersecurity.* tags; the tag goes out exactly as entered."""

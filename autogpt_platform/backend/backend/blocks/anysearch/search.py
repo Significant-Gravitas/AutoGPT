@@ -17,17 +17,16 @@ from backend.util.exceptions import BlockExecutionError
 from ._api import (
     AnySearchAuth,
     AnySearchClient,
-    AnySearchDomain,
-    AnySearchDomainInput,
     AnySearchMetadata,
     AnySearchResult,
     check_vertical_inputs,
+    error_detail,
     metadata_from_data,
-    sanitize_upstream_text,
     search_results,
     unwrap_envelope,
 )
 from ._config import anysearch
+from ._domains import AnySearchDomain, AnySearchDomainInput
 from ._http import EXPECTED_ERRORS
 
 
@@ -206,7 +205,7 @@ class AnySearchBlock(Block):
             metadata = metadata_from_data(env.data)
         except EXPECTED_ERRORS as e:
             raise BlockExecutionError(
-                message=f"Search failed: {sanitize_upstream_text(str(e) or type(e).__name__)}",
+                message=f"Search failed: {error_detail(e)}",
                 block_name=self.name,
                 block_id=self.id,
             ) from e

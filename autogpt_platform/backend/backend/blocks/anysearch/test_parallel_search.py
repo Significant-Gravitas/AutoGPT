@@ -497,9 +497,8 @@ async def test_parallel_single_query_reads_once():
 
 
 @pytest.mark.asyncio
-async def test_parallel_old_security_domain_matches_cybersecurity_tag():
-    """domain=security (saved workflow) loads as cybersecurity; the tag
-    is forwarded exactly as entered to every query."""
+@pytest.mark.parametrize("tag", ["security.vuln", "cybersecurity.vuln"])
+async def test_parallel_old_security_domain_matches_cybersecurity_tag(tag):
     payloads = []
 
     def spy(creds, payload):
@@ -515,7 +514,7 @@ async def test_parallel_old_security_domain_matches_cybersecurity_tag():
             "credentials": TEST_CREDENTIALS_INPUT,
             "queries": ["a", "b"],
             "domain": "security",
-            "sub_domain": "cybersecurity.vuln",
+            "sub_domain": tag,
         },
     )
 

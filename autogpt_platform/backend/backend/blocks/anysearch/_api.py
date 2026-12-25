@@ -2,14 +2,9 @@ from enum import Enum
 from typing import Any
 from urllib.parse import quote
 
-from backend.sdk import (
-    APIKeyCredentials,
-    BaseModel,
-    BlockSchemaInput,
-    Requests,
-    SchemaField,
-)
+from backend.sdk import APIKeyCredentials, BaseModel, Requests, SchemaField
 
+from ._domains import AnySearchDomain
 from ._http import response_body
 
 ANYSEARCH_API_URL = "https://api.anysearch.com"
@@ -18,59 +13,6 @@ ANYSEARCH_API_URL = "https://api.anysearch.com"
 # traffic attribution (their server-side analytics; upstream issue #40).
 # Static constant on purpose - it is not tied to the backend package version.
 ANYSEARCH_CLIENT = "autogpt-platform/1.0.0"
-
-
-class AnySearchDomain(Enum):
-    """Vertical domains accepted by the AnySearch domain search parameter."""
-
-    ACADEMIC = "academic"
-    AGRICULTURE = "agriculture"
-    BUSINESS = "business"
-    CODE = "code"
-    CYBERSECURITY = "cybersecurity"
-    ENERGY = "energy"
-    ENVIRONMENT = "environment"
-    FILM = "film"
-    FINANCE = "finance"
-    GAMING = "gaming"
-    GENERAL = "general"
-    HEALTH = "health"
-    IP = "ip"
-    LEGAL = "legal"
-    RESOURCE = "resource"
-    SOCIAL_MEDIA = "social_media"
-    TRAVEL = "travel"
-
-    @classmethod
-    def _missing_(cls, value: object):
-        # Accept saved selections without offering the retired name in the editor.
-        if value == "security":
-            return cls.CYBERSECURITY
-        return None
-
-
-class AnySearchDomainInput(BlockSchemaInput):
-    """Read legacy domain selections before the editor and JSON Schema see them."""
-
-    @classmethod
-    def fill_omitted_input(cls, data: dict[str, Any]) -> dict[str, Any]:
-        if data.get("domain") == "security":
-            return {**data, "domain": AnySearchDomain.CYBERSECURITY.value}
-        domains = data.get("domains")
-        if isinstance(domains, list) and "security" in domains:
-            return {
-                **data,
-                "domains": [
-                    AnySearchDomain.CYBERSECURITY.value if d == "security" else d
-                    for d in domains
-                ],
-            }
-        return data
-
-    @classmethod
-    def validate_data(cls, data, exclude_fields=None):
-        # Queue validation can precede both node loading and Pydantic coercion.
-        return super().validate_data(cls.fill_omitted_input(data), exclude_fields)
 
 
 class AnySearchAuth(str, Enum):
@@ -224,6 +166,10 @@ def sanitize_upstream_text(text: str) -> str:
     if any(m in text.lower() for m in _SENSITIVE_MARKERS):
         return "upstream returned an error (details withheld)"
     return text
+
+
+def error_detail(error: Exception) -> str:
+    return sanitize_upstream_text(str(error) or type(error).__name__)
 
 
 def unwrap_envelope(

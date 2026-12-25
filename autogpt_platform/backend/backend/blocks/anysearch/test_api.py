@@ -11,10 +11,10 @@ from backend.blocks.anysearch._api import (
     ANYSEARCH_API_URL,
     ANYSEARCH_CLIENT,
     AnySearchClient,
-    AnySearchDomain,
     result_from_dict,
     unwrap_envelope,
 )
+from backend.blocks.anysearch._domains import AnySearchDomain
 from backend.blocks.anysearch.test_helpers import TEST_CREDENTIALS
 from backend.blocks.anysearch.test_http_helpers import HEADER_REQUEST_ID, REQUEST_ID
 from backend.sdk import APIKeyCredentials

@@ -17,16 +17,15 @@ from backend.sdk import (
 from ._api import (
     AnySearchAuth,
     AnySearchClient,
-    AnySearchDomain,
-    AnySearchDomainInput,
     AnySearchQueryResults,
     check_vertical_inputs,
+    error_detail,
     metadata_from_data,
-    sanitize_upstream_text,
     search_results,
     unwrap_envelope,
 )
 from ._config import anysearch
+from ._domains import AnySearchDomain, AnySearchDomainInput
 from ._http import EXPECTED_ERRORS, AnySearchHTTPClientError, AnySearchHTTPServerError
 
 
@@ -193,7 +192,7 @@ class AnySearchParallelSearchBlock(Block):
         except EXPECTED_ERRORS as e:
             return AnySearchQueryResults(
                 query=query,
-                error=sanitize_upstream_text(str(e) or type(e).__name__),
+                error=error_detail(e),
                 request_id=request_id,
             )
         return AnySearchQueryResults(

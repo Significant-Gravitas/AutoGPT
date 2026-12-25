@@ -19,7 +19,7 @@ from backend.util.exceptions import BlockExecutionError
 from ._api import (
     AnySearchAuth,
     AnySearchClient,
-    sanitize_upstream_text,
+    error_detail,
     unwrap_envelope,
 )
 from ._config import anysearch
@@ -136,7 +136,7 @@ class AnySearchExtractBlock(Block):
                 raise ValueError("malformed extract response fields")
         except EXPECTED_ERRORS as e:
             raise BlockExecutionError(
-                message=f"Extract failed: {sanitize_upstream_text(str(e) or type(e).__name__)}",
+                message=f"Extract failed: {error_detail(e)}",
                 block_name=self.name,
                 block_id=self.id,
             ) from e

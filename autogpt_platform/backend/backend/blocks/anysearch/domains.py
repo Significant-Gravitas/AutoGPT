@@ -17,12 +17,11 @@ from backend.util.request import HTTPServerError
 from ._api import (
     AnySearchAuth,
     AnySearchClient,
-    AnySearchDomain,
-    AnySearchDomainInput,
-    sanitize_upstream_text,
+    error_detail,
     unwrap_envelope,
 )
 from ._config import anysearch
+from ._domains import AnySearchDomain, AnySearchDomainInput
 from ._http import EXPECTED_ERRORS
 
 
@@ -163,8 +162,7 @@ class AnySearchDomainsBlock(Block):
                 else ""
             )
             raise BlockExecutionError(
-                message=f"Domains discovery failed: "
-                f"{sanitize_upstream_text(str(e) or type(e).__name__)}{hint}",
+                message=f"Domains discovery failed: " f"{error_detail(e)}{hint}",
                 block_name=self.name,
                 block_id=self.id,
             ) from e
