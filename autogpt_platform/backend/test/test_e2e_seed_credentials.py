@@ -124,7 +124,7 @@ async def test_command_routes_without_reseeding_cached_data(monkeypatch, refresh
     monkeypatch.setattr(e2e_test_data, "prisma", db)
     monkeypatch.setattr(e2e_test_data, "TestDataCreator", factory)
     monkeypatch.setattr(e2e_test_data, "refresh_seeded_credentials", refresh)
-    monkeypatch.setattr(e2e_test_data, "get_openai_client", lambda: client)
+    monkeypatch.setattr(e2e_test_data, "get_embedding_client", lambda: client)
     args = ["e2e_test_data.py"]
     if refresh_only:
         args.append("--refresh-credentials-only")

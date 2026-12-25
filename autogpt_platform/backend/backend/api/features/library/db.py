@@ -2,8 +2,8 @@ import asyncio
 import itertools
 import json
 import logging
-from collections.abc import Callable, Mapping
-from contextlib import AsyncExitStack
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any, Literal, LiteralString, NoReturn, Optional, cast
 
 import fastapi
@@ -234,6 +234,9 @@ async def list_library_agents(
     team_id_restriction: str | None = None,
     folder_ids: list[str] | None = None,
     exact_scope: bool = False,
+    library_agent_ids: list[str] | None = None,
+    graph_ids: list[str] | None = None,
+    exact_place: bool = False,
 ) -> library_model.LibraryAgentResponse:
     """
     Retrieves a paginated list of LibraryAgent records for a given user.
@@ -249,6 +252,8 @@ async def list_library_agents(
         folder_id: Filter by folder ID. If provided, only returns agents in this folder.
         folder_ids: Only returns agents in one of these folders.
         include_root_only: If True, only returns agents without a folder (root-level).
+        library_agent_ids: Together with ``graph_ids``, restricts the listing to
+            agents matching either an id or a graph id, before pagination.
         include_executions: Whether to include execution data for status calculation.
             Defaults to False for performance (UI fetches status separately).
             Set to True when accurate status/metrics are needed (e.g., agent generator).
@@ -265,6 +270,9 @@ async def list_library_agents(
         exact_scope: With ``organization_id``, only the user's own entries
             tagged with exactly ``organization_id`` and ``team_id_restriction``
             (``None`` being the organization's home), as Favorites lists them.
+        exact_place: With ``organization_id``, only entries in exactly
+            ``team_id_restriction`` (``None`` being the organization's home),
+            whoever owns them.
 
     Returns:
         A LibraryAgentResponse containing the list of agents and pagination details.
@@ -306,6 +314,22 @@ async def list_library_agents(
                 [membership.teamId for membership in memberships],
                 team_id_restriction=team_id_restriction,
             )
+        ]
+        if exact_place:
+            where_clause["AND"].append(
+                {"organizationId": organization_id, "teamId": team_id_restriction}
+            )
+    # An id allow-list (e.g. an expert's installed workflows) narrows what the
+    # user can see in the query, so page_size limits the allowed set.
+    if library_agent_ids is not None or graph_ids is not None:
+        where_clause["AND"] = [
+            *where_clause.get("AND", []),
+            {
+                "OR": [
+                    {"id": {"in": library_agent_ids or []}},
+                    {"agentGraphId": {"in": graph_ids or []}},
+                ]
+            },
         ]
 
     # Apply folder filter (skip when searching — search spans all folders)
@@ -434,7 +458,9 @@ async def list_library_agents(
                 ),
                 can_delete=deletable.get(agent.id),
             )
-            valid_library_agents.append(library_agent)
+            valid_library_agents.append(
+                _with_settings_that_count(library_agent, agent, user_id)
+            )
         except Exception as e:
             # Skip this agent if there was an error
             logger.error(f"Error parsing LibraryAgent #{agent.id} from DB item: {e}")
@@ -614,17 +640,24 @@ async def _get_checked_library_agent(
     if not library_agent.AgentGraph:
         raise NotFoundError(f"Agent graph for library agent #{candidate.id} not found")
 
-    store_listing, store_version_ids, sub_graphs, deletable = await asyncio.gather(
+    (
+        store_listing,
+        store_version_ids,
+        sub_graphs,
+        deletable,
+        settings,
+    ) = await asyncio.gather(
         _fetch_store_listing(library_agent.AgentGraph.id),
         _fetch_matching_store_version_ids([library_agent]),
         graph_db.get_sub_graphs(library_agent.AgentGraph),
         shared_entries.deletable_entries([library_agent], user_id),
+        settings_if_archived(library_agent, user_id),
     )
 
     def with_schedules(
         schedule_info: library_model.ScheduleInfo,
     ) -> library_model.LibraryAgent:
-        return library_model.LibraryAgent.from_db(
+        shown = library_model.LibraryAgent.from_db(
             library_agent,
             sub_graphs=sub_graphs,
             store_listing=store_listing,
@@ -634,8 +667,27 @@ async def _get_checked_library_agent(
             ),
             can_delete=deletable.get(library_agent.id),
         )
+        return shown.model_copy(update=settings) if settings else shown
 
     return with_schedules
+
+
+async def settings_if_archived(
+    entry: prisma.models.LibraryAgent, user_id: str
+) -> dict[str, GraphSettings]:
+    """The settings to show for an archived entry instead of its own: a run of its
+    version takes those of a live one, if there is any."""
+    if not entry.isArchived:
+        return {}
+    return {
+        "settings": await graph_db.get_graph_settings(
+            user_id,
+            entry.agentGraphId,
+            entry.agentGraphVersion,
+            entry.organizationId,
+            entry.teamId,
+        )
+    }
 
 
 async def _fetch_store_listing(graph_id: str) -> prisma.models.StoreListing | None:
@@ -724,7 +776,7 @@ async def get_library_agent_id_by_graph_id(
 ) -> str | None:
     """Id-only lookup for building deep links (e.g. the expert run post) —
     no relation includes, no schedule info, unlike the full getter below."""
-    agent = await prisma.models.LibraryAgent.prisma().find_first(
+    entries = await prisma.models.LibraryAgent.prisma().find_many(
         where={
             "agentGraphId": graph_id,
             # The user's own entry, or their team's or organization's one
@@ -734,7 +786,9 @@ async def get_library_agent_id_by_graph_id(
             "teamId": team_id,
             "isDeleted": False,
         },
+        order=graph_db.OLDEST_ENTRY_FIRST,
     )
+    agent = graph_db.nearest_entry(entries, user_id)
     return agent.id if agent else None
 
 
@@ -847,8 +901,9 @@ async def get_library_agent_refs_by_graph_ids(
     One newest ref is returned per exact graph and tenant scope. The same
     marketplace graph can legitimately be installed into several teams.
     ``@@unique([userId, agentGraphId, agentGraphVersion])`` allows several
-    rows per graph, so exactly one ref per graph is returned — the newest
-    version — instead of whichever row the DB happened to return last.
+    rows per graph, so exactly one ref per graph is returned — the nearest
+    entry (`graph.nearest_entry`), of several alike the newest version — instead of
+    whichever row the DB happened to return last.
 
     With ``include_deleted`` a graph whose every library row was removed
     still resolves to its last name, marked ``is_deleted``; a live row
@@ -877,7 +932,13 @@ async def get_library_agent_refs_by_graph_ids(
         where["isDeleted"] = False
     agents = await prisma.models.LibraryAgent.prisma().find_many(
         where=where,
-        order=[{"isDeleted": "desc"}, {"agentGraphVersion": "asc"}],
+        order=graph_db.OLDEST_ENTRY_FIRST,
+    )
+    agents.sort(
+        key=lambda agent: (
+            agent.isDeleted,
+            *graph_db.nearest_entry_first(agent, user_id),
+        )
     )
     newest_by_scope = {
         (agent.agentGraphId, agent.organizationId, agent.teamId): (
@@ -891,9 +952,22 @@ async def get_library_agent_refs_by_graph_ids(
                 team_id=agent.teamId,
             )
         )
-        for agent in agents
+        # The last one for a graph stays.
+        for agent in reversed(agents)
     }
     return list(newest_by_scope.values())
+
+
+def _with_settings_that_count(
+    shown: library_model.LibraryAgent,
+    entry: prisma.models.LibraryAgent,
+    user_id: str,
+) -> library_model.LibraryAgent:
+    """*entry* as *user_id* sees it. Nobody runs with a teammate's settings: theirs
+    are the ones a workflow has without any."""
+    if entry.userId in (None, user_id):
+        return shown
+    return shown.model_copy(update={"settings": GraphSettings()})
 
 
 async def get_library_agent_by_graph_id(
@@ -905,7 +979,21 @@ async def get_library_agent_by_graph_id(
     team_id_restriction: str | None = None,
     include_granted: bool = False,
     exact_scope: bool = False,
+    leave_out_teammates: bool = False,
+    owner_of_version: Optional[int] = None,
 ) -> library_model.LibraryAgent | None:
+    """The library entry for the workflow, the nearest one when several are in the
+    organization and team (`graph.nearest_entry`).
+
+    Args:
+        leave_out_teammates: Never answer with a teammate's own entry: for a
+            caller that runs the workflow, which nobody does through another
+            person's entry.
+        owner_of_version: Only the entry of whoever owns this version of the
+            workflow (`_version_entry_owner`), at whatever version it is: the
+            one that a save moves. The nearest one is what the user sees, and
+            can be their own for a workflow that is the team's.
+    """
     resolved_via_grant = False
     granted_graph: prisma.models.AgentGraph | None = None
     filter: prisma.types.LibraryAgentWhereInput = {
@@ -934,10 +1022,22 @@ async def get_library_agent_by_graph_id(
         filter["isArchived"] = False
     if graph_version is not None:
         filter["agentGraphVersion"] = graph_version
+    if leave_out_teammates:
+        filter["AND"] = [
+            *filter.get("AND", []),
+            {"OR": [{"userId": user_id}, {"userId": None}]},
+        ]
+    if owner_of_version is not None:
+        owner = await _version_entry_owner(
+            user_id, graph_id, owner_of_version, organization_id, team_id_restriction
+        )
+        filter = {**filter, **owner}
 
-    agent = await prisma.models.LibraryAgent.prisma().find_first(
-        where=filter,
-        include=library_agent_include(user_id, include_executions=False),
+    agent = graph_db.nearest_entry(
+        await prisma.models.LibraryAgent.prisma().find_many(
+            where=filter, order=graph_db.OLDEST_ENTRY_FIRST
+        ),
+        user_id,
     )
     if not agent and include_granted and organization_id is not None:
         grants = await resolve_graph_grants(
@@ -970,6 +1070,8 @@ async def get_library_agent_by_graph_id(
                 break
 
         if granted_graph is None:
+            return None
+        if leave_out_teammates and granted_graph.userId not in (user_id, None):
             return None
 
         resolved_via_grant = True
@@ -1023,7 +1125,7 @@ async def get_library_agent_by_graph_id(
             organization_id,
             team_id_restriction,
         )
-    return result
+    return _with_settings_that_count(result, agent, user_id)
 
 
 async def add_generated_agent_image(
@@ -1335,6 +1437,8 @@ async def update_agent_version_in_library(
     *,
     organization_ids: Optional[frozenset[str | None]] = None,
     version_tenancy: tuple[str, str | None] | None = None,
+    extra_fields: Optional[prisma.types.LibraryAgentUpdateManyMutationInput] = None,
+    settings: Optional[GraphSettings] = None,
 ) -> library_model.LibraryAgent:
     """
     Updates the agent version in the library for any agent owned by the user.
@@ -1358,6 +1462,9 @@ async def update_agent_version_in_library(
             entry's tenancy is its version's,
             ``enforce_owned_library_agent_tenancy``). Never another user's
             marketplace version's, whose org an entry mustn't take.
+        extra_fields: Other fields of the entry to write in the same
+            transaction, so a refused version leaves them as they were.
+        settings: Settings of the entry to save there too.
 
     Raises:
         DatabaseError: If there's an error with the update.
@@ -1396,6 +1503,17 @@ async def update_agent_version_in_library(
         await _assert_target_version(
             tx, user_id, agent_graph_id, agent_graph_version, organization_ids
         )
+        # The entry, and any it takes the place of, there or where it moves to.
+        scopes = [scope_key]
+        if version_tenancy is not None:
+            scopes.append(library_scope_key(*version_tenancy))
+        giving_way: prisma.types.LibraryAgentWhereInput = {
+            **owner,
+            "agentGraphId": agent_graph_id,
+            "agentGraphVersion": agent_graph_version,
+            "scopeKey": {"in": scopes},
+        }
+        await graph_db.lock_library_entries(tx, {"OR": [entry, giving_way]})
         library_agent = await prisma.models.LibraryAgent.prisma(tx).find_first_or_raise(
             where=entry
         )
@@ -1431,8 +1549,20 @@ async def update_agent_version_in_library(
                 "library in another organization"
             )
         if conflicts:
+            await _move_expert_workflows(tx, conflicts, library_agent.id)
             await prisma.models.LibraryAgent.prisma(tx).delete_many(
                 where={"id": {"in": [conflict.id for conflict in conflicts]}}
+            )
+
+        if settings is not None:
+            extra_fields = {
+                **(extra_fields or {}),
+                "settings": SafeJson(_with_sent(library_agent, settings).model_dump()),
+            }
+        if extra_fields:
+            await prisma.models.LibraryAgent.prisma(tx).update_many(
+                where={"id": library_agent.id, **owner},
+                data=extra_fields,
             )
 
         lib = await prisma.models.LibraryAgent.prisma(tx).update(
@@ -1605,6 +1735,7 @@ async def _library_entry_of_made_graph(
         organization_id=stored_org,
         team_id_restriction=stored_team,
         exact_scope=True,
+        owner_of_version=graph.version,
     )
     if entry is not None:
         return entry
@@ -1934,6 +2065,7 @@ async def _update_graph_in_library_locked(
         team_id=team_id,
     )
 
+    newest = max((v.version for v in existing_versions), default=None)
     target_library_agent = await get_library_agent_by_graph_id(
         user_id,
         graph_model.id,
@@ -1941,15 +2073,13 @@ async def _update_graph_in_library_locked(
         organization_id=organization_id,
         team_id_restriction=team_id,
         exact_scope=True,
+        owner_of_version=newest,
     )
     if target_library_agent is None:
         raise NotFoundError(f"Library agent not found for graph {graph_model.id}")
 
     if saved is None:
-        _numbered(
-            graph_model,
-            max(v.version for v in existing_versions) + 1 if existing_versions else 1,
-        )
+        _numbered(graph_model, newest + 1 if newest is not None else 1)
         created_graph = await graph_db.create_graph(
             graph_model,
             user_id,
@@ -2249,6 +2379,50 @@ async def update_library_agent(
     team_id_restriction: str | None = None,
     organization_ids: Optional[frozenset[str | None]] = None,
 ) -> library_model.LibraryAgent:
+    async with _entry_to_change(
+        library_agent_id, user_id, organization_id, team_id_restriction
+    ) as current:
+        if folder_id is not None and ownership.is_shared(current.ownerType):
+            raise FolderValidationError(SHARED_ENTRY_IN_FOLDER)
+        if (
+            is_favorite not in (None, current.isFavorite)
+            or is_archived not in (None, current.isArchived)
+            or is_hidden not in (None, current.isHidden)
+        ):
+            await shared_entries.require_may_show_or_hide(current, user_id)
+        return await _update_library_agent_locked(
+            library_agent_id=library_agent_id,
+            user_id=user_id,
+            auto_update_version=auto_update_version,
+            graph_version=graph_version,
+            is_favorite=is_favorite,
+            is_archived=is_archived,
+            is_hidden=is_hidden,
+            is_deleted=is_deleted,
+            settings=settings,
+            folder_id=folder_id,
+            organization_id=current.organizationId,
+            team_id_restriction=current.teamId,
+            organization_ids=organization_ids,
+            owner_where=shared_entries.entry_owner_where(current),
+        )
+
+
+@asynccontextmanager
+async def _entry_to_change(
+    library_agent_id: str,
+    user_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
+) -> AsyncIterator[prisma.models.LibraryAgent]:
+    """The entry, once *user_id* may change it: it stays where it is, with the owner
+    it has, and they keep their role there until this is let go.
+
+    Raises:
+        NotFoundError: there is none, or it is a teammate's own.
+        NotAuthorizedError: it is a team's or an organization's, and their role there
+            refuses the change.
+    """
     candidate = await prisma.models.LibraryAgent.prisma().find_unique(
         where={"id": library_agent_id}
     )
@@ -2262,8 +2436,6 @@ async def update_library_agent(
         )
     ):
         raise NotFoundError(f"Library agent #{library_agent_id} not found")
-    if folder_id is not None and ownership.is_shared(candidate.ownerType):
-        raise FolderValidationError(SHARED_ENTRY_IN_FOLDER)
 
     async with live_resource_access_barrier(
         user_id,
@@ -2287,28 +2459,63 @@ async def update_library_agent(
                 or current.agentGraphId != candidate.agentGraphId
             ):
                 raise NotFoundError(f"Library agent #{library_agent_id} not found")
-            if (
-                is_favorite not in (None, current.isFavorite)
-                or is_archived not in (None, current.isArchived)
-                or is_hidden not in (None, current.isHidden)
-            ):
-                await shared_entries.require_may_show_or_hide(current, user_id)
-            return await _update_library_agent_locked(
-                library_agent_id=library_agent_id,
-                user_id=user_id,
-                auto_update_version=auto_update_version,
-                graph_version=graph_version,
-                is_favorite=is_favorite,
-                is_archived=is_archived,
-                is_hidden=is_hidden,
-                is_deleted=is_deleted,
-                settings=settings,
-                folder_id=folder_id,
-                organization_id=candidate.organizationId,
-                team_id_restriction=candidate.teamId,
-                organization_ids=organization_ids,
-                owner_where=shared_entries.entry_owner_where(candidate),
-            )
+            yield current
+
+
+async def save_graph_settings(
+    library_agent_id: str, user_id: str, settings: GraphSettings
+) -> GraphSettings:
+    """Save what *settings* sets for the workflow of this entry, the nearest one: in
+    every entry its owner has for the workflow there, or in none. A run reads the one
+    for its own version (`graph.get_graph_settings`), so a setting saved in one alone
+    wouldn't hold for the others.
+
+    Returns:
+        The settings the entry has now.
+
+    Raises:
+        NotFoundError: there is no such entry, or it is a teammate's own.
+        NotAuthorizedError: it is a team's or an organization's, and the user's role
+            there refuses the change.
+    """
+    async with _entry_to_change(library_agent_id, user_id) as entry:
+        alikes: prisma.types.LibraryAgentWhereInput = {
+            **shared_entries.entry_owner_where(entry),
+            "agentGraphId": entry.agentGraphId,
+            "organizationId": entry.organizationId,
+            "teamId": entry.teamId,
+            "isDeleted": False,
+        }
+        async with transaction() as tx:
+            saved: dict[str, GraphSettings] = {}
+            for alike in await graph_db.lock_library_entries(tx, alikes):
+                stored = SafeJson(_with_sent(alike, settings).model_dump())
+                await prisma.models.LibraryAgent.prisma(tx).update(
+                    where={"id": alike.id}, data={"settings": stored}
+                )
+                saved[alike.id] = library_model.parse_settings(stored.data)
+            if library_agent_id not in saved:
+                raise NotFoundError(f"Workflow #{library_agent_id} not found")
+    return saved[library_agent_id]
+
+
+async def _settings_to_write(
+    tx: prisma.Prisma, library_agent_id: str, settings: GraphSettings
+) -> prisma.Json:
+    """One entry's settings with what *settings* sets, as they are once nobody else
+    is changing the entry."""
+    entries = await graph_db.lock_library_entries(tx, {"id": library_agent_id})
+    if not entries:
+        raise NotFoundError(f"Workflow #{library_agent_id} not found")
+    return SafeJson(_with_sent(entries[0], settings).model_dump())
+
+
+def _with_sent(
+    entry: prisma.models.LibraryAgent, settings: GraphSettings
+) -> GraphSettings:
+    """What *settings* doesn't set stays as the entry has it."""
+    kept = library_model.parse_settings(entry.settings)
+    return kept.model_copy(update=settings.model_dump(exclude_unset=True))
 
 
 async def _update_library_agent_locked(
@@ -2369,19 +2576,6 @@ async def _update_library_agent_locked(
                 "Use delete_library_agent() to (soft-)delete library agents"
             )
         update_fields["isDeleted"] = is_deleted
-    if settings is not None:
-        existing_agent = await get_library_agent(
-            id=library_agent_id,
-            user_id=user_id,
-            organization_id=organization_id,
-            team_id_restriction=team_id_restriction,
-        )
-        current_settings_dict = (
-            existing_agent.settings.model_dump() if existing_agent.settings else {}
-        )
-        new_settings = settings.model_dump(exclude_unset=True)
-        merged_settings = {**current_settings_dict, **new_settings}
-        update_fields["settings"] = SafeJson(merged_settings)
     if folder_id is not None:
         # Authorization: FK only checks existence, not ownership.
         # Verify the folder belongs to this user to prevent cross-user nesting.
@@ -2408,20 +2602,6 @@ async def _update_library_agent_locked(
 
     # If graph_version is provided, update to that specific version
     if graph_version is not None:
-        # Apply any other field updates first so they aren't lost
-        if update_fields:
-            version_where: prisma.types.LibraryAgentWhereInput = {
-                "id": library_agent_id,
-                **(owner_where or {"userId": user_id}),
-            }
-            if organization_id is not None:
-                version_where["organizationId"] = organization_id
-            if team_id_restriction is not None:
-                version_where["teamId"] = team_id_restriction
-            await prisma.models.LibraryAgent.prisma().update_many(
-                where=version_where,
-                data=update_fields,
-            )
         # Get the current agent to find its graph_id
         agent = await get_library_agent(
             id=library_agent_id,
@@ -2437,11 +2617,13 @@ async def _update_library_agent_locked(
             organization_id=agent.organization_id,
             team_id=agent.team_id,
             library_agent_id=library_agent_id,
+            extra_fields=update_fields or None,
+            settings=settings,
             organization_ids=organization_ids,
         )
 
     # Otherwise, just update the simple fields
-    if not update_fields:
+    if not update_fields and settings is None:
         raise ValueError("No values were passed to update")
 
     where: prisma.types.LibraryAgentWhereInput = {
@@ -2454,10 +2636,20 @@ async def _update_library_agent_locked(
         organization_id, team_id_restriction = await tenancy_for_new_row(user_id, None)
     where["organizationId"] = organization_id
     where["teamId"] = team_id_restriction
-    n_updated = await prisma.models.LibraryAgent.prisma().update_many(
-        where=where,
-        data=update_fields,
-    )
+    if settings is None:
+        n_updated = await prisma.models.LibraryAgent.prisma().update_many(
+            where=where,
+            data=update_fields,
+        )
+    else:
+        async with transaction() as tx:
+            update_fields["settings"] = await _settings_to_write(
+                tx, library_agent_id, settings
+            )
+            n_updated = await prisma.models.LibraryAgent.prisma(tx).update_many(
+                where=where,
+                data=update_fields,
+            )
     if n_updated < 1:
         raise NotFoundError(f"Library agent {library_agent_id} not found")
 
@@ -2467,6 +2659,51 @@ async def _update_library_agent_locked(
         organization_id=organization_id,
         team_id_restriction=team_id_restriction,
     )
+
+
+async def _move_expert_workflows(
+    tx: prisma.Prisma,
+    conflicts: list[prisma.models.LibraryAgent],
+    library_agent_id: str,
+) -> None:
+    """Keep the workflow on every expert that has it through a library entry
+    that is giving way to *library_agent_id*.
+
+    An expert left with the workflow twice loses the spare row, unless that row
+    carries a schedule: its owner set that up, and removing the row from the
+    expert is what stops it. A workflow deleted from the library stays gone.
+    """
+    rows = prisma.models.ExpertWorkflow.prisma(tx)
+    await rows.delete_many(
+        where={"libraryAgentId": {"in": [c.id for c in conflicts if c.isDeleted]}}
+    )
+    moving = await rows.find_many(
+        where={"libraryAgentId": {"in": [c.id for c in conflicts]}}
+    )
+    if not moving:
+        return
+    await rows.update_many(
+        where={"id": {"in": [row.id for row in moving]}},
+        data={"libraryAgentId": library_agent_id},
+    )
+    by_expert: dict[str, list[prisma.models.ExpertWorkflow]] = {}
+    for row in await rows.find_many(
+        where={
+            "libraryAgentId": library_agent_id,
+            "expertId": {"in": [row.expertId for row in moving]},
+        },
+        order=[{"createdAt": "asc"}, {"id": "asc"}],
+    ):
+        by_expert.setdefault(row.expertId, []).append(row)
+    spare_ids: list[str] = []
+    for installed in by_expert.values():
+        kept = [row for row in installed if row.scheduleId or row.scheduleCron]
+        if not kept:
+            # The oldest, a marketplace install (which knows its listing) first.
+            kept = [min(installed, key=lambda row: row.storeListingVersionId is None)]
+        spare_ids += [row.id for row in installed if row not in kept]
+    if spare_ids:
+        await rows.delete_many(where={"id": {"in": spare_ids}})
 
 
 async def delete_library_agent(
@@ -2596,9 +2833,14 @@ async def _delete_library_agent_locked(
             where["organizationId"] = organization_id
         if team_id_restriction is not None:
             where["teamId"] = team_id_restriction
-        deleted_count = await prisma.models.LibraryAgent.prisma().delete_many(
-            where=where
-        )
+        async with transaction() as tx:
+            # An expert's workflow would only lose its link (ON DELETE SET NULL).
+            await prisma.models.ExpertWorkflow.prisma(tx).delete_many(
+                where={"LibraryAgent": {"is": where}}
+            )
+            deleted_count = await prisma.models.LibraryAgent.prisma(tx).delete_many(
+                where=where
+            )
 
     if deleted_count < 1:
         raise NotFoundError(f"Library agent #{library_agent_id} not found")
@@ -3784,16 +4026,18 @@ async def delete_folder(
     )
     all_folder_ids = [folder_id] + descendant_ids
 
+    inside: prisma.types.LibraryAgentWhereInput = {
+        "folderId": {"in": all_folder_ids},
+        "userId": user_id,
+        "organizationId": organization_id,
+        "teamId": team_id_restriction,
+    }
     async with transaction() as tx:
+        await graph_db.lock_library_entries(tx, inside)
         if soft_delete:
             # Move agents to root so they aren't lost when the folder is deleted
             await prisma.models.LibraryAgent.prisma(tx).update_many(
-                where={
-                    "folderId": {"in": all_folder_ids},
-                    "userId": user_id,
-                    "organizationId": organization_id,
-                    "teamId": team_id_restriction,
-                },
+                where=inside,
                 data={"folderId": None},
             )
 
@@ -3810,12 +4054,7 @@ async def delete_folder(
         else:
             # Move agents to root (or could hard-delete them)
             await prisma.models.LibraryAgent.prisma(tx).update_many(
-                where={
-                    "folderId": {"in": all_folder_ids},
-                    "userId": user_id,
-                    "organizationId": organization_id,
-                    "teamId": team_id_restriction,
-                },
+                where=inside,
                 data={"folderId": None},
             )
 
@@ -3993,6 +4232,7 @@ async def bulk_move_agents_to_folder(
         scope["organizationId"] = organization_id
         scope["teamId"] = team_id_restriction
     async with transaction() as tx:
+        await graph_db.lock_library_entries(tx, scope)
         await prisma.models.LibraryAgent.prisma(tx).update_many(
             where=scope,
             data={"folderId": folder_id},

@@ -43,6 +43,8 @@ Action = Literal[
     "TEAM_EXPERT_CHANGED",
     "TEAM_EXPERT_WORKFLOW_ADDED",
     "TEAM_EXPERT_WORKFLOW_REMOVED",
+    "TEAM_EXPERT_CONNECTION_GRANTED",
+    "TEAM_EXPERT_CONNECTION_REVOKED",
     "TEAM_EXPERT_PAUSED",
     "TEAM_EXPERT_RESUMED",
     "TEAM_EXPERT_ARCHIVED",
@@ -58,8 +60,9 @@ class TeamExpertChange:
         self.standing = standing
 
     async def lock_team(self) -> None:
-        """One hire, or workflow added, at a time in this team, so two can't
-        both find the template unhired or the last place free."""
+        """One hire, workflow added, connection given or taken away, or expert
+        archived at a time in this team, so two can't both find the template unhired or the last
+        place free, and no connection is given to an expert being archived."""
         await self.tx.execute_raw(
             "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
             f"team-experts:{self.standing.team_id}",

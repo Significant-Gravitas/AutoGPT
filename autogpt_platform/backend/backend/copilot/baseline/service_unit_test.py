@@ -55,8 +55,8 @@ from backend.copilot.expert_context import ExpertSessionUnavailableError
 from backend.copilot.graphiti import context as graphiti_context
 from backend.copilot.graphiti import context_refresh
 from backend.copilot.graphiti.context_marker import (
-    INJECTED_MEMORY_BLOCK_RE,
     INJECTED_MEMORY_MARKER,
+    injected_memory_spans,
 )
 from backend.copilot.legacy_first_turn_memory_test_data import (
     BUDGET_BLOCK,
@@ -4063,7 +4063,7 @@ class TestBaselineFirstTurnWarmContextIsEphemeral:
 
         current = str(turn.sent[0][-1]["content"])
         assert turn.sent[0][-1]["role"] == "user"
-        assert len(INJECTED_MEMORY_BLOCK_RE.findall(current)) == 1
+        assert len(injected_memory_spans(current)) == 1
         assert current.count("<temporal_context") == 1
         assert INJECTED_MEMORY_MARKER in current
         assert _ALICE in current
@@ -4136,7 +4136,7 @@ class TestBaselineFirstTurnWarmContextIsEphemeral:
         assert "retrieve the Nova recovery details" in read
         assert "violet-913" not in read
         assert read.count(_NOVA_KEPT) == 1
-        assert len(INJECTED_MEMORY_BLOCK_RE.findall(read)) == 1
+        assert len(injected_memory_spans(read)) == 1
         assert b"violet-913" not in turn_two.uploaded()
         for content in turn_one.stored():
             assert "violet-913" not in content
