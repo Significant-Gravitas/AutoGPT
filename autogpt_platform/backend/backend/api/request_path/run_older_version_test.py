@@ -13,6 +13,7 @@ from prisma.enums import OrgMemberStatus, OwnerType
 from pydantic import BaseModel
 from pytest_mock import MockerFixture
 
+from backend.api.features.graphs.run_access import runs_as_an_owner
 from backend.api.features.library import db as library_db
 from backend.api.features.schedules import routes as schedule_routes
 from backend.api.request_path.conftest import Account, Accounts
@@ -20,6 +21,7 @@ from backend.blocks.time_blocks import GetCurrentTimeBlock
 from backend.data import graph as graph_db
 from backend.data.db import prisma
 from backend.data.execution import GraphExecutionEntry
+from backend.data.includes import AGENT_GRAPH_INCLUDE
 from backend.data.org_credit import OrgCreditModel
 from backend.executor import utils as execution_utils
 from backend.executor.scheduler import GraphExecutionJobInfo
@@ -195,6 +197,35 @@ async def test_a_workflow_the_team_removed_from_its_library_isnt_run(
 
     assert answer.status_code == 404, answer.text
     assert started == Started()
+
+
+async def test_who_is_one_of_its_owners(
+    api: httpx.AsyncClient, accounts: Accounts, scene: Scene
+) -> None:
+    """Asked alone, without what the routes check before."""
+    org_id, team_id, maker = scene.org_id, scene.team_id, scene.maker
+    teams = await _version(await _two_versions(api, maker, org_id, team_id), 1)
+    kept = await _version(await accounts.own_workflow(maker, org_id, team_id), 1)
+
+    async def owns(graph: graph_db.GraphModel, person: Account, team: str) -> bool:
+        return await runs_as_an_owner(graph, person.user_id, org_id, team)
+
+    assert await owns(teams, maker, team_id)
+    assert await owns(teams, scene.teammate, team_id)
+    assert not await owns(teams, scene.colleague, team_id)
+    assert not await owns(teams, maker, scene.general)
+    # One the maker kept as their own.
+    assert await owns(kept, maker, team_id)
+    assert not await owns(kept, scene.teammate, team_id)
+    assert not await owns(kept, maker, scene.general)
+
+
+async def _version(graph_id: str, version: int) -> graph_db.GraphModel:
+    row = await prisma.agentgraph.find_unique_or_raise(
+        where={"graphVersionId": {"id": graph_id, "version": version}},
+        include=AGENT_GRAPH_INCLUDE,
+    )
+    return graph_db.GraphModel.from_db(row)
 
 
 async def _two_versions(
