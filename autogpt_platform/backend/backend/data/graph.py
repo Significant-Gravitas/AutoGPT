@@ -60,6 +60,7 @@ from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
 from backend.blocks.own_model_lists import own_model_replacements
 from backend.data import ownership
+from backend.data.db_endpoints import db_endpoint
 from backend.data.grants import grant_covers_version, resolve_graph_grants
 from backend.data.llm_registry.llm_models import (
     LEGACY_MODEL_MAPPINGS,
@@ -1746,6 +1747,7 @@ class GraphModelWithoutNodes(GraphModel):
 # --------------------- CRUD functions --------------------- #
 
 
+@db_endpoint
 async def get_node(node_id: str) -> NodeModel:
     """⚠️ No `user_id` check: DO NOT USE without check in user-facing endpoints."""
     node = await AgentNode.prisma().find_unique_or_raise(
@@ -1836,6 +1838,7 @@ async def list_graphs_paginated(
     )
 
 
+@db_endpoint
 async def get_graph_metadata(
     graph_id: str, version: int | None = None
 ) -> GraphMeta | None:
@@ -1874,6 +1877,7 @@ async def owned_graph_exists_exact_scope(
     return graph is not None
 
 
+@db_endpoint
 async def get_copied_graph_ids(graph_ids: list[str]) -> list[str]:
     """The ids in ``graph_ids`` with any version copied from another graph."""
     # A version saved in the builder drops ``forkedFromId``, so the latest
@@ -1885,6 +1889,7 @@ async def get_copied_graph_ids(graph_ids: list[str]) -> list[str]:
     return [copy.id for copy in copies]
 
 
+@db_endpoint
 async def get_graph(
     graph_id: str,
     version: int | None,
@@ -2133,6 +2138,7 @@ def graph_in_library_filter(
     return where
 
 
+@db_endpoint
 async def get_store_listed_graphs(graph_ids: list[str]) -> dict[str, GraphModel]:
     """Batch-fetch multiple store-listed graphs by their IDs.
 
@@ -2737,6 +2743,7 @@ _SUB_GRAPH_REF = TypeAdapter(tuple[str, int])
 _INT4_MAX: Final = 2**31 - 1
 
 
+@db_endpoint
 async def get_connected_output_nodes(node_id: str) -> list[tuple[Link, Node]]:
     """Each distinct outgoing link of the node, paired with its sink node.
 
@@ -2829,6 +2836,7 @@ async def get_graph_version_owners(
     return {(version.userId, version.organizationId) for version in versions}
 
 
+@db_endpoint
 async def is_graph_version_owner(graph_id: str, version: int, user_id: str) -> bool:
     """Whether *user_id* saved this version of the graph: owns it, or, on a
     graph its team or organization owns, saved this version of it."""
@@ -2844,6 +2852,7 @@ async def is_graph_version_owner(graph_id: str, version: int, user_id: str) -> b
     )
 
 
+@db_endpoint
 async def get_owned_graph_scopes(
     user_id: str, graph_ids: list[str]
 ) -> dict[str, tuple[str | None, str | None]]:
@@ -3362,6 +3371,7 @@ def nearest_entry_first(
     )
 
 
+@db_endpoint
 async def get_graph_settings(
     user_id: str,
     graph_id: str,
@@ -3407,6 +3417,7 @@ async def get_graph_settings(
         return GraphSettings()
 
 
+@db_endpoint
 async def validate_graph_execution_permissions(
     user_id: str,
     graph_id: str,
@@ -4070,6 +4081,7 @@ async def is_others_graph(
     return refusal is not None
 
 
+@db_endpoint
 async def reads_as_owner(
     user_id: str,
     owner_type: OwnerType,
