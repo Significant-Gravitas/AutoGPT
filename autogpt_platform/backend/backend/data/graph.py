@@ -40,6 +40,7 @@ from prisma.types import (
     AgentGraphWhereInput,
     AgentNodeCreateInput,
     AgentNodeLinkCreateInput,
+    LibraryAgentOrderByInput,
     LibraryAgentWhereInput,
 )
 from pydantic import (
@@ -3301,21 +3302,39 @@ async def delete_graph_permanently(
         ) from e
 
 
+# So that a tie between entries never depends on the database.
+OLDEST_ENTRY_FIRST: list[LibraryAgentOrderByInput] = [
+    {"createdAt": "asc"},
+    {"id": "asc"},
+]
+
+
+def nearest_entry(
+    entries: list[LibraryAgent], user_id: str, graph_version: int | None = None
+) -> LibraryAgent | None:
+    """Which of several library entries for one workflow in one place is meant
+    (`nearest_entry_first`), of *entries* read `OLDEST_ENTRY_FIRST`. Whatever shows,
+    changes or runs by an entry asks here."""
+    return min(
+        entries,
+        key=lambda entry: nearest_entry_first(entry, user_id, graph_version),
+        default=None,
+    )
+
+
 def nearest_entry_first(
     entry: LibraryAgent, user_id: str, graph_version: int | None = None
-) -> tuple[int, bool, bool, int]:
-    """Sorts the library entries for one workflow in one place: the user's own, the
-    one its team or organization keeps, a teammate's. Of one owner's, the one for
-    *graph_version*, then a live one, then the newest. Whatever shows, changes or
-    runs by an entry chooses it like this."""
-    if entry.userId == user_id:
-        distance = 0
-    else:
-        distance = 1 if ownership.is_shared(entry.ownerType) else 2
+) -> tuple[bool, bool, bool, bool, int]:
+    """Sorts them: a teammate's last, which the user may only see and copy. Of the
+    others a live one before an archived one, whoever has it, as pages leave archived
+    ones out; then the user's own before the one its team or organization keeps, the
+    one for *graph_version*, and the newest."""
+    own = entry.userId == user_id
     return (
-        distance,
-        entry.agentGraphVersion != graph_version,
+        not own and not ownership.is_shared(entry.ownerType),
         entry.isArchived,
+        not own,
+        entry.agentGraphVersion != graph_version,
         -entry.agentGraphVersion,
     )
 
@@ -3331,9 +3350,11 @@ async def get_graph_settings(
     without one the entry their team or organization keeps, as they are saved
     (`library.db.save_graph_settings`). A teammate's never counts.
 
-    Falls back to the same owner's other live entries when that version has none,
+    Falls back to the same owner's other entries when that version has none,
     which is how an owner running a version they never added to their library
-    still gets their own safe-mode settings instead of the defaults.
+    still gets their own safe-mode settings instead of the defaults. An archived
+    one counts only without a live one: an archived agent still runs, but its
+    settings can't be seen or changed.
     """
     if organization_id is None:
         # Every entry carries an organization: a caller naming none reads the
@@ -3347,16 +3368,9 @@ async def get_graph_settings(
             "organizationId": organization_id,
             "teamId": team_id,
         },
-        order=[{"createdAt": "asc"}, {"id": "asc"}],
+        order=OLDEST_ENTRY_FIRST,
     )
-    # Archived entries stay eligible -- an archived agent still runs -- but the
-    # running version's entry wins, so a hidden version can never turn the user's
-    # human_in_the_loop_safe_mode back off.
-    lib = min(
-        entries,
-        key=lambda entry: nearest_entry_first(entry, user_id, graph_version),
-        default=None,
-    )
+    lib = nearest_entry(entries, user_id, graph_version)
     if not lib or not lib.settings:
         return GraphSettings()
 
