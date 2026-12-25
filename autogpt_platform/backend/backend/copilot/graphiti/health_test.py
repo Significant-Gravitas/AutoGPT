@@ -102,8 +102,8 @@ class _Fact(BaseModel):
     ok: bool
 
 
-def _answered(text: str) -> dict:
-    """A Responses API answer with this text."""
+def _answered(text: str | None) -> dict:
+    """A Responses API answer with this text, or with none."""
     content = {"type": "output_text", "text": text, "annotations": []}
     message = {
         "id": "msg_1",
@@ -118,7 +118,7 @@ def _answered(text: str) -> dict:
         "created_at": 1,
         "model": "m",
         "status": "completed",
-        "output": [message],
+        "output": [] if text is None else [message],
         "parallel_tool_calls": True,
         "tool_choice": "auto",
         "tools": [],
@@ -262,8 +262,9 @@ class TestLogging:
             request = llm.generate_response(
                 [Message(role="system", content="s"), Message(role="user", content="u")]
             )
-        with pytest.raises((openai.RateLimitError, RateLimitError)) as raised:
-            await request
+        async with client:
+            with pytest.raises((openai.RateLimitError, RateLimitError)) as raised:
+                await request
 
         with (
             patch.object(health, "graphiti_config", _config(embedder_key="k")),
@@ -287,6 +288,9 @@ class TestLogging:
             with patch.object(health, "graphiti_config", _config()):
                 health.log_startup_problem()
         assert len(caplog.records) == 1
+
+
+_COMPLETED = MagicMock(status="completed", error=None)
 
 
 def _openai_client(create: AsyncMock) -> MagicMock:
@@ -462,7 +466,7 @@ class TestProbeLlm:
 
     @pytest.mark.asyncio
     async def test_a_working_extraction_key_is_ok(self):
-        create = AsyncMock(return_value=object())
+        create = AsyncMock(return_value=_COMPLETED)
         with (
             patch.object(
                 health,
@@ -516,11 +520,16 @@ class TestProbeLlm:
         assert check == real
 
     @pytest.mark.asyncio
-    async def test_an_answer_cut_short_still_counts(self):
-        """16 tokens may not be enough for a whole answer."""
+    @pytest.mark.parametrize("text", ['{"ok', None])
+    async def test_an_answer_cut_short_still_counts(self, text):
+        """16 tokens may not be enough for a whole answer, or for any of it."""
+        cut_short = {
+            "status": "incomplete",
+            "incomplete_details": {"reason": "max_output_tokens"},
+        }
 
         def answer(_request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, json=_answered('{"ok'))
+            return httpx.Response(200, json=_answered(text) | cut_short)
 
         with (
             patch.object(health, "graphiti_config", _config(embedder_key="k")),
@@ -532,8 +541,49 @@ class TestProbeLlm:
         assert (result.status, result.message) == ("ok", None)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("text", ['{"ok', None])
+    @pytest.mark.parametrize(
+        ("failure", "says"),
+        [
+            (
+                {
+                    "status": "failed",
+                    "error": {"code": "server_error", "message": "raw text"},
+                },
+                "a problem of its own",
+            ),
+            (
+                {
+                    "status": "failed",
+                    "error": {"code": "rate_limit_exceeded", "message": "raw text"},
+                },
+                "too many requests",
+            ),
+            ({"status": "cancelled"}, "a problem of its own"),
+        ],
+    )
+    async def test_a_failed_answer_is_not_a_working_model(self, failure, says, text):
+        """HTTP 200 and no exception: only the response says that it failed."""
+
+        def answer(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=_answered(text) | failure)
+
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            patch.object(
+                health.openai, "AsyncOpenAI", return_value=_client_answering(answer)
+            ),
+        ):
+            result = await health.probe_llm()
+        assert result.status == "refused"
+        assert "took a test request but failed to answer it" in result.message
+        assert says in result.message
+        assert "raw text" not in result.message
+        assert health.user_save_problem(result) is None
+
+    @pytest.mark.asyncio
     async def test_a_forced_extraction_probe_ignores_the_cached_result(self):
-        create = AsyncMock(return_value=object())
+        create = AsyncMock(return_value=_COMPLETED)
         with (
             patch.object(health, "graphiti_config", _config(embedder_key="k")),
             patch.object(
@@ -552,7 +602,7 @@ class TestProbeLlm:
         async def slow_create(**_kwargs):
             started.set()
             await release.wait()
-            return object()
+            return _COMPLETED
 
         create = AsyncMock(side_effect=slow_create)
         with (
@@ -578,9 +628,9 @@ class TestProbeLlm:
         async def slow_create(**_kwargs):
             started.set()
             await release.wait()
-            return object()
+            return _COMPLETED
 
-        create = AsyncMock(return_value=object())
+        create = AsyncMock(return_value=_COMPLETED)
         with (
             patch.object(health, "graphiti_config", _config(embedder_key="k")),
             patch.object(

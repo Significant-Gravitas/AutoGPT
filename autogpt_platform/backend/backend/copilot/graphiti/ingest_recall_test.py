@@ -102,8 +102,9 @@ async def _provider_error(code: int, error: dict) -> openai.APIStatusError:
 
     http_client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
     provider = openai.AsyncOpenAI(api_key="k", max_retries=0, http_client=http_client)
-    with pytest.raises(openai.APIStatusError) as raised:
-        await provider.embeddings.create(model="m", input="a fact")
+    async with provider:
+        with pytest.raises(openai.APIStatusError) as raised:
+            await provider.embeddings.create(model="m", input="a fact")
     return raised.value
 
 

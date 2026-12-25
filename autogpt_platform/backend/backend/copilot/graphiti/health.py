@@ -122,6 +122,7 @@ _REFUSALS = {
     404: "it does not have this model, or the address is wrong",
     429: "there were too many requests, or the quota is used up",
 }
+_OWN_PROBLEM = "it has a problem of its own"
 # The refusals that waiting does not fix: the ingest worker would drop the
 # memory, so a save says so instead. The others may pass, or like a 400 do not
 # say what is wrong, and are queued.
@@ -385,7 +386,7 @@ def _probe_refused(service: str, exc: openai.APIStatusError, now: float) -> Prob
         reason = "too many requests are running at once for the account's balance"
     else:
         reason = _REFUSALS.get(lasting or code) or (
-            "it has a problem of its own" if code >= 500 else "it refused the request"
+            _OWN_PROBLEM if code >= 500 else "it refused the request"
         )
     return ProbeResult(
         "refused",
@@ -502,7 +503,7 @@ async def _run_llm_probe(now: float, deadline: float) -> ProbeResult:
     # Imported here: graphiti-core is heavy, and most of this module needs none.
     from graphiti_core.llm_client import LLMConfig
 
-    from .llm_client import GraphitiOpenAIClient
+    from .llm_client import FailedAnswer, GraphitiOpenAIClient
 
     client: openai.AsyncOpenAI | None = None
     try:
@@ -524,6 +525,14 @@ async def _run_llm_probe(now: float, deadline: float) -> ProbeResult:
     except openai.APIStatusError as exc:
         logger.warning("Memory extraction probe failed: HTTP %s", exc.status_code)
         return _probe_refused("The extraction service", exc, now)
+    except FailedAnswer as exc:
+        logger.warning("Memory extraction probe failed: the answer failed")
+        reason = _REFUSALS[429] if exc.code == "rate_limit_exceeded" else _OWN_PROBLEM
+        return ProbeResult(
+            "refused",
+            f"The extraction service took a test request but failed to answer it: {reason}.",
+            now,
+        )
     except Exception as exc:
         logger.warning("Memory extraction probe failed: %s", type(exc).__name__)
         return ProbeResult(

@@ -134,6 +134,31 @@ describe("memory checks on the diagnostics page", () => {
       expect(screen.queryByText("Checking again...")).toBeNull();
     },
   );
+
+  it("keeps saying the first check failed while it checks again", async () => {
+    let answerSecond = () => {};
+    const secondAnswered = new Promise<void>((resolve) => {
+      answerSecond = resolve;
+    });
+    let asked = 0;
+    server.use(
+      http.get("/api/proxy/api/admin/memory/health", async () => {
+        asked += 1;
+        if (asked === 1) return new HttpResponse(null, { status: 500 });
+        await secondAnswered;
+        return HttpResponse.json(healthy);
+      }),
+    );
+    render(<DiagnosticsContent />, { queryClient: newQueryClient() });
+    await screen.findByText("Memory: could not be checked");
+
+    fireEvent.click(screen.getByText("Refresh"));
+
+    await screen.findByText("Checking again...");
+    expect(screen.getByText("Memory: could not be checked")).toBeDefined();
+    answerSecond();
+    await screen.findByText("Memory: healthy");
+  });
 });
 
 function newQueryClient() {
