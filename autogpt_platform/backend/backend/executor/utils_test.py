@@ -1146,6 +1146,7 @@ async def test_add_graph_execution_resume_backfills_org_from_row(mocker: MockerF
     )
     mock_prisma.is_connected.return_value = True
     mock_edb.get_graph_execution = mocker.AsyncMock(return_value=mock_graph_exec)
+    mock_edb.get_started_safe_mode = mocker.AsyncMock(return_value=None)
     mock_edb.update_graph_execution_stats = mocker.AsyncMock(
         return_value=mock_graph_exec
     )
@@ -2830,6 +2831,7 @@ def _mock_add_graph_execution_create_path(
         return parent
 
     mock_edb.get_graph_execution = mocker.AsyncMock(side_effect=get_persisted_execution)
+    mock_edb.get_started_safe_mode = mocker.AsyncMock(return_value=None)
     mock_edb.update_graph_execution_stats = mocker.AsyncMock(
         return_value=mock_graph_exec
     )
@@ -4588,6 +4590,7 @@ async def test_admin_requeue_of_expert_run_persists_tenancy_without_a_status_wri
         update_tenancy=True,
         organization_id="current-org",
         team_id="current-team",
+        human_in_the_loop_safe_mode=True,
     )
     queue.publish_message.assert_awaited_once()
 
@@ -4768,6 +4771,7 @@ async def _resume_and_capture_entry(
     mock_edb = mocker.patch("backend.executor.utils.execution_db")
     mock_edb.get_graph_execution = mocker.AsyncMock(return_value=graph_exec)
     mock_edb.get_graph_execution_meta = mocker.AsyncMock(return_value=graph_exec)
+    mock_edb.get_started_safe_mode = mocker.AsyncMock(return_value=None)
     mock_edb.update_graph_execution_stats = mocker.AsyncMock(
         return_value=graph_exec.model_copy(update={"status": ExecutionStatus.QUEUED})
     )
