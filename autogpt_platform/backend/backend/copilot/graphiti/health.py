@@ -26,7 +26,7 @@ shorter line the chat can show:
 import asyncio
 import logging
 import weakref
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from time import monotonic
 from typing import Any, Literal, TypeVar
 
@@ -72,6 +72,18 @@ NO_CREDIT = (
     "reached its spending limit. Check the accounts behind the embeddings key "
     f"({EMBEDDER_KEY_HINT}) and the extraction key ({LLM_KEY_HINT})."
 )
+REQUEST_REFUSED = (
+    "Memory is not working: the AI provider refused a request (403). The key may "
+    "not be allowed to use the model, its spending limit may be used up, or the "
+    f"provider blocked this memory's text. Check {EMBEDDER_KEY_HINT} and "
+    f"{LLM_KEY_HINT}."
+)
+MODEL_NOT_FOUND = (
+    "Memory is not working: the AI provider does not have the configured model, "
+    "or its address is wrong (404). Check GRAPHITI_EMBEDDER_MODEL and "
+    "GRAPHITI_EMBEDDER_BASE_URL, and GRAPHITI_LLM_MODEL and "
+    "GRAPHITI_LLM_BASE_URL."
+)
 GENERIC_UNAVAILABLE = "Memory is temporarily unavailable."
 USER_NOT_SET_UP = "Memory isn't set up. Ask whoever runs this instance to finish setup."
 USER_KEY_REJECTED = (
@@ -82,8 +94,14 @@ USER_NO_CREDIT = (
     "reached its spending limit. Ask whoever runs this instance to check it."
 )
 USER_MODEL_NOT_ALLOWED = (
-    "Memory isn't working: the key isn't allowed to use the model memory needs. "
-    "Ask whoever runs this instance to check the keys."
+    "Memory isn't working: the key isn't allowed to use the model memory needs, "
+    "or its spending limit is used up. Ask whoever runs this instance to check "
+    "the keys."
+)
+USER_MODEL_NOT_FOUND = (
+    "Memory isn't working: the AI provider doesn't have the model memory is set "
+    "to use, or its address is wrong. Ask whoever runs this instance to check "
+    "the memory settings."
 )
 
 # How long a repeated failure stays quiet in the logs.
@@ -101,13 +119,22 @@ ProbeStatus = Literal["ok", "missing_key", "rejected", "refused", "unreachable"]
 # stays out: it can quote the key or the request.
 _REFUSALS = {
     402: "the account has no credit left, or reached its spending limit",
-    403: "the key is not allowed to use this model",
+    403: "the key is not allowed to use this model, or its spending limit is used up",
     404: "it does not have this model, or the address is wrong",
     429: "there were too many requests, or the quota is used up",
 }
 # The refusals that waiting does not fix: the ingest worker would drop the
-# memory, so a save says so instead. The others may pass, and are queued.
-_LASTING_REFUSALS = {402: USER_NO_CREDIT, 403: USER_MODEL_NOT_ALLOWED}
+# memory, so a save says so instead. The others may pass, and are queued. So is
+# a 400: the extraction check sends other fields than extraction does
+# (``max_tokens``, which some models refuse), so it can fail alone.
+_LASTING_REFUSALS = {
+    402: USER_NO_CREDIT,
+    403: USER_MODEL_NOT_ALLOWED,
+    404: USER_MODEL_NOT_FOUND,
+}
+# The same for the ingest log, which can name the settings. A 402 is read with
+# ``is_provider_out_of_credits``.
+_LOGGED_REFUSALS = {403: REQUEST_REFUSED, 404: MODEL_NOT_FOUND}
 
 
 def embedder_setup_problem() -> str | None:
@@ -144,28 +171,40 @@ def setup_problem() -> str | None:
 def is_rejected_key(exc: BaseException) -> bool:
     """True when ``exc``, or anything it was raised from, is a provider
     answering 401 to the key."""
+    return any(isinstance(e, openai.AuthenticationError) for e in _chain(exc))
+
+
+def _chain(exc: BaseException) -> Iterator[BaseException]:
+    """``exc`` and everything it was raised from, outermost first."""
     seen: set[int] = set()
     current: BaseException | None = exc
     while current is not None and id(current) not in seen:
-        if isinstance(current, openai.AuthenticationError):
-            return True
+        yield current
         seen.add(id(current))
         current = current.__cause__ or current.__context__
-    return False
+
+
+def _logged_refusal(exc: BaseException) -> str | None:
+    """The operator line for a refusal waiting does not fix, or None."""
+    if is_rejected_key(exc):
+        return REJECTED_KEY
+    if is_provider_out_of_credits(exc):
+        return NO_CREDIT
+    for error in _chain(exc):
+        if isinstance(error, openai.APIStatusError):
+            return _LOGGED_REFUSALS.get(error.status_code)
+    return None
 
 
 def failure_message(exc: BaseException | None = None) -> str:
     """The operator message for a failed memory call: the config problem if
-    there is one, a rejected key or an account out of credit if ``exc`` is
-    one, else the generic line."""
+    there is one, the refusal if ``exc`` is one waiting does not fix, else
+    the generic line."""
     problem = setup_problem()
     if problem is not None:
         return problem
-    if exc is not None and is_rejected_key(exc):
-        return REJECTED_KEY
-    if exc is not None and is_provider_out_of_credits(exc):
-        return NO_CREDIT
-    return GENERIC_UNAVAILABLE
+    refusal = _logged_refusal(exc) if exc is not None else None
+    return refusal or GENERIC_UNAVAILABLE
 
 
 def user_setup_problem() -> str | None:
@@ -198,8 +237,8 @@ def _quiet(key: str, now: float) -> bool:
 
 
 def log_ingest_failure(exc: BaseException) -> None:
-    """One plain error line for a key or credit problem, at most once per
-    interval.
+    """One plain error line for a key, credit or model problem, at most once
+    per interval.
 
     Other failures are left to the caller's own warning.
     """

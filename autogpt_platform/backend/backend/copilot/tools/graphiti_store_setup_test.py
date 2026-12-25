@@ -12,6 +12,7 @@ from backend.copilot.graphiti import health
 from backend.copilot.graphiti.health import (
     USER_KEY_REJECTED,
     USER_MODEL_NOT_ALLOWED,
+    USER_MODEL_NOT_FOUND,
     USER_NO_CREDIT,
     USER_NOT_SET_UP,
     ProbeResult,
@@ -107,7 +108,12 @@ async def test_store_with_a_rejected_extraction_key_says_so_and_queues_nothing()
 @pytest.mark.asyncio
 @pytest.mark.parametrize("probe", ["probe_embedder", "probe_llm"])
 @pytest.mark.parametrize(
-    ("code", "says"), [(402, USER_NO_CREDIT), (403, USER_MODEL_NOT_ALLOWED)]
+    ("code", "says"),
+    [
+        (402, USER_NO_CREDIT),
+        (403, USER_MODEL_NOT_ALLOWED),
+        (404, USER_MODEL_NOT_FOUND),
+    ],
 )
 async def test_store_says_why_when_a_refusal_would_lose_the_memory(probe, code, says):
     mock_enqueue = AsyncMock(return_value=True)
@@ -128,7 +134,7 @@ async def test_store_says_why_when_a_refusal_would_lose_the_memory(probe, code, 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("probe", ["probe_embedder", "probe_llm"])
-@pytest.mark.parametrize("code", [429, 500, 503])
+@pytest.mark.parametrize("code", [400, 429, 500, 503])
 async def test_store_still_queues_on_a_refusal_that_may_pass(probe, code):
     mock_enqueue = AsyncMock(return_value=True)
     refused = ProbeResult("refused", "for the admin", 0.0, http_status=code)

@@ -607,6 +607,8 @@ class TestUserSaveProblem:
         [
             (402, health.USER_NO_CREDIT),
             (403, health.USER_MODEL_NOT_ALLOWED),
+            (404, health.USER_MODEL_NOT_FOUND),
+            (400, None),
             (429, None),
             (500, None),
             (503, None),

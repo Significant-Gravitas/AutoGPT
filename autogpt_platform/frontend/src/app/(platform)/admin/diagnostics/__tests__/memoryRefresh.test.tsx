@@ -13,12 +13,17 @@ import {
   waitFor,
 } from "@/tests/integrations/test-utils";
 import { QueryClient } from "@tanstack/react-query";
+import { http, HttpResponse } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
 import { DiagnosticsContent } from "../components/DiagnosticsContent";
 
 const healthy = {
   healthy: true,
   checks: [{ name: "Memory database", ok: true, message: null }],
+};
+const broken = {
+  healthy: false,
+  checks: [{ name: "Memory database", ok: false, message: "No answer." }],
 };
 const CACHED = null;
 const RECHECK = "true";
@@ -85,6 +90,50 @@ describe("memory checks on the diagnostics page", () => {
     expect(loads).toEqual([CACHED, RECHECK]);
     answerFirst();
   });
+
+  it.each([
+    ["the last answer", () => HttpResponse.json(healthy), "Memory: healthy"],
+    [
+      "a failed check",
+      () => new HttpResponse(null, { status: 500 }),
+      "Memory: could not be checked",
+    ],
+  ])(
+    "says a new check is running, and keeps %s until it answers",
+    async (_, secondAnswer, shown) => {
+      const answers = [() => HttpResponse.json(healthy), secondAnswer];
+      let answerThird = () => {};
+      const thirdAnswered = new Promise<void>((resolve) => {
+        answerThird = resolve;
+      });
+      server.use(
+        http.get("/api/proxy/api/admin/memory/health", async () => {
+          const answer = answers.shift();
+          if (answer) return answer();
+          await thirdAnswered;
+          return HttpResponse.json(broken);
+        }),
+      );
+      const queryClient = newQueryClient();
+      render(<DiagnosticsContent />, { queryClient });
+      await screen.findByText("Memory: healthy");
+      expect(screen.queryByText("Checking again...")).toBeNull();
+      fireEvent.click(screen.getByText("Refresh"));
+      await waitFor(() => expect(answers).toHaveLength(0));
+      await screen.findByText(shown);
+      await waitFor(() =>
+        expect(screen.queryByText("Checking again...")).toBeNull(),
+      );
+
+      fireEvent.click(screen.getByText("Refresh"));
+
+      await screen.findByText("Checking again...");
+      expect(screen.getByText(shown)).toBeDefined();
+      answerThird();
+      await screen.findByText("Memory: not working");
+      expect(screen.queryByText("Checking again...")).toBeNull();
+    },
+  );
 });
 
 function newQueryClient() {
