@@ -475,6 +475,7 @@ async def test_the_judges_event_carries_no_argument_message_or_file(capture, jud
 
     files = RunFiles(
         texts={"/home/user/payroll-9c2e.sh": "ledger-4b1d", "/home/user/b.sh": None},
+        further={"/home/user/lib.sh": "ledger-4b1d"},
         unclear=["bash $X/payroll-9c2e.sh"],
     )
 
@@ -487,7 +488,7 @@ async def test_the_judges_event_carries_no_argument_message_or_file(capture, jud
 
     events = _recorded(capture).values()
     # The files looked at, not the runs whose file could not be told.
-    assert [event["files_n"] for event in events] == [2, 2]
+    assert [event["files_n"] for event in events] == [3, 3]
     sent = json.dumps(list(events), default=str)
     assert "verdict" in sent
     assert [

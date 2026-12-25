@@ -10,6 +10,10 @@ OptionKind = Literal[
     "flag",
     # Take a value: the rest of their word, or else the next one.
     "valued",
+    # Take the rest of their word, but never the next one (``perl -i.bak``).
+    "attached",
+    # Take the number that comes next in their word, if any (``perl -0777ne 1``).
+    "number",
     # So do these, and run it first where it is a file (``node -r ./x.js``).
     "module",
     # So do these, whatever it looks like (``bash --rcfile x -i``).
@@ -32,8 +36,19 @@ OptionKind = Literal[
     "interactive",
     # Every file named after the options runs, as a test.
     "tests",
+    # The file is read for its syntax, and none of it runs (``node --check x.js``).
+    "check",
+    # No option, but a word before the file that is not it (``node inspect x.js``).
+    "subcommand",
 ]
 _TAKE_A_VALUE = frozenset({"valued", "module", "file", "eval", "script"})
+_TAKE_THE_REST = _TAKE_A_VALUE | {"attached", "inline"}
+_LOADS = frozenset({"module", "file", "script"})
+# Stands after a command for the words it is given that are not in it: the items that
+# `xargs` reads, or files that `find` found. No word a shell reads is this one.
+ITEMS = "$\0"
+# Stands in a command for one of those.
+ITEM = "{}"
 
 
 class Unclear(Exception):
@@ -57,11 +72,15 @@ class ProgramOptions(BaseModel):
     # whatever comes with it (``-oe pipefail``), and a file given by its name alone may
     # be one on PATH.
     shell: bool = False
+    # It looks there before it looks in its own folder.
+    path_first: bool = False
 
 
 def _opts(
     flags: str = "",
     valued: str = "",
+    attached: str = "",
+    number: str = "",
     module: str = "",
     file: str = "",
     evals: str = "",
@@ -72,13 +91,16 @@ def _opts(
     stdin: str = "",
     interactive: str = "",
     tests: str = "",
+    check: str = "",
     endings: str = "",
     shell: bool = False,
 ) -> ProgramOptions:
     named: dict[OptionKind, str] = {
-        **{"flag": flags, "valued": valued, "module": module, "file": file},
+        **{"flag": flags, "valued": valued, "attached": attached, "number": number},
+        **{"module": module, "file": file},
         **{"eval": evals, "print": prints, "script": script, "inline": inline},
         **{"code": code, "stdin": stdin, "interactive": interactive, "tests": tests},
+        **{"check": check},
     }
     return ProgramOptions(
         kinds={name: kind for kind, names in named.items() for name in names.split()},
@@ -88,13 +110,14 @@ def _opts(
 
 
 _SHELL = _opts(
-    flags="-a -b -e -f -h -i -k -l -m -n -p -r -t -u -v -x -B -C -E -H -P -T "
+    flags="-a -b -e -f -h -i -k -l -m -p -r -t -u -v -x -B -C -E -H -P -T "
     "--login --norc --noprofile --posix --restricted --verbose --noediting",
     valued="-o +o -O +O",
     file="--rcfile --init-file",
     inline="--version --help",
     code="-c",
     stdin="-s",
+    check="-n",
     shell=True,
 )
 # What their `-c` takes is not read as bash does.
@@ -104,7 +127,7 @@ _OTHER_SHELL = _SHELL.model_copy(
 _NODE = _opts(
     flags="--inspect --inspect-brk --no-warnings --no-deprecation --enable-source-maps "
     "--trace-warnings --trace-uncaught --throw-deprecation --preserve-symlinks "
-    "--expose-gc --abort-on-uncaught-exception --watch --no-addons --check -c "
+    "--expose-gc --abort-on-uncaught-exception --watch --no-addons "
     "--test-only --test-force-exit --test-update-snapshots "
     "--experimental-test-coverage --experimental-test-module-mocks "
     # Printing the help, it still loads its modules.
@@ -122,6 +145,7 @@ _NODE = _opts(
     stdin="-",
     interactive="-i --interactive",
     tests="--test",
+    check="--check -c",
     endings=".js",
 )
 _TYPESCRIPT = _NODE.model_copy(update={"endings": (".ts", ".tsx", ".js")})
@@ -153,21 +177,27 @@ INTERPRETERS = {
         endings=".rb",
     ),
     "perl": _opts(
-        flags="-a -c -i -l -n -p -s -t -T -u -U -v -w -W -X -0",
-        valued="-I -M -m -D",
+        flags="-a -c -f -n -p -s -t -T -u -U -v -w -W -X",
+        valued="-I -M -m",
+        attached="-C -D -F -i -x",
+        number="-0 -l",
         evals="-e -E",
+        inline="-h -V --version --help",
         stdin="-",
     ),
     "php": _opts(
-        flags="-a -e -h -H -i -l -m -n -q -s -v",
+        flags="-a -e -h -H -i -m -n -q -s -v",
         valued="-c -d --define",
         module="-z --zend-extension",
         evals="-r -R -B -E --run --process-code --process-begin --process-end",
         script="-f -F --file --process-file",
+        inline="--version --help",
+        check="-l",
     ),
     # The file comes first, with no options.
-    "source": _opts(shell=True),
-    ".": _opts(shell=True),
+    **dict.fromkeys(
+        ("source", "."), _opts(shell=True).model_copy(update={"path_first": True})
+    ),
 }
 # Words that run the rest of the command, with the options each takes.
 PREFIXES = {
@@ -186,8 +216,16 @@ PREFIXES = {
         flags="--preserve-status --foreground -v", valued="-s --signal -k --kill-after"
     ),
 }
+# It runs the words after its options as a command, with the items it reads after them.
+XARGS = _opts(
+    flags="-0 -e -i -l -o -p -r -t -x --null --eof --replace --max-lines --open-tty "
+    "--interactive --no-run-if-empty --verbose --exit --show-limits",
+    valued="-a -d -E -I -L -n -P -s --arg-file --delimiter --max-args --max-procs "
+    "--max-chars --process-slot-var",
+    inline="--help --version",
+)
 # What is known here by its name, unless the command makes a function of it.
-BY_NAME = frozenset({*INTERPRETERS, *PREFIXES})
+BY_NAME = frozenset({*INTERPRETERS, *PREFIXES, "eval", "find", "npm", "xargs"})
 # A long option with its value attached takes no other word, but these run the rest in
 # another folder, or run something else.
 _ELSEWHERE = frozenset(
@@ -195,6 +233,8 @@ _ELSEWHERE = frozenset(
     "--experimental-config-file --experimental-sea-config".split()
 )
 _PYTHON_NAME = re.compile(r"python(\d+(\.\d+)*)?")
+# In octal. What perl's `-0` takes in hexadecimal goes to its `-x` here, to the same effect.
+_NUMBER = re.compile(r"[0-7]+")
 
 
 def known_as(program: str) -> str:
@@ -210,14 +250,22 @@ def read_options(
     index = 0
     while index < len(words):
         word = words[index]
+        if word == ITEMS:
+            has_code = any(option.kind == "eval" for option in options)
+            if has_code and _LOADS.isdisjoint(program.kinds.values()):
+                break  # They are for the code: none of its options runs a file.
+            raise Unclear(word)  # An item may be an option, with what that takes.
         if word in program.subcommands:
+            options.append(Option(name=word, kind="subcommand"))
             index += 1
             continue
         if not word.startswith(("-", "+")):
             break
         index += 1
         if word == "--" or (word == "-" and program.shell):
-            break
+            if program.subcommands.isdisjoint(words[index : index + 1]):
+                break
+            continue
         for option in _options_in(word, program):
             following = words[index] if index < len(words) else ""
             if option.kind == "print":
@@ -227,6 +275,10 @@ def read_options(
             if option.kind in _TAKE_A_VALUE and option.value is None:
                 option.value = following
                 index += 1
+            # An item would be its value, or all of the code that it is given.
+            code = {"eval": option.value, "inline": following}.get(option.kind)
+            if ITEMS in (option.value, code) or code == ITEM:
+                raise Unclear(word)
             options.append(option)
         # What follows these is no option, unless it follows a shell's `-s`.
         last = options[-1].kind if options else "flag"
@@ -249,12 +301,15 @@ def _options_in(word: str, program: ProgramOptions) -> list[Option]:
     if word.startswith("--"):
         raise Unclear(word)
     options: list[Option] = []
-    for end, letter in enumerate(word[1:], start=2):
-        name, rest = word[0] + letter, word[end:]
+    at = 1
+    while at < len(word):
+        name, at = word[0] + word[at], at + 1
         kind = program.kinds.get(name)
         if kind is None:
             raise Unclear(word)
-        if rest and not program.shell and (kind in _TAKE_A_VALUE or kind == "inline"):
-            return [*options, Option(name=name, kind=kind, value=rest)]
+        if kind == "number" and (number := _NUMBER.match(word, at)):
+            at = number.end()
+        if at < len(word) and not program.shell and kind in _TAKE_THE_REST:
+            return [*options, Option(name=name, kind=kind, value=word[at:])]
         options.append(Option(name=name, kind=kind))
     return options
