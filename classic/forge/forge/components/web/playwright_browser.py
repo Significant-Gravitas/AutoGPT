@@ -269,8 +269,7 @@ class WebPlaywrightComponent(
 
         # Wait for DOM to stabilize
         try:
-            await page.evaluate(
-                """
+            await page.evaluate("""
                 () => new Promise(resolve => {
                     let timer;
                     const observer = new MutationObserver(() => {
@@ -289,8 +288,7 @@ class WebPlaywrightComponent(
                         resolve();
                     }, 500);
                 })
-            """
-            )
+            """)
         except Exception as e:
             logger.debug(f"DOM stability check failed (non-critical): {e}")
 

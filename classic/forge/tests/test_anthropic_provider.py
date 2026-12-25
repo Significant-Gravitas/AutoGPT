@@ -607,7 +607,9 @@ class TestAnthropicTokenLimits:
     def test_all_models_have_expected_context(self, provider):
         for name, info in ANTHROPIC_CHAT_MODELS.items():
             assert info.max_tokens in (
+                70000,
                 200000,
+                700000,
                 1000000,
             ), f"{name} has unexpected context size {info.max_tokens}"
 

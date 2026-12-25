@@ -77,7 +77,10 @@ class AppConfig(BaseConfig):
     thinking_budget_tokens: Optional[int] = UserConfigurable(
         default=None, from_env="THINKING_BUDGET_TOKENS"
     )
-    """Token budget for extended thinking (Anthropic Claude models). Minimum 1024."""
+    """
+    Token budget for extended thinking (Anthropic Claude 4 models). Minimum 1024.
+    Claude 5 models don't take a budget; they follow the reasoning effort below.
+    """
     reasoning_effort: Optional[Literal["low", "medium", "high"]] = UserConfigurable(
         default=None, from_env="REASONING_EFFORT"
     )
