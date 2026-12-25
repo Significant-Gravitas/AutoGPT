@@ -50,6 +50,7 @@ def _graph(block: Block, creds: APIKeyCredentials) -> MagicMock:
 def store(mocker: MockerFixture) -> MagicMock:
     store = MagicMock()
     store.get_all_creds = AsyncMock(return_value=[REFUSED, RUNNABLE])
+    store.scoped.return_value = store
     mocker.patch(
         "backend.executor.utils.get_integration_credentials_store",
         return_value=store,

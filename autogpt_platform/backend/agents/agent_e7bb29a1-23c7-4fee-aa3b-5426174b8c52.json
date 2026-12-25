@@ -191,7 +191,7 @@
       "id": "804f744e-b2ca-4730-9ed4-0a63a59eb809",
       "block_id": "1f292d4a-41a4-4977-9684-7c8d560b9f91",
       "input_default": {
-        "model": "gpt-4o",
+        "model": "gpt-6-luna",
         "retry": 3,
         "sys_prompt": "",
         "ollama_host": "localhost:11434",
@@ -232,7 +232,7 @@
       "id": "36dc1854-65f5-4b28-8146-ede4ffc6f0c0",
       "block_id": "1f292d4a-41a4-4977-9684-7c8d560b9f91",
       "input_default": {
-        "model": "gpt-4o",
+        "model": "gpt-6-luna",
         "retry": 3,
         "sys_prompt": "You're a seasoned content analyst with expertise in creating engaging short-form content. Your task is to analyze the given transcript and extract key insights, memorable quotes, and main points that would be suitable for a LinkedIn post.",
         "ollama_host": "localhost:11434",
@@ -273,7 +273,7 @@
       "id": "0424732b-b2e9-48a0-bd0d-a4a8c1704c5c",
       "block_id": "1f292d4a-41a4-4977-9684-7c8d560b9f91",
       "input_default": {
-        "model": "gpt-4o",
+        "model": "gpt-6-luna",
         "retry": 3,
         "sys_prompt": "",
         "ollama_host": "localhost:11434",

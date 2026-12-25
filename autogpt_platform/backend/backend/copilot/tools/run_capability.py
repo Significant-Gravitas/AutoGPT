@@ -215,8 +215,10 @@ class RunCapabilityTool(BaseTool):
         validate_only: bool = False,
         **kwargs,
     ) -> ToolResponseBase:
-        approved = bool(kwargs.pop(GATE_APPROVED, False))
-        decided = bool(kwargs.pop(GATE_DECIDED, False))
+        # The gate's markers are not the model's to set, and nothing a block
+        # runs here asks again after the gate, so they are dropped.
+        kwargs.pop(GATE_APPROVED, None)
+        kwargs.pop(GATE_DECIDED, None)
         bound = bool(kwargs.pop(ARGS_BOUND, False))
         session_id = session.session_id
         if not user_id:
@@ -257,8 +259,6 @@ class RunCapabilityTool(BaseTool):
                 session,
                 payload,
                 validate_only,
-                approved,
-                decided,
                 bound,
             )
         if entry.kind == "tool":
@@ -291,8 +291,6 @@ async def _run_block(
     session: ChatSession,
     payload: dict[str, Any],
     validate_only: bool,
-    approved: bool,
-    decided: bool = False,
     refs_resolved: bool = False,
 ) -> ToolResponseBase:
     if gate_denied(BLOCK_GATE):
@@ -362,8 +360,6 @@ async def _run_block(
         block_id=block_id,
         input_data=payload,
         validate_only=validate_only,
-        gate_approved=approved,
-        gate_decided=decided,
         refs_resolved=refs_resolved,
     )
 

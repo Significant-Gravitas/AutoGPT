@@ -66,3 +66,16 @@ def interview_context(mocker: MockerFixture) -> AsyncMock:
         "backend.api.features.onboarding_dump.plan_context.read_plan_context",
         new=AsyncMock(return_value=None),
     )
+
+
+@pytest.fixture(autouse=True)
+def inbox_detected_tools(mocker: MockerFixture) -> AsyncMock:
+    """No inbox-detected tools unless a test provides them.
+
+    The real lookup reads the user's cached inbox scan from Redis; stubbing
+    it here keeps the suite offline and deterministic.
+    """
+    return mocker.patch(
+        "backend.api.features.onboarding_dump.service.get_detected_tools",
+        new=AsyncMock(return_value=(None, [])),
+    )

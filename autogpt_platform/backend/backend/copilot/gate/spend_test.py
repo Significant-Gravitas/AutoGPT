@@ -126,7 +126,7 @@ def gate(redis):
             f"{_GATE}.capture_cost_context",
             AsyncMock(return_value=TrialCostContext(user_id="user-1", trial_id=None)),
         ),
-        patch(f"{_GATE}.is_feature_enabled", AsyncMock(return_value=True)),
+        patch(f"{_GATE}.get_flag_variant", AsyncMock(return_value=True)),
         patch.object(tree, "is_feature_enabled", AsyncMock(return_value=True)),
         patch(f"{_GATE}.review_store.find_review", store.find_review),
         patch(f"{_GATE}.review_store.open_review", store.open_review),
@@ -400,11 +400,18 @@ async def test_a_workflow_run_charges_its_pre_flight_estimate(gate, chat):
         ],
         sub_graphs=[_sub("sub", [_node("q2", PineconeQueryBlock(), {})])],
     )
-    agent = SimpleNamespace(id="lib-1", graph_id="main", name="Digest")
     execution = SimpleNamespace(id="exec-1", status=ExecutionStatus.RUNNING)
     session = _session()
     session.organization_id = "org-1"
     session.team_id = "team-1"
+    # The library entry is in the chat's workspace; its link names it.
+    agent = SimpleNamespace(
+        id="lib-1",
+        graph_id="main",
+        name="Digest",
+        organization_id=session.organization_id,
+        team_id=session.team_id,
+    )
     with (
         patch(f"{_RUN}.get_or_create_library_agent", AsyncMock(return_value=agent)),
         patch(

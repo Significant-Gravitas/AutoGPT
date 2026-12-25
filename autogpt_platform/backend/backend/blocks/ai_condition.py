@@ -12,6 +12,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.blocks.llm import (
     DEFAULT_LLM_MODEL,
     TEST_CREDENTIALS,
@@ -66,6 +67,8 @@ class AIConditionBlock(AIBlockBase):
     It provides the same yes/no data pass-through functionality as the standard ConditionBlock.
     """
 
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         input_value: Any = SchemaField(
             description="The input value to evaluate with the AI condition",
@@ -88,7 +91,10 @@ class AIConditionBlock(AIBlockBase):
         model: LLMModel = SchemaField(
             title="LLM Model",
             default=DEFAULT_LLM_MODEL,
-            description="The language model to use for evaluating the condition.",
+            description=(
+                "The language model to use for evaluating the condition. "
+                f"Defaults to `{DEFAULT_LLM_MODEL.value}`."
+            ),
             advanced=False,
         )
         credentials: AICredentials = AICredentialsField()

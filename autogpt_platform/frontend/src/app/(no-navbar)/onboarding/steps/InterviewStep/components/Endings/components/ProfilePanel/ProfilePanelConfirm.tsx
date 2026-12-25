@@ -23,6 +23,7 @@ interface Props {
   onConfirm: ProfileConfirm;
   // A failed finish, and the way on without the edits, by the button.
   footer?: ReactNode;
+  detectedTools?: ReactNode;
 }
 
 // The same panel once the interview is over: each slot can be put right or
@@ -33,6 +34,7 @@ export function ProfilePanelConfirm({
   isLeaving,
   onConfirm,
   footer,
+  detectedTools,
 }: Props) {
   const {
     edited,
@@ -72,6 +74,7 @@ export function ProfilePanelConfirm({
           key={slot.key}
           slot={slot}
           mark={isUpdated(index) ? <UpdatedMark /> : null}
+          extra={slot.key === "tools" ? detectedTools : null}
           field={
             editing === index ? (
               <RowEditor

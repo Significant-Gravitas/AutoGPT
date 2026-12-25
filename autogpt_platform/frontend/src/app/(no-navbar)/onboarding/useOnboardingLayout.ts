@@ -9,6 +9,7 @@ import { hasInterviewArm } from "./helpers";
 import { useSignInConnection } from "./steps/AccessStep/useSignInConnection";
 import { useSignInProvider } from "./steps/AccessStep/useSignInProvider";
 import { buildStepLayout, resolveStepOrder, type Step } from "./store";
+import { useCoveringOrganization } from "./useCoveringOrganization";
 import { useFrozenPerUser } from "./useFrozenPerUser";
 import { usePaidCheckoutStatus } from "./usePaidCheckoutStatus";
 
@@ -90,8 +91,17 @@ export function useOnboardingLayout({
     userID,
     !!hasPayment && !environment.isLocal(),
   );
-  const userHasActivePlan = trialConfirmation.active || paidConfirmation.active;
+  const covering = useCoveringOrganization(userID, hasPayment);
+  // A plan that applies in the open organization: their own, or the plan of
+  // the organization that covers them, once it is the one open. Their own
+  // tier is unchanged, and their personal organization still asks for one.
+  const userHasActivePlan =
+    trialConfirmation.active ||
+    paidConfirmation.active ||
+    covering.coversOpenOrg;
   const isPaymentEnabled = !!hasPayment && !userHasActivePlan;
+  // A checkout return holds the wizard only while it needs a payment.
+  const waitsForPayment = covering.isReady && !covering.coversOpenOrg;
   const isSelfHostConnectEnabled = !isPaymentEnabled && environment.isLocal();
   const steps = buildStepLayout({
     hasPaywall: isPaymentEnabled,
@@ -99,11 +109,16 @@ export function useOnboardingLayout({
     // already paid for was seen on the way to Stripe, so it is not repeated.
     hasPlan: !hasPayment,
     hasConnect: isSelfHostConnectEnabled,
+    // Tool connection runs strictly after paywall confirmation (or after the
+    // standalone plan when no paywall is configured).
+    hasConnectTools: !isPaymentEnabled,
     hasAccess: !!placement?.hasAccess,
     hasInterview: !!interviewLayout?.hasInterview,
     order,
   });
   return {
+    teamPlanWaiting: covering.teamPlanWaiting,
+    teamPlanOrganizationName: covering.teamPlanOrganizationName,
     steps,
     preparingStep: steps.preparing as Step,
     totalSteps: steps.preparing - 1,
@@ -114,8 +129,13 @@ export function useOnboardingLayout({
       !isUserLoading &&
       (!isLoggedIn || !paidConfirmation.isLoading) &&
       trialConfirmation.ready &&
-      paidConfirmation.ready,
-    paidConfirmation,
+      covering.isReady &&
+      (paidConfirmation.ready || !waitsForPayment),
+    paidConfirmation: {
+      ...paidConfirmation,
+      pending: waitsForPayment && paidConfirmation.pending,
+      error: waitsForPayment ? paidConfirmation.error : null,
+    },
     isPaymentEnabled,
     isSelfHostConnectEnabled,
     // The layout holds the interview flag's answer and the person's arm, not

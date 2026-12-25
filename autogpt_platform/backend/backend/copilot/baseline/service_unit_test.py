@@ -55,8 +55,8 @@ from backend.copilot.expert_context import ExpertSessionUnavailableError
 from backend.copilot.graphiti import context as graphiti_context
 from backend.copilot.graphiti import context_refresh
 from backend.copilot.graphiti.context_marker import (
-    INJECTED_MEMORY_BLOCK_RE,
     INJECTED_MEMORY_MARKER,
+    injected_memory_spans,
 )
 from backend.copilot.legacy_first_turn_memory_test_data import (
     BUDGET_BLOCK,
@@ -83,6 +83,7 @@ from backend.copilot.response_model import (
 from backend.copilot.token_tracking import _extract_cache_creation_tokens
 from backend.copilot.transcript import TranscriptDownload
 from backend.copilot.transcript_builder import TranscriptBuilder
+from backend.copilot.tree import TurnEnvelope, root_envelope
 from backend.util.prompt import CompressResult, estimate_token_count_str
 from backend.util.tool_call_loop import LLMLoopResponse, LLMToolCall, ToolCallResult
 
@@ -141,6 +142,8 @@ async def test_fetch_graphiti_context_uses_expert_session_scope() -> None:
         "user-1",
         "first prompt",
         expert_id="expert-1",
+        organization_id=None,
+        team_id=None,
     )
 
 
@@ -162,15 +165,14 @@ async def test_enqueue_graphiti_turn_uses_expert_session_scope() -> None:
             session,
             "session-1",
             "private prompt",
-            "private response",
         )
 
     enqueue_mock.assert_awaited_once_with(
         "user-1",
         "session-1",
         "private prompt",
-        assistant_msg="private response",
         expert_id="expert-1",
+        organization_id=None,
         bridge_origin=False,
     )
 
@@ -1596,6 +1598,8 @@ class TestBuilderContextSplit:
 
         session = MagicMock(spec=ChatSession)
         session.session_id = "s"
+        session.organization_id = None
+        session.team_id = None
         session.metadata = MagicMock()
         session.metadata.builder_graph_id = "graph-1"
 
@@ -3335,7 +3339,12 @@ class TestRefreshFollowUpWarmContext:
         assert out == "<temporal_context>fresh</temporal_context>"
         # The baseline cannot tell it compacted, so it never forces.
         mock_refresh.assert_awaited_once_with(
-            "u-1", "deploy the staging environment now", expert_id=None, force=False
+            "u-1",
+            "deploy the staging environment now",
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
         )
 
     @pytest.mark.asyncio
@@ -3907,6 +3916,7 @@ async def _run_baseline_turn(
     message: str | None = None,
     is_user_message: bool = True,
     extra: list[tuple[str, dict[str, Any]]] | None = None,
+    envelope: TurnEnvelope | None = None,
 ) -> _BaselineTurn:
     """Drive one baseline turn to completion, the model answering "done".
     Its prior transcript is ``download``; with ``storage``, the real
@@ -4007,14 +4017,35 @@ async def _run_baseline_turn(
             is_user_message=is_user_message,
             user_id="user-1",
             session=session,
+            envelope=envelope,
         ):
             pass
     assert turn.sent, "the turn reached the model"
     return turn
 
 
-async def _refresh_nothing(user_id, message, *, expert_id=None, force=False):
+async def _refresh_nothing(
+    user_id, message, *, expert_id=None, organization_id=None, team_id=None, force=False
+):
     return None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limited", [False, True])
+async def test_the_first_turn_reads_the_roster_under_the_turns_limit(limited: bool):
+    roster = AsyncMock(return_value="")
+    envelope = root_envelope("t-1").model_copy(update={"own_team_only": limited})
+
+    await _run_baseline_turn(
+        _baseline_session("hand this to Noor"),
+        first_block=None,
+        refresh=_refresh_nothing,
+        extra=[("backend.copilot.service.build_expert_context", dict(new=roster))],
+        envelope=envelope,
+    )
+
+    assert roster.await_args is not None
+    assert roster.await_args.kwargs["others_read"] is limited
 
 
 class TestBaselineFirstTurnWarmContextIsEphemeral:
@@ -4032,7 +4063,7 @@ class TestBaselineFirstTurnWarmContextIsEphemeral:
 
         current = str(turn.sent[0][-1]["content"])
         assert turn.sent[0][-1]["role"] == "user"
-        assert len(INJECTED_MEMORY_BLOCK_RE.findall(current)) == 1
+        assert len(injected_memory_spans(current)) == 1
         assert current.count("<temporal_context") == 1
         assert INJECTED_MEMORY_MARKER in current
         assert _ALICE in current
@@ -4059,7 +4090,15 @@ class TestBaselineFirstTurnWarmContextIsEphemeral:
         fact is in nothing turn 2 sends the model, nor in what it uploads."""
         forgotten: list[bool] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             if forgotten:
                 return _block(_NOVA_KEPT)
             return _block(_NOVA_FORGOTTEN, _NOVA_KEPT)
@@ -4097,7 +4136,7 @@ class TestBaselineFirstTurnWarmContextIsEphemeral:
         assert "retrieve the Nova recovery details" in read
         assert "violet-913" not in read
         assert read.count(_NOVA_KEPT) == 1
-        assert len(INJECTED_MEMORY_BLOCK_RE.findall(read)) == 1
+        assert len(injected_memory_spans(read)) == 1
         assert b"violet-913" not in turn_two.uploaded()
         for content in turn_one.stored():
             assert "violet-913" not in content
@@ -4304,10 +4343,6 @@ async def test_skill_invocation_keeps_one_first_turn_context_in_transcript():
                 dict(new=AsyncMock(return_value=skills_context)),
             ),
             (
-                "backend.copilot.skill_invocation.is_skills_feature_enabled",
-                dict(new=AsyncMock(return_value=True)),
-            ),
-            (
                 "backend.copilot.skill_invocation.resolve_invocable_skill",
                 dict(new=AsyncMock(return_value=found)),
             ),
@@ -4345,10 +4380,6 @@ async def test_a_command_runs_with_the_turns_sandbox_bound():
                 dict(new=AsyncMock(return_value=sandbox)),
             ),
             (
-                "backend.copilot.skill_invocation.is_skills_feature_enabled",
-                dict(new=AsyncMock(return_value=True)),
-            ),
-            (
                 "backend.copilot.skill_invocation.resolve_invocable_skill",
                 dict(new=AsyncMock(side_effect=resolve)),
             ),
@@ -4379,10 +4410,6 @@ async def test_retry_keeps_persisted_skill_in_model_and_transcript(
         first_block=None,
         refresh=_refresh_nothing,
         extra=[
-            (
-                "backend.copilot.skill_invocation.is_skills_feature_enabled",
-                dict(new=AsyncMock(return_value=True)),
-            ),
             (
                 "backend.copilot.skill_invocation.resolve_invocable_skill",
                 dict(new=resolve),

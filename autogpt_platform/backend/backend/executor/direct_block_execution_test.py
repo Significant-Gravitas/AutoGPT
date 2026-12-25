@@ -19,12 +19,21 @@ import pytest
 from posthog import Posthog
 
 from backend.blocks._base import Block
+from backend.blocks.anysearch._api import AnySearchAuth
+from backend.blocks.anysearch.search import AnySearchBlock
+from backend.blocks.autopilot import AutoPilotBlock, AutoPilotTransport
+from backend.blocks.google.sheets import GoogleSheetsReadBlock
+from backend.blocks.http import SendAuthenticatedWebRequestBlock
+from backend.blocks.llm import AITextGeneratorBlock, LLMModel
+from backend.blocks.time_blocks import GetCurrentDateBlock
 from backend.data.execution import ExecutionContext
 from backend.executor import direct_block_execution, direct_block_run_parent
 from backend.executor.direct_block_execution import (
     DirectBlockExecutionBusyError,
     DirectBlockExecutionLimitError,
     DirectBlockExecutionTimeoutError,
+    DirectBlockNeedsCredentialsError,
+    check_direct_block_credentials,
     claim_direct_block_execution_slot,
     run_block_in_child,
     start_run_parent,
@@ -627,3 +636,66 @@ async def _started(written: Path, run: asyncio.Task) -> None:
 async def _stopped(run: asyncio.Task) -> None:
     run.cancel()
     await asyncio.gather(run, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    "block_cls,input_data",
+    [
+        pytest.param(GetCurrentDateBlock, {}, id="no-credentials"),
+        pytest.param(
+            AITextGeneratorBlock,
+            {"prompt": "hi", "model": LLMModel.OLLAMA_LLAMA3_3.value},
+            id="credential-free-model",
+        ),
+        pytest.param(AnySearchBlock, {"query": "q"}, id="anonymous-by-default"),
+        pytest.param(AutoPilotBlock, {"prompt": "hi"}, id="platform-credits"),
+        pytest.param(
+            AutoPilotBlock,
+            {
+                "prompt": "hi",
+                "transport": AutoPilotTransport.CODEX_APP_SERVER.value,
+                "codex_credentials": {
+                    "id": "cred-1",
+                    "provider": "codex",
+                    "type": "oauth2",
+                },
+            },
+            id="credential-read-from-input",
+        ),
+    ],
+)
+def test_a_block_that_runs_without_a_credential_passes(block_cls, input_data):
+    check_direct_block_credentials(block_cls(), input_data)
+
+
+@pytest.mark.parametrize(
+    "block_cls,input_data",
+    [
+        pytest.param(AITextGeneratorBlock, {"prompt": "hi"}, id="default-model"),
+        pytest.param(
+            AITextGeneratorBlock,
+            {"prompt": "hi", "model": ["not", "hashable"]},
+            id="unhashable-selection",
+        ),
+        pytest.param(
+            AnySearchBlock,
+            {"query": "q", "auth": AnySearchAuth.API_KEY.value},
+            id="keyed-selection",
+        ),
+        pytest.param(
+            SendAuthenticatedWebRequestBlock,
+            {"url": "https://example.com"},
+            id="required-field",
+        ),
+        pytest.param(
+            GoogleSheetsReadBlock,
+            {"spreadsheet": {"id": "s1"}, "range": "A1"},
+            id="picker-field",
+        ),
+        pytest.param(GoogleSheetsReadBlock, {"range": "A1"}, id="picker-omitted"),
+    ],
+)
+def test_a_block_that_needs_a_credential_is_refused(block_cls, input_data):
+    block = block_cls()
+    with pytest.raises(DirectBlockNeedsCredentialsError, match=block.id):
+        check_direct_block_credentials(block, input_data)

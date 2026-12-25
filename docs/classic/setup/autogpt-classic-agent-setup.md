@@ -125,14 +125,17 @@ the relevant `azure_endpoint`, `azure_api_version` and deployment IDs for the mo
 that you want to use. To keep the file somewhere else, set `AZURE_CONFIG_FILE` in
 `.env` to its path.
 
-E.g. if you want to use `gpt-3.5-turbo` and `gpt-4-turbo`:
+GPT-6 models need `azure_api_version` `2025-03-01-preview` or later, because AutoGPT
+calls them through the Responses API.
+
+E.g. if you want to use `gpt-6-luna` and `gpt-6.2-sol`:
 
 ```yaml
 # Please specify all of these values as double-quoted strings
 # Replace string in angled brackets (<>) to your own deployment Name
 azure_model_map:
-    gpt-3.5-turbo: "<gpt-35-turbo-deployment-id>"
-    gpt-4-turbo: "<gpt-4-turbo-deployment-id>"
+    gpt-6-luna: "<gpt-6-luna-deployment-id>"
+    gpt-6.2-sol: "<gpt-6.2-sol-deployment-id>"
     ...
 ```
 
@@ -161,8 +164,8 @@ Keep an eye on your API costs on [the Usage page](https://platform.openai.com/ac
    See Anthropic's [models overview](https://platform.claude.com/docs/en/models/overview) for info on the available models.
    Example:
     ```ini
-    SMART_LLM=claude-sonnet-4-6
-    FAST_LLM=claude-haiku-4-5-20251001
+    SMART_LLM=claude-sonnet-5-6
+    FAST_LLM=claude-haiku-5-5
     ```
 
 {% hint style="warning" %}
@@ -203,7 +206,7 @@ For more information and in-depth documentation, check out the [llamafile docume
 
 {% hint style="warning" %}
 If AutoGPT can't reach the llamafile server when it starts, it replaces the llamafile
-model with `gpt-4o-mini`. If `OPENAI_API_KEY` is set, your prompts then go to OpenAI.
+model with `gpt-6-luna`. If `OPENAI_API_KEY` is set, your prompts then go to OpenAI.
 {% endhint %}
 
 {% hint style="warning" %}

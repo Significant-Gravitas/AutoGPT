@@ -68,6 +68,10 @@ OttoReplyKind = Literal[
 # one recording — generous enough that no honest dump ever hits it.
 MAX_RECORDING_BYTES = 50 * 1024 * 1024
 
+# Both buffer hashes are keyed by part index, so this bounds the fields one
+# recording can hold: 4h at the client's 3s timeslice, 8x its 30-min hard stop.
+MAX_PARTS = 4_800
+
 # Typed fallback. Copilot's own message ceiling is 64,000 chars; the typed
 # composer is a paragraph or two, so cap well below that.
 MAX_TYPED_CHARS = 20_000
@@ -321,16 +325,23 @@ class IntroCardResponse(BaseModel):
     section over a team that is seconds away."""
 
 
-class RecommendedProvider(BaseModel):
-    """One provider Claude picked from the transcript.
+RecommendedProviderSource = Literal["conversation", "inbox"]
+DETECTED_TOOL_SLUG_PATTERN = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 
-    ``provider`` is a registry id (validated against the live provider
-    list before storage); ``reason`` is the one-liner shown under it in
-    the welcome dialog's Recommended section.
+
+class RecommendedProvider(BaseModel):
+    """One provider recommended for the "Connect your tools" experience.
+
+    ``provider`` is either a native registry id or a hosted MCP catalog entry
+    name (e.g. ``mcp_sentry``); ``reason`` is the one-liner shown under it;
+    ``source`` distinguishes interview/transcript picks from inbox-detected
+    tools so the UI can rank conversation picks first and show additional
+    inbox tools as compact secondary chips.
     """
 
     provider: str
     reason: str = ""
+    source: RecommendedProviderSource = "conversation"
 
 
 class RecommendedProvidersResponse(BaseModel):
@@ -345,13 +356,33 @@ class RecommendedProvidersResponse(BaseModel):
     providers: list[RecommendedProvider] = []
 
 
+class DetectedToolView(BaseModel):
+    """One inbox-detected tool surfaced in onboarding UI (PII-free)."""
+
+    slug: str
+    display_name: str
+    provider_id: str | None = None
+    is_mcp: bool = False
+    oauth_ready: bool = False
+    category: str
+    confidence: Literal["high", "medium"]
+
+
+class DetectedToolsResponse(BaseModel):
+    """Current non-dismissed inbox-detected tools for onboarding UI."""
+
+    ready: bool
+    mail_provider: Literal["google", "microsoft", "both"] | None = None
+    tools: list[DetectedToolView] = []
+
+
+class DismissDetectedToolResponse(BaseModel):
+    dismissed: bool
+    slug: str
+
+
 class GreetingDoneResponse(BaseModel):
     greeting_done: bool
-
-
-class RecordingUrlResponse(BaseModel):
-    url: str
-    mime_type: str | None = None
 
 
 class InterviewStartResponse(BaseModel):
@@ -359,10 +390,6 @@ class InterviewStartResponse(BaseModel):
 
     session_id: str
     """The interview's chat session; each person has one."""
-    turn_id: str | None = None
-    """Otto's first turn, when this call started it. None when there was
-    nothing to start: the client then reads the session, which resumes any
-    turn still running in it."""
     stage: str | None = None
     """``ChatSessionMetadata.onboarding_interview_stage``; None while Otto is
     still asking."""

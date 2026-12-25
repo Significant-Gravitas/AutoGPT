@@ -10,6 +10,7 @@ const source = vi.hoisted(() => ({
   flags: {} as Record<string, { value: unknown; resolved: boolean }>,
   local: false,
   paid: false,
+  covered: false,
   signIn: { provider: null as string | null, isReady: true },
   connection: { isReady: true, isConnected: false },
   arm: { variant: null as string | null, isResolved: true, isError: false },
@@ -53,6 +54,12 @@ vi.mock("../usePaidCheckoutStatus", () => ({
     ready: true,
   }),
 }));
+vi.mock("../useCoveringOrganization", () => ({
+  useCoveringOrganization: () => ({
+    isReady: true,
+    coversOpenOrg: source.covered,
+  }),
+}));
 const initialProps = {
   userID: "first-user",
   isLoggedIn: true,
@@ -72,6 +79,7 @@ beforeEach(() => {
   };
   source.local = false;
   source.paid = false;
+  source.covered = false;
   source.signIn = { provider: null, isReady: true };
   source.connection = { isReady: true, isConnected: false };
   source.arm = { variant: null, isResolved: true, isError: false };
@@ -364,7 +372,8 @@ describe("onboarding layout", () => {
       role: 4,
       painPoints: 5,
       subscription: 6,
-      preparing: 7,
+      connectTools: 7,
+      preparing: 8,
     });
   });
   it("offers the connection after the paywall when connecting needs a plan", () => {
@@ -459,19 +468,22 @@ describe("onboarding layout", () => {
       access: 4,
       painPoints: 5,
       subscription: 6,
-      preparing: 7,
+      connectTools: 7,
+      preparing: 8,
     });
   });
   it.each([
-    ["unpaid hosted", false, false, false, true, true],
-    ["paid hosted", false, true, false, false, false],
-    ["active trial", false, false, true, false, false],
-    ["self-hosted", true, false, false, false, true],
+    ["unpaid hosted", false, false, false, false, true, true],
+    ["paid hosted", false, true, false, false, false, false],
+    ["active trial", false, false, true, false, false, false],
+    ["covered where open", false, false, false, true, false, false],
+    ["self-hosted", true, false, false, false, false, true],
   ] as const)(
     "preserves the %s checkout layout",
-    (_name, local, paid, trial, paywall, planStep) => {
+    (_name, local, paid, trial, covered, paywall, planStep) => {
       source.local = local;
       source.paid = paid;
+      source.covered = covered;
       source.payment = {
         isPaymentEnabled: !local,
         isResolved: true,
@@ -487,6 +499,7 @@ describe("onboarding layout", () => {
       expect(result.current.isPaymentEnabled).toBe(paywall);
       expect(result.current.steps.subscription !== undefined).toBe(planStep);
       expect(result.current.steps.connect !== undefined).toBe(local);
+      expect(result.current.steps.connectTools !== undefined).toBe(!paywall);
       expect(result.current.steps.hire).toBeUndefined();
     },
   );

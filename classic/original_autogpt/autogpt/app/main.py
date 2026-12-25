@@ -936,4 +936,4 @@ def print_assistant_thoughts(
 
 
 def remove_ansi_escape(s: str) -> str:
-    return s.replace("\x1B", "")
+    return s.replace("\x1b", "")
