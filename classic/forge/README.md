@@ -117,7 +117,7 @@ Special tokens:
 - `**` - Matches anything, including `/`
 - `*` - Matches any characters except `/`. `finish(*)` allows any reason.
 
-Listing a folder includes its subfolders, also those that `list_folder` is denied for. To hide their names, deny listing the folder that they are in as well.
+Listing a folder includes its subfolders, also those that `list_folder` is denied for. To hide their names, deny listing every folder above them too.
 
 ## Tutorials
 
