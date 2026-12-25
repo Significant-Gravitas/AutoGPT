@@ -44,7 +44,7 @@ _LLM_ANSWER = re.compile(
 # A command is in a longer one where nothing of a word stands before it (`pnpm run ship`)
 # and it ends there. With more behind it (`npm run ship --help`) it is another command.
 _NOT_IN_A_WORD = r"(?<![^\s;|&()<>{}'\"`])"
-_ENDS_HERE = r"(?=\s*(?:$|[;|&)}<>'\"`#]|\d+[<>]))"
+_ENDS_HERE = r"(?=[^\S\n]*(?:\Z|[\n;|&)}<>'\"`#]|\d+[<>]))"
 # How sure Jev has to be. Measured with the rubric and the question on made-up rejections:
 # it told about 97% of the repeats, and held at most about 1 in 100 recorded commands.
 _REPEATS_AT = 0.5
@@ -102,19 +102,14 @@ async def of_declined(
 def _as_it_was(command: str, rejected: dict[str, Declined]) -> Repeat | None:
     if (key := declined.key_of(command)) in rejected:
         return Repeat(reason=_SAME, code="declined_same", declined=key)
-    line = _on_one_line(command)
     for key, one in rejected.items():
-        before = _on_one_line(one.command)
+        before = one.command.strip()
         whole = _NOT_IN_A_WORD + re.escape(before) + _ENDS_HERE
         # One word by itself (`ls`) is in too many commands to mean anything.
-        if " " in before and re.search(whole, line):
+        if len(before.split()) > 1 and re.search(whole, command):
             reason = _INCLUDES.format(_quoted(one.command))
             return Repeat(reason=reason, code="declined_same", declined=key)
     return None
-
-
-def _on_one_line(command: str) -> str:
-    return declined.one_line(command.strip().replace("\n", " ; "))
 
 
 async def _judged(
@@ -188,5 +183,5 @@ def _shown(command: str) -> str:
 
 
 def _quoted(command: str) -> str:
-    line = declined.one_line(command)
+    line = " ".join(command.split())
     return line if len(line) <= _QUOTED_CHARS else line[:_QUOTED_CHARS] + "…"

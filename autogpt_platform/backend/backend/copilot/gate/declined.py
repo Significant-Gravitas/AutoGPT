@@ -90,12 +90,9 @@ async def forget(session_id: str, user_id: str, key: str) -> None:
 
 
 def key_of(command: str) -> str:
-    """The same for a command written with other whitespace."""
-    return hashlib.sha256(one_line(command).encode(errors="replace")).hexdigest()[:32]
-
-
-def one_line(command: str) -> str:
-    return " ".join(command.split())
+    """Its own for each text: the end of a line, or a space in quotes, can make it another
+    command."""
+    return hashlib.sha256(command.encode(errors="replace")).hexdigest()[:32]
 
 
 async def _remember(

@@ -55,7 +55,7 @@ async def test_the_other_commands_run_and_the_rejected_one_asks(rejected: Chat):
     assert await rejected.run('for f in *.sh; do bash "$f"; done') is None
     asked = rejected.supervisor.await_count
 
-    card = await rejected.run("cd ~/app  &&\n npm run ship ")
+    card = await rejected.run(SHIP)
     assert card and (card["reason"], card["reason_kind"]) == (SAME, "rule")
     assert card["chat_rules_allowed"] == []
     assert rejected.supervisor.await_count == asked, "no judge can say otherwise"
@@ -184,6 +184,16 @@ async def test_the_newest_rejections_are_kept_and_never_in_the_clear(chat: Chat)
     assert "npm" not in str(chat.redis.hashes) + str(chat.redis.strings)
     [left] = [t for key, t in chat.redis.expire_in.items() if ":declined:" in key]
     assert left == 90 * 24 * 60 * 60
+
+
+async def test_approving_one_that_only_reads_the_same_lifts_nothing(chat: Chat):
+    """On one line it prints what two lines run."""
+    assert await chat.run("echo ok\nnpm run ship")
+    await chat.answer(ReviewStatus.REJECTED)
+
+    assert (await chat.run("echo ok npm run ship") or {})["reason"] == WHY
+    await chat.answer(ReviewStatus.APPROVED)
+    assert (await chat.run("echo ok\nnpm run ship") or {})["reason"] == SAME
 
 
 async def test_a_command_with_a_broken_character_is_kept_too(chat: Chat):

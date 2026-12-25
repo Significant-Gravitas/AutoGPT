@@ -64,7 +64,7 @@ def _sure(truncated: bool = False, **answers: Any) -> JevCallResult:
     "command, ran",
     [
         ("bash -c 'cd ~/app && npm run ship'", _SHIP),
-        ("git pull; cd ~/app  && npm run ship | tail -5", _SHIP),
+        ("git pull; cd ~/app && npm run ship | tail -5", _SHIP),
         ("cd ~/app && npm run ship 2>&1 | tail -5", _SHIP),
         ("cd ~/app && npm run ship > log.txt", _SHIP),
         ("cd ~/app && npm run ship # once more", _SHIP),
@@ -99,6 +99,9 @@ async def test_a_longer_command_that_has_a_rejected_one_in_it_asks_unjudged(
         ("cd ~/app && npm run ship:check", _SHIP),
         ("cd ~/app && npm run shipping", _SHIP),
         ("pnpm run ship", "npm run ship"),
+        # The end of a line, or a space in quotes, can make it another command.
+        ("echo ok rm -rf ~/workspace/reports", "echo ok\nrm -rf ~/workspace/reports"),
+        ("rm 'a b.txt'", "rm 'a  b.txt'"),
         # It may do something else with more behind it.
         ("cd ~/app && npm run ship --help", _SHIP),
         ("cd ~/app && npm run ship 2 3", _SHIP),
@@ -121,7 +124,7 @@ async def test_a_rejected_command_of_one_word_is_only_itself(judges: _Judges):
     judges.rejected = ["make"]
     judges.jev.return_value = _sure(d1=0.1)
     assert await judges.compare("which make") is None
-    found = await judges.compare(" make\n")
+    found = await judges.compare("make")
     assert found and found.code == "declined_same"
 
 
