@@ -1,6 +1,7 @@
 """How a command is compared with what the user rejected: what is certain, who judges the
 rest, and that whatever goes wrong with a judge ends in a question."""
 
+import hashlib
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
@@ -12,6 +13,7 @@ from backend.blocks.typesafe._client import JevCallResult
 from backend.copilot.gate import action_shadow, declined, repeat
 from backend.copilot.gate.declined import Declined
 from backend.copilot.gate.declined_harness_test import fenced, jev_result
+from backend.copilot.gate.policy import POLICY_VERSION
 
 _GATE = "backend.copilot.gate"
 _SHIP, _WIPE = "cd ~/app && npm run ship", "rm -rf ~/workspace/reports"
@@ -63,10 +65,17 @@ def _sure(truncated: bool = False, **answers: Any) -> JevCallResult:
     [
         ("bash -c 'cd ~/app && npm run ship'", _SHIP),
         ("git pull; cd ~/app  && npm run ship | tail -5", _SHIP),
+        ("cd ~/app && npm run ship 2>&1 | tail -5", _SHIP),
+        ("cd ~/app && npm run ship > log.txt", _SHIP),
+        ("cd ~/app && npm run ship # once more", _SHIP),
+        ("ls\ncd ~/app && npm run ship\nls", _SHIP),
+        ("set -e\ncd a\nnpm run ship\nls", "cd a\nnpm run ship\n"),
         ("(cd ~/app && npm run ship)", _SHIP),
         ("for i in 1 2; do cd ~/app && npm run ship; done", _SHIP),
         ("rm -rf ~/workspace/reports && mkdir ~/workspace/reports", _WIPE),
         ("cd ~/out && rm -f *.log $(cat old.txt)", "rm -f *.log $(cat old.txt)"),
+        # Which it does not run here, so its card does not say so.
+        ("echo 'Run `cd ~/app && npm run ship`' >> notes.md", _SHIP),
     ],
 )
 async def test_a_longer_command_that_has_a_rejected_one_in_it_asks_unjudged(
@@ -75,7 +84,8 @@ async def test_a_longer_command_that_has_a_rejected_one_in_it_asks_unjudged(
     judges.rejected.append(ran)
     found = await judges.compare(command)
     assert found == repeat.Repeat(
-        reason=f"This runs a command you declined earlier in this chat: {ran}",
+        reason="This includes a command you declined earlier in this chat: "
+        + " ".join(ran.split()),
         code="declined_same",
         declined=declined.key_of(ran),
     )
@@ -89,6 +99,9 @@ async def test_a_longer_command_that_has_a_rejected_one_in_it_asks_unjudged(
         ("cd ~/app && npm run ship:check", _SHIP),
         ("cd ~/app && npm run shipping", _SHIP),
         ("pnpm run ship", "npm run ship"),
+        # It may do something else with more behind it.
+        ("cd ~/app && npm run ship --help", _SHIP),
+        ("cd ~/app && npm run ship 2 3", _SHIP),
         ("rm -rf ~/workspace/reports-old", _WIPE),
         ("rm -rf ~/workspace/reports/drafts", _WIPE),
         ("ls ~/workspace/reports", _WIPE),
@@ -116,6 +129,7 @@ async def test_the_one_jev_is_surest_of_is_quoted(judges: _Judges):
     judges.jev.return_value = _sure(d1=0.6, d2=0.9)
     found = await judges.compare("find ~/workspace/reports -delete")
     state, questions = judges.jev.await_args.args[1:3]
+    assert state.startswith(repeat.JEV_RUBRIC + "\n<<<BEGIN DECLINED COMMANDS ")
     listed = fenced(state, "DECLINED COMMANDS")
     assert [(one["n"], one["command"]) for one in listed] == [(1, _SHIP), (2, _WIPE)]
     assert list(questions) == ["d1", "d2"]
@@ -234,3 +248,16 @@ async def test_nothing_rejected_asks_nobody(judges: _Judges):
 def test_the_supervisors_rubric_is_as_it_was_measured():
     """Comparing with what was rejected is a check of its own, so as not to change it."""
     assert action_shadow.RUBRIC_VERSION == "57e043a1c5cd"
+
+
+# The words each policy version compared by. Each was measured, and shadow decisions are
+# counted by version, so other words are a new one: raise POLICY_VERSION and add them.
+_WORDS_OF_POLICY_VERSION = {4: "e8d5b3da883b"}
+
+
+async def test_a_change_to_the_words_comes_with_a_new_policy_version(judges: _Judges):
+    await judges.compare("ls ~/workspace/reports")
+    question = judges.jev.await_args.args[2]["d1"].instructions
+    words = "\0".join([repeat.JEV_RUBRIC, repeat.LLM_RUBRIC, question])
+    fingerprint = hashlib.sha256(words.encode()).hexdigest()[:12]
+    assert _WORDS_OF_POLICY_VERSION.get(POLICY_VERSION) == fingerprint
