@@ -1555,7 +1555,7 @@ async def update_agent_version_in_library(
         if settings is not None:
             extra_fields = {
                 **(extra_fields or {}),
-                "settings": await _settings_to_write(tx, library_agent.id, settings),
+                "settings": SafeJson(_with_sent(library_agent, settings).model_dump()),
             }
         if extra_fields:
             await prisma.models.LibraryAgent.prisma(tx).update_many(
@@ -2493,7 +2493,7 @@ async def save_graph_settings(
                 )
                 saved[alike.id] = library_model.parse_settings(stored.data)
             if library_agent_id not in saved:
-                raise NotFoundError(f"Library agent #{library_agent_id} not found")
+                raise NotFoundError(f"Workflow #{library_agent_id} not found")
     return saved[library_agent_id]
 
 
@@ -2504,7 +2504,7 @@ async def _settings_to_write(
     is changing the entry."""
     entries = await graph_db.lock_library_entries(tx, {"id": library_agent_id})
     if not entries:
-        raise NotFoundError(f"Library agent #{library_agent_id} not found")
+        raise NotFoundError(f"Workflow #{library_agent_id} not found")
     return SafeJson(_with_sent(entries[0], settings).model_dump())
 
 

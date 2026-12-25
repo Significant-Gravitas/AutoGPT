@@ -997,19 +997,19 @@ async def _save(
         assert answer.status_code == 200, answer.text
         assert answer.json()["human_in_the_loop_safe_mode"] is asks
         return
-    saved = await v2_graphs.update_graph_settings(
-        graph_id,
-        v2_graphs.GraphSettings(human_in_the_loop_safe_mode=asks),
-        TenantContext(
-            user_id=person.user_id,
-            scopes=[],
-            type="api_key",
-            organization_id=scene.org_id,
-            team_id=scene.team_id,
-            team_id_restriction=scene.team_id,
-        ),
+    key = TenantContext(
+        user_id=person.user_id,
+        scopes=[],
+        type="api_key",
+        organization_id=scene.org_id,
+        team_id=scene.team_id,
+        team_id_restriction=scene.team_id,
     )
-    assert saved.human_in_the_loop_safe_mode is asks
+    # Sending nothing changes nothing, and answers with what is saved.
+    for sent in (asks, None):
+        settings = v2_graphs.GraphSettings(human_in_the_loop_safe_mode=sent)
+        saved = await v2_graphs.update_graph_settings(graph_id, settings, key)
+        assert saved.human_in_the_loop_safe_mode is asks
 
 
 def _clock(graph_id: str | None = None) -> graph_db.Graph:
