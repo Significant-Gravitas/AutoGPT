@@ -48,7 +48,7 @@ from .base import (
     WorkerExecution,
 )
 
-VARIABLE_PATTERN = re.compile(r"#E\d+\b")
+VARIABLE_PATTERN = re.compile(r"#E\d+(?![0-9A-Za-z])")
 """Placeholder for the result of a step. The color code #E1D5C3 is not one."""
 
 
@@ -176,11 +176,17 @@ class ReWOOPlan(ModelWithSummary):
         )
         self.worker_executions.append(execution)
 
-    def substitute_variables(self, text: str) -> str:
-        """Substitute variable placeholders with actual results."""
-        return VARIABLE_PATTERN.sub(
-            lambda match: self.execution_results.get(match[0], match[0]), text
-        )
+    def substitute_variables(self, value: Any) -> Any:
+        """Substitute variable placeholders with actual results, also in containers."""
+        if isinstance(value, str):
+            return VARIABLE_PATTERN.sub(
+                lambda match: self.execution_results.get(match[0], match[0]), value
+            )
+        if isinstance(value, list):
+            return [self.substitute_variables(item) for item in value]
+        if isinstance(value, dict):
+            return {key: self.substitute_variables(v) for key, v in value.items()}
+        return value
 
     def all_complete(self) -> bool:
         """Check if all steps are complete."""
@@ -823,11 +829,9 @@ class ReWOOPromptStrategy(BaseMultiStepPromptStrategy):
             return None
 
         # Substitute any variable references in arguments
-        substituted_args = {}
-        for key, value in next_step.tool_arguments.items():
-            if isinstance(value, str):
-                value = self.current_plan.substitute_variables(value)
-            substituted_args[key] = value
+        substituted_args = self.current_plan.substitute_variables(
+            next_step.tool_arguments
+        )
 
         # Store the substituted args for worker execution tracking
         self._pending_substituted_args = substituted_args

@@ -373,6 +373,8 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
         )
 
         self.replan_count: int = 0
+        self._commands: set[str] = set()
+        self._proposed_command: str = ""
         self._response_schema = JSONSchema.from_dict(
             PlanExecuteActionProposal.model_json_schema()
         )
@@ -403,6 +405,7 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
         **extras,
     ) -> ChatPrompt:
         """Build prompt based on current phase."""
+        self._commands = {command.name for command in commands}
         if self.current_phase == PlanExecutePhase.VARIABLE_EXTRACTION:
             return self._build_variable_extraction_prompt(
                 messages=messages,
@@ -688,6 +691,7 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
             raise InvalidAgentResponseError("Assistant did not use a tool")
 
         assistant_reply_dict["use_tool"] = response.tool_calls[0].function
+        self._proposed_command = response.tool_calls[0].function.name
 
         # Handle variable extraction phase (PS+)
         if self.current_phase == PlanExecutePhase.VARIABLE_EXTRACTION:
@@ -768,11 +772,25 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
     def record_execution_result(
         self, variable_name: str, result: str, error: Optional[str] = None
     ) -> None:
-        """Go on to the next step, unless the action for the current one failed."""
+        """Go on to the next step if the action has completed the current one."""
         if error:
             self.record_step_failure(error)
-        else:
+        elif self._completes_current_step():
             self.record_step_success("Executed")
+
+    def _completes_current_step(self) -> bool:
+        """Whether the current step is done, now that the proposed command has worked.
+
+        After a failure, the model may first look around with another command. That does
+        not complete the step, if the plan says which command it takes.
+        """
+        step = self.current_plan.get_current_step() if self.current_plan else None
+        return (
+            step is None
+            or step.status != "failed"
+            or step.tool_name not in self._commands
+            or step.tool_name == self._proposed_command
+        )
 
     def record_denied_step(self, feedback: str) -> None:
         """Stay on the current step, because its action was not carried out."""
