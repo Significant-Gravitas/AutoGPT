@@ -42507,6 +42507,7 @@
           "input_validation_error",
           "execution_started",
           "agent_output",
+          "run_share",
           "understanding_updated",
           "suggested_goal",
           "agent_builder_guide",

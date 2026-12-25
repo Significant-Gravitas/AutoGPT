@@ -516,6 +516,19 @@ def triggers_db():
     return triggers_db
 
 
+def run_sharing_db():
+    if db.is_connected():
+        from backend.api.features.graph_executions import sharing as _sharing
+
+        run_sharing_db = _sharing
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        run_sharing_db = get_database_manager_async_client()
+
+    return run_sharing_db
+
+
 def search():
     if db.is_connected():
         from backend.api.features.search import hybrid_search as _search

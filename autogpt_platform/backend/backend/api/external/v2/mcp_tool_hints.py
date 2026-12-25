@@ -164,6 +164,23 @@ MCP_TOOL_HINTS: dict[str, ToolAnnotations] = {
         idempotent=True,
         open_world=False,
     ),
+    # Puts the run's outputs on a public page anyone with the link can open,
+    # and each call issues a new link, so the last one stops working
+    "share_run": _hints(
+        "Share a run publicly",
+        read_only=False,
+        destructive=True,
+        idempotent=False,
+        open_world=True,
+    ),
+    # Takes the public page down; a run that isn't shared stays as it is
+    "unshare_run": _hints(
+        "Stop sharing a run",
+        read_only=False,
+        destructive=True,
+        idempotent=True,
+        open_world=False,
+    ),
     # A paused schedule starts no runs until it's resumed
     "pause_schedule": _hints(
         "Pause a schedule",

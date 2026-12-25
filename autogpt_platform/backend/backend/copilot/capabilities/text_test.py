@@ -46,5 +46,25 @@ def test_query_groups_link_save_store_and_write():
         assert {stem("save"), stem("store"), stem("write")} <= set(group)
 
 
+@pytest.mark.parametrize(
+    "query, asks_for_an_expert",
+    [
+        ("someone to run my LinkedIn", True),
+        ("I need somebody who knows tax law", True),
+        ("find someone for my bookkeeping", True),
+        ("send an email to someone", False),
+        ("email someone the report", False),
+        ("send someone that report", False),
+        ("share this file with somebody", False),
+    ],
+)
+def test_a_person_means_an_expert_only_in_a_role_request(
+    query: str, asks_for_an_expert: bool
+):
+    people = {stem("someone"), stem("somebody")}
+    (person,) = [group for group in query_groups(query) if group[0] in people]
+    assert (stem("expert") in person) is asks_for_an_expert
+
+
 def test_normalize_name():
     assert normalize_name("Orchestrator Block") == "orchestratorblock"

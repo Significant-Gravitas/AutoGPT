@@ -159,6 +159,7 @@ def ensure_tools_loaded() -> dict[str, BaseTool]:
         from .schedule_followup import ScheduleFollowupTool
         from .search_docs import SearchDocsTool
         from .setup_agent_webhook_trigger import SetupAgentWebhookTriggerTool
+        from .share_run import ShareRunTool, UnshareRunTool
         from .skills import (
             DeleteSkillTool,
             ListSkillsTool,
@@ -211,6 +212,9 @@ def ensure_tools_loaded() -> dict[str, BaseTool]:
             "delete_folder": DeleteFolderTool(),
             "move_agents_to_folder": MoveAgentsToFolderTool(),
             "run_agent": RunAgentTool(),
+            # A run's public share link, on and off
+            "share_run": ShareRunTool(),
+            "unshare_run": UnshareRunTool(),
             # Schedule management
             "list_schedules": ListSchedulesTool(),
             "delete_schedule": DeleteScheduleTool(),

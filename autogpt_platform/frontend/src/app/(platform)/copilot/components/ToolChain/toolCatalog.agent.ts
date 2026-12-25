@@ -137,6 +137,16 @@ export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
     running: "Viewing workflow output",
     done: "Viewed workflow output",
   },
+  share_run: {
+    category: "agent",
+    running: "Sharing workflow run",
+    done: "Shared workflow run",
+  },
+  unshare_run: {
+    category: "agent",
+    running: "Stopping sharing workflow run",
+    done: "Stopped sharing workflow run",
+  },
   run_sub_session: {
     category: "agent",
     running: "Delegating subtask:",

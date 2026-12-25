@@ -50,6 +50,7 @@ class ResponseType(str, Enum):
     INPUT_VALIDATION_ERROR = "input_validation_error"
     EXECUTION_STARTED = "execution_started"
     AGENT_OUTPUT = "agent_output"
+    RUN_SHARE = "run_share"
     UNDERSTANDING_UPDATED = "understanding_updated"
     SUGGESTED_GOAL = "suggested_goal"
 

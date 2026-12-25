@@ -349,9 +349,19 @@ from ._test_data import make_session
 # Re-measured with both on one tree: end_interview beside desktop_browser.
 #     merged tree                                 85,774
 #     + headroom                       +300       86,074
-# On conflict keep the higher value: this line must cover every in-flight PR.
+# Raised for share_run and unshare_run (SECRT-4279), a run's public link on and
+# off, for Otto and MCP clients. Both are deferred, but this line counts the
+# registry. Measured on this branch, dev e3d0a658c9 plus the two tools:
+#     dev e3d0a658c9                              85,820 (94 tools)
+#     + share_run, unshare_run         +761       86,581 (96 tools)
+#     + headroom                       +300       86,881
 # Dev 8671b3d10d plus Orgs: measured 86,881, plus 300 headroom.
-_CHAR_BUDGET = 87_181
+# Re-measured with both on one tree, dev 504d4c3f5c plus the two tools:
+#     dev 504d4c3f5c                              86,927 (94 tools)
+#     + share_run, unshare_run         +761       87,688 (96 tools)
+#     + headroom                       +300       87,988
+# On conflict keep the higher value: this line must cover every in-flight PR.
+_CHAR_BUDGET = 87_988
 
 
 @pytest.fixture(scope="module")
@@ -603,8 +613,13 @@ def test_total_schema_char_budget() -> None:
 #     dev 40072102bf                              75,370
 #     + desktop_browser                +1,509     76,879
 #     + headroom                         +300     77,179
+# share_run and unshare_run, the same two tools as ``_CHAR_BUDGET`` above, are
+# in the largest session. Measured on this branch, dev e3d0a658c9:
+#     dev e3d0a658c9                              77,141
+#     + share_run, unshare_run           +649     77,790
+#     + headroom                         +300     78,090
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 77_179
+_SESSION_WIRE_BUDGET = 78_090
 
 
 def test_largest_declared_session_wire_budget() -> None:
