@@ -883,14 +883,20 @@ def test_a_command_too_long_to_judge_is_not_read():
     assert len(targets.unclear) == 1
 
 
-@pytest.mark.parametrize("count, too_many", [(250, False), (251, True), (9_000, True)])
-@pytest.mark.parametrize("command", ["{}", "node --test {}"])
-def test_only_so_many_files_are_looked_for(command, count, too_many):
+@pytest.mark.parametrize("count, too_many", [(250, False), (251, True), (3_000, True)])
+@pytest.mark.parametrize(
+    "command, joint",
+    [
+        ("./{}", ";./"),
+        ("node --test ./{}", " "),
+        (r"find . -exec ./{} \;", r" \; -exec ./"),
+    ],
+)
+def test_only_so_many_files_are_looked_for(command, joint, count, too_many):
     """Each is named in every folder it may run from, so a short command can name
     more of them than there is room for."""
-    joint = " " if "node" in command else ";./"
     names = joint.join(str(n) for n in range(count))
-    targets = run_targets(f"cd a; {command.format('./' + names)}")
+    targets = run_targets(f"cd a; {command.format(names)}")
     assert targets.too_many is too_many
     assert len(_paths(targets)) == min(2 * count, 502)
     assert targets.unclear == []

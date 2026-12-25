@@ -3,7 +3,7 @@
 
 Which package that is has to be certain, as its file is what the supervisor is shown:
 where it is not, none is named. Which of its scripts run is told only for the commands
-listed here, and decides only what is read on from them."""
+listed here, and decides only what is read on from them. All as npm 11.17 has it."""
 
 import json
 import re

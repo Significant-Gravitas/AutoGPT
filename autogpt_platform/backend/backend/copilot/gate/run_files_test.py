@@ -199,11 +199,12 @@ async def test_no_more_is_read_once_there_are_too_many():
 
 
 async def test_a_command_that_names_more_places_than_are_looked_in_is_held():
-    """Though none of the ones that were is there."""
-    files = await read_run_files(
-        "; ".join(f"./{n}.sh" for n in range(501)), _Box({}).read
-    )
-    assert files.too_many and files.texts == {}
+    """Whatever is in them, so none of them is read."""
+    box = _Box({f"{_HOME}/0.sh": b"date\n"})
+    names = "; ".join(f"./{n}.sh" for n in range(501))
+    files = await read_run_files(f"bash $X; {names}", box.read)
+    assert files == RunFiles(unclear=["bash $X"], too_many=True)
+    assert box.asked == []
 
 
 async def test_a_run_that_cannot_be_told_is_passed_on():
