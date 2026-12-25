@@ -209,9 +209,7 @@ class FailureAnalyzer:
                         test_name, strategy, test_data, result
                     )
                     failed_tests.append(test_result)
-                    self.test_comparison[test_name].setdefault(
-                        strategy, test_result
-                    )
+                    self.test_comparison[test_name].setdefault(strategy, test_result)
 
         total_tests = passed + failed
         return StrategyAnalysis(
@@ -239,16 +237,29 @@ class FailureAnalyzer:
             last_action = ao.get("last_action") or {}
             thoughts = ao.get("thoughts") or {}
 
-            tool_name = use_tool.get("name", "none")
+            # ReportGenerator writes flat tool_name/tool_args/result/cost
+            # fields; older reports nest them under additional_output.
+            tool_name = step.get("tool_name") or use_tool.get("name", "none")
             tool_distribution[tool_name] += 1
+            if "result" in step:
+                # Flat results are strings with a separate is_error flag;
+                # normalise to the dict shape _detect_patterns expects.
+                tool_result = {
+                    "status": "error" if step.get("is_error") else "success",
+                    "result": step["result"],
+                }
+            elif last_action:
+                tool_result = last_action.get("result")
+            else:
+                tool_result = None
 
             step_info = StepInfo(
-                step_num=i + 1,
+                step_num=step.get("step_num", i + 1),
                 tool_name=tool_name,
-                tool_args=use_tool.get("arguments", {}),
-                tool_result=last_action.get("result") if last_action else None,
+                tool_args=step.get("tool_args", use_tool.get("arguments", {})),
+                tool_result=tool_result,
                 thoughts=thoughts,
-                cumulative_cost=ao.get("task_cumulative_cost", 0),
+                cumulative_cost=step.get("cost", ao.get("task_cumulative_cost", 0)),
                 output=step.get("output", ""),
             )
             steps.append(step_info)
