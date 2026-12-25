@@ -1355,7 +1355,7 @@ Error codes:
 - `UNSUPPORTED_ARCH` — HELLO `arch` value not recognized
 - `CAPABILITY_NOT_GRANTED` — requested capability not in granted_capabilities
 - `AUTH_FAILED` — token invalid or expired
-- `SHIM_OVERLOADED` — too many concurrent requests (exceeded `max_concurrent`)
+- `SHIM_OVERLOADED` — too many concurrent requests (exceeded `max_concurrent`), or a command held back by `max_concurrent_commands` / `max_cpu_percent` (`details.reason` is `command_commands_limit`, `command_load_limit`, or `command_wait_limit`)
 - `INTERNAL_ERROR` — unexpected shim error; in the platform's answer to a
   `REAUTH`, the platform could not make its checks (see
   [Token renewal](#token-renewal))

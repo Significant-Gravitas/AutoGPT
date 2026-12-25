@@ -312,6 +312,23 @@ class ShimConfig(BaseSettings):
         gt=0,
         description="Local ceiling for concurrent EXECUTE_COMMAND requests.",
     )
+    command_wait_seconds: float = Field(
+        default=0.0,
+        ge=0,
+        le=300,
+        allow_inf_nan=False,
+        description="How long a command waits, in the order it came, for a place under "
+        "`max_concurrent_commands` and for the processor to be under `max_cpu_percent` "
+        "before it is turned away. 0 turns it away at once.",
+    )
+    max_cpu_percent: int | None = Field(
+        default=None,
+        ge=1,
+        le=100,
+        description="Hold new commands back while the processor's load (smoothed over a few "
+        "seconds) is above this many percent. Commands already running are not touched. "
+        "Unset: no limit.",
+    )
     command_timeout_seconds: int = Field(default=30, gt=0)
     max_file_size_bytes: int = Field(default=10 * 1024 * 1024, gt=0)  # 10 MiB
     max_commands_per_minute: int = Field(default=60, gt=0)

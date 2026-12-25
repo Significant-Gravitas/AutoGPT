@@ -56,7 +56,7 @@ async def test_generate_embedding_success():
     mock_client.embeddings.create = AsyncMock(return_value=mock_response)
 
     with patch(
-        "backend.api.features.search.embeddings.get_openai_client"
+        "backend.api.features.search.embeddings.get_embedding_client"
     ) as mock_get_client:
         mock_get_client.return_value = mock_client
 
@@ -75,7 +75,7 @@ async def test_generate_embedding_success():
 async def test_generate_embedding_no_api_key():
     """Test embedding generation without API key."""
     with patch(
-        "backend.api.features.search.embeddings.get_openai_client"
+        "backend.api.features.search.embeddings.get_embedding_client"
     ) as mock_get_client:
         mock_get_client.return_value = None
 
@@ -92,7 +92,7 @@ async def test_generate_embedding_api_error():
     mock_client.embeddings.create = AsyncMock(side_effect=Exception("API Error"))
 
     with patch(
-        "backend.api.features.search.embeddings.get_openai_client"
+        "backend.api.features.search.embeddings.get_embedding_client"
     ) as mock_get_client:
         mock_get_client.return_value = mock_client
 
@@ -113,7 +113,7 @@ async def test_generate_embedding_text_truncation():
     mock_client.embeddings.create = AsyncMock(return_value=mock_response)
 
     with patch(
-        "backend.api.features.search.embeddings.get_openai_client"
+        "backend.api.features.search.embeddings.get_embedding_client"
     ) as mock_get_client:
         mock_get_client.return_value = mock_client
 
