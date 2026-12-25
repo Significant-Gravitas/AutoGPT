@@ -35,7 +35,7 @@ def test_live_tests_wait_for_falkordb_through_the_patient_fixture() -> None:
     folder = Path(__file__).parent
     impatient = [
         f"{path.relative_to(folder)}:{node.lineno}"
-        for path in sorted(folder.rglob("*_test.py"))
+        for path in sorted({*folder.rglob("*_test.py"), *folder.rglob("test_*.py")})
         for node in ast.walk(ast.parse(path.read_text()))
         if "falkordb_available" in _fixtures_asked_for(node)
     ]

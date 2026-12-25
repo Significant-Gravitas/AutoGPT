@@ -100,6 +100,15 @@ def _build_still_waiting(group_id: str) -> asyncio.Task:
     return build
 
 
+async def _drop_client(group_id: str) -> None:
+    """Close the group's client, first waiting for one a failed test left
+    building, which would be cached after this and never closed."""
+    build = client._get_loop_state().building.get(group_id)
+    if build is not None:
+        await asyncio.wait({build}, timeout=30)
+    await client.evict_client(group_id)
+
+
 class _HoldingProxy:
     """A transparent TCP proxy that holds replies back until ``release``.
 
@@ -222,7 +231,7 @@ async def test_a_slow_falkordb_reply_does_not_stall_the_loop_and_the_build_serve
         assert second is not None and body in second
     finally:
         proxy.release()
-        await client.evict_client(scope.group_id)
+        await _drop_client(scope.group_id)
         proxy.close()
 
 
@@ -245,15 +254,20 @@ async def test_a_query_slower_than_the_budget_ends_the_read_at_the_budget_and_a_
     )
     monkeypatch.setattr(graphiti_config, "falkordb_host", "127.0.0.1")
     monkeypatch.setattr(graphiti_config, "falkordb_port", proxy.port)
-    monkeypatch.setattr(graphiti_config, "falkordb_socket_timeout", _HELD_DEADLINE)
     monkeypatch.setattr(graphiti_config, "context_refresh_timeout", _BUDGET)
     # The episode read goes through the proxied client; the fact search
     # would call the embedding API.
     monkeypatch.setattr(context, "search_facts", AsyncMock(return_value=[]))
     try:
         # Built before the clock starts, so the read waits on the query and
-        # not on the build (the build's probe is not a graph query).
-        await client.get_graphiti_client(scope.group_id)
+        # not on the build (the build's probe is not a graph query). Only its
+        # client gets the test's deadline: the writer keeps the configured one,
+        # which has to outlast the slow reply.
+        with monkeypatch.context() as for_the_read:
+            for_the_read.setattr(
+                graphiti_config, "falkordb_socket_timeout", _HELD_DEADLINE
+            )
+            await client.get_graphiti_client(scope.group_id)
         started = time.perf_counter()
         block = await context_refresh.refresh_warm_context(
             scope.owner_user_id, _MESSAGE
@@ -280,5 +294,5 @@ async def test_a_query_slower_than_the_budget_ends_the_read_at_the_budget_and_a_
         assert write_took >= delay - 0.1, f"the write took {write_took:.3f}s"
     finally:
         proxy.release()
-        await client.evict_client(scope.group_id)
+        await _drop_client(scope.group_id)
         proxy.close()
