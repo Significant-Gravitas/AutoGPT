@@ -518,7 +518,8 @@ describe("useAutoRefillCard", () => {
       http.get("*/api/credits/auto-top-up", async () => {
         gets += 1;
         if (gets === 2) await reload.released;
-        return HttpResponse.json({ amount: 0, threshold: 0 });
+        const saved = gets > 1 ? 1000 : 0;
+        return HttpResponse.json({ amount: saved, threshold: saved });
       }),
       http.post("*/api/credits/auto-top-up", async ({ request }) => {
         keys.push(request.headers.get("Idempotency-Key"));
@@ -549,11 +550,11 @@ describe("useAutoRefillCard", () => {
       await waitFor(() => expect(keys).toHaveLength(2));
 
       act(() => reload.release());
-      await waitFor(() => expect(result.current.open).toBe(false));
+      await waitFor(() => expect(result.current.isEnabled).toBe(true));
       act(() => second.release());
       await waitFor(() => expect(result.current.isSaving).toBe(false));
+      expect(result.current.open).toBe(true);
 
-      act(() => result.current.setOpen(true));
       act(() => result.current.save());
       await waitFor(() => expect(keys).toHaveLength(3));
     } finally {
@@ -628,6 +629,61 @@ describe("useAutoRefillCard", () => {
       expect(keys[1]).not.toBe(keys[0]);
     },
   );
+
+  it("a failed turn-off during a save's reload keeps the dialog, and saving again is a new save", async () => {
+    const keys: (string | null)[] = [];
+    let gets = 0;
+    let turnOffs = 0;
+    const reload = holdRequests();
+    server.use(
+      http.get("*/api/credits/auto-top-up", async () => {
+        gets += 1;
+        if (gets === 2) await reload.released;
+        const saved = gets > 1 ? 1000 : 500;
+        return HttpResponse.json({ amount: saved, threshold: saved });
+      }),
+      http.post("*/api/credits/auto-top-up", async ({ request }) => {
+        const body = (await request.json()) as { amount: number };
+        if (!body.amount) {
+          turnOffs += 1;
+          return HttpResponse.json({}, { status: 502 });
+        }
+        keys.push(request.headers.get("Idempotency-Key"));
+        return HttpResponse.json({});
+      }),
+    );
+    const { result } = renderHook(() => useAutoRefillCard(), {
+      wrapper: makeWrapper(),
+    });
+
+    try {
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      act(() => result.current.setOpen(true));
+      await waitFor(() => expect(result.current.threshold).toBe("5"));
+      act(() => {
+        result.current.setThreshold("10");
+        result.current.setRefillAmount("10");
+      });
+      act(() => result.current.save());
+      await waitFor(() => expect(gets).toBe(2));
+      await waitFor(() => expect(result.current.isSaving).toBe(false));
+
+      act(() => result.current.disable());
+      await waitFor(() => expect(turnOffs).toBe(1));
+      await waitFor(() => expect(result.current.isSaving).toBe(false));
+      act(() => reload.release());
+      await waitFor(() => expect(result.current.config?.amount).toBe(1000));
+      expect(result.current.open).toBe(true);
+
+      act(() => result.current.save());
+      await waitFor(() => expect(keys).toHaveLength(2));
+    } finally {
+      act(() => reload.release());
+    }
+    expect(keys[0]).toEqual(expect.any(String));
+    expect(keys[1]).toEqual(expect.any(String));
+    expect(keys[1]).not.toBe(keys[0]);
+  });
 
   function renderAutoRefillWithResponses(
     statuses: number[],

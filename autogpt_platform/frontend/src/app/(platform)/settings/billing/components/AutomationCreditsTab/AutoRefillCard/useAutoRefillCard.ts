@@ -32,23 +32,28 @@ export function useAutoRefillCard() {
     },
   });
 
-  const pendingSave = useRef<{ data: AutoTopUpConfig; key: string } | null>(
-    null,
-  );
+  // The last save not known to be done, and the number of the last request that
+  // sent it.
+  const pendingSave = useRef<{
+    data: AutoTopUpConfig;
+    key: string;
+    send: number;
+  } | null>(null);
+  const latestSendRef = useRef(0);
   const { mutateAsync: configureAutoTopUp, isPending: isSaving } =
     usePostV1ConfigureAutoTopUp({
       mutation: {
         mutationFn: ({ data }) => {
           if (data.amount === 0) return postV1ConfigureAutoTopUp(data);
           const previous = pendingSave.current;
-          const attempt =
+          const key =
             previous?.data.amount === data.amount &&
             previous.data.threshold === data.threshold
-              ? previous
-              : { data, key: uuidv4({}) };
-          pendingSave.current = attempt;
+              ? previous.key
+              : uuidv4({});
+          pendingSave.current = { data, key, send: latestSendRef.current };
           return postV1ConfigureAutoTopUp(data, {
-            headers: { "Idempotency-Key": attempt.key },
+            headers: { "Idempotency-Key": key },
           });
         },
       },
@@ -105,11 +110,12 @@ export function useAutoRefillCard() {
   // request keeps its key until the caller has reloaded the settings and
   // closed the dialog: Save stays enabled during the reload, and a second
   // click there must reuse the key so the backend doesn't charge again.
-  // Resolves to the attempt this request left in `pendingSave` (null when
-  // there was none), or false when another request was already in flight.
+  // Resolves to this request's number, for `finish`, or false when another
+  // request was already in flight.
   async function configureOnce(data: AutoTopUpConfig) {
     if (configuringRef.current) return false;
     configuringRef.current = true;
+    const send = ++latestSendRef.current;
     try {
       await configureAutoTopUp({ data });
       // Off now, so saving again is a new save, even while this one reloads.
@@ -122,32 +128,28 @@ export function useAutoRefillCard() {
     } finally {
       configuringRef.current = false;
     }
-    return { attempt: pendingSave.current };
+    return send;
   }
 
-  // A newer save may have put its own key in `pendingSave` while the settings
-  // reloaded. Clearing that key would let a retry of the newer save, whose
-  // response was lost, go out with a fresh key and charge the card again. A
-  // newer save of the same values shares this attempt, so while one is in
-  // flight its own caller releases the key, or a failure keeps it for a retry.
-  function releaseAttempt(
-    attempt: { data: AutoTopUpConfig; key: string } | null,
-  ) {
-    if (configuringRef.current) return;
-    if (pendingSave.current === attempt) pendingSave.current = null;
+  // Ends a request once the settings have reloaded. A newer one may have gone
+  // out meanwhile, and failed: its retry needs the dialog, and the key if that
+  // was a save, even of the same values. With a fresh key the backend could
+  // charge the card again.
+  function finish(send: number) {
+    if (pendingSave.current?.send === send) pendingSave.current = null;
+    if (latestSendRef.current === send) setOpen(false);
   }
 
   async function save() {
     if (!isValid) return;
     try {
-      const sent = await configureOnce({
+      const send = await configureOnce({
         amount: Math.round(refillValue * 100),
         threshold: Math.round(thresholdValue * 100),
       });
-      if (!sent) return;
+      if (!send) return;
       await refetch();
-      releaseAttempt(sent.attempt);
-      setOpen(false);
+      finish(send);
     } catch (error) {
       const stillConfirming =
         error instanceof Error && error.message.includes(STILL_CONFIRMING);
@@ -166,11 +168,10 @@ export function useAutoRefillCard() {
 
   async function disable() {
     try {
-      const sent = await configureOnce({ amount: 0, threshold: 0 });
-      if (!sent) return;
+      const send = await configureOnce({ amount: 0, threshold: 0 });
+      if (!send) return;
       await refetch();
-      releaseAttempt(sent.attempt);
-      setOpen(false);
+      finish(send);
     } catch (error) {
       toast({
         title: "Couldn't disable auto top-up",
