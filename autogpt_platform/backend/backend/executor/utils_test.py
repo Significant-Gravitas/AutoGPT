@@ -2952,6 +2952,7 @@ def _mock_add_graph_execution_requeue_path(
         side_effect=get_persisted_execution
     )
     execution_store.get_graph_execution_meta = mocker.AsyncMock(return_value=graph_exec)
+    execution_store.get_started_safe_mode = mocker.AsyncMock(return_value=None)
     execution_store.update_graph_execution_stats = mocker.AsyncMock(
         return_value=graph_exec
     )
@@ -4321,8 +4322,9 @@ async def test_approved_or_hitl_review_resumes(mocker: MockerFixture, decision):
 
 
 # ============================================================================
-# A resumed sub-graph run keeps the human-in-the-loop safe mode of the runs
-# that nested it as a floor over its own graph's setting.
+# A resumed sub-graph run from before runs kept their human-in-the-loop safe mode
+# (`get_started_safe_mode`) takes that of the runs that nested it as a floor over
+# its own graph's setting. The others: `request_path/resumed_run_setting_test.py`.
 # ============================================================================
 
 
@@ -4343,12 +4345,15 @@ async def test_resume_of_a_subgraph_keeps_the_safe_mode_of_the_run_that_nested_i
         return_value=mocker.MagicMock(
             graph_id="parent-graph",
             graph_version=2,
+            organization_id="org",
+            team_id="team",
             trigger_source=ExecutionTrigger.MANUAL.value,
             trigger_ref=None,
         )
     )
 
-    async def settings(user_id, graph_id, graph_version):
+    async def settings(user_id, graph_id, graph_version, organization_id, team_id):
+        assert (organization_id, team_id) == ("org", "team")
         if graph_id == "parent-graph":
             return GraphSettings(human_in_the_loop_safe_mode=parent_hitl)
         return GraphSettings(human_in_the_loop_safe_mode=False)

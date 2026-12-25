@@ -238,8 +238,12 @@ async def test_a_setting_holds_for_a_run_of_each_version(
 async def test_a_run_that_goes_on_after_a_review_asks_as_the_teams_entry_says(
     api: httpx.AsyncClient, scene: Scene, queue: AsyncMock, asks: bool
 ) -> None:
-    """Ben, who runs it, has only that one."""
+    """Ben, who runs it, has only that one. It started without asking."""
     made = await _anns_too(scene)
+    await prisma.libraryagent.update(
+        where={"id": made.teams},
+        data={"settings": SafeJson({"human_in_the_loop_safe_mode": False})},
+    )
     started = await api.post(
         f"/api/graphs/{made.graph_id}/execute/1",
         json={"inputs": {}, "credentials_inputs": {}},
