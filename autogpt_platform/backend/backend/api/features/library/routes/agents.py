@@ -132,11 +132,20 @@ async def get_library_agents_by_ids(
         description="Library agent IDs; unknown or inaccessible ones are omitted",
     ),
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = requires_live_resource_permission(
+        autogpt_auth_lib.OrgAction.VIEW_RESOURCES,
+        autogpt_auth_lib.TeamAction.VIEW_AGENTS,
+    ),
 ) -> list[library_model.LibraryAgent]:
     """
     Get several library agents at once, as `GET /agents/{id}` would return each.
     """
-    return await get_many.get_library_agents_by_ids(ids=ids, user_id=user_id)
+    return await get_many.get_library_agents_by_ids(
+        ids=ids,
+        user_id=user_id,
+        organization_id=ctx.org_id,
+        team_id_restriction=ctx.team_id,
+    )
 
 
 @router.get("/{library_agent_id}", summary="Get Library Agent")

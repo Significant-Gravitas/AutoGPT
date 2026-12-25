@@ -2,6 +2,7 @@ import asyncio
 import logging
 
 import prisma.models
+import prisma.types
 from pydantic import BaseModel
 
 import backend.api.features.library.model as library_model
@@ -28,9 +29,16 @@ _DETAIL_LOAD_CONCURRENCY = 10
 
 
 async def get_library_agents_by_ids(
-    ids: list[str], user_id: str
+    ids: list[str],
+    user_id: str,
+    organization_id: str | None = None,
+    team_id_restriction: str | None = None,
 ) -> list[library_model.LibraryAgent]:
-    """What ``get_library_agent`` returns, for several agents in one read.
+    """What ``get_library_agent`` returns, for several of the entries the user
+    added to their own library, in one read. With ``organization_id``, only
+    those in that organization, at its home or in a team the user is in there;
+    with ``team_id_restriction`` too, only those in that team. Never an entry a
+    colleague added, or one a team or organization owns itself.
 
     Workflow card grids need the full view (credentials and trigger info for
     the run button). Fetching it card by card multiplied every scheduler read
@@ -47,14 +55,17 @@ async def get_library_agents_by_ids(
     unique_ids = list(dict.fromkeys(ids))
     if not unique_ids:
         return []
-    rows = await prisma.models.LibraryAgent.prisma().find_many(
-        where={"id": {"in": unique_ids}, "userId": user_id, "isDeleted": False},
-        include=library_agent_include(user_id),
-    )
-    places = {(row.organizationId, row.teamId) for row in rows}
-    open_places = await places_open_to(user_id, places, "view")
-    rows = [row for row in rows if (row.organizationId, row.teamId) in open_places]
+    where: prisma.types.LibraryAgentWhereInput = {
+        "id": {"in": unique_ids},
+        "userId": user_id,
+        "isDeleted": False,
+    }
+    if organization_id is not None:
+        where["organizationId"] = organization_id
+        if team_id_restriction is not None:
+            where["teamId"] = team_id_restriction
     limit = asyncio.Semaphore(_DETAIL_LOAD_CONCURRENCY)
+    rows = await _read_with_own_runs(where, user_id, limit)
     schedule_info, execution_counts, details, deletable = await asyncio.gather(
         _fetch_schedule_info(user_id, exact_scope=True),
         # The include loads only the latest few executions; cards show the
@@ -95,6 +106,45 @@ async def get_library_agents_by_ids(
         except Exception as e:
             logger.error(f"Error parsing LibraryAgent #{detail.row.id}: {e}")
     return [by_id[agent_id] for agent_id in unique_ids if agent_id in by_id]
+
+
+async def _read_with_own_runs(
+    where: prisma.types.LibraryAgentWhereInput,
+    user_id: str,
+    limit: asyncio.Semaphore,
+) -> list[prisma.models.LibraryAgent]:
+    """The entries where the user still has access, each with the latest runs
+    made in its own organization and team, as `get_library_agent` includes
+    them: a card draws its status and results from those. One read for each
+    place the entries are in."""
+    # First only where each entry is; then each place's, still under *where*,
+    # whose ids alone are narrowed.
+    found = await prisma.models.LibraryAgent.prisma().find_many(where=where)
+    ids_by_place: dict[tuple[str | None, str | None], list[str]] = {}
+    for entry in found:
+        place = (entry.organizationId, entry.teamId)
+        ids_by_place.setdefault(place, []).append(entry.id)
+    open_places = await places_open_to(user_id, ids_by_place, "view")
+
+    async def read(
+        place: tuple[str | None, str | None], ids: list[str]
+    ) -> list[prisma.models.LibraryAgent]:
+        organization_id, team_id = place
+        async with limit:
+            return await prisma.models.LibraryAgent.prisma().find_many(
+                where={
+                    **where,
+                    "id": {"in": ids},
+                    "organizationId": organization_id,
+                    "teamId": team_id,
+                },
+                include=library_agent_include(user_id, execution_scope=place),
+            )
+
+    reads = [
+        read(place, ids) for place, ids in ids_by_place.items() if place in open_places
+    ]
+    return [row for rows in await asyncio.gather(*reads) for row in rows]
 
 
 class _AgentDetails(BaseModel):

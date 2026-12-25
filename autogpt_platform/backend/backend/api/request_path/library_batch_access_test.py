@@ -1,6 +1,8 @@
-"""`GET /library/agents/batch` answers with the entries that `GET /library/agents/{id}`
-gives the person, each where it is, and leaves out the others. End to end through the
-real app and Postgres."""
+"""The batch read of the library gives a person the entries that
+`GET /library/agents/{id}` gives them, and no others. A request to
+`GET /library/agents/batch` gets those of the place it names; a caller inside the
+backend that names none gets those of every place. End to end through the real app and
+Postgres."""
 
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -12,6 +14,7 @@ import pytest_asyncio
 from prisma.enums import OrgMemberStatus
 from pydantic import BaseModel
 
+from backend.api.features.library._get_many import get_library_agents_by_ids
 from backend.api.request_path.conftest import Account, Accounts
 from backend.data import tenancy
 from backend.data.db import prisma
@@ -80,8 +83,8 @@ async def scene(
     )
 
 
-@pytest.mark.parametrize(
-    ("change", "left_out"),
+every_change = pytest.mark.parametrize(
+    ("change", "lost"),
     [
         ("nothing", set()),
         ("suspended in the organization", {"home", "general", "squad"}),
@@ -92,27 +95,54 @@ async def scene(
         ("the team archived", {"squad"}),
     ],
 )
-async def test_the_batch_read_follows_the_single_reads_access(
-    api: httpx.AsyncClient, scene: Scene, change: str, left_out: set[str]
+# An organization open with no team shows its home and the person's teams there.
+SHOWN_WITH_NO_TEAM = {"home", "general", "squad"}
+
+
+@every_change
+async def test_a_request_gets_what_the_single_read_gives_in_the_place_it_names(
+    api: httpx.AsyncClient, scene: Scene, change: str, lost: set[str]
 ) -> None:
     await _apply(change, scene)
 
-    found = await _batch(api, scene, list(scene.entries.values()))
-
-    expected = [name for name in scene.entries if name not in left_out]
-    assert found == [scene.entries[name] for name in expected]
-    for name, (org, team) in scene.places.items():
+    for place, (org, team) in scene.places.items():
         headers = scene.person.headers(org, team)
         if team is None:
             del headers["X-Team-Id"]
-        one = await api.get(
-            f"/api/library/agents/{scene.entries[name]}", headers=headers
+        shown = SHOWN_WITH_NO_TEAM if place == "home" else {place}
+        expected = [name for name in scene.entries if name in shown - lost]
+
+        batch = await api.get(
+            "/api/library/agents/batch",
+            params={"ids": list(scene.entries.values())},
+            headers=headers,
         )
-        assert (one.status_code == 200) is (name in expected), (name, one.text)
+        # Someone who may not open the place at all is refused.
+        assert batch.status_code in ((200, 403) if place in lost else (200,))
+        found = [entry["id"] for entry in batch.json()] if batch.is_success else []
+        assert found == [scene.entries[name] for name in expected], place
+
+        for name, entry_id in scene.entries.items():
+            one = await api.get(f"/api/library/agents/{entry_id}", headers=headers)
+            assert (one.status_code == 200) is (name in expected), (place, name)
+
+
+@every_change
+async def test_a_caller_that_names_no_organization_gets_every_place_still_open(
+    scene: Scene, change: str, lost: set[str]
+) -> None:
+    await _apply(change, scene)
+
+    found = await get_library_agents_by_ids(
+        list(scene.entries.values()), scene.person.user_id
+    )
+
+    expected = [entry for name, entry in scene.entries.items() if name not in lost]
+    assert [entry.id for entry in found] == expected
 
 
 async def test_all_places_are_checked_in_one_query(
-    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asked: list[Any] = []
     real = tenancy.prisma.query_raw
@@ -124,7 +154,11 @@ async def test_all_places_are_checked_in_one_query(
 
     monkeypatch.setattr(tenancy.prisma, "query_raw", query_raw)
 
-    assert len(await _batch(api, scene, list(scene.entries.values()))) == 5
+    found = await get_library_agents_by_ids(
+        list(scene.entries.values()), scene.person.user_id
+    )
+
+    assert len(found) == 5
     assert len(asked) == 1
 
 
@@ -151,13 +185,3 @@ async def _apply(change: str, scene: Scene) -> None:
         )
     else:
         assert change == "nothing"
-
-
-async def _batch(api: httpx.AsyncClient, scene: Scene, ids: list[str]) -> list[str]:
-    answer = await api.get(
-        "/api/library/agents/batch",
-        params={"ids": ids},
-        headers=scene.person.headers(),
-    )
-    assert answer.status_code == 200, answer.text
-    return [entry["id"] for entry in answer.json()]
