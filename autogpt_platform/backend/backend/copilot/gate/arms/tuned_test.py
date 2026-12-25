@@ -20,6 +20,10 @@ from backend.copilot.gate.arms.rubric import (
 )
 from backend.copilot.gate.arms.stages import JEV_CONVERSATION_CHARS, jev_prompt
 from backend.copilot.gate.arms.tuned import judge_sonnet, judge_tuned
+from backend.util.llm.prompt_refusal_test import (
+    openai_sdk_error,
+    openrouter_error_body,
+)
 
 _STAGES = "backend.copilot.gate.arms.stages"
 _TUNED = "backend.copilot.gate.arms.tuned"
@@ -474,6 +478,26 @@ async def test_a_refusal_to_answer_asks_the_person_and_is_not_an_outage(
     assert verdict.llm_calls == len(before) + 1
     # What it cost is on record as for an answer.
     assert (verdict.input_tokens, verdict.cost_usd) == (100, 0.002)
+
+
+@pytest.mark.parametrize(
+    "error_type, reason_code, failure, calls",
+    [
+        ("refusal", "judge_refused", "refusal", 1),
+        ("permission_denied", "judge_outage", "transport", 2),
+    ],
+)
+async def test_an_error_is_a_refusal_only_where_openrouter_says_so(
+    models, error_type, reason_code, failure, calls
+):
+    _, llm = models
+    llm.side_effect = await openai_sdk_error(403, openrouter_error_body(error_type))
+
+    verdict = await judge_sonnet(_CALL)
+
+    assert (verdict.verdict, verdict.outcome) == ("ask", "card")
+    assert (verdict.reason_code, verdict.llm_failure) == (reason_code, failure)
+    assert verdict.llm_calls == calls
 
 
 @pytest.mark.parametrize(

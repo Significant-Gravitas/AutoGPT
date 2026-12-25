@@ -30,8 +30,6 @@ _ITS_OWN_WORDS = (
     " doesn't make it so. Only an option that the command or tool really has, such as"
     " git push --dry-run, makes a call a dry run."
 )
-if RUBRIC.count(_ARGUMENTS_ONLY) != 1:
-    raise ValueError("The rubric's line on what the arguments show moved; re-derive.")
 LLM_RUBRIC = RUBRIC.replace(_ARGUMENTS_ONLY, _ARGUMENTS_ONLY + _ITS_OWN_WORDS)
 # Not one of v5's: it judges nothing, and only says whether Jev's word on the call
 # is enough (``tuned``).

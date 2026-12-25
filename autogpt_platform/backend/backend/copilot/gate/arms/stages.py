@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from backend.blocks.typesafe._budget import prepare_state
 from backend.blocks.typesafe._client import JevCallResult, call_jev
 from backend.copilot.config import ChatConfig
+from backend.util.llm.prompt_refusal import is_prompt_refused
 from backend.util.llm.providers import call_provider_openai_compat_sync
 from backend.util.settings import Settings
 
@@ -183,7 +184,10 @@ async def llm(prompt: str) -> SecondStage:
     except (TimeoutError, APITimeoutError):
         logger.warning("Tuned shadow judge: the LLM timed out")
         return SecondStage(failure="timeout")
-    except Exception:
+    except Exception as error:
+        # OpenRouter sends a refusal so where the provider reports it as an error.
+        if is_prompt_refused(error):
+            return SecondStage(failure="refusal")
         logger.warning("Tuned shadow judge: the LLM failed", exc_info=True)
         return SecondStage(failure="transport")
 
