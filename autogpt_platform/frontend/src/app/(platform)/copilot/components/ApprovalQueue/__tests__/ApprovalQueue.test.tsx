@@ -45,6 +45,8 @@ function renderQueue(expertName: string | null = null) {
   return render(
     <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
       <CopilotPendingReviews
+        organizationId={null}
+        teamId={null}
         chatSessionId={CHAT_SESSION}
         expertName={expertName}
       />
@@ -75,7 +77,11 @@ function renderQueueAndRow() {
   return render(
     <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
       <ToolChain parts={[HELD_ROW]} isStreaming={false} />
-      <CopilotPendingReviews chatSessionId={CHAT_SESSION} />
+      <CopilotPendingReviews
+        organizationId={null}
+        teamId={null}
+        chatSessionId={CHAT_SESSION}
+      />
     </CopilotChatActionsProvider>,
   );
 }

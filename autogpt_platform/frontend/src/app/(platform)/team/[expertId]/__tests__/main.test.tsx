@@ -11,9 +11,11 @@ import {
   getListExpertsMockHandler,
   getRemoveExpertWorkflowMockHandler204,
   getResumeExpertSchedulesMockHandler,
+  getResumeExpertSchedulesMockHandler503,
   getUpdateExpertSkillsMockHandler200,
   getUpdateExpertAvatarMockHandler,
   getUpdateExpertBudgetMockHandler,
+  getResetExpertBudgetWindowMockHandler,
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import {
   getGetV2GetLibraryAgentsByIdsMockHandler200,
@@ -53,8 +55,11 @@ import {
   getGetV2ListMarketplaceSkillsMockHandler200,
   getPostV2InstallMarketplaceSkillMockHandler200,
 } from "@/app/api/__generated__/endpoints/store/store.msw";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -281,6 +286,27 @@ async function openTab(name: string) {
 }
 
 describe("ExpertDetailPage", () => {
+  // The page renders before the workspace has loaded; the expert waits for it.
+  test("waits for the workspace without calling the expert missing", async () => {
+    let schedulesAnswered = false;
+    server.use(
+      getGetV1ListExecutionSchedulesForAUserMockHandler(() => {
+        schedulesAnswered = true;
+        return [mariaSchedule];
+      }),
+    );
+    useOrgTeamStore.setState({ isLoaded: false });
+
+    render(<ExpertDetailPage />);
+    await waitFor(() => expect(schedulesAnswered).toBe(true));
+
+    expect(screen.queryByText("We could not load this expert.")).toBeNull();
+
+    act(() => useOrgTeamStore.setState({ isLoaded: true }));
+
+    expect(await screen.findByRole("heading", { name: "Maria" })).toBeDefined();
+  });
+
   test("renders the expert profile with workflows and schedule state", async () => {
     render(<ExpertDetailPage />);
 
@@ -1366,7 +1392,7 @@ describe("ExpertDetailPage", () => {
     await user.click(
       await screen.findByRole("button", { name: "Edit budget" }),
     );
-    const dialog = screen.getByRole("dialog", { name: "Weekly budget" });
+    const dialog = screen.getByRole("dialog", { name: "Budget limits" });
     const input = within(dialog).getByRole("textbox", {
       name: "Weekly budget",
     });
@@ -1379,9 +1405,371 @@ describe("ExpertDetailPage", () => {
     await waitFor(() => expect(bodies).toEqual([{ weekly_budget: 2500 }]));
     await waitFor(() =>
       expect(
-        screen.queryByRole("dialog", { name: "Weekly budget" }),
+        screen.queryByRole("dialog", { name: "Budget limits" }),
       ).toBeNull(),
     );
+  });
+
+  test("sends only the limit that changed when saving the budget", async () => {
+    const bodies: unknown[] = [];
+    server.use(
+      getGetExpertMockHandler(() => ({
+        ...maria,
+        weekly_budget: 2500,
+        daily_budget: 1000,
+      })),
+      getUpdateExpertBudgetMockHandler(async ({ request }) => {
+        bodies.push(await request.clone().json());
+        return { ...maria, weekly_budget: 2500, daily_budget: 1000 };
+      }),
+    );
+    const user = userEvent.setup();
+    render(<ExpertDetailPage />);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Edit budget" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Budget limits" });
+    await user.type(
+      within(dialog).getByRole("textbox", { name: "5-hour limit (optional)" }),
+      "5",
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Save budget" }),
+    );
+
+    await waitFor(() => expect(bodies).toEqual([{ five_hour_budget: 500 }]));
+  });
+
+  test("pins the weekly limit once edited, even to the value already shown", async () => {
+    // The roster reports the budget in effect, which can be a default rather
+    // than a stored value, so an edit must not be judged against it.
+    const bodies: unknown[] = [];
+    server.use(
+      getGetExpertMockHandler(() => ({ ...maria, weekly_budget: 2500 })),
+      getUpdateExpertBudgetMockHandler(async ({ request }) => {
+        bodies.push(await request.clone().json());
+        return maria;
+      }),
+    );
+    const user = userEvent.setup();
+    render(<ExpertDetailPage />);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Edit budget" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Budget limits" });
+    const weekly = within(dialog).getByRole("textbox", {
+      name: "Weekly budget",
+    });
+    await user.clear(weekly);
+    await user.type(weekly, "25");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Save budget" }),
+    );
+
+    await waitFor(() => expect(bodies).toEqual([{ weekly_budget: 2500 }]));
+  });
+
+  test("hides the limit-reached label once the reset time has passed", async () => {
+    server.use(
+      getGetExpertMockHandler(() => ({
+        ...maria,
+        daily_budget: 1000,
+        daily_spend: 1000,
+        daily_resets_at: new Date(
+          Date.now() - 60 * 1000,
+        ).toISOString() as unknown as Date,
+      })),
+    );
+    render(<ExpertDetailPage />);
+
+    expect(
+      await screen.findByRole("progressbar", { name: "Daily spend" }),
+    ).toBeDefined();
+    expect(screen.queryByText(/limit reached/)).toBeNull();
+  });
+
+  test("a full 5-hour meter starts its next window when this one ends", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const endsAt = Date.now() + 10_000;
+      // The next window shows only once the clock has passed the reset, so
+      // only a read after it can bring it in.
+      server.use(
+        getGetExpertMockHandler(() => {
+          const rolledOver = Date.now() >= endsAt;
+          return {
+            ...maria,
+            five_hour_budget: 500,
+            five_hour_spend: rolledOver ? 0 : 500,
+            five_hour_resets_at: new Date(
+              rolledOver ? endsAt + 5 * 60 * 60 * 1000 : endsAt,
+            ).toISOString() as unknown as Date,
+          };
+        }),
+      );
+      render(<ExpertDetailPage />);
+      expect(
+        await screen.findByText(/5-hour · limit reached, resets at/),
+      ).toBeDefined();
+
+      // No reload, focus or click: the page reads the expert again once the
+      // window has ended.
+      await act(() => vi.advanceTimersByTimeAsync(12_000));
+
+      expect(await screen.findByText(/5-hour · resets at/)).toBeDefined();
+      expect(screen.getByText("$0 / $5")).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a full 5-hour meter whose window ended before its read arrived starts the next one", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      // The read that loads the page was taken just before the window ended,
+      // so it shows that window, full, with a reset time 200 ms gone by the
+      // time it arrives. The server answers with that window until the test
+      // has seen it on screen, and with the next one after, so nothing turns
+      // on how long the page took to load or how often it read meanwhile.
+      let nextWindow = false;
+      let endedAt = 0;
+      server.use(
+        getGetExpertMockHandler(() => {
+          if (!endedAt) endedAt = Date.now() - 200;
+          return {
+            ...maria,
+            five_hour_budget: 500,
+            five_hour_spend: nextWindow ? 0 : 500,
+            five_hour_resets_at: new Date(
+              nextWindow ? endedAt + 5 * 60 * 60 * 1000 : endedAt,
+            ).toISOString() as unknown as Date,
+          };
+        }),
+      );
+      render(<ExpertDetailPage />);
+      expect(await screen.findByText("$5 / $5")).toBeDefined();
+      nextWindow = true;
+
+      // No reload, focus or click: the page reads the expert again on its
+      // own, at most a minute after the window it shows has ended.
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+
+      expect(await screen.findByText("$0 / $5")).toBeDefined();
+      expect(screen.getByText(/5-hour · resets at/)).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("the budget dialog says when the current 5-hour window ends", async () => {
+    server.use(
+      getGetExpertMockHandler(() => ({
+        ...maria,
+        five_hour_resets_at: new Date(
+          Date.now() + 2 * 60 * 60 * 1000,
+        ).toISOString() as unknown as Date,
+      })),
+    );
+    const user = userEvent.setup();
+    render(<ExpertDetailPage />);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Edit budget" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Budget limits" });
+
+    // A run a spent limit stops is skipped, never held for later.
+    expect(
+      within(dialog).getByText(
+        /new runs are skipped until the 5-hour window ends; this one ends at \d/,
+      ),
+    ).toBeDefined();
+    expect(
+      within(dialog).getByText(/new runs are skipped until midnight UTC/),
+    ).toBeDefined();
+  });
+
+  test("clearing the daily limit sends null for it alone", async () => {
+    const bodies: unknown[] = [];
+    server.use(
+      getGetExpertMockHandler(() => ({ ...maria, daily_budget: 1000 })),
+      getUpdateExpertBudgetMockHandler(async ({ request }) => {
+        bodies.push(await request.clone().json());
+        return maria;
+      }),
+    );
+    const user = userEvent.setup();
+    render(<ExpertDetailPage />);
+
+    await user.click(
+      await screen.findByRole("button", { name: "Edit budget" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Budget limits" });
+    await user.clear(
+      within(dialog).getByRole("textbox", { name: "Daily limit (optional)" }),
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Save budget" }),
+    );
+
+    await waitFor(() => expect(bodies).toEqual([{ daily_budget: null }]));
+  });
+
+  test("shows the optional limits only when set, and resets one on click", async () => {
+    const bodies: unknown[] = [];
+    server.use(
+      getGetExpertMockHandler(() => ({
+        ...maria,
+        daily_budget: 1000,
+        daily_spend: 400,
+        five_hour_budget: 500,
+        five_hour_spend: 500,
+        // Always an hour ahead: a fixed date would read as already rolled
+        // over once the clock passes it.
+        five_hour_resets_at: new Date(
+          Date.now() + 60 * 60 * 1000,
+        ).toISOString() as unknown as Date,
+        daily_resets_at: new Date(
+          Date.now() + 3 * 60 * 60 * 1000,
+        ).toISOString() as unknown as Date,
+      })),
+      getResetExpertBudgetWindowMockHandler(async ({ request }) => {
+        bodies.push(await request.clone().json());
+        return maria;
+      }),
+    );
+    const user = userEvent.setup();
+    render(<ExpertDetailPage />);
+
+    expect(
+      await screen.findByRole("progressbar", { name: "5-hour spend" }),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("progressbar", { name: "Daily spend" }),
+    ).toBeDefined();
+    // The full 5-hour cap says so; the daily cap still has room, so it
+    // only says when it resets.
+    expect(screen.getByText(/5-hour · limit reached, resets at/)).toBeDefined();
+    expect(screen.getByText(/Daily · resets at/)).toBeDefined();
+
+    await user.click(
+      screen.getByRole("button", { name: "Reset 5-hour spend" }),
+    );
+
+    await waitFor(() => expect(bodies).toEqual([{ window: "fivehour" }]));
+  });
+
+  test("resets the week's spend from the budget section", async () => {
+    const bodies: unknown[] = [];
+    let weeklySpend = 2500;
+    server.use(
+      getGetExpertMockHandler(() => ({
+        ...maria,
+        weekly_budget: 2500,
+        weekly_spend: weeklySpend,
+      })),
+      getResetExpertBudgetWindowMockHandler(async ({ request }) => {
+        bodies.push(await request.clone().json());
+        weeklySpend = 0;
+        return { ...maria, weekly_budget: 2500, weekly_spend: 0 };
+      }),
+    );
+    const user = userEvent.setup();
+    render(<ExpertDetailPage />);
+
+    expect(await screen.findByText("$25 / $25")).toBeDefined();
+    await user.click(
+      screen.getByRole("button", { name: "Reset weekly spend" }),
+    );
+
+    await waitFor(() => expect(bodies).toEqual([{ window: "week" }]));
+    expect(await screen.findByText("$0 / $25")).toBeDefined();
+  });
+
+  test("the weekly Reset lifts a weekly-budget pause when the week reads $0", async () => {
+    // The pause outlived its count: the week rolled over, or an earlier
+    // reset cleared the count but could not resume the schedules.
+    const bodies: unknown[] = [];
+    let pausedAt: Date | null = new Date("2026-08-03T12:00:00Z");
+    server.use(
+      getGetExpertMockHandler(() => ({
+        ...maria,
+        weekly_budget: 2500,
+        weekly_spend: 0,
+        schedules_paused_at: pausedAt,
+      })),
+      getResetExpertBudgetWindowMockHandler(async ({ request }) => {
+        bodies.push(await request.clone().json());
+        pausedAt = null;
+        return { ...maria, weekly_budget: 2500, weekly_spend: 0 };
+      }),
+    );
+    const user = userEvent.setup();
+    render(<ExpertDetailPage />);
+
+    expect(await screen.findByText("Schedules paused")).toBeDefined();
+    expect(screen.getByText("$0 / $25")).toBeDefined();
+    await user.click(
+      screen.getByRole("button", { name: "Reset weekly spend" }),
+    );
+
+    await waitFor(() => expect(bodies).toEqual([{ window: "week" }]));
+    await waitFor(() =>
+      expect(screen.queryByText("Schedules paused")).toBeNull(),
+    );
+  });
+
+  test("a Resume that could not start the counts over says to try again and stays paused", async () => {
+    const resumeSpy = vi.fn();
+    server.use(
+      getGetExpertMockHandler({
+        ...maria,
+        schedules_paused_at: new Date("2026-08-03T12:00:00Z"),
+      }),
+      getResumeExpertSchedulesMockHandler503(resumeSpy),
+    );
+    const user = userEvent.setup();
+    render(
+      <>
+        <ExpertDetailPage />
+        <Toaster />
+      </>,
+    );
+
+    await user.click(
+      await screen.findByRole("button", { name: "Resume schedules" }),
+    );
+
+    expect(await screen.findByText("Could not resume schedules")).toBeDefined();
+    expect(screen.getByText("Please try again.")).toBeDefined();
+    expect(resumeSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Schedules paused")).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Resume schedules" }),
+    ).toBeDefined();
+  });
+
+  test("offers no weekly reset without a weekly budget", async () => {
+    render(<ExpertDetailPage />);
+
+    await screen.findByRole("region", { name: "Maria budget" });
+    expect(
+      screen.queryByRole("button", { name: "Reset weekly spend" }),
+    ).toBeNull();
+  });
+
+  test("hides the daily and 5-hour meters when no limit is set", async () => {
+    render(<ExpertDetailPage />);
+
+    await screen.findByRole("region", { name: "Maria budget" });
+    expect(
+      screen.queryByRole("progressbar", { name: "Daily spend" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("progressbar", { name: "5-hour spend" }),
+    ).toBeNull();
   });
 
   test("opening the chat closes the Soul panel and vice versa", async () => {

@@ -1,55 +1,40 @@
 "use client";
 
-import { useGetV2ListChatConnections } from "@/app/api/__generated__/endpoints/chat/chat";
+import { useOpenChatConnection } from "../../../../ChatConnectionContext";
+import { useChatUsageOrganization } from "../../../../ChatUsageOrganizationContext";
+import { useCopilotTenantScope } from "../../../../CopilotTenantScopeContext";
+import { usePlanScope } from "@/services/org-team/usePlanScope";
+
 import type { AIConnectionOffer } from "@/app/api/__generated__/models/aIConnectionOffer";
 import { useOAuthConnect } from "@/components/contextual/IntegrationsPanel/components/ConnectServiceDialog/components/DetailView/useOAuthConnect";
 
-import { useCopilotUIStore } from "../../../../store";
-import {
-  isSelectable,
-  matchesSelection,
-  offerToSelection,
-  tiersAreDistinct,
-  visibleOffers,
-} from "./helpers";
-import { useLockedTierFallback } from "./useLockedTierFallback";
+import { useCopilotUIStore, type CopilotLlmModel } from "../../../../store";
+import { isSelectable, offerToSelection, tiersAreDistinct } from "./helpers";
+import { useChatConnections } from "./useChatConnections";
 
 export function useConnectionPicker() {
-  const query = useGetV2ListChatConnections({
-    query: { refetchOnWindowFocus: true, staleTime: 0 },
-  });
-  const copilotLlmAuth = useCopilotUIStore((s) => s.copilotLlmAuth);
+  const tenantScope = useCopilotTenantScope();
+  const chatOrganization = useChatUsageOrganization();
+  const organizationId =
+    chatOrganization === undefined
+      ? tenantScope.organizationId
+      : chatOrganization;
+  const planScope = usePlanScope(organizationId);
+  const openChat = useOpenChatConnection();
+  const connections = useChatConnections(
+    organizationId,
+    openChat.authProvider,
+    openChat.credentialId,
+  );
+  const { offers, choosable, active, tier } = connections;
   const setCopilotLlmAuth = useCopilotUIStore((s) => s.setCopilotLlmAuth);
-  const copilotLlmModel = useCopilotUIStore((s) => s.copilotLlmModel);
   const setCopilotLlmModel = useCopilotUIStore((s) => s.setCopilotLlmModel);
-
-  const offers = visibleOffers(
-    query.data?.status === 200 ? query.data.data.offers : undefined,
-  );
-  // Only ever consider what can actually run: a locked offer is listed to
-  // explain itself, never to be landed on.
-  const choosable = offers.filter(isSelectable);
-  const selected = choosable.find((offer) =>
-    matchesSelection(offer, copilotLlmAuth),
-  );
-
-  // Nothing chosen yet, or the chosen connection is gone: show the one the
-  // server marks default. Showing it is all this does -- writing it into the
-  // store would turn "follow the server" into a standing choice, and the
-  // store has no way back to null: a connection picked for one chat would
-  // silently become the default for every later chat, a new default set in
-  // Settings could never take over, and the create call would always name a
-  // route, which makes the server skip its own default. Deciding where a chat
-  // starts is the server's job, so an unmade choice stays unmade.
-  const fallback = choosable.find((offer) => offer.is_default) ?? choosable[0];
-
-  const active = selected ?? fallback;
-  useLockedTierFallback(active);
 
   const { connect: connectChatGPT, isPending: isConnecting } = useOAuthConnect({
     provider: "codex",
+    request: connections.request,
     onSuccess: () => {
-      query.refetch();
+      connections.refetch();
     },
   });
 
@@ -59,12 +44,20 @@ export function useConnectionPicker() {
     if (selection) setCopilotLlmAuth(selection);
   }
 
+  function chooseTier(next: CopilotLlmModel) {
+    // Pressing the tier already shown is no new choice: where Advanced is
+    // locked, that Balanced only stands in for the one saved.
+    if (next !== tier) setCopilotLlmModel(next);
+  }
+
   return {
     offers,
     active,
+    // A person picks a plan only for themselves, in their own organization.
+    offersPlans: planScope === "personal",
     chooseConnection,
-    tier: copilotLlmModel,
-    setTier: setCopilotLlmModel,
+    tier,
+    setTier: chooseTier,
     showTiers: tiersAreDistinct(active),
     // Whether there is a connection to choose *between*. Counts only what can
     // actually run: a locked offer is listed to explain an absence, so it adds
@@ -82,13 +75,10 @@ export function useConnectionPicker() {
     // the user has to go to fix a deployment with no routes at all and a way
     // in for every provider rather than this one.
     canConnectChatGPT:
-      query.data?.status === 200 &&
+      connections.isLoaded &&
       offers.length > 0 &&
       offers.every((offer) => offer.provider_family !== "openai"),
-    isLoading: query.isLoading,
-    // React Query can retain the last successful offers while a background
-    // refetch fails. Keep that usable snapshot visible; the error state is
-    // only terminal when there is nothing to render.
-    isError: query.isError && offers.length === 0,
+    isLoading: connections.isLoading,
+    isError: connections.isError,
   };
 }

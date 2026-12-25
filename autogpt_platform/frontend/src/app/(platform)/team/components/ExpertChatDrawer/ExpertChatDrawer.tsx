@@ -4,10 +4,13 @@ import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
 
 import { ChatInput } from "@/app/(platform)/copilot/components/ChatInput/ChatInput";
 import { ChatMessagesContainer } from "@/app/(platform)/copilot/components/ChatMessagesContainer/ChatMessagesContainer";
+import { ChatUsageOrganizationContext } from "@/app/(platform)/copilot/ChatUsageOrganizationContext";
+import { CopilotTenantScopeProvider } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
 import { CopilotChatActionsProvider } from "@/app/(platform)/copilot/components/CopilotChatActionsProvider/CopilotChatActionsProvider";
 import { useExpertMap } from "@/app/(platform)/copilot/useExpertMap";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { getCopilotHref } from "@/services/org-team/builder";
 import { ArrowExpandIcon, NoteEditIcon } from "@hugeicons/core-free-icons";
 import { ExpertSidePanel } from "../ExpertSidePanel/ExpertSidePanel";
 import {
@@ -43,7 +46,11 @@ export function ExpertChatDrawer({
     seedPrompt,
   });
   const copilotHref = chat.sessionId
-    ? `/copilot?sessionId=${encodeURIComponent(chat.sessionId)}`
+    ? getCopilotHref(
+        chat.sessionId,
+        chat.chatScope.organizationId,
+        chat.chatScope.teamId,
+      )
     : target?.expertId
       ? `/copilot?expertId=${target.expertId}&new=1`
       : "/copilot";
@@ -91,12 +98,16 @@ export function ExpertChatDrawer({
       onClose={onClose}
     >
       {identity && target ? (
-        <ChatPanelBody
-          key={threadKey}
-          target={target}
-          identity={identity}
-          chat={chat}
-        />
+        <ChatUsageOrganizationContext value={chat.chatScope.organizationId}>
+          <CopilotTenantScopeProvider {...chat.chatScope}>
+            <ChatPanelBody
+              key={threadKey}
+              target={target}
+              identity={identity}
+              chat={chat}
+            />
+          </CopilotTenantScopeProvider>
+        </ChatUsageOrganizationContext>
       ) : null}
     </ExpertSidePanel>
   );
@@ -122,7 +133,7 @@ function ChatPanelBody({ target, identity, chat }: BodyProps) {
     isCreating,
     pendingSend,
   } = chat;
-  const { expertsById } = useExpertMap();
+  const { expertsById } = useExpertMap(chat.chatScope);
   const expertIdentity = target.expertId
     ? (expertsById.get(target.expertId) ?? null)
     : null;
@@ -130,7 +141,10 @@ function ChatPanelBody({ target, identity, chat }: BodyProps) {
   const isStreaming = status === "streaming" || status === "submitted";
 
   return (
-    <CopilotChatActionsProvider onSend={onActionSend}>
+    <CopilotChatActionsProvider
+      onSend={onActionSend}
+      onBackendTurn={chat.followBackendTurn}
+    >
       <div className="flex min-h-0 flex-1 flex-col">
         {isResolvingSession ? (
           <div className="flex flex-1 items-center justify-center px-4 py-6">
@@ -148,6 +162,7 @@ function ChatPanelBody({ target, identity, chat }: BodyProps) {
               sessionID={sessionId}
               queuedMessages={queuedMessages}
               pendingSend={pendingSend}
+              turnStats={chat.turnStats}
               isTurnSettling={chat.isTurnSettling}
               variant="compact"
               showThreadHeader={false}

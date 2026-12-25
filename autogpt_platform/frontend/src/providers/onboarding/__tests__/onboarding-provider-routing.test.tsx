@@ -341,7 +341,13 @@ describe("OnboardingProvider routing — logged-in user", () => {
     expect(completedCallCount.value).toBe(0);
   });
 
-  test.each(["/link/abc123", "/link/slack/installed"])(
+  test.each([
+    "/link/abc123",
+    "/link/slack/installed",
+    // Someone who signs up from an invitation's link comes back here to
+    // accept it; onboarding comes after.
+    "/org/invite/3b2f8f0e-6a1d-4b7e-9c61-2f0e8a7d5c11",
+  ])(
     "incomplete user on %s stays put (link token must not be lost to onboarding)",
     async (path) => {
       mockPathname = path;

@@ -22,6 +22,7 @@ from prisma.models import (
 from backend.data.account_deletion import GRACE_PERIOD
 from backend.data.account_erasure.deleted_user import DELETED_USER_ID
 from backend.data.account_erasure.models import SAFE_ID, Blocker, Subject
+from backend.data.memory_scope import list_memory_scopes
 
 
 async def load_subject(user_id: str, email: str | None = None) -> Subject:
@@ -44,6 +45,7 @@ async def load_subject(user_id: str, email: str | None = None) -> Subject:
         sole_org_ids=[org.id for org in sole_orgs],
         stripe_customer_ids=await _stripe_customers(user, sole_orgs),
         expert_ids=[expert.id for expert in experts],
+        memory_scopes=await list_memory_scopes(user_id),
         request_source=request.source if request else None,
         erase_after=request.eraseAfter if request else None,
         erase_asked_now=bool(request and _cut_short(request)),

@@ -285,7 +285,7 @@ def test_e2b_sandbox_blocks_bill_one_credit_per_ten_seconds():
         assert cost == 0
 
 
-def test_fal_video_block_bills_fifteen_credits_per_second():
+def test_fal_video_block_bills_the_clip_fal_charges_for():
     block = AIVideoGeneratorBlock()
     creds = {
         "credentials": {
@@ -294,9 +294,10 @@ def test_fal_video_block_bills_fifteen_credits_per_second():
             "type": fal_credentials.type,
         }
     }
-    # 8s clip → 15 * 8 = 120 credits.
-    cost, _ = block_usage_cost(block, creds, stats=NodeExecutionStats(walltime=8.0))
-    assert cost == 120
+    # An 8s Veo 3 clip costs $6.00 at fal → 6.00 * 150 = 900 credits.
+    stats = NodeExecutionStats(provider_cost=6.0, provider_cost_type="cost_usd")
+    cost, _ = block_usage_cost(block, creds, stats=stats)
+    assert cost == 900
     # Pre-flight → 0.
     cost, _ = block_usage_cost(block, creds)
     assert cost == 0
@@ -534,7 +535,7 @@ def test_every_executor_reader_of_an_input_model_reads_the_model_that_runs():
 
     assert {
         "cost_tracking.py::log_system_credential_cost",
-        "manager.py::execute_node",
+        "manager.py::_execute_node_authorized",
         "billing.py::_with_stop_estimate",
     } <= readers.keys()
     assert [

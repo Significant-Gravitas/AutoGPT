@@ -21,6 +21,7 @@ import { useMemo, useRef, useState } from "react";
 import { CircleIcon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { LocalAppNotice } from "../../authorize/components/LocalAppNotice";
+import { StartedHereNotice } from "../../authorize/components/StartedHereNotice";
 import { UnreviewedAppNotice } from "../../authorize/components/UnreviewedAppNotice";
 import {
   appInfoErrorTitle,
@@ -288,6 +289,15 @@ export default function IntegrationSetupWizardPage() {
           {appInfo.verified && staysOnThisDevice(redirectURI!) && (
             <LocalAppNotice appName={appInfo.name} redirectURI={redirectURI!} />
           )}
+          {appInfo.verified &&
+            appInfo.client_host &&
+            !staysOnThisDevice(redirectURI!) && (
+              <StartedHereNotice
+                appName={appInfo.name}
+                host={appInfo.client_host}
+                refuseLabel="Cancel"
+              />
+            )}
 
           {/* Provider credentials list */}
           <div className="space-y-4">

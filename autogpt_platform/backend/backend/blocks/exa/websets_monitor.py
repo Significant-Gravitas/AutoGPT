@@ -532,7 +532,6 @@ class ExaDeleteMonitorBlock(ExaWebsetsBlockBase):
             categories={BlockCategory.SEARCH},
             input_schema=ExaDeleteMonitorBlock.Input,
             output_schema=ExaDeleteMonitorBlock.Output,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 

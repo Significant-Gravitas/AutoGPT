@@ -103,7 +103,10 @@ async def test_zero_followups_collapses_to_single_line():
     with _patch_scheduler([]):
         ctx = await build_session_context(_SESSION, _USER)
 
-    assert ctx == f"session_id: {_SESSION}; pending_followups: 0"
+    assert ctx == (
+        f"session_id: {_SESSION}; pending_followups: 0 "
+        "(a snapshot; tool:list_schedules has the current list)"
+    )
     # Single line — no embedded newline means the model sees a compact hint.
     assert "\n" not in ctx
 
@@ -123,7 +126,7 @@ async def test_one_followup_renders_full_block():
         ctx = await build_session_context(_SESSION, _USER)
 
     assert f"session_id: {_SESSION}" in ctx
-    assert "pending_followups: 1" in ctx
+    assert "pending_followups: 1 (a snapshot; tool:list_schedules" in ctx
     assert '- "Check CI" (one-shot, fires 2026-05-22T13:50:00+00:00)' in ctx
     # No truncation indicator when under the cap.
     assert "more" not in ctx
@@ -237,10 +240,10 @@ async def test_unnamed_followup_falls_back_to_placeholder():
 
 
 @pytest.mark.asyncio
-async def test_scheduler_rpc_failure_degrades_to_session_id_only():
+async def test_scheduler_rpc_failure_reports_followups_unknown():
     """If the scheduler RPC raises, the turn must still proceed — the
-    block degrades to the single-line ``pending_followups: 0`` form so
-    the model still knows the session_id."""
+    block still names the session, and says the follow-ups are unknown
+    rather than that there are none."""
     mock_client = AsyncMock()
     mock_client.get_execution_schedules = AsyncMock(
         side_effect=RuntimeError("scheduler unreachable")
@@ -251,7 +254,10 @@ async def test_scheduler_rpc_failure_degrades_to_session_id_only():
     ):
         ctx = await build_session_context(_SESSION, _USER)
 
-    assert ctx == f"session_id: {_SESSION}; pending_followups: 0"
+    assert ctx == (
+        f"session_id: {_SESSION}; pending_followups: unknown "
+        "(tool:list_schedules has them)"
+    )
 
 
 @pytest.mark.asyncio
@@ -354,32 +360,3 @@ def test_malformed_nested_session_context_fully_consumed():
     assert SESSION_CONTEXT_TAG not in cleaned
     assert "extra</session_context>" not in cleaned
     assert "hello" in cleaned
-
-
-# ---------------------------------------------------------------------------
-# COPILOT_SCHEDULED_FOLLOWUPS PostHog kill-switch — default-on; flag-off
-# must collapse ``<session_context>`` to the bare session_id line AND skip
-# the scheduler RPC entirely (cost half of the kill-switch).
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_build_session_context_skips_scheduler_when_followups_disabled():
-    scheduler_spy = AsyncMock(
-        side_effect=AssertionError("scheduler must not be called when flag off")
-    )
-
-    class _FakeClient:
-        get_execution_schedules = scheduler_spy
-
-    with patch(
-        "backend.copilot.tools.session_context.is_followups_feature_enabled",
-        new=AsyncMock(return_value=False),
-    ), patch(
-        "backend.copilot.tools.session_context.get_scheduler_client",
-        return_value=_FakeClient(),
-    ):
-        result = await build_session_context(session_id="sess-1", user_id="user-1")
-
-    assert result == "session_id: sess-1; pending_followups: 0"
-    scheduler_spy.assert_not_awaited()

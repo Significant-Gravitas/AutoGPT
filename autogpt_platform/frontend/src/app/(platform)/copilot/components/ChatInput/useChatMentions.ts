@@ -1,7 +1,13 @@
 import {
+  getListWorkspaceFoldersQueryKey,
   listWorkspaceFiles,
   useListWorkspaceFolders,
 } from "@/app/api/__generated__/endpoints/workspace/workspace";
+import { useCopilotTenantScope } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import type { WorkspaceFolder } from "@/app/api/__generated__/models/workspaceFolder";
 import { okData } from "@/app/api/helpers";
@@ -120,22 +126,27 @@ export function useChatMentions({
   const debouncedQuery = useDebouncedValue(query, QUERY_DEBOUNCE_MS);
 
   const expertKey = expertId ?? null;
+  // The chat's own workspace, which is what it may attach from.
+  const { organizationId, teamId } = useCopilotTenantScope();
   const search = useQuery({
-    queryKey: [
-      "chat-mention",
-      "workspace-files",
-      debouncedQuery,
-      expertId ?? null,
-    ] as const,
+    queryKey: getTeamScopedQueryKey(
+      ["chat-mention", "workspace-files", debouncedQuery, expertId ?? null],
+      organizationId,
+      teamId,
+    ),
     queryFn: () =>
-      listWorkspaceFiles({
-        limit: MENTION_RESULT_LIMIT,
-        q: debouncedQuery || undefined,
-        expert_id: expertId ?? undefined,
-        // A typed name is a deliberate search, so it always spans everything
-        // the chat may attach — the picker's narrower default is for browsing.
-        include_user_files: expertId ? true : undefined,
-      }),
+      listWorkspaceFiles(
+        {
+          limit: MENTION_RESULT_LIMIT,
+          q: debouncedQuery || undefined,
+          expert_id: expertId ?? undefined,
+          // A typed name is a deliberate search, so it always spans everything
+          // the chat may attach — the picker's narrower default is for
+          // browsing.
+          include_user_files: expertId ? true : undefined,
+        },
+        getTenantRequestInit(organizationId, teamId),
+      ),
     enabled: isOpen && showsWorkspace,
     // Keep results while the same expert's query refines; drop them when the
     // chat switches expert so no foreign file can be picked mid-request.
@@ -149,7 +160,16 @@ export function useChatMentions({
       : [];
 
   const foldersQuery = useListWorkspaceFolders({
-    query: { select: okData, enabled: isOpen && showsWorkspace },
+    query: {
+      select: okData,
+      enabled: isOpen && showsWorkspace,
+      queryKey: getTeamScopedQueryKey(
+        getListWorkspaceFoldersQueryKey(),
+        organizationId,
+        teamId,
+      ),
+    },
+    request: getTenantRequestInit(organizationId, teamId),
   });
   const allFolders = showsWorkspace ? (foldersQuery.data?.folders ?? []) : [];
   const folders = matchFolders(allFolders, debouncedQuery);
@@ -367,6 +387,9 @@ export function useChatMentions({
     bindInput: (input: MentionInput) => {
       textareaRef.current = input;
     },
+    /** Puts the caret at `offset` in the message once a change made from
+     *  outside the box (not typed in it) has reached it, and focuses it. */
+    placeCaret: setPendingCaret,
     detect,
     close,
     accept,

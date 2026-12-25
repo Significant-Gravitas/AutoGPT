@@ -17,6 +17,19 @@ PASSING_CONCLUSIONS = {"success", "skipped", "neutral"}
 # that does not.
 ADVISORY_CHECK_RUNS = {
     "copilot-pull-request-reviewer",
+    # platform-release-announce.yml's jobs report on a release's notes and its
+    # Discord post, and run on the release's tagged commit or on master's
+    # head. A failure there would otherwise hold any pull request opened from
+    # that commit, such as a merge of master back into dev. Older tags' runs
+    # keep the job names they were tagged with: if a job is renamed, keep its
+    # old name here too.
+    "Ask master to post",
+    "Release notes have a Highlights section",
+    "Post, edit or remove the release's message",
+    # The rollout sheet and digest run on master's head on a schedule; a
+    # failed post must not hold a pull request opened from that commit.
+    "Collect the release range and the declared flags",
+    "Build and send the rollout sheet or digest",
 }
 # The journeys e2e legs, one per Playwright shard ("end-to-end tests
 # (journeys 1/2)"), are advisory while they bed in: their failures show on the

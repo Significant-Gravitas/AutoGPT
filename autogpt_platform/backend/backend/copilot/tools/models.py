@@ -18,12 +18,21 @@ from pydantic import (
 
 from backend.copilot.graphiti.memory_model import MemoryForgetFailure
 from backend.copilot.tool_image import ImageCarrier
+from backend.copilot.tools.error_codes import declared_error_codes
 from backend.copilot.tools.execution_utils import NodeFailureSummary
+from backend.copilot.tools.external_links import (
+    APP_LINK_FIELDS,
+    FILES_PAGE,
+    pages_in_full,
+)
 from backend.copilot.tools.review_card import preview_input
 from backend.data.feedback_prompts import FeedbackPromptKind
 from backend.data.graph import BaseGraph, GraphTriggerInfo
 from backend.data.model import CredentialsMetaInput
 from backend.integrations.providers import ProviderName
+from backend.util.settings import Config
+
+_config = Config()
 
 
 class ResponseType(str, Enum):
@@ -169,23 +178,68 @@ class ResponseType(str, Enum):
     SESSION_LIST = "session_list"
     SESSION_MESSAGE = "session_message"
 
+    # Onboarding interview
+    INTERVIEW_ENDED = "interview_ended"
+
 
 # Set while a tool runs for an External API client, such as an MCP client.
-# Its session is made for that one call, so its id means nothing to the client.
+# Its session is made for that one call, so its id means nothing to the client,
+# and a path in the app opens only inside the app, so it gets full links.
 # Read when a response is serialized: only what `BaseTool.execute` serializes
-# while the tool runs leaves the id out, and there `model_dump()` drops it as
-# `model_dump_json()` does. A response serialized afterwards keeps it.
+# while the tool runs is changed for the client, and there `model_dump()` does
+# what `model_dump_json()` does. A response serialized afterwards is unchanged.
 _external_caller: ContextVar[bool] = ContextVar("tool_external_caller", default=False)
+# False while a tool runs whose text echoes the caller's own paths (the
+# workspace file tools): a file at /library is a path, not the Library page.
+_text_names_pages: ContextVar[bool] = ContextVar("tool_text_names_pages", default=True)
+# The strings the call sent, while its reply is serialized: a page inside one,
+# such as a search for "search /library", is the caller's text, not a link.
+_caller_strings: ContextVar[tuple[str, ...]] = ContextVar(
+    "tool_caller_strings", default=()
+)
 
 
 @contextmanager
-def answering_external_caller(external: bool) -> Iterator[None]:
-    """While open, a response leaves out its session_id if `external`."""
+def answering_external_caller(
+    external: bool,
+    text_names_pages: bool = True,
+    caller_strings: tuple[str, ...] = (),
+) -> Iterator[None]:
+    """While open, a response leaves out its session_id and links to the app in
+    full if `external`; its text's pages too, unless `text_names_pages` is
+    false for a tool whose text echoes the caller's paths. A page inside one of
+    `caller_strings`, the strings the call sent, stays as the caller wrote it."""
     token = _external_caller.set(external)
+    pages = _text_names_pages.set(text_names_pages)
+    strings = _caller_strings.set(caller_strings)
     try:
         yield
     finally:
+        _caller_strings.reset(strings)
+        _text_names_pages.reset(pages)
         _external_caller.reset(token)
+
+
+def _for_an_external_caller(data: dict[str, Any]) -> dict[str, Any]:
+    """A serialized response as an External API client gets it: without the
+    session id, and with full links where the chat gets paths in the app."""
+    data.pop("session_id", None)
+    app = (_config.frontend_base_url or _config.platform_base_url).rstrip("/")
+    if not app:
+        return data
+    for field in APP_LINK_FIELDS:
+        if (link := data.get(field)) and link.startswith("/"):
+            data[field] = app + link
+    download_url = data.get("download_url")
+    if download_url and download_url.startswith("workspace://"):
+        data["download_url"] = app + FILES_PAGE
+    if not _text_names_pages.get():
+        return data
+    if message := data.get("message"):
+        data["message"] = pages_in_full(message, app, _caller_strings.get())
+    if suggestions := data.get("suggestions"):
+        data["suggestions"] = [pages_in_full(text, app) for text in suggestions]
+    return data
 
 
 # Base response model
@@ -201,9 +255,7 @@ class ToolResponseBase(ImageCarrier):
     @model_serializer(mode="wrap")
     def _for_the_caller(self, handler: SerializerFunctionWrapHandler):
         data = handler(self)
-        if _external_caller.get():
-            data.pop("session_id", None)
-        return data
+        return _for_an_external_caller(data) if _external_caller.get() else data
 
     # None until the producer declares it, and the content judge then reads the
     # whole response.
@@ -227,6 +279,11 @@ class ToolResponseBase(ImageCarrier):
         """Mark this response as carrying what a Google block returned."""
         self._google_data = self._google_data or google_data
         return self
+
+    def failure_reason(self) -> str:
+        """What a failed call is named by in analytics: never its text, which
+        can quote the user's content."""
+        return type(self).__name__
 
     @property
     def holds_google_data(self) -> bool:
@@ -309,19 +366,6 @@ class NoResultsResponse(ToolResponseBase):
     name: str = "no_results"
 
 
-# Agent details models
-class InputField(BaseModel):
-    """Input field specification."""
-
-    name: str
-    type: str = "string"
-    description: str = ""
-    required: bool = False
-    default: Any | None = None
-    options: list[Any] | None = None
-    format: str | None = None
-
-
 class ExecutionOptions(BaseModel):
     """Available execution options for an agent."""
 
@@ -396,6 +440,18 @@ class CredentialRejection(BaseModel):
     credential_title: str | None = None
 
 
+class MCPCatalogSetupInfo(BaseModel):
+    """What the MCP catalog says about a server's connect card.
+
+    Present only when the server is in the catalog, so the card can name it,
+    show its icon and offer only the sign-in methods it supports.
+    """
+
+    auth_methods: list[str]
+    icon_id: str | None = None
+    setup_instructions: str | None = None
+
+
 class SetupRequirementsResponse(ToolResponseBase):
     """Response for validate action."""
 
@@ -406,11 +462,17 @@ class SetupRequirementsResponse(ToolResponseBase):
     # Set only when a credential we had was rejected; its absence is what
     # "never connected" looks like, so the two cases stay distinguishable.
     rejection: CredentialRejection | None = None
+    mcp_catalog: MCPCatalogSetupInfo | None = None
 
 
 # Execution models
 class ExecutionStartedResponse(ToolResponseBase):
-    """Response for run/schedule actions."""
+    """Response for a run that started.
+
+    Chats saved before schedules got their own reply also hold this shape with
+    `status` "SCHEDULED" and the schedule's id in `execution_id`; readers of
+    saved messages still treat those as schedules.
+    """
 
     type: ResponseType = ResponseType.EXECUTION_STARTED
     execution_id: str
@@ -420,6 +482,28 @@ class ExecutionStartedResponse(ToolResponseBase):
     library_agent_link: str | None = None
     status: str = "QUEUED"
     # Set when the run was started with save_as_preset=true.
+    saved_preset_id: str | None = None
+
+
+class ScheduleCreatedResponse(ToolResponseBase):
+    """A schedule set up, or found already set up: a chat follow-up, or a
+    workflow's runs."""
+
+    type: ResponseType = ResponseType.SCHEDULE_CREATED
+    schedule_id: str
+    next_run_time: str
+    is_recurring: bool
+    # True when an identical schedule was already set and nothing was added.
+    already_scheduled: bool = False
+    # A workflow's schedule (run_agent) sets these; a follow-up leaves them out.
+    name: str | None = None
+    cron: str | None = None
+    timezone: str | None = None
+    graph_id: str | None = None
+    graph_name: str | None = None
+    library_agent_id: str | None = None
+    library_agent_link: str | None = None
+    # Set when the schedule was made with save_as_preset=true.
     saved_preset_id: str | None = None
 
 
@@ -438,6 +522,13 @@ class ErrorResponse(ToolResponseBase):
     execution_id: str | None = None
     error: str | None = None
     details: dict[str, Any] | None = None
+
+    def failure_reason(self) -> str:
+        # Only a code a tool declares: ``error`` can hold a failure's own words.
+        code = self.error
+        if code is not None and code in declared_error_codes():
+            return code
+        return super().failure_reason()
 
 
 class SubSessionProgressSnapshot(BaseModel):
@@ -513,7 +604,20 @@ class SubSessionStatusResponse(ToolResponseBase):
     """
 
     type: ResponseType = ResponseType.MCP_TOOL_OUTPUT
-    background_task_id: str | None = None
+    background_task_id: str | None = Field(
+        default=None,
+        description=(
+            "Names a subtask started in the background. No tool takes it; it is not a "
+            "``task_id``."
+        ),
+    )
+    task_id: str | None = Field(
+        default=None,
+        description=(
+            "Names a task given to a teammate. Pass it to ``get_sub_session_result`` "
+            "to ask for this one, whatever else was given in the same chat."
+        ),
+    )
     status: Literal[
         "running",
         "completed",
@@ -543,7 +647,10 @@ class SubSessionStatusResponse(ToolResponseBase):
     )
     response: str | None = Field(
         default=None,
-        description="Assistant response text when status=completed.",
+        description=(
+            "Assistant response text when status=completed, or the unfinished "
+            "text of a child session that was stopped."
+        ),
     )
     sub_autopilot_session_id: str | None = Field(
         default=None,
@@ -644,6 +751,8 @@ class AgentOutputResponse(ToolResponseBase):
     execution: ExecutionOutputInfo | None = None
     available_executions: list[dict[str, Any]] | None = None
     total_executions: int = 0
+    # For a run still going: about when looking again is worth it.
+    check_after_seconds: int | None = None
 
 
 # Business understanding models
@@ -1597,6 +1706,14 @@ class TodoWriteResponse(ToolResponseBase):
 
     type: ResponseType = ResponseType.TODO_WRITE
     todos: list[TodoItem] = Field(default_factory=list)
+
+
+class InterviewEndedResponse(ToolResponseBase):
+    """Response from ``end_interview``: the onboarding interview is closed,
+    and its team starts on ``first_task``."""
+
+    type: ResponseType = ResponseType.INTERVIEW_ENDED
+    first_task: str
 
 
 class PlatformInfoResponse(ToolResponseBase):

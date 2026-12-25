@@ -1,5 +1,3 @@
-from unittest.mock import AsyncMock
-
 import pytest
 
 from backend.copilot.tools import skills
@@ -11,19 +9,16 @@ from backend.copilot.tools.skills_test import _FakeWorkspaceManager, _patch_skil
 def update_markers(monkeypatch):
     updated: set[str] = set()
 
-    async def remember(_user_id, _expert_id, names):
+    async def remember(_user_id, _expert_id, names, *, organization_id=None):
         updated.update(names)
 
-    async def consume(_user_id, _expert_id):
+    async def consume(_user_id, _expert_id, *, organization_id=None):
         names = sorted(updated)
         updated.clear()
         return names
 
     monkeypatch.setattr(skills, "_remember_updated", remember)
     monkeypatch.setattr(skills, "_consume_updated", consume)
-    monkeypatch.setattr(
-        skills, "is_skills_feature_enabled", AsyncMock(return_value=True)
-    )
 
 
 @pytest.mark.asyncio

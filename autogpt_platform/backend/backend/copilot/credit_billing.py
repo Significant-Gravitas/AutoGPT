@@ -29,8 +29,12 @@ A credit-billed turn:
   and logs it as a possible leak. Such a debit may still have landed: the
   credit model commits it before its auto top-up runs, and a reply can be
   lost, so taking it again could charge it twice. The database client already
-  retries what fails before reaching the database. When other runs spent the
-  balance meanwhile, the turn takes what is left and never overdraws it.
+  sends a debit again when its answer is lost, and each debit carries a key of
+  its own, so that resend debits it once. When other runs spent the balance
+  meanwhile, the turn takes what is left and never overdraws it;
+- is debited as a close-out (`closing_out`): for what its model already
+  used, whatever the user's access is by then, though the turn's own writes
+  are checked against it.
 """
 
 import asyncio
@@ -51,12 +55,14 @@ from backend.copilot.constants import (
 from backend.copilot.credit_turn_holds import LedgerHolds
 from backend.copilot.deferred_cancel import DeferredCancel
 from backend.copilot.limit_tracking import turn_surface
-from backend.copilot.rate_limit import RateLimitUnavailable, platform_spend_refusal
+from backend.copilot.rate_limit import RateLimitUnavailable
 from backend.copilot.tree import MICRODOLLARS_PER_CREDIT
 from backend.copilot.turn_budget import BudgetWindow, TurnBudget
 from backend.copilot.turn_pause import PauseReason, TurnPause
+from backend.data.acting_for import closing_out
 from backend.data.credit import UsageTransactionMetadata
 from backend.data.db_accessors import credit_db
+from backend.data.entitlement_limits import platform_spend_refusal
 from backend.data.platform_cost import MICRODOLLARS_PER_USD
 from backend.util.exceptions import InsufficientBalanceError
 from backend.util.settings import Settings
@@ -313,24 +319,36 @@ class CreditBilledTurn:
         )
 
     async def _debit(self, credits: int) -> None:
+        """Debit *credits* for cost the turn has recorded. A close-out: it pays
+        for what the model already used, so it is sent without the turn's
+        scope (`closing_out`) and lands whatever the user's access is by
+        then. It carries a key minted for this debit: the database
+        manager's client sends it again when an answer is lost, and the key
+        keeps the resend from debiting twice."""
         metadata = UsageTransactionMetadata(
             chat_session_id=self.session_id,
             block_id=AUTOPILOT_BLOCK_ID,
             block="AutoPilotBlock",
             reason="AutoPilot turn billed to credits: plan allowance used up",
         )
-        if self.organization_id:
-            await credit_db().spend_org_credits(
-                org_id=self.organization_id,
-                user_id=self.user_id,
-                cost=credits,
-                metadata=metadata,
-                team_id=self.team_id,
-            )
-        else:
-            await credit_db().spend_credits(
-                user_id=self.user_id, cost=credits, metadata=metadata
-            )
+        key = str(uuid.uuid4())
+        with closing_out():
+            if self.organization_id:
+                await credit_db().spend_org_credits(
+                    org_id=self.organization_id,
+                    user_id=self.user_id,
+                    cost=credits,
+                    metadata=metadata,
+                    team_id=self.team_id,
+                    transaction_key=key,
+                )
+            else:
+                await credit_db().spend_credits(
+                    user_id=self.user_id,
+                    cost=credits,
+                    metadata=metadata,
+                    transaction_key=key,
+                )
 
 
 async def bill_to_credits(
@@ -429,7 +447,7 @@ async def credit_billing(turn: CreditBilledTurn) -> AsyncIterator[None]:
                 raise deferred.held
 
 
-async def tool_spend_refusal(user_id: str | None) -> str | None:
+async def tool_spend_refusal(user_id: str | None, org_id: str | None) -> str | None:
     """Why a tool may not pay a provider on the platform's key now; None when it may.
 
     In a credit-billed turn the tool's cost lands on the turn's credits, so it
@@ -437,7 +455,7 @@ async def tool_spend_refusal(user_id: str | None) -> str | None:
     """
     turn = credit_billed_turn(user_id)
     if turn is None:
-        return await platform_spend_refusal(user_id, surface=turn_surface())
+        return await platform_spend_refusal(user_id, org_id, surface=turn_surface())
     if await turn.can_spend():
         return None
     return "This run has used all the credits it can spend."

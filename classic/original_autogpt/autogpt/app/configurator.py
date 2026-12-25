@@ -66,7 +66,7 @@ async def apply_overrides_to_config(
 async def check_models(
     *models: tuple[ModelName, Literal["smart_llm", "fast_llm"]]
 ) -> tuple[ModelName, ...]:
-    """Check if model is available for use. If not, return gpt-3.5-turbo."""
+    """Check if model is available for use. If not, return GPT_3_MODEL."""
     multi_provider = MultiProvider()
     available_models = await multi_provider.get_available_chat_models()
 

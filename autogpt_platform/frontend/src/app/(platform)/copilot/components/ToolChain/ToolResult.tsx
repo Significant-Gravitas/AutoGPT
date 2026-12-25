@@ -4,10 +4,12 @@ import type { SetupRequirementsResponse } from "@/app/api/__generated__/models/s
 import { HeldCallDetail } from "./HeldCallRowParts";
 import { heldShowsOwnCall } from "./heldRow";
 import { useContext } from "react";
+import { getLibraryAgentHref } from "@/services/org-team/builder";
+import { useCopilotTenantScope } from "../../CopilotTenantScopeContext";
 import { PendingQuestionsContext } from "../QuestionDock/PendingQuestionsContext";
 import { QuestionsForm } from "../QuestionDock/QuestionDock";
 import { SetupRequirementsCard } from "../SetupRequirementsCard/SetupRequirementsCard";
-import { MCPSetupCard } from "../../tools/RunMCPTool/components/MCPSetupCard/MCPSetupCard";
+import { MCPSetupCard } from "../MCPSetupCard/MCPSetupCard";
 import { desktopStreamRenderer } from "@/components/contextual/OutputRenderers/renderers/DesktopStreamRenderer";
 import { DesktopStreamCard } from "./DesktopStreamCard";
 import {
@@ -33,7 +35,7 @@ import {
   TriggerSetupCard,
   ValidationCard,
 } from "./InfoCards";
-import { extractClarifyingQuestions } from "../../tools/clarifying-questions";
+import { extractClarifyingQuestions } from "../../helpers/clarifying-questions";
 import {
   DocsList,
   FeatureRequestList,
@@ -52,6 +54,7 @@ import {
   StatusPill,
 } from "./ResultCards";
 import {
+  appLink,
   asItems,
   asObject,
   dictToOutputItems,
@@ -60,6 +63,8 @@ import {
   isEmptyResult,
   isWebhookIngressUrl,
   NOTHING_FOUND,
+  scheduleDetail,
+  scheduleFromRunOutput,
   str,
   stripBaseFields,
 } from "./resultHelpers";
@@ -323,6 +328,8 @@ function toolCard(
   row: ChainRow,
   output: Record<string, unknown> | null,
   readOnly: boolean,
+  organizationId: string | null,
+  teamId: string | null,
 ) {
   const input = asObject(row.input);
 
@@ -336,6 +343,18 @@ function toolCard(
   switch (cardTool(row.tool)) {
     case "run_agent":
     case "schedule_agent": {
+      const schedule = output && scheduleFromRunOutput(output, input);
+      if (schedule) {
+        return (
+          <ScheduleCreatedCard
+            title={schedule.name}
+            detail={scheduleDetail(schedule)}
+            nextRunTime={schedule.nextRunTime}
+            recurring
+            href={schedule.href}
+          />
+        );
+      }
       const name =
         (output && str(output, "graph_name", "agent_name")) ??
         (input ? str(input, "username_agent_slug", "agent_name") : null);
@@ -352,9 +371,15 @@ function toolCard(
                 : undefined
             }
             href={
-              str(output, "library_agent_link") ??
+              appLink(str(output, "library_agent_link")) ??
               (graphID && executionID
-                ? `/library/agents/${graphID}?activeTab=runs&activeItem=${executionID}`
+                ? getLibraryAgentHref(
+                    graphID,
+                    organizationId,
+                    teamId,
+                    executionID,
+                    "runs",
+                  )
                 : undefined)
             }
           />
@@ -473,7 +498,11 @@ function toolCard(
     }
     case "schedule_followup":
       return output && str(output, "next_run_time") ? (
-        <ScheduleCreatedCard output={output} />
+        <ScheduleCreatedCard
+          title="Follow-up scheduled"
+          nextRunTime={str(output, "next_run_time")}
+          recurring={output.is_recurring === true}
+        />
       ) : null;
     case "list_folders": {
       const folders = output && asItems(output.folders);
@@ -610,11 +639,14 @@ export function ToolResult({ row, readOnly = false }: Props) {
 }
 
 function ToolOutput({ row, readOnly }: Required<Props>) {
+  const scope = useCopilotTenantScope();
   const output = asObject(row.output);
   const target = capabilityTargetRow(row);
   const card =
-    toolCard(target, output, readOnly) ??
-    (target === row ? null : toolCard(row, output, readOnly));
+    toolCard(target, output, readOnly, scope.organizationId, scope.teamId) ??
+    (target === row
+      ? null
+      : toolCard(row, output, readOnly, scope.organizationId, scope.teamId));
   if (card) return card;
 
   if (isBlankOutput(row.output)) return <KeyValueList value={NOTHING_FOUND} />;
