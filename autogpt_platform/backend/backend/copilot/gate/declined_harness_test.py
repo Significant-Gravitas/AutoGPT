@@ -143,12 +143,13 @@ class Chat(Stage):
         user_id: str = "user-1",
         mode: AutopilotMode = "auto",
         session_id: str = "session-1",
+        **more: int,
     ) -> dict[str, Any] | None:
         """The card that holds the command, empty when it is refused without one; None
         when it ran."""
         before = len(self.shell.ran)
         session = _session(mode, session_id)
-        await self.shell.execute(user_id, session, "call-1", command=command)
+        await self.shell.execute(user_id, session, "call-1", command=command, **more)
         if len(self.shell.ran) > before:
             return None
         return next((card.payload for card in self.waiting()), {})
@@ -157,6 +158,9 @@ class Chat(Stage):
         """The user answers the open card, and the next turn hears of it."""
         [card] = self.waiting()
         card.status = status
+        return await self.next_turn()
+
+    async def next_turn(self) -> list[str]:
         heard: list[str] = []
         async for _ in held.resolve_answered(
             "user-1", _session(), lambda message: heard.append(message.content)

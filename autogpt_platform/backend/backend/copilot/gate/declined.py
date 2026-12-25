@@ -27,9 +27,9 @@ from .policy import is_shell
 
 logger = logging.getLogger(__name__)
 
-# The newest ones of a chat, which every later command is compared with. As many variants
-# of them are kept apart, so that they push out no other.
-KEPT = 5
+# The newest ones of a chat, which every later command is compared with. The others ask by
+# their own text.
+COMPARED = 5
 # As long as a rule stands.
 _TTL_SECONDS = 90 * 24 * 60 * 60
 _KEY = "copilot:gate:declined:"
@@ -77,14 +77,21 @@ class Answers(BaseModel):
     accepted: dict[str, datetime] = {}
 
     def against(self, key: str) -> list[Declined]:
-        """The rejected commands to compare one with: for one that was accepted, those
-        rejected since."""
+        """The rejected commands to compare one with: for one that was accepted, only
+        those rejected since."""
         since = self.accepted.get(key)
-        return [
-            one
-            for one in self.rejected.values()
-            if not one.variant and (since is None or one.declined_at > since)
-        ]
+        newest = [one for one in self.rejected.values() if not one.variant][:COMPARED]
+        return [one for one in newest if since is None or one.declined_at > since]
+
+
+# One that cannot be read. By its key, the very same text still asks. Held against more
+# than that, it would hold every command for months.
+_UNREAD = Declined(
+    command="",
+    held_for="",
+    declined_at=datetime.min.replace(tzinfo=UTC),
+    variant=True,
+)
 
 
 async def decline(
@@ -113,12 +120,14 @@ async def approve(session_id: str, user_id: str, card: PendingHumanReviewModel) 
         return
     key = _key(session_id, user_id)
     try:
-        redis = await get_redis_async()
-        if again.code == "declined_same":
-            # One text has one card, so it was not rejected since.
-            await redis.hdel(key, again.command)
-        else:
+        if again.code == "declined_alike":
             await _put(key, _ACCEPTED + again.command, again.at.isoformat())
+            return
+        one = (await in_chat(session_id, user_id)).rejected.get(again.command)
+        # Not if it was rejected since, on another card with the same text.
+        if one is not None and one.declined_at <= again.at:
+            redis = await get_redis_async()
+            await redis.hdel(key, again.command)
     except Exception:
         # It asks once more than it has to.
         logger.warning(
@@ -141,8 +150,8 @@ async def in_chat(session_id: str, user_id: str) -> Answers:
                 one = Declined.model_validate(JSONCryptor().decrypt(stored))
                 answers.rejected[field] = one
         except ValueError:
-            # Left out: held against, it would hold every command for months.
             logger.warning(f"Gate could not read a declined command of {session_id}")
+            answers.rejected[field] = _UNREAD
     newest_first = sorted(
         answers.rejected.items(), key=lambda item: item[1].declined_at, reverse=True
     )
@@ -170,12 +179,6 @@ async def _remember(
     try:
         # Encrypted, as a held call's arguments are: a command can hold a credential.
         await _put(key, field, JSONCryptor().encrypt(declined.model_dump(mode="json")))
-        # Read only now: where that fails, there are some too many, and none is lost.
-        kept = (await in_chat(session_id, user_id)).rejected
-        like_it = [one for one in kept if kept[one].variant == declined.variant]
-        if older := like_it[KEPT:]:
-            redis = await get_redis_async()
-            await redis.hdel(key, *older)
     except Exception:
         logger.warning(
             f"Gate could not keep a declined command of {session_id}", exc_info=True

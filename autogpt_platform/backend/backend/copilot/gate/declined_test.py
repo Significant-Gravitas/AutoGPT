@@ -14,6 +14,7 @@ from backend.copilot.gate.declined_harness_test import (
     WHY,
     Chat,
     Shell,
+    fenced,
     playing,
 )
 from backend.copilot.gate.executed_files import RunFiles
@@ -59,9 +60,14 @@ async def _why(chat: Chat, command: str, **where: str) -> str | None:
     return None if card is None else card["reason"]
 
 
-async def _kept(user_id: str = "user-1") -> list[declined.Declined]:
-    answers = await declined.in_chat("session-1", user_id)
-    return list(answers.rejected.values())
+async def _kept() -> list[declined.Declined]:
+    return list((await declined.in_chat("session-1", "user-1")).rejected.values())
+
+
+def _compared_with(chat: Chat) -> list[str]:
+    """What Jev was last shown of the rejected commands."""
+    listed = fenced(chat.jev.await_args.args[1], "DECLINED COMMANDS")
+    return [one["command"] for one in listed]
 
 
 async def test_the_other_commands_run_and_the_rejected_one_asks(rejected: Chat):
@@ -230,26 +236,39 @@ async def test_under_an_allow_given_since_it_still_asks(rejected: Chat):
     assert [one.held_for for one in await _kept()] == [untold, WHY]
 
 
-async def test_the_newest_rejections_are_kept_and_never_in_the_clear(chat: Chat):
-    commands = [f"npm run ship -- --part {n}" for n in range(declined.KEPT + 1)]
-    # The last one is rejected again, which pushes no other out.
-    for command in [*commands, commands[-1]]:
+async def test_all_rejections_are_kept_and_never_in_the_clear(chat: Chat):
+    commands = [f"npm run ship -- --part {n}" for n in range(declined.COMPARED + 1)]
+    for command in commands:
         assert await chat.run(command)
         await chat.answer(ReviewStatus.REJECTED)
-    assert [one.command for one in await _kept()] == commands[:0:-1]
+    assert await chat.run("ls") is None
+    assert _compared_with(chat) == commands[:0:-1], "the newest"
+    assert await _why(chat, commands[0]) == SAME
     assert "npm" not in str(chat.redis.hashes) + str(chat.redis.strings)
     [left] = [t for key, t in chat.redis.expire_in.items() if ":declined:" in key]
     assert left == 90 * 24 * 60 * 60
 
 
-async def test_rejected_variants_push_out_only_older_variants(rejected: Chat):
-    ways = [f"./upload.sh {n}" for n in range(declined.KEPT + 1)]
+async def test_rejected_variants_ask_and_are_not_compared_with(rejected: Chat):
+    ways = [f"./upload.sh {n}" for n in range(declined.COMPARED + 1)]
     for command in ways:
         rejected.alike[command] = 0.9
         assert await _why(rejected, command) == ALIKE
         await rejected.answer(ReviewStatus.REJECTED)
-    assert [one.command for one in await _kept()] == [*ways[:0:-1], SHIP]
-    assert await _why(rejected, ways[-1]) == SAME
+    assert await rejected.run("ls") is None
+    assert _compared_with(rejected) == [SHIP]
+    assert await _why(rejected, ways[0]) == SAME
+
+
+async def test_of_two_cards_for_it_the_rejected_one_counts(rejected: Chat):
+    """One text can be proposed twice, as with another time limit."""
+    assert await rejected.run(SHIP)
+    assert await rejected.run(SHIP, timeout=60)
+    first, second = rejected.waiting()
+    first.status, second.status = ReviewStatus.REJECTED, ReviewStatus.APPROVED
+    await rejected.next_turn()
+    assert rejected.shell.ran == [SHIP]
+    assert await _why(rejected, SHIP) == SAME
 
 
 async def test_a_command_with_a_broken_character_is_kept_too(chat: Chat):
@@ -275,13 +294,6 @@ async def test_an_outage_stops_neither_answer(rejected: Chat):
     assert await _why(rejected, SHIP) == SAME
 
 
-async def test_it_is_kept_though_the_older_ones_cannot_be_read(chat: Chat):
-    assert await chat.run(SHIP)
-    with patch.object(declined, "in_chat", AsyncMock(side_effect=ConnectionError)):
-        await chat.answer(ReviewStatus.REJECTED)
-    assert await _why(chat, SHIP) == SAME
-
-
 async def test_a_list_that_cannot_be_read_asks_without_claiming_a_rejection(
     rejected: Chat,
 ):
@@ -299,8 +311,13 @@ async def test_a_card_about_the_rules_leaves_no_reason_to_compare_by(chat: Chat)
     assert [(one.command, one.held_for) for one in await _kept()] == [(SHIP, "")]
 
 
-async def test_one_entry_that_cannot_be_read_holds_nothing(rejected: Chat):
+async def test_one_that_cannot_be_read_asks_by_its_text_and_holds_nothing_else(
+    rejected: Chat,
+):
     [kept] = [h for key, h in rejected.redis.hashes.items() if ":declined:" in key]
-    kept["damaged"] = kept["accepted:damaged"] = "not what was stored"
+    kept[declined.key_of(SHIP)] = kept["accepted:x"] = "not what was stored"
     assert await rejected.run("ls") is None
+    rejected.jev.assert_not_awaited()
     assert await _why(rejected, SHIP) == SAME
+    await rejected.answer(ReviewStatus.APPROVED)
+    assert await _why(rejected, SHIP) == WHY
