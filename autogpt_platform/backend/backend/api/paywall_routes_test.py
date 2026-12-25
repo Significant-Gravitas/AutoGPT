@@ -140,12 +140,17 @@ OPEN_WHILE_PAYWALLED = {
     "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/members/{uid}",
     "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/members/{uid}",
     # A team sees, changes and stops the experts it has. Hiring, raising,
-    # adding a workflow and resuming check the organization's plan.
+    # adding a workflow or a connection and resuming check the
+    # organization's plan. The approval mode is only what new chats start on:
+    # nothing acts on it until a message, and each message checks the plan.
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts",
     "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}",
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}",
     "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/avatar",
     "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/budget",
+    "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/connections",
+    "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/connections/{credential_id}",
+    "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/mode",
     "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/pause",
     "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/profile",
     "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/workflows/{workflow_id}",

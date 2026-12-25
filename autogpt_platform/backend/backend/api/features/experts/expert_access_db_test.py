@@ -610,10 +610,20 @@ async def test_nobody_reaches_a_teams_expert_as_their_own(
     case: Case, standing: str, world: "World"
 ):
     """Not its team's admin or a member, the organization's admin or anyone
-    outside, though the row and its workflow are the team's to see."""
+    outside, though the row and its workflow are the team's to see. Those who
+    may work with it are told what the team gave it, which is nothing here."""
     scene = await world.team_scene(standing)
 
-    assert await _answer(case, scene) == case.otherwise.get("foreign", case.refused)
+    refused = case.otherwise.get("foreign", case.refused)
+    works_with_it = standing in ("team admin", "team member")
+    asks_its_grants = case.name == "expert_allowed_credential_ids"
+    assert await _answer(case, scene) == (
+        FOUND if works_with_it and asks_its_grants else refused
+    )
+    if works_with_it and asks_its_grants:
+        assert not await credentials.expert_allowed_credential_ids(
+            scene.user_id, scene.expert_id
+        )
 
 
 @pytest.mark.parametrize("standing", TEAM_STANDINGS)

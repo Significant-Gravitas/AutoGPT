@@ -15,6 +15,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.data.block import BlockInput
 from backend.data.model import (
     APIKeyCredentials,
@@ -28,6 +29,7 @@ from backend.integrations.claude_code_relay import (
     relay_base_url,
     revoke_relay_token,
 )
+from backend.integrations.credential_scope import acting_team_expert_id
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.providers import ProviderName
 from backend.util.e2b_network import (
@@ -112,6 +114,9 @@ class ClaudeCodeBlock(Block):
     Claude Code can create files, install tools, run commands, and perform complex
     coding tasks autonomously within a secure sandbox environment.
     """
+
+    # Goes back to a box only when it was made for the same expert.
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 
@@ -385,7 +390,10 @@ class ClaudeCodeBlock(Block):
                     existing_sandbox_id, api_key=e2b_api_key
                 )
                 if not owned_by_user(
-                    info.metadata, execution_context.user_id, kind="claude_code"
+                    info.metadata,
+                    execution_context.user_id,
+                    kind="claude_code",
+                    teams_expert=acting_team_expert_id(),
                 ):
                     raise PermissionError(
                         f"Sandbox {existing_sandbox_id} does not belong to this "

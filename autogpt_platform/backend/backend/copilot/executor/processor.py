@@ -21,8 +21,10 @@ from autogpt_libs.auth.closed_accounts import ACCOUNT_CLOSED_DETAIL
 from autogpt_libs.auth.dependencies import ACCOUNT_BANNED_DETAIL
 
 from backend.api.features.experts.models import CheckedExpert
+from backend.api.features.orgs.rollout import team_expert_chats_enabled
 from backend.copilot import after_turn, stream_registry
 from backend.copilot.ai_spans import set_turn_span, trace_id_for
+from backend.copilot.autopilot_mode import DEFAULT_MODE, is_looser_than_the_teams
 from backend.copilot.background_execution import (
     background_timeout,
     claim_background_execution,
@@ -102,8 +104,9 @@ from backend.data.db_accessors import (
 from backend.data.user import account_refusal
 from backend.executor.cluster_lock import ClusterLock
 from backend.integrations.codex.transport import CodexCredentialIntegrityError
-from backend.integrations.credential_scope import credential_scope
+from backend.integrations.credential_scope import acting_only_as, credential_scope
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.expert_connections import team_expert_actor
 from backend.integrations.microsoft_365_copilot.service import (
     stream_chat_completion_microsoft_365,
 )
@@ -353,12 +356,17 @@ async def _normalize_private_expert_session_tenancy(
     session: "ChatSession",
 ) -> "ChatSession":
     if session.expert_id is None:
+        if session.metadata.team_expert:
+            # Its expert is gone. It isn't the person's own chat instead.
+            raise ExpertSessionUnavailableError(EXPERT_SESSION_MISSING_MESSAGE)
         return session
 
     from backend.copilot.model import ChatDeletedError, upsert_chat_session
 
-    check = await _read_private_expert_check(session.user_id, session.expert_id)
+    check = await _read_expert_check(session, session.expert_id)
     remember_expert_check(session.user_id, session.expert_id, check)
+    if session.metadata.team_expert:
+        await _keep_to_the_teams_mode(session, check)
     organization_id, team_id = check.organization_id, check.team_id
     if (session.organization_id, session.team_id) == (organization_id, team_id):
         return session
@@ -377,7 +385,8 @@ async def _wait_for_expert_setup(session: "ChatSession") -> bool:
     or give up after ``EXPERT_SETUP_WAIT_SECONDS`` and run without them.
 
     Returns whether the turn waited."""
-    if session.expert_id is None:
+    # A team's hire installs nothing that its chats wait for.
+    if session.expert_id is None or session.metadata.team_expert:
         return False
     # The turn's expert check read the setup status a moment ago.
     check = checked_expert(session.user_id, session.expert_id)
@@ -410,10 +419,42 @@ async def _reauthorize_private_expert_after_setup_wait(
         return
     intended_scope = session.organization_id, session.team_id
     forget_expert_checks()
-    check = await _read_private_expert_check(session.user_id, expert_id)
+    check = await _read_expert_check(session, expert_id)
     if (check.organization_id, check.team_id) != intended_scope:
         raise ExpertSessionUnavailableError(EXPERT_SESSION_TEMPORARY_MESSAGE)
     remember_expert_check(session.user_id, expert_id, check)
+
+
+async def _keep_to_the_teams_mode(session: "ChatSession", check: CheckedExpert) -> None:
+    """The turn runs on the chat's approval mode, or the one the team's managers
+    set by now if that is stricter, which the chat then keeps."""
+    from backend.copilot.model import keep_session_to_the_teams_mode
+
+    teams = check.expert.autopilot_mode
+    if is_looser_than_the_teams(teams, session.metadata.autopilot_mode or DEFAULT_MODE):
+        session.metadata.autopilot_mode = await keep_session_to_the_teams_mode(
+            session.session_id, session.user_id, teams
+        )
+
+
+async def _read_expert_check(session: "ChatSession", expert_id: str) -> CheckedExpert:
+    """By whose expert the chat says it is. A chat that says it wrongly finds no
+    expert, since each read asks for its own kind only.
+
+    Where chats with a team's expert aren't on, none of their turns runs, one that
+    was waiting included."""
+    if not session.metadata.team_expert:
+        return await _read_private_expert_check(session.user_id, expert_id)
+    if not await team_expert_chats_enabled(session.user_id):
+        raise ExpertSessionUnavailableError(EXPERT_SESSION_TEMPORARY_MESSAGE)
+    from backend.data.db_accessors import team_expert_chats_db
+
+    try:
+        return await team_expert_chats_db().check_team_expert(
+            session.user_id, expert_id
+        )
+    except ExpertNotFoundError as error:
+        raise ExpertSessionUnavailableError(EXPERT_SESSION_MISSING_MESSAGE) from error
 
 
 async def _read_private_expert_check(user_id: str, expert_id: str) -> CheckedExpert:
@@ -1015,6 +1056,11 @@ class CoPilotProcessor:
             ):
                 raise RuntimeError("workspace_access_revoked")
             cost_context_stack.enter_context(credential_scope(session.organization_id))
+            cost_context_stack.enter_context(
+                acting_only_as(
+                    await team_expert_actor(session.user_id, session.expert_id)
+                )
+            )
             # The allowance, budget and tier checks that set up the turn share
             # one read of the trial and one of the usage state; closed at the
             # model's first output, so tools running after it read afresh.

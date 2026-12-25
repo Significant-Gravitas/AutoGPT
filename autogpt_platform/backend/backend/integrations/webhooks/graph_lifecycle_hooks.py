@@ -124,7 +124,7 @@ async def _before_graph_activate(graph: "GraphModel", user_id: str) -> "GraphMod
         for node, field, meta, schema in refs
         if cred_by_id[meta["id"]] is None and not _may_be_empty(node, field, schema)
     ]
-    elsewhere = await connected_credential_ids(user_id, missing) if missing else set()
+    elsewhere = await _connected_elsewhere(user_id, missing)
 
     for new_node, creds_field_name, creds_meta, block_input_schema in refs:
         _apply_credential_result(
@@ -137,6 +137,18 @@ async def _before_graph_activate(graph: "GraphModel", user_id: str) -> "GraphMod
         )
 
     return graph
+
+
+async def _connected_elsewhere(user_id: str, missing: list[str]) -> set[str]:
+    """Those of *missing* the user has connected in another organization. Empty
+    when that can't be read: only the refusal's words depend on it."""
+    if not missing:
+        return set()
+    try:
+        return await connected_credential_ids(user_id, missing)
+    except Exception:
+        logger.warning("Could not read where a missing login is", exc_info=True)
+        return set()
 
 
 def _apply_credential_result(

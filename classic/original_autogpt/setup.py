@@ -57,6 +57,7 @@ txt_to_rtf("../LICENSE", license_file)
 
 
 setup(
+    name="AutoGPT",
     executables=[
         Executable(
             "classic/original_autogpt/__main__.py",
@@ -93,7 +94,6 @@ setup(
             "volume_label": "AutoGPT",
         },
         "bdist_msi": {
-            "target_name": "AutoGPT",
             "add_to_path": True,
             "install_icon": "../assets/gpt_dark_RGB.ico",
             "license_file": license_file,

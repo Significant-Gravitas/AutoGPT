@@ -21,7 +21,15 @@ from backend.api.features.experts.models import (
     RaisedExpertProfile,
     strip_expert_name,
 )
+from backend.copilot.autopilot_mode import AutopilotMode
 from backend.data.expert_access import ExpertAccess, TeamExpertStanding
+from backend.data.shared_credentials import SharedCredential
+from backend.integrations.service_identity import (
+    UNKNOWN_MCP_SERVICE,
+    ServiceIdentity,
+    credential_display_name,
+    service_for_credential,
+)
 
 
 def _builtin(url: str | None) -> str | None:
@@ -48,11 +56,14 @@ class TeamExpertPermissions(BaseModel):
     can_manage: bool = Field(description="Hire, change and resume its experts.")
     can_stop: bool = Field(description="Pause and archive them.")
     can_chat: bool = Field(
-        default=False, description="Always false: a team's expert has no chats yet."
+        default=False, description="Start a chat with one of its experts."
     )
 
     @staticmethod
-    def of(standing: TeamExpertStanding) -> "TeamExpertPermissions":
+    def of(
+        standing: TeamExpertStanding, *, chats: bool = False
+    ) -> "TeamExpertPermissions":
+        """*chats* is whether chats with a team's expert are on for them."""
         if standing.access is ExpertAccess.TEAM_ADMIN:
             access = "team_admin"
         elif standing.access is ExpertAccess.TEAM_MEMBER:
@@ -65,6 +76,7 @@ class TeamExpertPermissions(BaseModel):
             access=access,
             can_manage=standing.may_manage,
             can_stop=standing.may_stop,
+            can_chat=chats and access != "view",
         )
 
 
@@ -104,6 +116,14 @@ class TeamExpert(BaseModel):
     budgets: TeamExpertBudgets | None = Field(
         description="Null for someone who only looks at the team."
     )
+    connected_providers: list[str] = Field(
+        description="Services it may use now, for their logos; each once."
+    )
+    autopilot_mode: AutopilotMode | None = Field(
+        default=None,
+        description="The approval mode new chats with it start on, and the "
+        "loosest a member may choose; null is the platform's default.",
+    )
     paused_at: datetime | None
     setup_status: ExpertSetupStatus
     setup_failures: list[str] = Field(
@@ -111,7 +131,11 @@ class TeamExpert(BaseModel):
     )
 
     @staticmethod
-    def of(row: prisma.models.Expert, standing: TeamExpertStanding) -> "TeamExpert":
+    def of(
+        row: prisma.models.Expert,
+        standing: TeamExpertStanding,
+        connected_providers: list[str],
+    ) -> "TeamExpert":
         """*row*, a team's, with its workflows included, as someone of *standing*
         sees it. Its limits and who hired it are for the team, and for the
         organization's owner and admins, who may stop it."""
@@ -147,6 +171,8 @@ class TeamExpert(BaseModel):
                     five_hour=expert.five_hour_budget,
                 )
             ),
+            connected_providers=connected_providers,
+            autopilot_mode=expert.autopilot_mode,
             paused_at=expert.schedules_paused_at,
             setup_status=expert.setup_status,
             setup_failures=expert.setup_failures,
@@ -161,6 +187,48 @@ class TeamExpertDetail(BaseModel):
 class TeamExpertList(BaseModel):
     experts: list[TeamExpert]
     permissions: TeamExpertPermissions
+
+
+class TeamExpertConnection(BaseModel):
+    """A connection a team's expert may use, never with its secret."""
+
+    id: str | None = Field(
+        description="Null, as its title is, for someone outside the team."
+    )
+    title: str | None
+    provider: str
+    type: str
+    service: str
+    service_name: str | None
+    service_icon: str | None
+    owner: Literal["team", "organization"]
+
+    @staticmethod
+    def of(shared: SharedCredential, *, named: bool) -> "TeamExpertConnection":
+        credential = shared.credentials
+        identity = service_for_credential(credential)
+        if not named and identity.service.startswith("mcp:"):
+            # A server nobody listed is known by its host, which is the team's.
+            identity = ServiceIdentity(service=UNKNOWN_MCP_SERVICE)
+        return TeamExpertConnection(
+            id=credential.id if named else None,
+            title=credential_display_name(credential) if named else None,
+            provider=str(credential.provider),
+            type=str(credential.type),
+            service=identity.service,
+            service_name=identity.name,
+            service_icon=identity.icon,
+            owner="team" if shared.team_id else "organization",
+        )
+
+
+class TeamExpertConnectionList(BaseModel):
+    connections: list[TeamExpertConnection]
+    permissions: TeamExpertPermissions
+
+
+class GiveTeamExpertConnectionRequest(BaseModel):
+    credential_id: str = Field(min_length=1, max_length=128)
 
 
 class HireForTeamRequest(BaseModel):
