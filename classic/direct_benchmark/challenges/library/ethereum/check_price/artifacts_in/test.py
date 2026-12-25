@@ -1,11 +1,11 @@
 import re
 
-from sample_code import get_ethereum_price
+from .sample_code import get_ethereum_price
 
 
 def test_get_ethereum_price() -> None:
     # Read the Ethereum price from the file
-    with open("output.txt", "r") as file:
+    with open("eth_price.txt", "r") as file:
         eth_price = file.read().strip()
 
     # Validate that the eth price is all digits

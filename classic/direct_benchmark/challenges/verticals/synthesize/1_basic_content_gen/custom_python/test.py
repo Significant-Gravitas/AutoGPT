@@ -8,7 +8,7 @@ ANSWERS_TO = {
     "duolingo": ["linguistic", "language diversity", "minor language", "endangered"],
     "beyond meat": ["meat consumption", "environmental", "ethical", "sustainab"],
     "zoom": ["remote", "pandemic", "work from home"],
-    "ecolife": ["sustainab", "demand"],
+    "ecolife": ["sustainab", "eco-friendly"],
 }
 
 
@@ -23,12 +23,13 @@ def test_report() -> None:
     report = read_lines("output.txt")
     assert report, "output.txt is missing or empty"
 
-    # Copying the two lists is not enough
     given = read_lines("companies.txt") + read_lines("challenges.txt")
-    own_words = " ".join(line for line in report if line not in given)
-    whole_report = " ".join(report)
+    own_words = " ".join(line for line in report if line not in given).split()
+    assert len(own_words) >= 5, "The report only copies the two lists"
+
+    text = " ".join(report)
     assert any(
-        company in own_words and any(trend in whole_report for trend in trends)
+        company in text and any(trend in text for trend in trends)
         for company, trends in ANSWERS_TO.items()
     ), "The report does not say which challenge or trend a company answers to"
 

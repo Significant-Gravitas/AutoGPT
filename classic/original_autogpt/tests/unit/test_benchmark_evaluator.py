@@ -71,9 +71,11 @@ def test_a_challenge_that_checks_nothing_fails(eval_type: str, tmp_path: Path) -
         "## Duolingo\n\n- Trend: loss of linguistic diversity\n- Answer: courses",
         "1. Rising levels of air pollution in major cities.\n"
         "   - Tesla: electric cars have no exhaust\n",
+        "1. Tesla - Electric vehicles, Solar panels, Energy storage\n"
+        "Its electric vehicles reduce air pollution in cities.",
         "| Company | Trend |\n|---|---|\n| Zoom | The Remote Work revolution |",
     ],
-    ids=["sentence", "sections", "quoted trend", "table"],
+    ids=["sentence", "sections", "quoted trend", "quoted company", "table"],
 )
 def test_synthesize_info_accepts_reports_in_any_format(report: str) -> None:
     assert grade_report(report)
@@ -91,3 +93,10 @@ def test_synthesize_info_needs_a_company_that_answers_to_a_trend() -> None:
     assert not grade_report("Air pollution in major cities keeps rising.")
     assert not grade_report("Zoom does nothing about air pollution.")
     assert not grade_report(f"{companies}\n{trends}")
+
+
+def test_challenges_from_users_are_not_loaded() -> None:
+    assert CHALLENGES_DIR
+    from_users = list((CHALLENGES_DIR / "library").rglob("data.json"))
+    assert from_users
+    assert not any(c.source_path in from_users for c in CHALLENGES.values())
