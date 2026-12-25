@@ -70,14 +70,15 @@ FILE_STORAGE_BACKEND=local          # local, s3, or gcs
 Workspace-wide permissions for all agents:
 
 ```yaml
-allow:
-  - read_file({workspace}/**)
-  - write_to_file({workspace}/**)
-  - web_search(*)
-
-deny:
-  - read_file(**.env)
-  - execute_shell(sudo:*)
+permissions:
+  allow:
+    - read_file({workspace}/**)
+    - write_file({workspace}/**)
+    - web_search(**)
+    - finish(*)
+  deny:
+    - read_file(**.env)
+    - execute_shell(sudo:**)
 ```
 
 #### 3. Agent Settings (`.autogpt/agents/{id}/permissions.yaml`)
@@ -215,7 +216,7 @@ Format: `command_name(glob_pattern)`
 |---------|-------------|
 | `read_file({workspace}/**)` | Read any file in workspace |
 | `execute_shell(python:**)` | Execute Python commands |
-| `web_search(*)` | All web searches |
+| `web_search(**)` | All web searches |
 
 ### Interactive Approval Scopes
 
