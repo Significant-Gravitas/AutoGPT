@@ -29,7 +29,7 @@ def memory_storage_boundary() -> None:
 
 
 @pytest_asyncio.fixture(loop_scope="session")
-async def private_orgs(falkordb_available, monkeypatch):
+async def private_orgs(patient_connects, monkeypatch):
     # The client is shared with the rest of the session: leave it as found.
     connected_here = not db.is_connected()
     await db.connect()
