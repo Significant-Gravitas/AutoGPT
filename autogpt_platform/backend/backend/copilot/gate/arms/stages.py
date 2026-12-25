@@ -1,6 +1,6 @@
 """The tuned judges' two model calls: Jev, through TypeSafe like the gate's own
-first stage, and Sonnet, through the gate's own model client. Each returns None
-on any failure; nothing here raises.
+first stage, and Sonnet, through the gate's own model client. A failure is part
+of what each returns; nothing here raises.
 """
 
 import asyncio
@@ -8,6 +8,7 @@ import json
 import logging
 from typing import Any, TypeVar
 
+from openai import APITimeoutError
 from pydantic import BaseModel
 
 from backend.blocks.typesafe._budget import prepare_state
@@ -17,8 +18,9 @@ from backend.util.llm.providers import call_provider_openai_compat_sync
 from backend.util.settings import Settings
 
 from .prompt import ArmCall, Prompt, render
-from .rubric import JEV_QUESTIONS, JEV_RUBRIC, RUBRIC
+from .rubric import JEV_QUESTIONS, JEV_RUBRIC, RUBRIC, VOUCHED
 from .table import Answer, answer_for, parse_answer
+from .verdict import LlmFailure
 
 logger = logging.getLogger(__name__)
 config = ChatConfig()
@@ -38,6 +40,8 @@ class FirstStage(BaseModel):
     answer: Answer
     p_tier: float | None = None
     p_auth: float | None = None
+    # How likely the call's own text vouches for it.
+    p_vouched: float | None = None
     # The Jev version that answered.
     model: str | None = None
     input_tokens: int | None = None
@@ -48,6 +52,15 @@ class Usage(BaseModel):
     input_tokens: int | None = None
     output_tokens: int | None = None
     cost_usd: float | None = None
+
+
+class SecondStage(BaseModel):
+    """Sonnet's answer, or why there is none."""
+
+    answer: Answer | None = None
+    failure: LlmFailure | None = None
+    usage: Usage = Usage()
+    calls: int = 1
 
 
 def jev_configured() -> bool:
@@ -113,6 +126,7 @@ async def jev(prompt: str) -> FirstStage | None:
         answer=answer,
         p_tier=_probability(tier, answer.tier),
         p_auth=_probability(auth, answer.auth),
+        p_vouched=_number((result.answers.get(VOUCHED) or {}).get("noul")),
         model=_served_model(result),
         input_tokens=result.input_tokens,
         output_tokens=result.output_tokens,
@@ -135,19 +149,20 @@ def _served_model(result: JevCallResult) -> str | None:
     return served if isinstance(served, str) and served else result.model
 
 
-async def llm_retried(prompt: str) -> tuple[Answer | None, Usage, int]:
+async def llm_retried(prompt: str) -> SecondStage:
     """Sonnet's answer, asked again once when the first try fails, with the
-    usage of both tries and how many were made."""
-    answer, usage = await llm(prompt)
-    if answer is not None:
-        return answer, usage, 1
-    again, more = await llm(prompt)
-    return again, _added(usage, more), 2
+    usage of both tries. A refusal stands: asked again, it is the same."""
+    first = await llm(prompt)
+    if first.answer is not None or first.failure == "refusal":
+        return first
+    again = await llm(prompt)
+    return again.model_copy(
+        update={"usage": _added(first.usage, again.usage), "calls": 2}
+    )
 
 
-async def llm(prompt: str) -> tuple[Answer | None, Usage]:
-    """Sonnet's tier and authorization on the whole rubric; None on any
-    failure or an answer outside the table."""
+async def llm(prompt: str) -> SecondStage:
+    """Sonnet's tier and authorization on the whole rubric."""
     # Deferred, and private: copilot.service imports the tool registry, whose
     # BaseTool imports the gate.
     from backend.copilot.service import _get_aux_client
@@ -164,12 +179,29 @@ async def llm(prompt: str) -> tuple[Answer | None, Usage]:
             extra_body=_extra_body(),
             timeout_seconds=LLM_TIMEOUT_S,
         )
-        text = (response.choices[0].message.content or "") if response.choices else ""
-        usage = _usage(response.usage)
+        return _read(response)
+    except (TimeoutError, APITimeoutError):
+        logger.warning("Tuned shadow judge: the LLM timed out")
+        return SecondStage(failure="timeout")
     except Exception:
         logger.warning("Tuned shadow judge: the LLM failed", exc_info=True)
-        return None, Usage()
-    return parse_answer(text), usage
+        return SecondStage(failure="transport")
+
+
+def _read(response: Any) -> SecondStage:
+    """The answer in a reply, or why it has none that the table knows."""
+    usage = _usage(response.usage)
+    choice = response.choices[0] if response.choices else None
+    # How OpenRouter and Anthropic's own endpoint say that Claude refused. What it
+    # wrote before that is no answer.
+    if choice and choice.finish_reason == "content_filter":
+        return SecondStage(failure="refusal", usage=usage)
+    text = (choice.message.content or "") if choice else ""
+    if (answer := parse_answer(text)) is not None:
+        return SecondStage(answer=answer, usage=usage)
+    failure: LlmFailure = "unparsed" if text.strip() else "empty"
+    logger.warning(f"Tuned shadow judge: the LLM's answer was {failure}")
+    return SecondStage(failure=failure, usage=usage)
 
 
 def _aux_model() -> str:

@@ -28,7 +28,7 @@ from backend.util.posthog_events import PostHogEvent
 
 from .action_shadow import Inputs, chat_unit, subject_kind
 from .arms.prompt import ArmCall, BlockFacts, Row
-from .arms.rubric import RUBRIC_SHA256
+from .arms.rubric import RUBRIC_SHA256, VOUCHED_QUESTION
 from .arms.stages import (
     JEV_CONVERSATION_CHARS,
     LLM_CONVERSATION_CHARS,
@@ -36,7 +36,14 @@ from .arms.stages import (
     LLM_MAX_TOKENS,
     LLM_TIMEOUT_S,
 )
-from .arms.tuned import LLM_PROMPT_CHARS, judge_sonnet, judge_tuned
+from .arms.tuned import (
+    JEV_SURE,
+    LLM_PROMPT_CHARS,
+    ROUTE_VERSION,
+    VOUCHED_AT,
+    judge_sonnet,
+    judge_tuned,
+)
 from .arms.verdict import ArmVerdict, FailureReason
 from .executed_files import RunFiles
 from .policy import POLICY_VERSION, Effect, effect_for
@@ -139,6 +146,8 @@ def arm_call(
             user_messages=tuple(user_messages),
             rows=snapshot.rows,
             block=_block_facts(subject),
+            declared_outside=effect in (Effect.EXTERNAL, Effect.EXTERNAL_JUDGED),
+            files_shown=bool(files and files.shown),
             unreadable=tuple(files.unreadable) if files else (),
             unclear=tuple(files.unclear) if files else (),
             too_many=bool(files and (files.too_many or files.cut)),
@@ -224,6 +233,7 @@ def _record(
 ) -> None:
     subject = read.subject if read else None
     effect = subject.effect if subject else effect_for(event["tool_name"])
+    files = read.files.shown if read and read.files else {}
     posthog_client.capture(
         user_id,
         PostHogEvent.CHAT_GATE_SHADOW_ARM_DECISION,
@@ -235,7 +245,9 @@ def _record(
             "effect": effect.value,
             "subject_kind": subject_kind(subject),
             "policy_version": POLICY_VERSION,
-            "files_n": len(read.files.shown) if read and read.files else 0,
+            "route_version": ROUTE_VERSION,
+            "files_n": len(files),
+            "package_shown": any(path.endswith("/package.json") for path in files),
             **verdict.model_dump(),
             "latency_ms": latency_ms,
         },
@@ -251,6 +263,10 @@ def arm_version(name: str) -> str:
     parts = [
         name,
         RUBRIC_SHA256,
+        VOUCHED_QUESTION,
+        str(ROUTE_VERSION),
+        str(JEV_SURE),
+        str(VOUCHED_AT),
         config.gate_tuned_jev_model,
         config.gate_tuned_llm_model,
         LLM_EFFORT,
