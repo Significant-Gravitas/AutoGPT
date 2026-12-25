@@ -14,9 +14,15 @@ async def runs_as_an_owner(
     team_id: str | None,
 ) -> bool:
     """Whether this version is *user_id*'s to run in the organization and team it is
-    asked in: it lives there, and is their own, or their team's or organization's,
-    whose role for them runs it and whose library still has the workflow, at whatever
-    version: the entry follows the newest one."""
+    asked in, without a library entry for exactly this version: an entry follows the
+    newest one.
+
+    - It lives in that organization and team.
+    - A person's own: it is *user_id*'s.
+    - A team's or an organization's: their role there runs it, and the library there
+      has the workflow, by the shared entry or one of their own, for any version. An
+      archived one counts: archiving hides a workflow, it doesn't take it away.
+    """
     _, asked_team = await canonical_personal_scope(organization_id, team_id)
     if (graph.organization_id, graph.team_id) != (organization_id, asked_team):
         return False

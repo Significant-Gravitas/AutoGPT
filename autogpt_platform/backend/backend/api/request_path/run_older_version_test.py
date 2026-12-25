@@ -204,6 +204,34 @@ async def test_an_older_version_in_a_personal_space_still_runs(
 
 
 @pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("where", ["team", "own space"])
+@pytest.mark.parametrize("version", [1, 2])
+async def test_an_archived_workflow_still_runs(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    started: Started,
+    way: str,
+    where: str,
+    version: int,
+) -> None:
+    """Archiving hides it, it doesn't take it away."""
+    maker = scene.maker
+    place = (scene.org_id, scene.team_id)
+    if where == "own space":
+        place = (maker.org_id, maker.team_id)
+    graph_id = await _two_versions(api, maker, *place)
+    await prisma.libraryagent.update_many(
+        where={"agentGraphId": graph_id}, data={"isArchived": True}
+    )
+
+    answer = await _start(api, way, graph_id, version, maker.headers(*place))
+
+    assert answer.status_code == 200, answer.text
+    handed = started.schedules if way == "schedule" else started.runs
+    assert handed == [(graph_id, version, place[1])]
+
+
+@pytest.mark.parametrize("way", WAYS)
 async def test_a_workflow_the_team_removed_from_its_library_isnt_run(
     api: httpx.AsyncClient, scene: Scene, started: Started, way: str
 ) -> None:
@@ -370,6 +398,16 @@ async def test_who_is_one_of_its_owners(
     assert await owns(kept, maker, team_id)
     assert not await owns(kept, scene.teammate, team_id)
     assert not await owns(kept, maker, scene.general)
+
+    await prisma.teammember.update_many(
+        where={"teamId": team_id, "userId": scene.teammate.user_id},
+        data={"status": OrgMemberStatus.SUSPENDED},
+    )
+    assert not await owns(teams, scene.teammate, team_id)
+    await prisma.libraryagent.update_many(
+        where={"agentGraphId": teams.id}, data={"isDeleted": True}
+    )
+    assert not await owns(teams, maker, team_id)
 
 
 async def _version(graph_id: str, version: int) -> graph_db.GraphModel:
