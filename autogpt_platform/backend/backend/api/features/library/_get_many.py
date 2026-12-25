@@ -7,6 +7,7 @@ from pydantic import BaseModel
 import backend.api.features.library.model as library_model
 import backend.data.graph as graph_db
 from backend.data.includes import library_agent_include
+from backend.data.tenancy import places_open_to
 from backend.util.exceptions import SubGraphsTooLargeError
 
 from ._schedule_info import _fetch_schedule_info
@@ -40,8 +41,8 @@ async def get_library_agents_by_ids(
     count rather than the length of its few included executions.
 
     Results keep the order of ``ids``. Unknown, deleted, foreign or unparseable
-    agents are left out rather than failing the batch, so one bad card can't
-    blank the grid.
+    agents, and those where the user has no access any more, are left out rather
+    than failing the batch, so one bad card can't blank the grid.
     """
     unique_ids = list(dict.fromkeys(ids))
     if not unique_ids:
@@ -50,6 +51,9 @@ async def get_library_agents_by_ids(
         where={"id": {"in": unique_ids}, "userId": user_id, "isDeleted": False},
         include=library_agent_include(user_id),
     )
+    places = {(row.organizationId, row.teamId) for row in rows}
+    open_places = await places_open_to(user_id, places, "view")
+    rows = [row for row in rows if (row.organizationId, row.teamId) in open_places]
     limit = asyncio.Semaphore(_DETAIL_LOAD_CONCURRENCY)
     schedule_info, execution_counts, details, deletable = await asyncio.gather(
         _fetch_schedule_info(user_id, exact_scope=True),
