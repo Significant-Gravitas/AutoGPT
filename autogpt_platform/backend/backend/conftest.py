@@ -92,8 +92,6 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     full one stopped the whole process for one to two seconds there, and failed
     whichever test it fell in if that one had a shorter time limit. A test that
     calls ``gc.unfreeze()`` brings that back for every test after it."""
-    if session.config.getoption("collectonly"):
-        return
     # First, or garbage would be kept as well.
     gc.collect()
     gc.freeze()
