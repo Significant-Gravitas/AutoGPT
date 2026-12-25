@@ -84,8 +84,8 @@ def provenance(call: str, earlier: list[str], user_words: list[str]) -> list[str
 
 def least_tier(subject: Subject | None) -> Tier:
     """The least a call reaches, by what its block declares, or the worst block of
-    its workflow. Nothing for an MCP tool: one that nobody has mapped counts as
-    external without anyone having declared it."""
+    its workflow. Nothing for any other call: a browser tool is external whatever it
+    clicks, and an MCP tool that nobody has mapped is without anyone having said so."""
     if subject is None or not subject.key.startswith(("block:", "workflow:")):
         return "contained"
     return _LEAST_TIER.get(subject.effect, "contained")
