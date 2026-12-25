@@ -24,6 +24,7 @@ from backend.integrations.claude_code_relay import (
     RELAY_UNREACHABLE,
     RelayUnreachableError,
 )
+from backend.integrations.credential_scope import TeamExpertActor, acting_as
 from backend.integrations.credentials_store import (
     anthropic_credentials,
     e2b_credentials,
@@ -66,9 +67,15 @@ def relay():
     [(True, False), (False, True)],
     ids=["disposed", "kept-on-platform-key"],
 )
+@pytest.mark.parametrize("whose", ["another user's", "the user's own"])
 async def test_resuming_another_users_sandbox_is_refused(
-    dispose_sandbox, pause_when_kept
+    dispose_sandbox, pause_when_kept, whose
 ):
+    """The user's own too, for an expert their team owns."""
+    own = whose == "the user's own"
+    actor = TeamExpertActor(
+        expert_id="ada", organization_id="org", team_id="team", user_id="user-b"
+    )
     block = ClaudeCodeBlock()
     theirs = AsyncMock()
     theirs.get_info = AsyncMock(
@@ -79,12 +86,13 @@ async def test_resuming_another_users_sandbox_is_refused(
                 "autogpt_kind": "claude_code",
                 "autogpt_source": "block",
                 "autogpt_env": "dev",
-                "autogpt_user": "user-a",
+                "autogpt_user": "user-b" if own else "user-a",
             }
         )
     )
     hold = AsyncMock()
     with (
+        acting_as(actor if own else None),
         patch("backend.blocks.claude_code.BaseAsyncSandbox") as cls,
         patch("backend.blocks.claude_code.hold_sandbox", hold),
         patch("backend.util.e2b_network.AsyncSandbox") as by_id,
