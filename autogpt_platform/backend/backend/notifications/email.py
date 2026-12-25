@@ -50,6 +50,11 @@ POSTMARK_TIMEOUT_SECONDS = 30
 # A sign-up waits on this lookup, so it gives up long before a send would.
 SUPPRESSION_LOOKUP_TIMEOUT_SECONDS = 2
 
+# Postmark error codes that will never succeed on retry: 300 is a malformed
+# request (bad address), 406 an inactive recipient (hard bounce, spam
+# complaint or suppression).
+PERMANENT_POSTMARK_ERROR_CODES = frozenset({300, 406})
+
 # Postmark tag for Better Auth's emails, which are not notifications.
 AUTH_EMAIL_TAG = "auth"
 # Postmark tag for SendEmailToMeBlock's emails to the account owner.
@@ -246,7 +251,8 @@ class EmailSender:
         """Post one notification to Postmark. Raises when it can't be sent, so no
         caller reports a message that never went. Over httpx rather than
         postmarker's blocking client: a delivery cancelled mid-send (its
-        access revoked) stops the request too.
+        access revoked) stops the request too. A refusal raises postmarker's
+        ``ClientError`` all the same, with Postmark's error code.
 
         An install without Postmark skips it: production refuses to start
         without one (``__init__``), and every other install runs without email."""
@@ -286,6 +292,12 @@ class EmailSender:
             },
             json=payload,
         )
+        if response.is_client_error and (code := _postmark_error_code(response)):
+            # Postmark's message names the address; keep it out of our logs.
+            raise ClientError(
+                f"Postmark refused the notification email (error {code})",
+                error_code=code,
+            )
         response.raise_for_status()
         result = response.json()
         if result.get("ErrorCode") != 0:
@@ -295,6 +307,19 @@ class EmailSender:
         if self._http_client is not None:
             await self._http_client.aclose()
             self._http_client = None
+
+
+def is_permanent_refusal(error: ClientError) -> bool:
+    return error.error_code in PERMANENT_POSTMARK_ERROR_CODES
+
+
+def _postmark_error_code(response: httpx.Response) -> int | None:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    code = body.get("ErrorCode") if isinstance(body, dict) else None
+    return code if isinstance(code, int) else None
 
 
 def _is_hosted_production() -> bool:
