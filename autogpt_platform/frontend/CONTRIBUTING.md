@@ -308,12 +308,12 @@ Most of the time you can rely on auto-import by typing the endpoint or operation
 
 **Examples of hook naming patterns:**
 
-- `GET /api/v1/notifications` → `useGetV1GetNotificationPreferences`
-- `POST /api/v2/store/agents` → `usePostV2CreateStoreAgent`
-- `DELETE /api/v2/store/submissions/{id}` → `useDeleteV2DeleteStoreSubmission`
-- `GET /api/v2/library/agents` → `useGetV2ListLibraryAgents`
+- `GET /api/auth/user/preferences` → `useGetV1GetNotificationPreferences`
+- `POST /api/store/submissions` → `usePostV2CreateStoreSubmission`
+- `DELETE /api/store/submissions/{submission_id}` → `useDeleteV2DeleteStoreSubmission`
+- `GET /api/library/agents` → `useGetV2ListLibraryAgents`, plus `useGetV2ListLibraryAgentsInfinite` because `orval.config.ts` turns on `useInfinite` for it
 
-**Pattern**: `use{Method}{Version}{OperationName}`
+**Pattern**: `use{Method}{Version}{OperationName}`. The version comes from the operation ID (`getV2List library agents`), not the path: routes have no `/v1` or `/v2` prefix.
 
 You can also explore the generated hooks by browsing `src/app/api/__generated__/endpoints/` which is organized by API tags (e.g., `auth`, `store`, `library`).
 
