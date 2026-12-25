@@ -11,12 +11,13 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 import pytest_asyncio
-from prisma.enums import OwnerType, SubmissionStatus
+from prisma.enums import AgentExecutionStatus, OwnerType, SubmissionStatus
 from pydantic import BaseModel
 from pytest_mock import MockerFixture
 
 from backend.api.external.v2 import graphs as v2_graphs
 from backend.api.external.v2.tenancy import TenantContext
+from backend.api.features.graph_executions.review import service as review_service
 from backend.api.features.library import db as library_db
 from backend.api.request_path.conftest import Account, Accounts
 from backend.blocks.io import AgentInputBlock
@@ -30,7 +31,7 @@ from backend.data.execution import GraphExecutionEntry
 from backend.data.org_credit import OrgCreditModel
 from backend.data.profile import ensure_profile
 from backend.executor import utils as execution_utils
-from backend.util.json import loads
+from backend.util.json import SafeJson, loads
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -178,6 +179,46 @@ async def test_a_run_asks_as_the_person_saved_it(
     await save(scene.ann, False)
     await save(scene.ben, True)
     assert await runs_ask() == (True, False)
+
+
+@pytest.mark.parametrize("asks", [True, False])
+async def test_a_run_that_goes_on_after_a_review_asks_as_the_teams_entry_says(
+    api: httpx.AsyncClient, scene: Scene, queue: AsyncMock, asks: bool
+) -> None:
+    """Ben, who runs it, has only that one."""
+    made = await _anns_too(scene)
+    started = await api.post(
+        f"/api/graphs/{made.graph_id}/execute/1",
+        json={"inputs": {}, "credentials_inputs": {}},
+        headers=scene.headers(scene.ben),
+    )
+    assert started.status_code == 200, started.text
+    run = started.json()["id"]
+    await prisma.agentgraphexecution.update(
+        where={"id": run}, data={"executionStatus": AgentExecutionStatus.REVIEW}
+    )
+    await prisma.libraryagent.update(
+        where={"id": made.teams},
+        data={"settings": SafeJson({"human_in_the_loop_safe_mode": asks})},
+    )
+    queue.reset_mock()
+    place = (scene.org_id, scene.team_id)
+
+    # As the last answer to its reviews does.
+    await review_service._resume(
+        scene.ben.user_id,
+        run,
+        made.graph_id,
+        1,
+        run_scope=place,
+        organization_id=scene.org_id,
+        team_id=scene.team_id,
+    )
+
+    message = queue.await_args.kwargs["message"]
+    entry = GraphExecutionEntry.model_validate_json(message)
+    assert entry.graph_exec_id == run
+    assert entry.execution_context.human_in_the_loop_safe_mode is asks
 
 
 async def test_a_save_moves_the_entry_of_the_workflows_owner(scene: Scene) -> None:
