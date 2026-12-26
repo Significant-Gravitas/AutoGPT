@@ -677,9 +677,9 @@ def highlights(body: str) -> list[str]:
     for wanted in ("highlights", "in this release"):
         titles, reading = [], False
         for line in body.splitlines():
-            if re.match(r"##\s", line):
+            if re.match(r"##\s", line) or line.strip() == "---":
                 reading = wanted in line.lower()
-            elif re.match(r"[#*\s]*work in progress", line, re.IGNORECASE):
+            elif re.match(r"[-#*\s]*work in progress", line, re.IGNORECASE):
                 reading = False
             elif reading and (lead := LEAD_RE.match(line)):
                 title = textwrap.shorten(
@@ -1366,6 +1366,8 @@ def inert(text: str) -> str:
     """One clean line with Discord's Markdown switched off, so that a release's
     notes can't open a heading, a list, a link or bold text in the digest."""
     text = re.sub(r"([\\*_~|\[\]])", r"\\\1", text)
+    # Discord links a bare address too, unless a zero-width space parts it.
+    text = text.replace("://", ":\u200b//")
     # What opens a heading or a list, only at the start of a line.
     text = re.sub(r"^([#+-])", r"\\\1", text)
     return re.sub(r"^(\d+)(?=\.\s)", r"\1\\", text)
@@ -1558,8 +1560,11 @@ def messages(lines: list[str]) -> list[str]:
     fits in one with room to spare."""
     posts = [""]
     for line in lines:
-        # Half the cap in characters fits even if each one counts as two.
-        for part in textwrap.wrap(line, MESSAGE_BUDGET // 2, break_on_hyphens=False):
+        parts = [line]
+        if utf16_len(line) > MESSAGE_BUDGET:
+            # Half the cap in characters fits even if each one counts as two.
+            parts = textwrap.wrap(line, MESSAGE_BUDGET // 2, break_on_hyphens=False)
+        for part in parts:
             longer = f"{posts[-1]}\n{part}".strip("\n")
             if utf16_len(longer) <= MESSAGE_BUDGET:
                 posts[-1] = longer

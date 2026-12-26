@@ -1197,12 +1197,25 @@ class TestHighlights(unittest.TestCase):
         )
         self.assertEqual(rr.highlights("## 🔥 What's New?\n- **#1** - x\n"), [])
 
+    def test_it_stops_at_work_in_progress_and_at_a_rule(self):
+        for stop in (
+            "Work in progress:",
+            "### Work in progress",
+            "**Work in progress**",
+            "- **Work in progress:** x",
+            "* **Work in progress** x",
+            "---",
+        ):
+            with self.subTest(stop=stop):
+                notes = f"## Highlights\n- **One.** x\n{stop}\n- **Two.** x\n"
+                self.assertEqual(rr.highlights(notes), ["One"])
+
     def test_a_title_is_one_plain_line(self):
         for line, title in {
             "* **Ends with a colon:** x": "Ends with a colon",
             "  - **Nested, and `code`** x": "Nested, and code",
             "- **`GET /graphs/{graph_id}/runs/{run_id}` works.**": "GET /graphs/{graph\\_id}/runs/{run\\_id} works",
-            "- **[API](https://x.example) is new**": "\\[API\\](https://x.example) is new",
+            "- **[API](https://x.example) is new**": "\\[API\\](https:\u200b//x.example) is new",
             "- **A title that goes on and on, as few of them ever do, is cut at the end of a whole word**": "A title that goes on and on, as few of them ever do, is cut at the end of a …",
         }.items():
             with self.subTest(line=line):
@@ -2370,6 +2383,7 @@ class TestDigest(unittest.TestCase):
                 flag(12, "quiet-flag", group(100), active=False, name="Quiet"),
                 flag(13, "flip-flag", group(100), active=False, name="Flip"),
                 flag(14, "value-flag", filters={**EVERYONE, "payloads": {"true": "1"}}),
+                flag(15, "hidden-flag", filters=BETA, evaluation_runtime="client"),
             ],
             activity=[
                 entry("r9", 10, "2026-12-10T10:00:30Z", ("active", False, True)),
@@ -2389,12 +2403,19 @@ class TestDigest(unittest.TestCase):
                 # Given a value, it is config from then on: nobody gains or
                 # loses a feature.
                 entry("r14", 14, "2026-12-04T08:00:00Z", ("filters", EVERYONE, None)),
+                entry(
+                    "r15",
+                    15,
+                    "2026-12-04T07:00:00Z",
+                    ("evaluation_runtime", "all", "client"),
+                ),
             ],
         )
 
         facts = digest_facts([])
         facts["window_end"] = "2026-12-10T09:59:00Z"
-        facts["declared"] += ["late-flag", "quiet-flag", "flip-flag", "value-flag"]
+        facts["declared"] += ["late-flag", "quiet-flag", "flip-flag"]
+        facts["declared"] += ["value-flag", "hidden-flag"]
 
         code, _ = self.report(facts, services)
         text = "\n".join(services.texts)
@@ -2411,6 +2432,7 @@ class TestDigest(unittest.TestCase):
             "- `edit-flag`: off → **everyone**\n"
             "- `quiet-flag`: new → **off**\n"
             "- `flip-flag`: new → everyone → **off**\n"
+            "- `hidden-flag`: beta → **unknown**\n"
             "- can't tell: `renamed-flag`",
         )
 
@@ -2570,11 +2592,11 @@ class TestMessages(unittest.TestCase):
             self.assertLessEqual(len(post.encode("utf-16-le")) // 2, rr.MESSAGE_BUDGET)
 
     def test_a_text_that_fits_is_one_message(self):
-        lines = ["a" * 900, "b" * 900, "c" * (rr.MESSAGE_BUDGET - 1802)]
+        lines = ["a" * 1200, "b" * (rr.MESSAGE_BUDGET - 1201)]
 
         self.assertEqual(rr.messages(lines), ["\n".join(lines)])
-        lines[2] += "c"
-        self.assertEqual(rr.messages(lines), ["\n".join(lines[:2]), lines[2]])
+        lines[1] += "b"
+        self.assertEqual(rr.messages(lines), lines)
 
     def test_a_longer_one_is_cut_at_line_ends(self):
         lines = [f"- flag-{n} {'é' * (n % 90)} 😀 {'x' * (n % 7)}" for n in range(200)]
@@ -2583,7 +2605,7 @@ class TestMessages(unittest.TestCase):
 
         self.assertGreater(len(posts), 1)
         self.assert_under_the_cap(posts)
-        self.assertEqual("\n".join(posts), "\n".join(line.rstrip() for line in lines))
+        self.assertEqual("\n".join(posts), "\n".join(lines))
 
     def test_a_line_over_the_cap_is_cut_between_flags(self):
         keys = [f"`some-long-flag-name-{n}`" for n in range(150)]
@@ -2602,8 +2624,10 @@ class TestMessages(unittest.TestCase):
         )
         for text, shown in {
             "**bold** _it_ ~~no~~ ||hidden||": "\\*\\*bold\\*\\* \\_it\\_ \\~\\~no\\~\\~ \\|\\|hidden\\|\\|",
-            "[our site](https://x.example)": "\\[our site\\](https://x.example)",
-            "a\\[b](https://x.example)": "a\\\\\\[b\\](https://x.example)",
+            "[our site](https://x.example)": "\\[our site\\](https:\u200b//x.example)",
+            "a\\[b](https://x.example)": "a\\\\\\[b\\](https:\u200b//x.example)",
+            # Discord links a bare address as well, unless something parts it.
+            "see http://x.example/a_b": "see http:\u200b//x.example/a\\_b",
             "# not a heading": "\\# not a heading",
             "1. not a list": "1\\. not a list",
             "2.5 times, 3. no": "2.5 times, 3. no",
