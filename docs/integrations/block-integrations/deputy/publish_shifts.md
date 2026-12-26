@@ -35,7 +35,7 @@ Deputy publishes in the background, so the block looks again for up to about 15 
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
 | published_ids | Shifts this run published, confirmed in Deputy | List[int] |
-| unconfirmed_ids | Shifts Deputy accepted but had not finished publishing. Check Deputy before publishing them again | List[int] |
+| unconfirmed_ids | Shifts Deputy did not refuse but does not show as published yet. Check Deputy before publishing them again | List[int] |
 | already_published_ids | Shifts left alone because staff could already see them | List[int] |
 
 ### Possible use case

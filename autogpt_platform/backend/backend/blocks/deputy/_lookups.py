@@ -144,11 +144,16 @@ async def find_area(api: DeputyAPI, area: str, location: str) -> tuple[Area, Loc
 
 async def find_employee(api: DeputyAPI, wanted: str) -> Employee:
     wanted = wanted.strip()
-    by_id = wanted.isdecimal()
-    where: Clause = (
-        ("Id", "eq", int(wanted)) if by_id else ("DisplayName", "contains", wanted)
-    )
+    where: Clause = ("DisplayName", "contains", wanted)
+    if wanted.isdecimal():
+        where = ("Id", "eq", int(wanted))
+        wanted = str(int(wanted))
     people = await read_page(lambda start: query_employees(api, [where], start))
+    if people.next_offset is not None:
+        raise ValueError(
+            f"Deputy has more people matching {wanted!r} than one run can look "
+            "through. Give the employee's ID instead."
+        )
     return _pick(people.rows, wanted, "employee")
 
 

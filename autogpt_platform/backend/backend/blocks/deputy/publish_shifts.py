@@ -80,8 +80,8 @@ class DeputyPublishShiftsBlock(Block):
         )
         unconfirmed_ids: list[int] = SchemaField(
             description=(
-                "Shifts Deputy accepted but had not finished publishing. Check "
-                "Deputy before publishing them again"
+                "Shifts Deputy did not refuse but does not show as published "
+                "yet. Check Deputy before publishing them again"
             )
         )
         already_published_ids: list[int] = SchemaField(

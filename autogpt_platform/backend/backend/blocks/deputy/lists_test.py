@@ -201,8 +201,19 @@ async def test_a_person_is_found_by_exact_name(deputy):
     assert deputy.searched(SHIFTS)[2:] == [("Employee", "eq", 2)]
 
 
-async def test_a_person_is_found_by_id(deputy):
-    await list_shifts(employee=" 2 ")
+async def test_too_many_people_with_a_name_asks_for_the_id(deputy):
+    """The one meant, or a second one, could be among those not read."""
+    deputy.on(EMPLOYEES, [{**LINDA, "Id": n} for n in range(1, MAX_RECORDS + 1)])
+
+    with pytest.raises(BlockError, match="employee's ID"):
+        await list_shifts(employee="Linda Park")
+
+    assert deputy.sent(SHIFTS) == []
+
+
+@pytest.mark.parametrize("wanted", [" 2 ", "02"])
+async def test_a_person_is_found_by_id(deputy, wanted):
+    await list_shifts(employee=wanted)
 
     assert deputy.searched(EMPLOYEES) == [("Id", "eq", 2)]
     assert deputy.searched(SHIFTS)[2:] == [("Employee", "eq", 2)]
