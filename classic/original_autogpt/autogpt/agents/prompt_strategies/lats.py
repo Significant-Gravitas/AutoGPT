@@ -495,9 +495,11 @@ class LATSPromptStrategy(BaseMultiStepPromptStrategy):
 
         # Simple reward based on success/failure
         output = str(result)
-        if result.status != "success":
+        results = [r for _, r in proposal.match_results(result)]
+        failures = dict.fromkeys(str(r) for r in results if r.status != "success")
+        if failures:
             reward = 0.0
-            self.current_node.reflection = output
+            self.current_node.reflection = "\n".join(failures)
         else:
             reward = 0.5  # Base reward for successful execution
             if "success" in output.lower() or "completed" in output.lower():

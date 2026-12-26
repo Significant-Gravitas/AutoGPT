@@ -661,18 +661,23 @@ class FailureAnalyzer:
             )
             return
 
-        if step_num < 1 or step_num > len(test.steps):
+        # There are several if the model called several commands at once
+        steps = [step for step in test.steps if step.step_num == step_num]
+        if not steps:
+            last_step = test.steps[-1].step_num if test.steps else 0
             self._print(
-                f"[red]Step {step_num} out of range (1-{len(test.steps)})[/red]"
+                f"[red]Step {step_num} out of range (1-{last_step})[/red]"
                 if RICH_AVAILABLE
-                else f"Step {step_num} out of range (1-{len(test.steps)})"
+                else f"Step {step_num} out of range (1-{last_step})"
             )
             return
 
-        step = test.steps[step_num - 1]
+        for step in steps:
+            self._print_step(step)
 
+    def _print_step(self, step: StepInfo) -> None:
         if RICH_AVAILABLE:
-            self.console.print(Panel(f"[bold]Step {step_num} Details[/bold]"))
+            self.console.print(Panel(f"[bold]Step {step.step_num} Details[/bold]"))
             self.console.print(f"[cyan]Tool:[/cyan] {step.tool_name}")
             self.console.print(
                 f"[cyan]Arguments:[/cyan] {json.dumps(step.tool_args, indent=2)}"
@@ -691,7 +696,7 @@ class FailureAnalyzer:
                 f"\n[cyan]Cumulative Cost:[/cyan] ${step.cumulative_cost:.4f}"
             )
         else:
-            print(f"\n=== Step {step_num} Details ===")
+            print(f"\n=== Step {step.step_num} Details ===")
             print(f"Tool: {step.tool_name}")
             print(f"Arguments: {json.dumps(step.tool_args, indent=2)}")
             if step.thoughts:
