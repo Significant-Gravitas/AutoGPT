@@ -72,6 +72,7 @@ describe("trial billing", () => {
       await screen.findByRole("button", { name: /start 7-day trial/i }),
     ).toBeDefined();
     expect(screen.getByText(/card required/i)).toBeDefined();
+    expect(screen.queryByText(/prepaid/i)).toBeNull();
     expect(screen.getByText(/\$20\.00.*month/i)).toBeDefined();
     expect(
       screen.queryByText(/onboarding credits|one-time onboarding/i),

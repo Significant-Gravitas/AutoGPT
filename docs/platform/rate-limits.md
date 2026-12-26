@@ -213,6 +213,8 @@ Loading your plan, previewing a plan change, and every request about a free tria
 
 AutoGPT Cloud may limit how many free trials run at the same time. When every place is taken, the trial isn't offered, and starting one is refused with `409 Conflict` and "The trial is full right now. Please check back later."
 
+Opening the card page keeps a place for you for 30 minutes. If a prepaid card is refused there, your place is kept for another 30 minutes while you try a different card.
+
 ## Onboarding
 
 ### Personalizing your account
