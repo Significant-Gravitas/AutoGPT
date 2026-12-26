@@ -13,7 +13,7 @@
 * [Templates](templates.md)
 * [Credits & Billing](credits-and-billing.md)
 * [Rate Limits](rate-limits.md)
-* [Integrations & Credentials](integrations-and-credentials.md)
+* [Connect Your Apps](integrations-and-credentials.md)
 * [Data Flow & Execution](data-flow-and-execution.md)
 * [Sharing & Exporting Agents](sharing-and-exporting.md)
 
