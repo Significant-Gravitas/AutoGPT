@@ -55,20 +55,29 @@ def test_generated_secrets_pass():
     check_secrets(_settings(_fresh_key()))
 
 
-def test_missing_encryption_key_is_refused_with_bootstrap_hint():
-    with pytest.raises(ValueError, match="make init-env"):
-        check_secrets(_settings(""))
-
-
-def test_blank_unsubscribe_key_only_warns(caplog):
-    check_secrets(_settings(_fresh_key(), ""))
-    assert "UNSUBSCRIBE_SECRET_KEY" in caplog.text
+@pytest.mark.parametrize(
+    "name, build_settings",
+    [
+        ("ENCRYPTION_KEY", lambda: _settings("")),
+        ("UNSUBSCRIBE_SECRET_KEY", lambda: _settings(_fresh_key(), "")),
+    ],
+)
+def test_missing_key_is_refused_with_bootstrap_hint(name, build_settings):
+    with pytest.raises(
+        ValueError, match=f"{name} is not set.*`{name}=`.*make init-env"
+    ):
+        check_secrets(build_settings())
 
 
 @pytest.mark.parametrize(
     "name, build_settings",
     [
         ("ENCRYPTION_KEY", lambda value: _settings(value)),
+        pytest.param(
+            "ENCRYPTION_KEY",
+            lambda value: _settings(value, ""),
+            id="retired-encryption-with-blank-unsubscribe",
+        ),
         ("UNSUBSCRIBE_SECRET_KEY", lambda value: _settings(_fresh_key(), value)),
     ],
 )
@@ -346,14 +355,21 @@ def test_compose_redis_without_a_password_warns(caplog, host, warns):
     assert ("Redis cluster has no password" in caplog.text) is warns
 
 
-def test_encryption_key_errors_point_at_the_upgrade_path(monkeypatch):
+@pytest.mark.parametrize(
+    "name, build_settings",
+    [
+        ("ENCRYPTION_KEY", lambda value: _settings(value)),
+        ("UNSUBSCRIBE_SECRET_KEY", lambda value: _settings(_fresh_key(), value)),
+    ],
+)
+def test_key_errors_point_at_the_upgrade_path(monkeypatch, name, build_settings):
     published = "pretend-this-was-shipped-in-env-default"
     monkeypatch.setitem(
         secrets_guard._RETIRED_DIGESTS,
-        "ENCRYPTION_KEY",
+        name,
         {hashlib.sha256(published.encode()).hexdigest()},
     )
 
-    for encryption_key in ("", published):
+    for value in ("", published):
         with pytest.raises(ValueError, match="Upgrading: secrets are generated"):
-            check_secrets(_settings(encryption_key))
+            check_secrets(build_settings(value))
