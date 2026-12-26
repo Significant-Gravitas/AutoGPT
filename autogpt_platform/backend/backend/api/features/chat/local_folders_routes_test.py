@@ -234,7 +234,7 @@ async def test_single_folder_chat_is_unchanged_and_reads_as_a_list_of_one(
     session = await world.create()
 
     assert session.metadata.local_folders == []
-    public = PublicChatSessionMetadata.from_internal(session.metadata)
+    public = PublicChatSessionMetadata.from_internal(session.metadata, for_creator=True)
     assert public.execution_target.kind == "local"
     assert [f.folder_id for f in public.execution_target.folders] == ["f0"]
     assert public.execution_target.allowed_root == "/work/one"
@@ -244,7 +244,7 @@ async def test_single_folder_chat_is_unchanged_and_reads_as_a_list_of_one(
 async def test_public_view_never_carries_a_grant(world: _World):
     session = await world.create("dir-2")
 
-    public = PublicChatSessionMetadata.from_internal(session.metadata)
+    public = PublicChatSessionMetadata.from_internal(session.metadata, for_creator=True)
 
     assert "grant" not in public.model_dump_json()
     assert [f.allowed_root for f in public.execution_target.folders] == [

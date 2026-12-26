@@ -1577,7 +1577,9 @@ async def create_session(
         id=session.session_id,
         created_at=session.started_at.isoformat(),
         user_id=session.user_id,
-        metadata=PublicChatSessionMetadata.from_internal(session.metadata),
+        metadata=PublicChatSessionMetadata.from_internal(
+            session.metadata, for_creator=True
+        ),
         expert_id=session.expert_id,
         organization_id=session.organization_id,
         team_id=session.team_id,
@@ -2391,7 +2393,9 @@ async def get_session(
         oldest_sequence=page.oldest_sequence,
         total_prompt_tokens=total_prompt,
         total_completion_tokens=total_completion,
-        metadata=PublicChatSessionMetadata.from_internal(page.session.metadata),
+        metadata=PublicChatSessionMetadata.from_internal(
+            page.session.metadata, for_creator=page.session.user_id == user_id
+        ),
         expert_id=page.session.expert_id,
         organization_id=page.session.organization_id,
         team_id=page.session.team_id,
