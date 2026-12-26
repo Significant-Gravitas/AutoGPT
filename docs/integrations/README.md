@@ -671,6 +671,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Github Read Pull Request](block-integrations/github/pull_requests.md#github-read-pull-request) | This block reads the body, title, user, changes, and full raw object of a specified GitHub pull request |
 | [Github Release Trigger](block-integrations/github/triggers.md#github-release-trigger) | This block triggers on GitHub release events |
 | [Github Remove Label](block-integrations/github/issues.md#github-remove-label) | A block that removes a label from a GitHub issue or pull request |
+| [Github Reply To Comment](block-integrations/github/issues.md#github-reply-to-comment) | Replies to an existing GitHub comment |
 | [Github Resolve Review Discussion](block-integrations/github/reviews.md#github-resolve-review-discussion) | This block resolves or unresolves a review discussion thread on a GitHub pull request |
 | [Github Search Code](block-integrations/github/repo_files.md#github-search-code) | This block searches for code in GitHub repositories |
 | [Github Star Repository](block-integrations/github/repo.md#github-star-repository) | This block stars a GitHub repository |
