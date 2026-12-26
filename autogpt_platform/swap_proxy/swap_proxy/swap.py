@@ -102,6 +102,11 @@ class Credential:
     *swap_anywhere* lets the value go outside the ``Authorization`` header
     (see the module docstring for why that is off); it arrives with the
     binding table (SECRT-2616), and nothing sets it yet.
+
+    *scrub_only* are values that never go into a request and are still removed
+    from responses: of a connection that no longer yields a token, but that an
+    earlier request may have carried.  *incomplete*: there may be more of those
+    that the backend can't read now, so no response can be vouched for.
     """
 
     name: str
@@ -112,6 +117,8 @@ class Credential:
     cookie: bool = False
     no_scrub: frozenset[str] = frozenset()
     swap_anywhere: bool = False
+    scrub_only: Mapping[str, str] = field(default_factory=dict)
+    incomplete: bool = False
 
     def __repr__(self) -> str:  # a value must not reach a log through repr
         return f"Credential(name={self.name!r}, entries={sorted(self.values)})"
@@ -442,7 +449,10 @@ def scrub_replacements(
     """
     triples: list[tuple[str, str, bool]] = []
     for credential in credentials:
-        for entry, value in credential.values.items():
+        for entry, value in [
+            *credential.values.items(),
+            *credential.scrub_only.items(),
+        ]:
             suffix = "" if entry == DEFAULT_ENTRY else f":{entry}"
             placeholder = f"hsurr:{credential.name}{suffix}"
             if entry == TOTP_ENTRY:

@@ -1340,6 +1340,41 @@ async def test_a_swap_asks_as_often_for_two_connections_as_for_one(
     assert await swapped() == {both[1]}
 
 
+async def test_a_teams_login_that_cant_be_refreshed_is_named_beside_its_key(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The box may have used it before; no person's own is named with it."""
+    login = await _teams_login(scene)
+    await _grant(scene, login.id, scene.github)
+    own = await _own_ids(scene.member, scene.org_id)
+    record = {
+        "owner": f"expert:{scene.expert_id}",
+        "user_id": scene.member.user_id,
+        "organization_id": scene.org_id,
+        "swaps": True,
+        "sandbox_id": "sb-1",
+    }
+    given = {login.id, scene.github, *own}
+    for name, answer in (("credential_record", record), ("granted_to_box", given)):
+        monkeypatch.setattr(swap_credentials, name, AsyncMock(return_value=answer))
+    due = MagicMock(
+        needs_refresh=MagicMock(return_value=True),
+        refresh_tokens=AsyncMock(side_effect=ConnectionError()),
+    )
+    monkeypatch.setattr(
+        creds_manager, "_get_provider_oauth_handler", AsyncMock(return_value=due)
+    )
+
+    found = await swap_credentials.resolve_swap_credential(
+        scene.member.user_id, "github", "api.github.com", BOX
+    )
+
+    assert found is not None
+    assert found.values == {scene.github: "SECRET-TEAM"}
+    assert found.scrub_only == {login.id: login.access_token.get_secret_value()}
+    assert not found.incomplete
+
+
 # ------------------------------------------------------------ what people read
 
 

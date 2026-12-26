@@ -132,9 +132,18 @@ class BackendCredentialSource:
                     name=str(data["name"]),
                     values={str(k): str(v) for k, v in data["values"].items()},
                     allowed_hosts=tuple(str(h) for h in data["allowed_hosts"]),
+                    # Neither is sent by a backend older than the proxy.
+                    scrub_only={
+                        str(k): str(v) for k, v in data.get("scrub_only", {}).items()
+                    },
+                    incomplete=bool(data.get("incomplete", False)),
                 )
             except (KeyError, AttributeError, TypeError):
                 raise SourceUnavailable("malformed credential") from None
+        if credential is not None and credential.incomplete:
+            # As short-lived as an answer that didn't come: the next request
+            # asks again.
+            return credential
         if len(self._credentials) >= _CACHE_MAX:
             self._credentials.clear()
         self._credentials[key] = (now + _CREDENTIAL_TTL, credential)

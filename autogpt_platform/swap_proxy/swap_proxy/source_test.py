@@ -179,6 +179,15 @@ async def test_the_cache_expires(monkeypatch):
         httpx.Response(404, json={"type": "NoLiveBox"}),  # a stale or foreign box
         httpx.Response(200, content=b"not json"),
         httpx.Response(200, json={"name": "github"}),  # no values
+        httpx.Response(
+            200,
+            json={
+                "name": "github",
+                "values": {},
+                "allowed_hosts": [],
+                "scrub_only": None,
+            },
+        ),
     ],
 )
 async def test_anything_but_a_clean_answer_is_unavailable_and_not_cached(response):
@@ -186,6 +195,48 @@ async def test_anything_but_a_clean_answer_is_unavailable_and_not_cached(respons
     for _ in range(2):
         with pytest.raises(SourceUnavailable):
             await source.resolve("user-a", "github", "api.github.com", "box-1")
+    assert len(calls) == 2
+
+
+def _answers(*answers: dict):
+    left = list(answers)
+    return _backend(lambda path, body: httpx.Response(200, json=left.pop(0)))
+
+
+def _answer(**more) -> dict:
+    # As ``backend/backend/copilot/swap_service_test.py`` has it.
+    return {
+        "name": "github",
+        "values": {"cred-a": "ghp_a"},
+        "allowed_hosts": ["github.com"],
+        **more,
+    }
+
+
+async def test_what_is_only_to_be_scrubbed_comes_apart_from_what_is_swapped():
+    source, _ = _answers(
+        _answer(scrub_only={"cred-b": "ghp_b"}, incomplete=False), _answer()
+    )
+    credential = await source.resolve("user-a", "github", "github.com", "box-1")
+    assert credential is not None
+    assert credential.values == {"cred-a": "ghp_a"}
+    assert (credential.scrub_only, credential.incomplete) == (
+        {"cred-b": "ghp_b"},
+        False,
+    )
+    # An older backend sends neither.
+    credential = await source.resolve("user-a", "github", "github.com", "box-2")
+    assert credential is not None
+    assert (credential.scrub_only, credential.incomplete) == ({}, False)
+
+
+async def test_an_incomplete_answer_is_used_and_not_cached():
+    source, calls = _answers(_answer(incomplete=True), _answer(), _answer())
+    found = [
+        await source.resolve("user-a", "github", "github.com", "box-1")
+        for _ in range(3)
+    ]
+    assert [c.incomplete for c in found if c] == [True, False, False]
     assert len(calls) == 2
 
 

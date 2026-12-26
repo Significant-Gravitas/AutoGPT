@@ -337,6 +337,34 @@ async def get_provider_token(
     return found.token if found else None
 
 
+async def stored_tokens(
+    user_id: str, provider: str, credential_ids: Collection[str]
+) -> dict[str, str]:
+    """Credential id to token as last saved, for those of *credential_ids* still
+    stored: also one that is expired, or that can't be refreshed. To recognise a
+    token where it shows up, never to hand it out as one to use
+    (``get_provider_token``).
+
+    Raises:
+        ProviderTokenUnavailable: they can't be read.
+    """
+    try:
+        stored = await turn_connections(_manager).store.get_creds_by_provider(
+            user_id, provider
+        )
+    except Exception as e:
+        raise ProviderTokenUnavailable(provider) from e
+    tokens: dict[str, str] = {}
+    for creds in stored:
+        if creds.id not in credential_ids:
+            continue
+        if creds.type == "oauth2":
+            tokens[creds.id] = creds.access_token.get_secret_value()
+        elif creds.type == "api_key":
+            tokens[creds.id] = creds.api_key.get_secret_value()
+    return tokens
+
+
 class _FoundToken(NamedTuple):
     token: str
     credential_id: str

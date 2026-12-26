@@ -57,9 +57,12 @@ first, for any body not known to fit:
 The audit records a swap only for bytes that have not left yet.
 
 What is scrubbed is the owner's current values for the host plus those
-swapped into the flow itself.  When the backend cannot say what the owner's
-values are, a text response is refused and a server websocket message is
-dropped, for an owner who gets swaps: an empty answer is not an empty set.
+swapped into the flow itself, and the last saved value of a connection that
+yields no token any more: it no longer goes into a request, but an earlier one
+may have carried it.  When the backend cannot say what the owner's values are,
+or knows only some of them, a text response is refused and a server websocket
+message is dropped, for an owner who gets swaps: an empty answer is not an
+empty set.
 
 A value is swapped only into a request that is provably going to the bound
 host: the scheme is https, mitmproxy has verified the upstream certificate
@@ -201,9 +204,15 @@ class _Lookup:
 
     @property
     def unavailable(self) -> bool:
-        """The backend could not say, for some name or all of them: what the
-        owner has for this host is unknown, which is not the same as nothing."""
-        return self.blanket == _UNAVAILABLE or _UNAVAILABLE in self.refused.values()
+        """The backend could not say, for some name or all of them, or not for
+        every connection of one: what the owner has for this host is unknown,
+        which is not the same as nothing.  What it did say can still be swapped
+        in."""
+        return (
+            self.blanket == _UNAVAILABLE
+            or _UNAVAILABLE in self.refused.values()
+            or any(c.incomplete for c in self.credentials.values())
+        )
 
     def refusals(self, names: set[str]) -> list[SwapEvent]:
         return [

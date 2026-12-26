@@ -28,6 +28,7 @@ from backend.copilot.integration_creds import (
     expert_allowed_ids,
     get_provider_token,
     granted_to_box,
+    stored_tokens,
 )
 from backend.copilot.providers import SUPPORTED_PROVIDERS, ProviderEntry
 from backend.integrations.credential_scope import acting_only_as, credential_scope
@@ -44,11 +45,17 @@ from backend.util.exceptions import NotFoundError
 
 class SwapCredential(BaseModel):
     """One credential as the proxy swaps it: entry name to value, and the
-    only hosts it may be sent to."""
+    only hosts it may be sent to.
+
+    *scrub_only* are values it never swaps in, only removes from what a host
+    sends back.  *incomplete*: there may be more of those that can't be read
+    now, so the proxy refuses what it would otherwise have scrubbed."""
 
     name: str
     values: dict[str, str]
     allowed_hosts: list[str]
+    scrub_only: dict[str, str] = {}
+    incomplete: bool = False
 
 
 def _host_is_bound(host: str, allowed_hosts: list[str]) -> bool:
@@ -127,18 +134,22 @@ async def resolve_swap_credential(
     the proxy still scrubs the user's values out of what that provider's
     hosts send back, and swaps nothing.
 
-    ``None`` for an unknown name, an unbound host, or nothing granted that
-    still yields a token (disconnected since): in each case the placeholder
+    ``None`` for an unknown name, an unbound host, or nothing granted that is
+    still stored (disconnected since): in each case the placeholder
     goes out as it is.  :class:`NoLiveBox` if *box* is not a live box of
     *user_id*'s that gets swaps (a revoked or rotated credential, a block's
     box).  A failure to read the box's or the expert's grants, or to look up
     or refresh every granted token, raises too (``ProviderTokenUnavailable``
     for the latter) rather than answering ``None``: the proxy scrubs responses
     against this answer, so a failure has to reach it as an outage (it refuses
-    what it cannot scrub), not as "nothing to scrub".  One granted credential that
-    fails while another resolves is left out instead: it is never swapped in,
-    so there is no value of it to scrub, and one revoked account must not
-    take down the box's others.
+    what it cannot scrub), not as "nothing to scrub".
+
+    One granted credential that fails while another resolves must not take down
+    the box's others, so the answer has theirs.  The one that yields no token (its
+    refresh failed, it expired, the expert no longer has it) is not swapped in, but
+    an earlier request of the box may have carried it: its token as last saved
+    comes along in ``scrub_only``.  If that can't be read, the answer says it is
+    ``incomplete``.  One that was disconnected since is in neither.
     """
     entry = SUPPORTED_PROVIDERS.get(name)
     if entry is None or not _host_is_bound(host, _bound_hosts(entry)):
@@ -187,6 +198,15 @@ async def resolve_swap_credential(
                 continue
             if token:
                 values[credential_id] = token
+        if failure is not None and not values:
+            raise failure
+        scrub_only: dict[str, str] = {}
+        incomplete = False
+        if without := granted - values.keys():
+            try:
+                scrub_only = await stored_tokens(user_id, name, without)
+            except ProviderTokenUnavailable as exc:
+                failure, incomplete = exc, True
     if actor is not None and values:
         # The first may have gone while a later one waited for its refresh.
         still = await granted_now(actor)
@@ -198,9 +218,12 @@ async def resolve_swap_credential(
     if not values:
         if failure is not None:
             raise failure
-        return None
+        if not scrub_only:
+            return None
     return SwapCredential(
         name=name,
         values=values,
         allowed_hosts=list(entry["swap_hosts"]) if permitted else [],
+        scrub_only=scrub_only,
+        incomplete=incomplete,
     )
