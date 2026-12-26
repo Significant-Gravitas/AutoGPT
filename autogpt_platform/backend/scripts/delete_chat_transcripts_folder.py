@@ -1,10 +1,9 @@
 """One-off: delete the old Otto transcript folder, `workspaces/chat-transcripts/`.
 
 Otto kept its transcripts there until April 2026 (#12804 moved them to
-`workspaces/cli-sessions/`, which the daily session file sweep keeps clean).
-Nothing reads the old folder any more, but the files stayed, for chats that
-still exist and chats that don't. This deletes every file under the prefix, in
-every configured bucket.
+`workspaces/cli-sessions/`). Nothing reads the old folder any more, but the
+files stayed, for chats that still exist and chats that don't. This deletes
+every file under the prefix, in every configured bucket.
 
 The default is a read-only dry run that prints what would go. ``--apply``
 deletes. Output is counts only, never an ID or a file name.
