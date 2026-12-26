@@ -153,14 +153,17 @@ describe("useEditScheduleModal", () => {
         return schedule;
       }),
     );
-    const everyQuarterHour = {
+    const unevenSchedule = {
       ...schedule,
-      cron: "*/15 * * * *",
+      cron: "*/45 * * * *",
     } as GraphExecutionJobInfo;
 
     const { result } = renderHook(
-      () => useEditScheduleModal("graph-xyz", everyQuarterHour),
+      () => useEditScheduleModal("graph-xyz", unevenSchedule),
       { wrapper },
+    );
+    expect(result.current.recurrenceLabel).toBe(
+      "At minutes 00 and 45 of every hour",
     );
     expect(result.current.canEditTiming).toBe(false);
     act(() => {

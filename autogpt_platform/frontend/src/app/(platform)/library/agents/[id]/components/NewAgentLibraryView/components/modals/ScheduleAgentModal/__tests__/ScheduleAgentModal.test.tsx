@@ -60,10 +60,37 @@ function scheduleButton() {
 
 describe("ScheduleAgentModal custom interval (#15275)", () => {
   test.each([
+    "*/45 * * * *",
+    "0,45 * * * *",
+    "0 8 * * 1/8",
+    "0 8 * * 1-5",
+    "0 8 * * 1,1,1,1,1,1,1,1,1",
+  ])(
+    "sends an untouched recommendation without changing its timing (%s)",
+    async (cron) => {
+      const user = userEvent.setup();
+      const crons = captureSentCrons();
+      render(
+        <ScheduleAgentModal
+          isOpen
+          onClose={vi.fn()}
+          agent={{ ...agent, recommended_schedule_cron: cron }}
+          inputValues={{}}
+          inputCredentials={{}}
+        />,
+      );
+      await screen.findByRole("combobox", { name: "Repeats" });
+      expect(screen.queryByText("Try 15 or 30 minutes")).toBeNull();
+      await user.click(scheduleButton());
+      await waitFor(() => expect(crons).toEqual([cron]));
+    },
+  );
+
+  test.each([
     ["Minutes", "60", "0 * * * *"],
     ["Hours", "24", "0 0 * * *"],
     ["Days", "30", "0 9 */30 * *"],
-    ["Minutes", "45", "*/45 * * * *"],
+    ["Minutes", "15", "*/15 * * * *"],
   ] as const)(
     "every %s %s sends %s, a cron the scheduler accepts",
     async (unit, value, cron) => {
@@ -80,7 +107,7 @@ describe("ScheduleAgentModal custom interval (#15275)", () => {
     },
   );
 
-  test("keeps the field as typed after it is cleared", async () => {
+  test("keeps 45 minutes visible but only sends a corrected interval (#17731)", async () => {
     const user = userEvent.setup();
     const crons = captureSentCrons();
     const field = await openCustomInterval(user);
@@ -89,9 +116,16 @@ describe("ScheduleAgentModal custom interval (#15275)", () => {
     expect(field.value).toBe("");
     await user.type(field, "45");
     expect(field.value).toBe("45");
+    expect(screen.getByText("Try 15 or 30 minutes")).toBeDefined();
+    expect(scheduleButton()).toHaveProperty("disabled", true);
     await user.click(scheduleButton());
 
-    await waitFor(() => expect(crons).toEqual(["*/45 * * * *"]));
+    await user.clear(field);
+    await user.type(field, "30");
+    expect(screen.queryByText("Try 15 or 30 minutes")).toBeNull();
+    await user.click(scheduleButton());
+
+    await waitFor(() => expect(crons).toEqual(["*/30 * * * *"]));
   });
 
   test("flags an interval above the unit's range as it is typed, without rewriting it, and sends nothing until it is fixed", async () => {

@@ -65,8 +65,13 @@ export function getCustomIntervalError(
   value: number,
 ): string | undefined {
   const max = CUSTOM_INTERVAL_MAX[unit];
-  if (Number.isInteger(value) && value >= 1 && value <= max) return undefined;
-  return `Enter 1 to ${max} ${unit}`;
+  if (!Number.isInteger(value) || value < 1 || value > max) {
+    return `Enter 1 to ${max} ${unit}`;
+  }
+  // Cron starts counting at minute zero again at the top of each hour.
+  if (unit === "minutes" && 60 % value !== 0) {
+    return "Try 15 or 30 minutes";
+  }
 }
 
 export function makeCronExpression(params: CronExpressionParams): string {
@@ -125,23 +130,30 @@ export function humanizeCronExpression(cronExpression: string): string {
   if (expanded.some((values) => values === null)) {
     return `Cron Expression: ${cronExpression}`;
   }
-  const [, , monthDays, months] = expanded as number[][];
+  const [minutes, , monthDays, months] = expanded as number[][];
 
   // Handle every minute
   if (cronExpression === "* * * * *") {
     return "Every minute";
   }
 
-  // Handle minute intervals (e.g., */5 * * * *)
+  // Existing schedules can have uneven gaps across an hour boundary.
   if (
-    minute.startsWith("*/") &&
+    minute.includes("/") &&
     hour === "*" &&
     dayOfMonth === "*" &&
     month === "*" &&
     dayOfWeek === "*"
   ) {
-    const interval = minute.substring(2);
-    return `Every ${interval} minutes`;
+    const step = /^\*\/(\d+)$/.exec(minute);
+    if (step && 60 % Number(step[1]) === 0) {
+      return Number(step[1]) === 1
+        ? "Every minute"
+        : `Every ${Number(step[1])} minutes`;
+    }
+    const positions = minutes.map((value) => padZero(String(value)));
+    const label = new Intl.ListFormat("en-US").format(positions);
+    return `At ${minutes.length === 1 ? "minute" : "minutes"} ${label} of every hour`;
   }
 
   // Handle hour intervals (e.g., 30 * * * *)
@@ -188,18 +200,6 @@ export function humanizeCronExpression(cronExpression: string): string {
   ) {
     const days = getDayNames(dayOfWeek);
     if (days) return `Every ${days} at ${formatTime(hour, minute)}`;
-  }
-
-  // Handle custom minute intervals with other fields as * (e.g., every N minutes)
-  if (
-    minute.includes("/") &&
-    hour === "*" &&
-    dayOfMonth === "*" &&
-    month === "*" &&
-    dayOfWeek === "*"
-  ) {
-    const interval = minute.split("/")[1];
-    return `Every ${interval} minutes`;
   }
 
   // Handle custom hour intervals with other fields as * (e.g., every N hours)
@@ -330,16 +330,27 @@ function expandCronField(field: string, { min, max }: CronField) {
   return [...values].sort((a, b) => a - b);
 }
 
+const WEEKDAY_NAMES = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+];
+
 function getDayNames(dayOfWeek: string): string | null {
-  const names = [
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-  ];
+  const days = expandWeekDays(dayOfWeek);
+  return days ? days.map((day) => WEEKDAY_NAMES[day]).join(", ") : null;
+}
+
+// Same input bound as backend/util/cron.py. Repeated weekdays are valid.
+const MAX_CRON_LENGTH = 200;
+
+export function expandWeekDays(dayOfWeek: string): number[] | null {
+  if (dayOfWeek.length > MAX_CRON_LENGTH) return null;
+  const names = WEEKDAY_NAMES;
   function weekdayNumber(value: string): number {
     const numeric = parseCronNumber(value, 0, 7);
     if (numeric !== null) return numeric;
@@ -348,15 +359,16 @@ function getDayNames(dayOfWeek: string): string | null {
     );
   }
 
-  const days = new Set<string>();
-  const tokens = dayOfWeek.split(",", names.length + 2);
-  if (tokens.length > names.length + 1) return null;
-  for (const token of tokens) {
+  const days = new Set<number>();
+  for (const token of dayOfWeek.split(",")) {
     const [range, stepText, extraStep] = token.split("/", 3);
     if (extraStep !== undefined) return null;
-    const step = stepText === undefined ? 1 : parseCronNumber(stepText, 1, 7);
-    if (step === null) return null;
-    if (stepText !== undefined && /[a-z]/i.test(range)) return null;
+    // A weekday range spans at most eight entries (Sunday is also 7).
+    // Every larger positive step selects only the first day, even if the
+    // original decimal is too large to represent exactly in JavaScript.
+    if (stepText !== undefined && !/^\d+$/.test(stepText)) return null;
+    const step = stepText === undefined ? 1 : Math.min(8, Number(stepText));
+    if (step === 0) return null;
 
     const [start, end, extraEnd] = range.split("-", 3);
     if (extraEnd !== undefined || (start === "*" && end !== undefined)) {
@@ -368,9 +380,19 @@ function getDayNames(dayOfWeek: string): string | null {
     else if (start === "*" || stepText !== undefined) last = Math.max(first, 6);
     if (first < 0 || last < 0) return null;
     const stop = last < first ? last + 7 : last;
-    for (let day = first; day <= stop; day += step) days.add(names[day % 7]);
+    for (let day = first; day <= stop; day += step) days.add(day % 7);
   }
-  return [...days].join(", ");
+  return [...days];
+}
+
+export function isSupportedCronExpression(expression: string): boolean {
+  if (expression.length > MAX_CRON_LENGTH) return false;
+  const fields = expression.trim().split(/\s+/);
+  return (
+    fields.length === 5 &&
+    FIELDS.every((limits, i) => expandCronField(fields[i], limits) !== null) &&
+    expandWeekDays(fields[4]) !== null
+  );
 }
 
 function getMonthNames(months: number[]): string {

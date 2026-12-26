@@ -1,3 +1,4 @@
+import { useSavedCron } from "@/lib/hooks/useSavedCron";
 import React, { useEffect, useId, useState } from "react";
 import {
   Select,
@@ -13,8 +14,10 @@ import { Button } from "@/components/atoms/Button/Button";
 import {
   CronFrequency,
   CUSTOM_INTERVAL_MAX,
+  expandWeekDays,
   makeCronExpression,
   parseCustomInterval,
+  safeHumanizeCronExpression,
 } from "@/lib/cron-expression-utils";
 import {
   type CustomIntervalDraft,
@@ -65,11 +68,19 @@ export function CronScheduler({
     value: "1",
     unit: "minutes",
   });
+  const { preservedCron, edit } = useSavedCron(initialCronExpression);
+  const changeTime = edit(setSelectedTime);
+  const changeWeekDays = edit(setSelectedWeekDays);
+  const changeMonthDays = edit(setSelectedMonthDays);
+  const changeMonths = edit(setSelectedMonths);
   const intervalField = useCustomIntervalField({
     interval: customInterval,
-    onChange: setCustomInterval,
+    onChange: edit(setCustomInterval),
   });
   const intervalErrorId = useId();
+  const savedStep =
+    preservedCron && intervalField.error ? preservedCron : undefined;
+  const intervalError = savedStep ? undefined : intervalField.error;
 
   // Parse initial cron expression and set state
   useEffect(() => {
@@ -171,11 +182,7 @@ export function CronScheduler({
           `${hourNum.toString().padStart(2, "0")}:${minuteNum.toString().padStart(2, "0")}`,
         );
       }
-      const days = dayOfWeek
-        .split(",")
-        .map((d) => parseInt(d))
-        .filter((d) => !isNaN(d));
-      setSelectedWeekDays(days);
+      setSelectedWeekDays(expandWeekDays(dayOfWeek) ?? []);
     } else if (dayOfMonth !== "*" && month === "*" && dayOfWeek === "*") {
       setFrequency("monthly");
       const hourNum = parseInt(hour);
@@ -230,8 +237,9 @@ export function CronScheduler({
             }
           : { unit: "minutes", value: 1 },
     });
-    onCronExpressionChange(cronExpr);
+    onCronExpressionChange(preservedCron ?? cronExpr);
   }, [
+    preservedCron,
     frequency,
     selectedMinute,
     selectedTime,
@@ -259,7 +267,18 @@ export function CronScheduler({
 
         <Select
           value={frequency}
-          onValueChange={(value: CronFrequency) => setFrequency(value)}
+          onValueChange={(value) => {
+            if (
+              value === "hourly" ||
+              value === "daily" ||
+              value === "weekly" ||
+              value === "monthly" ||
+              value === "yearly" ||
+              value === "custom"
+            ) {
+              edit(setFrequency)(value);
+            }
+          }}
         >
           <SelectTrigger>
             <SelectValue placeholder="Select frequency" />
@@ -277,7 +296,10 @@ export function CronScheduler({
         {frequency === "hourly" && (
           <div className="flex items-center gap-2">
             <Label>At minute</Label>
-            <Select value={selectedMinute} onValueChange={setSelectedMinute}>
+            <Select
+              value={selectedMinute}
+              onValueChange={edit(setSelectedMinute)}
+            >
               <SelectTrigger className="w-24">
                 <SelectValue placeholder="Select minute" />
               </SelectTrigger>
@@ -304,9 +326,9 @@ export function CronScheduler({
                 value={customInterval.value}
                 onChange={intervalField.handleValueChange}
                 onBlur={intervalField.handleBlur}
-                aria-invalid={intervalField.error ? true : undefined}
+                aria-invalid={intervalError ? true : undefined}
                 aria-describedby={
-                  intervalField.error ? intervalErrorId : undefined
+                  intervalError || savedStep ? intervalErrorId : undefined
                 }
               />
               <Select
@@ -323,14 +345,16 @@ export function CronScheduler({
                 </SelectContent>
               </Select>
             </div>
-            {intervalField.error && (
+            {(intervalError || savedStep) && (
               <Text
                 id={intervalErrorId}
                 variant="body"
                 leading="5"
-                tone="error"
+                tone={intervalError ? "error" : "muted"}
               >
-                {intervalField.error}
+                {savedStep
+                  ? safeHumanizeCronExpression(savedStep)
+                  : intervalError}
               </Text>
             )}
           </div>
@@ -346,9 +370,9 @@ export function CronScheduler({
               size="compact-sm"
               onClick={() => {
                 if (selectedWeekDays.length === weekDays.length) {
-                  setSelectedWeekDays([]);
+                  changeWeekDays([]);
                 } else {
-                  setSelectedWeekDays(weekDays.map((day) => day.value));
+                  changeWeekDays(weekDays.map((day) => day.value));
                 }
               }}
             >
@@ -367,7 +391,7 @@ export function CronScheduler({
             <Button
               variant="compact-outline"
               size="compact-sm"
-              onClick={() => setSelectedWeekDays([1, 2, 3, 4, 5])}
+              onClick={() => changeWeekDays([1, 2, 3, 4, 5])}
             >
               <Text
                 variant="small"
@@ -382,7 +406,7 @@ export function CronScheduler({
             <Button
               variant="compact-outline"
               size="compact-sm"
-              onClick={() => setSelectedWeekDays([0, 6])}
+              onClick={() => changeWeekDays([0, 6])}
             >
               <Text
                 variant="small"
@@ -407,7 +431,7 @@ export function CronScheduler({
                 size="compact-icon"
                 className="h-10 w-10"
                 onClick={() => {
-                  setSelectedWeekDays((prev) =>
+                  changeWeekDays((prev) =>
                     prev.includes(day.value)
                       ? prev.filter((d) => d !== day.value)
                       : [...prev, day.value],
@@ -437,9 +461,7 @@ export function CronScheduler({
               }
               size="compact"
               onClick={() => {
-                setSelectedMonthDays(
-                  Array.from({ length: 31 }, (_, i) => i + 1),
-                );
+                changeMonthDays(Array.from({ length: 31 }, (_, i) => i + 1));
               }}
             >
               All Days
@@ -452,7 +474,7 @@ export function CronScheduler({
               }
               size="compact"
               onClick={() => {
-                setSelectedMonthDays([]);
+                changeMonthDays([]);
               }}
             >
               Customize
@@ -460,14 +482,14 @@ export function CronScheduler({
             <Button
               variant="compact-outline"
               size="compact"
-              onClick={() => setSelectedMonthDays([15])}
+              onClick={() => changeMonthDays([15])}
             >
               15th
             </Button>
             <Button
               variant="compact-outline"
               size="compact"
-              onClick={() => setSelectedMonthDays([31])}
+              onClick={() => changeMonthDays([31])}
             >
               Last Day
             </Button>
@@ -485,7 +507,7 @@ export function CronScheduler({
                   size="compact-icon"
                   className="h-10 w-10"
                   onClick={() => {
-                    setSelectedMonthDays((prev) =>
+                    changeMonthDays((prev) =>
                       prev.includes(i + 1)
                         ? prev.filter((d) => d !== i + 1)
                         : [...prev, i + 1],
@@ -513,11 +535,9 @@ export function CronScheduler({
               size="compact-sm"
               onClick={() => {
                 if (selectedMonths.length === months.length) {
-                  setSelectedMonths([]);
+                  changeMonths([]);
                 } else {
-                  setSelectedMonths(
-                    Array.from({ length: 12 }, (_, i) => i + 1),
-                  );
+                  changeMonths(Array.from({ length: 12 }, (_, i) => i + 1));
                 }
               }}
             >
@@ -548,7 +568,7 @@ export function CronScheduler({
                   size="compact"
                   className="px-2"
                   onClick={() => {
-                    setSelectedMonths((prev) =>
+                    changeMonths((prev) =>
                       prev.includes(monthNumber)
                         ? prev.filter((m) => m !== monthNumber)
                         : [...prev, monthNumber],
@@ -575,7 +595,7 @@ export function CronScheduler({
             <BaseInput
               type="time"
               value={selectedTime}
-              onChange={(e) => setSelectedTime(e.target.value)}
+              onChange={(e) => changeTime(e.target.value)}
             />
           </div>
         )}
