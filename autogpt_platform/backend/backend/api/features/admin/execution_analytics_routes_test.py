@@ -20,6 +20,12 @@ from backend.executor.activity_status_generator import INSUFFICIENT_BALANCE_SUMM
 from backend.util.exceptions import ExecutionFailureReason
 
 
+def test_request_defaults_to_gpt_6_luna():
+    request = ExecutionAnalyticsRequest(graph_id="graph-1")
+
+    assert request.model_name == "gpt-6-luna"
+
+
 @pytest.mark.asyncio
 async def test_process_batch_allows_credit_failure_without_openai_key():
     execution = SimpleNamespace(
