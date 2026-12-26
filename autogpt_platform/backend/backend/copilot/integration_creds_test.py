@@ -25,6 +25,7 @@ from backend.copilot.integration_creds import (
     _identity_epochs,
     _LockedTTLCache,
     _null_cache,
+    _profile_key,
     _token_cache,
     expert_allowed_ids,
     get_github_user_git_identity,
@@ -131,15 +132,24 @@ class TestInvalidateUserProviderCache:
         assert other_key in _token_cache
 
     def test_clears_gh_identity_cache_for_github_provider(self):
-        """When provider is 'github', identity caches must also be cleared."""
-        _gh_identity_cache[(_USER, None, None, None)] = {
+        """When provider is 'github', identity caches must also be cleared:
+        the profile under its token and the selection that points at it."""
+        profile = _profile_key(_USER, "old-token")
+        selection = (_USER, None, None, None)
+        _gh_identity_cache[profile] = {
             "GIT_AUTHOR_NAME": "Old Name",
             "GIT_AUTHOR_EMAIL": "old@example.com",
             "GIT_COMMITTER_NAME": "Old Name",
             "GIT_COMMITTER_EMAIL": "old@example.com",
         }
+        _gh_identity_accounts[selection] = profile
+        _direct_profiles[profile] = {"GIT_AUTHOR_NAME": "Old Name"}
+        _grant_profiles[(_USER, None, "cred-a", None)] = profile
         invalidate_user_provider_cache(_USER, "github")
-        assert (_USER, None, None, None) not in _gh_identity_cache
+        assert profile not in _gh_identity_cache
+        assert profile not in _direct_profiles
+        assert selection not in _gh_identity_accounts
+        assert (_USER, None, "cred-a", None) not in _grant_profiles
 
     def test_clears_gh_identity_null_cache_for_github_provider(self):
         """When provider is 'github', the identity null-cache must also be cleared."""
@@ -148,29 +158,37 @@ class TestInvalidateUserProviderCache:
         assert (_USER, None, None, None) not in _gh_identity_null_cache
 
     def test_clears_the_identity_of_every_github_account_the_user_has(self):
-        """A picked account's identity is cached under its own key; a change
-        to the user's GitHub credentials must drop all of them, not just the
-        unpicked one."""
-        _gh_identity_cache[(_USER, None, None, None)] = {"GIT_AUTHOR_NAME": "a"}
-        _gh_identity_cache[(_USER, None, "cred-b", None)] = {"GIT_AUTHOR_NAME": "b"}
-        _gh_identity_cache[("other-user", None, "cred-b", None)] = {
-            "GIT_AUTHOR_NAME": "o"
-        }
+        """Each account's author is cached under its own token; a change to
+        the user's GitHub credentials must drop all of them and every
+        selection pointing at them, and leave other users' alone."""
+        a, b = _profile_key(_USER, "token-a"), _profile_key(_USER, "token-b")
+        other = _profile_key("other-user", "token-b")
+        _gh_identity_cache[a] = {"GIT_AUTHOR_NAME": "a"}
+        _gh_identity_cache[b] = {"GIT_AUTHOR_NAME": "b"}
+        _gh_identity_cache[other] = {"GIT_AUTHOR_NAME": "o"}
+        _gh_identity_accounts[(_USER, None, None, None)] = a
+        _gh_identity_accounts[(_USER, None, "cred-b", None)] = b
+        _gh_identity_accounts[("other-user", None, "cred-b", None)] = other
         invalidate_user_provider_cache(_USER, "github")
-        assert (_USER, None, None, None) not in _gh_identity_cache
-        assert (_USER, None, "cred-b", None) not in _gh_identity_cache
-        assert ("other-user", None, "cred-b", None) in _gh_identity_cache
+        assert a not in _gh_identity_cache and b not in _gh_identity_cache
+        assert (_USER, None, None, None) not in _gh_identity_accounts
+        assert (_USER, None, "cred-b", None) not in _gh_identity_accounts
+        assert _gh_identity_cache[other] == {"GIT_AUTHOR_NAME": "o"}
+        assert _gh_identity_accounts[("other-user", None, "cred-b", None)] == other
 
     def test_does_not_clear_gh_identity_cache_for_other_providers(self):
         """When provider is NOT 'github', identity caches must be left alone."""
-        _gh_identity_cache[(_USER, None, None, None)] = {
+        profile = _profile_key(_USER, "token")
+        _gh_identity_cache[profile] = {
             "GIT_AUTHOR_NAME": "Some Name",
             "GIT_AUTHOR_EMAIL": "some@example.com",
             "GIT_COMMITTER_NAME": "Some Name",
             "GIT_COMMITTER_EMAIL": "some@example.com",
         }
+        _gh_identity_accounts[(_USER, None, None, None)] = profile
         invalidate_user_provider_cache(_USER, "some-other-provider")
-        assert (_USER, None, None, None) in _gh_identity_cache
+        assert profile in _gh_identity_cache
+        assert _gh_identity_accounts[(_USER, None, None, None)] == profile
 
 
 class TestGitHubIdentityFollowsThePick:
@@ -487,11 +505,14 @@ class TestRequiredScopes:
         scoped = (_USER, _PROVIDER, None, frozenset({"repo"}), None, None)
         _token_cache[(_USER, _PROVIDER, None, frozenset(), None, None)] = "tok"
         _token_cache[scoped] = "tok"
-        _gh_identity_cache[(_USER, None, None, None)] = {"GIT_AUTHOR_NAME": "x"}
+        profile = _profile_key(_USER, "tok")
+        _gh_identity_cache[profile] = {"GIT_AUTHOR_NAME": "x"}
+        _gh_identity_accounts[(_USER, None, None, None)] = profile
         invalidate_user_provider_cache(_USER, "ProviderName.GITHUB")
         assert (_USER, _PROVIDER, None, frozenset(), None, None) not in _token_cache
         assert scoped not in _token_cache
-        assert (_USER, None, None, None) not in _gh_identity_cache
+        assert profile not in _gh_identity_cache
+        assert (_USER, None, None, None) not in _gh_identity_accounts
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_the_credential_picked_in_the_chat_is_the_only_candidate(self):
@@ -695,8 +716,12 @@ class TestCacheInvalidationListener:
         _token_cache[("other-user", "notion")] = "maybe-revoked"
         _null_cache[(_USER, "linear")] = True
         _credential_id_cache[(_USER, "github")] = "cred-1"
-        _gh_identity_cache[(_USER, "cred-1", None)] = MagicMock()
-        _gh_identity_null_cache[("other-user", None, None)] = True
+        profile = _profile_key(_USER, "maybe-revoked")
+        _gh_identity_cache[profile] = MagicMock()
+        _direct_profiles[profile] = MagicMock()
+        _gh_identity_accounts[(_USER, None, "cred-1", None)] = profile
+        _grant_profiles[(_USER, None, "cred-1", None)] = profile
+        _gh_identity_null_cache[("other-user", None, None, None)] = True
 
         await _consume(None)
 
@@ -704,6 +729,9 @@ class TestCacheInvalidationListener:
         assert not _null_cache
         assert not _credential_id_cache
         assert not _gh_identity_cache
+        assert not _direct_profiles
+        assert not _gh_identity_accounts
+        assert not _grant_profiles
         assert not _gh_identity_null_cache
 
     @pytest.mark.asyncio(loop_scope="session")
