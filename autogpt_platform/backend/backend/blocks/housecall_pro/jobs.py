@@ -395,6 +395,7 @@ class HousecallProRescheduleJobBlock(Block):
             end = on_clock(input_data.end, zone)
         elif plan.length:
             end = (start.astimezone(timezone.utc) + plan.length).astimezone(zone)
+            end = end.replace(microsecond=0)
         else:
             raise ValueError("Give an end too: this job has no set length yet.")
         check_order(start, end)
