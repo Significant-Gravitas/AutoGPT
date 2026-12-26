@@ -54,6 +54,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `mixpanel.png`    | [Mixpanel app icon](https://framerusercontent.com/images/j6EPdIw4BKPE9dPx3zrTjkkAM14.png), linked from [mixpanel.com](https://mixpanel.com); rounded to match the other logos
 | `monid.png`       | [Monid app icon](https://monid.ai/android-icon-192x192.png), listed in [monid.ai's web app manifest](https://monid.ai/manifest.json)                                            |
 | `netlify.png`     | [Netlify app icon](https://www.netlify.com/favicon/v2/apple-touch-icon.png), linked from [netlify.com](https://www.netlify.com); rounded to match the other logos
+| `traxy.png`       | [traxy app icon](https://traxy.ai/apple-touch-icon.png), linked from [traxy.ai](https://traxy.ai); resized to 128x128 |
 | `openseo.png`     | [OpenSEO app icon](https://github.com/every-app/open-seo/blob/0ffff93101043aad7600a3b6a499a0cd2887ef49/public/apple-touch-icon.png), served at [openseo.so](https://openseo.so)  |
 | `pandadoc.png` | [PandaDoc site icon](https://developers.pandadoc.com/apple-touch-icon.png?v=b9ba294dfee0), linked from [developers.pandadoc.com](https://developers.pandadoc.com); resized to 128x128 and rounded to match the other logos |
 | `pipedrive.png` | [Pipedrive site icon](https://cdn.cmh-1.pipedriveassets.com/www-main-renderer/_next/static/media/apple-touch-icon-152x152.8af4bcfd.png), linked from [www.pipedrive.com](https://www.pipedrive.com); resized to 128x128 and rounded to match the other logos |

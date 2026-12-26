@@ -79,6 +79,21 @@ def test_posthog_catalog_entry_uses_hosted_authentication():
     )
 
 
+def test_traxy_catalog_entry_uses_hosted_oauth():
+    entry = get_mcp_catalog_entry_for_url("https://api.traxy.ai/api/v1/mcp")
+
+    assert entry is not None
+    assert entry.name == "mcp_traxy"
+    assert entry.display_name == "traxy"
+    assert entry.mcp_server.icon_id == "traxy"
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.auth_methods == ["oauth"]
+    assert (
+        entry.mcp_server.documentation_url
+        == "https://docs.traxy.ai/integrations/ai-clients"
+    )
+
+
 def test_cloudflare_catalog_entry_uses_hosted_authentication():
     entry = get_mcp_catalog_entry_for_url("https://mcp.cloudflare.com/mcp")
 

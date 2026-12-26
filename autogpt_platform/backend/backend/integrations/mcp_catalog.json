@@ -2257,6 +2257,21 @@
     }
   },
   {
+    "name": "mcp_traxy",
+    "display_name": "traxy",
+    "description": "Find B2B leads that match your ideal customer profile, review lead signals, and prepare LinkedIn and email outbound campaigns in traxy.",
+    "mcp_server": {
+      "server_url": "https://api.traxy.ai/api/v1/mcp",
+      "documentation_url": "https://docs.traxy.ai/integrations/ai-clients",
+      "setup_instructions": "Sign in to traxy in the browser and approve the workspaces and actions to connect. traxy uses OAuth; a traxy REST API key is not accepted as an MCP credential.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "traxy"
+    }
+  },
+  {
     "name": "mcp_treg",
     "display_name": "Treg",
     "description": "Discover and call tools through the Treg catalog and team gateway.",
