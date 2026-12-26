@@ -62,11 +62,13 @@ from forge.models.action import (
     ActionProposal,
     ActionResult,
     ActionSuccessResult,
+    combine_results,
 )
 from forge.models.config import Configurable
 from forge.permissions import CommandPermissionManager
 from forge.utils.exceptions import (
     AgentException,
+    AgentFinished,
     AgentTerminated,
     CommandExecutionError,
     UnknownCommandError,
@@ -86,7 +88,12 @@ from .prompt_strategies.reflexion import (
     ReflexionActionProposal,
     ReflexionPromptStrategy,
 )
-from .prompt_strategies.rewoo import ReWOOActionProposal, ReWOOPromptStrategy
+from .prompt_strategies.rewoo import (
+    ReWOOActionProposal,
+    ReWOOPhase,
+    ReWOOPromptStrategy,
+    UseCachedActionException,
+)
 from .prompt_strategies.tree_of_thoughts import (
     ToTActionProposal,
     TreeOfThoughtsPromptStrategy,
@@ -107,11 +114,6 @@ if TYPE_CHECKING:
     from autogpt.app.config import AppConfig
 
 logger = logging.getLogger(__name__)
-
-EXPLAIN_BRIEFLY = (
-    'Fields such as "thoughts" and "reasoning" are a short explanation of your action '
-    "for the user. Do not write out your internal reasoning in them."
-)
 
 
 class AgentConfiguration(BaseAgentConfiguration):
@@ -287,27 +289,21 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         directives.resources += resources
         directives.constraints += constraints
         directives.best_practices += best_practices
-        if self.llm.keeps_reasoning_private:
-            directives.constraints.append(EXPLAIN_BRIEFLY)
 
         # Get commands
         self.commands = await self.run_pipeline(CommandProvider.get_commands)
         self._remove_disabled_commands()
 
-        # Prepare messages (lazy compression) - skip if strategy will use cached actions
-        # ReWOO EXECUTING phase doesn't need messages, so skip compression
-        skip_message_prep = False
+        # ReWOO EXECUTING phase uses cached actions, so it doesn't need messages. Don't
+        # compress the history for it, and leave user feedback for the next prompt.
+        # (`is`, because phases of other strategies with the same name are equal to it)
+        messages: list[ChatMessage] = []
+        user_feedback = [*self.event_history.pending_user_feedback]
         current_phase = getattr(self.prompt_strategy, "current_phase", None)
-        if current_phase is not None:
-            from .prompt_strategies.rewoo import ReWOOPhase
-
-            skip_message_prep = current_phase == ReWOOPhase.EXECUTING
-
-        if not skip_message_prep and hasattr(self, "history"):
-            await self.history.prepare_messages()
-
-        # Get messages
-        messages = await self.run_pipeline(MessageProvider.get_messages)
+        if current_phase is not ReWOOPhase.EXECUTING:
+            if hasattr(self, "history"):
+                await self.history.prepare_messages()  # lazy compression
+            messages = await self.run_pipeline(MessageProvider.get_messages)
 
         include_os_info = (
             self.code_executor.config.execute_local_commands
@@ -315,55 +311,63 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
             else False
         )
 
-        # Try to build prompt - some strategies (like ReWOO in EXECUTING phase)
-        # may raise UseCachedActionException to skip LLM calls
-        try:
-            prompt: ChatPrompt = self.prompt_strategy.build_prompt(
-                messages=messages,
-                task=self.state.task,
-                ai_profile=self.state.ai_profile,
-                ai_directives=directives,
-                commands=function_specs_from_commands(self.commands),
-                include_os_info=include_os_info,
-            )
-        except Exception as e:
-            # Check if this is a UseCachedActionException from ReWOO
-            # We use string comparison to avoid import cycles
-            if type(e).__name__ == "UseCachedActionException":
+        self.prompt_strategy.config.asks_for_thoughts = (
+            not self.llm.keeps_reasoning_private
+        )
+
+        output: Optional[AnyActionProposal] = None
+        # Replies can be for the strategy, like a plan, and not have an action yet
+        while output is None:
+            # Try to build prompt - some strategies (like ReWOO in EXECUTING phase)
+            # may raise UseCachedActionException to skip LLM calls
+            try:
+                prompt: ChatPrompt = self.prompt_strategy.build_prompt(
+                    messages=messages,
+                    task=self.state.task,
+                    ai_profile=self.state.ai_profile,
+                    ai_directives=directives,
+                    commands=function_specs_from_commands(self.commands),
+                    include_os_info=include_os_info,
+                )
+            except UseCachedActionException as e:
                 # ReWOO EXECUTING phase - use pre-planned action, skip LLM call
                 logger.debug("Using cached action from ReWOO plan (no LLM call)")
-                output = e.action_proposal  # type: ignore
+                output = e.action_proposal
                 # Register the action with history (same as complete_and_parse does)
                 # This is required so execute() can later register the result
                 await self.run_pipeline(AfterParse.after_parse, output)
-                self.config.cycle_count += 1
-                return output
-            # Re-raise other exceptions
-            raise
+            else:
+                logger.debug(f"Executing prompt:\n{dump_prompt(prompt)}")
+                try:
+                    output = await self.complete_and_parse(prompt)
+                except Exception:
+                    # The model gets it again in the next prompt
+                    self.event_history.pending_user_feedback = user_feedback
+                    raise
 
-        logger.debug(f"Executing prompt:\n{dump_prompt(prompt)}")
-        output = await self.complete_and_parse(prompt)
         self.config.cycle_count += 1
-
         return output
 
     async def complete_and_parse(
         self, prompt: ChatPrompt, exception: Optional[Exception] = None
-    ) -> AnyActionProposal:
+    ) -> Optional[AnyActionProposal]:
         if exception:
             prompt.messages.append(ChatMessage.user(f"Error: {exception}"))
 
         # Build thinking/reasoning kwargs from app config
         thinking_kwargs: dict[str, Any] = {}
         if hasattr(self, "app_config") and self.app_config:
-            if self.app_config.thinking_budget_tokens:
+            if (
+                self.app_config.thinking_budget_tokens
+                and self.llm.supports_extended_thinking
+            ):
                 thinking_kwargs["thinking_budget_tokens"] = (
                     self.app_config.thinking_budget_tokens
                 )
             if self.app_config.reasoning_effort:
                 thinking_kwargs["reasoning_effort"] = self.app_config.reasoning_effort
 
-        response: ChatModelResponse[AnyActionProposal] = (
+        response: ChatModelResponse[Optional[AnyActionProposal]] = (
             await self.llm_provider.create_chat_completion(
                 prompt.messages,
                 model_name=self.llm.name,
@@ -375,7 +379,8 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         )
         result = response.parsed_result
 
-        await self.run_pipeline(AfterParse.after_parse, result)
+        if result is not None:
+            await self.run_pipeline(AfterParse.after_parse, result)
 
         return result
 
@@ -392,82 +397,48 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         self._remove_disabled_commands()
 
         # Check permissions for all tools before execution
-        feedback_to_append = None
+        denials: dict[int, str] = {}
+        feedback_to_append: list[str] = []
         if self.permission_manager:
-            for tool in tools:
+            for i, tool in enumerate(tools):
                 perm_result = self.permission_manager.check_command(
                     tool.name, tool.arguments
                 )
-                if not perm_result.allowed:
-                    # Permission denied - register as feedback so the agent
-                    # knows to try a different approach instead of looping
+                if perm_result.allowed:
+                    # Permission granted - save feedback if any
+                    if perm_result.feedback:
+                        feedback_to_append.append(perm_result.feedback)
+                elif perm_result.feedback:
+                    # The user wants the agent to do something else instead
+                    feedback = "\n".join([*feedback_to_append, perm_result.feedback])
+                    return await self.do_not_execute(proposal, feedback)
+                else:
+                    # Permission denied - tell the agent, so it tries a different
+                    # approach instead of looping
                     allowed = ", ".join(self.permission_manager.get_allowed_commands())
-                    feedback = (
-                        perm_result.feedback
-                        or f"Permission denied for command '{tool.name}'. "
+                    denials[i] = (
+                        f"Permission denied for command '{tool.name}'. "
                         "Try a different approach. These commands are on the allow "
                         f"list: {allowed or 'none'}."
                     )
-                    return await self.do_not_execute(proposal, feedback)
-                # Permission granted - save feedback if any
-                if perm_result.feedback:
-                    feedback_to_append = perm_result.feedback
+            if len(denials) == len(tools):
+                reasons = "\n".join(dict.fromkeys(denials.values()))
+                return await self.do_not_execute(proposal, reasons)
 
-        # Execute tool(s)
-        if len(tools) == 1:
-            # Single tool - original behavior
-            tool = tools[0]
-            try:
-                return_value = await self._execute_tool(tool)
-                result = ActionSuccessResult(outputs=return_value)
-            except AgentTerminated:
-                raise
-            except AgentException as e:
-                result = ActionErrorResult.from_exception(e)
-                logger.warning(f"{tool} raised an error: {e}")
-                sentry_sdk.capture_exception(e)
-        else:
-            # Multiple tools - execute in parallel
-            logger.info(f"Executing {len(tools)} tools in parallel")
-            result = await self._execute_tools_parallel(tools)
+        result, finished = await self._execute_tools(tools, denials)
 
-        result_tlength = self.llm_provider.count_tokens(str(result), self.llm.name)
-        if result_tlength > self.send_token_limit // 3:
-            result = ActionErrorResult(
-                reason="Command(s) returned too much output. "
-                "Do not execute these commands again with the same arguments."
-            )
-
-        # Notify strategies that follow a plan of the execution result
-        # This allows ReWOO to record results and substitute variables in later steps
-        record_result = getattr(self.prompt_strategy, "record_execution_result", None)
-        plan = getattr(self.prompt_strategy, "current_plan", None)
-        if record_result is not None and plan is not None:
-            if plan.current_step_index < len(plan.steps):
-                step = plan.steps[plan.current_step_index]
-                error_msg = None
-                if isinstance(result, ActionErrorResult):
-                    error_msg = getattr(result, "reason", None) or str(result)
-                result_str = str(getattr(result, "outputs", result))
-                record_result(
-                    step.variable_name,
-                    result_str,
-                    error=error_msg,
-                )
-                logger.debug(
-                    f"Recorded result for {step.variable_name}, "
-                    f"step {plan.current_step_index + 1}/{len(plan.steps)}"
-                )
-
+        self._tell_strategy(proposal, result)
         await self.run_pipeline(AfterExecute.after_execute, result)
 
         # If user provided feedback along with approval, append it to history
         # so the agent sees it in the next iteration
-        if feedback_to_append:
-            self.event_history.append_user_feedback(feedback_to_append)
+        for feedback in feedback_to_append:
+            self.event_history.append_user_feedback(feedback)
 
         logger.debug("\n".join(self.trace))
 
+        if finished:
+            raise finished
         return result
 
     async def do_not_execute(
@@ -475,11 +446,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
     ) -> ActionResult:
         result = ActionInterruptedByHuman(feedback=user_feedback)
 
-        # Strategies that follow a plan need to know that this step did not happen
-        record_denied_step = getattr(self.prompt_strategy, "record_denied_step", None)
-        if record_denied_step is not None:
-            record_denied_step(user_feedback)
-
+        self._tell_strategy(denied_proposal, result)
         await self.run_pipeline(AfterExecute.after_execute, result)
 
         # Store feedback so it also appears as a prominent user message
@@ -490,6 +457,12 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         logger.debug("\n".join(self.trace))
 
         return result
+
+    def _tell_strategy(self, proposal: ActionProposal, result: ActionResult) -> None:
+        """Tell the strategy what came of an action, so that it can adjust its plan."""
+        record_execution = getattr(self.prompt_strategy, "record_execution", None)
+        if record_execution is not None:
+            record_execution(proposal, result)
 
     async def _execute_tool(self, tool_call: AssistantFunctionCall) -> Any:
         """Execute the command and return the result
@@ -512,65 +485,79 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         except Exception as e:
             raise CommandExecutionError(str(e))
 
-    async def _execute_tools_parallel(
-        self, tools: list[AssistantFunctionCall]
-    ) -> ActionResult:
-        """Execute multiple tools in parallel and combine results.
+    async def _execute_tools(
+        self, tools: list[AssistantFunctionCall], denials: dict[int, str]
+    ) -> tuple[ActionResult, Optional[AgentFinished]]:
+        """Execute the tools that were called at once, and combine their results.
 
         Args:
-            tools: List of tool calls to execute in parallel
+            tools: The tools to execute
+            denials: Why some of them must not be executed, by their index
 
         Returns:
-            Combined ActionResult with all outputs or errors
+            The result, and AgentFinished if one of several tools has ended the run
+
+        Raises:
+            AgentFinished: If the only tool has ended the run
         """
 
-        async def execute_single(tool: AssistantFunctionCall) -> tuple[str, Any, str]:
-            """Execute a single tool and return (name, result, error)."""
+        async def execute_single(
+            i: int, tool: AssistantFunctionCall
+        ) -> ActionSuccessResult | ActionErrorResult | AgentFinished:
+            if i in denials:
+                return ActionErrorResult(reason=denials[i])
             try:
-                result = await self._execute_tool(tool)
-                return (tool.name, result, "")
+                return ActionSuccessResult(outputs=await self._execute_tool(tool))
+            except AgentFinished as e:
+                return e
             except AgentTerminated:
                 raise
             except AgentException as e:
                 logger.warning(f"{tool} raised an error: {e}")
                 sentry_sdk.capture_exception(e)
-                return (tool.name, None, str(e))
+                return ActionErrorResult.from_exception(e)
 
-        # Execute all tools in parallel
-        results = await asyncio.gather(
-            *[execute_single(tool) for tool in tools],
-            return_exceptions=True,
+        if len(tools) > 1:
+            logger.info(f"Executing {len(tools)} tools in parallel")
+        outcomes = await asyncio.gather(
+            *(execute_single(i, tool) for i, tool in enumerate(tools))
         )
 
-        # Process results
-        outputs: dict[str, Any] = {}
-        errors: list[str] = []
+        finished = next((o for o in outcomes if isinstance(o, AgentFinished)), None)
+        if finished and len(tools) == 1:
+            raise finished
 
-        for i, res in enumerate(results):
-            tool = tools[i]
-            if isinstance(res, BaseException):
-                # Unexpected exception from gather
-                errors.append(f"{tool.name}: {res}")
-                logger.warning(f"{tool} raised unexpected error: {res}")
-                sentry_sdk.capture_exception(res)
-            elif isinstance(res, tuple):
-                name, output, error = res
-                if error:
-                    errors.append(f"{name}: {error}")
-                else:
-                    outputs[name] = output
+        # The agent can't have known that a tool would fail when it decided to finish
+        failed = any(isinstance(outcome, ActionErrorResult) for outcome in outcomes)
+        results: list[ActionSuccessResult | ActionErrorResult] = []
+        for outcome in outcomes:
+            if not isinstance(outcome, AgentFinished):
+                results.append(outcome)
+            elif failed:
+                reason = "Not finished, because another command failed"
+                results.append(ActionErrorResult(reason=reason))
+            else:
+                results.append(ActionSuccessResult(outputs=outcome.message))
 
-        # Return combined result
-        if errors and not outputs:
-            # All failed
-            return ActionErrorResult(reason="; ".join(errors))
-        elif errors:
-            # Partial success - include errors in output
-            outputs["_errors"] = errors
-            return ActionSuccessResult(outputs=outputs)
-        else:
-            # All succeeded
-            return ActionSuccessResult(outputs=outputs)
+        # Leave out the longest outputs if there is too much for the prompt. The reason
+        # to finish is not for the prompt, but for the user.
+        sizes = [
+            (
+                0
+                if isinstance(outcome, AgentFinished)
+                else self.llm_provider.count_tokens(str(outcome), self.llm.name)
+            )
+            for outcome in outcomes
+        ]
+        while sum(sizes) > self.send_token_limit // 3:
+            longest = sizes.index(max(sizes))
+            sizes[longest] = 0
+            results[longest] = ActionErrorResult(
+                reason="Command returned too much output. "
+                "Do not execute this command again with the same arguments."
+            )
+
+        return combine_results(tools, results), None if failed else finished
 
     def _get_command(self, command_name: str) -> Command:
         for command in reversed(self.commands):
@@ -634,11 +621,6 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
             return ReflexionPromptStrategy(ref_config, logger)
 
         elif strategy_name == "tree_of_thoughts":
-            if self.llm.keeps_reasoning_private:
-                logger.warning(
-                    f"{self.llm.name} refuses the prompts of tree_of_thoughts, because "
-                    "they ask for its reasoning. Use another strategy."
-                )
             tot_config = TreeOfThoughtsPromptStrategy.default_configuration.model_copy(
                 deep=True
             )

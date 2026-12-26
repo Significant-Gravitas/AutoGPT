@@ -11,7 +11,8 @@ from forge.llm.prompting.utils import indent
 from forge.llm.providers import ChatMessage, MultiProvider
 from forge.llm.providers.multi import ModelName
 from forge.llm.providers.openai import OpenAIModelName
-from forge.llm.providers.schema import ToolResultMessage
+from forge.llm.providers.schema import AssistantFunctionCall, ToolResultMessage
+from forge.models.action import ActionErrorResult
 
 from .model import ActionResult, AnyProposal, Episode, EpisodicActionHistory
 
@@ -142,140 +143,26 @@ class ActionHistoryComponent(
     def _make_result_messages(
         episode: Episode, result: ActionResult
     ) -> list[ChatMessage]:
-        """Create result messages for all tool calls in an episode.
+        """Create a result message for each command in an episode.
 
-        When multiple tools are called in parallel, we need to create a
-        ToolResultMessage for EACH tool_call to satisfy API requirements
-        (both Anthropic and OpenAI require tool_use to be followed by tool_result).
-
-        Args:
-            episode: The episode containing the action and its raw message
-            result: The result of executing the action(s)
-
-        Returns:
-            List of ChatMessage objects (ToolResultMessage or user message)
+        Anthropic and OpenAI both require that every tool call gets a result.
         """
-        tool_calls = (
-            episode.action.raw_message.tool_calls
-            if episode.action.raw_message.tool_calls
-            else []
-        )
+        commands = episode.action.match_results(result)
+        if not (tool_calls := episode.action.raw_message.tool_calls):
+            return [_describe_command(tool, res) for tool, res in commands]
 
-        # Single tool call or no tool calls - use simple logic
-        if len(tool_calls) <= 1:
-            return [ActionHistoryComponent._make_single_result_message(episode, result)]
-
-        # Multiple tool calls - create a result for each
-        messages: list[ChatMessage] = []
-
-        # Get outputs dict if parallel execution returned a dict
-        outputs_dict: dict = {}
-        errors_list: list[str] = []
-        if result.status == "success" and isinstance(result.outputs, dict):
-            outputs_dict = result.outputs
-            errors_list = outputs_dict.pop("_errors", [])
-        elif result.status == "error":
-            # All tools failed - create error results for all
-            for tool_call in tool_calls:
-                messages.append(
-                    ToolResultMessage(
-                        content=f"{result.reason}\n\n{result.error or ''}".strip(),
-                        is_error=True,
-                        tool_call_id=tool_call.id,
-                    )
-                )
-            return messages
-
-        # Create result message for each tool call
-        for tool_call in tool_calls:
-            tool_name = tool_call.function.name
-            tool_id = tool_call.id
-
-            # Check if this tool's result is in the outputs
-            if tool_name in outputs_dict:
-                output = outputs_dict[tool_name]
-                messages.append(
-                    ToolResultMessage(
-                        content=str(output),
-                        tool_call_id=tool_id,
-                    )
-                )
-            else:
-                # Check if there's an error for this tool
-                error_msg = next(
-                    (e for e in errors_list if e.startswith(f"{tool_name}:")), None
-                )
-                if error_msg:
-                    messages.append(
-                        ToolResultMessage(
-                            content=error_msg,
-                            is_error=True,
-                            tool_call_id=tool_id,
-                        )
-                    )
-                else:
-                    # Fallback - tool not found in results
-                    messages.append(
-                        ToolResultMessage(
-                            content="No result returned",
-                            is_error=True,
-                            tool_call_id=tool_id,
-                        )
-                    )
-
-        return messages
-
-    @staticmethod
-    def _make_single_result_message(
-        episode: Episode, result: ActionResult
-    ) -> ChatMessage:
-        """Create a result message for a single tool call."""
-        if result.status == "success":
-            return (
-                ToolResultMessage(
-                    content=str(result.outputs),
-                    tool_call_id=episode.action.raw_message.tool_calls[0].id,
-                )
-                if episode.action.raw_message.tool_calls
-                else ChatMessage.user(
-                    f"{episode.action.use_tool.name} returned: "
-                    + (
-                        f"```\n{result.outputs}\n```"
-                        if "\n" in str(result.outputs)
-                        else f"`{result.outputs}`"
-                    )
-                )
+        results = [res for _, res in commands]
+        # Older versions carried out only the first call with most prompt strategies
+        left_out = ActionErrorResult(reason="Not executed")
+        results += [left_out] * (len(tool_calls) - len(results))
+        return [
+            ToolResultMessage(
+                content=_describe_result(res),
+                is_error=res.status != "success",
+                tool_call_id=tool_call.id,
             )
-        elif result.status == "error":
-            return (
-                ToolResultMessage(
-                    content=f"{result.reason}\n\n{result.error or ''}".strip(),
-                    is_error=True,
-                    tool_call_id=episode.action.raw_message.tool_calls[0].id,
-                )
-                if episode.action.raw_message.tool_calls
-                else ChatMessage.user(
-                    f"{episode.action.use_tool.name} raised an error: ```\n"
-                    f"{result.reason}\n"
-                    "```"
-                )
-            )
-        else:
-            # ActionInterruptedByHuman - user provided feedback instead of executing
-            # Must return ToolResultMessage to satisfy API requirements (both Anthropic
-            # and OpenAI require tool_use/function_call to be followed by tool_result)
-            feedback_content = (
-                f"Command not executed. User provided feedback: {result.feedback}"
-            )
-            return (
-                ToolResultMessage(
-                    content=feedback_content,
-                    is_error=True,
-                    tool_call_id=episode.action.raw_message.tool_calls[0].id,
-                )
-                if episode.action.raw_message.tool_calls
-                else ChatMessage.user(feedback_content)
-            )
+            for tool_call, res in zip(tool_calls, results)
+        ]
 
     def _compile_progress(
         self,
@@ -308,3 +195,27 @@ class ActionHistoryComponent(
             steps.insert(0, step)
 
         return "\n\n".join(steps)
+
+
+def _describe_result(result: ActionResult) -> str:
+    """Tell the model what came of a command."""
+    if result.status == "success":
+        return str(result.outputs)
+    if result.status == "error":
+        return f"{result.reason}\n\n{result.error or ''}".strip()
+    return f"Command not executed. User provided feedback: {result.feedback}"
+
+
+def _describe_command(
+    command: AssistantFunctionCall, result: ActionResult
+) -> ChatMessage:
+    """Tell the model what came of a command that it didn't call as a tool."""
+    if result.status == "success":
+        output = str(result.outputs)
+        output = f"```\n{output}\n```" if "\n" in output else f"`{output}`"
+        return ChatMessage.user(f"{command.name} returned: {output}")
+    if result.status == "error":
+        return ChatMessage.user(
+            f"{command.name} raised an error: ```\n{result.reason}\n```"
+        )
+    return ChatMessage.user(_describe_result(result))

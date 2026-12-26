@@ -4,12 +4,18 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Generic
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from forge.content_processing.text import summarize_text
 from forge.llm.prompting.utils import format_numbered_list, indent
 from forge.llm.providers.multi import ModelName
-from forge.models.action import ActionResult, AnyProposal
+from forge.models.action import (
+    ActionErrorResult,
+    ActionResult,
+    ActionSuccessResult,
+    AnyProposal,
+    combine_results,
+)
 from forge.models.utils import ModelWithSummary
 from forge.utils.exceptions import InvalidAgentResponseError
 
@@ -24,14 +30,41 @@ class Episode(BaseModel, Generic[AnyProposal]):
     result: ActionResult | None
     summary: str | None = None
 
+    @model_validator(mode="after")
+    def _split_result_of_older_versions(self) -> Episode[AnyProposal]:
+        """Older versions saved the results of several commands by command name."""
+        tools = self.action.get_tools()
+        result = self.result
+        if (
+            len(tools) > 1
+            and isinstance(result, ActionSuccessResult)
+            and not result.calls
+            and isinstance(outputs := result.outputs, dict)
+        ):
+            errors = outputs.get("_errors", [])
+            results: list[ActionSuccessResult | ActionErrorResult] = []
+            for tool in tools:
+                failed = [e for e in errors if e.startswith(f"{tool.name}:")]
+                if tool.name not in outputs:
+                    reason = "; ".join(failed) or "No result returned"
+                    results.append(ActionErrorResult(reason=reason))
+                    continue
+                output = outputs[tool.name]
+                if failed:  # There is no telling which of its calls failed
+                    output = "\n\n".join([str(output), *failed])
+                results.append(ActionSuccessResult(outputs=output))
+            self.result = combine_results(tools, results)
+        return self
+
     def format(self):
-        step = f"Executed `{self.action.use_tool}`\n"
+        step = f"Executed {self._format_action()}\n"
         reasoning = (
             _r.summary()
             if isinstance(_r := self.action.thoughts, ModelWithSummary)
             else _r
         )
-        step += f'- **Reasoning:** "{reasoning}"\n'
+        if reasoning:
+            step += f'- **Explanation:** "{reasoning}"\n'
         step += (
             "- **Status:** "
             f"`{self.result.status if self.result else 'did_not_finish'}`\n"
@@ -50,9 +83,12 @@ class Episode(BaseModel, Generic[AnyProposal]):
         return step
 
     def __str__(self) -> str:
-        executed_action = f"Executed `{self.action.use_tool}`"
+        executed_action = f"Executed {self._format_action()}"
         action_result = f": {self.result}" if self.result else "."
         return executed_action + action_result
+
+    def _format_action(self) -> str:
+        return ", ".join(f"`{tool}`" for tool in self.action.get_tools())
 
 
 class EpisodicActionHistory(BaseModel, Generic[AnyProposal]):
