@@ -22,7 +22,7 @@ from backend.util.exceptions import ExecutionFailureReason
 
 @pytest.mark.asyncio
 async def test_process_batch_allows_credit_failure_without_openai_key():
-    execution = SimpleNamespace(
+    execution = GraphExecutionMeta.model_construct(
         id="exec-1",
         graph_id="graph-1",
         graph_version=1,
@@ -32,6 +32,7 @@ async def test_process_batch_allows_credit_failure_without_openai_key():
             error="Organization has 0 credits but needs 25",
             failure_reason=ExecutionFailureReason.INSUFFICIENT_BALANCE,
         ),
+        is_dry_run=True,
         started_at=None,
         ended_at=None,
     )
@@ -57,6 +58,7 @@ async def test_process_batch_allows_credit_failure_without_openai_key():
     assert updated_stats.failure_reason == ExecutionFailureReason.INSUFFICIENT_BALANCE
     assert updated_stats.correctness_score == 0.0
     assert updated_stats.activity_status == INSUFFICIENT_BALANCE_SUMMARY
+    assert updated_stats.is_dry_run is True
     mock_get_openai_client.assert_not_called()
 
 
