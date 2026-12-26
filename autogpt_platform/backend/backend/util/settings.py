@@ -1537,6 +1537,12 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default=False,
         description="Whether to enable example blocks in production",
     )
+    enable_google_business_profile_blocks: bool = Field(
+        default=False,
+        description="Show the Google Business Profile blocks. Turn on once Google has "
+        "approved this deployment's Cloud project for the Business Profile APIs and "
+        "its sign-in for the business.manage scope.",
+    )
 
     cloud_storage_cleanup_interval_hours: int = Field(
         default=6,

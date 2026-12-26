@@ -125,6 +125,10 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [File Read](block-integrations/data.md#file-read) | Reads a file and returns its content as a string, with optional chunking by delimiter and size limits |
 | [Firecrawl Find Data Tools](block-integrations/firecrawl/alexandria.md#firecrawl-find-data-tools) | Finds structured-data tools in Firecrawl Alexandria, free of charge: people and company search and enrichment (work emails, job titles, firmographics via Apollo, People Data Labs, FullEnrich), jobs, finance and filings, public records, places, retail and thousands more |
 | [Firecrawl Run Data Tool](block-integrations/firecrawl/alexandria.md#firecrawl-run-data-tool) | Runs a Firecrawl Alexandria data tool and returns its typed, sourced records: find people by title and company, get verified work emails, enrich a company from its domain, and thousands more |
+| [Google Business Profile Get Performance](block-integrations/google/business_profile_insights.md#google-business-profile-get-performance) | Reports how people found and contacted a business on Google Search and Maps: profile views by device, calls, website clicks, direction requests, messages, bookings and food orders, day by day, with totals compared to the period before |
+| [Google Business Profile Get Search Keywords](block-integrations/google/business_profile_search_keywords.md#google-business-profile-get-search-keywords) | Lists the searches people typed on Google Search and Maps before finding a business, with how many people used each, over the last few months |
+| [Google Business Profile List Locations](block-integrations/google/business_profile_locations.md#google-business-profile-list-locations) | Lists the businesses your Google account manages on Google Search and Maps (Google Business Profile), with each one's address, phone, website, description, category, opening hours, holiday hours and links |
+| [Google Business Profile List Reviews](block-integrations/google/business_profile_reviews.md#google-business-profile-list-reviews) | Lists the Google reviews of a business on Search and Maps: each reviewer, star rating, comment and the business's reply, plus the average rating and review count |
 | [Google Calendar Read Events](block-integrations/google/calendar.md#google-calendar-read-events) | Retrieves upcoming events from a Google Calendar with filtering options |
 | [Google Docs Append Markdown](block-integrations/google/docs.md#google-docs-append-markdown) | Append Markdown content to the end of a Google Doc with full formatting - ideal for LLM/AI output |
 | [Google Docs Append Plain Text](block-integrations/google/docs.md#google-docs-append-plain-text) | Append plain text to the end of a Google Doc (no formatting applied) |
@@ -585,6 +589,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Gmail Remove Label](block-integrations/google/gmail.md#gmail-remove-label) | A block that removes a label from a specific email message in a Gmail account |
 | [Gmail Reply](block-integrations/google/gmail.md#gmail-reply) | Reply to Gmail threads with automatic HTML detection and proper text formatting |
 | [Gmail Send](block-integrations/google/gmail.md#gmail-send) | Send emails via Gmail with automatic HTML detection and proper text formatting |
+| [Google Business Profile Reply To Review](block-integrations/google/business_profile_reviews.md#google-business-profile-reply-to-review) | Posts the business's public reply to a Google review, or replaces the reply already there |
 | [Hub Spot Engagement](block-integrations/hubspot/engagement.md#hub-spot-engagement) | Manages HubSpot engagements - sends emails and tracks engagement metrics |
 | [Quick Books Send Invoice](block-integrations/quickbooks/invoices.md#quick-books-send-invoice) | Email a QuickBooks Online invoice to the customer, with QuickBooks' link to view and pay it |
 | [Send Email To Me](block-integrations/communication.md#send-email-to-me) | Email yourself: sends a message to your own inbox, at your account's email address, from the platform, with no email account to sign in to |
@@ -851,3 +856,12 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Compass AI Trigger](block-integrations/compass/triggers.md#compass-ai-trigger) | This block will output the contents of the compass transcription |
 | [RMFG Event Trigger](block-integrations/rmfg/triggers.md#rmfg-event-trigger) | Triggers when an RMFG design, quote, cart or order changes |
 | [RMFG Get Image](block-integrations/rmfg/images.md#rmfg-get-image) | Downloads RMFG's rendered picture of a design or part, with holes and bends labelled |
+
+## Marketing
+
+| Block Name | Description |
+|------------|-------------|
+| [Google Business Profile Add Photo](block-integrations/google/business_profile_photos.md#google-business-profile-add-photo) | Adds a photo to a business's Google profile on Search and Maps, as its logo, cover, or a photo of the outside, inside, products, food, team and more |
+| [Google Business Profile Create Post](block-integrations/google/business_profile_posts.md#google-business-profile-create-post) | Publishes a post on a business's Google profile, shown on Search and Maps: a news update, an event or an offer, with an optional photo and button such as Book or Order |
+| [Google Business Profile Update Hours](block-integrations/google/business_profile_updates.md#google-business-profile-update-hours) | Changes the opening hours Google Search and Maps show for a business: the regular weekly hours, and special hours for holidays and other dates |
+| [Google Business Profile Update Info](block-integrations/google/business_profile_updates.md#google-business-profile-update-info) | Changes what Google Search and Maps show about a business: its description, website, phone numbers, or whether it is open or temporarily closed |
