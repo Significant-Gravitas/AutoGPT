@@ -71,13 +71,16 @@ async def account_path(api: CallRailAPI, account: str) -> str:
             )
         )
     )
-    raise ValueError(
-        f"{problem} Set account to one of these IDs: "
-        f"{_named(matches or reply.accounts, reply.total_records)}."
+    named = (
+        _named(matches, len(matches))
+        if wanted and matches
+        else _named(reply.accounts, reply.total_records)
     )
+    raise ValueError(f"{problem} Set account to one of these IDs: {named}.")
 
 
 def _named(accounts: list[_Account], total: int) -> str:
-    listed = ", ".join(map(str, accounts[:_MAX_NAMED]))
-    left_out = (total if total > len(accounts) else len(accounts)) - _MAX_NAMED
+    shown = accounts[:_MAX_NAMED]
+    listed = ", ".join(map(str, shown))
+    left_out = max(total, len(accounts)) - len(shown)
     return f"{listed} and {left_out} more" if left_out > 0 else listed

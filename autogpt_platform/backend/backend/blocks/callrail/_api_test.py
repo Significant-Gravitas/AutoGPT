@@ -191,6 +191,25 @@ async def test_an_unclear_account_is_never_guessed(account, names, problem):
     assert ACCOUNT_ID in str(refused.value) and OTHER_ACCOUNT_ID in str(refused.value)
 
 
+@pytest.mark.parametrize(
+    "account, names, total, ending",
+    [
+        ("Acme", ["Acme", "Acme", *["Other"] * 28], None, f"({ACCOUNT_ID})."),
+        ("", ["Other"] * 30, None, "and 20 more."),
+        ("", ["North"], 2, "and 1 more."),
+    ],
+)
+async def test_the_accounts_to_pick_from_are_counted_right(
+    account, names, total, ending
+):
+    listed = [(name, ACCOUNT_ID) for name in names]
+    with fake_callrail() as callrail:
+        callrail.on("GET /a.json", accounts(*listed, total=total))
+        with pytest.raises(BlockExecutionError) as refused:
+            await run(CallRailFindCompaniesBlock(), account=account)
+    assert str(refused.value).endswith(ending)
+
+
 async def test_a_name_is_not_trusted_when_not_every_account_was_listed():
     """Another account with that name could be among the rest."""
     with fake_callrail() as callrail:
