@@ -141,11 +141,10 @@ async def resolve_swap_credential(
     ``None`` for an unknown name, an unbound host, or a box that was given nothing
     of it: in each case the placeholder goes out as it is.  :class:`NoLiveBox` if *box* is not a live box of
     *user_id*'s that gets swaps (a revoked or rotated credential, a block's
-    box).  A failure to read the box's or the expert's grants, or to look up
-    or refresh every granted token, raises too (``ProviderTokenUnavailable``
-    for the latter) rather than answering ``None``: the proxy scrubs responses
-    against this answer, so a failure has to reach it as an outage (it refuses
-    what it cannot scrub), not as "nothing to scrub".
+    box).  A failure to read the box's or the expert's grants raises too rather
+    than answering ``None``: the proxy scrubs responses against this answer, so a
+    failure has to reach it as an outage (it refuses what it cannot scrub), not as
+    "nothing to scrub".
 
     What may go in and what is removed are two questions.  The grant answers the
     first.  The second is everything the box was given in the last 30 days it was
@@ -153,7 +152,8 @@ async def resolve_swap_credential(
     failed, it expired or was disconnected, it belongs to a team by now, the expert no
     longer has it) is not swapped in, and its token as last saved comes along in
     ``scrub_only`` (``last_saved_tokens``).  If those can't be read, the answer has
-    the values that work and says it is ``incomplete``.
+    the values that work and says it is ``incomplete``.  When no login gives a token
+    either, it raises ``ProviderTokenUnavailable``.
     """
     entry = SUPPORTED_PROVIDERS.get(name)
     if entry is None or not _host_is_bound(host, _bound_hosts(entry)):
@@ -168,7 +168,7 @@ async def resolve_swap_credential(
     kind, _, owner_id = str(record.get("owner") or "").partition(":")
     values: dict[str, str] = {}
     scrub_only: dict[str, str] = {}
-    failure: ProviderTokenUnavailable | None = None
+    failed: dict[str, ProviderTokenUnavailable] = {}
     # The organization whose connections the box was created with, from the
     # backend's own record of the box (``e2b_network._remember``), never from
     # the proxy: a grant resolves only within that organization's credentials.
@@ -201,7 +201,7 @@ async def resolve_swap_credential(
                     lock=True,
                 )
             except ProviderTokenUnavailable as exc:
-                failure = exc
+                failed[credential_id] = exc
                 continue
             if token:
                 values[credential_id] = token
@@ -211,8 +211,6 @@ async def resolve_swap_credential(
         for id in list(values):
             if id not in still and not is_system_credential(id):
                 scrub_only[id] = values.pop(id)
-    if failure is not None and not values:
-        raise failure
     incomplete = False
     if without := given - values.keys() - scrub_only.keys():
         try:
@@ -220,13 +218,18 @@ async def resolve_swap_credential(
                 user_id, organization_id, name, without
             )
         except Exception as exc:
+            logger.warning(
+                f"Could not read the saved {name} tokens that answers to a box of user "
+                f"{user_id} are cleaned of, so they are refused: {type(exc).__name__}"
+            )
             if not values:
                 raise ProviderTokenUnavailable(name) from exc
-            logger.warning(
-                f"Could not read what else {name} answers are cleaned of for a box",
-                exc_info=True,
-            )
             incomplete = True
+    if unknown := failed.keys() - scrub_only.keys():
+        # It was there a moment ago, and nobody can say what it was.
+        if not values:
+            raise failed[min(unknown)]
+        incomplete = True
     if not values and not scrub_only:
         return None
     return SwapCredential(

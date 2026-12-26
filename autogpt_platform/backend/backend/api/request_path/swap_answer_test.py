@@ -18,7 +18,7 @@ from pydantic import BaseModel, SecretStr
 
 from backend.api.features.integrations import router
 from backend.api.request_path.conftest import Account, Accounts
-from backend.copilot import integration_creds
+from backend.copilot import integration_creds, swap_credentials
 from backend.copilot.swap_service import SwapCredentialService
 from backend.data import last_saved_tokens
 from backend.data import user as user_db
@@ -179,6 +179,25 @@ async def test_a_key_past_its_date_is_still_named_too(
     assert answer["incomplete"] is False
 
 
+async def test_with_no_login_that_works_the_saved_ones_are_still_removed(
+    service: httpx.AsyncClient, box: Box, provider: Provider
+) -> None:
+    """One can't be refreshed, the other is past its date. Nothing goes in, and what
+    comes back can be cleaned, so it isn't refused."""
+    await _runs_out(box, box.sign_in)
+    await _runs_out(box, box.key)
+
+    answer = await _answer(service, box)
+
+    provider.refresh.assert_awaited()
+    assert answer["values"] == {}
+    assert answer["scrub_only"] == {
+        box.sign_in: "SECRET-SIGN-IN",
+        box.key: "SECRET-KEY",
+    }
+    assert answer["incomplete"] is False
+
+
 async def test_a_login_that_works_again_is_swapped_in_again(
     service: httpx.AsyncClient, box: Box, provider: Provider
 ) -> None:
@@ -201,7 +220,10 @@ async def test_a_login_that_works_again_is_swapped_in_again(
 
 
 async def test_the_answer_says_when_it_doesnt_know_every_login(
-    service: httpx.AsyncClient, box: Box, monkeypatch: pytest.MonkeyPatch
+    service: httpx.AsyncClient,
+    box: Box,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The key is still known from the answer before. The sign-in isn't, and now none
     can be read."""
@@ -225,6 +247,10 @@ async def test_the_answer_says_when_it_doesnt_know_every_login(
         answer = await _answer(service, box)
         assert answer["values"] == {box.key: "SECRET-KEY"}
         assert (answer["scrub_only"], answer["incomplete"]) == ({}, True)
+    [warned] = [r for r in caplog.records if r.name == swap_credentials.__name__]
+    assert warned.levelno == logging.WARNING
+    assert "github" in warned.message and box.user_id in warned.message
+    assert "SECRET" not in warned.message
 
     answer = await _answer(service, box)
     assert answer["scrub_only"] == {box.sign_in: "SECRET-SIGN-IN"}

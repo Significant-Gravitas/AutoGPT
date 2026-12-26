@@ -32,7 +32,7 @@ from cachetools import TTLCache
 
 from backend.copilot.providers import SUPPORTED_PROVIDERS
 from backend.data.db_accessors import experts_db
-from backend.data.model import APIKeyCredentials, OAuth2Credentials
+from backend.data.model import APIKeyCredentials, OAuth2Credentials, bare_token
 from backend.data.redis_client import get_redis_async
 from backend.integrations.credential_lease import CredentialLease
 from backend.integrations.credential_scope import (
@@ -413,7 +413,7 @@ async def _find_token(
         if creds.type == "oauth2":
             try:
                 fresh = await manager.refresh_if_needed(user_id, creds, lock=lock)
-                token = fresh.access_token.get_secret_value()
+                token = bare_token(fresh)
             except CredentialsNeedReconnectError:
                 # Already reported when the provider refused it; the dead
                 # refresh token is not replayed, the user has to reconnect.
@@ -437,7 +437,8 @@ async def _find_token(
                 # preventing the LLM from receiving a non-functional token.
                 refresh_failed = True
                 continue
-            return _FoundToken(token, creds.id)
+            if token:
+                return _FoundToken(token, creds.id)
 
     if refresh_failed:
         # The refresh can have waited long enough for a team's expert to lose the
@@ -457,7 +458,8 @@ async def _find_token(
             api_key_creds = cast(APIKeyCredentials, creds)
             if api_key_creds.is_expired():
                 continue
-            return _FoundToken(api_key_creds.api_key.get_secret_value(), creds.id)
+            if token := bare_token(api_key_creds):
+                return _FoundToken(token, creds.id)
 
     # A credential whose refresh failed (a transient network error, an event-loop
     # mismatch) is unknown, not "not connected".

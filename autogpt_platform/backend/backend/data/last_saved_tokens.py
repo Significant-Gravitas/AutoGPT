@@ -11,11 +11,7 @@ import logging
 from collections.abc import Collection
 
 from backend.data.db import prisma
-from backend.data.model import (
-    CREDENTIALS_ADAPTER,
-    APIKeyCredentials,
-    OAuth2Credentials,
-)
+from backend.data.model import CREDENTIALS_ADAPTER, bare_token
 from backend.data.personal_scope import personal_org_ids
 from backend.integrations.providers import canonical_provider
 from backend.util.encryption import JSONCryptor
@@ -63,10 +59,6 @@ async def last_saved_tokens(
                 f"from what a box gets back: {type(e).__name__}"
             )
             continue
-        if isinstance(saved, OAuth2Credentials):
-            tokens[row.id] = saved.access_token.get_secret_value()
-        elif isinstance(saved, APIKeyCredentials):
-            tokens[row.id] = saved.api_key.get_secret_value()
-        # Any other type has no token that `get_provider_token` hands out, so none of
-        # it was ever put in. One that gets there needs a branch here too.
+        if token := bare_token(saved):
+            tokens[row.id] = token
     return tokens

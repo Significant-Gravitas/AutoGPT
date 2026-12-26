@@ -170,9 +170,11 @@ async def test_a_lookup_that_fails_is_an_error_not_a_user_without_a_token():
 
 
 @pytest.mark.asyncio
-async def test_one_failing_account_does_not_take_down_the_boxs_others():
+@pytest.mark.parametrize("saved", [{"cred-a": "gho_a"}, {}], ids=["saved", "not saved"])
+async def test_one_failing_account_does_not_take_down_the_boxs_others(saved):
     """The box's healthy account still resolves, and the other one is named: an
-    earlier request may have carried its token."""
+    earlier request may have carried its token. If nobody knows it, the answer says
+    that it is incomplete."""
 
     async def token(
         user_id, name, credential_id=None, *, allowed_ids, strict=False, lock=False
@@ -184,15 +186,15 @@ async def test_one_failing_account_does_not_take_down_the_boxs_others():
     with (
         _token("unused", granted=["cred-a", "cred-b"]),
         patch(f"{_M}.get_provider_token", AsyncMock(side_effect=token)),
-        patch(f"{_M}.last_saved_tokens", AsyncMock(return_value={"cred-a": "gho_a"})),
+        patch(f"{_M}.last_saved_tokens", AsyncMock(return_value=saved)),
     ):
         credential = await resolve_swap_credential(
             "user-1", "github", "github.com", _BOX
         )
     assert credential is not None
     assert credential.values == {"cred-b": "ghp_b"}
-    assert credential.scrub_only == {"cred-a": "gho_a"}
-    assert not credential.incomplete
+    assert credential.scrub_only == saved
+    assert credential.incomplete is (not saved)
 
 
 @pytest.mark.asyncio
@@ -226,7 +228,7 @@ async def test_with_no_account_that_works_and_none_to_read_there_is_no_answer():
 
 
 @pytest.mark.asyncio
-async def test_every_granted_account_failing_is_still_an_outage():
+async def test_every_granted_account_failing_with_none_saved_is_an_outage():
     with (
         _token("unused", granted=["cred-a", "cred-b"]),
         patch(
