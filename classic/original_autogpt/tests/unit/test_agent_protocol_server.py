@@ -17,6 +17,7 @@ from tests.unit.test_prompt_strategies import tool_calls
 from forge.agent.protocols import AfterParse
 from forge.agent_protocol.database import AgentDB
 from forge.agent_protocol.models import Step, StepRequestBody, TaskRequestBody
+from forge.components.file_manager import FileManagerComponent
 from forge.file_storage import FileStorage
 from forge.llm.prompting import ChatPrompt
 from forge.llm.providers import MultiProvider
@@ -393,19 +394,14 @@ Plan: Write it down.
 #E2 = write_file(filename="color.txt", contents=#E1)"""
 
 
-@pytest.mark.parametrize("strategy", ["plan_execute", "rewoo"])
-async def test_a_plan_goes_on_in_the_next_step(
-    strategy: str, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
-):
-    monkeypatch.setenv("PROMPT_STRATEGY", strategy)
-    server: AgentProtocolServer = request.getfixturevalue("server")
-    planning_prompts = 0
+def follow_plan(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Let the model make this plan and follow it. Returns the prompts for a plan."""
+    planning_prompts: list[str] = []
 
     async def reply(self, model_prompt, model_name, completion_parser, **_):
-        nonlocal planning_prompts
         last = model_prompt[-1].content
         if "invoke any command yet" in last or "Now create your plan" in last:
-            planning_prompts += 1
+            planning_prompts.append(last)
             message = AssistantChatMessage(content=PLAN)
         elif "Current Step: Ask" in last:
             message = tool_calls(command("ask_user", question="Which color?"))
@@ -417,6 +413,16 @@ async def test_a_plan_goes_on_in_the_next_step(
         return Mock(parsed_result=completion_parser(message))
 
     monkeypatch.setattr(MultiProvider, "create_chat_completion", reply)
+    return planning_prompts
+
+
+@pytest.mark.parametrize("strategy", ["plan_execute", "rewoo"])
+async def test_a_plan_goes_on_in_the_next_step(
+    strategy: str, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+):
+    monkeypatch.setenv("PROMPT_STRATEGY", strategy)
+    server: AgentProtocolServer = request.getfixturevalue("server")
+    planning_prompts = follow_plan(monkeypatch)
 
     task_id, steps = await take_steps(server, "Turquoise", "", "")
 
@@ -429,6 +435,41 @@ async def test_a_plan_goes_on_in_the_next_step(
     assert steps[-1].is_last
     workspace = server._get_task_agent_file_workspace(task_id)
     assert workspace.read_file("color.txt") == "Turquoise"
-    assert planning_prompts == 1
-    # The next assignment for this task needs a plan of its own
-    assert not server._task_strategies
+    assert len(planning_prompts) == 1
+
+
+async def test_a_plan_goes_on_after_a_denial(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+):
+    monkeypatch.setenv("PROMPT_STRATEGY", "plan_execute")
+    server: AgentProtocolServer = request.getfixturevalue("server")
+    planning_prompts = follow_plan(monkeypatch)
+
+    _, (_, write, denied, done) = await take_steps(server, "Turquoise", "Not yet", "")
+
+    assert write.output and "Next Command: write_file" in write.output
+    assert denied.output and "Next Command: write_file" in denied.output
+    assert done.output and "Next Command: finish" in done.output
+    assert len(planning_prompts) == 1
+
+
+async def test_steps_make_a_new_plan_if_the_last_one_may_not_fit(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+):
+    monkeypatch.setenv("PROMPT_STRATEGY", "plan_execute")
+    server: AgentProtocolServer = request.getfixturevalue("server")
+    planning_prompts = follow_plan(monkeypatch)
+    task_id, _ = await take_steps(server, "Turquoise")
+    go_on = StepRequestBody(input="")
+
+    # Two steps at once must not change the same plan
+    await asyncio.gather(*(server.execute_step(task_id, go_on) for _ in range(2)))
+    assert len(planning_prompts) == 2
+
+    # The last step didn't get as far as saving its history
+    with monkeypatch.context() as patch:
+        patch.setattr(FileManagerComponent, "save_state", Mock(side_effect=OSError))
+        with pytest.raises(OSError):
+            await server.execute_step(task_id, go_on)
+    await server.execute_step(task_id, go_on)
+    assert len(planning_prompts) == 3

@@ -201,9 +201,10 @@ class AgentProtocolServer:
             file_storage=self.file_storage,
             llm_provider=self._get_task_llm_provider(task),
         )
-        agent.use_prompt_strategy(
-            self._task_strategies.setdefault(task_id, agent.prompt_strategy)
-        )
+        # Put back only after this step, so that no other one can use it at the same
+        # time. If this step fails halfway, the plan may no longer fit the history.
+        if strategy := self._task_strategies.pop(task_id, None):
+            agent.use_prompt_strategy(strategy)
 
         if user_id := (task.additional_input or {}).get("user_id"):
             set_user({"id": user_id})
@@ -311,7 +312,6 @@ class AgentProtocolServer:
                 additional_output["last_actions"] = last_actions
 
         if finished:
-            self._task_strategies.pop(task_id, None)
             task_total_cost = agent.llm_provider.get_incurred_cost()
             if task_total_cost > 0:
                 additional_output["task_total_cost"] = task_total_cost
@@ -340,6 +340,7 @@ class AgentProtocolServer:
                 output=output,
                 additional_output=additional_output,
             )
+            self._task_strategies[task_id] = agent.prompt_strategy
             return step
 
         if assistant_response.explanation:
@@ -365,6 +366,7 @@ class AgentProtocolServer:
         )
 
         await agent.file_manager.save_state()
+        self._task_strategies[task_id] = agent.prompt_strategy
         return step
 
     async def _on_agent_write_file(
