@@ -1,3 +1,4 @@
+from base64 import b64encode
 from pathlib import Path
 from typing import Iterator, Optional
 from urllib.parse import urlparse
@@ -14,6 +15,8 @@ from forge.models.config import UserConfigurable
 from forge.models.json_schema import JSONSchema
 from forge.utils.exceptions import CommandExecutionError
 from forge.utils.url_validator import validate_url
+
+GITHUB_HOSTS = ("github.com", "www.github.com")
 
 
 class GitOperationsConfiguration(BaseModel):
@@ -49,6 +52,9 @@ class GitOperationsComponent(
         self._enabled = True
 
     def get_commands(self) -> Iterator[Command]:
+        # Git can't work with files in a bucket
+        if not self.workspace.is_local:
+            return
         # Only yield clone if credentials are configured
         if self.config.github_username and self.config.github_api_key:
             yield self.clone_repository
@@ -84,10 +90,28 @@ class GitOperationsComponent(
         if not repo or (
             not self.search_parents
             and path.is_relative_to(root)
-            and not Path(repo.working_dir).is_relative_to(root)
+            and not all(
+                Path(folder).resolve().is_relative_to(root)
+                for folder in (repo.working_dir, repo.git_dir, repo.common_dir)
+            )
         ):
             raise CommandExecutionError(f"'{path}' is not in a git repository")
         return repo
+
+    def _get_credentials(self) -> dict[str, str]:
+        """Get environment variables with which git can sign in to GitHub.
+
+        Git only sends them to GitHub, and doesn't save them with the repository.
+        """
+        username, api_key = self.config.github_username, self.config.github_api_key
+        if not username or not api_key:
+            return {}
+        login = b64encode(f"{username}:{api_key.get_secret_value()}".encode())
+        env = {"GIT_CONFIG_COUNT": str(len(GITHUB_HOSTS))}
+        for i, host in enumerate(GITHUB_HOSTS):
+            env[f"GIT_CONFIG_KEY_{i}"] = f"http.https://{host}/.extraHeader"
+            env[f"GIT_CONFIG_VALUE_{i}"] = f"Authorization: Basic {login.decode()}"
+        return env
 
     @command(
         parameters={
@@ -104,7 +128,7 @@ class GitOperationsComponent(
         },
     )
     @validate_url
-    def clone_repository(self, url: str, clone_path: Path) -> str:
+    def clone_repository(self, url: str, clone_path: str | Path) -> str:
         """Clone a GitHub repository locally.
 
         Args:
@@ -114,28 +138,17 @@ class GitOperationsComponent(
         Returns:
             str: The result of the clone operation.
         """
-        # Only inject credentials when cloning from GitHub. The URL is
-        # attacker-controllable, so without this check the configured
-        # credentials would be sent to any host the URL points to.
         hostname = (urlparse(url).hostname or "").lower()
-        if hostname not in ("github.com", "www.github.com"):
+        if hostname not in GITHUB_HOSTS:
             raise CommandExecutionError(
-                f"Refusing to clone from non-GitHub host '{hostname}': "
-                "credential injection is only allowed for github.com"
+                f"Refusing to clone from non-GitHub host '{hostname}'"
             )
 
-        split_url = url.split("//")
-        api_key = (
-            self.config.github_api_key.get_secret_value()
-            if self.config.github_api_key
-            else None
-        )
-        auth_repo_url = f"//{self.config.github_username}:" f"{api_key}@".join(
-            split_url
-        )
         try:
             Repo.clone_from(
-                url=auth_repo_url, to_path=self.workspace.get_path(clone_path)
+                url=url,
+                to_path=self.workspace.get_path(clone_path),
+                env=self._get_credentials(),
             )
         except Exception as e:
             raise CommandExecutionError(f"Could not clone repo: {e}")
@@ -291,7 +304,8 @@ class GitOperationsComponent(
             raise CommandExecutionError("Cannot push from detached HEAD state")
 
         try:
-            repo.remote(remote).push(branch).raise_if_error()
+            with repo.git.custom_environment(**self._get_credentials()):
+                repo.remote(remote).push(branch).raise_if_error()
             return f"Pushed {branch} to {remote}"
         except GitCommandError as e:
             raise CommandExecutionError(f"Failed to push: {e}")
@@ -342,7 +356,8 @@ class GitOperationsComponent(
             raise CommandExecutionError("Cannot pull in detached HEAD state")
 
         try:
-            pull_info = repo.remote(remote).pull(branch)
+            with repo.git.custom_environment(**self._get_credentials()):
+                pull_info = repo.remote(remote).pull(branch)
             if pull_info:
                 return f"Pulled {branch} from {remote}: {pull_info[0].note}"
             return f"Pulled {branch} from {remote}"

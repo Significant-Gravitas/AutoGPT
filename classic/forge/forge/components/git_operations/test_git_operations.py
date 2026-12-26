@@ -1,4 +1,5 @@
 import pytest
+from git.cmd import Git
 from git.exc import GitCommandError
 from git.repo.base import Repo
 
@@ -6,6 +7,7 @@ from forge.file_storage.base import FileStorage
 from forge.utils.exceptions import CommandExecutionError
 
 from . import GitOperationsComponent
+from .git_operations import GitOperationsConfiguration
 
 
 @pytest.fixture
@@ -14,7 +16,9 @@ def mock_clone_from(mocker):
 
 
 @pytest.fixture
-def git_ops_component(storage: FileStorage):
+def git_ops_component(storage: FileStorage, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("GITHUB_USERNAME", raising=False)
+    monkeypatch.delenv("GITHUB_API_KEY", raising=False)
     return GitOperationsComponent(storage)
 
 
@@ -75,6 +79,11 @@ def test_repositories_outside_of_the_workspace_are_left_alone(
         with pytest.raises(CommandExecutionError, match="not in a git repository"):
             git_ops_component.git_status(path)
 
+    storage.make_dir("linked")
+    storage.get_path("linked/.git").write_text(f"gitdir: {around.git_dir}")
+    with pytest.raises(CommandExecutionError, match="not in a git repository"):
+        git_ops_component.git_status("linked")
+
     # Unless the user has allowed paths outside of the workspace, and it is one
     assert "No commits yet" in git_ops_component.git_status(str(around.working_dir))
 
@@ -100,10 +109,15 @@ def test_clone_auto_gpt_repository(
     clone_result = git_ops_component.clone_repository(url, clone_path)
 
     assert clone_result == expected_output
-    mock_clone_from.assert_called_once_with(
-        url=f"{scheme}{git_ops_component.config.github_username}:{git_ops_component.config.github_api_key}@{repo}",  # noqa: E501
-        to_path=clone_path,
-    )
+    mock_clone_from.assert_called_once_with(url=url, to_path=clone_path, env={})
+
+
+def test_clone_to_a_path_in_the_workspace(
+    git_ops_component: GitOperationsComponent, storage: FileStorage, mock_clone_from
+):
+    git_ops_component.clone_repository("https://github.com/owner/repo.git", "repo")
+
+    assert mock_clone_from.call_args.kwargs["to_path"] == storage.root / "repo"
 
 
 def test_clone_repository_error(
@@ -122,25 +136,26 @@ def test_clone_repository_error(
         git_ops_component.clone_repository(url, clone_path)
 
 
-def test_clone_github_host_injects_credentials(
-    git_ops_component: GitOperationsComponent,
-    storage: FileStorage,
-    mock_clone_from,
+def test_git_can_sign_in_to_github_and_nowhere_else(
+    storage: FileStorage, mock_clone_from
 ):
-    mock_clone_from.return_value = None
+    config = GitOperationsConfiguration(github_username="me", github_api_key="key")  # type: ignore # noqa: E501
+    component = GitOperationsComponent(storage, config)
 
-    url = "https://github.com/owner/repo.git"
-    clone_path = storage.get_path("github-repo")
+    component.clone_repository("https://github.com/owner/repo.git", "repo")
 
-    git_ops_component.clone_repository(url, clone_path)
-
-    mock_clone_from.assert_called_once()
-    called_url = mock_clone_from.call_args.kwargs["url"]
-    assert "github.com/owner/repo.git" in called_url
-    assert called_url.startswith(
-        f"https://{git_ops_component.config.github_username}:"
-        f"{git_ops_component.config.github_api_key}@github.com"
-    )
+    env = mock_clone_from.call_args.kwargs["env"]
+    assert mock_clone_from.call_args.kwargs["url"].startswith("https://github.com/")
+    git = Git(storage.root)
+    git.update_environment(**env)
+    for url, header in (
+        ("https://github.com/owner/repo.git", "Authorization: Basic bWU6a2V5"),
+        ("https://www.github.com/owner/repo", "Authorization: Basic bWU6a2V5"),
+        ("https://github.com.example.com/owner/repo", ""),
+        ("http://github.com/owner/repo.git", ""),
+    ):
+        lookup = ["git", "config", "--get-urlmatch", "http.extraHeader", url]
+        assert git.execute(lookup, with_exceptions=False) == header
 
 
 def test_clone_non_github_host_is_refused(

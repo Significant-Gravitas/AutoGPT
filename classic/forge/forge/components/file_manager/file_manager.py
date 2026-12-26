@@ -222,7 +222,7 @@ class FileManagerComponent(
             not files
             and not self.workspace.exists(folder)
             # An empty workspace may not exist as a folder yet
-            and self.workspace.get_path(folder) != self.workspace.root
+            and self.workspace.get_path(folder) != self.workspace.get_path(".")
         ):
             raise CommandExecutionError(f"Folder '{folder}' does not exist.")
         return files

@@ -685,7 +685,8 @@ class FailureAnalyzer:
 
     def _print_step(self, test: TestResult, step: StepInfo) -> None:
         if RICH_AVAILABLE:
-            self.console.print(Panel(f"[bold]Step {step.step_num} of {test.title}[/bold]"))
+            heading = f"[bold]Step {step.step_num} of {test.title}[/bold]"
+            self.console.print(Panel(heading))
             self.console.print(f"[cyan]Tool:[/cyan] {step.tool_name}")
             self.console.print(
                 f"[cyan]Arguments:[/cyan] {json.dumps(step.tool_args, indent=2)}"

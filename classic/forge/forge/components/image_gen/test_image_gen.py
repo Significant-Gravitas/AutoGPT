@@ -229,7 +229,10 @@ def test_the_provider_depends_on_the_credentials(
 
 def test_huggingface_image_is_saved(storage: FileStorage):
     component = ImageGeneratorComponent(
-        storage, ImageGeneratorConfiguration(huggingface_api_token=SecretStr("1"))
+        storage,
+        ImageGeneratorConfiguration(
+            image_provider="huggingface", huggingface_api_token=SecretStr("1")
+        ),
     )
     content = io.BytesIO()
     Image.new("RGB", (8, 8)).save(content, "JPEG")
