@@ -1972,24 +1972,26 @@ async def append_and_save_message(
 
 async def extend_saved_session(
     session_id: str, extend: Callable[[ChatSession], Awaitable[None]]
-) -> None:
+) -> bool:
     """Save the messages *extend* appends to a chat, which it gets as saved.
 
     The read, *extend* and the save hold the chat's lock together: *extend*
     sees every save made before it, and none made meanwhile is lost from the
     cache. Without the lock nothing is saved: that could put old data back.
+
+    Returns False only when the lock was not had, so *extend* never ran.
     """
     async with _get_session_lock(session_id) as lock_acquired:
         if not lock_acquired:
             logger.warning(f"Session {session_id} not extended: no lock")
-            return
+            return False
         session = await get_chat_session(session_id)
         if session is None:
-            return
+            return True
         saved = len(session.messages)
         await extend(session)
         if len(session.messages) == saved:
-            return
+            return True
         await _save_session_to_db(
             session,
             await chat_db().get_next_sequence(session_id),
@@ -2000,6 +2002,7 @@ async def extend_saved_session(
         except Exception as e:
             logger.warning(f"Cache write failed for session {session_id}: {e}")
             await invalidate_session_cache(session_id)
+    return True
 
 
 def _next_sequence_held(messages: list[ChatMessage]) -> int | None:

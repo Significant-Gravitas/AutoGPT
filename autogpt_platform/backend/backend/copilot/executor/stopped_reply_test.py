@@ -311,6 +311,37 @@ async def test_nothing_is_saved_without_the_lock_or_the_registry(fails, monkeypa
     assert store.rows == store.cached.messages == chat.messages
 
 
+async def test_a_marker_that_missed_the_lock_is_tried_again(monkeypatch):
+    """The engine's save can hold the lock through the marker step. Once it
+    commits, the retry adds the marker the first attempt could not."""
+    chat = ChatSession.new("user-1", dry_run=False)
+    chat.messages = _rows(_user("hello"), _calling("call-1"))
+    store = _ChatStore(chat, monkeypatch, lock_times_out=True)
+    store.may_save.set()
+    reply = stopped_reply.StoppedReply(chat, "turn-1")
+
+    await reply.save_marker()
+    assert not store.saving.is_set()
+
+    store._lock_times_out = False
+    await reply.retry_missed_marker()
+    assert is_stopped_marker(store.rows[-1])
+    assert is_stopped_marker(store.cached.messages[-1])
+
+
+async def test_a_marker_step_that_saw_the_reply_is_not_tried_again(monkeypatch):
+    chat = ChatSession.new("user-1", dry_run=False)
+    chat.messages = _rows(_user("hello"), _calling("call-1"))
+    store = _ChatStore(chat, monkeypatch)
+    store.may_save.set()
+    reply = stopped_reply.StoppedReply(chat, "turn-1")
+    await reply.save_marker()
+    saves = len(store.saved_as)
+
+    await reply.retry_missed_marker()
+    assert len(store.saved_as) == saves
+
+
 async def test_a_final_save_still_running_is_waited_for(monkeypatch):
     """The engine's final save outlives a second cancel. The marker step sees
     what it saved, so it adds no second marker and drops nothing."""

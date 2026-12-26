@@ -1320,6 +1320,9 @@ class CoPilotProcessor:
                 # Stop's timeout can close the turn while the engine is still
                 # saving. Only the final write knows when its rows are readable.
                 if cancel.is_set():
+                    # The marker step can miss the lock this save held.
+                    if stopped_reply is not None:
+                        await stopped_reply.retry_missed_marker()
                     await turn_refresh.on_saved()
 
             save_tracker = TurnSaveTracker(on_turn_saved)

@@ -42,6 +42,8 @@ class StoppedReply:
         self._session = session
         self._turn_id = turn_id
         self._finished = False
+        # The marker step ran but could not look at the saved reply.
+        self._missed = False
 
     def observe(self, event: StreamBaseResponse) -> None:
         if isinstance(event, StreamStart):
@@ -61,11 +63,20 @@ class StoppedReply:
             with acting_for(
                 chat.user_id, chat.organization_id, chat.team_id, "execute"
             ):
-                await extend_saved_session(chat.session_id, self._add_marker)
+                written = await extend_saved_session(chat.session_id, self._add_marker)
+            self._missed = written is False
         except Exception as e:
+            self._missed = True
             logger.warning(
                 f"Failed to mark the reply in {chat.session_id} as stopped: {e}"
             )
+
+    async def retry_missed_marker(self) -> None:
+        """Try the marker again after a save that may have held the chat's
+        lock through the first attempt. A reader told the turn is saved must
+        not find it unmarked."""
+        if self._missed:
+            await self.save_marker()
 
     async def _add_marker(self, saved: ChatSession) -> None:
         if has_trailing_marker(saved):
