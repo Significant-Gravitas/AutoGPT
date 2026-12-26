@@ -180,18 +180,18 @@ async def stop_allowing(user_id: str, session: ChatSession) -> bool:
     return True
 
 
-async def taken_back(
-    user_id: str, session: ChatSession, place: Place, called: str
+async def stopped_meanwhile(
+    user_id: str, session: ChatSession, place: Place, called: str, *, began: float
 ) -> str | None:
-    """What the call now running is answered with where the user approved it on its card
-    and pressed "Stop allowing" before it started, as while other cards of the chat
-    waited. None where it may run. *called* is the tool Otto named."""
+    """What a call is answered with that the user pressed "Stop allowing" for before it
+    started, None where it may. A call they approved on its card can wait an hour for its
+    turn, as while the chat's other cards have no answer. Any other was let run when it
+    *began*. *called* is the tool Otto named."""
     given = approved_at()
-    if given is None:
-        return None
+    since = given.timestamp() if given is not None else began
     try:
         redis = await get_redis_async()
-        stops = await redis.hmget(
+        stops = await redis.zmscore(
             _stopped_key(user_id, place), list(_covering(session).values())
         )
     except Exception:
@@ -200,12 +200,11 @@ async def taken_back(
             exc_info=True,
         )
         return could_not_be_checked(called)
-    if all(stop is None or float(stop) <= given.timestamp() for stop in stops):
+    if all(stop is None or stop <= since for stop in stops):
         return None
     return (
-        f"`{called}` did not run: the user approved it, then pressed Stop allowing for "
-        "computer use before it started. If the task still needs it, make the call "
-        "again: it asks them anew."
+        f"`{called}` did not run: the user pressed Stop allowing for computer use before "
+        "it started. If the task still needs it, make the call again: it asks them anew."
     )
 
 
@@ -213,10 +212,11 @@ async def _note_the_stop(
     user_id: str, session: ChatSession, place: Place, reach: chat_rules.Scope
 ) -> None:
     """Keep when it was, for as long as a call that was approved before can still start
-    (:func:`taken_back`)."""
+    (:func:`stopped_meanwhile`)."""
     key = _stopped_key(user_id, place)
     pipeline = (await get_redis_async()).pipeline(transaction=True)
-    pipeline.hset(key, _covering(session)[reach], str(time()))
+    # Of two at once the later counts, whichever is written last.
+    pipeline.zadd(key, {_covering(session)[reach]: time()}, gt=True)
     pipeline.expire(key, APPROVAL_TTL)
     await pipeline.execute()
 

@@ -23,10 +23,14 @@ class _Redis:
         self.data[key] = value
 
     async def eval(self, _script: str, _keys: int, key: str, *args: str) -> int:
-        """As `string_compare_and_set` deletes: only what still reads as expected."""
-        if self.data.get(key) != args[0]:
+        """As `string_compare_and_set` writes: only over what still reads as expected."""
+        expected, new = args[0], args[1]
+        if self.data.get(key) != expected:
             return 0
-        del self.data[key]
+        if new:
+            self.data[key] = new
+        else:
+            del self.data[key]
         return 1
 
     async def get(self, key: str) -> str | None:
@@ -249,7 +253,8 @@ async def test_a_rejection_writes_no_wider_rule_where_there_was_none(redis):
 
 @pytest.mark.parametrize("up_to", SCOPES)
 async def test_a_yes_is_taken_back_up_to_the_scope_it_is_asked_for(redis, up_to):
-    """And with it what the supervisor decided on their word, but not a no."""
+    """One to the supervisor's judgement becomes a no, so that nothing runs more freely
+    than before. A no stays."""
     for scope, rule in (("chat", "allow"), ("expert", "judge"), ("team", "allow")):
         await _set(scope, rule)
     await chat_rules.set_rule("s", "u", "declined", "ask")
@@ -260,8 +265,10 @@ async def test_a_yes_is_taken_back_up_to_the_scope_it_is_asked_for(redis, up_to)
 
     left = {"chat": "team", "expert": "team", "team": None}[up_to]
     assert await chat_rules.yes_reaches("s", keys, "u", "frankie") == left
-    in_this_chat = {"chat": "judge", "expert": "allow", "team": None}[up_to]
+    in_this_chat = {"chat": "judge", "expert": "ask", "team": "ask"}[up_to]
     assert await _rule("s", "mcp:h/t", "frankie") == in_this_chat
+    another_experts = {"chat": "allow", "expert": "allow", "team": None}[up_to]
+    assert await _rule("s2", "mcp:h/t", "maria") == another_experts
     assert await _rule("s", "declined", "frankie") == "ask"
 
 

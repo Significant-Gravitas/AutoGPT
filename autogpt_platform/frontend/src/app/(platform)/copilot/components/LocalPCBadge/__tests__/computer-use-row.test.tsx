@@ -311,9 +311,9 @@ test("a no to the pop-up is sent where the one before no longer counts", async (
   );
   await waitFor(() => expect(answers).toEqual([true]));
 
-  await user.click(
-    await screen.findByRole("button", { name: "Not this time" }),
-  );
+  const refuse = screen.getByRole("button", { name: "Not this time" });
+  await waitFor(() => expect(refuse).toHaveProperty("disabled", false));
+  await user.click(refuse);
 
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Not this time" })).toBeNull(),

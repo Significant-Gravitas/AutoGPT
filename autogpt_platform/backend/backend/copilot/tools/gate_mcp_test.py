@@ -297,7 +297,7 @@ async def test_an_irreversible_tool_asks_once_on_the_gate_row_only(gate, ran):
     gate.open_review.assert_awaited_once()
 
     gate.find_review.return_value = SimpleNamespace(
-        status=ReviewStatus.APPROVED, payload={}
+        status=ReviewStatus.APPROVED, payload={}, reviewed_at=datetime.now(UTC)
     )
     approved = await _call(_session(), _GITHUB, "merge_pull_request", {"n": 7})
     assert not _is_held(approved)
@@ -308,7 +308,7 @@ async def test_an_irreversible_tool_asks_once_on_the_gate_row_only(gate, ran):
 async def test_an_approved_first_use_runs_without_a_second_card(gate, ran):
     """The server-side review would ask again for an uncatalogued server."""
     gate.find_review.return_value = SimpleNamespace(
-        status=ReviewStatus.APPROVED, payload={}
+        status=ReviewStatus.APPROVED, payload={}, reviewed_at=datetime.now(UTC)
     )
     result = await _call(_session(), _OPEN_WORLD, "do_thing")
     assert not _is_held(result)

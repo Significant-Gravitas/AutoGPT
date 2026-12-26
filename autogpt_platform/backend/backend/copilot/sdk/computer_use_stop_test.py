@@ -16,6 +16,7 @@ from backend.copilot.model import ChatSession
 from backend.copilot.sdk import computer_use_asking
 from backend.copilot.sdk.computer_use_harness_test import (
     ACME,
+    CATALOG,
     CLICK,
     OWN,
     PASTE,
@@ -99,7 +100,7 @@ class TestWhereACardAsks:
         turn = await scene.turn(chat)
 
         (late,) = turn.delivered
-        assert "then pressed Stop allowing" in late.content
+        assert "pressed Stop allowing" in late.content
         assert scene.sent() == []
         # Asked again and approved again, it runs.
         assert await asks(scene, chat, SEE)
@@ -123,6 +124,37 @@ class TestWhereACardAsks:
 
         ran = [tool for tool, _ in scene.sent()]
         assert ran == ["get_window_state"] + ([] if stopped else ["clipboard_read"])
+
+    async def test_of_two_at_once_the_later_counts(
+        self, scene: Scene, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Whichever is written last."""
+        chat = scene.chat()
+        await (await scene.turn(chat)).call(SEE)
+        await scene.answer()
+        now = time.time()
+
+        for at in (now + 5, now - 5):
+            monkeypatch.setattr(computer_use_asking, "time", lambda: at)
+            await scene.stop_allowing(chat)
+        await scene.turn(chat)
+
+        assert scene.sent() == []
+
+    async def test_no_chat_of_theirs_asks_less_after_it(self, scene: Scene):
+        """As an Unsupervised one would, in which the supervisor looks first on the
+        user's word."""
+        chat = scene.chat()
+        await (await scene.turn(chat)).call(SEE)
+        await scene.answer(rule="judge", scope="team")
+        scene.supervisor.return_value = Judgement(allowed=False, reason="no")
+        unsupervised = scene.chat("unsupervised", id="session-2")
+        assert await asks(scene, unsupervised, SEE)
+
+        await scene.stop_allowing(chat)
+
+        assert await asks(scene, unsupervised, CLICK)
+        assert await scene.stands(unsupervised) == ASKS
 
     async def test_nor_one_that_cannot_be_told_from_it(
         self, scene: Scene, monkeypatch: pytest.MonkeyPatch
@@ -519,6 +551,31 @@ class TestWhatThePageSays:
 
         assert status.kind == "shim"
         assert status.computer_use_stands is None
+
+
+@pytest.mark.parametrize("approvals, asked", [(True, 2), (False, 1)])
+async def test_a_call_that_is_being_taken_up_does_not_start_after_a_stop(
+    scene: Scene, approvals: bool, asked: int
+):
+    """The computer is asked for its tools just before a call: *asked* counts how often.
+    The user stops it while that is under way."""
+    scene.approvals = approvals
+    chat = await allowed(scene) if approvals else scene.chat()
+    await scene.answer_the_popup(chat, allow=True)
+    turn, ran = await scene.turn(chat), scene.sent()
+    times: list[Any] = []
+
+    async def then_stopped(**guard: Any) -> dict[str, Any]:
+        times.append(guard)
+        if len(times) == asked:
+            await scene.stop_allowing(chat)
+        return CATALOG
+
+    scene.computer.computer.tools.side_effect = then_stopped
+    answer = await turn.call(CLICK)
+
+    assert "pressed Stop allowing" in read(answer)["error"]
+    assert scene.sent() == ran
 
 
 @pytest.mark.parametrize("approvals", [True, False])

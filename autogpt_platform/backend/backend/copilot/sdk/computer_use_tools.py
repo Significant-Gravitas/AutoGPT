@@ -21,6 +21,7 @@ import json
 import logging
 import re
 from collections.abc import Callable
+from time import time
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
@@ -49,7 +50,7 @@ from backend.copilot.sdk.computer_use_asking import (
     not_what_was_approved,
     note_what_may_be_allowed,
     place_of,
-    taken_back,
+    stopped_meanwhile,
 )
 from backend.copilot.sdk.computer_use_policy import (
     LOCAL_PC_COMPUTER_TOOL,
@@ -110,6 +111,7 @@ async def _h_computer_tools(args: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _h_computer(args: dict[str, Any]) -> dict[str, Any]:
+    began = time()
     call = await _call_of(args)
     if isinstance(call, dict):
         return call
@@ -117,7 +119,7 @@ async def _h_computer(args: dict[str, Any]) -> dict[str, Any]:
     try:
         spec = tool_spec(await computer.tools(_guard=guard), call.tool)
         used = used_approval_arguments(spec, call.arguments)
-        refusal = await _unapproved(call, used)
+        refusal = _unapproved(call, used) or await _stopped(call, began)
         if refusal is not None:
             return refusal
         result = await computer.call(
@@ -169,7 +171,7 @@ async def computer_use_subject(args: dict[str, Any]) -> Subject | None:
     return subject
 
 
-async def _unapproved(call: _Call, used: list[str]) -> dict[str, Any] | None:
+def _unapproved(call: _Call, used: list[str]) -> dict[str, Any] | None:
     """The MCP error for a call that nothing approved as what it is now, by the
     computer's tool list as it reads now; None for one that may run. That list
     can change while a card waits, as when the app there is updated: a call asked
@@ -190,10 +192,19 @@ async def _unapproved(call: _Call, used: list[str]) -> dict[str, Any] | None:
             "user what you wanted to do, or do the task without it.",
             details,
         )
-    if not approved_for(key):
-        return err("APPROVAL_REQUIRED", not_what_was_approved(call.tool), details)
-    stopped = await taken_back(use.user_id, use.session, place, call.tool)
-    return err("APPROVAL_REQUIRED", stopped, details) if stopped else None
+    if approved_for(key):
+        return None
+    return err("APPROVAL_REQUIRED", not_what_was_approved(call.tool), details)
+
+
+async def _stopped(call: _Call, began: float) -> dict[str, Any] | None:
+    """The MCP error for a call that the user stopped before it started."""
+    use = call.use
+    place = place_of(use.guard.machine_id, use.session)
+    why = await stopped_meanwhile(
+        use.user_id, use.session, place, call.tool, began=began
+    )
+    return err("APPROVAL_REQUIRED", why, {"tool": call.tool}) if why else None
 
 
 def _too_long(call: _Call) -> dict[str, Any]:

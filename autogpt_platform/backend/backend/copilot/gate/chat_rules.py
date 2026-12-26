@@ -194,15 +194,24 @@ async def take_back(
 ) -> None:
     """Take back the user's yes on these subjects in *chats*, each named by its id and its
     Expert's, and at the wider scopes *up_to* that one: a call then asks as if they had
-    never answered. They declined nothing (`set_ask`), so no ``ask`` is left, and one on
-    record stays, one given just now included.
+    never answered. An ``ask`` on record stays, one given just now included.
+
+    Nothing runs more freely after it. A ``judge`` becomes an ``ask``: an Unsupervised
+    chat would else run what the supervisor looks at now.
 
     The widest go last. What is left after a try that failed halfway is then found by
     them again. Raises where it can't be done, as the user is told that it was."""
     redis = await get_redis_async()
     for one in await _stored(chats, rule_keys, user_id, up_to):
         if one.is_yes:
-            await string_compare_and_set(redis, one.key, expected=one.value, new=None)
+            asks = "ask" if one.scope == "chat" else _dated("ask")
+            await string_compare_and_set(
+                redis,
+                one.key,
+                expected=one.value,
+                new=asks if one.rule == "judge" else None,
+                ttl_seconds=_TTL_SECONDS,
+            )
 
 
 async def _stored(
@@ -382,11 +391,15 @@ async def _unnamed_rule(
     return RuleHit(rule="unreadable") if rule == "ask" else None
 
 
+def _dated(rule: ChatRule) -> str:
+    """A wider rule as it is stored, with the day it was given."""
+    return f"{rule} {datetime.now(UTC).date().isoformat()}"
+
+
 async def _set_scoped(key: str, rule: ChatRule) -> None:
-    today = datetime.now(UTC).date().isoformat()
     try:
         redis = await get_redis_async()
-        await redis.setex(key, _TTL_SECONDS, f"{rule} {today}")
+        await redis.setex(key, _TTL_SECONDS, _dated(rule))
     except Exception:
         logger.warning(f"Gate could not persist a scoped {rule} rule", exc_info=True)
 

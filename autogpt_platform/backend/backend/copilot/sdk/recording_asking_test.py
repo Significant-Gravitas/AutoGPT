@@ -102,7 +102,7 @@ async def test_one_approved_before_a_stop_does_not_start_after_it(scene: Scene):
 
     (late,) = turn.delivered
     assert "`dry_run_skill` did not run" in late.content
-    assert "then pressed Stop allowing" in late.content
+    assert "pressed Stop allowing" in late.content
     assert typed(scene) == []
 
 

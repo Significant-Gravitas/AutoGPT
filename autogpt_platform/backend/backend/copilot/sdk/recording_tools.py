@@ -53,7 +53,7 @@ from backend.copilot.sdk.computer_use_asking import (
     not_what_was_approved,
     note_what_may_be_allowed,
     place_of,
-    taken_back,
+    stopped_meanwhile,
 )
 from backend.copilot.sdk.computer_use_policy import guard_scope
 from backend.copilot.tools.local_pc_shim import (
@@ -621,17 +621,19 @@ class _DryRun(BaseModel):
 
 
 async def _h_dry_run_skill(args: dict[str, Any]) -> dict[str, Any]:
+    began = time.time()
     run = await _dry_run_of(args)
     if isinstance(run, dict):
         return run
     replay = run.replay
-    if replay.on_a_card:
-        place = place_of(replay.guard.machine_id, replay.session)
-        if not approved_for(use_key(place)):
-            return _err("APPROVAL_REQUIRED", not_what_was_approved(_DRY_RUN_TOOL))
-        stopped = await taken_back(replay.user_id, replay.session, place, _DRY_RUN_TOOL)
-        if stopped:
-            return _err("APPROVAL_REQUIRED", stopped)
+    place = place_of(replay.guard.machine_id, replay.session)
+    if replay.on_a_card and not approved_for(use_key(place)):
+        return _err("APPROVAL_REQUIRED", not_what_was_approved(_DRY_RUN_TOOL))
+    stopped = await stopped_meanwhile(
+        replay.user_id, replay.session, place, _DRY_RUN_TOOL, began=began
+    )
+    if stopped:
+        return _err("APPROVAL_REQUIRED", stopped)
     if len(run.rows) < 2:
         logger.info(
             "[Recording] dry_run_skill called with a single row for %s — "
