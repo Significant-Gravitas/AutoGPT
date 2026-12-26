@@ -1,12 +1,15 @@
 """Feeds for the tests of the RSS block, and a server that gives them to it."""
 
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import web
 
+from backend.blocks import rss
 from backend.blocks.rss import ReadRSSFeedBlock
 from backend.data.execution import ExecutionContext
+from backend.util.feed import reader
 from backend.util.request_test_helpers import serve, trust_endpoints
 
 DAY = 24 * 60
@@ -344,7 +347,8 @@ ENCODED = {
 async def read_with_the_block(
     monkeypatch: pytest.MonkeyPatch, body: bytes, minutes: int
 ) -> dict[str, list]:
-    """The outputs of the block for the feed *body*, served by a local server."""
+    """The outputs of the block for the feed *body*, served by a local server. It's
+    read in this process, where a test can change the reader and measure its time."""
 
     async def answer(_: web.Request) -> web.Response:
         return web.Response(body=body, content_type="application/rss+xml")
@@ -353,6 +357,11 @@ async def read_with_the_block(
     app.router.add_get("/feed.xml", answer)
     runner, base = await serve(app)
     trust_endpoints(monkeypatch, "127.0.0.1")
+    monkeypatch.setattr(
+        rss,
+        "read_feed_in_process",
+        AsyncMock(side_effect=lambda *given: reader.read_feed(*given)),
+    )
     given = {
         "rss_url": f"{base}/feed.xml",
         "time_period": minutes,

@@ -10,6 +10,7 @@ from aiohttp import web
 from backend.blocks.rss import MAX_FEED_SIZE, ReadRSSFeedBlock, RSSEntry
 from backend.data.execution import ExecutionContext
 from backend.util.exceptions import BlockExecutionError
+from backend.util.feed.process import FeedTooSlowError
 from backend.util.request import UnresolvableHostError
 from backend.util.request_test_helpers import serve, trust_endpoints
 
@@ -173,6 +174,27 @@ async def test_a_feed_that_cannot_be_read_fails_with_the_reason(
 ):
     """It never outputs an empty list, which would say there is nothing new."""
     outputs, error, _ = await read_polls(monkeypatch, [(status, body)])
+
+    assert outputs == []
+    assert str(error) == f"Could not read the feed: {why}"
+
+
+@pytest.mark.parametrize(
+    ("failure", "why"),
+    [
+        (FeedTooSlowError(12), "it took longer than 12 seconds to read"),
+        (RuntimeError("Killed"), "its reader stopped unexpectedly"),
+    ],
+)
+async def test_a_reader_that_does_not_finish_fails_with_the_reason(
+    monkeypatch, failure, why
+):
+    read = AsyncMock(side_effect=failure)
+    monkeypatch.setattr("backend.blocks.rss.read_feed_in_process", read)
+
+    outputs, error, _ = await read_polls(
+        monkeypatch, [(200, RSS_WITHOUT_ENTRIES.encode())]
+    )
 
     assert outputs == []
     assert str(error) == f"Could not read the feed: {why}"
