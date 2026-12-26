@@ -152,6 +152,7 @@ class LocalFileStorage(FileStorage):
         """Rename a file or folder in the storage."""
         old_path = self.get_path(old_path)
         new_path = self.get_path(new_path)
+        new_path.parent.mkdir(exist_ok=True, parents=True)
         old_path.rename(new_path)
 
     def copy(self, source: str | Path, destination: str | Path) -> None:
@@ -159,6 +160,7 @@ class LocalFileStorage(FileStorage):
         source = self.get_path(source)
         destination = self.get_path(destination)
         if source.is_file():
+            destination.parent.mkdir(exist_ok=True, parents=True)
             destination.write_bytes(source.read_bytes())
         else:
             destination.mkdir(exist_ok=True, parents=True)

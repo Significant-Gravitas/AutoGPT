@@ -285,7 +285,7 @@ When prompted for permission, users can choose:
 | **Once** | Allow this one time only (not saved) |
 | **Agent** | Always allow for this agent (saves to agent `permissions.yaml`) |
 | **Workspace** | Always allow for all agents (saves to `autogpt.yaml`) |
-| **Deny** | Deny this command (saves to appropriate deny list) |
+| **Deny** | Deny this command for the rest of this session (not saved) |
 
 ### Default Security
 
