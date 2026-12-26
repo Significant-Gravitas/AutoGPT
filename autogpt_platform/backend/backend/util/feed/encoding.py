@@ -35,7 +35,8 @@ _NOT_ASCII = re.compile(rb"[\x80-\xff]")
 
 def encodings_of(content: bytes, preamble: int) -> tuple[int, Iterator[str]]:
     """The length of the byte order mark, and the encodings to try, in feedparser's
-    order. The declared one is looked for in the first *preamble* characters."""
+    order. The declared one is looked for in the first *preamble* characters, because
+    feedparser's pattern for it is slow on a long line."""
     mark, sniffed = _sniff(content)
     # At most four bytes a character
     text = content[mark : mark + 4 * preamble]
@@ -82,10 +83,7 @@ def _sniff(content: bytes) -> tuple[int, str | None]:
 
 
 def _declared(text: bytes) -> str | None:
-    # Only the text before the first element, because the pattern is slow on a
-    # long line that names many encodings.
-    preamble = re.split(rb"<\w", text, maxsplit=1)[0]
-    found = encodings.RE_XML_PI_ENCODING.match(preamble)
+    found = encodings.RE_XML_PI_ENCODING.match(text)
     return found[1].decode().lower() if found else None
 
 

@@ -70,7 +70,7 @@ def dc_item(title: str, date: str) -> str:
 
 
 SUMMARY = "<itunes:summary>S &amp;lt;b&amp;gt;</itunes:summary>"
-ABOUT = f"<description>About</description>{SUMMARY}"
+ABOUT = f"{SUMMARY}<description>About</description>"
 BOTH_TEXTS = (
     "<description>&lt;p&gt;Short &amp;amp; sweet&lt;/p&gt;</description>"
     "<itunes:summary>Short &amp; sweet</itunes:summary>"
@@ -108,8 +108,10 @@ READ_IN_PARTS = {
             item("a", f"<!-- when -->{NEW[:9]}<!-- -->{NEW[9:]}"),
             item("b", f"<![CDATA[{NEW}]]>"),
             item("c", f"<![CDATA[{OLD}]]>"),
+            # The year alone is a date too, and an old one
+            item("d", f"{NEW_ASCTIME[:-4]}<!-- -->{NEW_ASCTIME[-4:]}"),
         ),
-        ["a", "b"],
+        ["a", "b", "d"],
     ),
     "atom": (
         atom_feed(
@@ -222,11 +224,17 @@ READ_IN_PARTS = {
         ["a", "b", "c"],
     ),
     "a bracket in an attribute": (
-        rss_feed(item("a", OLD), '<item a="b>c"/>', item("d", NEW)),
-        ["d"],
+        rss_feed(
+            item("a", OLD),
+            '<item a="b>c"/>',
+            item("d", NEW),
+            '<item xml:base="https://base.example/" a="b>c"/>',
+            item("e", NEW),
+        ),
+        ["d", "e"],
     ),
     "an entry of no namespace": (
-        rss_feed('<item xmlns=""/>', '<item xmlns=""/>', item("a", NEW)),
+        rss_feed('<item xmlns=""/>', item("a", NEW), SUMMARY, '<item xmlns=""/>'),
         ["a"],
     ),
 }
@@ -237,6 +245,14 @@ READ_WHOLE = {
             item("a", OLD),
             item("b", NEW, "<description>By &me;</description>"),
             declaration='<!DOCTYPE rss [\n<!ENTITY me "Ann">\n]>\n',
+        ),
+        ["b"],
+    ),
+    "a doctype with an entity feedparser leaves out": (
+        rss_feed(
+            item("a", "&when;"),
+            item("b", NEW),
+            declaration=f"<!DOCTYPE rss [\n<!ENTITY when '{OLD}'>\n]>\n",
         ),
         ["b"],
     ),
@@ -316,6 +332,10 @@ ENCODED = {
     # Servers that convert a feed and leave its declaration as it was
     "utf-8 declared as utf-16": odd(declared("utf-16").encode()),
     "latin-1 declared as utf-8": declared("utf-8").encode("latin-1"),
+    "cyrillic declared as utf-8": rss_feed(
+        item("b", NEW, "<author>Новости дня, коротко и ясно</author>"),
+        declaration='<?xml version="1.0" encoding="utf-8"?>\n',
+    ).encode("cp1251"),
     "an encoding nobody knows": declared("x-none").encode(),
     "an encoding that isn't for text": declared("zlib").encode(),
 }

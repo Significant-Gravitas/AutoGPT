@@ -73,7 +73,7 @@ UNUSUAL = rss_feed(item("a", OLD)).removesuffix("</channel></rss>")
         rss_feed(f"<!--{'<item>' * 500_000}-->", item("a", OLD)),
         '<?xml version="1.0"?>'
         + rss_feed(item("a", OLD, "<author>encoding='utf-8'?></author>") * 10_000),
-        rss_feed(item("a", OLD) * 20_000, "<item><title>Été</title></item>"),
+        rss_feed(item("a", OLD) * 50_000, "<item><title>Été</title></item>"),
     ],
     ids=[
         "unclosed entries",

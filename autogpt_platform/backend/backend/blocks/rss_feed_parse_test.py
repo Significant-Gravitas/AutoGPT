@@ -10,9 +10,10 @@ from backend.blocks.rss import ReadRSSFeedBlock
 from backend.util.feed.reader import MAX_FEED_PREAMBLE_BYTES
 from backend.util.request_test_helpers import serve, trust_endpoints
 
-# A path the conversion rewrites to itself (it is an exact declaration) and
-# the bound accepts (it holds "<a"), so only the stream stands behind it.
-LOCAL_PATH = b"<?xml version='1.0' encoding='utf-8'?><a.xml"
+# A body that feedparser is given as this path (its declaration is the one the
+# reader writes, and is followed by a line break) and that the bound accepts (it
+# holds "<a"), so only the stream stands behind it.
+LOCAL_PATH = b"<?xml version='1.0' encoding='utf-8'?>\n<a.xml"
 
 FEED = (
     b'<?xml version="1.0"?><rss version="2.0"><channel><item>'
@@ -42,7 +43,7 @@ async def test_a_body_that_names_a_local_file_is_not_read_from_disk(
     assert Path(LOCAL_PATH.decode()).read_bytes() == FEED
 
     with pytest.raises(ValueError, match="not a valid RSS or Atom feed"):
-        await read_feed(LOCAL_PATH, monkeypatch)
+        await read_feed(LOCAL_PATH.replace(b"\n", b""), monkeypatch)
 
 
 @pytest.mark.parametrize(
