@@ -63,6 +63,7 @@ from backend.copilot.config import ChatConfig
 from backend.copilot.tools.e2b_sandbox import SandboxOwner, kill_expert_sandbox
 from backend.copilot.tools.skills import SkillVersionConflictError, SkillWriteLockError
 from backend.data.entitlement import enforce_payment_paywall
+from backend.integrations.credential_scope import credential_scope
 from backend.util.background import spawn_background_task
 from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag, is_feature_enabled
@@ -472,13 +473,14 @@ async def start_expert_desktop(
             status_code=503, detail="E2B is not configured on this deployment."
         )
     try:
-        stream, _created, _shared = await open_desktop_from_ui(
-            SandboxOwner(kind="expert", id=expert_id),
-            mounts_for(user_id, expert_id, team_expert=False),
-            api_key,
-            user_id=user_id,
-            organization_id=expert.organization_id,
-        )
+        with credential_scope(expert.organization_id):
+            stream, _created, _shared = await open_desktop_from_ui(
+                SandboxOwner(kind="expert", id=expert_id),
+                mounts_for(user_id, expert_id, team_expert=False),
+                api_key,
+                user_id=user_id,
+                organization_id=expert.organization_id,
+            )
     except (DesktopRefused, SandboxLimitError) as refusal:
         raise fastapi.HTTPException(status_code=429, detail=str(refusal))
     except Exception as exc:
