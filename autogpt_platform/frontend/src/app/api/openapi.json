@@ -27357,6 +27357,11 @@
             "minimum": 0.0,
             "title": "Failed Step Count",
             "default": 0
+          },
+          "name_is_graph_title": {
+            "type": "boolean",
+            "title": "Name Is Graph Title",
+            "default": false
           }
         },
         "type": "object",

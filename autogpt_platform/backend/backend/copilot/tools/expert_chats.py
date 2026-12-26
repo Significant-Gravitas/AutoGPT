@@ -387,8 +387,11 @@ def _render(
     """
     if message.sequence is None or is_hidden_chat_message(message.metadata):
         return None
-    if not visible_to_model([message]):
+    visible = visible_to_model([message])
+    if not visible:
         return None
+    # The text the model reads, which a row can keep apart from the user's.
+    [message] = visible
     if message.role == "tool" and not include_tool_results:
         return None
     if message.role not in ("user", "assistant", "tool"):

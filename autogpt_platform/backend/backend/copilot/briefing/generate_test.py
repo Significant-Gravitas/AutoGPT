@@ -1303,9 +1303,11 @@ async def test_narrative_model_gets_the_placeholder_for_a_graph_title(
 ):
     """A builder workflow has no Library name, so the user's briefing names its
     run by the graph title. The title can carry private wording, so the facts
-    sent to the model provider keep the placeholder instead."""
+    sent to the model provider, and the chat's copy of the briefing a reply
+    sends back to it, keep the placeholder instead."""
     from backend.api.features.experts.models import ExpertWorkflowRef
     from backend.api.features.library.model import LibraryAgentRef
+    from backend.copilot.hidden_rows import MODEL_CONTENT_KEY
 
     model_sees = model_sees or shown
     client = MagicMock(
@@ -1366,7 +1368,55 @@ async def test_narrative_model_gets_the_placeholder_for_a_graph_title(
     assert (fact.agent_name, fact.title) == (model_sees, f"{model_sees} finished")
     facts = narrative._facts_block(sent)
     assert ("Q3 Acme pricing" in facts) is (model_sees == "Q3 Acme pricing")
+    # The chat's history reads back the model's copy, when it differs.
+    model_copy = posted["metadata"].get(MODEL_CONTENT_KEY)
+    if model_sees == shown:
+        assert model_copy is None
+    else:
+        assert shown not in model_copy
+        assert model_sees in model_copy
     # Only the model's copy changes; totals and the rest are composed alike.
     assert sent.model_dump(exclude={"run_items"}) == BriefingContent.model_validate(
         client.create_briefing.await_args.args[2]
     ).model_dump(exclude={"run_items"})
+
+
+@pytest.mark.asyncio
+async def test_redelivered_briefing_keeps_graph_titles_from_the_model(
+    monkeypatch, funnel
+):
+    """A stored briefing redelivered after a failed post still gives the chat's
+    model a copy without the graph title it shows the user."""
+    from backend.copilot.hidden_rows import MODEL_CONTENT_KEY
+
+    content = compose_briefing(
+        experts=[make_expert()],
+        executions=[make_exec(summary=None)],
+        reviews=[],
+        agent_info_by_graph_id={
+            "g-1": AgentInfo("Q3 Acme pricing", "lib-1", name_is_graph_title=True)
+        },
+        generated_at=NOW,
+        tz_name="UTC",
+    )
+    assert content is not None
+    client = MagicMock(
+        get_briefing_for_date=AsyncMock(
+            return_value=MagicMock(
+                id="briefing-1",
+                delivered_at=None,
+                content=content.model_dump(mode="json"),
+            )
+        ),
+        append_plain_session_message=AsyncMock(return_value="session-1"),
+        mark_briefing_delivered=AsyncMock(),
+    )
+    _patch_generate_env(monkeypatch, generate_module, client)
+
+    await generate_module.generate_and_deliver_briefing("user-1")
+
+    posted = client.append_plain_session_message.await_args.kwargs
+    assert "Q3 Acme pricing" in posted["content"]
+    model_copy = posted["metadata"][MODEL_CONTENT_KEY]
+    assert "Q3 Acme pricing" not in model_copy
+    assert "Workflow task" in model_copy

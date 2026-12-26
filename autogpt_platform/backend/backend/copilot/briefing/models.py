@@ -41,6 +41,10 @@ class BriefingRunItem(BaseModel):
     # The run's `stats.node_error_count`. A row stored before the field
     # existed reads as 0, so its completed runs stay plain completions.
     failed_step_count: int = Field(default=0, ge=0)
+    # True when `agent_name` is the workflow's graph title (its Library entry
+    # keeps no name). The user sees it; the chat's model-readable copy of the
+    # briefing names the run with the placeholder instead.
+    name_is_graph_title: bool = False
 
 
 class BriefingDecisionItem(BaseModel):

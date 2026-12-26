@@ -5,7 +5,11 @@ import pytest
 from backend.api.features.onboarding_dump.interview_details import interview_lines
 from backend.api.features.onboarding_dump.plan_context import typed_turns
 from backend.copilot.gate.shadow_copy import rows_before
-from backend.copilot.hidden_rows import is_hidden_from_model, visible_to_model
+from backend.copilot.hidden_rows import (
+    MODEL_CONTENT_KEY,
+    is_hidden_from_model,
+    visible_to_model,
+)
 from backend.copilot.markers import append_error_marker
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.onboarding_interview_scope import recent_turns
@@ -79,3 +83,46 @@ def test_no_model_reads_the_marker_of_a_stopped_or_failed_reply(
 
     assert "just Monday" in seen and "Looking at" in seen
     assert CANCELLED_MESSAGE not in seen
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        pytest.param(lambda chat: visible_to_model(chat.messages), id="engines"),
+        pytest.param(
+            lambda chat: rows_before(chat.messages, "lookup", "call"), id="judges"
+        ),
+        pytest.param(
+            lambda chat: [
+                _render(row, include_tool_results=True) for row in chat.messages
+            ],
+            id="another expert",
+        ),
+    ],
+)
+def test_a_model_reads_a_rows_model_copy_in_place_of_its_text(
+    read: Callable[[ChatSession], object],
+):
+    """The morning briefing shows a builder workflow's graph title, which a
+    reply in its chat must not send to the model provider."""
+    chat = ChatSession.new("user-1", dry_run=False)
+    chat.messages = [
+        ChatMessage(
+            role="assistant",
+            content="- Q3 Acme pricing — completed",
+            metadata={
+                "kind": "morning_briefing",
+                MODEL_CONTENT_KEY: "- Workflow task — completed",
+            },
+        ),
+        ChatMessage(role="user", content="what did it find?"),
+    ]
+    for sequence, row in enumerate(chat.messages):
+        row.sequence = sequence
+
+    seen = str(read(chat))
+
+    assert "Workflow task" in seen and "what did it find?" in seen
+    assert "Q3 Acme pricing" not in seen
+    # The stored row, which the user's chat shows, keeps its text.
+    assert chat.messages[0].content == "- Q3 Acme pricing — completed"

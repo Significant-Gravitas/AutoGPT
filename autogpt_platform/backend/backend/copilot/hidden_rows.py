@@ -11,6 +11,13 @@ chat included. Drop them after any slicing by count or sequence: the
 transcript watermark counts every row, hidden ones included. They are the
 owner's, so a shared copy of the chat leaves them out as well.
 
+A row can instead keep only part of its text from the model: when its metadata
+carries a ``model_content`` string, the model reads that in place of the text
+the user sees. The morning briefing names a builder workflow by its graph title,
+which can carry private wording, and its model copy names it with the
+placeholder, so a reply to the briefing does not send the title to the model
+provider.
+
 The marker the page draws an error or "Task stopped" card from (``markers``) is
 dropped with them: a model that reads its raw prefix as its own words can write
 it too. A shared copy keeps it, and draws the same card.
@@ -25,6 +32,7 @@ if TYPE_CHECKING:
     from backend.copilot.model import ChatMessage
 
 HIDDEN_FROM_MODEL_KEY = "hidden_from_model"
+MODEL_CONTENT_KEY = "model_content"
 
 
 def is_hidden_from_model(metadata: Mapping[str, Any] | None) -> bool:
@@ -33,7 +41,14 @@ def is_hidden_from_model(metadata: Mapping[str, Any] | None) -> bool:
 
 def visible_to_model(messages: "Iterable[ChatMessage]") -> "list[ChatMessage]":
     return [
-        m
+        _as_the_model_reads_it(m)
         for m in messages
         if not is_hidden_from_model(m.metadata) and not is_error_marker(m)
     ]
+
+
+def _as_the_model_reads_it(message: "ChatMessage") -> "ChatMessage":
+    model_content = (message.metadata or {}).get(MODEL_CONTENT_KEY)
+    if not isinstance(model_content, str):
+        return message
+    return message.model_copy(update={"content": model_content})

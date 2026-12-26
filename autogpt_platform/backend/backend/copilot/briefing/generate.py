@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from backend.api.features.experts.models import Expert
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
+from backend.copilot.hidden_rows import MODEL_CONTENT_KEY
 from backend.copilot.usage_activation import UsageActivationUnavailable
 from backend.data.db_accessors import (
     execution_db,
@@ -171,12 +172,15 @@ def _run_item(
     experts_by_id: dict[str, Expert],
 ) -> BriefingRunItem:
     info = agent_info_by_graph_id.get(execution.graph_id)
-    return compose_run_outcome(
+    item = compose_run_outcome(
         execution,
         agent_name=info.name if info else DEFAULT_AGENT_NAME,
         library_agent_id=info.library_agent_id if info else None,
         expert=experts_by_id.get(execution.expert_id or ""),
     )
+    if info is not None and info.name_is_graph_title:
+        return item.model_copy(update={"name_is_graph_title": True})
+    return item
 
 
 # Fixed namespace so the same (user, local calendar date) always derives the
@@ -222,6 +226,34 @@ def _names_for_the_model(agent_info: dict[str, AgentInfo]) -> dict[str, AgentInf
         )
         for graph_id, info in agent_info.items()
     }
+
+
+def _model_readable_markdown(content: BriefingContent) -> str:
+    """The briefing as the chat's model reads it back, graph titles left out.
+
+    The posted message names each run as the user knows it; a reply in that
+    chat sends its history to the model provider, so the copy kept for the
+    model names a graph-titled run the way the narrative's facts do.
+    """
+    return render_briefing_markdown(
+        content.model_copy(
+            update={
+                "run_items": [
+                    (
+                        item.model_copy(
+                            update={
+                                "agent_name": DEFAULT_AGENT_NAME,
+                                "name_is_graph_title": False,
+                            }
+                        )
+                        if item.name_is_graph_title
+                        else item
+                    )
+                    for item in content.run_items
+                ]
+            }
+        )
+    )
 
 
 def _stored_briefing_content(content: dict) -> BriefingContent | None:
@@ -392,11 +424,16 @@ async def generate_and_deliver_briefing(user_id: str) -> BriefingResult:
             f"morning-briefing:{user_id}:{briefing_date.isoformat()}",
         )
     )
+    markdown = render_briefing_markdown(content)
+    metadata: dict[str, str] = {"kind": "morning_briefing", "briefing_id": record.id}
+    model_markdown = _model_readable_markdown(content)
+    if model_markdown != markdown:
+        metadata[MODEL_CONTENT_KEY] = model_markdown
     session_id = await client.append_plain_session_message(
         user_id=user_id,
-        content=render_briefing_markdown(content),
+        content=markdown,
         message_id=message_id,
-        metadata={"kind": "morning_briefing", "briefing_id": record.id},
+        metadata=metadata,
         title=f"Morning briefing — {briefing_date.isoformat()}",
     )
     await client.mark_briefing_delivered(user_id, record.id)
