@@ -241,6 +241,19 @@ class ChallengeResult(BaseModel):
     error_message: Optional[str] = None
     output_files: dict[str, str] = Field(default_factory=dict)
 
+    @property
+    def finish_reason(self) -> str:
+        """What the agent said when it finished, if it did."""
+        # Not always in the last step: the agent can call other commands along with it
+        return next(
+            (
+                step.tool_args.get("reason", "").strip()
+                for step in reversed(self.steps)
+                if step.tool_name == "finish" and not step.is_error
+            ),
+            "",
+        )
+
 
 class ExecutionProgress(BaseModel):
     """Progress update for a running execution."""
