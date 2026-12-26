@@ -18,7 +18,7 @@ Scheduling lets you run an agent automatically on a recurring basis with pre-con
 ### Setting Up a Schedule
 
 1. Go to your [Agent Library](agent-library.md) and open the agent you want to schedule
-2. Click **New agent task** (the same button used for manual runs)
+2. Click **New workflow task** (the same button used for manual runs)
 3. Fill in all the input fields with the values you want the agent to use
 4. At the bottom of the input form, you'll see two buttons: **Start Task** and **Schedule Task**
 5. Click **Schedule Task**
@@ -65,7 +65,7 @@ Unlike standard input blocks, **trigger blocks** are a special type of input blo
 #### Step 2: Configure the Trigger in Your Library
 
 1. Go to your [Agent Library](agent-library.md) and open the agent
-2. Click **New agent task**
+2. Click **New workflow task**
 3. Enter the trigger name and description and complete any required inputs or credentials
 4. Click **Set up Trigger**
 
@@ -84,8 +84,10 @@ Once the trigger is created, you'll see a status panel:
 Copy this webhook URL and provide it to the external platform or code that will be sending events to trigger your agent.
 
 {% hint style="info" %}
-Trigger-based agents cannot be started manually. Configure them through **New agent task** and **Set up Trigger**, then send data to the webhook URL to execute them.
+Trigger-based agents cannot be started manually. Configure them through **New workflow task** and **Set up Trigger**, then send data to the webhook URL to execute them.
 {% endhint %}
+
+To start a workflow from Zapier, Make or n8n, see [Start Workflows from Zapier, Make or n8n](zapier-make-n8n.md).
 
 ### Example Use Cases
 
@@ -101,4 +103,4 @@ Trigger-based agents cannot be started manually. Configure them through **New ag
 | **How it starts** | Automatically at configured times | When an external event sends data to the webhook URL |
 | **Input source** | Pre-configured when the schedule is created | The incoming webhook payload, plus any inputs configured when the trigger was set up |
 | **Use case** | Recurring tasks with fixed inputs (daily reports, weekly summaries) | Event-driven tasks (new PR opened, form submitted, payment received) |
-| **Setup** | Through the **New agent task** → **Schedule Task** flow | Through trigger blocks in the builder, then **New agent task** → **Set up Trigger** in the library |
+| **Setup** | Through the **New workflow task** → **Schedule Task** flow | Through trigger blocks in the builder, then **New workflow task** → **Set up Trigger** in the library |
