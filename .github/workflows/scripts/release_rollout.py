@@ -1508,20 +1508,16 @@ def _deleted_in(
     trail: Trail,
     start: datetime.datetime,
     end: datetime.datetime | None = None,
-) -> datetime.datetime | None:
-    """When a flag named *key* was last deleted from *start* on, and before
-    *end* when given. A deleted flag leaves PostHog's list, but its entries
-    keep the key."""
-    return max(
-        (
-            entry.at
-            for entry in trail.entries
-            if entry.deleted
-            and entry.name == key
-            and start <= entry.at
-            and (end is None or entry.at < end)
-        ),
-        default=None,
+) -> bool:
+    """Whether a flag named *key* was deleted from *start* on, and before *end*
+    when given. A deleted flag leaves PostHog's list, but its entries keep the
+    key."""
+    return any(
+        entry.deleted
+        and entry.name == key
+        and start <= entry.at
+        and (end is None or entry.at < end)
+        for entry in trail.entries
     )
 
 
