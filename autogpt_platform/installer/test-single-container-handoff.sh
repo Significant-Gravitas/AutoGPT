@@ -93,6 +93,20 @@ for bootstrap in docs/platform/installer.md autogpt_platform/installer/install.s
 	grep -Fq -- "--proto '=https' --proto-redir '=https' --tlsv1.2" "$bootstrap"
 done
 grep -Fq -- '--proto =https --proto-redir =https --tlsv1.2' autogpt_platform/installer/install.bat
+pinned_ps1_sha="$(sed -n 's/\r$//; s/^set "AUTOGPT_INSTALLER_SHA256=\([0-9a-f]\{64\}\)"$/\1/p' autogpt_platform/installer/install.bat)"
+[ -n "$pinned_ps1_sha" ] || {
+	printf 'install.bat does not pin AUTOGPT_INSTALLER_SHA256\n' >&2
+	exit 1
+}
+if command -v sha256sum >/dev/null 2>&1; then
+	actual_ps1_sha="$(tr -d '\r' <autogpt_platform/installer/install.ps1 | sha256sum | awk '{print $1}')"
+else
+	actual_ps1_sha="$(tr -d '\r' <autogpt_platform/installer/install.ps1 | shasum -a 256 | awk '{print $1}')"
+fi
+[ "$pinned_ps1_sha" = "$actual_ps1_sha" ] || {
+	printf 'install.bat pins %s, but install.ps1 (LF) is %s\n' "$pinned_ps1_sha" "$actual_ps1_sha" >&2
+	exit 1
+}
 
 latest_output="$(bash "$installer" --resolve-only)"
 assert_contains 'Selected release -> latest -> docker.io/significantgravitas/autogpt:latest' "$latest_output"
