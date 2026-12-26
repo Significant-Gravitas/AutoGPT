@@ -18,6 +18,8 @@ from backend.blocks.replicate import _helper, replicate_block
 from backend.blocks.replicate._auth import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
 from backend.blocks.replicate.replicate_block import ReplicateModelBlock
 from backend.data.execution import ExecutionContext
+from backend.executor.utils import block_usage_cost
+from backend.integrations.credentials_store import replicate_credentials
 from backend.util.exceptions import BlockInputError
 
 A, B = "workspace://a", "workspace://b"
@@ -141,6 +143,37 @@ async def test_one_image_reaches_an_array_input_as_a_list(replicate, store):
         "POST /v1/models/google/nano-banana-2/predictions",
     ]
     assert outputs["result"] == "done"
+
+
+@pytest.mark.asyncio
+async def test_a_file_sent_as_a_list_is_charged_the_models_price(replicate, store):
+    """On the platform's key: one image for nano-banana-2's array input, and
+    Replicate's $0.067 for the 1K image it makes."""
+    replicate.official = True
+    replicate.schemas = _schemas({"prompt": TEXT, "image_input": FILES})
+    key = {
+        name: getattr(replicate_credentials, name)
+        for name in ("id", "provider", "type", "title")
+    }
+    block = ReplicateModelBlock()
+    async for _ in block.run(
+        _make_input(
+            credentials=key,
+            model_name="google/nano-banana-2",
+            file_input_field="image_input",
+            files=[A],
+        ),
+        credentials=replicate_credentials,
+        execution_context=_exec_context(),
+    ):
+        pass
+
+    assert replicate.predictions == [{"image_input": [DATA[A]]}]
+    assert block.execution_stats.provider_cost == pytest.approx(0.067)
+    credits, _ = block_usage_cost(
+        block, {"credentials": key}, stats=block.execution_stats
+    )
+    assert credits == 11
 
 
 @pytest.mark.asyncio
