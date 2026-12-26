@@ -32,11 +32,19 @@ export function RunCredentialField({
   if (providers.length <= 1) {
     if (!usesStepKeys && !onRestoreStepKeys)
       return <CredentialsInput {...props} />;
+    // The picker hides its title while the steps' keys are used, as it would
+    // mark the field required; name the field here so several stay apart.
+    const fieldName =
+      props.schema.title ||
+      (providers[0] ? `${toDisplayName(providers[0])} credentials` : "");
     return (
       <div className="space-y-2">
         {usesStepKeys ? (
           <Text variant="body-sm" role="status">
-            Using saved step keys. Choose a key to override them.
+            {fieldName
+              ? `Using saved step keys for ${fieldName}.`
+              : "Using saved step keys."}{" "}
+            Choose a key to override them.
           </Text>
         ) : (
           <Button type="button" variant="secondary" onClick={onRestoreStepKeys}>
