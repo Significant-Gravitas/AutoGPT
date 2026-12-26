@@ -37,6 +37,7 @@ from backend.api.features.local_executor.models import ExecutorStatus
 from backend.copilot.gate import action_shadow, held
 from backend.copilot.gate.chat_rules import ChatRule, Scope
 from backend.copilot.gate.classifier import Judgement
+from backend.copilot.gate.review import approve_covers_chat
 from backend.copilot.model import (
     AutopilotMode,
     ChatMessage,
@@ -299,18 +300,25 @@ class Scene:
         scope: Scope = "chat",
         *,
         cards: int = 1,
+        for_one_call: bool = False,
     ) -> None:
         """Answer the *cards* that wait, by what the web chat, Home and the
-        mobile app send: a *rule* only where one was picked from the menu."""
+        mobile app send: a *rule* picked from the menu, or what the main button
+        says. *for_one_call*: an app from before it could say "for this chat"."""
         waiting = self.cards.waiting()
         assert len(waiting) == cards
-        answer: dict[str, Any] = {"approved": approved}
-        if rule:
-            answer |= {"chat_rule": rule, "chat_rule_scope": scope}
+
+        def sent(card: PendingHumanReviewModel) -> ReviewItem:
+            for_the_chat = approved and approve_covers_chat(card) and not for_one_call
+            return ReviewItem(
+                node_exec_id=card.node_exec_id,
+                approved=approved,
+                chat_rule=rule or ("allow" if for_the_chat else None),
+                chat_rule_scope=scope,
+            )
+
         await reviews.process_reviews(
-            USER,
-            [ReviewItem(node_exec_id=card.node_exec_id, **answer) for card in waiting],
-            wait_for_other_cards=True,
+            USER, [sent(card) for card in waiting], wait_for_other_cards=True
         )
 
     async def answer_the_popup(self, chat: ChatSession, allow: bool) -> None:

@@ -50,7 +50,7 @@ async function openMenu() {
   );
 }
 
-test("the main button says its yes is for the chat, and leaves the rule to the server", async () => {
+test("the main button says its yes is for the chat, and sends just that", async () => {
   const review = realCard("Computer Use");
   const sent = renderQueue([review]);
 
@@ -63,8 +63,21 @@ test("the main button says its yes is for the chat, and leaves the rule to the s
     {
       node_exec_id: review.node_exec_id,
       approved: true,
-      chat_rule: null,
+      chat_rule: "allow",
+      chat_rule_scope: "chat",
     },
+  ]);
+});
+
+test("a no sends no rule", async () => {
+  const review = realCard("Computer Use");
+  const sent = renderQueue([review]);
+
+  await userEvent.click(await screen.findByRole("button", { name: "Reject" }));
+
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0].reviews).toEqual([
+    { node_exec_id: review.node_exec_id, approved: false, chat_rule: null },
   ]);
 });
 
@@ -174,7 +187,8 @@ test.each([
     reviews.map((review) => ({
       node_exec_id: review.node_exec_id,
       approved: true,
-      chat_rule: null,
+      chat_rule: "allow",
+      chat_rule_scope: "chat",
     })),
   );
 });

@@ -9,6 +9,7 @@ import type { CardStatus } from "@/app/(platform)/copilot/components/ApprovalQue
 import { HeadlineText } from "@/app/(platform)/copilot/components/ApprovalQueue/components/ApprovalHeadline";
 import {
   type ApprovalItem,
+  approveLabel,
   isHeldRead,
   modeLabel,
   reasonLine,
@@ -41,7 +42,7 @@ export function HeldCallRow({
   const reason = reasonLine(approval);
   const mode = approval.reasonKind === "mode" ? modeLabel(approval.mode) : null;
   const busy = status !== "idle";
-  const approveLabel = read ? "Release" : "Approve";
+  const acceptLabel = read ? "Release" : approveLabel(approval);
   const rejectLabel = read ? "Keep it out" : "Reject";
 
   function handleReject() {
@@ -141,7 +142,7 @@ export function HeldCallRow({
             leadingIcon={Tick02Icon}
             loading={status === "approving"}
             disabled={busy}
-            aria-label={`${approveLabel}: ${item.title}`}
+            aria-label={`${acceptLabel}: ${item.title}`}
             onClick={() => onDecide(true)}
           />
         ) : (

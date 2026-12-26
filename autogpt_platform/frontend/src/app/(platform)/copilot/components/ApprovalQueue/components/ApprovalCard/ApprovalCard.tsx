@@ -138,11 +138,9 @@ export function ApprovalActions({
   return (
     <div
       className={cn(
-        "grid gap-2 sm:flex sm:shrink-0 sm:flex-wrap",
+        "gap-2 sm:flex sm:shrink-0 sm:flex-wrap",
         // Half a phone's width would cut the longer label short.
-        item.approveCoversChat
-          ? "grid-cols-[auto_minmax(0,1fr)]"
-          : "grid-cols-2",
+        item.approveCoversChat ? "flex flex-wrap" : "grid grid-cols-2",
       )}
     >
       <ApproveSplitButton

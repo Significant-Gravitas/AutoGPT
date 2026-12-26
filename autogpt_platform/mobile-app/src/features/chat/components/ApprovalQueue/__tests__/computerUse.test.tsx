@@ -113,10 +113,23 @@ test("so does the full request, whose menu names the computer and the organizati
   ).toBeTruthy();
   await fireEvent.press(screen.getByRole("button", { name: "Approve for this chat" }));
   expect(onAnswer).toHaveBeenCalledWith(computerUse, true);
-  // What a plain yes covers is the server's to say.
+  // What the button says is what is sent.
   expect(reviewAnswer(computerUse, true)).toEqual({
     node_exec_id: "copilot-node-gate-local_pc_computer:a",
     approved: true,
+    chat_rule: "allow",
+    chat_rule_scope: "chat",
+  });
+});
+
+test("a pick from the menu is what is sent, and a no sends no rule", () => {
+  expect(reviewAnswer(computerUse, true, "judge", "expert")).toMatchObject({
+    chat_rule: "judge",
+    chat_rule_scope: "expert",
+  });
+  expect(reviewAnswer(computerUse, false)).toEqual({
+    node_exec_id: "copilot-node-gate-local_pc_computer:a",
+    approved: false,
     chat_rule: null,
   });
 });

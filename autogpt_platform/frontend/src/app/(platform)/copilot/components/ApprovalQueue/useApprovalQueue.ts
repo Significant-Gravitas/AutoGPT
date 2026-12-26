@@ -17,6 +17,7 @@ import {
   type ChatRule,
   type RuleScope,
   isHeldRead,
+  reviewAnswer,
   toApprovalItem,
 } from "./helpers";
 import { duration } from "@/components/styles/motion";
@@ -140,12 +141,7 @@ export function useApprovalQueue({
     let turnFollows = true;
     try {
       const res = await processReviews(
-        batch.map((item) => ({
-          node_exec_id: item.reviewId,
-          approved,
-          chat_rule: approved ? (rule ?? null) : null,
-          ...(approved && rule && scope ? { chat_rule_scope: scope } : {}),
-        })),
+        batch.map((item) => reviewAnswer(item, approved, rule, scope)),
         batch.map((item) => item.scope),
         // This box can continue, so an answer here waits for the chat's others.
         { waitForOtherCards: true },

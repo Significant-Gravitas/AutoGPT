@@ -119,7 +119,7 @@ describe("LocalPCBadge", () => {
 
       render(<LocalPCBadge sessionID={SESSION_ID} />);
       await user.click(
-        await screen.findByRole("button", { name: /local pc connected/i }),
+        await screen.findByRole("button", { name: /^local pc connected/i }),
       );
 
       expect(
@@ -175,7 +175,7 @@ describe("LocalPCBadge", () => {
       </QueryClientProvider>,
     );
     await user.click(
-      await screen.findByRole("button", { name: /local pc connected/i }),
+      await screen.findByRole("button", { name: /^local pc connected/i }),
     );
     server.use(getGetExperimentalGetSessionExecutorMockHandler401());
     await act(async () => {

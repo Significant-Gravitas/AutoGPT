@@ -103,7 +103,7 @@ class GateReviewPayload(BaseModel):
     decided_by: DecidedBy | None = None
     # The rules this card can set on its subject, a bare tool included.
     chat_rules_allowed: list[Literal["allow", "judge"]] = []
-    # A plain Approve sets "allow" for this chat; every surface's button says so.
+    # The card's main button is "Approve for this chat", and sends that rule.
     approve_covers_chat: bool = False
     headline: Headline
     # A money card's estimate, spend so far and ceiling.
@@ -225,7 +225,7 @@ def is_spend_card(review: PendingHumanReviewModel) -> bool:
 
 
 def approve_covers_chat(review: PendingHumanReviewModel) -> bool:
-    """A plain Approve of the card is the user's yes for the rest of the chat."""
+    """The card's main button is the user's yes for the rest of the chat."""
     return (
         isinstance(review.payload, dict)
         and review.payload.get("approve_covers_chat") is True

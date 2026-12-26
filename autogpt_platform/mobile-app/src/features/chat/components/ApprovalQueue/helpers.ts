@@ -51,7 +51,7 @@ export interface ApprovalItem {
   reader: string;
   spend: ApprovalSpend | null;
   chatRulesAllowed: ChatRule[];
-  /** The server takes a plain Approve of this card as a yes for the whole chat. */
+  /** The main button is a yes for the rest of the chat, not for this one call. */
   approveCoversChat: boolean;
   headline: { ask: string; object: string | null };
   headlineKeys: string[];
@@ -209,12 +209,16 @@ export function goneElsewhere(
   return previous.filter((item) => !now.has(item.key) && !answeredHere.has(item.key));
 }
 
+/** What was pressed: a rule picked from the menu, or what the main button says. */
 export function reviewAnswer(
   item: ApprovalItem,
   approved: boolean,
-  rule?: ChatRule,
-  scope?: RuleScope,
+  picked?: ChatRule,
+  pickedScope?: RuleScope,
 ): ReviewAnswer {
+  const forTheChat = item.approveCoversChat && !picked;
+  const rule = forTheChat ? "allow" : picked;
+  const scope = forTheChat ? "chat" : pickedScope;
   return {
     node_exec_id: item.reviewId,
     approved,

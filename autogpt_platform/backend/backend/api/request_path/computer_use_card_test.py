@@ -97,7 +97,7 @@ async def what_was_answered_goes_with_the_test(
         await redis.delete(key)
 
 
-async def test_a_plain_yes_is_for_its_chat_and_a_rule_for_its_organization(
+async def test_a_yes_is_for_its_chat_and_a_rule_for_its_organization(
     api: httpx.AsyncClient, accounts: Accounts, computer: LocalPCShim
 ) -> None:
     me = await accounts.personal()
@@ -235,7 +235,10 @@ async def _card(api: httpx.AsyncClient, chat: str, headers: Headers) -> dict[str
 async def _approve(
     api: httpx.AsyncClient, card: dict[str, Any], headers: Headers, **rule: str
 ) -> None:
-    """Approve the card: plainly, or with a *rule* picked from its menu."""
+    """Approve the card: with a *rule* picked from its menu, or by its main
+    button, which sends the rule that it says."""
+    if card["payload"]["approve_covers_chat"] and not rule:
+        rule = {"chat_rule": "allow", "chat_rule_scope": "chat"}
     answer = {"node_exec_id": card["node_exec_id"], "approved": True, **rule}
     answered = await api.post(
         "/api/review/action", json={"reviews": [answer]}, headers=headers

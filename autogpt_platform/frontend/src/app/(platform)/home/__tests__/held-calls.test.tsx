@@ -170,12 +170,13 @@ test("computer use is approved for its chat here too, under the button the chat 
   );
 
   await waitFor(() => expect(requests).toHaveLength(1));
-  // What the yes covers is the server's to say.
+  // What the button says is what is sent.
   expect(requests[0].reviews).toEqual([
     {
       node_exec_id: item.review!.node_exec_id,
       approved: true,
-      chat_rule: null,
+      chat_rule: "allow",
+      chat_rule_scope: "chat",
     },
   ]);
 });

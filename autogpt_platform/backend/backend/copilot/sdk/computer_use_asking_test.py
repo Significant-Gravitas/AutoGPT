@@ -1,7 +1,7 @@
 """How computer use asks, in the two ways there are.
 
 Where approvals are enforced, on the approval system's card: from the chat's
-first turn, and a plain Approve covers the rest of the chat. Everywhere else in
+first turn, and its button covers the rest of the chat. Everywhere else in
 Local PC's own pop-up, as before. Played as a person meets it, turn by turn
 (``computer_use_harness_test``): what goes in is what Otto calls and what the
 person answers, what comes out is the card, what the computer is asked to do
@@ -130,7 +130,7 @@ class TestOnACard:
         assert len(scene.cards.waiting()) == 1
 
     @pytest.mark.parametrize("mode", ["auto", "ask_first"])
-    async def test_a_plain_approve_covers_the_rest_of_the_chat(
+    async def test_approve_for_this_chat_covers_the_rest_of_it(
         self, scene: Scene, mode
     ):
         chat = scene.chat(mode)
@@ -161,6 +161,20 @@ class TestOnACard:
 
         other = await scene.turn(scene.chat(mode, id="session-2"))
         assert held_for_a_card(await other.call(SEE))
+
+    async def test_a_button_that_only_says_approve_covers_the_one_call(
+        self, scene: Scene
+    ):
+        """An app from before it could say "for this chat" sends no rule, and
+        its person was told of none."""
+        chat = scene.chat()
+        await (await scene.turn(chat)).call(SEE)
+
+        await scene.answer(for_one_call=True)
+        turn = await scene.turn(chat)
+
+        assert [tool for tool, _ in scene.sent()] == ["get_window_state"]
+        assert held_for_a_card(await turn.call(CLICK))
 
     async def test_two_cards_approved_together_run_both_and_cover_the_chat(
         self, scene: Scene
@@ -206,7 +220,7 @@ class TestOnACard:
         other = await scene.turn(scene.chat(id="session-2"))
         assert held_for_a_card(await other.call(CLICK)) is not elsewhere
 
-    async def test_a_pick_from_the_menu_wins_over_what_a_plain_approve_covers(
+    async def test_a_pick_from_the_menu_counts_and_not_what_the_button_says(
         self, scene: Scene
     ):
         chat = scene.chat()
@@ -495,6 +509,28 @@ class TestAnApprovalIsForWhatItsCardNamed:
         await scene.turn(chat)
 
         assert scene.sent() == []
+
+    @pytest.mark.parametrize("fails", ["when it is asked about", "when it runs"])
+    async def test_a_call_whose_question_is_not_on_record_does_not_run(
+        self, scene: Scene, monkeypatch: pytest.MonkeyPatch, fails: str
+    ):
+        """Its card still opens and is answered; nothing says what it named."""
+        chat = scene.chat()
+        out_of_reach = AsyncMock(side_effect=ConnectionError("out of reach"))
+        reach = "backend.copilot.sdk.computer_use_asking.get_redis_async"
+        with monkeypatch.context() as patched:
+            if fails == "when it is asked about":
+                patched.setattr(reach, out_of_reach)
+            assert held_for_a_card(await (await scene.turn(chat)).call(FILE))
+        await scene.answer()
+        with monkeypatch.context() as patched:
+            if fails == "when it runs":
+                patched.setattr(reach, out_of_reach)
+            turn = await scene.turn(chat)
+
+        assert scene.sent() == []
+        (late,) = turn.delivered
+        assert "the call no longer matches what was approved" in late.content
 
     async def test_a_card_that_named_the_file_still_runs_its_call(self, scene: Scene):
         chat = scene.chat()
