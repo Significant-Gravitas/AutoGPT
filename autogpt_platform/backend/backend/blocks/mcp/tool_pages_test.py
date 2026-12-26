@@ -50,9 +50,10 @@ async def test_follows_next_cursor():
         }
     )
 
-    tools = await collect_tool_pages(send, SERVER)
+    listed = await collect_tool_pages(send, SERVER)
 
-    assert [t["name"] for t in tools] == ["a", "b", "c", "d"]
+    assert [t["name"] for t in listed.tools] == ["a", "b", "c", "d"]
+    assert not listed.cut_short
     assert calls == [
         ("tools/list", None),
         ("tools/list", {"cursor": "p2"}),
@@ -69,14 +70,16 @@ async def test_empty_cursor_is_a_cursor():
         }
     )
 
-    assert [t["name"] for t in await collect_tool_pages(send, SERVER)] == ["a", "b"]
+    listed = await collect_tool_pages(send, SERVER)
+
+    assert [t["name"] for t in listed.tools] == ["a", "b"]
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_missing_result_ends_the_list():
     send, _ = _sender({None: None})
 
-    assert await collect_tool_pages(send, SERVER) == []
+    assert (await collect_tool_pages(send, SERVER)).tools == []
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -93,7 +96,10 @@ async def test_a_broken_cursor_keeps_each_tool_read_so_far_once(second_page):
         {None: {"tools": [{"name": "a"}], "nextCursor": "p2"}, "p2": second_page}
     )
 
-    assert [t["name"] for t in await collect_tool_pages(send, SERVER)] == ["a", "b"]
+    listed = await collect_tool_pages(send, SERVER)
+
+    assert [t["name"] for t in listed.tools] == ["a", "b"]
+    assert listed.cut_short
     assert len(calls) == 2
 
 
@@ -107,7 +113,7 @@ async def test_the_first_tool_of_a_name_is_the_one_kept():
         }
     )
 
-    assert await collect_tool_pages(send, SERVER) == [first, {"name": "b"}]
+    assert (await collect_tool_pages(send, SERVER)).tools == [first, {"name": "b"}]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -126,9 +132,9 @@ async def test_the_tools_after_an_empty_page_are_listed(caplog, pages):
     async def send(method, params=None, *, reply_bytes):
         return replies.pop(0)
 
-    tools = await collect_tool_pages(send, SERVER)
+    listed = await collect_tool_pages(send, SERVER)
 
-    assert [t["name"] for t in tools] == [name for name in pages if name]
+    assert [t["name"] for t in listed.tools] == [name for name in pages if name]
     assert "cut short" not in caplog.text
 
 
@@ -142,7 +148,10 @@ async def test_three_pages_in_a_row_with_no_new_tool_end_the_list():
         sent += 1
         return {"tools": [{"name": "a"}], "nextCursor": f"c{sent}"}
 
-    assert await collect_tool_pages(send, SERVER) == [{"name": "a"}]
+    listed = await collect_tool_pages(send, SERVER)
+
+    assert listed.tools == [{"name": "a"}]
+    assert listed.cut_short
     assert sent == 4
 
 
@@ -152,7 +161,10 @@ async def test_an_empty_last_page_is_a_whole_list(caplog):
         {None: {"tools": [{"name": "a"}], "nextCursor": "p2"}, "p2": {"tools": []}}
     )
 
-    assert await collect_tool_pages(send, SERVER) == [{"name": "a"}]
+    listed = await collect_tool_pages(send, SERVER)
+
+    assert listed.tools == [{"name": "a"}]
+    assert not listed.cut_short
     assert "cut short" not in caplog.text
 
 
@@ -166,7 +178,10 @@ async def test_a_page_without_tools_keeps_the_ones_before_it(later):
         {None: {"tools": [{"name": "a"}], "nextCursor": "p2"}, "p2": later}
     )
 
-    assert [t["name"] for t in await collect_tool_pages(send, SERVER)] == ["a"]
+    listed = await collect_tool_pages(send, SERVER)
+
+    assert [t["name"] for t in listed.tools] == ["a"]
+    assert listed.cut_short
     assert len(calls) == 2
 
 
@@ -180,7 +195,10 @@ async def test_only_a_failure_on_the_first_page_is_raised(caplog):
     async def down(method, params=None, *, reply_bytes):
         raise ConnectionError("gone")
 
-    assert await collect_tool_pages(send, SERVER) == [{"name": "a"}]
+    listed = await collect_tool_pages(send, SERVER)
+
+    assert listed.tools == [{"name": "a"}]
+    assert listed.cut_short
     assert caplog.messages == [
         f"MCP tool list of {SERVER} cut short: a later page failed (ConnectionError)"
     ]
@@ -198,7 +216,10 @@ async def test_a_refused_later_page_keeps_the_ones_before_it(status):
             return {"tools": [{"name": "a"}], "nextCursor": "p2"}
         raise HTTPClientError("refused", status)
 
-    assert await collect_tool_pages(send, SERVER) == [{"name": "a"}]
+    listed = await collect_tool_pages(send, SERVER)
+
+    assert listed.tools == [{"name": "a"}]
+    assert listed.cut_short
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -212,7 +233,8 @@ async def test_a_page_that_never_answers_keeps_the_ones_before_it(monkeypatch):
 
     listed = await asyncio.wait_for(collect_tool_pages(send, SERVER), _HANG_SECONDS)
 
-    assert listed == [{"name": "a"}]
+    assert listed.tools == [{"name": "a"}]
+    assert listed.cut_short
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -236,7 +258,10 @@ async def test_a_list_that_never_ends_is_left_at_each_limit(
             "nextCursor": f"c{sent}",
         }
 
-    assert len(await collect_tool_pages(send, SERVER)) == 2 * pages
+    listed = await collect_tool_pages(send, SERVER)
+
+    assert len(listed.tools) == 2 * pages
+    assert listed.cut_short
     assert sent == pages
 
 
