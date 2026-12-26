@@ -34,7 +34,6 @@ from autogpt_libs.auth.service import frontend_service_claims
 from fastapi import APIRouter, HTTPException, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, SecretStr
-from backend.util.exceptions import InvalidInputError
 
 from backend.data.model import OAuth2Credentials
 from backend.data.org_migration import has_personal_org
@@ -56,6 +55,7 @@ from backend.integrations.oauth.sign_in import (
 )
 from backend.integrations.providers import ProviderName
 from backend.util.encryption import JSONCryptor
+from backend.util.exceptions import InvalidInputError
 from backend.util.product_analytics import track_integration_connected
 from backend.util.settings import Settings
 

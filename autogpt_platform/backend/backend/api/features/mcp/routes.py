@@ -13,7 +13,6 @@ from urllib.parse import urlparse
 import fastapi
 from fastapi import HTTPException, Security, status
 from pydantic import BaseModel, Field, SecretStr, field_validator
-from backend.util.exceptions import InvalidInputError
 
 from backend.api.credential_scope import credential_user_id, oauth_credential_scope
 from backend.api.features.integrations.router import (
@@ -52,6 +51,7 @@ from backend.integrations.credential_lease import (
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.mcp_catalog import get_mcp_catalog_entry_for_url
 from backend.integrations.providers import ProviderName
+from backend.util.exceptions import InvalidInputError
 from backend.util.product_analytics import track_integration_connected
 from backend.util.request import (
     ALLOWED_SCHEMES,
