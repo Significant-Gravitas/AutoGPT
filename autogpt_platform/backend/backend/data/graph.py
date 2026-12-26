@@ -1040,8 +1040,8 @@ class GraphModel(Graph, GraphMeta):
         A run that sends no key for a field lets each step use its own. A
         required step reads its key from its saved inputs, but the executor
         ignores an optional step's saved key unless the run passes it, so it
-        is passed here and checked like any other key: a stale one fails the
-        run instead of skipping the step as if it had none.
+        is passed here. The executor keeps only the keys the run's starter
+        still has, so a deleted one skips the step as if it had none.
         """
         if isinstance(self, GraphModelWithoutNodes):
             return {}

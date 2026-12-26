@@ -303,18 +303,32 @@ async def test_a_run_left_to_the_steps_keeps_an_optional_steps_own_key(
 
 
 @pytest.mark.asyncio
-async def test_a_stale_key_on_an_optional_step_fails_a_run_left_to_the_steps(
+async def test_a_deleted_key_on_an_optional_step_skips_it_in_a_run_left_to_the_steps(
     mocker: MockerFixture,
 ):
-    """The optional step's own key is checked like any other: a key that no
-    longer exists fails the run rather than silently skipping the step."""
+    """An optional step whose own key was deleted is skipped, as on a run that
+    passes no masks, rather than failing the whole run."""
+    _patch_store(mocker, AsyncMock(return_value=[STORED]))
+    warning = mocker.patch("backend.executor.utils.logger.warning")
+
+    _, _, masks, skipped = await _validate_shared_field_run(mocker, "deleted-key")
+
+    assert masks == {}
+    assert skipped == {"optional"}
+    assert "deleted-key" in warning.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_key_on_a_required_step_still_fails_a_run_left_to_the_steps(
+    mocker: MockerFixture,
+):
     _patch_store(mocker, AsyncMock(return_value=[STORED]))
 
     with pytest.raises(GraphValidationError) as raised:
-        await _validate_shared_field_run(mocker, "deleted-key")
+        await _validate_shared_field_run(mocker, STORED.id, required_key="deleted-key")
 
     assert raised.value.node_errors == {
-        "optional": {"credentials": f"{CRED_ERR_UNKNOWN_PREFIX}deleted-key"}
+        "required": {"credentials": f"{CRED_ERR_UNKNOWN_PREFIX}deleted-key"}
     }
 
 
@@ -346,6 +360,7 @@ async def _validate_shared_field_run(
     mocker: MockerFixture,
     optional_key: str,
     credentials_inputs: dict | None = None,
+    required_key: str = STORED.id,
 ):
     """Validate a run of a workflow whose required and optional Tavily steps
     share one field, each with its own saved key."""
@@ -375,7 +390,7 @@ async def _validate_shared_field_run(
         user_id="user-a",
         created_at=datetime.now(timezone.utc),
         nodes=[
-            step("required", STORED.id),
+            step("required", required_key),
             step("optional", optional_key, credentials_optional=True),
         ],
         links=[],
