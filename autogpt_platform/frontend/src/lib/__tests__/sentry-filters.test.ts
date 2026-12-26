@@ -20,6 +20,7 @@ import { CLIENT_IP_TOKEN_HEADER_NAME } from "@/lib/constants";
 
 import {
   CLIENT_IGNORE_ERRORS,
+  isDataFastTrackingFailure,
   isFromBot,
   isHandledTransientFailure,
   isNextRSCNavigationFallback,
@@ -54,6 +55,7 @@ beforeAll(() => {
     beforeSend(event, hint) {
       if (isNextRSCNavigationFallback(event)) return null;
       if (isPostHogResetConsentWarning(event)) return null;
+      if (isDataFastTrackingFailure(event)) return null;
       sent.push(event);
       hints.push(hint);
       return null;
@@ -155,6 +157,35 @@ describe("Sentry filter for posthog-js's reset() consent warning", () => {
 
   it("still reports the same words logged by our own code", async () => {
     console.warn(`PostHog: ${RESET_WARNING}`);
+    await Sentry.flush(2000);
+
+    expect(sent).toHaveLength(1);
+  });
+});
+
+describe("Sentry filter for DataFast's failed beacons", () => {
+  // DataFast's script logs its prefix as a separate argument.
+  it.each([
+    "Failed to track pageview - HTTP 400",
+    "Failed to track pageview - HTTP 0",
+    "Failed to track pageview - HTTP 403",
+    "Failed to track external_link - HTTP 400",
+  ])("drops %s", async (message) => {
+    console.error("DataFast:", message);
+    await Sentry.flush(2000);
+
+    expect(sent).toHaveLength(0);
+  });
+
+  it("still reports DataFast's other errors", async () => {
+    console.error("DataFast:", "Invalid custom goal name");
+    await Sentry.flush(2000);
+
+    expect(sent).toHaveLength(1);
+  });
+
+  it("still reports the same words logged by our own code", async () => {
+    console.error("DataFast: Failed to track pageview - HTTP 400");
     await Sentry.flush(2000);
 
     expect(sent).toHaveLength(1);
