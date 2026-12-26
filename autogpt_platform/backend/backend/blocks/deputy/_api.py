@@ -21,6 +21,7 @@ from backend.util.request import (
     HTTPClientError,
     HTTPServerError,
     Response,
+    UnresolvableHostError,
 )
 
 TIMEOUT = ClientTimeout(total=30)
@@ -121,7 +122,7 @@ class DeputyAPI:
         call whose reply was lost could make the change twice."""
         try:
             response = await self._send("POST", path, body)
-        except (ClientError, TimeoutError):
+        except (ClientError, TimeoutError, UnresolvableHostError):
             raise DeputyUnavailableError(
                 f"Deputy did not answer. {CHECK_BEFORE_RETRY}"
             ) from None
@@ -139,7 +140,7 @@ class DeputyAPI:
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
                 response = await self._send(method, path, body)
-            except (ClientError, TimeoutError):
+            except (ClientError, TimeoutError, UnresolvableHostError):
                 response = None
             else:
                 if response.status not in THROTTLE_RETRY_STATUS_CODES:

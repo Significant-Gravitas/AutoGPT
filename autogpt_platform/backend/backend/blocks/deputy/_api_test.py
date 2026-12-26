@@ -15,7 +15,7 @@ from backend.blocks.deputy._api import (
 from backend.blocks.deputy._config import TEST_CREDENTIALS
 from backend.blocks.deputy._fake_deputy_test import fake_deputy, refusal, reply
 from backend.copilot.tools.utils import credential_rejection_status
-from backend.util.request import HTTPServerError
+from backend.util.request import HTTPServerError, UnresolvableHostError
 
 READ = "GET /v1/thing"
 WRITE = "POST /v1/thing"
@@ -102,7 +102,14 @@ async def test_a_request_carries_the_token_and_never_follows_a_redirect(deputy):
 
 
 @pytest.mark.parametrize(
-    "first", [ClientError(), TimeoutError(), reply({}, 503), reply({}, 429)]
+    "first",
+    [
+        ClientError(),
+        TimeoutError(),
+        UnresolvableHostError(),
+        reply({}, 503),
+        reply({}, 429),
+    ],
 )
 async def test_a_read_is_tried_again_after_a_passing_failure(deputy, first):
     deputy.on(READ, first, {"name": "x"})

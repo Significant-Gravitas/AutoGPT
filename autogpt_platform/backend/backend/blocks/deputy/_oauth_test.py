@@ -14,7 +14,7 @@ from backend.integrations.oauth.refresh_failure import (
     describe_refresh_failure,
 )
 from backend.sdk import OAuth2Credentials, SecretStr
-from backend.util.request import HTTPServerError
+from backend.util.request import HTTPServerError, UnresolvableHostError
 
 CALLBACK = "https://platform.example/auth/integrations/oauth_callback"
 NOW = 1_800_000_000
@@ -209,7 +209,9 @@ async def test_a_refusal_that_repeats_the_form_leaks_none_of_it(post, caplog):
     assert "DEPUTY_CLIENT_SECRET" in caplog.text
 
 
-@pytest.mark.parametrize("answer", [reply({}, 503), TimeoutError()])
+@pytest.mark.parametrize(
+    "answer", [reply({}, 503), TimeoutError(), UnresolvableHostError()]
+)
 async def test_an_outage_does_not_write_the_connection_off(post, answer):
     post.side_effect = [answer]
 

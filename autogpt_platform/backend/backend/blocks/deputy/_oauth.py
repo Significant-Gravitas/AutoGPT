@@ -23,7 +23,7 @@ from backend.sdk import (
     Requests,
     SecretStr,
 )
-from backend.util.request import HTTPServerError, Response
+from backend.util.request import HTTPServerError, Response, UnresolvableHostError
 
 from ._api import TIMEOUT, DeputyAPI, account_host, connected_host
 
@@ -134,7 +134,7 @@ class DeputyOAuthHandler(BaseOAuthHandler):
                 # The form carries the app's secret; a redirect would resend it.
                 allow_redirects=False,
             )
-        except (ClientError, TimeoutError):
+        except (ClientError, TimeoutError, UnresolvableHostError):
             raise HTTPServerError(
                 "Deputy's sign-in service did not answer. Try again.", 504
             ) from None
