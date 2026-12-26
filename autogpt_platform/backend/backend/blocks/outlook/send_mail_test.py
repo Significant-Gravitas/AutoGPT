@@ -483,6 +483,7 @@ async def test_a_forward_with_files_it_cannot_all_see_is_not_sent(graph: FakeGra
                 include_original_files=False,
             )
     assert "/me/messages/d1/send" not in graph.sent("POST")
+    assert graph.sent("DELETE") == ["/me/messages/d1"]
 
 
 async def test_a_forward_can_leave_the_original_files_out(graph: FakeGraph):

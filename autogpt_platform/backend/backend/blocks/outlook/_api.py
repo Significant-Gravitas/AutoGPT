@@ -55,6 +55,9 @@ _LOST_REPLY = (ClientError, TimeoutError, UnresolvableHostError)
 _JSON_OBJECT = TypeAdapter(dict[str, Any])
 _LIST_ROOTS = {"messages", "mailfolders", "calendar", "calendars", "calendarview"}
 _ITEM_ID = re.compile(r"[A-Za-z0-9_=+/-]+")
+# Graph's links hold none of these, and URL parsers disagree about them.
+_AMBIGUOUS_IN_URL = re.compile(r"[\\\x00-\x1f\x7f]")
+_PATH = re.compile(r"[A-Za-z0-9._~!$&'()*+,;=:@%/-]*")
 
 
 class GraphAPI:
@@ -77,8 +80,10 @@ class GraphAPI:
             url = urlsplit(page_token)
         except ValueError:
             url = urlsplit("")
-        if (url.scheme, url.netloc) != ("https", GRAPH_HOST) or not _is_list_path(
-            url.path, collection
+        if (
+            _AMBIGUOUS_IN_URL.search(page_token)
+            or (url.scheme, url.netloc) != ("https", GRAPH_HOST)
+            or not _is_list_path(url.path, collection)
         ):
             raise ValueError(
                 "That page token is not from this block. Use next_page_token from "
@@ -233,7 +238,9 @@ def _is_list_path(path: str, collection: str) -> bool:
     """Whether a next link's path is the user's own mail or calendar list."""
     parts = unquote(path).lower().split("/")
     return (
-        not {".", ".."} & set(parts)
+        _PATH.fullmatch(path) is not None
+        and "\\" not in unquote(path)
+        and not {".", ".."} & set(parts)
         and "%" not in unquote(path)
         and parts[:3] == ["", "v1.0", "me"]
         and len(parts) > 3
