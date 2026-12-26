@@ -1952,6 +1952,15 @@ class ExecutionProcessor:
             # waits for in full rather than for the unwind grace.
             if task := asyncio.current_task():
                 node_exec_progress.track_settling(node_exec.node_exec_id, task)
+            # Once a sample starts writing, an incomplete delivery must replay
+            # like a cancellation. A sampling error before any output stays FAILED.
+            if (
+                status == ExecutionStatus.FAILED
+                and outputs
+                and stats.input_buffer
+                and not stats.input_buffer.outputs_complete
+            ):
+                status = ExecutionStatus.TERMINATED
             if status == ExecutionStatus.FAILED and stats.error is not None:
                 try:
                     await _finish_despite_cancel(

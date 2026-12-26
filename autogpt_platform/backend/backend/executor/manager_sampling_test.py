@@ -233,8 +233,11 @@ async def test_graph_stats_failure_after_checkpoint_does_not_block_sampling(
 
 
 @pytest.mark.parametrize("interrupt_at", ["sampled_data", "sample_indices"])
-async def test_cancellation_during_output_write_replays_one_sample(
-    dispatch, client, interrupt_at
+@pytest.mark.parametrize(
+    "failure", [asyncio.CancelledError, ConnectionError, TimeoutError]
+)
+async def test_interruption_during_output_write_replays_one_sample(
+    dispatch, client, interrupt_at, failure
 ):
     run = _processor()
     assert await dispatch(run, 1) == {}
@@ -246,13 +249,13 @@ async def test_cancellation_during_output_write_replays_one_sample(
         attempts.append((output_id, output_name, output_data))
         if output_name == interrupt_at:
             interrupt_at = None
-            raise asyncio.CancelledError
+            raise failure
         saved.setdefault(output_id, (output_name, output_data))
 
     client.upsert_execution_output.side_effect = write
     inputs = {"data": [{"id": i} for i in range(2, 12)], "sampling_method": "random"}
     progress = NodeExecutionProgress()
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(failure):
         await dispatch(run, 2, progress=progress, **inputs)
     assert not progress.output
     before = attempts.copy()
