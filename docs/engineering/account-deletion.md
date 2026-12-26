@@ -154,9 +154,17 @@ After each Otto turn the backend saves the chat's conversation in the private bu
 
 - **When a chat is deleted** (by its owner, or a subtask's chat by Otto), the file and its `.meta.json` are deleted right after the row, in the background (`backend/copilot/session_files.py`). A failure is logged by error type only and never fails or slows the delete.
 - **When someone is removed from an organization or a team**, their chats there are deleted with the rest of their part (`org_segment.delete_org_segment`), and the files of those chats go the same way once that transaction commits. Their account stays, so before this nothing else removed those files.
-- **A daily sweep** catches the rest: a file storage refused to delete, one a stopped turn uploaded after the delete, and those of chats deleted before this existed. The scheduler job `sweep_copilot_session_files` (03:40 UTC, `backend/copilot/session_file_sweep.py`) lists `workspaces/cli-sessions/`, asks the database manager which of those chats still exist, and deletes the files of the others. It deletes nothing unless the database answered for every chat it listed, nothing of a chat with a file from the last day (a turn may still be writing it), and nothing when more than 90% of the chats it listed look gone (then the bucket is not this database's). Each run lists at most 200,000 files and deletes the files of at most 5,000 chats; the next run carries on. It logs counts only.
+- **A daily sweep** catches the rest: a file storage refused to delete, one a stopped turn uploaded after the delete, the files of everybody who wrote in a chat with several people, and those of chats deleted before this existed. The scheduler job `sweep_copilot_session_files` (every 24 hours, `backend/copilot/session_file_sweep.py`) lists all of `workspaces/cli-sessions/`, asks the database manager which of those chats still exist, and deletes the files of the others, of at most 5,000 chats a run; the next run carries on. It logs counts only. It leaves alone:
+  - everything, unless the database answered for every chat it listed;
+  - a chat with a file from the last day, which a turn may still be writing;
+  - a file written again since it was listed, as a new chat with the same ID does;
+  - everything, when it listed at least 20 chats and more than 90% of them look gone, because the bucket is then not this database's. With fewer chats this check doesn't apply.
 
-The sweep is **off by default**. Set `COPILOT_SESSION_FILE_SWEEP` on the scheduler to `dry_run` to log what it would delete, then to `on`. It never runs in a preview (Sentry environment `pr-<n>`): a preview has a database of its own, and while previews shared dev's bucket, every dev file would have looked like a deleted chat's there. Previews now have buckets of their own, and the gate stays anyway. On a self-hosted stack without a private bucket the files are on disk and the sweep does nothing.
+The sweep is **off by default**. Set `COPILOT_SESSION_FILE_SWEEP` on the scheduler to `dry_run` to log what it would delete, then to `on`.
+
+It never runs in a preview, whatever that setting says: a preview has a database of its own, so the files of every chat it has never seen would look like a deleted chat's. A preview is recognised by its Sentry environment (`pr-<n>`) or by either of its own addresses (`PLATFORM_BASE_URL`, `FRONTEND_BASE_URL`); any one is enough. Previews have had buckets of their own since November 2026, and the check stays anyway.
+
+On a self-hosted stack without a private bucket the files are on disk. Deleting a chat deletes them there too, but the sweep doesn't cover them.
 
 Google Cloud Storage may keep a deleted file for its soft-delete period (7 days by default) before it is gone for good.
 
@@ -207,7 +215,7 @@ The agent's content stays as the creator last saved it, node inputs included. Cr
 
 ## One-off: files of accounts deleted before the erasure
 
-Accounts deleted by hand before the erasure existed left their files in the buckets. `autogpt_platform/backend/scripts/delete_orphan_bucket_folders.py` finds every folder under an account's prefixes (the ones in step 6 above) whose user, workspace or OAuth app row is gone, in every configured bucket, and deletes it. It leaves `workspaces/chat-transcripts/`, where Otto kept transcripts until April 2026, entirely alone and prints that it skipped it: the next section deletes that whole folder. `--include-chat-transcripts` adds `workspaces/chat-transcripts/{user id}/` to the sweep, for a dry run or the apply. It keeps:
+Accounts deleted by hand before the erasure existed left their files in the buckets. `autogpt_platform/backend/scripts/delete_orphan_bucket_folders.py` finds every folder under an account's prefixes (the ones in step 6 above) whose user, workspace or OAuth app row is gone, in every configured bucket, and deletes it. It leaves `workspaces/chat-transcripts/`, where Otto kept transcripts until April 2026, entirely alone and prints that it skipped it; whether to delete the transcript folders of gone accounts is still open. `--include-chat-transcripts` adds `workspaces/chat-transcripts/{user id}/` to the sweep, for a dry run or the apply. It keeps:
 
 - a `users/{user id}/` folder whose media a listing, a library entry, or an org, org profile, expert or profile avatar still shows, checked again just before deleting;
 - a folder with a file from the last 7 days, which may belong to a row created after the check;
@@ -229,20 +237,3 @@ kubectl --context gke_agpt-prod_us-central1-a_prod-gke-cluster -n prod-agpt exec
 Then run the dry run again: every prefix should show 0 orphans, apart from the folders kept. The apply exits non-zero when a file failed to delete or a prefix stopped on an error (it prints the error's type and status, never the folder); run it again. A run that stopped after some deletes may leave a folder partly deleted; the next run finishes it.
 
 On dev, the counts include folders of preview accounts: a preview (`!deploy`) writes to dev's private bucket but has a database of its own, which goes with the preview, so its accounts' folders look orphaned here. The 7-day rule keeps those of a live preview, which lasts 3 days at most. Run in a preview's own pod, the script would find nearly every folder in dev's bucket orphaned; it refuses to delete in a bucket where more than 90% of the folders have no row in its database.
-
-## One-off: the old transcript folder
-
-Until April 2026 Otto kept its transcripts in `workspaces/chat-transcripts/{user id}/` (#12804 moved them to `workspaces/cli-sessions/`). Nothing reads that folder any more, but its files stayed, for chats that still exist and chats that were deleted. `autogpt_platform/backend/scripts/delete_chat_transcripts_folder.py` deletes everything under `workspaces/chat-transcripts/` in every configured bucket. It needs no database.
-
-It is a dry run unless `--apply`, and prints counts per bucket (files and MB), never an ID or a file name. Run it the same way as the script above, from `autogpt_platform/backend` in a checkout of `dev`, piped into the database manager pod using the least memory:
-
-```sh
-kubectl --context gke_agpt-prod_us-central1-a_prod-gke-cluster -n prod-agpt top pod --sort-by=memory | grep database-manager
-POD=autogpt-database-manager-xxxxx   # that pod's name
-kubectl --context gke_agpt-prod_us-central1-a_prod-gke-cluster -n prod-agpt exec -i "$POD" -- \
-  poetry run python -u - < scripts/delete_chat_transcripts_folder.py
-kubectl --context gke_agpt-prod_us-central1-a_prod-gke-cluster -n prod-agpt exec -i "$POD" -- \
-  poetry run python -u - --apply < scripts/delete_chat_transcripts_folder.py
-```
-
-The apply exits non-zero when a file failed to delete or a bucket stopped on an error (it prints the error's type and status, never the file); run it again. A dry run afterwards should show 0 files.

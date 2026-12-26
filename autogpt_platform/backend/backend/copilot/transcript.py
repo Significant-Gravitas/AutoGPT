@@ -1504,7 +1504,10 @@ async def delete_transcript(user_id: str, session_id: str) -> None:
             "[Transcript] Deleted CLI session meta for session %s", session_id[:12]
         )
     except Exception as e:
-        logger.warning("[Transcript] Failed to delete CLI session meta: %s", e)
+        # The type only: a storage error's text carries the file's name.
+        logger.warning(
+            f"[Transcript] Failed to delete CLI session meta: {type(e).__name__}"
+        )
 
 
 # ---------------------------------------------------------------------------

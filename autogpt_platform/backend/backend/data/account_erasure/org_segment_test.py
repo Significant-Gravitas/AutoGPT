@@ -53,6 +53,26 @@ async def test_the_deleted_chats_session_files_go_once_the_rows_are_gone(
 
 
 @pytest.mark.asyncio
+async def test_a_removal_that_rolls_back_keeps_the_session_files(
+    mocker: MockerFixture,
+):
+    _query, delete_files, spawn = _mock_steps(mocker, CHATS)
+
+    @asynccontextmanager
+    async def commit_fails(**_kwargs):
+        yield object()
+        raise ConnectionError("the commit failed")
+
+    mocker.patch.object(org_segment, "transaction", commit_fails)
+
+    with pytest.raises(ConnectionError):
+        await org_segment.delete_org_segment(USER, ORG)
+
+    delete_files.assert_not_called()
+    spawn.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_no_chats_deleted_starts_no_file_deletion(mocker: MockerFixture):
     _query, delete_files, spawn = _mock_steps(mocker, [])
 

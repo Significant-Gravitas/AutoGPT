@@ -3749,9 +3749,9 @@ class Scheduler(AppService):
             if session_file_sweep_refusal(config) is None:
                 system_jobs.add_job(
                     sweep_copilot_session_files,
-                    CronTrigger.from_crontab("40 3 * * *", timezone="UTC"),
                     id="sweep_copilot_session_files",
-                    kwargs={},
+                    trigger="interval",
+                    hours=24,
                     replace_existing=True,
                     max_instances=1,
                     jobstore=Jobstores.EXECUTION.value,

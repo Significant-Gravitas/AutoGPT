@@ -43,6 +43,9 @@ async def test_removing_a_member_hands_over_what_others_use_and_deletes_the_rest
     graphs_deleted = mocker.patch.object(
         org_segment, "delete_memory_graphs", AsyncMock(return_value=1)
     )
+    session_files_deleted = mocker.patch.object(
+        org_segment, "delete_session_files", AsyncMock()
+    )
     owner, member, teammate = await _user(), await _user(), await _user()
     org = await orgs_db.create_org("Removal test org", f"removal-{_hex()}", owner)
     for user_id in (member, teammate):
@@ -87,6 +90,7 @@ async def test_removing_a_member_hands_over_what_others_use_and_deletes_the_rest
     await member_removal.remove_org_member(org.id, member, requesting_user_id=owner)
 
     graphs_deleted.assert_awaited_once_with({memory.group_id})
+    session_files_deleted.assert_called_once_with(member, [theirs["chat"][1]])
     app = await prisma.models.OAuthApplication.prisma().find_unique_or_raise(
         where={"id": app_in_use}
     )
@@ -184,8 +188,13 @@ async def test_leaving_a_team_hands_over_what_others_there_use_and_deletes_the_r
     otto_skill = await _skill(member, org.id)
     expert_skill = await _skill(member, org.id, expert.id)
 
+    session_files_deleted = mocker.patch.object(
+        org_segment, "delete_session_files", AsyncMock()
+    )
+
     await member_removal.leave_team(team, member, org.id)
 
+    session_files_deleted.assert_called_once_with(member, [team_chat.id])
     kept = await prisma.models.AgentGraph.prisma().find_first_or_raise(
         where={"id": team_graph.id}
     )

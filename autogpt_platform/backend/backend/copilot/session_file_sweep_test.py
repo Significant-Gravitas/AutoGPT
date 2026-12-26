@@ -33,9 +33,14 @@ def _gcs_error(status: int) -> aiohttp.ClientResponseError:
 class FakeBucket:
     def __init__(self, objects: dict[str, str], page_size: int = 1000):
         self.objects = dict(objects)
+        self.generations = {name: 1 for name in objects}
         self.page_size = page_size
         self.deleted: list[str] = []
         self.list_error: Exception | None = None
+        self.delete_errors: dict[str, Exception] = {}
+
+    def write_again(self, name: str) -> None:
+        self.generations[name] += 1
 
     async def list_objects(self, bucket: str, *, params: dict[str, str] | None = None):
         assert bucket == BUCKET and params
@@ -45,15 +50,28 @@ class FakeBucket:
         start = int(params.get("pageToken", 0))
         page = names[start : start + self.page_size]
         result: dict = {
-            "items": [{"name": n, "updated": self.objects[n]} for n in page]
+            "items": [
+                {
+                    "name": name,
+                    "updated": self.objects[name],
+                    "generation": str(self.generations[name]),
+                }
+                for name in page
+            ]
         }
         if start + self.page_size < len(names):
             result["nextPageToken"] = str(start + self.page_size)
         return result
 
-    async def delete(self, bucket: str, object_name: str) -> None:
+    async def delete(
+        self, bucket: str, object_name: str, *, params: dict[str, str] | None = None
+    ) -> None:
+        if object_name in self.delete_errors:
+            raise self.delete_errors[object_name]
         if object_name not in self.objects:
             raise _gcs_error(404)
+        if params != {"ifGenerationMatch": str(self.generations[object_name])}:
+            raise _gcs_error(412)
         del self.objects[object_name]
         self.deleted.append(object_name)
 
@@ -73,6 +91,7 @@ def _config(mode: Mode = "on", sentry_environment: str = "dev") -> Config:
     config.copilot_session_file_sweep = mode
     config.sentry_environment = sentry_environment
     config.private_user_data_bucket = BUCKET
+    config.platform_base_url = config.frontend_base_url = ""
     return config
 
 
@@ -90,6 +109,8 @@ async def test_deletes_only_the_files_of_gone_chats_older_than_a_day():
             **_files(GONE),
             **_files(GONE_FRESH, FRESH),
             f"workspaces/cli-sessions/{USER}/not-a-session.txt": OLD,
+            # Not a whole ID, so perhaps not its chat's.
+            f"workspaces/cli-sessions/{USER}/{GONE[:-1]}.jsonl": OLD,
         }
     )
 
@@ -197,14 +218,79 @@ async def test_each_run_deletes_at_most_its_bound(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_the_listing_is_bounded_and_paged(monkeypatch):
-    monkeypatch.setattr(sweep, "MAX_LISTED_FILES", 2)
-    bucket = FakeBucket({**_files(GONE), **_files(LIVE)}, page_size=1)
+async def test_every_page_is_read_before_anything_is_decided():
+    """The chat's files are on two pages, and the fresh one is on the second."""
+    files = _files(GONE)
+    files[f"workspaces/cli-sessions/{USER}/{GONE}.meta.json"] = FRESH
+    last = "99999999-9999-4999-8999-999999999999"
+    bucket = FakeBucket({**files, **_files(LIVE), **_files(last)}, page_size=1)
 
     report = await _run(bucket, _existing(LIVE))
 
-    assert report.listing_capped
-    assert report.files == 2
+    assert sorted(bucket.deleted) == sorted(_files(last))
+    assert (report.files, report.chats, report.kept_recent) == (6, 3, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_gone_chats_files_go_from_everyone_who_wrote_in_it():
+    other = "bbbbbbbb-1111-4111-8111-bbbbbbbbbbbb"
+    others_files = {n.replace(USER, other): t for n, t in _files(GONE).items()}
+    bucket = FakeBucket({**_files(GONE), **others_files, **_files(LIVE)})
+
+    report = await _run(bucket, _existing(LIVE))
+
+    assert sorted(bucket.deleted) == sorted({**_files(GONE), **others_files})
+    assert (report.gone, report.deleted_chats, report.deleted_files) == (1, 1, 4)
+
+
+@pytest.mark.asyncio
+async def test_a_file_written_again_since_it_was_listed_stays():
+    """A new chat can take a deleted one's ID."""
+    bucket = FakeBucket({**_files(GONE), **_files(LIVE)})
+
+    async def answers_then_the_id_is_taken(chat_ids: list[str]) -> list[str]:
+        for name in _files(GONE):
+            bucket.write_again(name)
+        return [LIVE]
+
+    report = await _run(bucket, answers_then_the_id_is_taken)
+
+    assert bucket.deleted == []
+    assert (report.kept_rewritten, report.deleted_files, report.failed) == (2, 0, {})
+
+
+@pytest.mark.parametrize("missing", ["", "yesterday", "2026-01-01T00:00:00"])
+@pytest.mark.asyncio
+async def test_a_file_without_a_readable_date_is_kept(missing: str):
+    bucket = FakeBucket({**_files(GONE, missing), **_files(LIVE)})
+
+    report = await _run(bucket, _existing(LIVE))
+
+    assert bucket.deleted == []
+    assert report.kept_recent == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_delete_is_counted_by_kind_and_names_no_file():
+    bucket = FakeBucket({**_files(GONE), **_files(LIVE)})
+    jsonl, meta = _files(GONE)
+    bucket.delete_errors = {jsonl: _gcs_error(503)}
+
+    report = await _run(bucket, _existing(LIVE))
+
+    assert bucket.deleted == [meta]
+    assert report.failed == {"ClientResponseError 503": 1}
+    assert report.deleted_files == 1
+    assert "secret-name" not in report.line()
+
+
+@pytest.mark.asyncio
+async def test_a_small_bucket_may_have_only_gone_chats():
+    bucket = FakeBucket(_files(GONE))
+
+    await _run(bucket, _existing())
+
+    assert sorted(bucket.deleted) == sorted(_files(GONE))
 
 
 @pytest.mark.parametrize(
@@ -213,6 +299,7 @@ async def test_the_listing_is_bounded_and_paged(monkeypatch):
         ("off", "dev", BUCKET, "switched off"),
         ("on", "pr-1234", BUCKET, "this is a preview"),
         ("dry_run", "pr-7", BUCKET, "this is a preview"),
+        ("on", " PR-7\n", BUCKET, "this is a preview"),
         ("on", "dev", "", "no private bucket"),
     ],
 )
@@ -235,6 +322,35 @@ async def test_refuses_off_in_a_preview_or_without_a_bucket(
     assert storage.deleted == []
 
 
+@pytest.mark.parametrize(
+    "platform_url, frontend_url",
+    [
+        ("https://pr-1234-server.agpt.co", ""),
+        ("", "https://autogpt-pr-1234.vercel.app"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_previews_own_address_is_enough_to_refuse(
+    platform_url: str, frontend_url: str
+):
+    """Also when its Sentry environment is missing."""
+    config = _config("on", "")
+    config.platform_base_url = platform_url
+    config.frontend_base_url = frontend_url
+    storage = FakeBucket(_files(GONE))
+
+    report = await _run(storage, _existing(), config)
+
+    assert report.stopped.startswith("this is a preview")
+    assert storage.deleted == []
+
+
 @pytest.mark.parametrize("environment", ["dev", "prod", "", "pr-", "preview"])
-def test_may_run_outside_a_pr_preview(environment: str):
-    assert sweep.refusal(_config("on", environment)) is None
+@pytest.mark.parametrize(
+    "platform_url", ["", "https://backend.agpt.co", "https://dev-server.agpt.co"]
+)
+def test_may_run_outside_a_pr_preview(environment: str, platform_url: str):
+    config = _config("on", environment)
+    config.platform_base_url = platform_url
+    config.frontend_base_url = "https://platform.agpt.co"
+    assert sweep.refusal(config) is None
