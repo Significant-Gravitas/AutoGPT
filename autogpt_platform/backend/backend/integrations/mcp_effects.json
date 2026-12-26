@@ -5179,7 +5179,6 @@
       "retry_failed_ci_jobs",
       "share_build",
       "start_ci_run",
-      "submit_ci_job_input",
       "submit_feedback",
       "terminate_github_actions_job",
       "update_project",
@@ -5196,7 +5195,8 @@
       "delete_token",
       "redeem_credit",
       "remove_trust_policy",
-      "reset_project"
+      "reset_project",
+      "submit_ci_job_input"
     ]
   }
 }
