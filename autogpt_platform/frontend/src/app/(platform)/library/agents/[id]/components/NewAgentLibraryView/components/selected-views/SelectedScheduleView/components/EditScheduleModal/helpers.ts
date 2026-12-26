@@ -18,7 +18,7 @@ export const DAY_ITEMS = [
 export interface EditScheduleForm {
   name: string;
   // False when the cron is something this form can't express (hourly,
-  // monthly, ranges, steps...). Saving then sends the name only, so the
+  // monthly, steps...). Saving then sends the name only, so the
   // schedule's timing is never rewritten into a daily or weekly one.
   canEditTiming: boolean;
   repeat: string;
@@ -61,7 +61,20 @@ function parseEditableCron(cron: string) {
   const time = `${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`;
   if (dayOfWeek === "*") return { repeat: "daily", selectedDays: [], time };
 
-  const days = dayOfWeek.split(",");
-  if (!days.every((day) => /^[0-6]$/.test(day))) return undefined;
-  return { repeat: "weekly", selectedDays: days, time };
+  // A range such as 1-5, which the schedule picker keeps, is the same days
+  // as their list.
+  const days = new Set<string>();
+  for (const part of dayOfWeek.split(",")) {
+    const range = /^([0-6])-([0-6])$/.exec(part);
+    if (range) {
+      const [from, to] = [Number(range[1]), Number(range[2])];
+      if (from > to) return undefined;
+      for (let day = from; day <= to; day++) days.add(String(day));
+    } else if (/^[0-6]$/.test(part)) {
+      days.add(part);
+    } else {
+      return undefined;
+    }
+  }
+  return { repeat: "weekly", selectedDays: [...days], time };
 }
