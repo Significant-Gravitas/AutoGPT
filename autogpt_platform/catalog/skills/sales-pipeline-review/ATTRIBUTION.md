@@ -12,6 +12,7 @@ AutoGPT adapted the packaging on 2026-09-25. AutoGPT did not author the original
 
 - `SKILL.md` from `anthropics/knowledge-work-plugins/sales/skills/pipeline-review/SKILL.md`: Use the clear installed name, standard licence and string-valued attribution metadata; preserve all other upstream fields and body. Normalize equivalent tool-list separators where required.; Identify adapted files while retaining upstream authorship and licence.
 - `LICENSE` from `anthropics/knowledge-work-plugins/sales/LICENSE`: Copied unchanged.
+- `SKILL.md`, 2026-12-24: AutoGPT removed a doubled "the" from the read-only sentence under Tools used.
 
 ## Runtime requirements
 
