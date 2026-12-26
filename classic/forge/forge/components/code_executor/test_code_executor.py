@@ -142,6 +142,7 @@ def test_execute_shell_reports_a_failure(
     monkeypatch.setenv("PATH", str(Path(sys.executable).parent))
 
     result = code_executor_component.execute_shell(f'python -c "{code}"')
+    result = result.replace("\r", "")
 
     assert result.startswith("STDOUT:\n1\n")
     if exit_code:
@@ -155,6 +156,7 @@ def test_execute_shell_reports_a_failure(
     [
         ("print('1 test failed'); exit(1)", "1 test failed"),
         ("print('Testing'); raise ValueError('Oops')", "Testing.*ValueError: Oops"),
+        ("print('.' * 100_000 + 'F'); exit(1)", r"^\.{9998}F\n$"),
         ("exit(3)", "Exit code: 3"),
     ],
 )

@@ -275,8 +275,10 @@ class CodeExecutorComponent(
                 if result.returncode == 0:
                     return result.stdout
                 else:
+                    # The end of the output usually says what went wrong
+                    output = result.stdout[-10_000:]
                     raise CodeExecutionError(
-                        "\n".join(filter(None, [result.stdout, result.stderr]))
+                        "\n".join(filter(None, [output, result.stderr]))
                         or f"Exit code: {result.returncode}"
                     )
 
