@@ -27,11 +27,13 @@ history. Feature flags themselves are described in
 2. Choose `mode` **sheet** and `target` **production**. Set `from_tag` to the
    last release's tag, such as `autogpt-platform-beta-v0.12.2`, and `to` to
    `dev` (or `master`, or another release tag).
-3. The sheet appears in #eng-general as one or more code blocks, numbered
-   `[sheet 1/2]`, `[sheet 2/2]`. Copy them in order. The short sections come
-   first and the long "Not on for everyone" list last, so a sheet that passes
-   Discord's 12-message cap loses the end of that list first. A final line
-   says how many lines were cut.
+3. The sheet appears in #eng-general as one or more messages. When it takes
+   several, small print over each says which part it is, such as "part 1 of
+   3". Copy them in order with Discord's **Copy Text**, which keeps the
+   Markdown: right-click a message on a computer, or press and hold it on a
+   phone. The short sections come first and the long "Not on for everyone"
+   list last, so a sheet that passes the 12-message cap loses the end of that
+   list first. A final line says how many lines were cut.
 
 Runs that post to the same channel wait for each other, so a sheet's messages
 never mix with the weekly digest's. The whole run waits, so a sheet is
@@ -50,6 +52,12 @@ python -m venv .venv && . .venv/bin/activate
 python -m pip install pyyaml requests
 python -m unittest discover -s .github/workflows/scripts -p "test_release_rollout.py"
 ```
+
+Both posts are Discord Markdown. Text from outside, such as a flag's
+description, is escaped, so it shows as written. Highlights keep their bold
+text and lists, but a link in them keeps only its text: each release's title
+links to its full notes. Nothing in a post pings anyone or shows a link
+preview.
 
 ## What the sheet says
 
@@ -209,5 +217,6 @@ a week. Re-running every job collects them again: a sheet then reads its
 range's tip afresh, and a digest covers the last full week as of the re-run.
 After a week only that second way works, so a digest can't be posted again for
 a week that has already passed.
-A sheet's first line names the commit its facts were collected at, such as
-`.. dev at 1a2b3c4d5e`, so a sheet posted again still says which tip it covers.
+The line under a sheet's title names the commit its facts were collected at,
+such as "to `dev` at `1a2b3c4d5e`", so a sheet posted again still says which
+tip it covers.

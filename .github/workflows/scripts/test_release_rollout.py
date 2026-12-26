@@ -1079,7 +1079,11 @@ class TestCollect(RepoCase):
                 self.assertTrue(lines[-1].startswith("::error::"))
 
     def test_the_digest_reads_the_weeks_releases(self):
-        notes = "## ✨ Highlights\n\n- **Faster.** Less waiting. (#101)\n- ping @everyone `code`\n\n---\n\n## Other\n- x\n"
+        notes = (
+            "## ✨ Highlights\n\n- **Faster.** Less waiting. (#101)\n- ping @everyone `code`\n"
+            "### **Work** in progress\n- see [our site](https://elsewhere.example) [now]"
+            " and ![a picture](https://elsewhere.example/x.png)\n\n---\n\n## Other\n- x\n"
+        )
         services = FakeServices(
             releases=[
                 {
@@ -1115,7 +1119,13 @@ class TestCollect(RepoCase):
         self.assertEqual([c["pr"] for c in release["commits"]], [104, 103, 102, 101])
         self.assertEqual(
             release["highlights"],
-            ["- **Faster.** Less waiting. (#101)", "- ping (at)everyone code"],
+            [
+                "- **Faster.** Less waiting. (#101)",
+                "- ping @\u200beveryone code",
+                "**Work in progress**",
+                # A link's text hides its address, so only the text is kept.
+                "- see our site \\[now] and a picture",
+            ],
         )
         # The week ends at the schedule's 09:17, not when this run started.
         self.assertEqual(facts["window_start"], "2026-12-03T09:17:00Z")
@@ -1361,18 +1371,21 @@ class TestMatching(RepoCase):
         )
 
         self.assertIn(
-            "- staff-expert | internal: employees only | since before 2026-12-08 | Staff experts | "
-            "PRs in this release whose code mentions it: #112 (touched) | introduced by #100",
+            "- `staff-expert`, **internal: employees only**, since before 2026-12-08\n"
+            "  - Staff experts\n"
+            "  - PRs in this release whose code mentions it: #112 (touched); introduced by #100",
             text,
         )
         self.assertIn(
-            "- new-checkout-v2 | everyone since 2026-12-08, was not defined in PostHog, so on its code default | "
-            "Checkout v2 | shipped in #110",
+            "- `new-checkout-v2`, **everyone**, since 2026-12-08, was not defined in PostHog, so on its code default\n"
+            "  - Checkout v2\n"
+            "  - Shipped in #110",
             text,
         )
         self.assertIn(
-            f"- new-checkout | (no description) | {rr.UNDEFINED.reason} | "
-            "PRs in this release whose code mentions it: #109 (touched), #111 (introduced)",
+            f"- `new-checkout`: {rr.UNDEFINED.reason}\n"
+            "  - (no description)\n"
+            "  - PRs in this release whose code mentions it: #109 (touched), #111 (introduced)",
             text,
         )
 
@@ -1387,8 +1400,9 @@ class TestMatching(RepoCase):
         )
 
         self.assertIn(
-            "- staff-expert | Staff experts | it depends on another flag | "
-            "PRs in this release whose code mentions it: #112 (touched)",
+            "- `staff-expert`: it depends on another flag\n"
+            "  - Staff experts\n"
+            "  - PRs in this release whose code mentions it: #112 (touched)",
             text,
         )
 
@@ -1407,7 +1421,7 @@ def posthog_for_the_fixture():
                 "alpha-flag",
                 group(100, cohort(99)),
                 group(100, person("email", ["beta-tester-list"])),
-                name="Alpha cards `::warning::` @everyone, see #4567",
+                name="# Alpha cards `::warning::` @everyone, *see* #4567 [here](https://elsewhere.example/a_b)",
             ),
             flag(
                 2, "beta-flag", group(100, cohort(EMPLOYEES)), name="Beta, staff only"
@@ -1479,9 +1493,9 @@ class TestSheet(RepoCase):
         self.assertEqual(len(services.texts), 1)
         self.assertTrue(
             text.startswith(
-                "```\n[sheet 1/1]\nRollout sheet: autogpt-platform-beta-v0.1.0 .. dev "
-                f"at {tip}, production, read 2026-12-10 10:00 UTC\n"
-                "The production feature flags that are not on for everyone, read from PostHog and the code. "
+                "## Rollout sheet\n`autogpt-platform-beta-v0.1.0` to `dev` "
+                f"at `{tip}`, production, read 2026-12-10 10:00 UTC\n"
+                "-# The production feature flags that are not on for everyone, read from PostHog and the code. "
                 "A change belongs to one of them when its code mentions the flag, and also when it is plainly "
                 "about the feature the flag's description names, even if its code never mentions the flag. "
                 "Finding no flag for a change doesn't prove it is live for everyone: when you can't tell "
@@ -1489,43 +1503,53 @@ class TestSheet(RepoCase):
                 "to confirm instead of calling it live.\n"
             )
         )
+        # The description shows as written: no heading, no italics, and a link
+        # whose address stays in sight.
         self.assertIn(
-            "- alpha-flag | beta: selected users only | since 2026-11-20 | Alpha cards ::warning:: (at)everyone, see #4567 | "
-            "PRs in this release whose code mentions it: #101 (touched), #103 (touched) | introduced by #100 | cited: #4567",
+            "- `alpha-flag`, **beta: selected users only**, since 2026-11-20\n"
+            "  - \\# Alpha cards ::warning:: @\u200beveryone, \\*see\\* #4567 "
+            "\\[here\\](https://elsewhere.example/a_b)\n"
+            "  - PRs in this release whose code mentions it: #101 (touched), #103 (touched); introduced by #100; cited: #4567",
             text,
         )
         self.assertIn(
-            "- beta-flag | internal: employees only | since before 2026-11-20 | Beta, staff only | "
-            "PRs in this release whose code mentions it: #102 (introduced) | introduced by #102",
+            "- `beta-flag`, **internal: employees only**, since before 2026-11-20\n"
+            "  - Beta, staff only\n"
+            "  - PRs in this release whose code mentions it: #102 (introduced); introduced by #102",
             text,
         )
         self.assertIn(
-            "Turned on for everyone since autogpt-platform-beta-v0.1.0 (2026-12-02):\n"
-            "- staff-expert | everyone since 2026-12-05, was internal: employees only | Staff experts : now for everyone | shipped in #100",
+            "### Turned on for everyone since autogpt-platform-beta-v0.1.0 (2026-12-02)\n"
+            "- `staff-expert`, **everyone**, since 2026-12-05, was internal: employees only\n"
+            "  - Staff experts : now for everyone\n"
+            "  - Shipped in #100\n",
             text,
         )
         self.assertIn(
-            "Unknown, check by hand:\n"
-            f"- pricing-test | (no description) | {rr.UNDEFINED.reason} | "
-            "PRs in this release whose code mentions it: none\n"
-            "Defined in PostHog, no code reads it: legacy-flag\n",
-            text,
-        )
-        self.assertIn(
-            "Config flags: 2 (not listed). Config changes since autogpt-platform-beta-v0.1.0: 1.\n"
-            "Not on for everyone:\n",
+            "### Unknown, check by hand\n"
+            f"- `pricing-test`: {rr.UNDEFINED.reason}\n"
+            "  - (no description)\n"
+            "  - PRs in this release whose code mentions it: none\n"
+            "### Other flags\n"
+            "- Defined in PostHog, no code reads it: `legacy-flag`\n"
+            "- Config flags: 2, with 1 config change since autogpt-platform-beta-v0.1.0\n"
+            "### Not on for everyone\n",
             text,
         )
         # The long list comes last, so the message cap cuts it before the
         # short sections the release lead acts on.
         self.assertLess(
             text.index("Turned on for everyone since"),
-            text.index("Not on for everyone:"),
+            text.index("### Not on for everyone"),
         )
         self.assertLess(
-            text.index("Unknown, check by hand:"), text.index("Not on for everyone:")
+            text.index("### Unknown, check by hand"),
+            text.index("### Not on for everyone"),
         )
+        self.assertNotIn("`" * 3, text)
+        # Nobody is pinged, and no link brings a preview (flag 1 << 2).
         self.assertEqual(services.posts[0]["allowed_mentions"], {"parse": []})
+        self.assertEqual(services.posts[0]["flags"], 4)
 
     def test_nothing_private_reaches_the_channel_or_the_log(self):
         self.collect()
@@ -1565,7 +1589,7 @@ class TestSheet(RepoCase):
                 self.report(services)
 
                 self.assertIn(
-                    "Rollout sheet: autogpt-platform-beta-v0.1.0 .. dev, production, read",
+                    "## Rollout sheet\n`autogpt-platform-beta-v0.1.0` to `dev`, production, read",
                     services.texts[0],
                 )
 
@@ -1654,7 +1678,7 @@ class TestSheet(RepoCase):
         code, _ = self.report(services)
 
         self.assertEqual(code, 0)
-        self.assertIn("- beta-flag | internal: employees only", services.texts[0])
+        self.assertIn("- `beta-flag`, **internal: employees only**", services.texts[0])
         # One trade at the start, then one for each 401 and no more: every
         # token served its two requests before the next was traded.
         api = [url for _, url, _, _ in services.requests if url.startswith(POSTHOG_API)]
@@ -1681,8 +1705,8 @@ class TestSheet(RepoCase):
         self.assertEqual(
             services.texts,
             [
-                "```\nThe sheet could not be built: PostHog's flag list: the answer "
-                "was 401. Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42\n```"
+                "**The sheet could not be built.** PostHog's flag list: the answer "
+                "was 401. Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42"
             ],
         )
 
@@ -1719,7 +1743,9 @@ class TestSheet(RepoCase):
                 ]
                 self.assertEqual(len(asked), len(oidc) + (code == 0))
                 if text:
-                    self.assertIn(f"could not be built: {text} Run:", services.texts[0])
+                    self.assertIn(
+                        f"could not be built.** {text} Run:", services.texts[0]
+                    )
 
     def test_a_token_that_isnt_one_line_is_neither_masked_nor_used(self):
         self.collect()
@@ -1744,7 +1770,7 @@ class TestSheet(RepoCase):
                 code, lines = self.report(services)
 
                 self.assertEqual(code, 1)
-                self.assertIn(f"could not be built: {text} Run:", services.texts[0])
+                self.assertIn(f"could not be built.** {text} Run:", services.texts[0])
                 self.assertFalse(any("second line" in line for line in lines))
                 self.assertEqual(
                     [
@@ -1768,9 +1794,9 @@ class TestSheet(RepoCase):
         self.assertEqual(
             services.texts,
             [
-                "```\nThe sheet could not be built: Stopped after trading for "
+                "**The sheet could not be built.** Stopped after trading for "
                 f"{rr.MAX_TRADES} PostHog tokens in one run. "
-                "Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42\n```"
+                "Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42"
             ],
         )
 
@@ -1799,9 +1825,9 @@ class TestSheet(RepoCase):
                 self.assertEqual(
                     services.texts,
                     [
-                        "```\nThe sheet could not be built: The job can't ask GitHub for an "
+                        "**The sheet could not be built.** The job can't ask GitHub for an "
                         "OIDC token: it needs the id-token: write permission. "
-                        "Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42\n```"
+                        "Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42"
                     ],
                 )
 
@@ -1827,10 +1853,10 @@ class TestSheet(RepoCase):
         self.assertEqual(
             services.texts,
             [
-                "```\nThe sheet could not be built: PostHog doesn't trust this job "
+                "**The sheet could not be built.** PostHog doesn't trust this job "
                 "(workload_no_matching_policy): add a trusted workload to project "
                 "281733 for Significant-Gravitas/AutoGPT in the release-rollout-test "
-                "environment. Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42\n```"
+                "environment. Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42"
             ],
         )
         self.assertNotIn("someone@example.com", "\n".join(lines + services.texts))
@@ -1862,7 +1888,9 @@ class TestSheet(RepoCase):
                 code, lines = self.report(services)
 
                 self.assertEqual(code, 1)
-                self.assertIn(f"could not be built: {expected} Run:", services.texts[0])
+                self.assertIn(
+                    f"could not be built.** {expected} Run:", services.texts[0]
+                )
                 self.assertNotIn("example.com", "\n".join(lines + services.texts))
 
     def test_a_busy_exchange_is_tried_again(self):
@@ -1939,9 +1967,9 @@ class TestSheet(RepoCase):
                 self.assertEqual(
                     services.texts,
                     [
-                        "```\nThe sheet could not be built: PostHog's token exchange: "
+                        "**The sheet could not be built.** PostHog's token exchange: "
                         "the answer was 429. "
-                        "Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42\n```"
+                        "Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42"
                     ],
                 )
 
@@ -1984,9 +2012,9 @@ class TestSheet(RepoCase):
         self.report(services, ROLLOUT_ENVIRONMENT="release-rollout-test")
 
         self.assertRegex(
-            services.texts[0], r"\.\. dev at [0-9a-f]{10}, Dev project, read"
+            services.texts[0], r"to `dev` at `[0-9a-f]{10}`, Dev project, read"
         )
-        self.assertIn("- beta-flag | beta: selected users only", services.texts[0])
+        self.assertIn("- `beta-flag`, **beta: selected users only**", services.texts[0])
         self.assertEqual(
             [trade["resource"] for trade in services.trades],
             ["https://eu.posthog.com/api/projects/281733"],
@@ -2043,8 +2071,8 @@ class TestSheet(RepoCase):
         self.assertEqual(
             services.texts,
             [
-                "```\nThe sheet could not be built: PostHog's flag list: the answer was 403. "
-                "Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42\n```"
+                "**The sheet could not be built.** PostHog's flag list: the answer was 403. "
+                "Run: https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42"
             ],
         )
         self.assertNotIn("secret detail", "\n".join(lines))
@@ -2072,10 +2100,10 @@ class TestSheet(RepoCase):
         self.assertEqual(code, 0)
         self.assertEqual(sleeps, [2.0, 2.0])
         self.assertTrue(
-            services.texts[0].startswith(f"```\n[sheet 1/1]\n{rr.TRAIL_UNREAD}\n")
+            services.texts[0].startswith(f"**{rr.TRAIL_UNREAD}**\n## Rollout sheet\n")
         )
         self.assertIn(
-            "- beta-flag | internal: employees only | since unknown |",
+            "- `beta-flag`, **internal: employees only**, since unknown\n",
             services.texts[0],
         )
         self.assertTrue(any(line.startswith("::warning::") for line in lines))
@@ -2091,8 +2119,8 @@ class TestSheet(RepoCase):
         # One page holds the two newest of three entries.
         self.assertTrue(
             services.texts[0].startswith(
-                "```\n[sheet 1/1]\nThe audit trail could be read back to 2026-12-03 only; "
-                "earlier changes are not shown.\n"
+                "**The audit trail could be read back to 2026-12-03 only; "
+                "earlier changes are not shown.**\n## Rollout sheet\n"
             )
         )
 
@@ -2112,7 +2140,7 @@ class TestSheet(RepoCase):
 
         self.assertEqual(code, 0)
         self.assertIn(
-            "- staff-expert | everyone since 2026-12-05, was internal: employees only |",
+            "- `staff-expert`, **everyone**, since 2026-12-05, was internal: employees only\n",
             services.texts[0],
         )
 
@@ -2273,34 +2301,34 @@ class TestDigest(unittest.TestCase):
         text = "\n".join(services.texts)
 
         self.assertEqual(code, 0)
-        self.assertIn("Shipped, 3 Dec to 10 Dec\n", text)
-        self.assertIn(
-            "Released: AutoGPT Platform v0.12.3 on Wed 9 Dec, 2 PRs. "
-            "Notes: https://github.com/Significant-Gravitas/AutoGPT/releases/tag/autogpt-platform-beta-v0.12.3\n"
-            "  Its Highlights, as published:\n  - **Faster.** Less waiting. (#101)",
+        self.assertEqual(
             text,
+            "## Shipped, 3 Dec to 10 Dec\n"
+            "### [AutoGPT Platform v0.12.3](https://github.com/Significant-Gravitas/AutoGPT/releases/tag/autogpt-platform-beta-v0.12.3)\n"
+            "Released Wed 9 Dec, 2 PRs\n"
+            "- **Faster.** Less waiting. (#101)\n"
+            "### Changes of audience\n"
+            "**Turned on for everyone:**\n"
+            "- `staff-expert` on Sat 5 Dec (was internal: employees only)\n"
+            "  - Staff experts\n"
+            "  - Shipped in #100\n"
+            "**Turned off:**\n"
+            "- `alpha-flag` on Fri 4 Dec (was everyone)\n"
+            "  - Alpha cards\n"
+            "**Audience changed:**\n"
+            "- `beta-flag`, from **internal: employees only** to **beta: selected users only** on Mon 7 Dec\n"
+            "  - Beta cards\n"
+            "**Changed and changed back:** none\n"
+            "### In this release but not known to be on for everyone\n"
+            "1 flag, 1 PR\n"
+            "- `beta-flag`, **beta: selected users only**: #101\n"
+            "### Other flags\n"
+            "- Targeting edited without a class change: 1 (`edit-flag`)\n"
+            "- Config changes: 1\n"
+            "- Not defined in PostHog, so on their code default: 1 (`missing-flag`)\n"
+            "- Unknown: 0\n"
+            "- Defined in PostHog, no code reads it: 0",
         )
-        self.assertIn(
-            "Turned on for everyone:\n"
-            "- staff-expert on Sat 5 Dec (was internal: employees only). Staff experts Shipped in #100.",
-            text,
-        )
-        self.assertIn(
-            "Turned off:\n- alpha-flag on Fri 4 Dec (was everyone). Alpha cards\n"
-            "Audience changed:\n- beta-flag: internal: employees only to beta: selected users only on Mon 7 Dec. Beta cards\n"
-            "Changed and changed back:\n- none",
-            text,
-        )
-        self.assertIn(
-            "In this release but not known to be on for everyone: 1 flags, 1 PRs\n- beta-flag | beta: selected users only | #101",
-            text,
-        )
-        self.assertIn("Targeting edited without a class change: 1 (edit-flag)", text)
-        self.assertIn(
-            "Config changes: 1. Not defined in PostHog, so on their code default: 1 (missing-flag). Unknown: 0.",
-            text,
-        )
-        self.assertIn("Defined in PostHog, no code reads it: 0", text)
 
     def test_round_trips_repeats_creations_and_changes_mid_read(self):
         wider = {"groups": [group(100), group(50, person("plan", "pro"))]}
@@ -2344,25 +2372,31 @@ class TestDigest(unittest.TestCase):
 
         self.assertEqual(code, 0)
         self.assertIn(
-            "Turned on for everyone:\n"
-            "- staff-expert on Sat 5 Dec (was not defined in PostHog, so on its code default). "
-            "Staff experts Shipped in #100.\n"
-            "- edit-flag on Fri 4 Dec (was off). Edited Shipped in none.\n"
-            "Turned off:\n"
-            "- beta-flag on Mon 7 Dec (was everyone, 3 changes of audience). Beta cards\n"
-            "- flip-flag on Wed 9 Dec (was not defined in PostHog, so on its code default, "
-            "2 changes of audience). Flip\n"
-            "Audience changed:\n"
-            "- quiet-flag: not defined in PostHog, so on its code default to off on Tue 8 Dec. Quiet\n"
-            "Changed and changed back:\n"
-            "- alpha-flag: beta: selected users only to everyone to beta: selected users only, "
-            "last on Wed 9 Dec. Alpha cards\n",
+            "**Turned on for everyone:**\n"
+            "- `staff-expert` on Sat 5 Dec (was not defined in PostHog, so on its code default)\n"
+            "  - Staff experts\n  - Shipped in #100\n"
+            "- `edit-flag` on Fri 4 Dec (was off)\n"
+            "  - Edited\n  - Shipped in none\n"
+            "**Turned off:**\n"
+            "- `beta-flag` on Mon 7 Dec (was everyone, 3 changes of audience)\n"
+            "  - Beta cards\n"
+            "- `flip-flag` on Wed 9 Dec (was not defined in PostHog, so on its code default, "
+            "2 changes of audience)\n"
+            "  - Flip\n"
+            "**Audience changed:**\n"
+            "- `quiet-flag`, from **not defined in PostHog, so on its code default** to **off** on Tue 8 Dec\n"
+            "  - Quiet\n"
+            "**Changed and changed back:**\n"
+            "- `alpha-flag`, **beta: selected users only** to **everyone** to **beta: selected users only**, "
+            "last on Wed 9 Dec\n"
+            "  - Alpha cards\n",
             text,
         )
-        self.assertIn("Targeting edited without a class change: 0\n", text)
         self.assertIn(
-            "Config changes: 0. Not defined in PostHog, so on their code default: 2 "
-            "(price-map, missing-flag). Unknown: 1 (renamed-flag).",
+            "- Targeting edited without a class change: 0\n"
+            "- Config changes: 0\n"
+            "- Not defined in PostHog, so on their code default: 2 (`price-map`, `missing-flag`)\n"
+            "- Unknown: 1 (`renamed-flag`)\n",
             text,
         )
 
@@ -2450,11 +2484,11 @@ class TestDigest(unittest.TestCase):
 
         self.assertEqual(code, 0)
         self.assertIn(
-            "Turned on for everyone:\n- none\nTurned off:\n- none\n"
-            "Audience changed:\n"
-            "- price-map: deleted from PostHog on Sun 6 Dec, so it now runs on its code default.\n"
-            "- missing-flag: deleted from PostHog on Tue 8 Dec, so it now runs on its code default.\n"
-            "Changed and changed back:\n- none",
+            "**Turned on for everyone:** none\n**Turned off:** none\n"
+            "**Audience changed:**\n"
+            "- `price-map`, deleted from PostHog on Sun 6 Dec, so it now runs on its code default\n"
+            "- `missing-flag`, deleted from PostHog on Tue 8 Dec, so it now runs on its code default\n"
+            "**Changed and changed back:** none",
             text,
         )
         # Each as it stood when the week ended: alpha-flag beta though opened
@@ -2463,18 +2497,18 @@ class TestDigest(unittest.TestCase):
         # the week, renamed-flag unknown as it was deleted after the week, and
         # missing-flag on its code default as it was deleted during it.
         self.assertIn(
-            "In this release but not known to be on for everyone: 5 flags, 5 PRs\n"
-            "- alpha-flag | beta: selected users only | #101\n"
-            "- beta-flag | unknown | #104\n"
-            "- staff-expert | not defined in PostHog, so on its code default | #105\n"
-            "- renamed-flag | unknown | #102\n"
-            "- missing-flag | not defined in PostHog, so on its code default | #103\n",
+            "### In this release but not known to be on for everyone\n5 flags, 5 PRs\n"
+            "- `alpha-flag`, **beta: selected users only**: #101\n"
+            "- `beta-flag`, **unknown**: #104\n"
+            "- `staff-expert`, **not defined in PostHog, so on its code default**: #105\n"
+            "- `renamed-flag`, **unknown**: #102\n"
+            "- `missing-flag`, **not defined in PostHog, so on its code default**: #103\n",
             text,
         )
         self.assertIn(
-            "Not defined in PostHog, so on their code default: 3 "
-            "(price-map, edit-flag, missing-flag). "
-            "Unknown: 2 (beta-flag, renamed-flag).",
+            "- Not defined in PostHog, so on their code default: 3 "
+            "(`price-map`, `edit-flag`, `missing-flag`)\n"
+            "- Unknown: 2 (`beta-flag`, `renamed-flag`)\n",
             text,
         )
 
@@ -2508,8 +2542,8 @@ class TestDigest(unittest.TestCase):
 
         self.assertEqual(code, 0)
         self.assertIn(
-            "In this release but not known to be on for everyone, as read now: 1 flags, 1 PRs\n"
-            "- alpha-flag | off | #101",
+            "### In this release but not known to be on for everyone, as read now\n1 flag, 1 PR\n"
+            "- `alpha-flag`, **off**: #101",
             text,
         )
 
@@ -2538,17 +2572,17 @@ class TestDigest(unittest.TestCase):
 
         self.assertEqual(code, 0)
         self.assertIn(
-            "\nChanges of audience: not shown, as the audit trail reaches back only to "
+            "\n### Changes of audience\nNot shown, as the audit trail reaches back only to "
             "2026-12-08, after the week began.\n",
             text,
         )
         self.assertNotIn("Changed and changed back", text)
         self.assertNotIn("Targeting edited", text)
-        self.assertIn("Config changes: not counted.", text)
+        self.assertIn("- Config changes: not counted\n", text)
         # The week's end is within the trail, so its audience still stands.
         self.assertIn(
-            "In this release but not known to be on for everyone: 1 flags, 1 PRs\n"
-            "- alpha-flag | beta: selected users only | #101",
+            "### In this release but not known to be on for everyone\n1 flag, 1 PR\n"
+            "- `alpha-flag`, **beta: selected users only**: #101",
             text,
         )
 
@@ -2556,7 +2590,7 @@ class TestDigest(unittest.TestCase):
         services = FakeServices(
             flags=[
                 flag(1, "alpha-flag", group(100)),
-                # Posted in a code block, so only a real key may pass.
+                # Posted as code, so only a real key may pass.
                 flag(2, "bad`key", group(100)),
             ]
         )
@@ -2565,10 +2599,12 @@ class TestDigest(unittest.TestCase):
         text = services.texts[0]
 
         self.assertEqual(code, 0)
-        self.assertIn("Released: nothing this week.", text)
         self.assertIn(
-            "Turned on for everyone:\n- none\nTurned off:\n- none\n"
-            "Audience changed:\n- none\nChanged and changed back:\n- none",
+            "## Shipped, 3 Dec to 10 Dec\nNothing was released this week.\n", text
+        )
+        self.assertIn(
+            "**Turned on for everyone:** none\n**Turned off:** none\n"
+            "**Audience changed:** none\n**Changed and changed back:** none",
             text,
         )
         self.assertNotIn("but not known to be on for everyone", text)
@@ -2592,57 +2628,95 @@ class TestDigest(unittest.TestCase):
         text = "\n".join(services.texts)
 
         self.assertEqual(code, 0)
-        self.assertTrue(text.startswith(f"```\n[digest 1/1]\n{rr.TRAIL_UNREAD}\n"))
+        self.assertTrue(text.startswith(f"**{rr.TRAIL_UNREAD}**\n## Shipped, "))
         self.assertIn(
-            "\nChanges of audience: not shown, as the audit trail could not be read.\n",
+            "\n### Changes of audience\nNot shown, as the audit trail could not be read.\n",
             text,
         )
         self.assertNotIn("Turned on for everyone", text)
         self.assertNotIn("Targeting edited", text)
         self.assertIn(
-            "In this release but not known to be on for everyone, as read now: 1 flags, 1 PRs\n"
-            "- beta-flag | beta: selected users only | #101",
+            "### In this release but not known to be on for everyone, as read now\n1 flag, 1 PR\n"
+            "- `beta-flag`, **beta: selected users only**: #101",
             text,
         )
-        self.assertIn("Config changes: not counted.", text)
+        self.assertIn("- Config changes: not counted\n", text)
 
 
 # --- Discord messages ---------------------------------------------------------------
 
 
 class TestMessages(unittest.TestCase):
+    def bodies(self, posts, title="Rollout sheet"):
+        """Each message without its line of small print, which is checked here."""
+        for number, post in enumerate(posts, 1):
+            # Counted here, not with the helper that decides the cut.
+            self.assertLessEqual(len(post.encode("utf-16-le")) // 2, rr.MESSAGE_BUDGET)
+            self.assertTrue(
+                post.startswith(f"-# {title}, part {number} of {len(posts)}\n")
+            )
+        return [post.split("\n", 1)[1] for post in posts]
+
     def test_messages_stay_under_the_cap_and_lines_stay_whole(self):
         lines = [
             f"- flag-{n} | {'é' * (n % 90)} | 😀 since 2026-12-0{n % 9}"
             for n in range(400)
         ]
 
-        posts = rr.messages("\n".join(lines), "sheet")
-        inner = [
-            post.split("\n", 2)[2].rsplit("\n```", 1)[0].split("\n") for post in posts
-        ]
+        posts = rr.messages(lines, "Rollout sheet")
+        kept = "\n".join(self.bodies(posts)).split("\n")
 
         self.assertEqual(len(posts), 12)
-        for number, post in enumerate(posts, 1):
-            self.assertLessEqual(rr.utf16_len(post), rr.MESSAGE_BUDGET)
-            self.assertTrue(post.startswith(f"```\n[sheet {number}/12]\n"))
-            self.assertTrue(post.endswith("\n```"))
-            self.assertEqual(post.count("```"), 2)
-        kept = [line for group in inner for line in group]
         self.assertTrue(kept[-1].startswith("Cut: "))
         self.assertEqual(kept[:-1], lines[: len(kept) - 1])
         self.assertEqual(int(kept[-1].split()[1]), len(lines) - (len(kept) - 1))
 
+    def test_a_flag_is_never_parted_from_its_details(self):
+        flags = [
+            rr.bullet(f"`flag-{n}`, **off**", "x" * (n * 37 % 300), "PRs: none")
+            for n in range(40)
+        ]
+
+        posts = rr.messages(flags, "Rollout sheet")
+
+        self.assertGreater(len(posts), 2)
+        self.assertEqual("\n".join(self.bodies(posts)), "\n".join(flags))
+        for body in self.bodies(posts):
+            self.assertTrue(body.startswith("- `flag-"))
+            self.assertTrue(body.endswith("  - PRs: none"))
+
+    def test_a_heading_stays_with_the_first_thing_under_it(self):
+        # "### Two" alone would still fit the first message.
+        blocks = rr.section("One", ["a" * 1850]) + rr.section("Two", ["- first", "- b"])
+
+        posts = rr.messages(blocks, "Weekly digest")
+
+        self.assertEqual(
+            self.bodies(posts, "Weekly digest"),
+            ["### One\n" + "a" * 1850, "### Two\n- first\n- b"],
+        )
+
+    def test_a_block_longer_than_a_message_is_cut_at_line_ends(self):
+        details = [f"{n} " + "x" * 700 for n in range(6)]
+
+        posts = rr.messages(["before", rr.bullet("`flag`", *details)], "Rollout sheet")
+        bodies = self.bodies(posts)
+
+        self.assertEqual(
+            "\n".join(bodies), "\n".join(["before", rr.bullet("`flag`", *details)])
+        )
+        # It starts where there is room, as no message holds all of it.
+        self.assertTrue(bodies[0].startswith("before\n- `flag`\n  - 0 "))
+        for body in bodies:
+            self.assertRegex(body, r"x{700}\Z")
+
     def test_a_line_longer_than_a_message_is_cut_under_the_cap(self):
         line = "😀" * 1100  # 2,200 UTF-16 code units, more than a message holds
 
-        posts = rr.messages(f"before\n{line}\nafter", "sheet")
-        bodies = [post.split("\n", 2)[2].rsplit("\n```", 1)[0] for post in posts]
+        posts = rr.messages(["before", line, "after"], "Rollout sheet")
+        bodies = self.bodies(posts)
 
         self.assertEqual(len(posts), 3)
-        for post in posts:
-            # Counted here, not with the helper that decides the cut.
-            self.assertLessEqual(len(post.encode("utf-16-le")) // 2, rr.MESSAGE_BUDGET)
         self.assertEqual(bodies[0], "before")
         self.assertEqual(bodies[1] + bodies[2], f"{line}\nafter")
 
@@ -2650,12 +2724,10 @@ class TestMessages(unittest.TestCase):
         lines = [f"line {n}: " + "x" * 2500 for n in range(100)]  # two pieces each
 
         with mock.patch.object(rr, "utf16_len", wraps=rr.utf16_len) as measure:
-            posts = rr.messages("\n".join(lines), "digest")
-        bodies = [post.split("\n", 2)[2].rsplit("\n```", 1)[0] for post in posts]
+            posts = rr.messages(lines, "Weekly digest")
+        bodies = self.bodies(posts, "Weekly digest")
 
         self.assertEqual(len(posts), rr.MAX_MESSAGES)
-        for post in posts:
-            self.assertLessEqual(len(post.encode("utf-16-le")) // 2, rr.MESSAGE_BUDGET)
         self.assertEqual(bodies[0] + bodies[1].split("\n")[0], lines[0])
         # Six lines fit; each of the other 94 counts once.
         self.assertTrue(bodies[-1].endswith("\nCut: 94 more lines"))
@@ -2674,23 +2746,32 @@ class TestMessages(unittest.TestCase):
                 yield piece
 
         with mock.patch.object(rr, "_pieces", counted):
-            posts = rr.messages(f"{line}\nafter", "sheet")
+            posts = rr.messages([line, "after"], "Rollout sheet")
 
         self.assertEqual(len(posts), rr.MAX_MESSAGES)
-        for post in posts:
-            self.assertLessEqual(len(post.encode("utf-16-le")) // 2, rr.MESSAGE_BUDGET)
         # The line shows only in part and "after" not at all: two lines cut.
-        self.assertTrue(posts[-1].endswith("\nCut: 2 more lines\n```"))
+        self.assertEqual(self.bodies(posts)[-1], "Cut: 2 more lines")
         # It stops cutting the line once the messages are full.
         self.assertLessEqual(len(pulled), rr.MAX_MESSAGES + 1)
 
-    def test_a_short_text_is_one_message(self):
-        self.assertEqual(
-            rr.messages("a\nb", "digest"), ["```\n[digest 1/1]\na\nb\n```"]
-        )
+    def test_a_short_text_is_one_message_without_a_part_number(self):
+        self.assertEqual(rr.messages(["a", "b"], "Weekly digest"), ["a\nb"])
 
     def test_outside_text_is_made_inert(self):
-        self.assertEqual(rr.clean("a`b` @here <@&1> ‮x\u0007"), "ab (at)here (at)&1 x")
+        self.assertEqual(
+            rr.clean("a`b` @here <@&1> ‮x\u0007"), "ab @\u200bhere @\u200b&1 x"
+        )
+        for text, shown in {
+            "**bold** _it_ ~~no~~ ||hidden||": "\\*\\*bold\\*\\* \\_it\\_ \\~\\~no\\~\\~ \\|\\|hidden\\|\\|",
+            "[our site](https://x.example/a_b*c)": "\\[our site\\](https://x.example/a_b*c)",
+            "# not a heading": "\\# not a heading",
+            "- not a list": "\\- not a list",
+            "-# not small print": "\\-# not small print",
+            "a \\ b": "a \\\\ b",
+            "plain, see #12 - fine": "plain, see #12 - fine",
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(rr.inert(text), shown)
 
 
 # --- The workflow -------------------------------------------------------------------
