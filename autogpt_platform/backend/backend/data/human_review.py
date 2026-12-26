@@ -508,7 +508,11 @@ class AnsweredRun(BaseModel):
 
 
 async def get_answered_runs_not_resumed(
-    *, answered_for: timedelta, answered_within: timedelta, limit: int
+    *,
+    answered_for: timedelta,
+    answered_within: timedelta,
+    limit: int,
+    run_id: str | None = None,
 ) -> list[AnsweredRun]:
     """The runs that still wait though nobody is asked any more: every review is
     answered, the last one at least *answered_for* and at most *answered_within* ago,
@@ -516,7 +520,7 @@ async def get_answered_runs_not_resumed(
     them all up (`cancel_pending_reviews_for_execution`).
 
     In random order: with more than *limit*, those refused each time would otherwise
-    keep the others from their turn.
+    keep the others from their turn. With *run_id*, that run alone, if it still is one.
 
     ⚠️ **No `user_id` check**: for the regular check of all runs only."""
     rows = await query_raw_with_schema(
@@ -546,12 +550,14 @@ async def get_answered_runs_not_resumed(
           AND review.answered_at BETWEEN
               (now() AT TIME ZONE 'UTC') - make_interval(secs => $1)
               AND (now() AT TIME ZONE 'UTC') - make_interval(secs => $2)
+          AND ($4::text IS NULL OR run."id" = $4)
         ORDER BY random()
         LIMIT $3
         """,
         answered_within.total_seconds(),
         answered_for.total_seconds(),
         limit,
+        run_id,
     )
     return [AnsweredRun.model_validate(row) for row in rows]
 

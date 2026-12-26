@@ -24,6 +24,7 @@ from backend.data import graph as graph_db
 from backend.data.db import prisma
 from backend.data.execution import GraphExecutionEntry
 from backend.data.human_review import (
+    cancel_pending_reviews_for_execution,
     get_answered_runs_not_resumed,
     get_or_create_human_review,
 )
@@ -413,6 +414,40 @@ async def test_a_run_somebody_stops_isnt_started_again(
         where={"graphExecId": run.graph_exec_id, "status": ReviewStatus.APPROVED}
     )
     assert len(answered) == 1
+
+
+@pytest.mark.parametrize("meanwhile", ["a stop fails halfway", "it asks again"])
+async def test_a_picked_run_is_left_alone_if_that_changed_before_its_turn(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    queue: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+    meanwhile: str,
+) -> None:
+    run = await _start(api, scene, queue)
+    await _answered_in_vain(api, scene, run, monkeypatch)
+    await _answered_before(run, timedelta(minutes=5))
+    find = review_service.get_answered_runs_not_resumed
+    picked: list[str] = []
+
+    async def then_changed(**asked: Any) -> Any:
+        found = await find(**asked)
+        if not picked:
+            picked.extend(each.id for each in found)
+            if meanwhile == "it asks again":
+                await _pause(scene, run)
+            else:
+                await cancel_pending_reviews_for_execution(
+                    run.graph_exec_id, run.user_id
+                )
+        return found
+
+    monkeypatch.setattr(review_service, "get_answered_runs_not_resumed", then_changed)
+    await review_service.resume_answered_runs()
+
+    assert run.graph_exec_id in picked
+    assert not queue.of(run)
+    assert await _status(run) == AgentExecutionStatus.REVIEW
 
 
 async def test_a_half_ended_run_is_ended(

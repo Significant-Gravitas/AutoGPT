@@ -444,27 +444,40 @@ async def resume_answered_runs() -> None:
     Each is queued as its answer would have, which happens once however many try: the
     status leaves REVIEW in one write. A run that can't go on now, while its expert
     is paused for instance, is tried again the next time."""
-    for run in await get_answered_runs_not_resumed(
+    picked = await get_answered_runs_not_resumed(
         answered_for=PICK_UP_AFTER,
         answered_within=PICK_UP_WITHIN,
         limit=PICK_UPS_AT_ONCE,
+    )
+    for run_id in [run.id for run in picked]:
+        try:
+            await _pick_up(run_id)
+        except Exception as e:
+            logger.error(f"Failed to pick up execution {run_id}: {e}")
+
+
+async def _pick_up(run_id: str) -> None:
+    # Asked again: while the ones before it had their turn, somebody may have stopped
+    # it, or it went on and asks something new.
+    for run in await get_answered_runs_not_resumed(
+        answered_for=PICK_UP_AFTER,
+        answered_within=PICK_UP_WITHIN,
+        limit=1,
+        run_id=run_id,
     ):
         logger.info(f"Execution {run.id} was answered but not resumed")
-        if run.has_step_left:
-            await _resume(
-                run.user_id,
-                run.id,
-                run.graph_id,
-                run.graph_version,
-                run_scope=(run.organization_id, run.team_id),
-                organization_id=run.organization_id,
-                team_id=run.team_id,
-            )
-            continue
-        try:
+        if not run.has_step_left:
             await _end_unfinished(run)
-        except Exception as e:
-            logger.error(f"Failed to end execution {run.id}: {e}")
+            continue
+        await _resume(
+            run.user_id,
+            run.id,
+            run.graph_id,
+            run.graph_version,
+            run_scope=(run.organization_id, run.team_id),
+            organization_id=run.organization_id,
+            team_id=run.team_id,
+        )
 
 
 async def _end_unfinished(run: AnsweredRun) -> None:
