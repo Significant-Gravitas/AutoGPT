@@ -5701,14 +5701,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
     # Type narrowing: session is guaranteed ChatSession after the check above
     session = cast(ChatSession, session)
 
-    # The computer is its creator's, whoever sent this message. Told to the
-    # sender only, before anything of the chat changes: its history and its open
-    # question are the creator's too.
-    if (
-        session.metadata.execution_target.kind == "local"
-        and user_id is not None
-        and user_id != session.user_id
-    ):
+    # Told to the sender only, before anything of the chat changes: its history
+    # and its open question are its creator's too.
+    if session.is_on_someone_elses_computer(user_id):
         yield StreamError(
             errorText=ANOTHER_PERSONS_COMPUTER, code="local_pc_is_the_creators"
         )

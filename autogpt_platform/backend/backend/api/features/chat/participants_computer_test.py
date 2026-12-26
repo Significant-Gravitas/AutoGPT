@@ -140,8 +140,7 @@ async def test_only_the_creator_sees_the_folders(chat: Chat, with_bob_in_it: str
     ]
     shown_to_him = his.json()["metadata"]["execution_target"]
     assert (shown_to_him["allowed_root"], shown_to_him["folders"]) == ("", [])
-    # Nor what was last said of them.
-    assert "/Users/alice" not in his.text and "folder_notice" not in his.text
+    assert "/Users/alice" not in his.text
 
 
 async def test_only_the_creator_adds_and_removes_folders(

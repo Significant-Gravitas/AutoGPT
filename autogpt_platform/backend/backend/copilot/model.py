@@ -747,6 +747,13 @@ class ChatSessionInfo(BaseModel):
         """The team's expert this chat's own computer is made for."""
         return self.expert_id if self.metadata.team_expert else None
 
+    def is_on_someone_elses_computer(self, user_id: str | None) -> bool:
+        """Whether this chat works on a computer that *user_id* may not use: it is
+        for the person who started the chat, whoever else is in it."""
+        return (
+            self.metadata.execution_target.kind == "local" and user_id != self.user_id
+        )
+
     @property
     def has_private_memory(self) -> bool:
         """Whether the chat reads its person's memory, or their expert's, and is
