@@ -81,6 +81,8 @@ export function SelectedScheduleActions({
         )}
         {schedule && canDelete && (
           <EditScheduleModal
+            // A new schedule gets a new dialog, so no draft is saved to it.
+            key={schedule.id}
             graphId={agent.graph_id}
             schedule={schedule}
             agent={agent}
