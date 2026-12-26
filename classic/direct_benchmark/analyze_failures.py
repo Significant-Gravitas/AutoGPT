@@ -300,21 +300,16 @@ class FailureAnalyzer:
             test.tool_distribution.get(t, 0) for t in execution_tools
         )
 
-        if test.n_steps > 0:
-            planning_ratio = planning_count / test.n_steps
-            if planning_ratio > 0.5 and test.n_steps > 1:
-                patterns.append(FailurePattern.OVER_PLANNING)
+        if len(test.steps) > 1 and planning_count / len(test.steps) > 0.5:
+            patterns.append(FailurePattern.OVER_PLANNING)
 
-        # Pattern 2: Tool loops (same tool used 3+ times consecutively)
-        if len(test.steps) >= 3:
-            for i in range(len(test.steps) - 2):
-                if (
-                    test.steps[i].tool_name
-                    == test.steps[i + 1].tool_name
-                    == test.steps[i + 2].tool_name
-                ):
-                    patterns.append(FailurePattern.TOOL_LOOP)
-                    break
+        # Pattern 2: Tool loops (same tool used in 3+ consecutive steps)
+        tools_by_step: dict[int, set[str]] = defaultdict(set)
+        for step in test.steps:
+            tools_by_step[step.step_num].add(step.tool_name)
+        tools = list(tools_by_step.values())
+        if any(a & b & c for a, b, c in zip(tools, tools[1:], tools[2:])):
+            patterns.append(FailurePattern.TOOL_LOOP)
 
         # Pattern 3: Missing critical action
         # If task mentions "write" or "create" but no write_file was used

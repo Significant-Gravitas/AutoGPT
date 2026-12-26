@@ -62,11 +62,13 @@ from forge.models.action import (
     ActionProposal,
     ActionResult,
     ActionSuccessResult,
+    combine_results,
 )
 from forge.models.config import Configurable
 from forge.permissions import CommandPermissionManager
 from forge.utils.exceptions import (
     AgentException,
+    AgentFinished,
     AgentTerminated,
     CommandExecutionError,
     UnknownCommandError,
@@ -392,82 +394,47 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         self._remove_disabled_commands()
 
         # Check permissions for all tools before execution
-        feedback_to_append = None
+        denials: dict[int, str] = {}
+        feedback_to_append: list[str] = []
         if self.permission_manager:
-            for tool in tools:
+            for i, tool in enumerate(tools):
                 perm_result = self.permission_manager.check_command(
                     tool.name, tool.arguments
                 )
-                if not perm_result.allowed:
-                    # Permission denied - register as feedback so the agent
-                    # knows to try a different approach instead of looping
+                if perm_result.allowed:
+                    # Permission granted - save feedback if any
+                    if perm_result.feedback:
+                        feedback_to_append.append(perm_result.feedback)
+                elif perm_result.feedback:
+                    # The user wants the agent to do something else instead
+                    return await self.do_not_execute(proposal, perm_result.feedback)
+                else:
+                    # Permission denied - tell the agent, so it tries a different
+                    # approach instead of looping
                     allowed = ", ".join(self.permission_manager.get_allowed_commands())
-                    feedback = (
-                        perm_result.feedback
-                        or f"Permission denied for command '{tool.name}'. "
+                    denials[i] = (
+                        f"Permission denied for command '{tool.name}'. "
                         "Try a different approach. These commands are on the allow "
                         f"list: {allowed or 'none'}."
                     )
-                    return await self.do_not_execute(proposal, feedback)
-                # Permission granted - save feedback if any
-                if perm_result.feedback:
-                    feedback_to_append = perm_result.feedback
+            if len(denials) == len(tools):
+                reasons = "\n".join(dict.fromkeys(denials.values()))
+                return await self.do_not_execute(proposal, reasons)
 
-        # Execute tool(s)
-        if len(tools) == 1:
-            # Single tool - original behavior
-            tool = tools[0]
-            try:
-                return_value = await self._execute_tool(tool)
-                result = ActionSuccessResult(outputs=return_value)
-            except AgentTerminated:
-                raise
-            except AgentException as e:
-                result = ActionErrorResult.from_exception(e)
-                logger.warning(f"{tool} raised an error: {e}")
-                sentry_sdk.capture_exception(e)
-        else:
-            # Multiple tools - execute in parallel
-            logger.info(f"Executing {len(tools)} tools in parallel")
-            result = await self._execute_tools_parallel(tools)
+        result, finished = await self._execute_tools(tools, denials)
 
-        result_tlength = self.llm_provider.count_tokens(str(result), self.llm.name)
-        if result_tlength > self.send_token_limit // 3:
-            result = ActionErrorResult(
-                reason="Command(s) returned too much output. "
-                "Do not execute these commands again with the same arguments."
-            )
-
-        # Notify strategies that follow a plan of the execution result
-        # This allows ReWOO to record results and substitute variables in later steps
-        record_result = getattr(self.prompt_strategy, "record_execution_result", None)
-        plan = getattr(self.prompt_strategy, "current_plan", None)
-        if record_result is not None and plan is not None:
-            if plan.current_step_index < len(plan.steps):
-                step = plan.steps[plan.current_step_index]
-                error_msg = None
-                if isinstance(result, ActionErrorResult):
-                    error_msg = getattr(result, "reason", None) or str(result)
-                result_str = str(getattr(result, "outputs", result))
-                record_result(
-                    step.variable_name,
-                    result_str,
-                    error=error_msg,
-                )
-                logger.debug(
-                    f"Recorded result for {step.variable_name}, "
-                    f"step {plan.current_step_index + 1}/{len(plan.steps)}"
-                )
-
+        self._tell_strategy(proposal, result)
         await self.run_pipeline(AfterExecute.after_execute, result)
 
         # If user provided feedback along with approval, append it to history
         # so the agent sees it in the next iteration
-        if feedback_to_append:
-            self.event_history.append_user_feedback(feedback_to_append)
+        for feedback in feedback_to_append:
+            self.event_history.append_user_feedback(feedback)
 
         logger.debug("\n".join(self.trace))
 
+        if finished:
+            raise finished
         return result
 
     async def do_not_execute(
@@ -475,11 +442,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
     ) -> ActionResult:
         result = ActionInterruptedByHuman(feedback=user_feedback)
 
-        # Strategies that follow a plan need to know that this step did not happen
-        record_denied_step = getattr(self.prompt_strategy, "record_denied_step", None)
-        if record_denied_step is not None:
-            record_denied_step(user_feedback)
-
+        self._tell_strategy(denied_proposal, result)
         await self.run_pipeline(AfterExecute.after_execute, result)
 
         # Store feedback so it also appears as a prominent user message
@@ -490,6 +453,12 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         logger.debug("\n".join(self.trace))
 
         return result
+
+    def _tell_strategy(self, proposal: ActionProposal, result: ActionResult) -> None:
+        """Tell the strategy what came of an action, so that it can adjust its plan."""
+        record_execution = getattr(self.prompt_strategy, "record_execution", None)
+        if record_execution is not None:
+            record_execution(proposal, result)
 
     async def _execute_tool(self, tool_call: AssistantFunctionCall) -> Any:
         """Execute the command and return the result
@@ -512,65 +481,73 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         except Exception as e:
             raise CommandExecutionError(str(e))
 
-    async def _execute_tools_parallel(
-        self, tools: list[AssistantFunctionCall]
-    ) -> ActionResult:
-        """Execute multiple tools in parallel and combine results.
+    async def _execute_tools(
+        self, tools: list[AssistantFunctionCall], denials: dict[int, str]
+    ) -> tuple[ActionResult, Optional[AgentFinished]]:
+        """Execute the tools that were called at once, and combine their results.
 
         Args:
-            tools: List of tool calls to execute in parallel
+            tools: The tools to execute
+            denials: Why some of them must not be executed, by their index
 
         Returns:
-            Combined ActionResult with all outputs or errors
+            The result, and AgentFinished if one of several tools has ended the run
+
+        Raises:
+            AgentFinished: If the only tool has ended the run
         """
 
-        async def execute_single(tool: AssistantFunctionCall) -> tuple[str, Any, str]:
-            """Execute a single tool and return (name, result, error)."""
+        async def execute_single(
+            i: int, tool: AssistantFunctionCall
+        ) -> ActionSuccessResult | ActionErrorResult | AgentFinished:
+            if i in denials:
+                return ActionErrorResult(reason=denials[i])
             try:
-                result = await self._execute_tool(tool)
-                return (tool.name, result, "")
+                return ActionSuccessResult(outputs=await self._execute_tool(tool))
+            except AgentFinished as e:
+                return e
             except AgentTerminated:
                 raise
             except AgentException as e:
                 logger.warning(f"{tool} raised an error: {e}")
                 sentry_sdk.capture_exception(e)
-                return (tool.name, None, str(e))
+                return ActionErrorResult.from_exception(e)
 
-        # Execute all tools in parallel
-        results = await asyncio.gather(
-            *[execute_single(tool) for tool in tools],
-            return_exceptions=True,
+        if len(tools) > 1:
+            logger.info(f"Executing {len(tools)} tools in parallel")
+        outcomes = await asyncio.gather(
+            *(execute_single(i, tool) for i, tool in enumerate(tools))
         )
 
-        # Process results
-        outputs: dict[str, Any] = {}
-        errors: list[str] = []
+        finished = next((o for o in outcomes if isinstance(o, AgentFinished)), None)
+        if finished and len(tools) == 1:
+            raise finished
 
-        for i, res in enumerate(results):
-            tool = tools[i]
-            if isinstance(res, BaseException):
-                # Unexpected exception from gather
-                errors.append(f"{tool.name}: {res}")
-                logger.warning(f"{tool} raised unexpected error: {res}")
-                sentry_sdk.capture_exception(res)
-            elif isinstance(res, tuple):
-                name, output, error = res
-                if error:
-                    errors.append(f"{name}: {error}")
-                else:
-                    outputs[name] = output
+        # Leave out the longest outputs if there is too much for the prompt
+        sizes = [
+            self.llm_provider.count_tokens(str(outcome), self.llm.name)
+            for outcome in outcomes
+        ]
+        while sum(sizes) > self.send_token_limit // 3:
+            longest = sizes.index(max(sizes))
+            sizes[longest] = 0
+            outcomes[longest] = ActionErrorResult(
+                reason="Command returned too much output. "
+                "Do not execute this command again with the same arguments."
+            )
 
-        # Return combined result
-        if errors and not outputs:
-            # All failed
-            return ActionErrorResult(reason="; ".join(errors))
-        elif errors:
-            # Partial success - include errors in output
-            outputs["_errors"] = errors
-            return ActionSuccessResult(outputs=outputs)
-        else:
-            # All succeeded
-            return ActionSuccessResult(outputs=outputs)
+        # The agent can't have known that a tool would fail when it decided to finish
+        failed = any(isinstance(outcome, ActionErrorResult) for outcome in outcomes)
+        results: list[ActionSuccessResult | ActionErrorResult] = []
+        for outcome in outcomes:
+            if not isinstance(outcome, AgentFinished):
+                results.append(outcome)
+            elif failed:
+                reason = "Not finished, because another command failed"
+                results.append(ActionErrorResult(reason=reason))
+            else:
+                results.append(ActionSuccessResult(outputs=outcome.message))
+        return combine_results(tools, results), None if failed else finished
 
     def _get_command(self, command_name: str) -> Command:
         for command in reversed(self.commands):

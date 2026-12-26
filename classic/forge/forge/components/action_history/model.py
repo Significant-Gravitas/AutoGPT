@@ -25,7 +25,7 @@ class Episode(BaseModel, Generic[AnyProposal]):
     summary: str | None = None
 
     def format(self):
-        step = f"Executed `{self.action.use_tool}`\n"
+        step = f"Executed {self._format_action()}\n"
         reasoning = (
             _r.summary()
             if isinstance(_r := self.action.thoughts, ModelWithSummary)
@@ -50,9 +50,12 @@ class Episode(BaseModel, Generic[AnyProposal]):
         return step
 
     def __str__(self) -> str:
-        executed_action = f"Executed `{self.action.use_tool}`"
+        executed_action = f"Executed {self._format_action()}"
         action_result = f": {self.result}" if self.result else "."
         return executed_action + action_result
+
+    def _format_action(self) -> str:
+        return ", ".join(f"`{tool}`" for tool in self.action.get_tools())
 
 
 class EpisodicActionHistory(BaseModel, Generic[AnyProposal]):

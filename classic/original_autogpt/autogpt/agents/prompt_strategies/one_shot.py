@@ -24,6 +24,8 @@ from forge.models.json_schema import JSONSchema
 from forge.models.utils import ModelWithSummary
 from forge.utils.exceptions import InvalidAgentResponseError
 
+from .base import get_called_tools
+
 _RESPONSE_INTERFACE_NAME = "AssistantResponse"
 
 
@@ -312,14 +314,7 @@ class OneShotAgentPromptStrategy(PromptStrategy):
             )
 
         # Always expect tool calls - native tool calling is always enabled
-        if not response.tool_calls:
-            raise InvalidAgentResponseError("Assistant did not use a tool")
-        assistant_reply_dict["use_tool"] = response.tool_calls[0].function
-        # Capture all tool calls for parallel execution
-        if len(response.tool_calls) > 1:
-            assistant_reply_dict["use_tools"] = [
-                tc.function for tc in response.tool_calls
-            ]
+        assistant_reply_dict.update(get_called_tools(response))
 
         parsed_response = OneShotAgentActionProposal.model_validate(
             assistant_reply_dict

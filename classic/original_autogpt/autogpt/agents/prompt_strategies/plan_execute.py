@@ -35,16 +35,16 @@ from forge.llm.providers.schema import (
     ChatMessage,
     CompletionModelFunction,
 )
-from forge.models.action import ActionProposal
+from forge.models.action import ActionProposal, ActionResult
 from forge.models.config import UserConfigurable
 from forge.models.json_schema import JSONSchema
 from forge.models.utils import ModelWithSummary
-from forge.utils.exceptions import InvalidAgentResponseError
 
 from .base import (
     BaseMultiStepPromptStrategy,
     BasePromptStrategyConfiguration,
     PlannedStep,
+    get_called_tools,
 )
 
 
@@ -374,7 +374,6 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
 
         self.replan_count: int = 0
         self._commands: set[str] = set()
-        self._proposed_command: str = ""
         self._response_schema = JSONSchema.from_dict(
             PlanExecuteActionProposal.model_json_schema()
         )
@@ -687,11 +686,7 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
             f"{json.dumps(assistant_reply_dict, indent=4)}"
         )
 
-        if not response.tool_calls:
-            raise InvalidAgentResponseError("Assistant did not use a tool")
-
-        assistant_reply_dict["use_tool"] = response.tool_calls[0].function
-        self._proposed_command = response.tool_calls[0].function.name
+        assistant_reply_dict.update(get_called_tools(response))
 
         # Handle variable extraction phase (PS+)
         if self.current_phase == PlanExecutePhase.VARIABLE_EXTRACTION:
@@ -769,31 +764,36 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
 
         return plan if plan.steps else None
 
-    def record_execution_result(
-        self, variable_name: str, result: str, error: Optional[str] = None
-    ) -> None:
-        """Go on to the next step if the action has completed the current one."""
-        if error:
-            self.record_step_failure(error)
-        elif self._completes_current_step():
-            self.record_step_success("Executed")
-
-    def _completes_current_step(self) -> bool:
-        """Whether the current step is done, now that the proposed command has worked.
+    def record_execution(self, proposal: ActionProposal, result: ActionResult) -> None:
+        """Go on to the next step for each command that has completed one.
 
         Models often look around first, with another command than the one that the plan
         names for the step. That does not complete it.
         """
-        step = self.current_plan.get_current_step() if self.current_plan else None
-        return (
-            step is None
-            or step.tool_name not in self._commands
-            or step.tool_name == self._proposed_command
-        )
+        if result.status == "interrupted_by_human":
+            self.record_step_failure(result.feedback)
+            return
 
-    def record_denied_step(self, feedback: str) -> None:
-        """Stay on the current step, because its action was not carried out."""
-        self.record_step_failure(feedback)
+        completed_step = False
+        errors: list[str] = []
+        for command, command_result in proposal.match_results(result):
+            if command_result.status == "error":
+                errors.append(command_result.reason)
+                continue
+            step = self.current_plan.get_current_step() if self.current_plan else None
+            if not step:
+                continue
+            if step.tool_name in self._commands:
+                completes_step = step.tool_name == command.name
+            else:
+                # The step names no command, so whatever was done at once completes it
+                completes_step = not completed_step
+            if completes_step:
+                self.record_step_success("Executed")
+                completed_step = True
+
+        if errors and not completed_step:
+            self.record_step_failure("\n".join(errors))
 
     def record_step_success(self, result_summary: str) -> None:
         """Record successful step execution."""

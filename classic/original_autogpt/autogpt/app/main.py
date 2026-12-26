@@ -331,7 +331,7 @@ async def run_auto_gpt(
 
         if (
             (current_episode := agent.event_history.current_episode)
-            and current_episode.action.use_tool.name == FINISH_COMMAND
+            and [t.name for t in current_episode.action.get_tools()] == [FINISH_COMMAND]
             and not current_episode.result
         ):
             # Agent was resumed after `finish` -> rewrite result of `finish` action
@@ -796,9 +796,10 @@ async def run_interaction_loop(
         if result.status == "success":
             await ui_provider.display_result(str(result), is_error=False)
         elif result.status == "error":
-            error_msg = (
-                f"Command {action_proposal.use_tool.name} returned an error: "
-                f"{result.error or result.reason}"
+            error_msg = "\n".join(
+                f"Command {tool.name} returned an error: {error.error or error.reason}"
+                for tool, error in action_proposal.match_results(result)
+                if error.status == "error"
             )
             await ui_provider.display_result(error_msg, is_error=True)
 

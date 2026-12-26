@@ -132,7 +132,8 @@ def command(name: str, **arguments: str) -> AssistantFunctionCall:
 
 
 def script_proposals(
-    monkeypatch: pytest.MonkeyPatch, *script: AssistantFunctionCall | Exception
+    monkeypatch: pytest.MonkeyPatch,
+    *script: AssistantFunctionCall | list[AssistantFunctionCall] | Exception,
 ) -> list[str]:
     """Let agents propose these commands, or fail. Returns the prompts they get."""
     remaining = list(script)
@@ -143,11 +144,13 @@ def script_proposals(
         scripted = remaining.pop(0)
         if isinstance(scripted, Exception):
             raise scripted
+        commands = scripted if isinstance(scripted, list) else [scripted]
         proposal = OneShotAgentActionProposal(
             thoughts=AssistantThoughts(
                 observations="", reasoning="", self_criticism="", plan=[]
             ),
-            use_tool=scripted,
+            use_tool=commands[0],
+            use_tools=commands if len(commands) > 1 else None,
             raw_message=AssistantChatMessage(content=""),
         )
         await agent.run_pipeline(AfterParse.after_parse, proposal)
@@ -266,3 +269,93 @@ async def test_input_after_a_failed_step_reaches_the_agent(
         assert "Use another file next time" in prompt
         # It is no reason to report that the command was interrupted: it did run
         assert "Content appended to log.txt successfully" in prompt
+
+
+async def test_commands_proposed_at_once_are_all_shown_and_reported(
+    server: AgentProtocolServer, monkeypatch: pytest.MonkeyPatch
+):
+    write = command("write_file", filename="a.txt", contents="Hello")
+    read = command("read_file", filename="missing.txt")
+    script_proposals(monkeypatch, [write, read], command("finish", reason="Done"))
+
+    task_id, (proposal, step) = await take_steps(server, "")
+
+    assert proposal.output
+    assert proposal.output.endswith(f"Next Commands:\n- {write}\n- {read}")
+    assert server._get_task_agent_file_workspace(task_id).read_file("a.txt") == "Hello"
+    assert step.output
+    assert (
+        f"`{write}` returned: File a.txt has been written successfully" in step.output
+    )
+    assert f"`{read}` returned: Action failed: '[Errno 2] No such file" in step.output
+    assert step.output.endswith("Next Command: finish(reason='Done')")
+    assert step.additional_output
+    first, second = step.additional_output["last_actions"]
+    assert first == step.additional_output["last_action"]
+    assert (first["name"], first["result"]["status"]) == ("write_file", "success")
+    assert (second["name"], second["args"]) == (
+        "read_file",
+        {"filename": "missing.txt"},
+    )
+    assert "No such file" in second["result"]["reason"]
+
+
+async def test_a_question_is_answered_before_other_commands_run(
+    server: AgentProtocolServer, monkeypatch: pytest.MonkeyPatch
+):
+    prompts = script_proposals(
+        monkeypatch,
+        [
+            command("write_file", filename="a.txt", contents="Red"),
+            command("ask_user", question="Which color?"),
+        ],
+        command("finish", reason=""),
+    )
+
+    task_id, (question, _) = await take_steps(server, "Turquoise")
+
+    assert question.output and question.output.endswith("Which color?")
+    assert "write_file" not in question.output
+    # The user has not seen that command, let alone approved it
+    assert not server._get_task_agent_file_workspace(task_id).exists("a.txt")
+    assert "Turquoise" in prompts[-1]
+    assert "Not executed, because the user had to answer a question" in prompts[-1]
+
+
+@pytest.mark.parametrize(
+    "filename, finishes", [("a.txt", True), ("missing.txt", False)]
+)
+async def test_a_step_is_the_last_if_the_agent_has_finished(
+    server: AgentProtocolServer,
+    monkeypatch: pytest.MonkeyPatch,
+    filename: str,
+    finishes: bool,
+):
+    finish = command("finish", reason="It says Hello")
+    script_proposals(
+        monkeypatch,
+        command("write_file", filename="a.txt", contents="Hello"),
+        [command("read_file", filename=filename), finish],
+        finish,
+    )
+
+    _, (_, _, step) = await take_steps(server, "", "")
+
+    assert step.is_last is finishes
+    assert step.status.value == "completed"
+    if finishes:
+        read = "`read_file(filename='a.txt')` returned: Hello"
+        assert step.output == f"{read}\n\nIt says Hello"
+    else:
+        assert step.output and "Not finished, because another command" in step.output
+
+
+async def test_finishing_alone_ends_the_task(
+    server: AgentProtocolServer, monkeypatch: pytest.MonkeyPatch
+):
+    script_proposals(monkeypatch, command("finish", reason="All done"))
+
+    _, (_, step) = await take_steps(server, "")
+
+    assert (step.is_last, step.output) == (True, "All done")
+    assert step.status.value == "completed"

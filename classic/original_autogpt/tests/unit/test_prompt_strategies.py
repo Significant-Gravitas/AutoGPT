@@ -26,9 +26,11 @@ from forge.llm.providers.schema import (
     AssistantToolCall,
     ChatMessage,
     ChatModelResponse,
+    ToolResultMessage,
 )
-from forge.permissions import CommandPermissionManager
-from forge.utils.exceptions import InvalidAgentResponseError
+from forge.models.action import ActionErrorResult, ActionSuccessResult
+from forge.permissions import ApprovalScope, CommandPermissionManager
+from forge.utils.exceptions import AgentFinished, InvalidAgentResponseError
 
 every_strategy = pytest.mark.parametrize("strategy", get_args(PromptStrategyName))
 
@@ -60,6 +62,29 @@ def tool_call_without_text(name: str, **arguments: str) -> AssistantChatMessage:
         content="",
         tool_calls=[AssistantToolCall(id="1", type="function", function=function)],
     )
+
+
+def call(name: str, **arguments: str) -> AssistantFunctionCall:
+    return AssistantFunctionCall(name=name, arguments=arguments)
+
+
+def tool_calls(*calls: AssistantFunctionCall) -> AssistantChatMessage:
+    """A reply that calls several tools at once."""
+    return AssistantChatMessage(
+        tool_calls=[
+            AssistantToolCall(id=f"call_{i}", type="function", function=function)
+            for i, function in enumerate(calls)
+        ]
+    )
+
+
+def tool_results(prompt: list[ChatMessage]) -> list[tuple[str, bool]]:
+    """The results that a prompt has for the tools, and whether they are errors."""
+    messages = [m for m in prompt if isinstance(m, ToolResultMessage)]
+    assert [m.tool_call_id for m in messages] == [
+        f"call_{i}" for i in range(len(messages))
+    ]
+    return [(message.content, message.is_error) for message in messages]
 
 
 async def give_default_permissions(agent: Agent, tmp_path: Path) -> None:
@@ -119,6 +144,181 @@ def test_a_reply_without_text_or_tool_call_is_rejected(
         agent.prompt_strategy.parse_response_content(AssistantChatMessage(content=""))
 
 
+@every_strategy
+async def test_each_command_of_a_reply_gets_its_own_result(
+    strategy: str,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+) -> None:
+    agent = agent_using(strategy, monkeypatch, request)
+    await give_default_permissions(agent, tmp_path)
+    await agent.file_manager.workspace.write_file("other.txt", "Bye!")
+    prompts = script_replies(
+        agent,
+        monkeypatch,
+        tool_calls(
+            call("read_file", filename="source.txt"),
+            call("read_file", filename="missing.txt"),
+            call("get_file_info", filename="other.txt"),  # not on the allow list
+            call("read_file", filename="other.txt"),
+        ),
+        tool_calls(call("finish", reason="done")),
+    )
+
+    await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    source, missing, denied, other = tool_results(prompts[-1])
+    assert source == ("Hello World!", False)
+    assert "No such file or directory" in missing[0] and missing[1]
+    assert "Permission denied for command 'get_file_info'" in denied[0] and denied[1]
+    assert other == ("Bye!", False)
+
+
+async def test_no_command_of_a_reply_runs_if_the_user_wants_something_else(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await give_default_permissions(agent, tmp_path)
+    assert agent.permission_manager
+    answers = [
+        (ApprovalScope.ONCE, "Write in English"),
+        (ApprovalScope.DENY, "Leave b.txt alone"),
+    ]
+    monkeypatch.setattr(
+        agent.permission_manager, "prompt_fn", lambda *_: answers.pop(0)
+    )
+    prompts = script_replies(
+        agent,
+        monkeypatch,
+        tool_calls(
+            call("copy_file", source="source.txt", destination="a.txt"),
+            call("copy_file", source="source.txt", destination="b.txt"),
+            call("copy_file", source="source.txt", destination="c.txt"),
+        ),
+        tool_calls(call("finish", reason="done")),
+    )
+
+    await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    workspace = agent.file_manager.workspace
+    assert not any(map(workspace.exists, ("a.txt", "b.txt", "c.txt")))
+    feedback = "Command not executed. User provided feedback: Leave b.txt alone"
+    assert tool_results(prompts[-1]) == [(feedback, True)] * 3
+
+
+async def test_a_reply_can_finish_along_with_other_commands(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await give_default_permissions(agent, tmp_path)
+    prompts = script_replies(
+        agent,
+        monkeypatch,
+        tool_calls(
+            call("finish", reason="It says Bye"),
+            call("read_file", filename="missing.txt"),
+        ),
+        tool_calls(
+            call("write_file", filename="target.txt", contents="Hello"),
+            call("finish", reason="It says Hello"),
+        ),
+        tool_calls(call("finish", reason="done")),
+    )
+
+    # The model could not know yet that reading would fail
+    await agent.execute(await agent.propose_action())
+    with pytest.raises(AgentFinished, match="It says Hello"):
+        await agent.execute(await agent.propose_action())
+
+    assert tool_results(prompts[-1])[0] == (
+        "Not finished, because another command failed",
+        True,
+    )
+    assert agent.file_manager.workspace.read_file("target.txt") == "Hello"
+    # Nothing is left to do, so a new task doesn't start with these commands
+    assert agent.event_history.current_episode is None
+
+
+async def test_only_the_longest_output_is_left_out_if_there_is_too_much(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await give_default_permissions(agent, tmp_path)
+    agent.config.send_token_limit = 300
+    await agent.file_manager.workspace.write_file("long.txt", "word " * 101)
+    await agent.file_manager.workspace.write_file("medium.txt", "word " * 60)
+    script_replies(
+        agent,
+        monkeypatch,
+        tool_calls(
+            call("read_file", filename="source.txt"),
+            call("read_file", filename="long.txt"),
+            call("read_file", filename="medium.txt"),
+        ),
+    )
+
+    result = await agent.execute(await agent.propose_action())
+
+    assert isinstance(result, ActionSuccessResult) and result.calls
+    source, long, medium = result.calls
+    assert source == ActionSuccessResult(outputs="Hello World!")
+    assert medium == ActionSuccessResult(outputs="word " * 60)
+    assert isinstance(long, ActionErrorResult) and "too much output" in long.reason
+
+
+async def test_lats_hears_which_action_failed(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    agent = agent_using("lats", monkeypatch, request)
+    await give_default_permissions(agent, tmp_path)
+    prompts = script_replies(
+        agent,
+        monkeypatch,
+        tool_calls(call("read_file", filename="missing.txt")),
+        tool_calls(call("finish", reason="done")),
+    )
+
+    await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    search_state = prompts[-1][-2].content
+    assert "Previous reflection: Action failed: '[Errno 2] No such" in search_state
+
+
+async def test_reflexion_reflects_on_every_command_of_a_reply(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    agent = agent_using("reflexion", monkeypatch, request)
+    await give_default_permissions(agent, tmp_path)
+    prompts = script_replies(
+        agent,
+        monkeypatch,
+        tool_calls(
+            call("read_file", filename="source.txt"),
+            call("list_folder", folder="."),
+        ),
+        tool_calls(call("read_file", filename="source.txt")),
+        tool_calls(call("read_file", filename="source.txt")),
+        tool_calls(call("finish", reason="done")),
+    )
+
+    for _ in range(3):
+        await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    several, single, same_again = (prompt[-1].content for prompt in prompts[1:])
+    assert (
+        'Action: read_file, list_folder({"1": {"filename": "source.txt"}, '
+        '"2": {"folder": "."}})\n'
+        "Result: 1. read_file: Hello World!\n\n2. list_folder: ['source.txt']\n"
+    ) in several
+    # Doing the same again with the same result is worth another reflection
+    for prompt in (single, same_again):
+        assert (
+            'Action: read_file({"filename": "source.txt"})\nResult: Hello World!\n'
+        ) in prompt
+
+
 def test_reflexion_stores_no_lesson_from_a_reply_without_text(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
@@ -132,7 +332,6 @@ def test_reflexion_stores_no_lesson_from_a_reply_without_text(
 
     assert strategy.memory.reflections == []
     assert strategy.current_phase == ReflexionPhase.PROPOSING
-    assert strategy.last_action == {"name": "list_folder", "arguments": {"folder": "."}}
 
 
 def test_tree_of_thoughts_ignores_replies_without_text(
@@ -365,6 +564,54 @@ async def test_plan_execute_accepts_any_command_for_a_step_that_names_none(
     plan = tool_call_without_text("read_file", filename="source.txt")
     plan.content = PLAN_EXECUTE_PLAN.replace("Command: read_file", "Command: none")
     done = tool_call_without_text("finish", reason="done")
+    prompts = script_replies(agent, monkeypatch, plan, done)
+
+    await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    assert "Current Step: Write its content to the target" in prompts[-1][-1].content
+
+
+async def test_plan_execute_moves_on_for_every_step_that_was_done(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    agent = agent_using("plan_execute", monkeypatch, request)
+    await give_default_permissions(agent, tmp_path)
+    write = call("write_file", filename="target.txt", contents="Hello")
+    plan = tool_calls(
+        call("read_file", filename="missing.txt"),  # fails
+        write,  # is not what the first step needs
+    )
+    plan.content = PLAN_EXECUTE_PLAN
+    prompts = script_replies(
+        agent,
+        monkeypatch,
+        plan,
+        tool_calls(call("read_file", filename="source.txt"), write),
+        tool_calls(call("finish", reason="done")),
+    )
+
+    for _ in range(2):
+        await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    _, first_step, after_the_plan = (prompt[-1].content for prompt in prompts)
+    assert "Current Step: Read the source file" in first_step
+    assert "You have executed all steps of your plan" in after_the_plan
+
+
+async def test_plan_execute_completes_one_step_that_names_no_command_at_a_time(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    agent = agent_using("plan_execute", monkeypatch, request)
+    await give_default_permissions(agent, tmp_path)
+    plan = tool_calls(
+        call("read_file", filename="source.txt"), call("list_folder", folder=".")
+    )
+    plan.content = PLAN_EXECUTE_PLAN.replace(" - Command: read_file", "").replace(
+        " - Command: write_file", ""
+    )
+    done = tool_calls(call("finish", reason="done"))
     prompts = script_replies(agent, monkeypatch, plan, done)
 
     await agent.execute(await agent.propose_action())
