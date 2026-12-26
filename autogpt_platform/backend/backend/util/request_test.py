@@ -1,5 +1,6 @@
 import asyncio
 import codecs
+import logging
 import socket
 from unittest.mock import MagicMock
 from urllib.parse import urlparse
@@ -13,6 +14,7 @@ from backend.util.request import (
     ALLOWED_RESPONSE_CHARSETS,
     MAX_ERROR_MESSAGE_BODY_BYTES,
     URL,
+    BlockedHostError,
     HTTPClientError,
     Requests,
     Response,
@@ -28,7 +30,12 @@ from backend.util.request import (
     resolve_and_check_blocked,
     validate_url_host,
 )
-from backend.util.request_test_helpers import ENDS_WITHIN_SECONDS, local_requests, serve
+from backend.util.request_test_helpers import (
+    ENDS_WITHIN_SECONDS,
+    local_requests,
+    resolve_names,
+    serve,
+)
 from backend.util.settings import Config
 from backend.util.url_redaction import is_credential_header
 
@@ -302,13 +309,21 @@ def _lookup_finds_nothing(*args, **kwargs):
 
 @pytest.mark.parametrize("getaddrinfo", [_lookup_fails, _lookup_finds_nothing])
 async def test_a_host_with_no_address_is_unresolvable_not_blocked(
-    monkeypatch: pytest.MonkeyPatch, getaddrinfo
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, getaddrinfo
 ):
-    """A caller can tell a host that's down from one that's refused."""
+    """A caller can tell a host that's down from one that's refused, by the
+    error's type, and so can the log. The error's text says the same for both."""
+    caplog.set_level(logging.INFO)
     monkeypatch.setattr("socket.getaddrinfo", getaddrinfo)
-
-    with pytest.raises(UnresolvableHostError):
+    with pytest.raises(UnresolvableHostError) as unresolvable:
         await resolve_and_check_blocked("agents.example")
+    assert "Found no address for 'agents.example'" in caplog.text
+
+    resolve_names(monkeypatch, {"agents.example": "10.0.0.7"})
+    with pytest.raises(BlockedHostError) as blocked:
+        await resolve_and_check_blocked("agents.example")
+
+    assert str(unresolvable.value) == str(blocked.value)
 
 
 @pytest.mark.parametrize("host", ["::", "::1", "::ffff:127.0.0.1", "0.0.0.0"])
@@ -316,7 +331,7 @@ async def test_literal_blocked_host_is_rejected(host: str):
     """The SQL and email blocks pass a user's host to resolve_and_check_blocked
     as typed, without validate_url_host's hostname check, so an IP literal must
     be rejected here. getaddrinfo returns a literal as is, so no DNS is involved."""
-    with pytest.raises(ValueError):
+    with pytest.raises(BlockedHostError):
         await resolve_and_check_blocked(host)
 
 
@@ -1378,7 +1393,7 @@ async def test_a_redirect_to_an_address_the_client_does_not_trust_is_never_sent(
             retry_max_attempts=3,
             retry_max_wait=0,
         )
-        with pytest.raises(ValueError, match="blocked or private IP"):
+        with pytest.raises(BlockedHostError):
             await asyncio.wait_for(client.get(f"{base}/a"), ENDS_WITHIN_SECONDS)
     finally:
         await runner.cleanup()

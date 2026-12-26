@@ -14,7 +14,7 @@ from urllib.parse import ParseResult, urlparse
 import pytest
 
 from backend.util import request as request_module
-from backend.util.request import HTTPClientError, Requests
+from backend.util.request import BlockedHostError, HTTPClientError, Requests
 from backend.util.request_test_helpers import (
     Answer,
     answers,
@@ -421,7 +421,7 @@ async def test_a_get_to_an_address_the_client_does_not_trust_is_never_sent(
             retry_max_attempts=3,
             retry_max_wait=0,
         )
-        with pytest.raises(ValueError, match="blocked or private IP"):
+        with pytest.raises(BlockedHostError):
             await bounded(client.post(f"{first.base}/start", json={"order": 1}))
 
     assert hops(received) == [("first", "POST", "/start")] * first_sends

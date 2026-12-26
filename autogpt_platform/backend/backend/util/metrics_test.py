@@ -35,7 +35,7 @@ from backend.blocks.email_block import SendEmailBlock, SMTPConfig
 from backend.blocks.helpers.smtp import SMTPDeadline
 from backend.data.model import UserPasswordCredentials
 from backend.util import metrics, tracing
-from backend.util.exceptions import InsufficientBalanceError
+from backend.util.exceptions import BlockUnknownError, InsufficientBalanceError
 from backend.util.logging_test_helpers import CapturingTransport
 from backend.util.metrics import (
     _FALKORDB_DRIVER_LOGGER,
@@ -45,7 +45,8 @@ from backend.util.metrics import (
     DiscordChannel,
     _before_send,
 )
-from backend.util.request import http_status_error
+from backend.util.request import http_status_error, resolve_and_check_blocked
+from backend.util.request_test_helpers import resolve_names
 from backend.util.service import HTTPClientError as ServiceHTTPClientError
 from backend.util.settings import AppEnvironment, BehaveAs, Config
 from backend.util.url_redaction import REDACTED
@@ -162,6 +163,33 @@ def test_pika_reconnect_signatures_cover_all_four_known_patterns() -> None:
         "connection_lost",
     }
     assert expected == set(_PIKA_RECONNECT_SIGNATURES)
+
+
+# ---------- hosts a request can't go to ----------
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["as-raised", "by-a-block"])
+@pytest.mark.parametrize(
+    "host, kept",
+    [("intranet.example", False), ("typo.example", True)],
+    ids=["refused", "not-found"],
+)
+async def test_a_refused_host_is_dropped_and_one_not_found_is_kept(
+    monkeypatch: pytest.MonkeyPatch, host: str, kept: bool, wrapped: bool
+) -> None:
+    """The two read the same. A refusal is about the person's URL; a name that
+    isn't found can also be our own DNS failing."""
+    resolve_names(monkeypatch, {"intranet.example": "10.0.0.7"})
+    with pytest.raises(ValueError) as raised:
+        await resolve_and_check_blocked(host)
+    error: Exception = raised.value
+    if wrapped:
+        error = BlockUnknownError(str(raised.value), "Some Block", "block-id")
+        error.__cause__ = raised.value
+
+    event = _before_send({}, {"exc_info": (type(error), error, error.__traceback__)})
+
+    assert (event is not None) is kept
 
 
 def test_before_send_scrubs_secrets_from_actual_exception_event() -> None:

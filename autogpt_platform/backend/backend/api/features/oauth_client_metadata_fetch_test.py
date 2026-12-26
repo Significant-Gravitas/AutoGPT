@@ -18,7 +18,7 @@ from backend.api.features.oauth_client_metadata_test_helpers import (
     CLIENT_ID,
     metadata_document,
 )
-from backend.util.request import UnresolvableHostError
+from backend.util.request import BlockedHostError, UnresolvableHostError
 
 
 @pytest.mark.asyncio
@@ -53,7 +53,7 @@ async def test_a_document_on_a_private_address_is_never_fetched(client_id: str):
         await oauth_client_metadata._fetch(client_id)
 
     # Refused by the address check, not by a connection that failed.
-    assert "blocked or private IP address" in str(error.value.__cause__)
+    assert isinstance(error.value.__cause__, BlockedHostError)
     assert not isinstance(error.value, DocumentUnreachable)
 
 

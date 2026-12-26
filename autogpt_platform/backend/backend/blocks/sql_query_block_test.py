@@ -651,15 +651,11 @@ class TestSQLQueryBlockRunSSRF:
         block = SQLQueryBlock()
         creds = _make_credentials()
         input_data = _make_input(creds, host=host)
-        block.check_host_allowed = AsyncMock(  # type: ignore[assignment]
-            side_effect=ValueError(
-                f"Access to blocked or private IP address {host} "
-                f"for hostname {host} is not allowed."
-            )
-        )
         outputs = await _collect_outputs(block, input_data, creds)
-        assert "error" in outputs
-        assert "Blocked host" in outputs["error"]
+        assert outputs == {
+            "error": f"Blocked host: {host} could not be found, or is on a "
+            "private network, which is not allowed."
+        }
 
     async def test_unix_socket_rejected(self):
         """Scenario 8: Unix socket paths in host must be blocked."""

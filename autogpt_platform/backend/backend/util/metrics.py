@@ -20,6 +20,7 @@ from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.scrubber import DEFAULT_DENYLIST, DEFAULT_PII_DENYLIST
 
 from backend.util.exceptions import get_execution_failure_reason
+from backend.util.request import BlockedHostError
 from backend.util.request_credentials import select_credentials
 from backend.util.security import SENSITIVE_FIELD_NAMES
 from backend.util.settings import BehaveAs, Settings
@@ -630,6 +631,16 @@ def _is_spent_chatgpt_quota(exc_value: BaseException | None) -> bool:
     return isinstance(error, dict) and error.get("type") == "usage_limit_reached"
 
 
+def _is_blocked_host(exc_value: BaseException | None) -> bool:
+    """A request the URL check refused: the person's URL, not a bug of ours.
+    What reaches Sentry can be a block's own error, raised from the refusal."""
+    while exc_value is not None:
+        if isinstance(exc_value, BlockedHostError):
+            return True
+        exc_value = exc_value.__cause__
+    return False
+
+
 def _before_send(event, hint):
     """Filter out expected/transient errors from Sentry to reduce noise."""
     internal_auth_error = False
@@ -675,7 +686,7 @@ def _before_send(event, hint):
             return None
 
         # Expected security check — blocked IP access
-        if "access to blocked or private ip" in exc_msg:
+        if _is_blocked_host(exc_value):
             return None
 
         # Discord bot token misconfiguration — not a platform error

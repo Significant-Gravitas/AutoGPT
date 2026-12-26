@@ -17,6 +17,7 @@ import pytest
 from backend.copilot.executor.processor import _CANCEL_GRACE_SECONDS
 from backend.copilot.model import ChatSession
 from backend.data.workspace import WorkspaceFile
+from backend.util.request import BlockedHostError
 from backend.util.request_test_helpers import trust_endpoints
 from backend.util.workspace import WorkspaceManager
 
@@ -126,15 +127,13 @@ class TestSsrfViaValidateUrl:
     async def test_blocked_ip_returns_blocked_url_error(self):
         """validate_url_host raises ValueError → tool returns blocked_url ErrorResponse."""
         with patch(_VALIDATE_URL, new_callable=AsyncMock) as mock_validate:
-            mock_validate.side_effect = ValueError(
-                "Access to blocked IP 10.0.0.1 is not allowed."
-            )
+            mock_validate.side_effect = BlockedHostError("Not allowed.")
             result = await self.tool._execute(
                 user_id="user1", session=self.session, url="http://internal.corp"
             )
         assert isinstance(result, ErrorResponse)
         assert result.error == "blocked_url"
-        assert "10.0.0.1" in result.message
+        assert result.message == "Not allowed."
 
     @pytest.mark.asyncio
     async def test_invalid_scheme_returns_blocked_url_error(self):
@@ -198,7 +197,7 @@ class TestSsrfViaValidateUrl:
             )
         assert isinstance(result, ErrorResponse)
         assert result.error == "blocked_url"
-        assert "private IP address 127.0.0.1" in result.message
+        assert "127.0.0.1 could not be found, or is on a private" in result.message
         mock_run.assert_not_awaited()
 
     @pytest.mark.asyncio

@@ -53,9 +53,9 @@ class BlockedURLError(Exception):
 async def guarded_request(client: Requests, method: str, url: str, **kwargs: Any):
     """Make a request, converting a refusal into a message safe to surface.
 
-    The rejection names the host or resolved IP, which belongs in the logs but
-    not in an agent- and user-visible `error` output, where it turns a blocked
-    request into a readout of what resolves on the internal network.
+    `Requests` leaves the address a host resolved to for the logs. Its rejection
+    still names the host, which stays in the logs here too, out of an agent- and
+    user-visible `error` output.
     """
     try:
         return await client.request(method, url, **kwargs)
