@@ -31,6 +31,7 @@ from autogpt.agents.prompt_strategies.call_arguments import parse_arguments
             {"code": 'def f():\n    return "a, b=c"\n'},
         ),
         (r'pattern="\d+\.\w")', {"pattern": r"\d+\.\w"}),
+        (r'name="caf\u00e9 \ud83d\ude00")', {"name": "café 😀"}),
         # Lists and objects, as JSON or Python, with references to results
         (
             """items=[{"text": "a (b), c]", "n": #E1}, {'done': True}], x="y")""",

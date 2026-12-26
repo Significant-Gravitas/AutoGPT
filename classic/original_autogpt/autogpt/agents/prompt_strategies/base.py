@@ -77,7 +77,7 @@ def get_response_format(
 
 def read_numbered_list(text: str) -> list[str]:
     """Get the items of a numbered list. An item can go on over several lines."""
-    number = r"^\W*(?:(?:Step|Approach) )?\d+[.):]\s+"
+    number = r"^[^\w\n]*(?:(?:Step|Approach) )?\d+[.):]\s+"
     _, *items = re.split(number, text, flags=re.MULTILINE | re.IGNORECASE)
     return [item.strip() for item in items]
 
