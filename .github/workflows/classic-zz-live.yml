@@ -1,0 +1,68 @@
+name: classic-zz-live
+
+# Temporary, never merged: runs Classic's strategies on the real Claude API.
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'classic/zz_live_claude.py'
+      - '.github/workflows/classic-zz-live.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: classic-zz-live-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write # exchanged for a short-lived Claude API token
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - model: claude-sonnet-5-6
+            tasks: file,choose
+            strategies: one_shot,plan_execute,rewoo,reflexion,tree_of_thoughts,lats,multi_agent_debate
+          - model: claude-haiku-5-5
+            tasks: file,choose
+            strategies: one_shot,plan_execute,rewoo,reflexion,tree_of_thoughts,lats,multi_agent_debate
+          - model: claude-opus-5-6
+            tasks: file
+            strategies: one_shot,plan_execute,rewoo,reflexion,tree_of_thoughts,lats,multi_agent_debate
+          - model: claude-fable-5-2
+            tasks: file
+            strategies: one_shot,reflexion,tree_of_thoughts
+    defaults:
+      run:
+        shell: bash
+        working-directory: classic
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/pypoetry
+          key: poetry-${{ runner.os }}-${{ hashFiles('classic/poetry.lock') }}
+      - run: curl -sSL https://install.python-poetry.org | python3 -
+      - run: poetry install
+      - name: Get a Claude API token
+        id: claude
+        uses: ./.github/actions/classic-ci-claude-token
+      - name: Run the strategies
+        run: poetry run python zz_live_claude.py "$MODEL" --tasks "$TASKS" --strategies "$STRATEGIES" --workers 5
+        env:
+          MODEL: ${{ matrix.model }}
+          TASKS: ${{ matrix.tasks }}
+          STRATEGIES: ${{ matrix.strategies }}
+          ANTHROPIC_AUTH_TOKEN: ${{ steps.claude.outputs.token }}
