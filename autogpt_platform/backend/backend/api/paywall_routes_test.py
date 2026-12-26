@@ -366,6 +366,7 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/chat/sessions/{session_id}/cancel",
     "DELETE /api/chat/sessions/{session_id}/share",
     "DELETE /api/chat/sessions/{session_id}/stream",
+    "DELETE /api/copilot/sessions/{session_id}/executor/consent",
     "POST /api/copilot/sessions/{session_id}/executor/recording/stop",
     "POST /api/copilot/sessions/{session_id}/executor/recording/{recording_id}/review",
     "DELETE /api/executions/{graph_exec_id}",
