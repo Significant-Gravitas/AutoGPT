@@ -81,7 +81,7 @@ class OneShotAgentPromptConfiguration(SystemConfiguration):
     )
 
     DEFAULT_CHOOSE_ACTION_INSTRUCTION: str = (
-        "Determine exactly one command to use next based on the given goals "
+        "Determine the next command to use based on the given goals "
         "and the progress you have made so far, "
         "and respond using the JSON schema specified previously.\n\n"
         "PARALLEL EXECUTION: When multiple operations don't depend on each other, "
