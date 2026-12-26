@@ -3440,15 +3440,19 @@ def _mock_delete_dependencies(mocker: MockerFixture, *, deleted: bool):
         "backend.copilot.chat_session_embeddings.delete_chat_session_embedding",
         new=mocker.AsyncMock(side_effect=wait_for_release),
     )
-    return redis, release, close_browser, delete_embedding
+    delete_transcript = mocker.patch(
+        "backend.copilot.session_files.delete_transcript",
+        new=mocker.AsyncMock(side_effect=wait_for_release),
+    )
+    return redis, release, close_browser, delete_embedding, delete_transcript
 
 
 @pytest.mark.asyncio
 async def test_delete_chat_session_returns_before_cleanup_finishes(
     mocker: MockerFixture,
 ) -> None:
-    redis, release, close_browser, delete_embedding = _mock_delete_dependencies(
-        mocker, deleted=True
+    redis, release, close_browser, delete_embedding, delete_transcript = (
+        _mock_delete_dependencies(mocker, deleted=True)
     )
     spawn = mocker.spy(chat_model, "spawn_background_task")
     redis_started = asyncio.Event()
@@ -3471,17 +3475,38 @@ async def test_delete_chat_session_returns_before_cleanup_finishes(
     release.set()
     await asyncio.wait_for(asyncio.gather(*spawn.spy_return_list), 1)
     delete_embedding.assert_awaited_once_with("sess-1", "user-1")
+    delete_transcript.assert_awaited_once_with("user-1", "sess-1")
     close_browser.assert_awaited_once_with(
         "sess-1", user_id="user-1", deleted_session_scope=(None, None)
     )
 
 
 @pytest.mark.asyncio
+async def test_delete_chat_session_survives_a_session_file_it_cannot_delete(
+    mocker: MockerFixture,
+) -> None:
+    _redis, release, _close, _embedding, delete_transcript = _mock_delete_dependencies(
+        mocker, deleted=True
+    )
+    delete_transcript.side_effect = RuntimeError("bucket unreachable")
+    spawn = mocker.spy(chat_model, "spawn_background_task")
+    release.set()
+
+    assert await delete_chat_session("sess-1", "user-1") is True
+    results = await asyncio.wait_for(
+        asyncio.gather(*spawn.spy_return_list, return_exceptions=True), 30
+    )
+
+    delete_transcript.assert_awaited_once_with("user-1", "sess-1")
+    assert not [r for r in results if isinstance(r, BaseException)]
+
+
+@pytest.mark.asyncio
 async def test_delete_chat_session_not_found_runs_no_cleanup(
     mocker: MockerFixture,
 ) -> None:
-    redis, _release, close_browser, delete_embedding = _mock_delete_dependencies(
-        mocker, deleted=False
+    redis, _release, close_browser, delete_embedding, delete_transcript = (
+        _mock_delete_dependencies(mocker, deleted=False)
     )
 
     deleted = await delete_chat_session("sess-missing", "user-1")
@@ -3490,6 +3515,7 @@ async def test_delete_chat_session_not_found_runs_no_cleanup(
     redis.delete.assert_not_called()
     close_browser.assert_not_called()
     delete_embedding.assert_not_called()
+    delete_transcript.assert_not_called()
 
 
 def _mock_session_creation(
