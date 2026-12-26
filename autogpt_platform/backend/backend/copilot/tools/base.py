@@ -15,6 +15,7 @@ from backend.copilot.ai_spans import mark_tool_failed, mark_tool_raised, tool_sp
 from backend.copilot.context import (
     args_already_bound,
     get_current_envelope,
+    get_tool_args_as_written,
     get_workspace_manager,
 )
 from backend.copilot.expert_reach import carry_own_team_only
@@ -852,10 +853,14 @@ class BaseTool:
             if decision.decided:
                 run_kwargs = {**run_kwargs, GATE_DECIDED: True}
 
+        # What the model wrote, for the own-words exclusion: the SDK wrapper
+        # and a held call's replay each say what they resolved.
+        written = get_tool_args_as_written(self.name)
+
         # After the gates, so a refused call never looks to a turn-scoped gate
         # like the tool having run, and before the await, because the gates ask
         # whether it was dispatched rather than whether it succeeded.
-        session.announce_inflight_tool_call(self.name, kwargs)
+        session.announce_inflight_tool_call(self.name, kwargs, as_written=written)
 
         # Returned or raised, the result is screened once, below. A raise after
         # the tool returned Google data still redacts what the judge traces.
@@ -946,6 +951,7 @@ class BaseTool:
                 output,
                 outside=outside,
                 full=full,
+                as_written=written,
             )
 
     async def _gate(
@@ -1043,6 +1049,7 @@ class BaseTool:
         result: StreamToolOutputAvailable,
         outside: tuple[Any, ...] | None,
         full: str,
+        as_written: dict[str, Any] | None = None,
     ) -> StreamToolOutputAvailable:
         """Judge the output as the model will receive it, after every cap: the
         parts ``outside`` declares, or all of it when nothing was declared."""
@@ -1076,6 +1083,7 @@ class BaseTool:
             tool_call_id=tool_call_id,
             outside=outside,
             full=full,
+            as_written=as_written,
         )
         if stub is None:
             return result
