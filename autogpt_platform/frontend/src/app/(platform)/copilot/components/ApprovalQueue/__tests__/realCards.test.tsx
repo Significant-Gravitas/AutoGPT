@@ -154,3 +154,29 @@ test("a long body opens whole, in a box that scrolls", async () => {
   const box = formatted.closest("[data-slot=field-value-long-text-body]")!;
   expect(box.className).toContain("overflow-y-auto");
 });
+
+test("a card the check opens says why, quotes its note and names what runs", async () => {
+  const card = cards.find((c) => c.story === "Checked Command")!;
+  server.use(
+    http.get(`*/api/review/session/${CHAT_SESSION}`, () =>
+      HttpResponse.json([card.review]),
+    ),
+  );
+  render(
+    <CopilotChatActionsProvider onSend={vi.fn()} onBackendTurn={vi.fn()}>
+      <CopilotPendingReviews
+        organizationId={null}
+        teamId={null}
+        chatSessionId={CHAT_SESSION}
+      />
+    </CopilotChatActionsProvider>,
+  );
+
+  const lines = [
+    "You didn't ask for this, and it changes something of yours, so Otto is asking first.",
+    "The check's note: \u201cPublishes the site, though only a preview was asked for.\u201d",
+    "It runs code from /home/user/app/deploy.sh, which the check read.",
+  ];
+  for (const line of lines) expect(await screen.findByText(line)).toBeDefined();
+  expect(screen.queryByText(/Not sure this is safe/)).toBeNull();
+});

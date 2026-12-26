@@ -585,3 +585,53 @@ test("a settled call's row words its arguments as its card does", () => {
   expect(isShown(screen.getByText("Time limit"))).toBe(true);
   expect(isShown(screen.getByText("1 minute"))).toBe(true);
 });
+
+function refused(output: Record<string, unknown>): MessagePart {
+  return {
+    type: "tool-bash_exec",
+    state: "output-available",
+    toolCallId: "call-14",
+    input: { command: "npm run ship" },
+    output: {
+      type: "approval_required",
+      tool_name: "bash_exec",
+      reason: "An automatic check stopped this call.",
+      review_id: null,
+      ask: "Run a command in the sandbox",
+      object: null,
+      ...output,
+    },
+  } as MessagePart;
+}
+
+test.each([
+  ["against_word", "it goes against something you said in this chat"],
+  ["own_idea", "you didn't ask for it and it would be hard to undo"],
+  ["check_refused", "you'll be asked to approve it"],
+  ["refused_again", "stopped earlier in this reply"],
+  ["a code from a newer server", "The automatic check stopped this, so"],
+])(
+  "a call the check stopped (%s) says why, shows itself and asks for nothing",
+  (stopped, why) => {
+    heldRowView(refused({ stopped }), new Map());
+
+    expect(screen.getByText("Stopped")).toBeDefined();
+    openRow(/Didn't run a command in the sandbox/);
+    expect(isShown(screen.getByText(new RegExp(why)))).toBe(true);
+    expect(isShown(screen.getByText("npm run ship"))).toBe(true);
+    expect(
+      screen.queryByRole("button", { name: "Go to the approval" }),
+    ).toBeNull();
+    expect(screen.queryByText(/couldn't open an approval/)).toBeNull();
+  },
+);
+
+test("a call no card could be opened for still says that", () => {
+  heldRowView(refused({ stopped: null }), new Map());
+
+  expect(screen.getByText("Not run")).toBeDefined();
+  openRow(/Couldn't ask about run a command in the sandbox/);
+  expect(isShown(screen.getByText(/couldn't open an approval for this/))).toBe(
+    true,
+  );
+});

@@ -4,6 +4,7 @@ import type {
 } from "../ChatMessagesContainer/heldCallRows";
 import type { HeldAnswer } from "../ApprovalQueue/heldAnswersStore";
 import { COPILOT_GATE_NODE_PREFIX } from "@/components/organisms/PendingReviewsList/helpers";
+import { beautifyString } from "@/lib/utils";
 import { fallbackAsk } from "../ApprovalQueue/helpers";
 import { capabilityTargetRow } from "./capabilityRow";
 import type { ChainRow } from "./helpers";
@@ -17,7 +18,8 @@ export type HeldState =
   | "expired"
   | "closed"
   | "unknown"
-  | "not-run";
+  | "not-run"
+  | "stopped";
 
 export interface HeldRowInfo {
   state: HeldState;
@@ -26,6 +28,8 @@ export interface HeldRowInfo {
   read?: boolean;
   // What a settled action was asked to do; a read's card shows no arguments either.
   card?: HeldCard;
+  // The server's code for why a check stopped the call, with no card to answer.
+  stopped?: string;
 }
 
 // A held call's row names the action while it waits, then what became of it.
@@ -41,6 +45,12 @@ export function applyHeldOutcome(
   const ask = heldAskText(data, tool);
   const read = isHeldReadId(reviewId);
   const didnt = read ? ask : `Didn't ${lowerFirst(ask)}`;
+  const stopped = str(data, "stopped");
+  if (stopped) {
+    const settled = settle(row, didnt, "stopped", null);
+    const card = ownArguments(row.input);
+    return { ...settled, held: { state: "stopped", reviewId, stopped, card } };
+  }
   if (!reviewId) {
     return settle(
       row,
@@ -130,6 +140,18 @@ function settle(
     requiresAction: false,
     held: { state, reviewId, read, card: read ? undefined : card },
   };
+}
+
+// No card was opened, so there is no copy of one: what the call was, by itself.
+function ownArguments(input: unknown): HeldCard | undefined {
+  const args = asObject(input);
+  if (!args) return undefined;
+  const fields = Object.keys(args).map((key) => ({
+    key,
+    label: beautifyString(key),
+    format: null,
+  }));
+  return { args, fields, clipped: [] };
 }
 
 // The row's own line says the call ran and shows its raw input, so the hover

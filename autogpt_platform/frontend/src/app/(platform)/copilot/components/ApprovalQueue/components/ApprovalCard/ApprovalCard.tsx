@@ -15,11 +15,11 @@ import {
 } from "../../helpers";
 import { ApprovalHeadline } from "../ApprovalHeadline";
 import { ApproveSplitButton } from "./ApproveSplitButton";
+import { CardReason } from "./CardReason";
 import { ChangePreview } from "./ChangePreview";
 import { HeldPassage } from "./HeldPassage";
 import { MoneyBlock } from "./MoneyBlock";
 import { useApprovalFields } from "./useApprovalFields";
-import { Text } from "@/components/atoms/Text/Text";
 
 export type CardStatus = "idle" | "approving" | "rejecting";
 
@@ -88,11 +88,7 @@ export function ApprovalCard({
             Couldn&apos;t send your answer. Nothing ran. Try again.
           </p>
         )}
-        {reason && (
-          <Text variant="body" leading="5" tone="muted" className="-mt-1">
-            {reason}
-          </Text>
-        )}
+        {reason && <CardReason reason={reason} details={item.details} />}
         {item.spend && <MoneyBlock spend={item.spend} />}
         {item.preview && <ChangePreview tables={item.preview.tables} />}
         {read ? (

@@ -15,6 +15,7 @@ export type ReasonKind =
   | "mode"
   | "subject"
   | "supervisor"
+  | "check"
   | "rule"
   | "content"
   | "spend";
@@ -67,6 +68,8 @@ export interface ApprovalItem {
   blockId: string | null;
   reason: string;
   reasonKind: ReasonKind;
+  // Lines under a check's reason: its note, and the files the call runs.
+  details: string[];
   mode: string | null;
   // A held read's flagged passage, which the card quotes.
   passage: string | null;
@@ -120,6 +123,9 @@ export function toApprovalItem(review: PendingHumanReviewModel): ApprovalItem {
     blockId: str(subject, "block_id"),
     reason: str(payload, "reason") ?? "",
     reasonKind: (str(payload, "reason_kind") as ReasonKind | null) ?? "mode",
+    details: asArray(payload.details).filter(
+      (line): line is string => typeof line === "string",
+    ),
     mode: str(payload, "mode"),
     passage: str(payload, "passage"),
     spend: toSpend(payload.spend),
@@ -202,6 +208,9 @@ export function isHeldRead(item: ApprovalItem) {
   return item.reasonKind === "content";
 }
 
+// The server words these for the person.
+const SAID_AS_WRITTEN = new Set<ReasonKind>(["subject", "check", "rule"]);
+
 // Said once in the queue header; per card only a reason about this call.
 export function reasonLine(item: ApprovalItem): string | null {
   if (isHeldRead(item) && item.unjudged)
@@ -211,8 +220,7 @@ export function reasonLine(item: ApprovalItem): string | null {
   if (!item.reason) return null;
   if (item.reasonKind === "supervisor")
     return `Not sure this is safe: ${item.reason}`;
-  if (item.reasonKind === "subject" || item.reasonKind === "rule")
-    return item.reason;
+  if (SAID_AS_WRITTEN.has(item.reasonKind)) return item.reason;
   return null;
 }
 

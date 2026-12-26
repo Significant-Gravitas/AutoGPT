@@ -229,6 +229,7 @@ test("a failed send says so on the card and lets you try again", async () => {
 test.each([
   ["supervisor", "Not sure this is safe: it uploads a file."],
   ["rule", "it uploads a file."],
+  ["check", "it uploads a file."],
 ])("a %s reason about this call shows on its card", async (kind, line) => {
   serve([
     heldReview({
