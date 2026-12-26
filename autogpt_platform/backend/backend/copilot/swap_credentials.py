@@ -167,6 +167,7 @@ async def resolve_swap_credential(
     given = granted | (await given_to_box(sandbox_id, name) if sandbox_id else set())
     kind, _, owner_id = str(record.get("owner") or "").partition(":")
     values: dict[str, str] = {}
+    scrub_only: dict[str, str] = {}
     failure: ProviderTokenUnavailable | None = None
     # The organization whose connections the box was created with, from the
     # backend's own record of the box (``e2b_network._remember``), never from
@@ -207,18 +208,15 @@ async def resolve_swap_credential(
     if actor is not None and values:
         # The first may have gone while a later one waited for its refresh.
         still = await granted_now(actor)
-        values = {
-            id: value
-            for id, value in values.items()
-            if id in still or is_system_credential(id)
-        }
+        for id in list(values):
+            if id not in still and not is_system_credential(id):
+                scrub_only[id] = values.pop(id)
     if failure is not None and not values:
         raise failure
-    scrub_only: dict[str, str] = {}
     incomplete = False
-    if without := given - values.keys():
+    if without := given - values.keys() - scrub_only.keys():
         try:
-            scrub_only = await last_saved_tokens(
+            scrub_only |= await last_saved_tokens(
                 user_id, organization_id, name, without
             )
         except Exception as exc:

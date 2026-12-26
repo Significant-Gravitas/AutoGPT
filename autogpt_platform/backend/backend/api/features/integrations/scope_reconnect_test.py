@@ -6,6 +6,7 @@ walk that loop through the real login route, code exchange and credential
 merge, with only the provider's side mocked.
 """
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
@@ -191,3 +192,56 @@ async def test_a_reconnect_that_grants_the_scope_closes_the_gap_and_clears_the_m
     assert stored.id == "gh-1"
     assert reconnect_required(stored) is None
     assert find_credential_gap(list(manager.creds.values()), need) is None
+
+
+async def _sign_in_again(
+    monkeypatch: pytest.MonkeyPatch, revoke: AsyncMock, provider: str = "github"
+) -> OAuth2Credentials:
+    def token(value: str) -> OAuth2Credentials:
+        return github(["repo"]).model_copy(
+            update={"provider": provider, "access_token": SecretStr(value)}
+        )
+
+    manager = FakeCredsManager([token("old")])
+    monkeypatch.setattr(router_module, "creds_manager", manager)
+    monkeypatch.setattr(router_module, "revoke_provider_tokens", revoke)
+    await _merge_or_create_credential(
+        "user-1", ProviderName(provider), token("new"), None
+    )
+    return manager.creds["gh-1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider, ended", [("github", ["old"]), ("google", []), ("linear", [])]
+)
+async def test_signing_in_again_ends_the_old_token_where_that_spares_the_new_one(
+    monkeypatch: pytest.MonkeyPatch, provider: str, ended: list[str]
+):
+    """At Google, say, revoking one token ends the person's whole grant."""
+    revoke = AsyncMock(return_value=True)
+
+    stored = await _sign_in_again(monkeypatch, revoke, provider)
+
+    assert stored.access_token.get_secret_value() == "new"
+    assert [
+        call.args[1].access_token.get_secret_value() for call in revoke.await_args_list
+    ] == ended
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["refuses", "never answers"])
+async def test_signing_in_again_counts_when_the_old_token_cant_be_ended(
+    monkeypatch: pytest.MonkeyPatch, how: str
+):
+    async def revoke(*_: object) -> bool:
+        if how == "refuses":
+            raise ConnectionError()
+        await asyncio.Event().wait()
+        return True
+
+    monkeypatch.setattr(router_module, "REVOKE_REPLACED_SECONDS", 0.01)
+
+    stored = await _sign_in_again(monkeypatch, AsyncMock(side_effect=revoke))
+
+    assert stored.access_token.get_secret_value() == "new"

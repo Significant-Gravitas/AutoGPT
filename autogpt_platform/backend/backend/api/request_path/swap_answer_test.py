@@ -21,6 +21,7 @@ from backend.api.request_path.conftest import Account, Accounts
 from backend.copilot import integration_creds
 from backend.copilot.swap_service import SwapCredentialService
 from backend.data import last_saved_tokens
+from backend.data import user as user_db
 from backend.data.db import prisma
 from backend.data.model import APIKeyCredentials, OAuth2Credentials
 from backend.data.redis_client import get_redis_async
@@ -205,12 +206,21 @@ async def test_the_answer_says_when_it_doesnt_know_every_login(
     """The key is still known from the answer before. The sign-in isn't, and now none
     can be read."""
     await _runs_out(box, box.sign_in)
-    await _answer(service, box)
     with monkeypatch.context() as no_database:
+        # The change just made is announced to every process, this one included, and
+        # may arrive at any moment: it must not take the key out of the cache here.
+        for forget in (
+            "invalidate_user_provider_cache",
+            "_invalidate_all_provider_caches",
+        ):
+            no_database.setattr(integration_creds, forget, MagicMock())
+        await _answer(service, box)
+        down = AsyncMock(side_effect=ConnectionError())
+        no_database.setattr(user_db, "get_user_credentials", down)
         no_database.setattr(
-            prisma.integrationcredential,
-            "find_many",
-            AsyncMock(side_effect=ConnectionError()),
+            last_saved_tokens,
+            "prisma",
+            MagicMock(integrationcredential=MagicMock(find_many=down)),
         )
         answer = await _answer(service, box)
         assert answer["values"] == {box.key: "SECRET-KEY"}
@@ -340,6 +350,33 @@ async def test_nothing_of_another_organization_or_service_is_named(
 
     assert answer["values"].keys() == {box.sign_in, box.key}
     assert (answer["scrub_only"], answer["incomplete"]) == ({}, False)
+
+
+async def test_a_box_recorded_with_no_organization_has_the_personal_ones_removed(
+    api: httpx.AsyncClient, service: httpx.AsyncClient, box: Box
+) -> None:
+    login = APIKeyCredentials(
+        provider="github", title="Personal", api_key=SecretStr("SECRET-PERSONAL")
+    )
+    credential = e2b_network.ProxyCredential(username=uuid.uuid4().hex, secret="s")
+    owner = e2b_network.EgressOwner(
+        kind="session", id=str(uuid.uuid4()), user_id=box.user_id
+    )
+    with credential_scope(None):
+        await creds_manager.IntegrationCredentialsManager().create(box.user_id, login)
+        await e2b_network._remember(credential, owner, sandbox_id=box.sandbox_id)
+    await integration_creds.grant_to_box(box.sandbox_id, {"github": login.id})
+    personal = box.model_copy(update={"name": credential.username})
+    assert (await _answer(service, personal))["values"] == {login.id: "SECRET-PERSONAL"}
+
+    await api.delete(
+        f"/api/integrations/github/credentials/{login.id}",
+        headers=box.person.headers(),
+    )
+
+    answer = await _answer(service, personal)
+    assert answer["values"] == {}
+    assert answer["scrub_only"] == {login.id: "SECRET-PERSONAL"}
 
 
 @pytest.mark.parametrize("saved", ["damaged", ""])

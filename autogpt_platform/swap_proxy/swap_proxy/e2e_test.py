@@ -13,14 +13,16 @@ import logging
 from typing import Optional
 
 import fakeredis
+import httpx
 import pytest
 
+from swap_proxy import source as source_module
 from swap_proxy.__main__ import build_master
 from swap_proxy.addon import MAX_BODY_BYTES, SwapProxyAddon
 from swap_proxy.egress import EgressGuard
 from swap_proxy.owners import CREDENTIAL_KEY_PREFIX, OwnerDirectory
 from swap_proxy.quota import RequestQuota
-from swap_proxy.source import SourceUnavailable
+from swap_proxy.source import BackendCredentialSource, SourceUnavailable
 from swap_proxy.swap import Credential, host_in_list
 
 TOKEN_A = "ghp_userAsecretvalue0001"

@@ -1294,7 +1294,8 @@ async def test_the_proxy_swaps_nothing_for_a_chat_that_is_gone(
 async def test_a_swap_asks_as_often_for_two_connections_as_for_one(
     scene: Scene, worker: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """And hands out none that went while it looked up another."""
+    """And puts in none that went while it looked up another: that one is only
+    removed."""
     both = sorted([scene.github, scene.org_github])
     record = {
         "owner": f"expert:{scene.expert_id}",
@@ -1310,11 +1311,15 @@ async def test_a_swap_asks_as_often_for_two_connections_as_for_one(
         swap_credentials, "granted_to_box", AsyncMock(return_value=set(both))
     )
 
-    async def swapped() -> set[str]:
+    async def answer() -> swap_credentials.SwapCredential:
         found = await swap_credentials.resolve_swap_credential(
             scene.member.user_id, "github", "api.github.com", BOX
         )
-        return set(found.values if found else {})
+        assert found is not None
+        return found
+
+    async def swapped() -> set[str]:
+        return set((await answer()).values)
 
     await _grant(scene, scene.github)
     assert await swapped() == {scene.github}
@@ -1336,8 +1341,11 @@ async def test_a_swap_asks_as_often_for_two_connections_as_for_one(
             )
         return token
 
+    before = (await answer()).values
     monkeypatch.setattr(swap_credentials, "get_provider_token", waits)
-    assert await swapped() == {both[1]}
+    since = await answer()
+    assert since.values == {both[1]: before[both[1]]}
+    assert since.scrub_only == {both[0]: before[both[0]]}
 
 
 @pytest.mark.parametrize("how", ["taken from the expert", "removed from the team"])
