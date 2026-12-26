@@ -5,6 +5,10 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
+from pydantic import TypeAdapter, ValidationError
+
+from forge.llm.providers import CHAT_MODELS, ModelName
+
 
 def validate_api_key_format(key_name: str, value: str) -> tuple[bool, str]:
     """Validate API key format based on known patterns.
@@ -61,30 +65,16 @@ def validate_model_name(model_name: str) -> tuple[bool, str]:
     Returns:
         Tuple of (is_valid, error_message)
     """
-    if not model_name:
+    if not model_name or model_name in CHAT_MODELS:
         return True, ""
 
-    # Known model prefixes
-    valid_prefixes = [
-        "gpt-3.5",
-        "gpt-4",
-        "gpt-5",
-        "o1",
-        "o3",
-        "o4",
-        "claude-",
-        "mixtral",
-        "gemma",
-        "llama",
-    ]
-
-    model_lower = model_name.lower()
-    for prefix in valid_prefixes:
-        if model_lower.startswith(prefix):
-            return True, ""
-
-    # Also allow full model names from enums
     # Just warn, don't block
+    try:
+        replacement = TypeAdapter(ModelName).validate_python(model_name)
+        if replacement in CHAT_MODELS:
+            return True, f"Note: '{model_name}' is replaced by '{replacement.value}'"
+    except ValidationError:
+        pass
     return True, f"Note: '{model_name}' is not a recognized model name"
 
 
