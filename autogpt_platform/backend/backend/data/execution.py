@@ -83,7 +83,7 @@ from backend.util.exceptions import (
     NotFoundError,
     get_execution_failure_reason,
 )
-from backend.util.json import SafeJson, sanitize_json
+from backend.util.json import SafeJson, loads, sanitize_json
 from backend.util.models import Pagination
 from backend.util.retry import func_retry
 from backend.util.settings import Config
@@ -1948,6 +1948,13 @@ async def update_node_execution_status(
                 f"Node execution #{node_exec_id} can't go from "
                 f"{res.executionStatus} to {status}; it stays {res.executionStatus}"
             )
+        # A retry can find the final status already written. Only the same
+        # checkpoint confirms that this input was saved with it.
+        if stats and (checkpoint := stats.get("input_buffer")):
+            if res.executionStatus != status or not _has_patch(
+                res.stats, {"input_buffer": checkpoint}
+            ):
+                raise RuntimeError("The input checkpoint was not saved.")
         return NodeExecutionResult.from_db(res)
 
     raise ValueError(f"Execution {node_exec_id} not found.")
@@ -2064,7 +2071,8 @@ def _get_update_status_data(
     elif status in (ExecutionStatus.FAILED, ExecutionStatus.COMPLETED):
         update_data["endedTime"] = now
 
-    if execution_data:
+    # A pending input can be empty when all its fields are run overrides.
+    if execution_data is not None:
         update_data["executionData"] = SafeJson(execution_data)
     if stats:
         update_data["stats"] = SafeJson(stats)
@@ -2164,6 +2172,7 @@ async def get_node_executions(
     created_time_gte: datetime | None = None,
     created_time_lte: datetime | None = None,
     include_exec_data: bool = True,
+    for_resume: bool = False,
 ) -> list[NodeExecutionResult]:
     """⚠️ No `user_id` check: DO NOT USE without check in user-facing endpoints."""
     where_clause = _build_node_execution_where_clause(
@@ -2185,8 +2194,57 @@ async def get_node_executions(
         order=EXECUTION_RESULT_ORDER,
         take=limit,
     )
-    res = [NodeExecutionResult.from_db(execution) for execution in executions]
-    return res
+    results = []
+    for row in executions:
+        # A worker can stop after settling a drain but before the run ends.
+        # Redispatch would overwrite the boundary used by get_pending_node_inputs.
+        if for_resume and row.executionStatus == ExecutionStatus.TERMINATED:
+            match row.stats:
+                case {"input_buffer": {"consumed": True, "outputs_complete": True}}:
+                    continue
+        results.append(NodeExecutionResult.from_db(row))
+    return results
+
+
+async def get_pending_node_inputs(
+    user_id: str, graph_exec_id: str, node_id: str
+) -> tuple[int, list[BlockInput]]:
+    """Return the buffer position and only the inputs after its last drain.
+
+    The checkpoint is written with the final node status. A failure before
+    the block touched its buffer has no checkpoint and leaves no boundary.
+    """
+    rows = await query_raw_with_schema(
+        """
+        WITH steps AS (
+            SELECT n.id,
+                   CAST(n.stats->'input_buffer'->>'sequence' AS BIGINT) AS seq,
+                   CAST(n.stats->'input_buffer'->>'consumed' AS BOOLEAN) AS consumed
+            FROM {schema_prefix}"AgentNodeExecution" n
+            JOIN {schema_prefix}"AgentGraphExecution" g ON g.id = n."agentGraphExecutionId"
+            WHERE g."userId" = $1 AND g.id = $2 AND NOT g."isDeleted"
+              AND n."agentNodeId" = $3
+              AND (n."executionStatus" IN ('COMPLETED', 'FAILED')
+                   OR (n."executionStatus" = 'TERMINATED'
+                       AND CAST(n.stats->'input_buffer'->>'consumed' AS BOOLEAN)
+                       AND CAST(n.stats->'input_buffer'->>'outputs_complete' AS BOOLEAN)))
+              AND n.stats->'input_buffer'->>'sequence' IS NOT NULL
+              AND n.stats->>'cleared_inputs' IS NULL
+        )
+        SELECT s.seq, s.consumed,
+               CASE WHEN NOT s.consumed THEN CAST(n."executionData" AS TEXT) END AS payload
+        FROM steps s JOIN {schema_prefix}"AgentNodeExecution" n ON n.id = s.id
+        WHERE s.seq >= COALESCE((SELECT MAX(seq) FROM steps WHERE consumed), 0)
+        ORDER BY s.seq
+        """,
+        user_id,
+        graph_exec_id,
+        node_id,
+    )
+    return (
+        rows[-1]["seq"] if rows else 0,
+        [loads(row["payload"]) for row in rows if not row["consumed"]],
+    )
 
 
 async def get_node_ids_by_node_exec_id(
@@ -2270,10 +2328,8 @@ class NodeExecutionEntry(BaseModel):
     # row after a restart or a review, has none, so its refund leaves the
     # counters alone. Also exclude=True.
     pre_flight_spend: Optional[SpendReceipt] = Field(default=None, exclude=True)
-    # The status a REVIEW/RUNNING row had when a resumed or redelivered run
-    # dispatched it again. Its first dispatch was already charged, so this
-    # one must not be (#15272), and the status says what is still billed:
-    # see `billing.redispatch_reconcile_baseline`. Also exclude=True.
+    # The status before redispatch determines resume order. Only REVIEW and
+    # RUNNING retain a charge (see billing.redispatch_reconcile_baseline).
     redispatched_from: Optional[ExecutionStatus] = Field(default=None, exclude=True)
     # When the node was queued and by what: ``graph_start`` for a node queued
     # before this executor picked the run up (an entry node, or one left
