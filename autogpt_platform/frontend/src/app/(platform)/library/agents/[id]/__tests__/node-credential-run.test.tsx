@@ -1184,7 +1184,7 @@ test.each([
       name: "Settings → Integrations",
     });
     expect(link.getAttribute("href")).toBe("/settings/integrations");
-    expect(screen.getByText(/Openai or Anthropic/)).toBeDefined();
+    expect(screen.getByText(/OpenAI or Anthropic/)).toBeDefined();
     const provider = screen.getByRole("combobox", { name: "Provider" });
     await userEvent.click(provider);
     await userEvent.click(

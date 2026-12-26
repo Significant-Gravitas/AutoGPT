@@ -757,7 +757,7 @@ test("a builder field open to several providers, with no key to pick, says where
     name: "Settings → Integrations",
   });
   expect(link.getAttribute("href")).toBe("/settings/integrations");
-  expect(screen.getByText(/Openai or Anthropic/)).toBeDefined();
+  expect(screen.getByText(/OpenAI or Anthropic/)).toBeDefined();
 });
 
 // An Exa Websets step refuses the platform's key, and the saved workflow's

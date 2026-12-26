@@ -57,12 +57,7 @@ export function RunCredentialField({
   );
   const options = providers.map((value) => ({
     value,
-    label:
-      value === "openai"
-        ? "OpenAI"
-        : value === "codex"
-          ? "OpenAI Codex"
-          : toDisplayName(value),
+    label: toDisplayName(value, { distinct: true }),
   }));
   if (onRestoreStepKeys) {
     options.unshift({ value: "__step_keys__", label: "Use saved step keys" });

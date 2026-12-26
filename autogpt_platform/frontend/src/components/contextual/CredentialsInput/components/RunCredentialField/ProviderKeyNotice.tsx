@@ -41,7 +41,13 @@ export function ProviderKeyNotice({ providers, isOptional }: Props) {
       <Alert variant="warning">
         <AlertDescription>
           <Text variant="body">
-            Add a key for {providerList.format(providers.map(toDisplayName))} in{" "}
+            Add a key for{" "}
+            {providerList.format(
+              providers.map((provider) =>
+                toDisplayName(provider, { distinct: true }),
+              ),
+            )}{" "}
+            in{" "}
             <Link href="/settings/integrations" variant="secondary">
               Settings → Integrations
             </Link>
