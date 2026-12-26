@@ -1,9 +1,10 @@
 import asyncio
 import itertools
+import json
 import logging
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
-from typing import Literal, LiteralString, Optional, cast
+from typing import Any, Literal, LiteralString, NoReturn, Optional, cast
 
 import fastapi
 import prisma.enums
@@ -11,6 +12,7 @@ import prisma.errors
 import prisma.models
 import prisma.types
 import pydantic
+import sentry_sdk
 from prisma.enums import GrantCapability
 from starlette.datastructures import Headers
 
@@ -72,8 +74,7 @@ from backend.util.exceptions import (
     NotAuthorizedError,
     NotFoundError,
 )
-from backend.util.json import SafeJson
-from backend.util.json import dumps as json_dumps
+from backend.util.json import SafeJson, sanitize_json
 from backend.util.models import Pagination
 from backend.util.product_analytics import track_listing_added_to_library
 from backend.util.settings import Config
@@ -111,6 +112,7 @@ integration_creds_manager = IntegrationCredentialsManager()
 # inputs a preset holds is bounded by the read cap instead
 # (`check_preset_input_count`), so a stored preset always comes back whole.
 MAX_PRESET_INPUT_BYTES = 256 * 1024
+MAX_PRESET_INPUT_VALUES = 5_000
 MAX_PRESETS_PER_PAGE = 100
 MAX_PRESET_NAME_LENGTH = MAX_LONG_NAME_LENGTH
 MAX_PRESET_DESCRIPTION_LENGTH = MAX_INSTRUCTIONS_LENGTH
@@ -4680,7 +4682,9 @@ async def _create_preset_locked(
         isActive=preset.is_active,
         webhookId=webhook_id,
         InputPresets={
-            "create": preset_input_rows({**preset.inputs, **preset.credentials}),
+            "create": preset_input_rows(
+                {**preset.inputs, **preset.credentials}, user_id=user_id
+            ),
         },
     )
     if preset_id is not None:
@@ -4885,13 +4889,8 @@ async def update_preset(
                 )
             update_data["InputPresets"] = {
                 "create": preset_input_rows(
-                    {
-                        **inputs,
-                        **{
-                            key: creds_meta.model_dump(exclude_none=True)
-                            for key, creds_meta in credentials.items()
-                        },
-                    }
+                    {**inputs, **stored_credential_inputs(credentials)},
+                    user_id=user_id,
                 ),
             }
             # Existing InputPresets must be deleted, in a separate query
@@ -4933,10 +4932,10 @@ def check_preset_text(name: Optional[str], description: Optional[str]) -> None:
 
 
 def preset_input_rows(
-    entries: Mapping[str, object],
+    entries: Mapping[str, object], *, user_id: str
 ) -> list[prisma.types.AgentNodeExecutionInputOutputCreateWithoutRelationsInput]:
     """One row per name, bounded here rather than at each caller."""
-    check_preset_inputs(entries)
+    check_preset_inputs(entries, user_id=user_id)
     return [
         prisma.types.AgentNodeExecutionInputOutputCreateWithoutRelationsInput(
             name=name, data=SafeJson(data)
@@ -4945,14 +4944,30 @@ def preset_input_rows(
     ]
 
 
-def check_preset_inputs(entries: Mapping[str, object]) -> None:
-    """Both bounds on what one preset's inputs may be: how many, and how big."""
+def check_preset_inputs(entries: Mapping[str, object], *, user_id: str) -> None:
+    """The bounds on what one preset's inputs may be: how many, how big, and how
+    many JSON values they hold."""
     check_preset_input_count(entries)
-    payload_bytes = len(json_dumps(entries).encode())
+    # Row by row, as stored: each value through `SafeJson`'s own `sanitize_json`,
+    # under the name as given, which sanitizing the mapping folds together.
+    stored = {name: sanitize_json(value) for name, value in entries.items()}
+    payload_bytes = len(
+        json.dumps(stored, ensure_ascii=False, separators=(",", ":")).encode()
+    )
     if payload_bytes > MAX_PRESET_INPUT_BYTES:
-        raise InvalidInputError(
-            f"A preset's inputs hold at most {MAX_PRESET_INPUT_BYTES} bytes, "
-            f"got {payload_bytes}"
+        _refuse_preset_inputs(
+            "bytes",
+            user_id=user_id,
+            measured=payload_bytes,
+            limit=MAX_PRESET_INPUT_BYTES,
+        )
+    values = _json_value_count(stored)
+    if values > MAX_PRESET_INPUT_VALUES:
+        _refuse_preset_inputs(
+            "values",
+            user_id=user_id,
+            measured=values,
+            limit=MAX_PRESET_INPUT_VALUES,
         )
 
 
@@ -4963,6 +4978,67 @@ def check_preset_input_count(entries: Mapping[str, object]) -> None:
             f"A preset takes at most {MAX_NODE_INPUT_OUTPUT_FETCH} inputs and "
             f"credentials together; got {len(entries)}"
         )
+
+
+def _json_value_count(data: object) -> int:
+    """How many values JSON data holds, containers included."""
+    count, pending = 0, [data]
+    while pending:
+        value = pending.pop()
+        count += 1
+        if isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return count
+
+
+def stored_credential_inputs(
+    credentials: Mapping[str, CredentialsMetaInput],
+) -> dict[str, object]:
+    """The shape an updated preset stores its credentials in, so a caller's
+    bound check counts what the write will hold rather than the model."""
+    return {
+        key: creds_meta.model_dump(exclude_none=True)
+        for key, creds_meta in credentials.items()
+    }
+
+
+def _refuse_preset_inputs(
+    unit: Literal["bytes", "values"], *, user_id: str, measured: int, limit: int
+) -> NoReturn:
+    """Log the hit before refusing it: Sentry's logging integration raises an
+    event at ERROR and above. The inputs are the user's, so only sizes go."""
+    with sentry_sdk.isolation_scope() as scope:
+        # A request-scoped integration has attached the request body to this
+        # event already, and `send_default_pii` does not gate it. Earlier log
+        # lines ride along as breadcrumbs, which are the request's too.
+        scope.clear_breadcrumbs()
+        scope.add_event_processor(_without_request_content)
+        scope.set_user({"id": user_id})
+        logger.error(
+            f"Refused a preset's inputs: over the {unit} bound",
+            extra={
+                "json_fields": {
+                    "user_id": user_id,
+                    "measured": measured,
+                    "limit": limit,
+                }
+            },
+        )
+    raise InvalidInputError(
+        f"A preset's inputs hold at most {limit:,} {unit}, got {measured:,}"
+    )
+
+
+def _without_request_content(event: Any, hint: Any) -> Any:
+    """Drop what a request-scoped integration put on the event, so a refusal
+    carries its sizes and the user's id alone. Runs after it, being added later."""
+    request = event.get("request")
+    if request:
+        for key in ("data", "query_string", "cookies"):
+            request.pop(key, None)
+    return event
 
 
 async def check_preset_count(user_id: str, tx: prisma.Prisma | None = None) -> None:

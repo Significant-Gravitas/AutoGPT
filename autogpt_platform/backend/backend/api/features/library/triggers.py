@@ -305,8 +305,10 @@ async def _setup_triggered_preset(
 
     # What create_preset stores, checked before any webhook is registered. `payload`
     # is not a row: delivery adds it to the trigger node's mask, counted below.
+    # Setup counts the credential models themselves, because create_preset stores
+    # them whole; an update counts stored_credential_inputs, the shape it writes.
     db.check_preset_text(name, description)
-    db.check_preset_inputs({**preset_inputs, **agent_credentials})
+    db.check_preset_inputs({**preset_inputs, **agent_credentials}, user_id=user_id)
     await db.check_preset_count(user_id)
 
     # Validate the preset's inputs the same way the executor will — regular
@@ -516,9 +518,12 @@ async def _update_triggered_preset(
             # The stored mask overrides preset.credentials at execution, so it
             # must carry the new credentials, not the ones the caller echoed back.
             stored_inputs = {**graph_inputs, mask_key: trigger_config_with_credentials}
-            # What update_preset stores; `payload` is the trigger node's, not a
-            # stored row — see setup_triggered_preset.
-            db.check_preset_inputs({**stored_inputs, **credentials})
+            # What update_preset stores, in the shape it stores it; `payload` is
+            # the trigger node's, not a stored row — see setup_triggered_preset.
+            db.check_preset_inputs(
+                {**stored_inputs, **db.stored_credential_inputs(credentials)},
+                user_id=user_id,
+            )
 
             if current.expert_id:
                 organization_id, team_id = await _resolve_private_expert_tenancy(

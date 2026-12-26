@@ -150,6 +150,13 @@ You can have up to 1,000 folders in your library, nested at most 32 levels deep.
 - **What you see:** `400` and "You can have at most 1,000 folders. Delete the ones you no longer need to make room." or "Folders cannot be nested more than 32 levels deep".
 - Not configurable.
 
+### Templates and triggers
+
+A template's or a trigger's saved inputs, its trigger settings included, hold at most 256 KiB, measured as JSON, and at most 5,000 values, where every JSON value counts as one: each list item, each object field, and the lists and objects themselves, the enclosing one included. Saving one past either is refused with `400`, with a message naming the limit.
+
+- **Counted per:** template or trigger.
+- Not configurable.
+
 ### Generated workflow images
 
 The Platform generates a picture for each workflow you add to your library, sub-workflows included, and for a marketplace listing when you ask it to. It generates up to 25 a day.

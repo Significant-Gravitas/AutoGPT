@@ -38,6 +38,11 @@ from backend.util.exceptions import (
 
 _USER = "test-user-triggers"
 _PATH = "backend.api.features.library.triggers"
+# Past the byte bound, and past the value bound, on a preset's inputs.
+_OVERSIZED_PAYLOADS = [
+    "x" * (db.MAX_PRESET_INPUT_BYTES + 1),
+    [[]] * db.MAX_PRESET_INPUT_VALUES,
+]
 _DELIVERY_VALIDATION_CASES = [
     pytest.param(True, False, id="valid-without-credentials"),
     pytest.param("yes", True, id="event-filter-not-boolean"),
@@ -1256,6 +1261,35 @@ async def test_an_update_filled_to_the_bound_is_stored():
 
 
 @pytest.mark.asyncio
+async def test_an_update_at_the_bound_counts_a_credential_as_stored():
+    """`update_preset` drops a credential's unset title at the write, so a
+    preflight counting the model refuses a payload whose stored form fits."""
+    credentials = {
+        "github": CredentialsMetaInput(id="c-1", provider="github", type="api_key")
+    }
+    inputs: dict = {"_node_input_mask_trigger": {"repo": "owner/repo"}}
+    # Eight values besides the filler's items: four containers (the measured
+    # list, the mask, the filler, the credential) and four of their values.
+    inputs["filler"] = [0] * (db.MAX_PRESET_INPUT_VALUES - 8)
+    stored = {**inputs, **db.stored_credential_inputs(credentials)}
+    # The premise, through the check rather than its own counter: the stored
+    # form sits on the bound, so the model's one extra value would refuse this.
+    db.check_preset_inputs(stored, user_id=_USER)
+    with pytest.raises(InvalidInputError, match="inputs hold at most"):
+        db.check_preset_inputs({**stored, "one_more": 0}, user_id=_USER)
+
+    with _update_patches(current=_preset(webhook_id="wh-old")) as m:
+        await update_triggered_preset(
+            user_id=_USER,
+            preset_id="preset-1",
+            inputs=inputs,
+            credentials=credentials,
+        )
+
+    m["update"].assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_an_update_with_an_oversized_name_registers_no_webhook():
     with _update_patches(current=_preset(webhook_id="wh-old")) as m:
         with pytest.raises(InvalidInputError, match="Preset name is too long"):
@@ -1288,27 +1322,31 @@ async def test_an_update_with_a_graph_input_read_as_a_trigger_config_is_refused(
 
 
 @pytest.mark.asyncio
-async def test_an_update_with_an_oversized_payload_registers_no_webhook():
+@pytest.mark.parametrize("payload", _OVERSIZED_PAYLOADS, ids=["bytes", "values"])
+async def test_an_update_with_an_oversized_payload_registers_no_webhook(
+    payload: object,
+):
     """A `payload` the caller sends is what is stored, so it is what is measured."""
     with _update_patches(current=_preset(webhook_id="wh-old")) as m:
         with pytest.raises(InvalidInputError, match="inputs hold at most"):
             await update_triggered_preset(
                 user_id=_USER,
                 preset_id="preset-1",
-                inputs={"payload": "x" * (db.MAX_PRESET_INPUT_BYTES + 1)},
+                inputs={"payload": payload},
                 credentials={},
             )
     m["setup"].assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_a_setup_with_an_oversized_payload_registers_no_webhook():
+@pytest.mark.parametrize("payload", _OVERSIZED_PAYLOADS, ids=["bytes", "values"])
+async def test_a_setup_with_an_oversized_payload_registers_no_webhook(
+    payload: object,
+):
     p_graph, p_creds, p_webhook, p_create, p_expert = _patches(graph=_graph())
     with p_graph, p_creds, p_expert, p_create, p_webhook as webhook_mock:
         with pytest.raises(InvalidInputError, match="inputs hold at most"):
-            await _setup(
-                trigger_config={"payload": "x" * (db.MAX_PRESET_INPUT_BYTES + 1)}
-            )
+            await _setup(trigger_config={"payload": payload})
     webhook_mock.assert_not_awaited()
 
 
