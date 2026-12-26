@@ -209,6 +209,9 @@ _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
     # reasoning its whole cap away.
     "mistralai/mistral-5-flash": "low",
     "mistralai/mistral-5-nano": "low",
+    # Reasoning is mandatory; OpenRouter lists [max, xhigh, high, medium, low]
+    # (listing read 2026-12-25).
+    "moonshotai/kimi-k3.2-flash": "low",
     # Reasoning is mandatory; ``minimal`` is the lowest effort each takes.
     "google/gemini-3.5-flash": "minimal",
     "google/gemini-3.5-flash-lite": "minimal",
