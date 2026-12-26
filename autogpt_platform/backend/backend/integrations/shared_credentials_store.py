@@ -122,7 +122,12 @@ class SharedCredentialsStore(IntegrationCredentialsStore):
         _refuse_change()
 
     async def _set_user_integration_creds(
-        self, user_id: str, credentials: list[Credentials]
+        self,
+        user_id: str,
+        credentials: list[Credentials],
+        *,
+        removed_id: str | None = None,
+        replaced_provider: str | None = None,
     ) -> None:
         _refuse_change()
 

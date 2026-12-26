@@ -151,10 +151,12 @@ async def resolve_swap_credential(
     used (``integration_creds.given_to_box``): one that yields no token (its refresh
     failed, it expired or was disconnected, it belongs to a team by now, the expert no
     longer has it) is not swapped in, and its token as last saved comes along in
-    ``scrub_only`` (``last_saved_tokens``).  If those can't be read, the answer has
+    ``scrub_only`` (``last_saved_tokens``).  If those can't be asked for, the answer has
     the values that work and says it is ``incomplete``.  It says so too if a single one
-    can't be read and no login works; beside one that works, that one is only logged.  When no login gives a token
-    either, it raises ``ProviderTokenUnavailable``.
+    can't be read and no login works; beside one that works, that one is only logged.
+
+    :class:`ProviderTokenUnavailable` when no login gives a token and either the last
+    saved ones can't be asked for, or one that failed just now has none.
     """
     entry = SUPPORTED_PROVIDERS.get(name)
     if entry is None or not _host_is_bound(host, _bound_hosts(entry)):
@@ -164,7 +166,7 @@ async def resolve_swap_credential(
     permitted = ceiling is None or name in ceiling
     sandbox_id = record.get("sandbox_id")
     granted = await granted_to_box(sandbox_id, name) if sandbox_id else set()
-    # With the grants: a backend that kept no list may have made some.
+    # A grant is always something to remove, whether or not it reached the list.
     given = granted | (await given_to_box(sandbox_id, name) if sandbox_id else set())
     kind, _, owner_id = str(record.get("owner") or "").partition(":")
     values: dict[str, str] = {}
