@@ -48,6 +48,7 @@ from backend.copilot.gate.effects import Resolved
 from backend.copilot.model import ChatSession, create_chat_session
 from backend.copilot.tools import helpers, run_agent, run_block
 from backend.copilot.tools.models import ErrorResponse
+from backend.data import execution as execution_db
 from backend.data import expert_spend
 from backend.data import graph as graph_db
 from backend.data import workspace as workspace_db
@@ -716,7 +717,10 @@ async def test_an_answer_isnt_used_up_while_these_chats_are_off(
     assert len(queue.entries) == 2
 
 
-@pytest.mark.parametrize("meanwhile", ["paused", "archived", "paused, yet it goes on"])
+@pytest.mark.parametrize(
+    "meanwhile",
+    ["paused", "archived", "paused, yet it goes on", "paused, and a write fails"],
+)
 async def test_a_run_refused_after_its_answer_ends_and_says_why(
     api: httpx.AsyncClient,
     scene: Scene,
@@ -755,6 +759,10 @@ async def test_a_run_refused_after_its_answer_ends_and_says_why(
         return stored
 
     monkeypatch.setattr(review_service, "get_graph_execution", then_goes_on)
+    if meanwhile == "paused, and a write fails":
+        # The steps' write, which comes after the run's.
+        broken = MagicMock(side_effect=RuntimeError("the database is away"))
+        monkeypatch.setattr(execution_db, "_get_update_status_data", broken)
 
     monkeypatch.setattr(
         review_service, "process_all_reviews_for_execution", then_stopped
@@ -764,11 +772,10 @@ async def test_a_run_refused_after_its_answer_ends_and_says_why(
     assert len(queue.entries) == 1
     step = await db.agentnodeexecution.find_unique_or_raise(where={"id": review})
     run = await _only_run(scene)
-    if meanwhile == "paused, yet it goes on":
-        assert (run.executionStatus, step.executionStatus) == (
-            running,
-            AgentExecutionStatus.REVIEW,
-        )
+    waits = AgentExecutionStatus.REVIEW
+    if meanwhile.startswith("paused, "):
+        now = running if meanwhile == "paused, yet it goes on" else waits
+        assert (run.executionStatus, step.executionStatus) == (now, waits)
         events.publish.assert_not_awaited()
         return
     ended = AgentExecutionStatus.TERMINATED
@@ -783,13 +790,15 @@ async def test_a_run_refused_after_its_answer_ends_and_says_why(
     assert (told.is_dry_run, told.stats.cost) == (True, 7)
 
 
-async def test_switched_off_during_the_answer_the_run_goes_on_once_back_on(
+async def test_a_run_refused_for_now_goes_on_later_and_once(
     api: httpx.AsyncClient,
     scene: Scene,
     queue: Queue,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A switch that can't be read is off as well, so it never ends a run."""
+    """These chats are off as it is answered, which a failed read says too: that ends no
+    run, even if they are on again a moment later. Nor does the regular check end one
+    while its expert is paused."""
     monkeypatch.setattr(review_service, "PICK_UPS_AT_ONCE", 10_000)
     chat = await _chat(scene, scene.member)
     await _run(scene, chat)
@@ -798,9 +807,12 @@ async def test_switched_off_during_the_answer_the_run_goes_on_once_back_on(
 
     async def then_off(**answer: Any) -> Any:
         saved = await save_answer(**answer)
-        monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
+        # Off for the resume alone: whoever asked elsewhere would hear a yes.
+        off = AsyncMock(return_value=False)
+        monkeypatch.setattr(scheduling, "team_expert_chats_enabled", off)
         return saved
 
+    is_on = scheduling.team_expert_chats_enabled
     monkeypatch.setattr(review_service, "process_all_reviews_for_execution", then_off)
     assert (await _answer(api, scene, review)).status_code == 200
     five_minutes_ago = datetime.now(timezone.utc) - timedelta(minutes=5)
@@ -814,11 +826,19 @@ async def test_switched_off_during_the_answer_the_run_goes_on_once_back_on(
         ]
 
     step = await db.agentnodeexecution.find_unique_or_raise(where={"id": review})
-    await review_service.resume_answered_runs()
-    assert (await _only_run(scene)).executionStatus == AgentExecutionStatus.REVIEW
-    assert len(ours()) == 1
 
-    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
+    async def still_waits() -> None:
+        await review_service.resume_answered_runs()
+        assert (await _only_run(scene)).executionStatus == AgentExecutionStatus.REVIEW
+        assert len(ours()) == 1
+
+    await still_waits()
+    monkeypatch.setattr(scheduling, "team_expert_chats_enabled", is_on)
+    headers = scene.headers(scene.admin)
+    assert (await api.post(scene.path("/pause"), headers=headers)).status_code == 200
+    await still_waits()
+
+    assert (await api.post(scene.path("/resume"), headers=headers)).status_code == 200
     await review_service.resume_answered_runs()
     await review_service.resume_answered_runs()
     assert len(ours()) == 2

@@ -142,6 +142,9 @@ _MADE_WITH: dict[str, Callable[[str], BaseException]] = {
     "ExpertRunPausedError": (
         lambda message: shared_errors.ExpertRunPausedError(message, "expert-1")
     ),
+    "TeamExpertsOffError": (
+        lambda message: shared_errors.TeamExpertsOffError(message, "expert-1")
+    ),
     "UnhealthyServiceError": lambda message: UnhealthyServiceError(message, log=False),
     "HTTPServerError": lambda message: HTTPServerError(500, message),
     "HTTPClientError": lambda message: HTTPClientError(400, message),

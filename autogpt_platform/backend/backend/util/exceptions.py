@@ -561,6 +561,12 @@ class ExpertRunPausedError(ValueError):
         return self.message
 
 
+class TeamExpertsOffError(ExpertRunPausedError):
+    """Refused only because chats with a team's expert are off for the person, or
+    whether they are couldn't be read: nothing to end a run for, which can go on once
+    they are on."""
+
+
 class ConflictError(Exception):
     """The request conflicts with the resource's current state (HTTP 409): a name
     already taken, or a lost race with a concurrent change, which a retry may win."""

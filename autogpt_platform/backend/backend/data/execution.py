@@ -1738,7 +1738,6 @@ async def update_graph_execution_stats(
     organization_id: str | None = None,
     team_id: str | None = None,
     human_in_the_loop_safe_mode: bool | None = None,
-    only_from: ExecutionStatus | None = None,
 ) -> GraphExecution | None:
     """Update a graph_exec's status and/or stats.
 
@@ -1760,8 +1759,7 @@ async def update_graph_execution_stats(
     speculative writes that will be reconciled separately).
 
     `human_in_the_loop_safe_mode` is what the run is first queued with
-    (`get_started_safe_mode`). With `only_from`, nothing is written unless the
-    run is still in that status.
+    (`get_started_safe_mode`).
     """
     if not await _write_graph_execution_stats(
         graph_exec_id,
@@ -1772,7 +1770,6 @@ async def update_graph_execution_stats(
         organization_id,
         team_id,
         human_in_the_loop_safe_mode,
-        only_from,
     ):
         return None
     graph_exec = await AgentGraphExecution.prisma().find_unique_or_raise(
@@ -1782,6 +1779,39 @@ async def update_graph_execution_stats(
         ),
     )
     return GraphExecution.from_db(graph_exec)
+
+
+async def end_waiting_run(run: GraphExecution, error: str) -> GraphExecution | None:
+    """End a run that waits for an answer, and its steps with it, or neither. Its other
+    stats stay. None, with nothing written, when it doesn't wait any more.
+
+    ⚠️ No `user_id` check: *run* must come from a read that made one."""
+    stats = run.stats_to_write()
+    stats.error = error
+    terminated = ExecutionStatus.TERMINATED
+    async with transaction() as tx:
+        ended = await AgentGraphExecution.prisma(tx).update_many(
+            where={"id": run.id, "executionStatus": ExecutionStatus.REVIEW},
+            data={
+                "executionStatus": terminated,
+                "endedAt": datetime.now(tz=timezone.utc),
+                "stats": SafeJson(stats.model_dump()),
+            },
+        )
+        if not ended:
+            return None
+        await AgentNodeExecution.prisma(tx).update_many(
+            where={
+                "agentGraphExecutionId": run.id,
+                "executionStatus": {"in": VALID_STATUS_TRANSITIONS[terminated]},
+            },
+            data=_get_update_status_data(terminated),
+        )
+    # As for every other run that ends (`_write_graph_execution_stats`).
+    await score_completed_run(run.id)
+    return await get_graph_execution(
+        user_id=run.user_id, execution_id=run.id, include_node_executions=False
+    )
 
 
 async def update_graph_execution_status(
@@ -1820,7 +1850,6 @@ async def _write_graph_execution_stats(
     organization_id: str | None = None,
     team_id: str | None = None,
     human_in_the_loop_safe_mode: bool | None = None,
-    only_from: ExecutionStatus | None = None,
 ) -> bool:
     if not (
         status or stats or update_tenancy or human_in_the_loop_safe_mode is not None
@@ -1873,8 +1902,6 @@ async def _write_graph_execution_stats(
                 f"Status {status} cannot be set via update for execution {graph_exec_id}. "
                 f"This status can only be set at creation or is not a valid target status."
             )
-    if only_from:
-        where_clause["executionStatus"] = only_from
 
     updated_count = await AgentGraphExecution.prisma().update_many(
         where=where_clause,

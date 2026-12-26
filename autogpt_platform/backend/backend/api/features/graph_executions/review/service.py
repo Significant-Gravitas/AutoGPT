@@ -15,7 +15,6 @@ from pydantic import BaseModel, Field
 
 from backend.api.features.chat.removed_chat import chat_removed_error
 from backend.api.features.experts.scheduling import refuse_while_team_expert_is_stopped
-from backend.api.features.orgs.rollout import team_expert_chats_enabled
 from backend.copilot.constants import parse_node_id_from_exec_id
 from backend.copilot.db import get_chat_session_metadata
 from backend.copilot.gate.chat_rules import set_answer_rules as set_chat_rules
@@ -33,11 +32,10 @@ from backend.data.execution import (
     ExecutionStatus,
     GraphExecution,
     GraphExecutionMeta,
+    end_waiting_run,
     get_graph_execution,
     get_graph_execution_meta,
     get_node_ids_by_node_exec_id,
-    update_graph_execution_stats,
-    update_node_execution_status_batch,
 )
 from backend.data.graph import get_graph_settings
 from backend.data.human_review import (
@@ -57,6 +55,7 @@ from backend.util.clients import get_async_execution_event_bus
 from backend.util.exceptions import (
     ExpertNotFoundError,
     ExpertRunPausedError,
+    TeamExpertsOffError,
     UserBannedError,
     UserPaywalledError,
 )
@@ -414,13 +413,16 @@ async def _resume(
     run_scope: tuple[Optional[str], Optional[str]],
     organization_id: Optional[str],
     team_id: Optional[str],
+    just_answered: bool = True,
 ) -> None:
     """Re-queue a run whose reviews are all answered; its paused steps re-run
     and find their answers.
 
     `run_scope` is the organization and team the run is stored in, whose
     library entry holds its settings; `organization_id`/`team_id` are the
-    caller's, which the resume checks against the run's.
+    caller's, which the resume checks against the run's. A run that is refused right
+    after its answer (*just_answered*) may end (`_end_refused_run`); the regular check
+    leaves it for its next round.
     """
     run_organization_id, run_team_id = run_scope
     try:
@@ -452,15 +454,17 @@ async def _resume(
             team_id=team_id,
         )
         logger.info(f"Resumed execution {graph_exec_id}")
+    except (TeamExpertsOffError, UserBannedError, UserPaywalledError) as e:
+        logger.info(f"Execution {graph_exec_id} can't be resumed now: {e}")
     except (ExpertNotFoundError, ExpertRunPausedError) as e:
         logger.info(f"Execution {graph_exec_id} can't be resumed now: {e}")
+        if not just_answered:
+            return
         try:
             await _end_refused_run(user_id, graph_exec_id, e)
         except Exception as error:
-            # The answer is saved, and the regular check tries again.
+            # The answer is saved, so the regular check has the run from here.
             logger.error(f"Failed to end execution {graph_exec_id}: {error}")
-    except (UserBannedError, UserPaywalledError) as e:
-        logger.info(f"Execution {graph_exec_id} can't be resumed now: {e}")
     except Exception as e:
         logger.error(f"Failed to resume execution {graph_exec_id}: {e}")
 
@@ -471,25 +475,18 @@ async def _end_refused_run(
     refusal: ExpertRunPausedError | ExpertNotFoundError,
 ) -> None:
     """End a run whose team's expert was paused or archived while the answer was being
-    saved: it would wait for good, saying nothing. Not for the switch of these chats:
-    a failed read of it is a no as well, and the regular check asks again."""
+    saved, and say why to the person who has just given it."""
     run = await get_graph_execution(
-        user_id=user_id, execution_id=graph_exec_id, include_node_executions=True
+        user_id=user_id, execution_id=graph_exec_id, include_node_executions=False
     )
     if run is None or run.expert_id is None or not await is_team_expert(run.expert_id):
-        return
-    if not await team_expert_chats_enabled(user_id):
         return
     why = (
         f"{refusal} Start the workflow again after that."
         if isinstance(refusal, ExpertRunPausedError)
         else "The expert it was for isn't available to you any more."
     )
-    if await _end_waiting_run(run, f"This run couldn't go on. {why}"):
-        await update_node_execution_status_batch(
-            [step.node_exec_id for step in run.node_executions],
-            ExecutionStatus.TERMINATED,
-        )
+    await _end_and_tell(run, f"This run couldn't go on. {why}")
 
 
 async def resume_answered_runs() -> None:
@@ -532,6 +529,7 @@ async def _pick_up(run_id: str) -> None:
             run_scope=(run.organization_id, run.team_id),
             organization_id=run.organization_id,
             team_id=run.team_id,
+            just_answered=False,
         )
 
 
@@ -544,29 +542,19 @@ async def _end_unfinished(run: AnsweredRun) -> None:
     if stored is None:
         return
     error = stored.stats and stored.stats.error
-    await _end_waiting_run(
+    await _end_and_tell(
         stored,
         error
         or "This run couldn't go on after its last answer. Start the workflow again.",
     )
 
 
-async def _end_waiting_run(run: GraphExecution, error: str) -> bool:
-    """End the run with *error* while it still waits, never one that has just gone on;
-    whether it did."""
-    stats = run.stats_to_write()
-    stats.error = error
-    ended = await update_graph_execution_stats(
-        graph_exec_id=run.id,
-        status=ExecutionStatus.TERMINATED,
-        stats=stats,
-        only_from=ExecutionStatus.REVIEW,
-    )
+async def _end_and_tell(run: GraphExecution, error: str) -> None:
+    ended = await end_waiting_run(run, error)
     if ended is None:
-        return False
+        return
     try:
         await get_async_execution_event_bus().publish(ended)
     except Exception:
         # The run has ended either way: an open list only learns of it later.
         logger.warning(f"Could not tell that run {run.id} ended", exc_info=True)
-    return True
