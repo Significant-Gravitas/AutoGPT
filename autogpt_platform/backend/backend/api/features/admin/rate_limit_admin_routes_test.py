@@ -299,6 +299,11 @@ def test_reset_user_usage_redis_failure(
 ) -> None:
     """Test that Redis failure on reset returns 500."""
     mocker.patch(
+        f"{_MOCK_MODULE}.get_user_email_by_id",
+        new_callable=AsyncMock,
+        return_value=_TARGET_EMAIL,
+    )
+    mocker.patch(
         f"{_MOCK_MODULE}.reset_user_usage",
         new_callable=AsyncMock,
         side_effect=Exception("Redis connection refused"),

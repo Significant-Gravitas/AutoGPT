@@ -1,7 +1,7 @@
 import logging
 import os
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import aiofiles
 import fastapi
@@ -232,7 +232,7 @@ async def upload_media(
                     raise store_exceptions.StorageUploadError(
                         "Failed to upload file to storage"
                     ) from e
-            return f"/api/orgs/{quote(safe_org_id, safe='')}/avatar/{quote(unique_filename, safe='')}"
+            return org_avatar_path(safe_org_id, unique_filename)
 
         if use_local_storage:
             file_bytes = await file.read()
@@ -291,6 +291,25 @@ def _image_type_from_signature(content: bytes) -> str | None:
     if content.startswith(b"RIFF") and content[8:12] == b"WEBP":
         return "image/webp"
     return None
+
+
+def org_avatar_path(org_id: str, filename: str) -> str:
+    """Where an organization's uploaded avatar is served, and what its row
+    keeps as its address. `is_org_avatar_path` recognizes only this."""
+    return (
+        f"/api/orgs/{quote(_safe_path_segment(org_id), safe='')}"
+        f"/avatar/{quote(_safe_path_segment(filename), safe='')}"
+    )
+
+
+def is_org_avatar_path(org_id: str, address: str) -> bool:
+    """Whether *address* is one `org_avatar_path` gives for *org_id*. A change
+    to that format has to keep recognizing the rows written before it."""
+    filename = unquote(address.rpartition("/")[2])
+    try:
+        return address == org_avatar_path(org_id, filename)
+    except ValueError:
+        return False
 
 
 def org_avatar_bucket(config: Config) -> str | None:

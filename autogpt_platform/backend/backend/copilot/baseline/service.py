@@ -232,6 +232,7 @@ from backend.copilot.transcript import (
     validate_transcript,
 )
 from backend.copilot.transcript_builder import TranscriptBuilder
+from backend.copilot.turn_ending import note_broke_off
 from backend.data.db_accessors import detached_context
 from backend.data.entitlement_limits import build_budget_ctx
 from backend.util import json as util_json
@@ -3011,6 +3012,8 @@ async def stream_chat_completion_baseline(
         )
 
     _stream_error = False  # Track whether an error occurred during streaming
+    # Until the reply is through: a failed, stopped or closed turn never gets there.
+    _broke_off = True
     state = _BaselineStreamState(
         model=active_model,
         routing_source=routing_source,
@@ -3445,6 +3448,7 @@ async def stream_chat_completion_baseline(
             for evt in fallback_events:
                 yield evt
             state.assistant_text += fallback_text
+        _broke_off = False
     except Exception as e:
         _stream_error = True
         out_of_credits = _is_platform_out_of_credits(
@@ -3646,6 +3650,8 @@ async def stream_chat_completion_baseline(
                 )
             )
         stamp_turn_trace_id(session.messages, turn_start)
+        if _broke_off:
+            note_broke_off(session.messages[turn_start:])
         try:
             await upsert_chat_session(session)
             final_checkpoint = turn_checkpoint(session.messages, turn_start)

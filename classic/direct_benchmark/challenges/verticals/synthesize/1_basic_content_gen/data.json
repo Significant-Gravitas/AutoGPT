@@ -9,14 +9,12 @@
     ],
     "eval_id": "895ae28a-4513-44ea-a872-0164771d1597",
     "ground": {
-        "answer": "Is the company mentioned in the output actively addressing or capitalizing on the challenges or trends listed?",
+        "answer": "The output connects a company to a challenge or trend that it is addressing or capitalizing on.",
         "eval": {
-            "scoring": "binary",
-            "template": "question",
-            "type": "llm"
+            "type": "python"
         },
         "files": [
-            "output.txt"
+            "test.py"
         ],
         "should_contain": [],
         "should_not_contain": []

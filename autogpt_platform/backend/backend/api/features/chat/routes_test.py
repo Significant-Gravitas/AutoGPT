@@ -5402,9 +5402,11 @@ def test_delete_local_session_only_cleans_up_after_deletion(
         chat_routes, "delete_chat_session", AsyncMock(return_value=deleted)
     )
 
+    machine = SimpleNamespace(connection_id="connection-1")
+
     async def presence_after_delete(*args, **kwargs):
         delete.assert_awaited_once()
-        return None
+        return machine
 
     presence = mocker.patch.object(
         chat_routes,
@@ -5423,12 +5425,59 @@ def test_delete_local_session_only_cleans_up_after_deletion(
     assert response.status_code == (204 if deleted else 404)
     manager.get_or_create_shim_for_session.assert_not_called()
     if deleted:
-        detach.assert_awaited_once_with(None, "sess-1")
+        detach.assert_awaited_once_with(machine, "sess-1")
         manager.close_existing_session.assert_awaited_once_with("sess-1")
     else:
         presence.assert_not_awaited()
         detach.assert_not_awaited()
         manager.close_existing_session.assert_not_awaited()
+
+
+def test_delete_session_detaches_and_closes_every_folder(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    session = _make_session_info()
+    session.metadata.execution_target = chat_routes.LocalExecutionTargetMetadata(
+        machine_id="machine-1",
+        directory_ref="directory-1",
+        allowed_root="/workspace",
+        root_fingerprint="a" * 64,
+        root_grant="grant-1",
+    )
+    session.metadata.local_folders = [
+        chat_routes.LocalFolderGrant(
+            folder_id=folder_id,
+            directory_ref=f"directory-{folder_id}",
+            allowed_root=f"/other-{folder_id}",
+            root_fingerprint="b" * 64,
+            root_grant=f"grant-{folder_id}",
+        )
+        for folder_id in ("f1", "f2")
+    ]
+    mocker.patch.object(
+        chat_routes, "get_chat_session_metadata", AsyncMock(return_value=session)
+    )
+    mocker.patch.object(
+        chat_routes, "delete_chat_session", AsyncMock(return_value=True)
+    )
+    machine = SimpleNamespace(connection_id="connection-1")
+    mocker.patch.object(
+        chat_routes, "get_machine_presence", AsyncMock(return_value=machine)
+    )
+    detach = mocker.patch.object(chat_routes, "detach_machine_session", AsyncMock())
+    manager = MagicMock()
+    manager.close_existing_session = AsyncMock()
+    mocker.patch.object(chat_routes, "get_shim_manager", return_value=manager)
+    mocker.patch.dict("os.environ", {"CHAT_USE_E2B_SANDBOX": "false"})
+
+    response = client.delete("/sessions/sess-1")
+
+    assert response.status_code == 204
+    expected = ["sess-1", "sess-1-f1", "sess-1-f2"]
+    assert [call.args[1] for call in detach.await_args_list] == expected
+    assert [
+        call.args[0] for call in manager.close_existing_session.await_args_list
+    ] == (expected)
 
 
 def _mock_validate_session(

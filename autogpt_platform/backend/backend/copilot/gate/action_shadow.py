@@ -220,9 +220,11 @@ def mode_verdict(
     by: Literal["rule", "mode", "supervisor"],
     reason_kind: ReasonKind,
     judgement: Judgement | None,
+    code: str | None = None,
 ) -> ModeVerdict:
     """One mode's ruling in the event's terms; ``judgement`` is the
-    supervisor's, read only when it decided."""
+    supervisor's, read only when it decided. ``code`` is that of a ruling that has
+    one of its own."""
     verdict: Literal["run", "ask"] = "run" if run else "ask"
     if by == "supervisor" and judgement is not None:
         return ModeVerdict(
@@ -232,7 +234,7 @@ def mode_verdict(
         )
     if by == "rule":
         return ModeVerdict(
-            verdict=verdict, decided_by="rule", reason_code=f"rule_{verdict}"
+            verdict=verdict, decided_by="rule", reason_code=code or f"rule_{verdict}"
         )
     code = "subject_ask" if reason_kind == "subject" else f"mode_{verdict}"
     return ModeVerdict(verdict=verdict, decided_by="policy", reason_code=code)

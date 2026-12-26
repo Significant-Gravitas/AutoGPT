@@ -15,10 +15,13 @@ from backend.api.features.chat.participants_test import Chat, _call
 from backend.copilot import db as chat_db
 from backend.copilot import participants_db
 from backend.copilot.constants import ANOTHER_PERSONS_COMPUTER
+from backend.copilot.local_executor import folders_to_name
 from backend.copilot.model import (
     ChatSessionMetadata,
     LocalExecutionTargetMetadata,
+    LocalFolderGrant,
     get_chat_session,
+    get_chat_session_metadata,
 )
 from backend.copilot.response_model import StreamError
 from backend.copilot.sdk import retry_scenarios_test as scenarios
@@ -34,6 +37,10 @@ pytestmark = pytest.mark.asyncio
 chat = participants_test.chat
 
 FOLDER = "/Users/alice/Projects"
+ADDED = "/Users/alice/Notes"
+# One the computer couldn't open lately, and one it refuses.
+AWAY = "/Users/alice/Backup"
+MOVED = "/Users/alice/Old"
 
 
 class _HasItsComputer(Exception):
@@ -60,7 +67,19 @@ async def on_her_computer(chat: Chat) -> str:
                 root_fingerprint="a" * 64,
                 root_grant="grant-1",
                 revision=1,
-            )
+            ),
+            local_folders=[
+                LocalFolderGrant(
+                    folder_id=f"f{n}",
+                    directory_ref=f"directory-{n}",
+                    allowed_root=root,
+                    root_fingerprint="b" * 64,
+                    root_grant=f"grant-f{n}",
+                )
+                for n, root in enumerate((ADDED, AWAY, MOVED), 1)
+            ],
+            last_folder_number=3,
+            folder_notice_roots=folders_to_name([ADDED], [AWAY], [MOVED]),
         ),
     )
     return session_id
@@ -101,15 +120,55 @@ async def test_other_people_cannot_be_added(
     assert mine.json()["is_multiplayer"] is False
 
 
-async def test_only_the_creator_sees_the_folder(chat: Chat, with_bob_in_it: str):
+async def test_only_the_creator_sees_the_folders(chat: Chat, with_bob_in_it: str):
     path = f"/sessions/{with_bob_in_it}"
     hers = await _call("GET", path, chat.alice)
     his = await _call("GET", path, chat.bob)
 
     assert (hers.status_code, his.status_code) == (200, 200)
-    assert hers.json()["metadata"]["execution_target"]["allowed_root"] == FOLDER
-    assert his.json()["metadata"]["execution_target"]["allowed_root"] == ""
-    assert FOLDER not in his.text
+    shown_to_her = hers.json()["metadata"]["execution_target"]
+    assert shown_to_her["allowed_root"] == FOLDER
+    assert [folder["allowed_root"] for folder in shown_to_her["folders"]] == [
+        FOLDER,
+        ADDED,
+        AWAY,
+        MOVED,
+    ]
+    shown_to_him = his.json()["metadata"]["execution_target"]
+    assert (shown_to_him["allowed_root"], shown_to_him["folders"]) == ("", [])
+    # Nor what was last said of them.
+    assert "/Users/alice" not in his.text and "folder_notice" not in his.text
+
+
+async def test_only_the_creator_adds_and_removes_folders(
+    chat: Chat, with_bob_in_it: str, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv("FORCE_FLAG_LOCAL_PC_EXECUTOR", "true")
+    folders = f"/sessions/{with_bob_in_it}/folders"
+    picked = {
+        "expected_connection_id": "connection-1",
+        "browse_id": "browse-1",
+        "directory_ref": "directory-9",
+    }
+
+    async def stored() -> list[str]:
+        session = await get_chat_session_metadata(with_bob_in_it)
+        assert session is not None
+        return [folder.allowed_root for folder in session.metadata.local_folders]
+
+    added = await _call("POST", folders, chat.bob, picked)
+    removed = await _call("DELETE", f"{folders}/f1", chat.bob)
+
+    assert (added.status_code, removed.status_code) == (404, 404)
+    assert "/Users/alice" not in added.text + removed.text
+    assert await stored() == [ADDED, AWAY, MOVED]
+
+    hers = await _call("DELETE", f"{folders}/f1", chat.alice)
+    assert hers.status_code == 200, hers.text
+    assert await stored() == [AWAY, MOVED]
+    # Hers gets as far as her computer, which isn't connected here.
+    hers = await _call("POST", folders, chat.alice, picked)
+    assert (hers.status_code, "isn't connected" in hers.text) == (409, True)
 
 
 @pytest.mark.parametrize("path", ["stream", "messages/pending"])

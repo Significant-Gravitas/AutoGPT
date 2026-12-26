@@ -747,6 +747,46 @@ async def update_chat_session_autopilot_mode(
     return result > 0
 
 
+async def update_chat_session_local_folders(
+    session_id: str,
+    user_id: str,
+    folders: list[dict[str, Any]],
+    last_folder_number: int,
+) -> bool:
+    """Replace only the folders-after-the-first key and the folder-number
+    high-water mark of stored metadata, scoped to the owner."""
+    result = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "COALESCE(\"metadata\", '{{}}'::jsonb) || "
+        "jsonb_build_object('local_folders', $3::jsonb, "
+        "'last_folder_number', $4::int), "
+        '"updatedAt" = NOW() '
+        'WHERE "id" = $1 AND "userId" = $2',
+        session_id,
+        user_id,
+        dumps(folders),
+        last_folder_number,
+    )
+    return result > 0
+
+
+async def update_chat_session_folder_notice_roots(
+    session_id: str, user_id: str, roots: list[str]
+) -> bool:
+    """Remember the extra-folder roots last named in a folder-update notice."""
+    result = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "COALESCE(\"metadata\", '{{}}'::jsonb) || "
+        "jsonb_build_object('folder_notice_roots', $3::jsonb), "
+        '"updatedAt" = NOW() '
+        'WHERE "id" = $1 AND "userId" = $2',
+        session_id,
+        user_id,
+        dumps(roots),
+    )
+    return result > 0
+
+
 # The stored stage's place in ``INTERVIEW_STAGES``: 0 for none yet, and past
 # the end for a value this code does not know, which it then never moves. Built
 # from our own constants, never from input.
@@ -2071,6 +2111,7 @@ async def update_chat_message_stamps(
     llm_auth_provider: str | None = None,
     llm_credential_id: str | None = None,
     trace_id: str | None = None,
+    add_metadata: dict[str, Any] | None = None,
 ) -> bool:
     """Back-fill the execution stamps on an already-persisted message row.
 
@@ -2079,10 +2120,11 @@ async def update_chat_message_stamps(
     analytics columns survive in the DB. Same mechanism and authorization
     reasoning as ``update_chat_message_tool_calls``.
 
-    The route and the trace are written only when known. Passing None for
-    the route would blank a row that a previous stamp already got right,
+    The route and the trace are written only when known. Passing None for the
+    route would blank a row that a previous stamp already got right,
     which is precisely the rewriting of history per-turn segments exist to
-    prevent.
+    prevent. *add_metadata* is merged into the row's metadata, which others
+    write to as well.
     """
     data: ChatMessageUpdateInput = {
         "model": model,
@@ -2094,6 +2136,15 @@ async def update_chat_message_stamps(
         data["llmCredentialId"] = llm_credential_id
     if trace_id is not None:
         data["traceId"] = trace_id
+    if add_metadata:
+        await db.execute_raw_with_schema(
+            'UPDATE {schema_prefix}"ChatMessage" SET "metadata" = '
+            "COALESCE(\"metadata\", '{{}}'::jsonb) || $3::jsonb "
+            'WHERE "sessionId" = $1 AND "sequence" = $2',
+            session_id,
+            sequence,
+            dumps(add_metadata),
+        )
     result = await PrismaChatMessage.prisma().update(
         where={"sessionId_sequence": {"sessionId": session_id, "sequence": sequence}},
         data=data,

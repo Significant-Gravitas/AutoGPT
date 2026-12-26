@@ -148,6 +148,36 @@ class LocalExecutionTargetMetadata(BaseModel):
     revision: int = Field(default=1, ge=1)
 
 
+# The first folder of a Local PC chat, and the most folders a chat holds: the
+# computer runs a few chats at once, and each folder is one of its sessions.
+PRIMARY_FOLDER_ID = "f0"
+MAX_LOCAL_FOLDERS = 4
+
+
+class LocalFolderGrant(BaseModel):
+    """A folder added to a Local PC conversation after its first one.
+
+    Each folder is its own session on the computer, with its own signed grant,
+    so one folder's grant can never reach another folder. The first folder
+    stays in ``execution_target``; its id is always ``f0`` and it is never
+    stored here.
+    """
+
+    folder_id: str = Field(pattern=r"^f[1-9][0-9]{0,2}$")
+    directory_ref: str = Field(min_length=1, max_length=256)
+    allowed_root: str = Field(min_length=1, max_length=32_767)
+    root_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    root_grant: str = Field(min_length=1, max_length=131_072)
+    revision: int = Field(default=1, ge=1)
+
+
+class PublicLocalFolder(BaseModel):
+    """What a client sees of a folder: never the grant."""
+
+    folder_id: str
+    allowed_root: str
+
+
 ExecutionTargetMetadata = Annotated[
     CloudExecutionTargetMetadata | LocalExecutionTargetMetadata,
     Field(discriminator="kind"),
@@ -161,9 +191,11 @@ class PublicCloudExecutionTargetMetadata(BaseModel):
 class PublicLocalExecutionTargetMetadata(BaseModel):
     kind: Literal["local"]
     machine_id: str
-    # Empty for anyone but the chat's creator, whose folder it is.
+    # The first folder. Empty for anyone but the chat's creator, whose it is.
     allowed_root: str
     revision: int
+    # Every folder of the chat, the first one first. None for anyone else.
+    folders: list[PublicLocalFolder] = Field(default_factory=list)
 
 
 PublicExecutionTargetMetadata = Annotated[
@@ -206,6 +238,19 @@ class ChatSessionMetadata(BaseModel):
     execution_target: ExecutionTargetMetadata = Field(
         default_factory=CloudExecutionTargetMetadata
     )
+    # The folders added after the first, on a Local PC chat. Unlike the target
+    # this changes during the chat (a folder is added or removed), so it is
+    # written on its own key and never round-tripped from a turn's copy. Empty
+    # for a chat with one folder.
+    local_folders: list[LocalFolderGrant] = Field(default_factory=list)
+    # The highest folder number ever handed out in this chat. A removed
+    # folder's id stays retired, so a stale remove from another tab can never
+    # hit a newer folder that took the same id. Written with ``local_folders``.
+    last_folder_number: int = 0
+    # The folders after the first as the model was last told of them, by the
+    # first message's ``<env_context>`` or a ``<folder_update>`` notice since
+    # (``local_executor.folders_to_name``). None until it has been told of any.
+    folder_notice_roots: list[str] | None = None
 
     # Builder-panel binding: when set, the session is locked to the given
     # graph.  ``edit_agent`` / ``run_agent`` default their ``agent_id`` to
@@ -307,6 +352,22 @@ def child_session_origin(parent: ChatSessionMetadata) -> ChatSessionOrigin:
     return parent.origin or "automation"
 
 
+def _public_folders(
+    metadata: ChatSessionMetadata, target: LocalExecutionTargetMetadata
+) -> list[PublicLocalFolder]:
+    return [
+        PublicLocalFolder(
+            folder_id=PRIMARY_FOLDER_ID, allowed_root=target.allowed_root
+        ),
+        *(
+            PublicLocalFolder(
+                folder_id=folder.folder_id, allowed_root=folder.allowed_root
+            )
+            for folder in metadata.local_folders
+        ),
+    ]
+
+
 class PublicChatSessionMetadata(BaseModel):
     """Browser-safe projection of session metadata.
 
@@ -353,6 +414,7 @@ class PublicChatSessionMetadata(BaseModel):
                 machine_id=target.machine_id,
                 allowed_root=target.allowed_root if for_creator else "",
                 revision=target.revision,
+                folders=_public_folders(metadata, target) if for_creator else [],
             )
         else:
             public_target = PublicCloudExecutionTargetMetadata(kind="cloud")
@@ -456,10 +518,15 @@ class ChatMessage(BaseModel):
     trace_id: str | None = Field(default=None, exclude=True)
 
     stamps_pending_save: bool = Field(default=False, exclude=True)
-    """True when model/routing_source were stamped after this row was already
+    """True when model/routing_source, or a note in its metadata
+    (``turn_ending``), were stamped after this row was already
     persisted (mid-turn flush assigned its sequence before end-of-turn
     stamping ran). The save path back-fills flagged rows — same mechanism
     as ``tool_calls_pending_save`` below."""
+
+    metadata_to_add: dict[str, Any] | None = Field(default=None, exclude=True)
+    """Keys that go into the saved row's metadata with the stamps. Only they are sent:
+    the row's own can have changed since it was loaded."""
 
     tool_calls_pending_save: bool = Field(default=False, exclude=True)
     """True when ``tool_calls`` mutated after this row was already persisted.
@@ -1192,8 +1259,50 @@ async def get_chat_session(
         logger.info(f"Cached session {session_id} from database")
     except Exception as e:
         logger.warning(f"Failed to cache session {session_id}: {e}")
+    else:
+        session = await _settle_folders_after_cache_fill(session)
 
     return session
+
+
+async def _settle_folders_after_cache_fill(session: ChatSession) -> ChatSession:
+    """Make a cache fill from the database agree with a folder change that
+    overlapped it.
+
+    This read takes no session lock, so a folder change can commit between the
+    database read and the cache write. That change refreshes the cache only
+    when an entry exists, so it would have skipped the cache and left this
+    older list in it. The list is read again after the write: the change
+    commits to the database before it looks at the cache, so if it missed the
+    entry, the new list is already readable here. A list that differs is taken
+    and the cache entry is dropped for the next read to fill. Only a Local PC
+    chat has folders, so no other is read twice.
+    """
+    if session.metadata.execution_target.kind != "local":
+        return session
+    try:
+        stored = await chat_db().get_chat_session_metadata(session.session_id)
+    except Exception as e:
+        logger.warning(
+            f"Could not re-check folders after caching session {session.session_id}: {e}"
+        )
+        return session
+    if stored is None or (
+        stored.metadata.local_folders == session.metadata.local_folders
+        and stored.metadata.last_folder_number == session.metadata.last_folder_number
+    ):
+        return session
+    await invalidate_session_cache(session.session_id)
+    return session.model_copy(
+        update={
+            "metadata": session.metadata.model_copy(
+                update={
+                    "local_folders": stored.metadata.local_folders,
+                    "last_folder_number": stored.metadata.last_folder_number,
+                }
+            )
+        }
+    )
 
 
 async def get_chat_session_metadata(
@@ -1248,8 +1357,7 @@ async def may_read_chat(
         ):
             return True
     logger.warning(
-        f"Session {session.session_id} user id mismatch: "
-        f"{session.user_id} != {user_id}"
+        f"Session {session.session_id} user id mismatch: {session.user_id} != {user_id}"
     )
     return False
 
@@ -1432,6 +1540,8 @@ async def upsert_chat_session(
                     "llm_auth_provider": cached_meta.llm_auth_provider,
                     "llm_credential_id": cached_meta.llm_credential_id,
                     "autopilot_mode": cached_meta.autopilot_mode,
+                    "local_folders": cached_meta.local_folders,
+                    "last_folder_number": cached_meta.last_folder_number,
                     "autopilot_mode_before": cached_meta.autopilot_mode_before,
                     "onboarding_interview_stage": (
                         cached_meta.onboarding_interview_stage
@@ -1673,6 +1783,7 @@ async def _save_session_to_db(
                 llm_auth_provider=msg.llm_auth_provider,
                 llm_credential_id=msg.llm_credential_id,
                 trace_id=msg.trace_id,
+                add_metadata=msg.metadata_to_add,
             )
         except LiveResourceAccessRevoked:
             # Checked in its own call (`SCOPED_WRITES`), as the rows were.
@@ -1689,6 +1800,7 @@ async def _save_session_to_db(
             return
         if updated:
             msg.stamps_pending_save = False
+            msg.metadata_to_add = None
 
     async def _backfill(msg: ChatMessage) -> None:
         assert msg.sequence is not None  # narrowed by the filter above
@@ -2769,6 +2881,132 @@ async def _write_autopilot_mode(
     return True
 
 
+async def reserve_session_folder_id(
+    session_id: str,
+    user_id: str,
+    pick: Callable[["ChatSessionMetadata"], str],
+) -> str | None:
+    """Hand out the id *pick* chooses for a folder about to be added, or None
+    if the chat is not this user's.
+
+    Taken under the session lock and written down before the computer is asked
+    for anything, so two tabs adding at once never share an id: each id is one
+    session on the computer, and undoing one add there must not end the
+    other's. An add that then fails leaves its id unused."""
+    async with _get_session_lock(session_id) as lock_acquired:
+        if not lock_acquired:
+            raise RedisError(
+                f"Could not serialize folder update for session {session_id}"
+            )
+        stored = await chat_db().get_chat_session_metadata(session_id)
+        if stored is None or stored.user_id != user_id:
+            return None
+        folder_id = pick(stored.metadata)
+        written = await _write_session_folders(
+            session_id,
+            user_id,
+            stored.metadata.local_folders,
+            max(stored.metadata.last_folder_number, int(folder_id[1:])),
+        )
+        return folder_id if written else None
+
+
+async def update_session_local_folders(
+    session_id: str,
+    user_id: str,
+    change: Callable[[list[LocalFolderGrant]], list[LocalFolderGrant]],
+) -> list[LocalFolderGrant] | None:
+    """Change a Local PC chat's folders after the first, and return the list
+    that was stored, or None if the chat is not this user's.
+
+    *change* gets the stored list and returns the new one, and runs under the
+    session lock with the write, so two folders added at once never overwrite
+    each other. Written through the cache as the approval mode is, so a turn
+    that finishes later cannot put the old list back.
+    """
+    async with _get_session_lock(session_id) as lock_acquired:
+        if not lock_acquired:
+            raise RedisError(
+                f"Could not serialize folder update for session {session_id}"
+            )
+        stored = await chat_db().get_chat_session_metadata(session_id)
+        if stored is None or stored.user_id != user_id:
+            return None
+        folders = change(list(stored.metadata.local_folders))
+        last_number = max(
+            [
+                stored.metadata.last_folder_number,
+                *(int(f.folder_id[1:]) for f in stored.metadata.local_folders),
+                *(int(f.folder_id[1:]) for f in folders),
+            ]
+        )
+        written = await _write_session_folders(
+            session_id, user_id, folders, last_number
+        )
+        return folders if written else None
+
+
+async def _write_session_folders(
+    session_id: str,
+    user_id: str,
+    folders: list[LocalFolderGrant],
+    last_number: int,
+) -> bool:
+    """Store the folders and the highest number handed out, in the database
+    and the cached chat, under the session lock its caller holds."""
+    updated = await chat_db().update_chat_session_local_folders(
+        session_id,
+        user_id,
+        [folder.model_dump() for folder in folders],
+        last_number,
+    )
+    if not updated:
+        return False
+
+    try:
+        cached = await _get_session_from_cache(session_id)
+        if cached:
+            cached.metadata.local_folders = folders
+            cached.metadata.last_folder_number = last_number
+            await cache_chat_session(cached)
+    except Exception as e:
+        logger.warning(
+            f"Cache folder update failed for session {session_id}; "
+            f"evicting so the next read takes the database's list: {e}"
+        )
+        await invalidate_session_cache(session_id)
+    return True
+
+
+async def record_folder_notice_roots(
+    session_id: str, user_id: str, roots: list[str]
+) -> None:
+    """Store the extra-folder roots a folder-update notice just named.
+
+    The cache write holds the session lock, so a folder change that lands
+    while the notice is recorded cannot be overwritten by this stale copy.
+    """
+    async with _get_session_lock(session_id) as lock_acquired:
+        if not lock_acquired:
+            await invalidate_session_cache(session_id)
+            raise RedisError(
+                f"Could not serialize folder-notice update for session {session_id}"
+            )
+        await chat_db().update_chat_session_folder_notice_roots(
+            session_id, user_id, roots
+        )
+        try:
+            cached = await _get_session_from_cache(session_id)
+            if cached:
+                cached.metadata.folder_notice_roots = list(roots)
+                await cache_chat_session(cached)
+        except Exception as e:
+            logger.warning(
+                f"Cache folder-notice update failed for session {session_id}: {e}"
+            )
+            await invalidate_session_cache(session_id)
+
+
 async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | None:
     """``session`` with the database's approval mode and interview stage,
     ending and first task, the metadata written outside a turn's own copy, or
@@ -2784,6 +3022,9 @@ async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | N
         return session
     update = {
         "autopilot_mode": stored.metadata.autopilot_mode,
+        "local_folders": stored.metadata.local_folders,
+        "last_folder_number": stored.metadata.last_folder_number,
+        "folder_notice_roots": stored.metadata.folder_notice_roots,
         "autopilot_mode_before": stored.metadata.autopilot_mode_before,
         "onboarding_interview_stage": stored.metadata.onboarding_interview_stage,
         "onboarding_interview_ending": stored.metadata.onboarding_interview_ending,

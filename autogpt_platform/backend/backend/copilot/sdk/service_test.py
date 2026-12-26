@@ -371,7 +371,7 @@ class TestExecutorSetup:
             )
 
         assert result is None
-        detach.assert_awaited_once_with(presence, "session-1")
+        detach.assert_awaited_once_with(presence, "session-1", timeout=5.0)
 
     @pytest.mark.asyncio
     async def test_a_setup_that_fails_before_restoring_detaches_nothing(self):
