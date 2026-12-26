@@ -3,6 +3,7 @@ import types
 from typing import Any, Type, TypeVar, Union, cast, get_args, get_origin, overload
 
 from prisma import Json as PrismaJson
+from pydantic import BaseModel
 
 # How many values a JSON text from outside may hold before it is parsed.
 MAX_JSON_VALUES = 500_000
@@ -347,6 +348,11 @@ def _value_satisfies_type(value: Any, target: Any) -> bool:
             return all(_value_satisfies_type(v, t) for v, t in zip(value, args))
         # Unhandled generic origin — fall through to convert()
         return False
+
+    # A model's value arrives as its dict, which pydantic validates when the block's
+    # input is built; converting it would turn `int | str | Model` into an int.
+    if isinstance(target, type) and issubclass(target, BaseModel):
+        return isinstance(value, (dict, target))
 
     # Simple type (e.g. str, int)
     if isinstance(target, type):

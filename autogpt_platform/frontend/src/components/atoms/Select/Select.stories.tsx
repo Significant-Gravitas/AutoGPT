@@ -344,3 +344,35 @@ function renderAllVariants() {
     </div>
   );
 }
+
+export const LongValue: Story = {
+  args: {
+    id: "select-long-value",
+    label: "Format",
+    hideLabel: true,
+    size: "small",
+    value: "docx",
+    options: [
+      {
+        value: "docx",
+        label:
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      },
+      { value: "pdf", label: "application/pdf" },
+    ],
+  },
+  decorators: [
+    (Story) => (
+      <div className="w-60">
+        <Story />
+      </div>
+    ),
+  ],
+  parameters: {
+    docs: {
+      description: {
+        story: "A value longer than the trigger ends in an ellipsis.",
+      },
+    },
+  },
+};
