@@ -42,6 +42,8 @@ export function useWizardProgress({
   const layout = JSON.stringify(steps);
   const reloadLatest = useRef(false);
   const accountChanged = useRef(false);
+  // The shown progress is this device's copy because the server read failed.
+  const loadedOffline = useRef(false);
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState({
     userID,
@@ -190,10 +192,13 @@ export function useWizardProgress({
           };
         },
         onError(error) {
-          if (isCurrent()) setStatus((state) => ({ ...state, error }));
+          if (!isCurrent()) return;
+          loadedOffline.current = false;
+          setStatus((state) => ({ ...state, error }));
         },
       });
       saver.current = controller;
+      loadedOffline.current = offline;
       const currentStep = resumeStep({
         progress,
         steps,
@@ -251,7 +256,9 @@ export function useWizardProgress({
       window.location.reload();
       return;
     }
-    if (status.loadError) {
+    // Re-reading remounts the step, so a busy one (a recording) keeps its state.
+    const busy = useOnboardingWizardStore.getState().isStepBusy;
+    if (status.loadError || (loadedOffline.current && !busy)) {
       reloadLatest.current = status.conflict;
       setAttempt((value) => value + 1);
     } else void saver.current?.flush().catch(() => undefined);

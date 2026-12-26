@@ -209,6 +209,36 @@ it("keeps a clean offline cache clean and saves subsequent edits", async () => {
   expect(patchState).toHaveBeenCalledOnce();
 });
 
+it("re-reads the server when retry is pressed on a device-copy restore", async () => {
+  writeLocalProgress("u1", makeProgress(), false, 4);
+  getState.mockRejectedValueOnce(new Error("Offline"));
+  getState.mockResolvedValue(
+    response(makeProgress({ role: "Other device" }), 5),
+  );
+  const { result } = mountWizard();
+  await settle();
+  expect(result.current.error).toMatch(/available on this device/i);
+  act(() => result.current.retry());
+  await settle();
+  expect(result.current.isReady).toBe(true);
+  expect(result.current.error).toBeNull();
+  expect(useOnboardingWizardStore.getState().role).toBe("Other device");
+  expect(patchState).not.toHaveBeenCalled();
+});
+
+it("keeps a busy step mounted when retry is pressed on a device-copy restore", async () => {
+  writeLocalProgress("u1", makeProgress(), false, 4);
+  getState.mockRejectedValueOnce(new Error("Offline"));
+  const { result } = mountWizard();
+  await settle();
+  act(() => useOnboardingWizardStore.getState().setStepBusy(true));
+  act(() => result.current.retry());
+  await settle();
+  expect(result.current.isReady).toBe(true);
+  expect(useOnboardingWizardStore.getState().isStepBusy).toBe(true);
+  expect(getState).toHaveBeenCalledOnce();
+});
+
 it("persists a requested-step correction", async () => {
   params = new URLSearchParams("step=role");
   getState.mockResolvedValue(
