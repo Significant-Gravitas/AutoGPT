@@ -23,7 +23,10 @@ from backend.data import execution as execution_db
 from backend.data import graph as graph_db
 from backend.data.db import prisma
 from backend.data.execution import GraphExecutionEntry
-from backend.data.human_review import get_or_create_human_review
+from backend.data.human_review import (
+    get_answered_runs_not_resumed,
+    get_or_create_human_review,
+)
 from backend.data.org_credit import OrgCreditModel
 from backend.executor import utils as execution_utils
 from backend.util.exceptions import NotFoundError
@@ -311,6 +314,32 @@ async def test_the_check_leaves_other_runs_alone(
 
     assert not queue.of(run)
     assert await _status(run) == AgentExecutionStatus.REVIEW
+
+
+async def test_with_more_runs_than_fit_each_gets_its_turn(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    queue: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One that is refused every time doesn't hold up another."""
+    # A time of their own keeps the runs of other tests out.
+    ago, around = timedelta(days=3), timedelta(minutes=1)
+    runs = [await _start(api, scene, queue) for _ in range(2)]
+    for run in runs:
+        await _answered_in_vain(api, scene, run, monkeypatch)
+        await _answered_before(run, ago)
+
+    picked: set[str] = set()
+    for _ in range(100):
+        [one] = await get_answered_runs_not_resumed(
+            answered_for=ago - around, answered_within=ago + around, limit=1
+        )
+        picked.add(one.id)
+        if len(picked) == 2:
+            break
+
+    assert picked == {run.graph_exec_id for run in runs}
 
 
 @pytest.mark.parametrize("stop", ["fails halfway", "is done meanwhile"])

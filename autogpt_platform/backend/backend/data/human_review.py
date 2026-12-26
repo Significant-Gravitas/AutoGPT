@@ -517,6 +517,9 @@ async def get_answered_runs_not_resumed(
     and an answer there hasn't been used. Not one somebody was stopping, whose
     reviews `cancel_pending_reviews_for_execution` closed.
 
+    In random order: with more than *limit*, those refused each time would otherwise
+    keep the others from their turn.
+
     ⚠️ **No `user_id` check**: for the regular check of all runs only."""
     rows = await query_raw_with_schema(
         """
@@ -546,7 +549,7 @@ async def get_answered_runs_not_resumed(
           AND review.answered_at BETWEEN
               (now() AT TIME ZONE 'UTC') - make_interval(secs => $2)
               AND (now() AT TIME ZONE 'UTC') - make_interval(secs => $3)
-        ORDER BY review.answered_at DESC
+        ORDER BY random()
         LIMIT $4
         """,
         RUN_WAS_STOPPED,
