@@ -696,6 +696,15 @@ class ExpertModeUpdate(BaseModel):
     autopilot_mode: AutopilotMode | None
 
 
+class ExpertScheduleResume(BaseModel):
+    """Resume the paused schedule the owner was shown.
+
+    ``fingerprint`` is the schedule's ``fingerprint`` from the listing. A
+    schedule edited or replaced since then no longer matches it."""
+
+    fingerprint: str
+
+
 class ExpertAvatarUpdate(BaseModel):
     """Swap an expert's picture. ``None`` clears it back to the generated marble."""
 

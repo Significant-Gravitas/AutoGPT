@@ -186,6 +186,23 @@ def _job_info_fields(job_obj: "JobObj") -> dict[str, str]:
     }
 
 
+# State a pause, a resume or a skipped run changes, not the configuration.
+_FINGERPRINT_STATE = {"paused_by_expert_archive", "runs_skipped"}
+
+
+def schedule_fingerprint(job_args: GraphExecutionJobArgs, info: dict[str, str]) -> str:
+    """Digest of a stored graph schedule's configuration.
+
+    Covers its id, name, timezone and every argument but its state, including
+    the generation a new job gets, so an edit or a replacement job under a
+    reused id changes it. The scheduler computes it from its own copy each
+    time, so the browser never has to echo the configuration losslessly.
+    """
+    config = job_args.model_dump(mode="json", exclude=_FINGERPRINT_STATE)
+    config.update(id=info["id"], name=info["name"], timezone=info["timezone"])
+    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+
+
 class GraphExecutionJobInfo(GraphExecutionJobArgs):
     id: str
     name: str
@@ -194,8 +211,10 @@ class GraphExecutionJobInfo(GraphExecutionJobArgs):
     # Why the schedule skips its runs, and since when, while its page should
     # say so: always read from ``runs_skipped``, which no client sees.
     skipped_runs: SkippedRunsView | None = None
-    # A browser cannot echo arbitrary workflow inputs losslessly.
-    input_revision: str | None = None
+    # Opaque digest of an expert schedule's stored configuration. The Team
+    # page sends it back to resume exactly the schedule it showed; see
+    # ``schedule_fingerprint``.
+    fingerprint: str | None = None
 
     @model_validator(mode="after")
     def _show_skipped_runs(self) -> "GraphExecutionJobInfo":
@@ -206,16 +225,13 @@ class GraphExecutionJobInfo(GraphExecutionJobArgs):
     def from_db(
         job_args: GraphExecutionJobArgs, job_obj: "JobObj"
     ) -> "GraphExecutionJobInfo":
-        revision = None
-        if job_args.expert_id:
-            inputs = job_args.model_dump(mode="json", include={"input_data"})
-            revision = hashlib.sha256(
-                json.dumps(inputs, sort_keys=True).encode()
-            ).hexdigest()
+        fields = _job_info_fields(job_obj)
         return GraphExecutionJobInfo(
-            **_job_info_fields(job_obj),
+            **fields,
             **job_args.model_dump(),
-            input_revision=revision,
+            fingerprint=(
+                schedule_fingerprint(job_args, fields) if job_args.expert_id else None
+            ),
         )
 
 

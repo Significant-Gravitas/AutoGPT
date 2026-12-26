@@ -39,7 +39,6 @@ from backend.data.expert_workflow_lock import workflow_trigger_lock
 from backend.data.model import CredentialsMetaInput
 from backend.data.tenancy import agent_graph_attachment_barrier
 from backend.data.user import get_user_by_id
-from backend.executor.scheduler_models import GraphExecutionJobInfo
 from backend.util.clients import get_scheduler_client
 from backend.util.exceptions import (
     ConflictError,
@@ -539,23 +538,21 @@ async def _reattach_expert_triggers(
 
 
 async def resume_expert_workflow_schedule(
-    user_id: str, expert: Expert, workflow_id: str, schedule: GraphExecutionJobInfo
+    user_id: str, expert: Expert, workflow_id: str, schedule_id: str, fingerprint: str
 ) -> None:
-    """Only the selected installation and the configuration the owner saw."""
-    if (
-        not schedule.cron
-        or schedule.expert_id != expert.id
-        or not any(
-            w.id == workflow_id and w.graph_id == schedule.graph_id
-            for w in expert.workflows
-        )
-    ):
-        raise NotFoundError("Schedule not found")
+    """Resume the schedule the owner saw, if it is still unchanged.
 
-    # Pass the selection as a precondition only. The scheduler always reads
-    # and authorizes its own stored job, and never writes client-supplied data.
+    *fingerprint* is the one the schedule listing gave the owner. The
+    scheduler compares it with its own stored job, so the request never
+    carries the configuration itself."""
+    if not any(w.id == workflow_id for w in expert.workflows):
+        raise NotFoundError("Schedule not found")
     await get_scheduler_client().resume_expert_schedule(
-        user_id=user_id, workflow_id=workflow_id, expected_graph=schedule
+        user_id=user_id,
+        expert_id=expert.id,
+        workflow_id=workflow_id,
+        schedule_id=schedule_id,
+        fingerprint=fingerprint,
     )
 
 

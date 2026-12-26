@@ -34,6 +34,17 @@ from backend.executor.scheduler_jobstore_test_helpers import (
 from backend.util.exceptions import ConflictError, NotFoundError
 
 
+def _selection(info, workflow_id: str = "install"):
+    from backend.executor.scheduler import _ExpertSelection
+
+    assert info.expert_id and info.fingerprint
+    return _ExpertSelection(info.expert_id, workflow_id, info.fingerprint)
+
+
+def _expected(info) -> tuple[str, str, str]:
+    return (info.expert_id, info.graph_id, info.fingerprint)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "state",
@@ -53,8 +64,7 @@ async def test_delayed_resume_checks_the_current_installation(
     tmp_path, mocker, monkeypatch, state
 ):
     with sqlite_scheduler(tmp_path) as scheduler:
-        args = graph_args().model_copy(update={"expert_id": "expert"})
-        add_graph_job(scheduler, kwargs=args.model_dump(mode="json"))
+        add_graph_job(scheduler)
         assert pause(scheduler)
         selected = stored(scheduler)
         # The platform rows are separate from this real SQLite jobstore.
@@ -90,6 +100,9 @@ async def test_delayed_resume_checks_the_current_installation(
             expert.workflows.append(mocker.Mock(id="other", graph_id=selected.graph_id))
         db = mocker.patch("backend.executor.scheduler.experts_db")
         db.return_value.get_expert = mocker.AsyncMock(return_value=expert)
+        resume = scheduler._resume_expert_schedule(
+            USER, selected.id, _selection(selected)
+        )
         if state == "cancelled":
             started = asyncio.Event()
             release = asyncio.Event()
@@ -102,9 +115,7 @@ async def test_delayed_resume_checks_the_current_installation(
             # The module's own handle: asyncio.to_thread itself is shared by
             # every test running on this loop.
             mocker.patch("backend.executor.scheduler._to_thread", delayed)
-            task = asyncio.create_task(
-                scheduler._resume_expert_schedule(USER, "install", selected)
-            )
+            task = asyncio.create_task(resume)
             try:
                 await asyncio.wait_for(started.wait(), timeout=5)
                 task.cancel()
@@ -117,14 +128,14 @@ async def test_delayed_resume_checks_the_current_installation(
             guard.__aexit__.assert_awaited_once()
             assert stored(scheduler).next_run_time
         elif state == "active":
-            assert await scheduler._resume_expert_schedule(USER, "install", selected)
+            assert await resume
             assert stored(scheduler).next_run_time
             assert engine.call_args.args[0] == "postgresql://db/platform"
             assert "tenant." in str(connection.execute.call_args.args[0])
             held.assert_called_once_with(guard.__aenter__.return_value)
         else:
             with pytest.raises(ConflictError):
-                await scheduler._resume_expert_schedule(USER, "install", selected)
+                await resume
             assert not stored(scheduler).next_run_time
 
 
@@ -147,8 +158,9 @@ def test_an_expert_resume_never_changes_a_replacement(tmp_path, change):
         add_graph_job(scheduler, kwargs=replacement.model_dump(mode="json"))
 
         assert pause(scheduler)
+        assert stored(scheduler).fingerprint != selected.fingerprint
         with pytest.raises(NotFoundError):
-            scheduler._resume_schedule(selected.id, USER, expected_graph=selected)
+            scheduler._resume_schedule(selected.id, USER, expected=_expected(selected))
         assert not stored(scheduler).next_run_time
 
 
@@ -352,39 +364,53 @@ def test_a_create_sent_again_after_the_archive_paused_it_gets_that_schedule(
         assert replayed.id == schedule_id and replayed.paused_by_expert_archive
 
 
-def test_resume_preserves_large_inputs_and_detects_edits_hidden_by_rounding(tmp_path):
+def test_the_fingerprint_survives_inputs_a_browser_cannot_echo(tmp_path):
+    """The Team page sends back only the fingerprint, so inputs a browser
+    would round (above 2**53, 1.0) never make an unchanged schedule look
+    edited, and an edit that such rounding would hide is still caught."""
     with sqlite_scheduler(tmp_path) as scheduler:
         args = graph_args().model_copy(
-            update={"expert_id": "expert", "input_data": {"n": 9007199254740993}}
+            update={"input_data": {"n": 9007199254740993, "ratio": 1.0}}
         )
         add_graph_job(scheduler, kwargs=args.model_dump(mode="json"))
         assert pause(scheduler)
         selected = stored(scheduler)
-        displayed = selected.model_copy(update={"input_data": {"n": 9007199254740992}})
-        assert scheduler._resume_schedule(selected.id, USER, expected_graph=displayed)
+        assert scheduler._resume_schedule(
+            selected.id, USER, expected=_expected(selected)
+        )
         assert stored(scheduler).input_data == args.input_data
+
         scheduler.scheduler.remove_job(selected.id, jobstore=STORE)
-        edited = args.model_copy(update={"input_data": displayed.input_data})
+        edited = args.model_copy(update={"input_data": {"n": 9007199254740992}})
         add_graph_job(scheduler, kwargs=edited.model_dump(mode="json"))
         assert pause(scheduler)
         with pytest.raises(NotFoundError):
-            scheduler._resume_schedule(selected.id, USER, expected_graph=displayed)
+            scheduler._resume_schedule(selected.id, USER, expected=_expected(selected))
         assert not stored(scheduler).next_run_time
 
 
-def test_resume_after_browser_round_trip_keeps_numeric_inputs_but_rejects_booleans(
-    tmp_path,
-):
+@pytest.mark.parametrize("mismatch", ["schedule", "graph"])
+def test_a_fingerprint_resumes_only_the_schedule_it_was_issued_for(tmp_path, mismatch):
+    """The schedule in the URL must be the one whose fingerprint the request
+    carries, and on the workflow's graph."""
     with sqlite_scheduler(tmp_path) as scheduler:
-        args = graph_args().model_copy(update={"input_data": {"values": [1.0]}})
-        add_graph_job(scheduler, kwargs=args.model_dump(mode="json"))
-        assert pause(scheduler)
-        selected = stored(scheduler)
-        changed = selected.model_copy(update={"input_data": {"values": [True]}})
+        add_graph_job(scheduler, job_id="job-1")
+        add_graph_job(
+            scheduler,
+            kwargs=graph_args("job-2").model_dump(mode="json"),
+            job_id="job-2",
+        )
+        for job_id in ("job-1", "job-2"):
+            assert scheduler.pause_execution_schedule(job_id, USER)
+        first, second = stored(scheduler, "job-1"), stored(scheduler, "job-2")
+        expected = (
+            _expected(second)
+            if mismatch == "schedule"
+            else (first.expert_id, "another-graph", first.fingerprint)
+        )
         with pytest.raises(NotFoundError):
-            scheduler._resume_schedule(selected.id, USER, expected_graph=changed)
-        displayed = selected.model_copy(update={"input_data": {"values": [1]}})
-        assert scheduler._resume_schedule(selected.id, USER, expected_graph=displayed)
+            scheduler._resume_schedule(first.id, USER, expected=expected)
+        assert not stored(scheduler, "job-1").next_run_time
 
 
 @pytest.mark.parametrize("removed", ["validation", "writing", "sweeping"])

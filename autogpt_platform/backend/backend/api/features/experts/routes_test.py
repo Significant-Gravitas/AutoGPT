@@ -45,7 +45,6 @@ from backend.api.features.experts.routes import public_router, router
 from backend.api.features.store.skill_model import MarketplaceSkill
 from backend.api.rest_api import app as rest_app
 from backend.copilot.tools.skills import SkillWriteLockError
-from backend.executor.scheduler_models import GraphExecutionJobInfo
 from backend.util.exceptions import ConflictError, NotFoundError
 from backend.util.sandbox_limits import SandboxLimitError
 
@@ -165,45 +164,29 @@ def _make_raised_expert(
     )
 
 
-def _selected_schedule(user_id: str) -> GraphExecutionJobInfo:
-    return GraphExecutionJobInfo(
-        id="morning",
-        name="Morning report",
-        user_id=user_id,
-        expert_id="expert-1",
-        graph_id="graph-1",
-        graph_version=1,
-        input_data={},
-        cron="0 9 * * *",
-        next_run_time="",
-    )
-
-
 @pytest.mark.parametrize(
-    "job_expert, graph_id, expected",
+    "workflow_id, expected",
     [
-        ("expert-1", "graph-1", 204),
-        ("expert-1", "uninstalled", 404),
-        (None, "graph-1", 404),
-        ("other-expert", "graph-1", 404),
-        ("expert-1", "graph-1", 409),  # The hire paused during the resume.
+        ("installed", 204),
+        ("uninstalled", 404),
+        ("installed", 404),  # The schedule changed since the owner saw it.
+        ("installed", 409),  # The hire paused during the resume.
     ],
 )
 def test_resume_one_expert_schedule(
     mocker: pytest_mock.MockerFixture,
     test_user_id: str,
-    job_expert: str | None,
-    graph_id: str,
+    workflow_id: str,
     expected: int,
 ):
     expert = _make_expert(workflows=[_make_workflow_ref(schedule_id="morning")])
+    installed = expert.workflows[0].id
     get_expert = mocker.patch.object(experts_db, "get_expert", return_value=expert)
     scheduler = AsyncMock()
-    job = _selected_schedule(test_user_id).model_copy(
-        update={"expert_id": job_expert, "graph_id": graph_id}
-    )
     if expected == 409:
         scheduler.resume_expert_schedule.side_effect = ConflictError("Workflow changed")
+    elif expected == 404 and workflow_id == "installed":
+        scheduler.resume_expert_schedule.side_effect = NotFoundError("changed")
     mocker.patch(
         "backend.api.features.experts.scheduling.get_scheduler_client",
         return_value=scheduler,
@@ -211,24 +194,49 @@ def test_resume_one_expert_schedule(
 
     response = client.post(
         "/experts/expert-1/schedules/morning/resume",
-        params={"workflow_id": expert.workflows[0].id},
-        json=job.model_dump(mode="json", exclude={"runs_skipped"}),
+        params={"workflow_id": installed if workflow_id == "installed" else "gone"},
+        json={"fingerprint": "as-shown"},
     )
 
     assert response.status_code == expected
     get_expert.assert_awaited_once_with(test_user_id, "expert-1")
-    if expected == 404:
+    if workflow_id == "uninstalled":
         scheduler.resume_expert_schedule.assert_not_awaited()
         return
     scheduler.pause_schedule.assert_not_awaited()
+    # The scheduler reads its own job; the request carries only the
+    # schedule in the URL and the fingerprint the owner was shown.
     scheduler.resume_expert_schedule.assert_awaited_once_with(
-        user_id=test_user_id, workflow_id=expert.workflows[0].id, expected_graph=job
+        user_id=test_user_id,
+        expert_id="expert-1",
+        workflow_id=installed,
+        schedule_id="morning",
+        fingerprint="as-shown",
     )
+
+
+def test_resume_one_schedule_accepts_no_configuration_in_its_body(
+    mocker: pytest_mock.MockerFixture,
+):
+    """The old body, a whole schedule, is refused rather than trusted."""
+    mocker.patch.object(experts_db, "get_expert", return_value=_make_expert())
+    scheduler = mocker.patch(
+        "backend.api.features.experts.scheduling.get_scheduler_client"
+    )
+
+    response = client.post(
+        "/experts/expert-1/schedules/morning/resume",
+        params={"workflow_id": "workflow-1"},
+        json={"id": "morning", "cron": "0 9 * * *", "input_data": {}},
+    )
+
+    assert response.status_code == 422
+    scheduler.assert_not_called()
 
 
 @pytest.mark.parametrize("missing", [True, False])
 def test_resume_one_schedule_requires_an_active_expert(
-    mocker: pytest_mock.MockerFixture, missing: bool, test_user_id: str
+    mocker: pytest_mock.MockerFixture, missing: bool
 ):
     expert = None if missing else _make_expert(schedules_paused_at=datetime.now(UTC))
     mocker.patch.object(experts_db, "get_expert", return_value=expert)
@@ -239,9 +247,7 @@ def test_resume_one_schedule_requires_an_active_expert(
     response = client.post(
         "/experts/expert-1/schedules/morning/resume",
         params={"workflow_id": "workflow-1"},
-        json=_selected_schedule(test_user_id).model_dump(
-            mode="json", exclude={"runs_skipped"}
-        ),
+        json={"fingerprint": "as-shown"},
     )
 
     assert response.status_code == (404 if missing else 409)

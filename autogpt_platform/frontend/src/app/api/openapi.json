@@ -10825,7 +10825,7 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "$ref": "#/components/schemas/GraphExecutionJobInfo" }
+              "schema": { "$ref": "#/components/schemas/ExpertScheduleResume" }
             }
           }
         },
@@ -33072,6 +33072,15 @@
         "title": "ExpertRun",
         "description": "One expert-attributed execution, for the /team Work surface."
       },
+      "ExpertScheduleResume": {
+        "properties": {
+          "fingerprint": { "type": "string", "title": "Fingerprint" }
+        },
+        "type": "object",
+        "required": ["fingerprint"],
+        "title": "ExpertScheduleResume",
+        "description": "Resume the paused schedule the owner was shown.\n\n``fingerprint`` is the schedule's ``fingerprint`` from the listing. A\nschedule edited or replaced since then no longer matches it."
+      },
       "ExpertSetupItem": {
         "properties": {
           "expert_id": { "type": "string", "title": "Expert Id" },
@@ -34565,9 +34574,9 @@
               { "type": "null" }
             ]
           },
-          "input_revision": {
+          "fingerprint": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
-            "title": "Input Revision"
+            "title": "Fingerprint"
           }
         },
         "type": "object",

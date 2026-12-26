@@ -21,6 +21,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Literal,
+    NamedTuple,
     Optional,
     Protocol,
     Union,
@@ -3369,40 +3370,19 @@ def _as_json(args: dict[str, Any]) -> str:
 _to_thread = asyncio.to_thread
 
 
+class _ExpertSelection(NamedTuple):
+    """The expert schedule an owner chose to resume, as the Team page saw it."""
+
+    expert_id: str
+    workflow_id: str
+    fingerprint: str
+
+
 async def _installed_workflows(user_id: str, expert_id: str, graph_id: str) -> set[str]:
     expert = await experts_db().get_expert(user_id, expert_id)
     if expert is None:
         raise ConflictError("The expert is no longer active.")
     return {w.id for w in expert.workflows if w.graph_id == graph_id}
-
-
-def _selection_json(args: dict[str, Any]) -> str:
-    """A browser sends 1.0 back as 1. Keep booleans distinct from numbers."""
-
-    def normalize(value: Any) -> Any:
-        if (
-            args.get("input_revision")
-            and isinstance(value, int)
-            and abs(value) >= 2**53
-        ):
-            try:
-                return int(float(value))
-            except OverflowError:
-                return value
-        if isinstance(value, float) and value.is_integer():
-            return int(value)
-        if isinstance(value, dict):
-            return {key: normalize(v) for key, v in value.items()}
-        if isinstance(value, list):
-            return [normalize(v) for v in value]
-        return value
-
-    if args.get("input_revision"):
-        # The exact revision still distinguishes edits that round to the
-        # same JavaScript number. Only relax the browser's copy of inputs.
-        args = {**args, "input_data": normalize(args["input_data"])}
-        return _as_json(args)
-    return _as_json(normalize(args))
 
 
 def _fires_alike(stored: BaseTrigger, built: BaseTrigger) -> bool:
@@ -4973,41 +4953,52 @@ class Scheduler(AppService):
 
     @expose
     def resume_expert_schedule(
-        self, user_id: str, workflow_id: str, expected_graph: GraphExecutionJobInfo
+        self,
+        user_id: str,
+        expert_id: str,
+        workflow_id: str,
+        schedule_id: str,
+        fingerprint: str,
     ) -> bool:
-        """Resume one selected workflow, never a replacement at the same id."""
+        """Resume one selected workflow, never a replacement at the same id.
+
+        *fingerprint* is the ``GraphExecutionJobInfo.fingerprint`` the owner
+        was shown; an edit or a new job under the id makes it stale."""
+        selection = _ExpertSelection(expert_id, workflow_id, fingerprint)
         return run_async(
-            self._resume_expert_schedule(user_id, workflow_id, expected_graph),
+            self._resume_expert_schedule(user_id, schedule_id, selection),
             cancel_on_timeout=True,
         )
 
     async def _resume_expert_schedule(
-        self, user_id: str, workflow_id: str, expected_graph: GraphExecutionJobInfo
+        self, user_id: str, schedule_id: str, selection: "_ExpertSelection"
     ) -> bool:
         # Acquire at the writer. An RPC delayed past an uninstall must inspect
         # the current installation, even when the caller has timed out.
-        if not expected_graph.expert_id or not expected_graph.cron:
-            raise NotFoundError("Schedule not found")
-        async with workflow_trigger_lock(user_id, expected_graph.expert_id) as lock:
-            expert = await experts_db().get_expert(user_id, expected_graph.expert_id)
+        async with workflow_trigger_lock(user_id, selection.expert_id) as lock:
+            expert = await experts_db().get_expert(user_id, selection.expert_id)
+            workflow = (
+                next(
+                    (w for w in expert.workflows if w.id == selection.workflow_id),
+                    None,
+                )
+                if expert
+                else None
+            )
             if (
                 not expert
                 or expert.is_archived
                 or expert.schedules_paused_at is not None
-                or not any(
-                    w.id == workflow_id and w.graph_id == expected_graph.graph_id
-                    for w in expert.workflows
-                )
+                or workflow is None
+                or not workflow.graph_id
                 or not await lock.refresh()
             ):
                 raise ConflictError("This workflow is no longer active on the expert.")
-            expert_id = expected_graph.expert_id
+            graph_id = workflow.graph_id
             # Removal sweeps every schedule for the graph. Its other
             # installations must still exist when the job is written, even
             # if a Redis lease expires during the sweep.
-            installations = {
-                w.id for w in expert.workflows if w.graph_id == expected_graph.graph_id
-            }
+            installations = {w.id for w in expert.workflows if w.graph_id == graph_id}
 
             def resume_if_active() -> bool:
                 # Lock and write on the same worker. Waiting on PostgreSQL
@@ -5017,13 +5008,15 @@ class Scheduler(AppService):
                     url,
                     schema,
                     user_id,
-                    expert_id,
+                    selection.expert_id,
                     installations,
                     require_unpaused=True,
                     held=lambda: lease_held(lock),
                 ):
                     return self._resume_schedule(
-                        expected_graph.id, user_id, expected_graph=expected_graph
+                        schedule_id,
+                        user_id,
+                        expected=(selection.expert_id, graph_id, selection.fingerprint),
                     )
 
             # Cancelling the RPC cannot interrupt an active worker. Keep the
@@ -5068,27 +5061,19 @@ class Scheduler(AppService):
         user_id: str,
         only_if_paused_by_expert_archive: bool = False,
         *,
-        expected_graph: GraphExecutionJobInfo | None = None,
+        expected: tuple[str, str, str] | None = None,
     ) -> bool:
+        """*expected* is the expert, graph and fingerprint of a selected
+        recurring schedule, compared under the write lock: a deleted
+        schedule's id can be reused, even by the same owner."""
         with self._jobstore_locked():
             job, info = self._authorized_job(schedule_id, user_id, action="resume")
-            if expected_graph is not None:
-                # A deleted schedule's id can be reused, even by the same owner.
-                # Compare the selected workflow under the write lock, ignoring
-                # state that a pause, resume or skipped run changes.
-                fields = _GRAPH_CREATE_FIELDS | {
-                    "id",
-                    "name",
-                    "timezone",
-                    "generation",
-                    "input_revision",
-                }
-                if not isinstance(info, GraphExecutionJobInfo) or _selection_json(
-                    info.model_dump(mode="json", include=fields)
-                ) != _selection_json(
-                    expected_graph.model_dump(mode="json", include=fields)
-                ):
-                    raise NotFoundError(f"Workflow schedule #{schedule_id} changed.")
+            if expected is not None and not (
+                isinstance(info, GraphExecutionJobInfo)
+                and info.cron
+                and (info.expert_id, info.graph_id, info.fingerprint) == expected
+            ):
+                raise NotFoundError(f"Workflow schedule #{schedule_id} changed.")
             if job.next_run_time is not None:
                 return False
             marked = (

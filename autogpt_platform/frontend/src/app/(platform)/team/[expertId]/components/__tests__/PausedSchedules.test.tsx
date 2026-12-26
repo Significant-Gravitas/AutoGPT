@@ -24,6 +24,7 @@ const morning: GraphExecutionJobInfo = {
   input_data: {},
   cron: "0 9 * * *",
   next_run_time: "",
+  fingerprint: "morning-as-shown",
 };
 const running = { ...morning, next_run_time: "2099-01-01T09:00:00Z" };
 const weekly = { ...morning, id: "weekly", name: "Weekly digest" };
@@ -83,6 +84,8 @@ test("only paused recurring workflows get a resume action", () => {
         { ...morning, expert_id: null },
         { ...morning, expert_id: "someone-else" },
         { ...weekly, graph_id: "removed" },
+        // Not one the listing marked as resumable.
+        { ...weekly, fingerprint: null },
       ]}
     />,
   );
@@ -98,7 +101,8 @@ test("resuming a named schedule refreshes the list and leaves the other one paus
       expect(new URL(request.url).searchParams.get("workflow_id")).toBe(
         "workflow-1",
       );
-      expect(await request.json()).toMatchObject(morning);
+      // Only the fingerprint it was shown, never the configuration.
+      expect(await request.json()).toEqual({ fingerprint: "morning-as-shown" });
       requests.push(`${params.expertId}/${params.scheduleId}`);
       server.use(
         getGetV1ListExecutionSchedulesForAUserMockHandler([running, weekly]),

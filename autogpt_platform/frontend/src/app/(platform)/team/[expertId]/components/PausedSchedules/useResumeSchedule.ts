@@ -35,12 +35,12 @@ export function useResumeSchedule(
   });
 
   function resume() {
-    if (!workflowID) return;
+    if (!workflowID || !schedule.fingerprint) return;
     mutate({
       expertId: expertID,
       scheduleId: schedule.id,
       params: { workflow_id: workflowID },
-      data: schedule,
+      data: { fingerprint: schedule.fingerprint },
     });
   }
 

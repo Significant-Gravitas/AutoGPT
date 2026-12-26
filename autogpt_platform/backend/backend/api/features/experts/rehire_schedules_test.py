@@ -247,8 +247,10 @@ async def test_a_schedule_letting_go_paused_without_the_mark_stays_paused(
     # Only an explicit choice brings one of the unmarked schedules back.
     expert = await experts_db.get_expert(hire.owner_id, hire.expert_id)
     assert expert is not None
+    shown = back[first]
+    assert shown.fingerprint
     await scheduling.resume_expert_workflow_schedule(
-        hire.owner_id, expert, installed.id, back[first]
+        hire.owner_id, expert, installed.id, first, shown.fingerprint
     )
     chosen = await _schedules(hire)
     assert chosen[first].next_run_time and not chosen[second].next_run_time
@@ -259,9 +261,11 @@ async def test_a_schedule_letting_go_paused_without_the_mark_stays_paused(
     await experts_db.install_workflow(
         hire.owner_id, hire.expert_id, library_agent_id=library_agent.id
     )
+    stale = back[second]
+    assert stale.fingerprint
     with pytest.raises(ConflictError):
         await scheduling.resume_expert_workflow_schedule(
-            hire.owner_id, expert, installed.id, back[second]
+            hire.owner_id, expert, installed.id, second, stale.fingerprint
         )
     remaining = await _schedules(hire)
     assert not remaining[first].next_run_time and not remaining[second].next_run_time

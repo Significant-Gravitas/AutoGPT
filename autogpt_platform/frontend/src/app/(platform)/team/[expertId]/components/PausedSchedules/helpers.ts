@@ -17,6 +17,7 @@ export function pausedSchedules(
   const paused = schedules.filter(
     (job) =>
       job.cron &&
+      job.fingerprint &&
       !job.next_run_time &&
       job.expert_id === expert.id &&
       workflows.has(job.graph_id),
