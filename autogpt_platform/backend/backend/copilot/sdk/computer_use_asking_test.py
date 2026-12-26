@@ -721,7 +721,6 @@ class TestInThePopUp:
 
         assert "local_pc_computer" not in (await scene.turn(chat)).tools
         assert await scene.popup_opens(chat)
-        assert (await scene.status(chat)).computer_use_asks_on_a_card is False
 
         await scene.answer_the_popup(chat, allow=True)
 

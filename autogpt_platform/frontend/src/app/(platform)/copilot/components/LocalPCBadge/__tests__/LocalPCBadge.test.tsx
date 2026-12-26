@@ -49,6 +49,7 @@ describe("LocalPCBadge", () => {
         sessionID={SESSION_ID}
         machineID="machine-123456789"
         allowedRoot={"C:\\Users\\Ada\\Projects"}
+        onAllowComputerUse={vi.fn()}
       />,
     );
 
@@ -82,7 +83,9 @@ describe("LocalPCBadge", () => {
       ),
     );
 
-    render(<LocalPCBadge sessionID={SESSION_ID} />);
+    render(
+      <LocalPCBadge sessionID={SESSION_ID} onAllowComputerUse={vi.fn()} />,
+    );
 
     await user.click(
       await screen.findByRole("button", {
@@ -96,41 +99,7 @@ describe("LocalPCBadge", () => {
       ),
     ).toBeDefined();
     expect(screen.getByText(/FILE_\*/)).toBeDefined();
-    expect(
-      screen.getByText(/computer use: cua-driver 0\.38\.0, 3 tools/i),
-    ).toBeDefined();
   });
-
-  test.each([
-    ["the pop-up was answered", false, true],
-    ["a card in the chat asks instead", true, false],
-  ])(
-    "says computer control is allowed only where it was: %s",
-    async (_, asksOnACard, says) => {
-      const user = userEvent.setup();
-      server.use(
-        getGetExperimentalGetSessionExecutorMockHandler200({
-          kind: "shim",
-          platform: "darwin",
-          computer_use_consent: "approved",
-          computer_use_asks_on_a_card: asksOnACard,
-        }),
-      );
-
-      render(<LocalPCBadge sessionID={SESSION_ID} />);
-      await user.click(
-        await screen.findByRole("button", { name: /^local pc connected/i }),
-      );
-
-      expect(
-        await screen.findByText(/files and commands route/i),
-      ).toBeDefined();
-      expect(
-        screen.queryByText("Computer control allowed for this session") !==
-          null,
-      ).toBe(says);
-    },
-  );
 
   test("shows a distinct loading status", () => {
     server.use(
@@ -140,7 +109,9 @@ describe("LocalPCBadge", () => {
       }),
     );
 
-    render(<LocalPCBadge sessionID={SESSION_ID} />);
+    render(
+      <LocalPCBadge sessionID={SESSION_ID} onAllowComputerUse={vi.fn()} />,
+    );
 
     expect(
       screen.getByRole("button", { name: /checking local pc/i }),
@@ -150,7 +121,9 @@ describe("LocalPCBadge", () => {
   test("announces when the status request fails", async () => {
     server.use(getGetExperimentalGetSessionExecutorMockHandler401());
 
-    render(<LocalPCBadge sessionID={SESSION_ID} />);
+    render(
+      <LocalPCBadge sessionID={SESSION_ID} onAllowComputerUse={vi.fn()} />,
+    );
 
     expect(
       await screen.findByRole("button", {
@@ -171,7 +144,7 @@ describe("LocalPCBadge", () => {
     );
     render(
       <QueryClientProvider client={queryClient}>
-        <LocalPCBadge sessionID={SESSION_ID} />
+        <LocalPCBadge sessionID={SESSION_ID} onAllowComputerUse={vi.fn()} />
       </QueryClientProvider>,
     );
     await user.click(
@@ -211,7 +184,11 @@ describe("LocalPCBadge and the Local PC rollout", () => {
   function renderBadge() {
     render(
       <QueryClientProvider client={client}>
-        <LocalPCBadge sessionID={SESSION_ID} machineID="machine-123456789" />
+        <LocalPCBadge
+          sessionID={SESSION_ID}
+          machineID="machine-123456789"
+          onAllowComputerUse={vi.fn()}
+        />
       </QueryClientProvider>,
     );
   }

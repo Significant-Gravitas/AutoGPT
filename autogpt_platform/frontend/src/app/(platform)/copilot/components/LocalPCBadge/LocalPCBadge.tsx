@@ -8,11 +8,13 @@ import {
   PopoverTrigger,
 } from "@/components/molecules/Popover/Popover";
 import { Button } from "@/components/atoms/Button/Button";
+import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { ComputerIcon, FolderAddIcon } from "@hugeicons/core-free-icons";
 import { MAX_CHAT_FOLDERS } from "../../store";
 import { LocalFolderPicker } from "../EmptySession/components/ExecutionTargetPicker/components/LocalFolderPicker/LocalFolderPicker";
 import { useLocalPCExecutor } from "../../hooks/useLocalPCExecutor";
+import { ComputerUseRow } from "./components/ComputerUseRow/ComputerUseRow";
 import { useChatFolders } from "./useChatFolders";
 
 const PLATFORM_DISPLAY: Record<string, string> = {
@@ -28,6 +30,10 @@ interface Props {
   allowedRoot?: string | null;
   // Every folder of the chat, the first one first.
   folders?: { folder_id: string; allowed_root: string }[];
+  // The expert the chat is with; none for Otto's own.
+  expertName?: string | null;
+  // Opens Local PC's own pop-up again, after a no to it.
+  onAllowComputerUse: () => void;
 }
 
 export function LocalPCBadge({
@@ -35,6 +41,8 @@ export function LocalPCBadge({
   machineID,
   allowedRoot,
   folders = [],
+  expertName,
+  onAllowComputerUse,
 }: Props) {
   const chatFolders = useChatFolders({ sessionID, machineID });
   const {
@@ -65,19 +73,6 @@ export function LocalPCBadge({
           : sessionID
             ? "Local PC disconnected"
             : "Local PC";
-
-  // Where Otto asks on a card in the chat, this is nobody's answer.
-  const consent = executor?.computer_use_asks_on_a_card
-    ? null
-    : executor?.computer_use_consent;
-  const consentLabel =
-    consent === "approved"
-      ? "Computer control allowed for this session"
-      : consent === "denied"
-        ? "Computer control denied for this session"
-        : consent === "pending"
-          ? "Computer control awaiting your decision"
-          : null;
 
   return (
     <>
@@ -136,17 +131,6 @@ export function LocalPCBadge({
                     machine {executor.machine_id.slice(0, 12)}
                   </div>
                 ) : null}
-                {executor?.computer_use_driver ? (
-                  <div className="text-caption break-words text-foreground-secondary">
-                    computer use: {executor.computer_use_driver},{" "}
-                    {executor.computer_use_tools?.length ?? 0} tools
-                  </div>
-                ) : null}
-                {consentLabel ? (
-                  <div className="text-caption text-foreground-secondary">
-                    {consentLabel}
-                  </div>
-                ) : null}
                 <div className="text-caption text-foreground-secondary">
                   Review with{" "}
                   <span className="font-mono">autogpt-shim audit tail</span>
@@ -163,6 +147,15 @@ export function LocalPCBadge({
                       : "The Local PC selected for this chat is offline. Restart autogpt-shim on that computer to reconnect."}
               </div>
             )}
+
+            {sessionID && executor?.computer_use_stands ? (
+              <ComputerUseRow
+                sessionID={sessionID}
+                stands={executor.computer_use_stands}
+                who={expertName ?? AUTOPILOT_NAME}
+                onAllow={onAllowComputerUse}
+              />
+            ) : null}
 
             {folders.length > 1 ? (
               <div className="flex flex-col gap-1">

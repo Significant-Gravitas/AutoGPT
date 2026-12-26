@@ -601,7 +601,6 @@ def test_the_consent_dialog_stays_shut_where_a_card_asks(
         response = _make_client().get("/api/copilot/sessions/session-1/executor")
 
     body = response.json()
-    assert body["computer_use_asks_on_a_card"] is on_a_card
     assert body["computer_use_consent"] == ("approved" if on_a_card else stored)
     assert body["computer_use_tools"] == ["click"]
 
@@ -661,7 +660,6 @@ def test_executor_status_includes_server_side_consent() -> None:
     assert response.json() == {
         "kind": "none",
         "computer_use_consent": "denied",
-        "computer_use_asks_on_a_card": False,
         "computer_use_stands": None,
         "display_name": None,
         "platform": None,

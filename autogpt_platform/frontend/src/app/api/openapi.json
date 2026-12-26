@@ -32110,11 +32110,6 @@
             "enum": ["pending", "approved", "denied"],
             "title": "Computer Use Consent"
           },
-          "computer_use_asks_on_a_card": {
-            "type": "boolean",
-            "title": "Computer Use Asks On A Card",
-            "default": false
-          },
           "computer_use_stands": {
             "anyOf": [
               { "$ref": "#/components/schemas/ComputerUseStands" },

@@ -26,9 +26,16 @@ function consentScope(executor: LocalPCExecutorStatus | undefined) {
 
 interface Props {
   sessionID: string | null;
+  // Opened again by the person, after a no.
+  isReopened?: boolean;
+  onReopenedDone?: () => void;
 }
 
-export function LocalPCComputerUseConsent({ sessionID }: Props) {
+export function LocalPCComputerUseConsent({
+  sessionID,
+  isReopened = false,
+  onReopenedDone,
+}: Props) {
   const { data: executor, refetch } = useLocalPCExecutor(sessionID);
   const isDecidingRef = useRef(false);
   const consentMutation = useMutation({
@@ -60,6 +67,7 @@ export function LocalPCComputerUseConsent({ sessionID }: Props) {
     },
     onSuccess: async (_, { submittedForSessionID }) => {
       if (submittedForSessionID === sessionID) await refetch();
+      onReopenedDone?.();
     },
     onError: async (_, { submittedForSessionID }) => {
       if (submittedForSessionID === sessionID) await refetch();
@@ -78,7 +86,7 @@ export function LocalPCComputerUseConsent({ sessionID }: Props) {
     executor?.kind === "shim" && accessLines.length > 0;
   const consentResolved =
     executor?.computer_use_consent === "approved" ||
-    executor?.computer_use_consent === "denied";
+    (executor?.computer_use_consent === "denied" && !isReopened);
 
   if (!sessionID || !shimHasComputerUse || consentResolved) {
     return null;
@@ -100,8 +108,14 @@ export function LocalPCComputerUseConsent({ sessionID }: Props) {
     });
   }
 
+  function refuse() {
+    // The answer on record is a no already.
+    if (isReopened) onReopenedDone?.();
+    else decide(false);
+  }
+
   function refuseWhenClosed(open: boolean) {
-    if (!open) decide(false);
+    if (!open) refuse();
   }
 
   return (
@@ -168,7 +182,7 @@ export function LocalPCComputerUseConsent({ sessionID }: Props) {
             variant="secondary"
             disabled={consentMutation.isPending}
             loading={consentMutation.isPending && pendingDecision === false}
-            onClick={() => decide(false)}
+            onClick={refuse}
           >
             Not this time
           </Button>

@@ -86,9 +86,6 @@ class ExecutorStatus(BaseModel):
     # The answer to the consent dialog, which opens until there is one. Reads
     # "approved" where the approval system asks instead, so that it stays shut.
     computer_use_consent: ComputerUseConsent
-    # Otto asks for computer use on the approval system's card in this chat, so
-    # ``computer_use_consent`` is nobody's answer.
-    computer_use_asks_on_a_card: bool = False
     # What the chat's page says of computer use. None where there is nothing to
     # say: the computer isn't connected or offers none, and no yes is on record.
     computer_use_stands: ComputerUseStands | None = None

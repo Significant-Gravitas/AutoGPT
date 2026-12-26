@@ -1,4 +1,5 @@
 "use client";
+import { useState } from "react";
 import { ChatContainer } from "./components/ChatContainer/ChatContainer";
 import { InterviewSurfaceContext } from "./components/ChatMessagesContainer/InterviewSurfaceContext";
 import type { FloatingControls } from "./components/ChatMessagesContainer/components/ThreadHeader";
@@ -149,6 +150,7 @@ function ChatHostView({
   });
   const isLocalSession =
     !!sessionId && sessionExecutionTarget?.kind === "local";
+  const [isAllowingComputerUse, setIsAllowingComputerUse] = useState(false);
   function dismissAfterProviderChange() {
     usageRefresh.release();
     dismissRateLimit();
@@ -176,6 +178,8 @@ function ChatHostView({
                 machineID={sessionExecutionTarget.machine_id}
                 allowedRoot={sessionExecutionTarget.allowed_root}
                 folders={sessionExecutionTarget.folders}
+                expertName={expertIdentity?.name}
+                onAllowComputerUse={() => setIsAllowingComputerUse(true)}
               />
               {isRecordingEnabled ? (
                 <RecordWorkflow key={sessionId} sessionID={sessionId} />
@@ -184,6 +188,8 @@ function ChatHostView({
             <LocalPCComputerUseConsent
               key={`local-pc-consent-${sessionId}`}
               sessionID={sessionId}
+              isReopened={isAllowingComputerUse}
+              onReopenedDone={() => setIsAllowingComputerUse(false)}
             />
           </>
         ) : null}
