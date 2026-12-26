@@ -135,7 +135,7 @@ class Timeline:
         self._save = saving_into(self.saves)
         self.log: list[ChatSession | StreamBaseResponse] = []
 
-    async def save(self, session: ChatSession) -> ChatSession:
+    async def save(self, session: ChatSession, **_: object) -> ChatSession:
         saved = await self._save(session)
         self.log.append(self.saves[-1])
         return saved

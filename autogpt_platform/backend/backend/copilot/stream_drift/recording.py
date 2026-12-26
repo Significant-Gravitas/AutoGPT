@@ -193,11 +193,11 @@ def canonical(
 
 def saving_into(
     saves: list[ChatSession],
-) -> Callable[[ChatSession], Awaitable[ChatSession]]:
+) -> Callable[..., Awaitable[ChatSession]]:
     """A stand-in for ``upsert_chat_session`` that numbers new rows the way
     the DB does, then keeps a copy of what it saved."""
 
-    async def save(session: ChatSession) -> ChatSession:
+    async def save(session: ChatSession, **_: object) -> ChatSession:
         numbered = [m.sequence for m in session.messages if m.sequence is not None]
         next_sequence = max(numbered, default=-1) + 1
         for message in session.messages:

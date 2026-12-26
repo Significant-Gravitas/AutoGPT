@@ -163,7 +163,9 @@ def baseline_io(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     )
     monkeypatch.setattr(service, "_get_main_client", MagicMock())
     monkeypatch.setattr(
-        service, "upsert_chat_session", AsyncMock(side_effect=lambda session: session)
+        service,
+        "upsert_chat_session",
+        AsyncMock(side_effect=lambda session, **_: session),
     )
     try:
         yield

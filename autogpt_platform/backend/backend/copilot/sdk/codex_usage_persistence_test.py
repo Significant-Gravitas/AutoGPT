@@ -52,7 +52,7 @@ async def test_sdk_finally_records_subscription_usage_once(ending):
             await _consume_turn(stream, ending, waiting)
 
     persist.assert_awaited_once()
-    save.assert_awaited_with(session)
+    assert save.await_args.args == (session,)
     cost_log.assert_called_once()
     credits.assert_not_awaited()
     budget.assert_not_awaited()

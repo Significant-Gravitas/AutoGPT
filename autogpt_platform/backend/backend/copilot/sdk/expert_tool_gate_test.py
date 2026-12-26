@@ -59,7 +59,7 @@ def _make_patches():
         (f"{_SVC}.get_chat_session", dict(new_callable=AsyncMock)),
         (
             f"{_SVC}.upsert_chat_session",
-            dict(new_callable=AsyncMock, side_effect=lambda s: s),
+            dict(new_callable=AsyncMock, side_effect=lambda s, **_: s),
         ),
         (
             f"{_SVC}.skills_context_block",

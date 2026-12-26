@@ -52,7 +52,7 @@ async def _no_answered_cards(*_: object, **__: object) -> AsyncIterator[StreamSt
 def baseline_io(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[ChatSession]]:
     persisted: list[ChatSession] = []
 
-    async def save(session: ChatSession) -> ChatSession:
+    async def save(session: ChatSession, **_: object) -> ChatSession:
         persisted.append(session.model_copy(deep=True))
         return session
 

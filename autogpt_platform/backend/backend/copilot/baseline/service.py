@@ -3655,10 +3655,7 @@ async def stream_chat_completion_baseline(
         if _broke_off:
             note_broke_off(session.messages[turn_start:])
         try:
-            if on_turn_saved is None:
-                await upsert_chat_session(session)
-            else:
-                await upsert_chat_session(session, on_db_saved=on_turn_saved)
+            await upsert_chat_session(session, on_db_saved=on_turn_saved)
             final_checkpoint = turn_checkpoint(session.messages, turn_start)
         except Exception as persist_err:
             logger.error("[Baseline] Failed to persist session: %s", persist_err)
