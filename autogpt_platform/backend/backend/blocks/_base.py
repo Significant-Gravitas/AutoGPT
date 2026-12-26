@@ -83,6 +83,7 @@ InputBufferFactory = Callable[[BlockInput], list[Any]]
 class InputBuffer(BaseModel):
     sequence: int = 0
     records: list[Any] = Field(default_factory=list)
+    blocked: bool = False
 
 
 # How the copilot ranks a block when it is offered as a capability.  A

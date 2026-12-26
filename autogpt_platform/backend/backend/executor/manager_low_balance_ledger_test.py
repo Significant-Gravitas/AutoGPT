@@ -105,7 +105,7 @@ def harness(processor: ExecutionProcessor):
     sync_db.spend_org_credits.side_effect = ledgers.spend_org_credits
     sync_db.get_credits.return_value = BALANCE
     sync_db.get_org_credits.return_value = BALANCE
-    sync_db.get_node_executions.side_effect = lambda _id, statuses: (
+    sync_db.get_node_executions.side_effect = lambda _id, statuses, for_resume: (
         [row] if row.status in statuses else []
     )
     sync_db.has_pending_reviews_for_graph_exec.return_value = False

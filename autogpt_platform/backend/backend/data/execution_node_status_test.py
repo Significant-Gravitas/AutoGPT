@@ -2,7 +2,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.data.execution import ExecutionStatus, update_node_execution_status
+from backend.data.execution import (
+    ExecutionStatus,
+    get_node_executions,
+    update_node_execution_status,
+)
 
 
 async def _write_status(
@@ -45,3 +49,44 @@ async def test_writing_the_status_a_node_already_has_is_not_logged():
     mock_logger = await _write_status(ExecutionStatus.RUNNING, ExecutionStatus.RUNNING)
 
     mock_logger.warning.assert_not_called()
+
+
+@pytest.mark.parametrize("saved", [None, 1, 2])
+async def test_retried_status_write_requires_the_same_input_checkpoint(mocker, saved):
+    status = ExecutionStatus.COMPLETED
+    prisma = mocker.patch(
+        "backend.data.execution.AgentNodeExecution.prisma"
+    ).return_value
+    prisma.update = AsyncMock(return_value=None)
+    row = MagicMock(
+        executionStatus=status,
+        stats={"input_buffer": {"sequence": saved, "consumed": True}} if saved else {},
+    )
+    prisma.find_unique = AsyncMock(return_value=row)
+    mocker.patch("backend.data.execution.NodeExecutionResult.from_db", return_value=row)
+    stats = {"input_buffer": {"sequence": 2, "consumed": True}}
+    if saved == 2:
+        assert await update_node_execution_status("step", status, stats=stats) is row
+    else:
+        with pytest.raises(RuntimeError, match="checkpoint"):
+            await update_node_execution_status("step", status, stats=stats)
+
+
+async def test_resume_skips_terminated_drains_but_keeps_pending_steps(mocker):
+    prisma = mocker.patch(
+        "backend.data.execution.AgentNodeExecution.prisma"
+    ).return_value
+    pending, drained = [
+        MagicMock(
+            executionStatus=ExecutionStatus.TERMINATED,
+            stats={"input_buffer": {"sequence": 1, "consumed": consumed}},
+        )
+        for consumed in (False, True)
+    ]
+    prisma.find_many = AsyncMock(return_value=[pending, drained])
+    mocker.patch(
+        "backend.data.execution.NodeExecutionResult.from_db",
+        side_effect=lambda row: row,
+    )
+    assert await get_node_executions("run", for_resume=True) == [pending]
+    assert await get_node_executions("run") == [pending, drained]

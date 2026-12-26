@@ -1518,7 +1518,10 @@ class ExecutionProcessor:
                     for record in restore({**fields, **mask})
                 ],
             )
-        return self.input_buffers[key]
+        buffer = self.input_buffers[key]
+        if buffer.blocked:
+            raise RuntimeError("Cannot continue from the previous input checkpoint.")
+        return buffer
 
     def wait_for_nodes_to_end(self, cluster_lock: ClusterLock) -> None:
         """Wait until every node of the last run has ended, block included.
@@ -1638,6 +1641,10 @@ class ExecutionProcessor:
                 nodes_input_masks=nodes_input_masks,
                 nodes_to_skip=nodes_to_skip,
             )
+            # A later batch must never drain an input that recovery could replay.
+            if execution_stats.input_buffer:
+                key = node_exec.graph_exec_id, node_exec.node_id
+                self.input_buffers[key].blocked = True
             if isinstance(status, BaseException):
                 raise status
 
@@ -1766,6 +1773,12 @@ class ExecutionProcessor:
             execution_data=pending_input,
             stats=node_stats,
         )
+        if checkpoint := execution_stats.input_buffer:
+            key = node_exec.graph_exec_id, node_exec.node_id
+            # An interrupted pending input will be dispatched again on resume.
+            self.input_buffers[key].blocked = (
+                status == ExecutionStatus.TERMINATED and not checkpoint.consumed
+            )
         await async_update_graph_execution_state(
             db_client=db_client,
             graph_exec_id=node_exec.graph_exec_id,
@@ -2205,15 +2218,15 @@ class ExecutionProcessor:
                     ExecutionStatus.TERMINATED,
                     ExecutionStatus.REVIEW,
                 ],
+                for_resume=True,
             ):
                 node_entry = node_exec.to_node_execution_entry(
                     graph_exec.execution_context
                 )
                 # A REVIEW/RUNNING row was charged when it was first
                 # dispatched, so it must not be charged again (#15272).
-                # A TERMINATED row is charged again: its interrupt settled the
-                # first charge, so a per-run block pays twice. Not reachable:
-                # no caller requeues a TERMINATED run.
+                # An interrupted step that needs to run again settled its
+                # first charge, so the redispatch is a new charge.
                 if node_exec.status in BILLED_REDISPATCH_STATUSES:
                     node_entry.redispatched_from = node_exec.status
                 # The in-memory input-error marker is lost on a restart, so a

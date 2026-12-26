@@ -105,7 +105,20 @@ def reads() -> list[list[sqlite3.Row]]:
 
 
 @pytest.fixture
-def dispatch(history, reads, mocker: pytest_mock.MockFixture):
+def client(history):
+    return MagicMock(
+        get_node=AsyncMock(
+            return_value=Node(id="sample", block_id=DataSamplingBlock().id)
+        ),
+        get_pending_node_inputs=history,
+        has_live_resource_access=AsyncMock(return_value=True),
+        upsert_execution_output=AsyncMock(),
+        get_node_execution=AsyncMock(return_value=None),
+    )
+
+
+@pytest.fixture
+def dispatch(client, history, reads, mocker: pytest_mock.MockFixture):
     """Run the recovery query over the inputs and stats written by execute_node.
     Item numbers are queue positions, independent of the order we dispatch them."""
     with closing(sqlite3.connect(":memory:")) as db:
@@ -129,7 +142,7 @@ def dispatch(history, reads, mocker: pytest_mock.MockFixture):
 
         mocker.patch.object(execution, "query_raw_with_schema", query)
         history.side_effect = execution.get_pending_node_inputs
-        node = Node(id="sample", block_id=DataSamplingBlock().id)
+        node = client.get_node.return_value
 
         async def settle(*, exec_id, status, execution_data=None, stats=None, **kwargs):
             if status == ExecutionStatus.RUNNING:
@@ -151,13 +164,6 @@ def dispatch(history, reads, mocker: pytest_mock.MockFixture):
                 ),
             )
 
-        client = MagicMock(
-            get_node=AsyncMock(return_value=node),
-            get_pending_node_inputs=history,
-            has_live_resource_access=AsyncMock(return_value=True),
-            upsert_execution_output=AsyncMock(),
-            get_node_execution=AsyncMock(return_value=None),
-        )
         mocker.patch.object(manager, "get_db_async_client", return_value=client)
         mocker.patch.object(manager, "async_update_node_execution_status", settle)
         mocker.patch.object(
@@ -181,6 +187,8 @@ def dispatch(history, reads, mocker: pytest_mock.MockFixture):
                 None,
                 (GraphExecutionStats(), threading.Lock()),
             )
+            if stats is None:
+                return None
             if stats.error:
                 raise stats.error
             return {
@@ -189,6 +197,65 @@ def dispatch(history, reads, mocker: pytest_mock.MockFixture):
             }
 
         yield execute
+
+
+async def test_unwritten_checkpoint_stops_later_samples_until_recovery(
+    dispatch, mocker
+):
+    run = _processor()
+    patch = mocker.patch.object(
+        manager,
+        "async_update_node_execution_status",
+        side_effect=[None, ConnectionError()],
+    )
+    assert await dispatch(run, 1) is None
+    mocker.stop(patch)
+    with pytest.raises(RuntimeError, match="checkpoint"):
+        await dispatch(run, 2)
+    single = await dispatch(run, 3, accumulate=False, sample_size=1)
+    assert single["sampled_data"] == [{"id": 3}]
+
+    resumed = _processor()
+    assert await dispatch(resumed, 1) == {}
+    assert (await dispatch(resumed, 4))["sampled_data"] == [{"id": 1}, {"id": 4}]
+
+
+async def test_graph_stats_failure_after_checkpoint_does_not_block_sampling(
+    dispatch, mocker
+):
+    run = _processor()
+    patch = mocker.patch.object(
+        manager, "async_update_graph_execution_state", side_effect=ConnectionError
+    )
+    assert await dispatch(run, 1) is None
+    mocker.stop(patch)
+    assert (await dispatch(run, 2))["sampled_data"] == [{"id": 1}, {"id": 2}]
+
+
+@pytest.mark.parametrize("consumed", [True, False])
+async def test_resume_after_termination_restores_only_unconsumed_inputs(
+    dispatch, mocker, consumed
+):
+    run = _processor()
+    assert await dispatch(run, 1) == {}
+    execute = run._on_node_execution
+
+    async def interrupt(**kwargs):
+        timing, status = await execute(**kwargs)
+        assert status == ExecutionStatus.COMPLETED
+        return timing, ExecutionStatus.TERMINATED
+
+    patch = mocker.patch.object(run, "_on_node_execution", side_effect=interrupt)
+    assert await dispatch(run, 2, sample_size=2 if consumed else 3) is not None
+    mocker.stop(patch)
+    resumed = _processor()
+    if consumed:
+        assert await dispatch(resumed, 3) == {}
+        assert (await dispatch(resumed, 4))["sampled_data"] == [{"id": 3}, {"id": 4}]
+    else:
+        with pytest.raises(RuntimeError, match="checkpoint"):
+            await dispatch(run, 3)
+        assert (await dispatch(resumed, 4))["sampled_data"] == [{"id": 1}, {"id": 4}]
 
 
 async def test_resume_uses_consumption_order_even_when_the_queue_was_reversed(dispatch):
@@ -271,32 +338,18 @@ def test_resume_reorders_only_the_buffered_nodes_entries():
     assert manager._resume_order([second, first]) == [second, first]
 
 
-async def test_slow_first_lookup_preserves_dispatch_order(
-    mocker: pytest_mock.MockFixture,
-):
-    node = Node(block_id=DataSamplingBlock().id)
+async def test_slow_first_lookup_preserves_dispatch_order(dispatch, client):
+    node = client.get_node.return_value
     run = _processor()
     progress = NodeExecutionProgress()
     release = asyncio.Event()
 
     async def get_node(node_id):
-        if db.get_node.await_count == 1:
+        if client.get_node.await_count == 1:
             await release.wait()
         return node
 
-    db = MagicMock(
-        get_node=AsyncMock(side_effect=get_node),
-        get_pending_node_inputs=AsyncMock(return_value=(0, [])),
-        get_node_execution=AsyncMock(return_value=None),
-        upsert_execution_output=AsyncMock(),
-    )
-    mocker.patch.object(manager, "get_db_async_client", return_value=db)
-    mocker.patch.object(manager, "async_update_node_execution_status", new=AsyncMock())
-    mocker.patch.object(run, "_settle_node", new=AsyncMock())
-    guard = mocker.patch.object(manager, "LiveResourceAccessGuard").return_value
-    guard.validate = AsyncMock()
-    guard.run.side_effect = lambda work: work
-
+    client.get_node.side_effect = get_node
     tasks = [
         asyncio.create_task(
             run._run_node(
@@ -316,7 +369,7 @@ async def test_slow_first_lookup_preserves_dispatch_order(
     await asyncio.wait_for(asyncio.gather(*tasks), timeout=10)
     assert [
         call.kwargs["output_data"]
-        for call in db.upsert_execution_output.await_args_list
+        for call in client.upsert_execution_output.await_args_list
     ] == [
         [{"id": 1}, {"id": 2}],
         [0, 1],

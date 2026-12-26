@@ -1948,6 +1948,13 @@ async def update_node_execution_status(
                 f"Node execution #{node_exec_id} can't go from "
                 f"{res.executionStatus} to {status}; it stays {res.executionStatus}"
             )
+        # A retry can find the final status already written. Only the same
+        # checkpoint confirms that this input was saved with it.
+        if stats and (checkpoint := stats.get("input_buffer")):
+            if res.executionStatus != status or not _has_patch(
+                res.stats, {"input_buffer": checkpoint}
+            ):
+                raise RuntimeError("The input checkpoint was not saved.")
         return NodeExecutionResult.from_db(res)
 
     raise ValueError(f"Execution {node_exec_id} not found.")
@@ -2165,6 +2172,7 @@ async def get_node_executions(
     created_time_gte: datetime | None = None,
     created_time_lte: datetime | None = None,
     include_exec_data: bool = True,
+    for_resume: bool = False,
 ) -> list[NodeExecutionResult]:
     """⚠️ No `user_id` check: DO NOT USE without check in user-facing endpoints."""
     where_clause = _build_node_execution_where_clause(
@@ -2186,8 +2194,16 @@ async def get_node_executions(
         order=EXECUTION_RESULT_ORDER,
         take=limit,
     )
-    res = [NodeExecutionResult.from_db(execution) for execution in executions]
-    return res
+    results = []
+    for row in executions:
+        # A worker can stop after settling a drain but before the run ends.
+        # Redispatch would overwrite the boundary used by get_pending_node_inputs.
+        if for_resume and row.executionStatus == ExecutionStatus.TERMINATED:
+            match row.stats:
+                case {"input_buffer": {"consumed": True, "sequence": int()}}:
+                    continue
+        results.append(NodeExecutionResult.from_db(row))
+    return results
 
 
 async def get_pending_node_inputs(
@@ -2208,7 +2224,9 @@ async def get_pending_node_inputs(
             JOIN {schema_prefix}"AgentGraphExecution" g ON g.id = n."agentGraphExecutionId"
             WHERE g."userId" = $1 AND g.id = $2 AND NOT g."isDeleted"
               AND n."agentNodeId" = $3
-              AND n."executionStatus" IN ('COMPLETED', 'FAILED')
+              AND (n."executionStatus" IN ('COMPLETED', 'FAILED')
+                   OR (n."executionStatus" = 'TERMINATED'
+                       AND CAST(n.stats->'input_buffer'->>'consumed' AS BOOLEAN)))
               AND n.stats->'input_buffer'->>'sequence' IS NOT NULL
               AND n.stats->>'cleared_inputs' IS NULL
         )
