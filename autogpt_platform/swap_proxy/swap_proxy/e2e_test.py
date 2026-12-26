@@ -401,6 +401,43 @@ async def test_a_login_taken_away_between_two_requests_is_removed_and_not_sent(
         await upstream.stop()
 
 
+@pytest.mark.parametrize("chunked", [False, True])
+async def test_a_write_whose_answer_is_withheld_says_it_may_have_gone_through(
+    tmp_path, chunked
+):
+    redis, upstream = FakeRedis(), Upstream()
+    redis.add_box(*BOX_A, "user-a", "session:s-a")
+    await upstream.start()
+    upstream.chunked, upstream.stored, upstream.split_at = chunked, TOKEN_B, b"stored"
+    backend = Backend({"a": TOKEN_A}, {})
+    backend.incomplete = True
+    proxy = Proxy(redis, backend.source(), allow=["127.0.0.0/8", "::1"])
+    await proxy.start(tmp_path)
+    try:
+        raw = await socks5_request(
+            proxy.port,
+            *BOX_A,
+            UPSTREAM_HOST,
+            upstream.port,
+            http_post(
+                b'{"title": "Once"}',
+                "application/json",
+                authorization="Bearer hsurr:github:a",
+            ),
+        )
+    finally:
+        await proxy.stop()
+        await upstream.stop()
+    # It was sent, once, with the login that works.
+    [sent] = upstream.seen
+    assert sent["headers"]["authorization"] == f"Bearer {TOKEN_A}"
+    assert raw is not None and raw.startswith(b"HTTP/1.1 424 ")
+    head, _, said = raw.partition(b"\r\n\r\n")
+    assert b"may have gone through (the service answered 200)" in said
+    assert f"content-length: {len(said)}".encode() in head.lower()
+    assert TOKEN_A.encode() not in raw and TOKEN_B.encode() not in raw
+
+
 async def test_each_box_gets_its_own_users_token(stack):
     proxy, upstream, source = stack
     for box in (BOX_A, BOX_B):

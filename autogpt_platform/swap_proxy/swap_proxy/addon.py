@@ -61,7 +61,9 @@ swapped into the flow itself, and the last saved value of every other connection
 the box was given, which goes into no request any more.  When the backend cannot say what the owner's values are,
 or knows only some of them, a text response is refused and a server websocket
 message is dropped, for an owner who gets swaps: an empty answer is not an
-empty set.
+empty set.  By then the request has been sent, so where the box can still be told,
+it reads that instead of the answer (``withheld``), rather than losing the
+connection and sending it again.
 
 A value is swapped only into a request that is provably going to the bound
 host: the scheme is https, mitmproxy has verified the upstream certificate
@@ -271,6 +273,21 @@ def put_back(message: http.Message, plain: http.Message) -> None:
     """Re-encode what was changed in a ``plain_copy`` into the message."""
     if plain is not message:
         message.content = plain.raw_content
+
+
+def withheld(response: http.Response) -> http.Response:
+    """What the box gets for an answer it may not see.
+
+    The request was sent, so it may have changed something at the provider: said
+    here with the provider's status, or the box would do it twice.  424, because
+    clients that retry by themselves do so on 429 and most 5xx."""
+    return http.Response.make(
+        424,
+        "swap-proxy: the answer is withheld, because it can't be checked for the "
+        "user's keys. The request was sent and may have gone through (the service "
+        f"answered {response.status_code}): check before you repeat it.\n",
+        {"content-type": "text/plain; charset=utf-8"},
+    )
 
 
 def is_address(host: str) -> bool:
@@ -622,7 +639,10 @@ class SwapProxyAddon:
             return False
 
         if credentials is None:
-            refuse(_UNAVAILABLE)
+            if size is None:
+                self._withhold_response(flow, owner, _UNAVAILABLE, streaming=True)
+            else:  # too large to read to its end only to throw it away
+                refuse(_UNAVAILABLE)
             return
         if not credentials:
             return
@@ -672,7 +692,7 @@ class SwapProxyAddon:
             return
         credentials = await self._scrub_credentials(flow, owner)
         if credentials is None:
-            self._refuse_response(flow, owner, _UNAVAILABLE)
+            self._withhold_response(flow, owner, _UNAVAILABLE)
             return
         try:
             if self._scrub(response, credentials, flow.metadata.get(_ENCODED, ())):
@@ -680,7 +700,7 @@ class SwapProxyAddon:
         except (DecodedTooLarge, Undecodable) as e:
             # A body that cannot be read cannot be vouched for: the box could
             # decode what the proxy would not.  Not passed on.
-            self._refuse_response(flow, owner, _NOT_READABLE[type(e)])
+            self._withhold_response(flow, owner, _NOT_READABLE[type(e)])
 
     # ------------------------------------------------------------ helpers
 
@@ -786,7 +806,32 @@ class SwapProxyAddon:
         flow.response = http.Response.make(status, verdict.message(), headers)
         flow.metadata[_OWN_ANSWER] = True
 
+    def _withhold_response(
+        self,
+        flow: http.HTTPFlow,
+        owner: Owner,
+        reason: str,
+        *,
+        streaming: bool = False,
+    ) -> None:
+        """Refuse a response none of which has been passed on yet: the box is told
+        so in its place.  *streaming*: its body is still to come, and is dropped."""
+        assert flow.response is not None
+        self._audit(owner, flow.request.pretty_host, "refused-response", reason=reason)
+        answer = withheld(flow.response)
+        flow.metadata[_OWN_ANSWER] = True
+        if streaming:
+            said = [answer.raw_content or b""]
+
+            def drop(_chunk: bytes) -> list[bytes]:
+                return [said.pop()] if said else []
+
+            answer.stream = drop
+        flow.response = answer
+
     def _refuse_response(self, flow: http.HTTPFlow, owner: Owner, reason: str) -> None:
+        """Refuse a response by ending the exchange: part of it may be out already,
+        or it is no longer HTTP, or too large to wait for its end."""
         self._audit(owner, flow.request.pretty_host, "refused-response", reason=reason)
         if flow.killable:
             flow.kill()

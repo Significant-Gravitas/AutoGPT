@@ -245,3 +245,17 @@ async def test_signing_in_again_counts_when_the_old_token_cant_be_ended(
     stored = await _sign_in_again(monkeypatch, AsyncMock(side_effect=revoke))
 
     assert stored.access_token.get_secret_value() == "new"
+
+
+@pytest.mark.asyncio
+async def test_githubs_revoke_ends_one_token_and_not_the_grant():
+    """``DELETE /applications/{id}/grant`` would end the new sign-in too."""
+    requests = MagicMock(delete=AsyncMock())
+    with patch(
+        "backend.integrations.oauth.github.Requests", MagicMock(return_value=requests)
+    ):
+        await GitHubOAuthHandler(*CLIENT).revoke_tokens(github(["repo"]))
+
+    asked = requests.delete.await_args.kwargs
+    assert asked["url"] == "https://api.github.com/applications/client-id/token"
+    assert asked["json"] == {"access_token": "at"}
