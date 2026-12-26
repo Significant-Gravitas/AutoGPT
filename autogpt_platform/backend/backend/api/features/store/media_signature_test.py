@@ -77,9 +77,15 @@ async def test_misnamed_image_upload(
     scanner.assert_awaited_once_with(content, filename=stored_name)
     if storage_mode == "local":
         client.upload.assert_not_awaited()
-        assert result.startswith("/api/store/media/test-user/images/")
+        assert result.startswith("/api/store/submissions/media/test-user/images/")
         stored = (
-            tmp_path / "store-media" / "users" / "test-user" / "images" / stored_name
+            tmp_path
+            / "store-media"
+            / "private"
+            / "users"
+            / "test-user"
+            / "images"
+            / stored_name
         )
         assert stored.read_bytes() == content
     else:

@@ -143,6 +143,13 @@ An upload caller cannot select the public destination. Publication is a
 separate privileged operation; sharing a private resource grants access through
 its opaque application URL and does not make its storage prefix public.
 
+A stack with no bucket configured keeps the same two areas on disk, both inside
+the media volume so every service sees them: an upload goes to
+`store-media/private/users/{id}/{images|videos}/` and is read through the same
+authenticated API, and publication copies the file to `store-media/users/{id}/`,
+which `GET /api/store/media/...` serves. Files written before the areas were
+split stay where they are and keep their URLs.
+
 ### Moving a single-bucket deployment to split buckets
 
 Stored rows hold `gcs://<bucket>/...` paths and full GCS URLs, and the storage
