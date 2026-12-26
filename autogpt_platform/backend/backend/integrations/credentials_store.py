@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from autogpt_libs.utils.synchronize import AsyncRedisKeyedMutex
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from backend.data.db import prisma
 from backend.data.model import (
@@ -735,7 +735,7 @@ class IntegrationCredentialsStore:
 
         return token, code_challenge
 
-    async def _state_beside_the_record(
+    async def _state_kept_in_redis(
         self, user_id: str, token: str, provider: str, *, take: bool
     ) -> OAuthState | None:
         """The sign-in *token* started while the person's record couldn't be read, also
@@ -748,7 +748,11 @@ class IntegrationCredentialsStore:
         data = JSONCryptor().decrypt(sealed) if sealed else None
         if not data:
             return None
-        state = _pending_state([OAuthState.model_validate(data)], token, provider)
+        try:
+            states = [OAuthState.model_validate(data)]
+        except ValidationError:
+            return None
+        state = _pending_state(states, token, provider)
         if state is None or not take:
             return state
         if not await redis.delete(key):
@@ -794,7 +798,7 @@ class IntegrationCredentialsStore:
             states = []
         return _pending_state(
             states, token, provider
-        ) or await self._state_beside_the_record(user_id, token, provider, take=False)
+        ) or await self._state_kept_in_redis(user_id, token, provider, take=False)
 
     async def consume_state_token(
         self, user_id: str, token: str, provider: str
@@ -816,9 +820,7 @@ class IntegrationCredentialsStore:
                     user_id, user_integrations
                 )
                 return state
-            return await self._state_beside_the_record(
-                user_id, token, provider, take=True
-            )
+            return await self._state_kept_in_redis(user_id, token, provider, take=True)
 
     # =================== GET/SET HELPERS =================== #
 

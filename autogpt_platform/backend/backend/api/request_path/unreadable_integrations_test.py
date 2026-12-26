@@ -4,7 +4,9 @@ the web app's routes, Postgres and Redis; only the provider is faked."""
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -12,17 +14,27 @@ import pytest
 import pytest_asyncio
 from cryptography.fernet import Fernet
 from prisma.models import IntegrationCredential, User
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from backend.api.features.integrations import router
 from backend.api.request_path.conftest import Account, Accounts
 from backend.data import org_migration, shared_credentials
 from backend.data import user as user_db
-from backend.data.model import APIKeyCredentials, OAuth2Credentials, UserIntegrations
+from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
+from backend.data.model import (
+    CREDENTIALS_ADAPTER,
+    APIKeyCredentials,
+    OAuth2Credentials,
+    UserIntegrations,
+)
+from backend.data.redis_client import get_redis_async
 from backend.integrations import credentials_store
 from backend.integrations.credentials_store import IntegrationCredentialsStore
+from backend.util import service_auth
 from backend.util.encryption import JSONCryptor
 from backend.util.exceptions import UnreadableIntegrationsError
+from backend.util.service import get_service_client
+from backend.util.settings import Settings
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -62,7 +74,8 @@ async def person(accounts: Accounts, request: pytest.FixtureRequest) -> Account:
     if request.param == "under another key":
         cryptor = JSONCryptor(Fernet.generate_key().decode())
     else:
-        del record["credentials"][0]["type"]
+        # Short, so that the error's text quotes all of it.
+        record["credentials"] = [{"api_key": "SECRET-OLD"}]
     await User.prisma().update(
         where={"id": person.user_id}, data={"integrations": cryptor.encrypt(record)}
     )
@@ -103,7 +116,61 @@ async def test_signing_in_works_and_leaves_the_record_alone(
     assert "SECRET" not in caplog.text
 
 
-async def test_a_sign_in_that_is_polled_is_found_until_one_caller_takes_it(
+@pytest_asyncio.fixture(loop_scope="session")
+async def database_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[DatabaseManagerAsyncClient]:
+    """The store reads and writes the record through the database service, as it does
+    in a process with no database connection of its own."""
+    settings = Settings()
+    settings.secrets.internal_api_key = "unreadable-test-key-0123456789abcdef"
+    monkeypatch.setattr(service_auth, "Settings", lambda: settings)
+    client = get_service_client(DatabaseManagerAsyncClient)
+    inner: Any = client
+    app = DatabaseManager().build_fastapi_app()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://database",
+        headers=service_auth.internal_auth_headers(),
+    ) as http:
+        inner._async_clients[asyncio.get_running_loop()] = http
+        monkeypatch.setattr(IntegrationCredentialsStore, "db_manager", client)
+        yield client
+
+
+async def test_a_sign_in_works_through_the_database_service_too(
+    person: Account, database_service: DatabaseManagerAsyncClient
+) -> None:
+    before = await _record(person)
+    with pytest.raises(UnreadableIntegrationsError):
+        await database_service.get_user_integrations(person.user_id)
+
+    store = IntegrationCredentialsStore()
+    token, _ = await store.store_state_token(person.user_id, "github", ["repo"])
+    here = (person.user_id, token, "github")
+
+    assert await store.peek_state_token(*here) is not None
+    assert await store.verify_state_token(*here) is not None
+    assert await store.verify_state_token(*here) is None
+    assert await _record(person) == before
+
+
+async def test_a_kept_sign_in_that_isnt_valid_any_more_reads_as_none(
+    person: Account,
+) -> None:
+    store = IntegrationCredentialsStore()
+    token, _ = await store.store_state_token(person.user_id, "github", ["repo"])
+    here = (person.user_id, token, "github")
+    assert await store.peek_state_token(*here) is not None
+    _, kept = credentials_store._state_keys(person.user_id, token)
+    redis = await get_redis_async()
+    await redis.set(kept, JSONCryptor().encrypt({"token": token}), ex=60)
+
+    assert await store.peek_state_token(*here) is None
+    assert await store.verify_state_token(*here) is None
+
+
+async def test_a_polled_sign_in_is_found_again_and_can_be_taken_once(
     person: Account, accounts: Accounts
 ) -> None:
     somebody_else = await accounts.personal()
@@ -228,8 +295,10 @@ async def test_no_edit_and_no_migration_writes_over_the_record(
 async def test_a_teams_login_that_isnt_valid_is_logged_without_its_value(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    payload = OLD_LOGIN.model_dump()
-    del payload["type"]
+    """The error's text holds it: the login is short enough to be quoted whole."""
+    payload = {"api_key": "SECRET-OLD"}
+    with pytest.raises(ValidationError, match="SECRET-OLD"):
+        CREDENTIALS_ADAPTER.validate_python(payload)
     row = IntegrationCredential.model_construct(
         id="cred-1", encryptedPayload=JSONCryptor().encrypt(payload)
     )
