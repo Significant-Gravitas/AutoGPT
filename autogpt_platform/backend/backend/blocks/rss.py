@@ -164,7 +164,7 @@ class ReadRSSFeedBlock(Block):
         start_time = datetime.now(timezone.utc) - timedelta(
             minutes=input_data.time_period
         )
-        # None until the feed has been read once: an address that never worked
+        # No skips until the feed has been read once: an address that never worked
         # is wrong, not down.
         skips_left = 0
         while keep_going:
