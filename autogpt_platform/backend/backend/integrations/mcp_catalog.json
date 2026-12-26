@@ -821,6 +821,21 @@
     }
   },
   {
+    "name": "mcp_depot",
+    "display_name": "Depot",
+    "description": "Find out why a CI run or container build failed, read its logs, retry CI runs, and check build usage in Depot.",
+    "mcp_server": {
+      "server_url": "https://mcp.depot.dev/mcp",
+      "documentation_url": "https://depot.dev/docs/mcp",
+      "setup_instructions": "Sign in with your Depot account and choose the organization to connect. Otto works in that organization and can also start, cancel, and retry CI runs and change projects.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "depot"
+    }
+  },
+  {
     "name": "mcp_drata",
     "display_name": "Drata",
     "description": "Review compliance controls, evidence, monitoring tests, policies and personnel, and manage risks, evidence and vendor records.",
