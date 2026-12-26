@@ -38,7 +38,7 @@ Contact data includes standard properties like email, first name, last name, pho
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
 | contact | Contact information | Dict[str, Any] |
-| status | Operation status | str |
+| status | created, retrieved, updated, or contact_not_found | str |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

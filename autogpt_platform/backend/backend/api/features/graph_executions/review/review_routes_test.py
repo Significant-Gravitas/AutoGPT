@@ -1690,8 +1690,9 @@ async def test_an_approved_chat_card_sets_the_rule_it_asked_for(
     rule_key: str,
 ) -> None:
     """The rule lands on the subject the gate stored with the held call."""
+    card = {"subject": {"key": rule_key}}
     review = sample_pending_review.model_copy(
-        update={"graph_exec_id": None, "session_id": "s1"}
+        update={"graph_exec_id": None, "session_id": "s1", "payload": card}
     )
     held_call = HeldCall(
         review_id="test_node_123",

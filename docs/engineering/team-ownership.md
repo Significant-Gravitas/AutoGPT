@@ -339,7 +339,10 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   - It runs with the settings of the entry the expert has, never another of the
     team's, and the workflows inside it with the same. A member's answer to a step
     that waits is refused while the expert is paused, or these chats are switched
-    off for the member, so it can be given again later.
+    off for the member, so it can be given again later. If the expert is paused or
+    archived just as the answer is saved, the run ends and says why; if the chats
+    are switched off then, the regular check for answered runs picks it up once
+    they are on again (`resume_answered_runs`).
 - **What it can't do yet.** Remember, learn a skill or run a routine. Those work
   on a person's memory, skills and schedules.
 - **Leaving and erasure.** Nothing happens to it when its hirer leaves. Erasing
