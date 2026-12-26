@@ -830,6 +830,7 @@ async def enqueue_conversation_turn(
     organization_id: str | None = None,
     *,
     bridge_origin: bool = False,
+    written_at: datetime | None = None,
 ) -> None:
     """Enqueue a conversation turn for async background ingestion.
 
@@ -839,6 +840,10 @@ async def enqueue_conversation_turn(
 
     Only the user's words are ingested. What the assistant concluded is
     saved by its own ``memory_store`` call, never from its reply.
+
+    ``written_at`` is when they wrote them (now, when not given). "Tomorrow"
+    is read against it, and of two statements that disagree the later one
+    stands, so a caller that waited for a reply must not leave it out.
     """
     if not user_id:
         return
@@ -875,7 +880,7 @@ async def enqueue_conversation_turn(
             "episode_body": episode_body_for_graphiti,
             "source": EpisodeType.message,
             "source_description": source_description,
-            "reference_time": datetime.now(timezone.utc),
+            "reference_time": written_at or datetime.now(timezone.utc),
             "group_id": group_id,
             "_memory_scope": scope.model_dump(),
             "custom_extraction_instructions": CUSTOM_EXTRACTION_INSTRUCTIONS,

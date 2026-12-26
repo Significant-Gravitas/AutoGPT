@@ -366,6 +366,37 @@ class TestEnqueueConversationTurn:
         assert queue.get_nowait()["group_id"] == expert_scope.group_id
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "written_at", [datetime(2026, 3, 2, 9, 0, tzinfo=timezone.utc), None]
+    )
+    async def test_an_episode_is_dated_by_when_its_words_were_written(
+        self, written_at: datetime | None
+    ) -> None:
+        queue: asyncio.Queue = asyncio.Queue(maxsize=10)
+        before = datetime.now(timezone.utc)
+        with (
+            patch.object(ingest, "_enqueue_payload", new=_enqueue_mock(queue)),
+            patch.object(
+                ingest,
+                "resolve_user_name",
+                new_callable=AsyncMock,
+                return_value="Alice",
+            ),
+        ):
+            await ingest.enqueue_conversation_turn(
+                user_id="user-1",
+                session_id="session-1",
+                user_msg="I fly tomorrow",
+                written_at=written_at,
+            )
+
+        dated = queue.get_nowait()["reference_time"]
+        if written_at is not None:
+            assert dated == written_at
+        else:
+            assert before <= dated <= datetime.now(timezone.utc)
+
+    @pytest.mark.asyncio
     async def test_bot_header_is_not_ingested_as_the_users_words(self) -> None:
         queue: asyncio.Queue = asyncio.Queue(maxsize=10)
         with (
