@@ -749,11 +749,15 @@ async def _park(
         await held.forget(session.session_id, call)
         return Decision(allowed=False, reason=_UNRECORDABLE)
     if not await held.kept_for_its_card(user_id, session.session_id, call):
+        # That card may be about something else than this call was.
+        card = await review_store.find_review(
+            call.review_id, user_id, session.session_id
+        )
         return Decision(
             allowed=False,
             reason=_ALREADY_HELD,
             review_id=call.review_id,
-            headline=headline,
+            headline=review_store.card_headline(card) if card else None,
         )
     return Decision(
         allowed=False, reason=reason, review_id=call.review_id, headline=headline

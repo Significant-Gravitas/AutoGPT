@@ -254,7 +254,7 @@ async def _require_computer_use() -> _Use | dict[str, Any]:
             {"capabilities": list(shim.capabilities or [])},
         )
     asking = await how_it_asks(user_id, session, scope) if session else None
-    if session is None or asking is None or asking.consent != "approved":
+    if session is None or asking is None or not asking.may_use:
         return err(
             "COMPUTER_USE_CONSENT_REQUIRED",
             "Computer control is not approved for this chat session. Stop and "

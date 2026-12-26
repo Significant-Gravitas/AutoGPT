@@ -42,11 +42,14 @@ _TEAM_NAME_SECONDS = 5 * 60
 
 
 class Asking(BaseModel):
-    """How a chat asks right now, and the pop-up's answer."""
+    """How a chat asks right now."""
 
     model_config = ConfigDict(frozen=True)
 
     on_a_card: bool
+    # Otto may call the computer-use tools: a card then asks about each call, or
+    # the pop-up was answered with a yes.
+    may_use: bool
     # Where a card asks, the pop-up has nothing to wait for, so this reads
     # "approved" for what the computer offers. That keeps the pop-up shut, in
     # a page from before cards asked as well: it opens on anything but an answer.
@@ -61,12 +64,16 @@ async def how_it_asks(
     user_id: str | None, session: ChatSession, offered: ComputerUseScope | None
 ) -> Asking:
     """*offered* is what the connected computer offers now, None for no
-    computer use."""
+    computer use. *user_id* is whose turn it is: the computer is that of the
+    person who made the chat, so nobody else in it may use it, nor allow it."""
+    if user_id != session.user_id:
+        return Asking(on_a_card=False, may_use=False, consent="pending")
     if await asks_on_a_card(user_id, session):
-        return Asking(on_a_card=True, consent="approved" if offered else "pending")
+        consent = "approved" if offered else "pending"
+        return Asking(on_a_card=True, may_use=offered is not None, consent=consent)
     scope = offered.model_dump() if offered else {}
     consent = await get_computer_use_consent(session.session_id, user_id, **scope)
-    return Asking(on_a_card=False, consent=consent)
+    return Asking(on_a_card=False, may_use=consent == "approved", consent=consent)
 
 
 async def answer_unasked(refusal: dict[str, Any]) -> None:
@@ -82,8 +89,7 @@ def place_of(guard: ShimConnectionGuard, session: ChatSession) -> Place:
     """Where a yes given in this chat counts."""
     return Place(
         machine_id=guard.machine_id,
-        # Only in the organization it was given in. Without this line it counts
-        # in every one of the user's, and the card's menu stops naming it.
+        # Only in the organization it was given in, which the card's menu names.
         organization_id=session.organization_id,
     )
 
