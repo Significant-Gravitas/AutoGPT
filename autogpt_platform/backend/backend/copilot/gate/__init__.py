@@ -31,7 +31,7 @@ from pydantic import BaseModel, ConfigDict
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.context import get_current_envelope
 from backend.copilot.model import ChatSession, chat_of_origin
-from backend.copilot.stopped_call import Stopped
+from backend.copilot.stopped_call import ShownCall, Stopped
 from backend.copilot.tree import raise_ceiling, spent_past_ceiling
 from backend.copilot.trial_cost_context import capture_cost_context
 from backend.platform_linking.models import Platform
@@ -134,8 +134,9 @@ class Decision(BaseModel):
     # An active gate reached a verdict on this call: a card, a rule, the mode
     # or the supervisor. Nothing downstream asks again.
     decided: bool = False
-    # The tuned judge sent it back with no card, and why.
+    # The tuned judge sent it back with no card: why, and what it was.
     stopped: Stopped | None = None
+    call: ShownCall | None = None
 
 
 class Ruling(BaseModel):
@@ -393,6 +394,7 @@ async def check_action(
             allowed=False,
             reason=ruling.reason,
             stopped=ruling.tuned.stopped,
+            call=review_store.stopped_call(tool_name, args, subject),
             headline=review_store.headline_of(tool_name, args, subject),
         )
     call = held.HeldCall(

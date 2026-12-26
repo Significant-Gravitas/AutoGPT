@@ -597,7 +597,11 @@ function refused(output: Record<string, unknown>): MessagePart {
       tool_name: "bash_exec",
       reason: "An automatic check stopped this call.",
       review_id: null,
-      fields: [{ key: "command", label: "Command", format: null }],
+      call: {
+        arguments: { command: "npm run ship" },
+        fields: [{ key: "command", label: "Command", format: null }],
+        clipped: [],
+      },
       ask: "Run a command in the sandbox",
       object: null,
       ...output,
@@ -628,27 +632,37 @@ test.each([
   },
 );
 
-test("a stopped call's inputs go by the server's names for them", () => {
+test("a stopped call's row shows the server's copy of it, never the raw call", () => {
   const part = refused({
     stopped: "own_idea",
     tool_name: "edit_agent",
-    fields: [{ key: "graph_version", label: "Workflow version", format: null }],
+    call: {
+      arguments: { graph_version: 3, api_key: "hidden" },
+      fields: [
+        { key: "graph_version", label: "Workflow version", format: null },
+        { key: "api_key", label: "Key", format: null },
+      ],
+      clipped: [],
+    },
     ask: "Edit a workflow",
   });
-  const input = { graph_version: 3 };
+  const input = {
+    id: "tool:edit_agent",
+    input: { graph_version: 3, api_key: "sk-live-4242" },
+  };
   heldRowView(
-    { ...part, type: "tool-edit_agent", input } as MessagePart,
+    { ...part, type: "tool-run_capability", input } as MessagePart,
     new Map(),
   );
 
   openRow(/Didn't edit a workflow/);
   expect(isShown(screen.getByText("Workflow version"))).toBe(true);
-  expect(isShown(screen.getByText("3"))).toBe(true);
-  expect(screen.queryByText(/graph/i)).toBeNull();
+  expect(isShown(screen.getByText("hidden"))).toBe(true);
+  expect(screen.queryByText(/sk-live-4242|graph|tool:/i)).toBeNull();
 });
 
-test("a stopped call whose inputs the server names none of shows only why", () => {
-  heldRowView(refused({ stopped: "own_idea", fields: undefined }), new Map());
+test("a stopped call that came without its copy shows only why", () => {
+  heldRowView(refused({ stopped: "own_idea", call: null }), new Map());
 
   openRow(/Didn't run a command in the sandbox/);
   expect(isShown(screen.getByText(/you didn't ask for it/))).toBe(true);

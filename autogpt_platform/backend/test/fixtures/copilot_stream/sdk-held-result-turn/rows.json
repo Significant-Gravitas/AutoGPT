@@ -49,7 +49,7 @@
   {
     "id": "row-2",
     "role": "tool",
-    "content": "{\"type\":\"approval_required\",\"message\":\"Content withheld pending your review.\",\"session_id\":null,\"tool_name\":\"run_capability\",\"reason\":\"Content withheld pending your review: tools mcp.example.com.\",\"review_id\":\"copilot-node-gate-read-run_capability:0a1b2c3d4e5f6a7b\",\"stopped\":null,\"fields\":null,\"ask\":\"Read\",\"object\":\"mcp.example.com\"}",
+    "content": "{\"type\":\"approval_required\",\"message\":\"Content withheld pending your review.\",\"session_id\":null,\"tool_name\":\"run_capability\",\"reason\":\"Content withheld pending your review: tools mcp.example.com.\",\"review_id\":\"copilot-node-gate-read-run_capability:0a1b2c3d4e5f6a7b\",\"stopped\":null,\"call\":null,\"ask\":\"Read\",\"object\":\"mcp.example.com\"}",
     "name": null,
     "tool_call_id": "sdk-0a1b2c3d4e5f",
     "refusal": null,

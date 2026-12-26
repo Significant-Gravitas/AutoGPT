@@ -210,4 +210,6 @@ def _error(tool_name: str, decision: Decision, session: ChatSession) -> dict[str
         payload["review_id"] = review_id
     if decision.stopped:
         payload["stopped"] = decision.stopped
+    if decision.call:
+        payload["call"] = decision.call.model_dump()
     return {"content": [{"type": "text", "text": json.dumps(payload)}], "isError": True}

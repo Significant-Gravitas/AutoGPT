@@ -47,7 +47,7 @@ export function applyHeldOutcome(
   const stopped = str(data, "stopped");
   if (stopped) {
     const settled = settle(row, didnt, "stopped", null);
-    const card = ownArguments(row.input, data.fields);
+    const card = stoppedCall(data.call);
     return { ...settled, held: { state: "stopped", reviewId, stopped, card } };
   }
   if (!reviewId) {
@@ -141,10 +141,9 @@ function settle(
   };
 }
 
-// No card was opened, so there is no copy of one: the call's own arguments, by the
-// server's names for them.
-function ownArguments(input: unknown, fields: unknown): HeldCard | undefined {
-  const card = cardArguments({ arguments: input, fields });
+// No card was opened, so its answer brings what one would have shown.
+function stoppedCall(call: unknown): HeldCard | undefined {
+  const card = cardArguments(asObject(call) ?? {});
   return card.fields.length > 0 ? card : undefined;
 }
 

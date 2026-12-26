@@ -28,7 +28,7 @@ from backend.copilot.google_data_redaction import (
 from backend.copilot.model import ChatSession
 from backend.copilot.response_model import StreamToolOutputAvailable
 from backend.copilot.session_permissions import TEAM_EXPERT_ALLOWED_TOOLS
-from backend.copilot.stopped_call import Stopped
+from backend.copilot.stopped_call import ShownCall, Stopped
 from backend.copilot.tool_call_context import tool_call_context
 from backend.copilot.tool_image import HeldImage, parse_held_image
 from backend.copilot.tools.team_expert_answers import answer_for_team_expert
@@ -1001,6 +1001,7 @@ class BaseTool:
                 decision.reason,
                 review_id=decision.review_id,
                 stopped=decision.stopped,
+                call=decision.call,
                 args=kwargs,
                 headline=decision.headline,
             ),
@@ -1092,12 +1093,12 @@ class BaseTool:
         reason: str,
         review_id: str | None = None,
         stopped: Stopped | None = None,
+        call: ShownCall | None = None,
         args: dict[str, Any] | None = None,
         headline: "Headline | None" = None,
     ) -> StreamToolOutputAvailable:
         from backend.copilot.gate import refusal_message
         from backend.copilot.gate.headline import headline_for
-        from backend.copilot.gate.review import field_labels
 
         headline = headline or headline_for(self.name, args or {})
         return StreamToolOutputAvailable(
@@ -1110,7 +1111,7 @@ class BaseTool:
                 reason=reason,
                 review_id=review_id,
                 stopped=stopped,
-                fields=field_labels(self.name, args or {}) if stopped else None,
+                call=call,
                 ask=headline.ask,
                 object=headline.object,
             ).model_dump_json(),
