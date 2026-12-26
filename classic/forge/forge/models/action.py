@@ -39,7 +39,7 @@ class ActionProposal(BaseModel):
     ) -> list[tuple[AssistantFunctionCall, ActionResult]]:
         """Pair each tool with its own result."""
         tools = self.get_tools()
-        return list(zip(tools, getattr(result, "calls", None) or [result] * len(tools)))
+        return list(zip(tools, result.calls or [result] * len(tools)))
 
     @classmethod
     def model_json_schema(
@@ -129,6 +129,8 @@ class ActionErrorResult(BaseModel):
 
 class ActionInterruptedByHuman(BaseModel):
     feedback: str
+    calls: None = None
+    """None of the tools were executed, so there is a single result for all of them."""
     status: Literal["interrupted_by_human"] = "interrupted_by_human"
 
     def __str__(self) -> str:
