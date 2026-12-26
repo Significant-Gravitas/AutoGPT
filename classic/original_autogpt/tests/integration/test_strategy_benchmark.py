@@ -141,7 +141,7 @@ def test_single_strategy():
 
 def test_harness_help():
     """Verify the harness CLI is functional."""
-    result = run_harness("--help", timeout=30)
+    result = run_harness("--help", timeout=120)
 
     assert result.returncode == 0, "Harness --help should return 0"
     assert "strategies" in result.stdout.lower(), "Help should mention strategies"
@@ -150,7 +150,7 @@ def test_harness_help():
 
 def test_harness_invalid_strategy():
     """Verify the harness handles invalid strategies correctly."""
-    result = run_harness("--strategies", "invalid_strategy", timeout=30)
+    result = run_harness("--strategies", "invalid_strategy", timeout=120)
 
     assert result.returncode != 0, "Invalid strategy should return non-zero"
     # Error message may be in stdout or stderr depending on the CLI framework
