@@ -387,7 +387,7 @@ async def _resolve_host(hostname: str) -> list[str]:
     try:
         infos = await loop.getaddrinfo(hostname, None)
     except socket.gaierror as error:
-        logger.info(f"Found no address for {hostname!r}: {error}")
+        logger.info(f"Found no address for a host: {error}")
         raise UnresolvableHostError(_cannot_reach(hostname)) from error
 
     # AF_INET/AF_INET6 sockaddrs start with the address string; anything else is not
@@ -398,7 +398,7 @@ async def _resolve_host(hostname: str) -> list[str]:
     ip_addresses = ipv4 + ipv6
 
     if not ip_addresses:
-        logger.info(f"Found no address for {hostname!r}")
+        logger.info("Found no address for a host")
         raise UnresolvableHostError(_cannot_reach(hostname))
     return ip_addresses
 
@@ -406,7 +406,8 @@ async def _resolve_host(hostname: str) -> list[str]:
 def _cannot_reach(hostname: str) -> str:
     """What ``UnresolvableHostError`` and ``BlockedHostError`` both say. Whoever
     runs the workflow reads it, and Otto, so it leaves to the log what is about
-    our own network: which of the two it was, and the address."""
+    our own network: which of the two it was, and the address. The log leaves the
+    host out in turn, as it can be a secret input (the SQL block's)."""
     return (
         f"{hostname} could not be found, or is on a private network, "
         "which is not allowed."
@@ -527,9 +528,9 @@ async def resolve_and_check_blocked(hostname: str) -> list[str]:
     for ip_str in ip_addresses:
         if _is_ip_blocked(ip_str):
             logger.warning(
-                f"Refused {hostname!r}: it resolves to {ip_str}, a private or "
-                "reserved address. TRUST_ENDPOINTS_FOR_REQUESTS in "
-                "backend/.env.default says how to allow a host of your own."
+                f"Refused a host that resolves to {ip_str}, a private or reserved "
+                "address. TRUST_ENDPOINTS_FOR_REQUESTS in backend/.env.default "
+                "says how to allow a host of your own."
             )
             raise BlockedHostError(_cannot_reach(hostname))
     return ip_addresses

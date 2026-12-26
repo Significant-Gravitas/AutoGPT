@@ -52,8 +52,8 @@ async def error_of(
 @pytest.mark.parametrize(
     "host, logged",
     [
-        ("intranet.example", "'intranet.example': it resolves to 10.0.0.7"),
-        ("typo.example", "no address for 'typo.example'"),
+        ("intranet.example", "Refused a host that resolves to 10.0.0.7"),
+        ("typo.example", "Found no address for a host"),
     ],
     ids=["refused", "not-found"],
 )

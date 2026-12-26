@@ -88,18 +88,15 @@ async def test_an_error_that_names_no_address_keeps_its_own_reason(
 
 
 @pytest.mark.parametrize("address", ["10.0.0.7", None], ids=["refused", "not-found"])
-async def test_a_service_logs_one_line_that_says_what_became_of_a_host(
+async def test_a_service_logs_what_became_of_a_host_but_not_its_name(
     monkeypatch: pytest.MonkeyPatch, service_output: io.StringIO, address: str | None
 ):
-    """The SQL and email blocks look a host up as it was typed, so a line break
-    in it must not start a new line of the log."""
-    host = "db.example\nanother line.example"
-    resolve_names(monkeypatch, {host: address} if address else {})
+    """The error names the host. The log can't: the SQL block's is a secret input."""
+    resolve_names(monkeypatch, {"db.example": address} if address else {})
 
-    with pytest.raises(ValueError):
-        await resolve_and_check_blocked(host)
+    with pytest.raises(ValueError, match="db.example"):
+        await resolve_and_check_blocked("db.example")
 
-    logged = service_output.getvalue().splitlines()
-    (line,) = [line for line in logged if "db.example" in line]
-    assert "another line" in line
-    assert (f"resolves to {address}" if address else "Found no address") in line
+    logged = service_output.getvalue()
+    assert (f"resolves to {address}" if address else "Found no address") in logged
+    assert "db.example" not in logged

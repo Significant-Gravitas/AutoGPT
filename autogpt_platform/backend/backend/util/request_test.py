@@ -317,7 +317,7 @@ async def test_a_host_with_no_address_is_unresolvable_not_blocked(
     monkeypatch.setattr("socket.getaddrinfo", getaddrinfo)
     with pytest.raises(UnresolvableHostError) as unresolvable:
         await resolve_and_check_blocked("agents.example")
-    assert "Found no address for 'agents.example'" in caplog.text
+    assert "Found no address for a host" in caplog.text
 
     resolve_names(monkeypatch, {"agents.example": "10.0.0.7"})
     with pytest.raises(BlockedHostError) as blocked:
