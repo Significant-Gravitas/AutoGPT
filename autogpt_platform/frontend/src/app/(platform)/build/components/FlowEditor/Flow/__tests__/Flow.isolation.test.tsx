@@ -54,6 +54,9 @@ vi.mock("@xyflow/react", async (importOriginal) => ({
 }));
 
 vi.mock("@/app/api/__generated__/endpoints/graphs/graphs", () => ({
+  getGetV1GetSpecificGraphQueryKey: (graphId: string) => [
+    `/api/graphs/${graphId}`,
+  ],
   useGetV1GetSpecificGraph: () => ({ data: { id: "graph-1" } }),
 }));
 vi.mock("nuqs", () => ({

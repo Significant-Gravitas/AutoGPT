@@ -6,7 +6,7 @@ resume."""
 
 import contextlib
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from prisma.enums import AccountDeletionSource
@@ -21,6 +21,7 @@ from backend.data.account_erasure.models import (
     Subject,
 )
 from backend.data.account_erasure.shared_agents import TransferPlan
+from backend.data.account_erasure.testing import ROW_STEPS
 
 USER_ID = "3f0b8c1e-4c2a-4f7e-9a51-0c6f2d8e1a77"
 REQUEST_ID = "9d4f6a2b-1c3e-4b5a-8f7d-2e6c0a9b1d34"
@@ -28,9 +29,11 @@ STEP_NAMES = [
     "stop_work",
     "confirmation",
     "subscriptions",
+    "other_members",
     "shared_agents",
     "marketplace",
     "files",
+    "computers",
     "memory",
     "mailerlite",
     "ban_record",
@@ -58,9 +61,11 @@ class Steps:
             "stop_work": "stop_work",
             "confirmation": "send_confirmation",
             "subscriptions": "cancel_subscriptions",
+            "other_members": "clear_other_members",
             "shared_agents": "transfer_shared_agents",
             "marketplace": "delete_marketplace",
             "files": "delete_files",
+            "computers": "end_computers",
             "memory": "delete_memory",
             "posthog": "delete_posthog_person",
             "mailerlite": "forget_mailerlite_subscriber",
@@ -109,6 +114,19 @@ def lease(monkeypatch):
     return held
 
 
+@pytest.fixture(autouse=True)
+def stops(monkeypatch):
+    """Where an --apply stopped, as the page about stalled erasures reads it
+    (Redis in `stops.py`), with the calls in the order they came."""
+    calls = MagicMock()
+    record, clear = AsyncMock(), AsyncMock()
+    calls.attach_mock(record, "record")
+    calls.attach_mock(clear, "clear")
+    monkeypatch.setattr(routine, "record_stop", record)
+    monkeypatch.setattr(routine, "clear_stop", clear)
+    return SimpleNamespace(record=record, clear=clear, calls=calls)
+
+
 @pytest.fixture
 def unused_services(monkeypatch):
     services: list[str] = []
@@ -137,6 +155,30 @@ def account(monkeypatch):
     monkeypatch.setattr(routine, "find_blockers", AsyncMock(return_value=[]))
     monkeypatch.setattr(routine, "claim_request", AsyncMock(return_value=REQUEST_ID))
     return subject
+
+
+def test_each_erasure_step_changes_only_rows_here_or_is_named_as_not():
+    """Tests clean up with `erase_account_rows` (`account_erasure.testing`),
+    which runs the steps that change only this database's rows
+    (`ROW_STEPS`) in the routine's order. Every other step is named here, so
+    a new step fails this until it is one or the other."""
+    not_row_steps = {
+        "stop_work",  # the scheduler
+        "confirmation",  # email
+        "subscriptions",  # Stripe
+        "files",  # the buckets
+        "computers",  # E2B
+        "memory",  # FalkorDB
+        "mailerlite",
+        "ban_record",  # kept on purpose
+        "posthog",
+        "request",  # records the erasure
+    }
+    names = [name for name, _ in routine.erasure_steps()]
+
+    assert len(names) == len(set(names))
+    assert set(names) == ROW_STEPS | not_row_steps
+    assert not ROW_STEPS & not_row_steps
 
 
 @pytest.mark.asyncio
@@ -202,6 +244,49 @@ async def test_a_failed_step_stops_the_apply_and_keeps_the_rows(monkeypatch, acc
     # The exception type only: its message carried an email.
     assert "sam@example.com" not in failed.note
     assert "RuntimeError" in failed.note
+
+
+@pytest.mark.asyncio
+async def test_an_apply_clears_the_last_stop_and_records_its_own(
+    monkeypatch, account, stops
+):
+    """A claimed --apply clears the earlier run's record before its first
+    step, so one that crashes leaves no step named rather than a step it got
+    past, and records its own stop with the step's note, which never quotes
+    the exception's message (an email here). A dry run does neither."""
+    Steps(monkeypatch, failing="files")
+    await routine.erase_account(USER_ID)
+    assert stops.calls.mock_calls == []
+
+    report = await routine.erase_account(USER_ID, dry_run=False)
+
+    assert stops.calls.mock_calls == [
+        call.clear(USER_ID),
+        call.record(USER_ID, f"files: {report.steps[-1].note}"),
+    ]
+    assert "sam@example.com" not in report.steps[-1].note
+
+    stops.calls.reset_mock()
+    Steps(monkeypatch)
+    await routine.erase_account(USER_ID, dry_run=False)
+
+    assert stops.calls.mock_calls == [call.clear(USER_ID)]
+
+
+@pytest.mark.asyncio
+async def test_the_last_stops_record_is_cleared_before_the_first_step(
+    monkeypatch, account, stops
+):
+    """So a run that crashes in its first step leaves no step on the page
+    rather than the earlier run's."""
+    steps = Steps(monkeypatch, failing=STEP_NAMES[0])
+    steps_run_at_clear: list[int] = []
+    stops.clear.side_effect = lambda *_: steps_run_at_clear.append(len(steps.calls))
+
+    await routine.erase_account(USER_ID, dry_run=False)
+
+    assert steps_run_at_clear == [0]
+    assert [name for name, _ in steps.calls] == STEP_NAMES[:1]
 
 
 @pytest.mark.asyncio
@@ -350,7 +435,9 @@ async def test_a_refused_id_runs_no_step_even_in_a_dry_run(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("step", ["subscriptions", "files", "memory", "mailerlite"])
+@pytest.mark.parametrize(
+    "step", ["subscriptions", "files", "computers", "memory", "mailerlite"]
+)
 async def test_a_step_skipped_for_want_of_its_service_stops_before_the_rows(
     monkeypatch, account, unused_services, step
 ):
@@ -457,7 +544,7 @@ async def test_a_heartbeat_keeps_the_lease_for_the_whole_apply(
         seen.append(bool(lease.beating) and lease.beating[-1])
         return StepReport(name="files", status=StepStatus.DONE)
 
-    monkeypatch.setattr(routine, "_erasure_steps", lambda: [("files", step)])
+    monkeypatch.setattr(routine, "erasure_steps", lambda: [("files", step)])
 
     await routine.erase_account(USER_ID)
     assert lease.beating == []
@@ -478,10 +565,12 @@ async def test_the_lease_is_renewed_before_each_step(monkeypatch, account, lease
 
 @pytest.mark.asyncio
 async def test_a_lost_lease_stops_the_erasure_before_the_next_step(
-    monkeypatch, account, lease
+    monkeypatch, account, lease, stops
 ):
-    """A long erasure whose lease lapsed may have another run on it now."""
-    renewals = iter([True, True, False])
+    """A long erasure whose lease lapsed may have another run on it now, so
+    it records no stop either: that run's record is the one that counts."""
+    # The last answer: asked once more before a stop would be recorded.
+    renewals = iter([True, True, False, False])
     lease.keep.side_effect = lambda *_: next(renewals)
     steps = Steps(monkeypatch)
 
@@ -493,6 +582,45 @@ async def test_a_lost_lease_stops_the_erasure_before_the_next_step(
     assert "lease" in report.steps[-1].note
     assert not report.complete
     lease.release.assert_awaited_once()
+    stops.record.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_lost_the_lease_leaves_the_last_stops_record(
+    monkeypatch, account, lease, stops
+):
+    """A run that lost its lease before its first step (paused past the
+    lease's lifetime, say) may find another run on the account by now, whose
+    record of where it stopped is the one the page shows: it clears nothing,
+    records nothing and runs no step."""
+    lease.keep.return_value = False
+    steps = Steps(monkeypatch)
+
+    report = await routine.erase_account(USER_ID, dry_run=False)
+
+    assert steps.calls == []
+    assert "lease" in report.steps[-1].note
+    stops.clear.assert_not_called()
+    stops.record.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_lease_check_before_the_first_step_stops_the_run(
+    monkeypatch, account, lease, stops
+):
+    """The check before the first step stops the run as every later one does,
+    even when the next check would pass, so no run goes on with the last
+    stop's record still in place."""
+    renewals = iter([False, *[True] * len(STEP_NAMES)])
+    lease.keep.side_effect = lambda *_: next(renewals)
+    steps = Steps(monkeypatch)
+
+    report = await routine.erase_account(USER_ID, dry_run=False)
+
+    assert steps.calls == []
+    assert report.steps[-1].name == STEP_NAMES[0]
+    assert "lease" in report.steps[-1].note
+    stops.clear.assert_not_called()
 
 
 @pytest.mark.asyncio

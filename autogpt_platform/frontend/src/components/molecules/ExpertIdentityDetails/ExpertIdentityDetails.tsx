@@ -1,5 +1,5 @@
 import { Text } from "@/components/atoms/Text/Text";
-import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
+import { getExpertTitle } from "@/services/experts/expert-role-label";
 import { cn } from "@/lib/utils";
 import type { ReactNode } from "react";
 
@@ -32,7 +32,7 @@ export function ExpertIdentityDetails({
 }: Props) {
   const compact = size === "compact";
   const Container = compact ? "span" : "div";
-  const area = jobTitle || (role ? getExpertRoleLabel(role) : null);
+  const area = getExpertTitle(jobTitle, role);
   // What someone does says more than "AI Expert" does, so on a card or a page
   // it rides the name line and takes that line's place. Compact sizes have no
   // room for it and keep it on the line below. The category pill belongs to

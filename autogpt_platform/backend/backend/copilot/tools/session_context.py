@@ -7,11 +7,15 @@ needing to call ``list_schedules`` on every greeting.
 
 It carries:
 
-* ``session_id`` — lets the model answer "cancel that" / "what did I
-  schedule on this session" without guessing the id.
+* ``session_id`` — lets the model pick this session's rows out of
+  ``list_schedules`` for "cancel that" / "what did I schedule".
 * ``pending_followups`` — count and a compact list (max 5; older ones
   collapsed into ``... +K more``) of the follow-ups currently queued
   against this session.
+
+The block is written on the first turn, and again after a compaction, and
+isn't refreshed in between, so it says that its list is a snapshot and which
+tool has the current one.
 
 When there are zero pending follow-ups the block is rendered as a
 single-line summary to save tokens — the model only needs the count
@@ -34,6 +38,7 @@ logger = logging.getLogger(__name__)
 # full enumeration.  Anything beyond this is replaced with ``... +K more``
 # to keep the prefix bounded for prompt-cache friendliness.
 _MAX_LISTED_FOLLOWUPS = 5
+_SNAPSHOT_NOTE = "(a snapshot; tool:list_schedules has the current list)"
 
 
 def _format_one_followup(job: CopilotTurnJobInfo) -> str:
@@ -70,7 +75,13 @@ def _format_followup_list(jobs: list[CopilotTurnJobInfo]) -> list[str]:
     return lines
 
 
-async def build_session_context(session_id: str, user_id: str) -> str:
+async def build_session_context(
+    session_id: str,
+    user_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    expert_id: str | None = None,
+) -> str:
     """Return the body of the ``<session_context>`` block for this turn.
 
     Calls the polymorphic ``get_execution_schedules`` endpoint with
@@ -79,8 +90,8 @@ async def build_session_context(session_id: str, user_id: str) -> str:
     same user are intentionally excluded — the model would have no
     handle to act on them mid-turn anyway).
 
-    On any scheduler error the block degrades to the bare
-    ``session_id`` line — the model still benefits from knowing the
+    On any scheduler error the block gives the ``session_id`` and says the
+    follow-ups are unknown — the model still benefits from knowing the
     session it is in, and the turn never fails because of a transient
     scheduler RPC issue.
 
@@ -92,6 +103,8 @@ async def build_session_context(session_id: str, user_id: str) -> str:
             user_id=user_id,
             session_id=session_id,
             kind="copilot_turn",
+            organization_id=organization_id,
+            team_ids=[team_id] if team_id else [],
         )
     except Exception as e:
         # Graceful degradation: scheduler RPC issues must never fail the
@@ -99,31 +112,35 @@ async def build_session_context(session_id: str, user_id: str) -> str:
         # session it is in.
         logger.warning(
             "build_session_context: scheduler RPC failed for session %s (%s); "
-            "falling back to session_id-only block",
+            "falling back to session_id with unknown follow-ups",
             session_id,
             e,
         )
-        return f"session_id: {session_id}; pending_followups: 0"
+        return (
+            f"session_id: {session_id}; pending_followups: unknown "
+            "(tool:list_schedules has them)"
+        )
 
     # The endpoint already narrows by ``kind`` server-side; the isinstance
     # filter is a belt-and-braces guard against a legacy untyped row that
     # might slip through (matches ``schedules.routes.list_copilot_turn_schedules``).
-    # A resume or send at the budget reset is the user's, set and cancelled
-    # from the chat, so the model isn't told about it.
     jobs = [
-        j
-        for j in raw_jobs
-        if isinstance(j, CopilotTurnJobInfo) and j.purpose == "followup"
+        job
+        for job in raw_jobs
+        if isinstance(job, CopilotTurnJobInfo)
+        and job.purpose == "followup"
+        and (job.organization_id, job.team_id, job.expert_id)
+        == (organization_id, team_id, expert_id)
     ]
 
     if not jobs:
         # Zero-follow-up sessions are the common case — collapse to one
         # line to keep the per-turn prefix small.
-        return f"session_id: {session_id}; pending_followups: 0"
+        return f"session_id: {session_id}; pending_followups: 0 {_SNAPSHOT_NOTE}"
 
     lines = [
         f"session_id: {session_id}",
-        f"pending_followups: {len(jobs)}",
+        f"pending_followups: {len(jobs)} {_SNAPSHOT_NOTE}",
     ]
     lines.extend(_format_followup_list(jobs))
     return "\n".join(lines)

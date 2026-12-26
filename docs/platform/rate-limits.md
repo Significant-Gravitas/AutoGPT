@@ -70,9 +70,18 @@ In one chat, Otto can run each workflow up to 30 times and set up to 30 schedule
 Each Expert you hire has a weekly budget for the work it runs on its own: its schedules, its triggers, and the workflows it runs for you. The default is $5.00 a week per Expert, and you can change it for each Expert or turn it off. The week starts on Monday at 00:00 UTC.
 
 - At 80% of the budget, the Expert posts a warning in its chat.
-- At the budget, the Expert pauses its schedules and says so in its chat. Its scheduled and triggered runs are skipped, and starting one of its runs by hand is refused with `409 Conflict`. The pause doesn't lift when the week ends: resume the Expert's schedules to continue, which also starts its count for the week over.
+- At the budget, the Expert pauses its schedules and says so in its chat. Its scheduled and triggered runs are skipped, and starting one of its runs by hand is refused with `409 Conflict`. The pause doesn't lift when the week ends: resume the Expert's schedules to continue, which also starts its counts over, for the week and for its daily and 5-hour limits (below).
+- The Expert's page shows what the week has used, with a Reset button that starts the week's count over and, if the budget paused the Expert, resumes it. Its daily and 5-hour counts stay as they are.
 
 **Self-hosting:** `EXPERT_WEEKLY_CREDIT_BUDGET_DEFAULT` sets the default budget, in credits (100 credits = $1; default `500`; `0` turns it off).
+
+### Daily and 5-hour limits per Expert
+
+You can also give an Expert a daily limit, a 5-hour limit, or both. Neither is set unless you set it, and both count the same spend as the weekly budget.
+
+- When one is used up, the Expert says so in its chat, and its new runs are skipped until that limit resets; starting one of its runs by hand is refused with `409 Conflict`. A run that has already started isn't held up, so one waiting for your review or approval goes ahead as soon as you approve it. Its schedules aren't paused, so they carry on by themselves after the reset. If the weekly budget is used up as well, the Expert pauses as for the weekly budget, and you resume it to continue.
+- The daily limit resets at 00:00 UTC. The 5-hour limit resets every five hours, counted from 00:00 UTC on 1 January 1970, so its reset times move through the day. The Expert's page shows when each one resets.
+- The Expert's page shows what each limit has used, with a Reset button that starts its count over at once.
 
 ### Approving further spending
 
@@ -108,6 +117,22 @@ Sub-workflows, the workflows a run starts as one of its steps, count toward the 
 
 - **Self-hosting:** `MAX_GRAPH_WORKERS_PER_USER` (default `5`), `NUM_GRAPH_WORKERS` (default `10`) and `GRAPH_RUN_REQUEUE_DELAY_SECONDS` (default `30`). Keep `MAX_GRAPH_WORKERS_PER_USER` at most `NUM_GRAPH_WORKERS` minus 5, so that one account's runs never hold every worker.
 
+### Sub-workflows one workflow can load
+
+A workflow can run other workflows as its steps, and those can run others again, so reading one reads its whole tree. One workflow loads at most 200 sub-workflows, holding at most 10,000 blocks and connections together and 10 MB of block settings and connection names.
+
+- **Counted per:** workflow, over its sub-workflows at every nesting level, and over each version on its own. A sub-workflow the tree reaches twice is counted once.
+- **What you see:** saving a workflow whose tree would pass the limit is refused with `400` and "This workflow's sub-workflows are too large to load together: at most 200 sub-workflows, 10,000 blocks and connections, and 10 MB of block settings and connection names." Nothing is saved, so you keep the version you had. A workflow stored before this limit existed, or whose sub-workflows have grown past it since, fails to open with the same `400`, because opening one reads its sub-workflows, and starting a run, a schedule or a trigger on it fails the same way; it is left out of a card grid, and of its own version history, rather than emptying either.
+- Not configurable.
+
+### Rows a File Read block sends on
+
+With a delimiter set, a **File Read** block sends each row of the file on as an output of its own, and the steps after it run once per output. One run of the block gives at most 10,000 outputs. A row cut by the block's size limit counts once for each piece.
+
+- **Counted per:** run of the block. Without a delimiter there is no such limit.
+- **What you see:** the block fails before it sends anything on, with "The file would give 12,000 outputs, over the limit of 10,000. Set a row limit to read it in parts." If a size limit is set, the message also suggests raising it.
+- Not configurable.
+
 ### Schedules
 
 You can have up to 200 schedules, paused ones included. A new one past that is refused with a message saying you have reached the most one account can have; delete one to add another. If creating a schedule from a workflow's schedule dialog, in the library or the builder, gets no answer, trying again with the same details in the same tab returns the schedule the first try made instead of counting a second one. If your browser blocks site storage, that holds only until the page reloads.
@@ -116,6 +141,14 @@ Each schedule stores at most 1 MiB of inputs, measured as JSON (for a follow-up 
 
 - **Counted per:** account for the number of schedules; schedule for its size; account and its organization together for what they store.
 - **Self-hosting:** `MAX_SCHEDULES_PER_USER` (default `200`), `MAX_SCHEDULE_PAYLOAD_BYTES` (default `1048576`), `MAX_SCHEDULE_PAYLOAD_VALUES` (default `10000`) and `MAX_SCHEDULE_STORAGE_BYTES` (default `67108864`).
+
+### Library folders
+
+You can have up to 1,000 folders in your library, nested at most 32 levels deep. Deleted folders don't count. A new folder past either limit is refused, and so is a move that would put any folder deeper than 32 levels. Deleting folders you no longer need makes room for another.
+
+- **Counted per:** account.
+- **What you see:** `400` and "You can have at most 1,000 folders. Delete the ones you no longer need to make room." or "Folders cannot be nested more than 32 levels deep".
+- Not configurable.
 
 ### Generated workflow images
 
@@ -194,7 +227,7 @@ When you tell the Platform about yourself during onboarding, by voice or typing,
 
 When onboarding offers an interview with Otto, typed or as a voice call, the interview has limits of its own, separate from your plan's chat allowance. On AutoGPT Cloud they apply to every account, whatever its plan, and they are off on a self-hosted install.
 
-- **Typed messages:** 20 an hour and 32 a day, counting Otto's greeting and each message that starts a reply. Over the limit you see `429`, with "You have sent a lot of messages in a short time. Your progress is saved; please try again later." and a `Retry-After` header.
+- **Typed messages:** 20 an hour and 32 a day, counting each message that starts a reply. Otto's opening question isn't counted. Over the limit you see `429`, with "You have sent a lot of messages in a short time. Your progress is saved; please try again later." and a `Retry-After` header.
 - **Calls:** a voice budget of $0.50 per account for the interview, configurable with `VOICE_INTERVIEW_USER_BUDGET_USD`. What each call costs counts against it, and so does turning the call into a transcript afterwards. It doesn't come back with time. A call starts while at least $0.10 of it is left, and a call in progress ends when the budget runs out.
 - **Starting calls:** 10 starts an hour and 30 a day, counted at each start, whether or not the call connects. Configurable with `VOICE_INTERVIEW_HOURLY_STARTS` and `VOICE_INTERVIEW_DAILY_STARTS`. A new start ends your earlier one if its call never began.
 - **What you see once the voice budget is spent:** `429`, with "You have used your voice time with Otto. Your progress is saved; you can type instead." and no `Retry-After` header, since waiting doesn't bring it back. The app offers typing instead.
@@ -237,7 +270,7 @@ When the Platform requires new accounts to verify their email address:
 | 1 verification email per 10 minutes, from signing up or signing in                                  | email address | No new email is sent; use the one you already have                |
 | 1 set-password email per 10 minutes, when you sign up again with an address that isn't verified yet | email address | No new email is sent; use the one you already have                |
 
-The 10-minute windows for the first row start on the clock: at :00, :10, :20 and so on. **Resend email** isn't held to the per-address limit; it waits 60 seconds between clicks instead. None of these are configurable. A self-hosted install requires verification only with `AUTH_REQUIRE_EMAIL_VERIFICATION=true` on the frontend.
+The 10-minute windows for the first row start on the clock: at :00, :10, :20 and so on. **Resend email**, and **Verify email address** on an invitation, aren't held to the per-address limit; they wait 60 seconds between clicks instead. None of these are configurable. A self-hosted install requires verification only with `AUTH_REQUIRE_EMAIL_VERIFICATION=true` on the frontend.
 
 ### Signing in and resetting a password
 
@@ -268,6 +301,18 @@ When you continue with a sign-in provider such as Google or Microsoft, and an ac
 
 - A code expires after 10 minutes, works once, and only in the browser that started the sign-in. A code that couldn't be sent doesn't count toward the five an hour.
 - The hour and the minute start on the clock, and the 30-day windows are fixed too, not rolling. None of these are configurable.
+
+### Account emails in total
+
+Every email the Platform sends to sign you in or to confirm a change to your sign-in (verification, set-password, password reset, email change, sign-in codes, and the note that a sign-in method was added) also counts toward two limits, whichever page or action asked for it:
+
+| Limit               | Counted per       |
+| ------------------- | ----------------- |
+| 20 emails an hour   | email address     |
+| 300 emails a minute | everyone together |
+
+- The hour and the minute start on the clock. Normal use stays well under both.
+- **What you see:** past either limit, the email isn't sent. Neither limit is configurable.
 
 ### The authentication API
 
@@ -332,14 +377,17 @@ Running one block directly, through v1's `POST /blocks/{block_id}/execute` or th
 
 MCP clients [register themselves to sign in](integrating/mcp-server.md#sign-in-with-oauth) at `POST /api/oauth/register`, unless an install sets `OAUTH_DYNAMIC_CLIENT_REGISTRATION=false`. Registrations there are limited:
 
-| Limit                     | Counted per       |
-| ------------------------- | ----------------- |
-| 10 registrations an hour  | IP address        |
-| 500 registrations an hour | everyone together |
+| Limit                     | Counted per                                   |
+| ------------------------- | --------------------------------------------- |
+| 10 registrations an hour  | IP address                                    |
+| 500 registrations an hour | everyone together                             |
+| 100 registrations an hour | IP address, for a verified client's callbacks |
+| 500 registrations an hour | verified client                               |
 
+- A registration whose redirect URIs are all one verified client's callbacks (`OAUTH_VERIFIED_CALLBACK_CLIENTS`, by default Google Antigravity's Remote Agents) counts only against the last two. Such a client registers from its own servers, for many people behind a few addresses. Its registrations can't use up anyone else's, nor one verified client's another's. A redirect URI must equal a listed one exactly: another path, a subdomain, plain http, or a mix of two clients' callbacks keeps the first two limits.
 - Each hour starts on the clock hour. A request counts whether or not it registers a client, so one refused for its client metadata counts too.
-- **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header.
-- A client registers by calling the backend directly, so its IP address is the one [the backend](client-ip.md#the-backend) reads. Neither limit is configurable.
+- **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit, 100 or 500 for a verified client's) and a `Retry-After` header.
+- A client registers by calling the backend directly, so its IP address is the one [the backend](client-ip.md#the-backend) reads. None of these limits is configurable.
 
 ### MCP clients identified by a metadata document
 
@@ -350,7 +398,7 @@ When a client identifies itself with a [Client ID Metadata Document](integrating
 | 10 new clients an hour  | signed-in user                               |
 | 500 new clients an hour | everyone together, except on a verified host |
 
-- A client ID on a verified host (`OAUTH_VERIFIED_CLIENT_HOSTS`, by default claude.ai and chatgpt.com) counts only against its user. Only that host can publish a document there, so accounts working together can't use up the shared limit to keep Claude or ChatGPT out.
+- A verified client ID counts only against its user: one on a host in `OAUTH_VERIFIED_CLIENT_HOSTS` (by default claude.ai and chatgpt.com), or listed exactly in `OAUTH_VERIFIED_CLIENT_IDS` (by default Google Antigravity's and Muse's documents). Only its publisher can put a document there, so accounts working together can't use up the shared limit to keep those clients out.
 - Each hour starts on the clock hour. A new client ID counts whether or not its document can be used, so one that fails counts too. Fetching a stored client's document again, once its copy is stale, doesn't count. When a new client's host can't be reached, the same answer comes back for a minute without counting again.
 - The count happens when the consent page or the setup wizard opens, or when the user authorizes. When it can't be made, because Redis is unavailable, the new client is refused with `503`.
 - **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header. Neither limit is configurable.

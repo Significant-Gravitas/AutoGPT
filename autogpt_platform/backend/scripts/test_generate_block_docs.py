@@ -2,13 +2,17 @@
 """Tests for the block documentation generator."""
 
 import pytest
+import yaml
 
 from scripts.generate_block_docs import (
+    DEFAULT_OUTPUT_DIR,
+    INTEGRATION_PAGES,
     BlockDoc,
     OrphanedManualContentError,
     check_docs_in_sync,
     class_name_to_display_name,
     collect_orphaned_manual_sections,
+    description_problem,
     extract_manual_content,
     file_path_to_title,
     find_block_manual_content,
@@ -17,6 +21,7 @@ from scripts.generate_block_docs import (
     generate_overview_table,
     integration_link,
     parse_rekey_args,
+    split_frontmatter,
     type_to_readable,
     write_block_docs,
 )
@@ -388,6 +393,11 @@ class TestIntegrationLink:
     def test_unmapped_files_get_no_link(self, file_path: str):
         assert integration_link(file_path) is None
 
+    @pytest.mark.parametrize("key", sorted(INTEGRATION_PAGES))
+    def test_every_key_names_a_docs_file_or_folder(self, key: str):
+        path = DEFAULT_OUTPUT_DIR / key
+        assert path.is_dir() if key.endswith("/") else path.is_file()
+
 
 class TestPageFrontmatterAndLink:
     """The page's frontmatter (its GitBook meta description) survives regeneration."""
@@ -422,6 +432,108 @@ class TestPageFrontmatterAndLink:
         doc_path.write_text(FRONTMATTER + RENAMED_DOC)
 
         assert not check_docs_in_sync(output_dir, blocks)
+
+
+class TestPageDescription:
+    @pytest.mark.parametrize(
+        "file_description, description",
+        [
+            (
+                "Blocks that create incidents. They need an API key.",
+                "Blocks that create incidents.",
+            ),
+            ("Blocks for one job: incidents.", "Blocks for one job: incidents."),
+        ],
+    )
+    def test_write_gives_a_page_without_one_a_hidden_description(
+        self, tmp_path, file_description: str, description: str
+    ):
+        output_dir = tmp_path / "block-integrations"
+        doc_path = output_dir / "allquiet" / "incidents.md"
+        doc_path.parent.mkdir(parents=True)
+        doc_path.write_text(
+            RENAMED_DOC.replace(
+                "Blocks that create All Quiet incidents.", file_description
+            )
+        )
+        blocks = [make_block("All Quiet Create Incident")]
+
+        write_block_docs(output_dir, blocks)
+
+        frontmatter, _ = split_frontmatter(doc_path.read_text())
+        assert next(yaml.safe_load_all(frontmatter)) == {
+            "description": description,
+            "layout": {"description": {"visible": False}},
+        }
+        assert check_docs_in_sync(output_dir, blocks)
+
+    def test_write_waits_for_a_real_file_description(self, tmp_path):
+        output_dir = tmp_path / "block-integrations"
+
+        write_block_docs(output_dir, [make_block("All Quiet Create Incident")])
+
+        written = (output_dir / "allquiet" / "incidents.md").read_text()
+        assert written.startswith("# All Quiet Incidents\n")
+
+    def test_check_flags_a_page_without_a_description(self, tmp_path):
+        output_dir = tmp_path / "block-integrations"
+        doc_path = output_dir / "allquiet" / "incidents.md"
+        doc_path.parent.mkdir(parents=True)
+        doc_path.write_text(FRONTMATTER + RENAMED_DOC)
+        blocks = [make_block("All Quiet Create Incident")]
+        write_block_docs(output_dir, blocks)
+        assert check_docs_in_sync(output_dir, blocks)
+
+        _, body = split_frontmatter(doc_path.read_text())
+        doc_path.write_text(body)
+
+        assert not check_docs_in_sync(output_dir, blocks)
+
+    @pytest.mark.parametrize(
+        "frontmatter, in_sync",
+        [
+            ('---\n"description": Create All Quiet incidents.\n---\n\n', True),
+            ("---\ndescription: >-\n  Create All Quiet incidents.\n---\n\n", True),
+            ("---\ndescription:\n---\n\n", False),
+            ("---\ndescription: ' '\n---\n\n", False),
+            (
+                "---\nupdated: 2026-02-30\ndescription: Create incidents.\n---\n\n",
+                False,
+            ),
+        ],
+    )
+    def test_check_reads_the_frontmatter_as_yaml(
+        self, tmp_path, frontmatter: str, in_sync: bool
+    ):
+        output_dir = tmp_path / "block-integrations"
+        doc_path = output_dir / "allquiet" / "incidents.md"
+        doc_path.parent.mkdir(parents=True)
+        doc_path.write_text(FRONTMATTER + RENAMED_DOC)
+        blocks = [make_block("All Quiet Create Incident")]
+        write_block_docs(output_dir, blocks)
+
+        _, body = split_frontmatter(doc_path.read_text())
+        doc_path.write_text(frontmatter + body)
+
+        assert check_docs_in_sync(output_dir, blocks) is in_sync
+
+    @pytest.mark.parametrize(
+        "frontmatter, label, hint",
+        [
+            ("", "NO DESCRIPTION", "Write the page's file description"),
+            ("---\nlayout: {}\n---\n\n", "NO DESCRIPTION", "Add a description: line"),
+            (
+                "---\nupdated: 2026-02-30\ndescription: Create incidents.\n---\n\n",
+                "INVALID FRONTMATTER",
+                "Fix the page's YAML frontmatter",
+            ),
+        ],
+    )
+    def test_check_says_what_to_do(self, frontmatter: str, label: str, hint: str):
+        problem = description_problem(frontmatter)
+        assert problem is not None
+        assert problem[0] == label
+        assert problem[1].startswith(hint)
 
 
 FRONTMATTER = "---\ndescription: Create All Quiet incidents.\n---\n\n"

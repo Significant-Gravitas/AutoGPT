@@ -24,7 +24,8 @@ import asyncio
 import logging
 import threading
 from collections.abc import Collection, Mapping
-from typing import cast
+from contextlib import asynccontextmanager
+from typing import AsyncIterator, NamedTuple, cast
 
 import aiohttp
 from cachetools import TTLCache
@@ -33,14 +34,24 @@ from backend.copilot.providers import SUPPORTED_PROVIDERS
 from backend.data.db_accessors import experts_db
 from backend.data.model import APIKeyCredentials, OAuth2Credentials
 from backend.data.redis_client import get_redis_async
+from backend.integrations.credential_lease import CredentialLease
+from backend.integrations.credential_scope import (
+    acting_team_expert,
+    credential_organization_id,
+)
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.creds_events import listen_creds_changed
 from backend.integrations.creds_manager import (
     IntegrationCredentialsManager,
     register_creds_changed_hook,
 )
+from backend.integrations.expert_connections import (
+    granted_now,
+    one_look,
+    turn_connections,
+)
 from backend.integrations.oauth.refresh_failure import CredentialsNeedReconnectError
-from backend.integrations.providers import ProviderName
+from backend.integrations.providers import canonical_provider
 from backend.util.request import Requests
 from backend.util.retry import continuous_retry
 
@@ -120,11 +131,17 @@ class _LockedTTLCache(TTLCache):
                 super().pop(key, None)
 
 
-# (user_id, provider) → token string, or (user_id, provider, required_scopes,
-# credential_id, allowed_ids) when the caller narrowed the candidates.
-_CacheKey = (
-    tuple[str, str] | tuple[str, str, frozenset[str], str | None, frozenset[str] | None]
-)
+# (user_id, provider, organization_id, required_scopes, credential_id,
+# allowed_ids) → token string.  The organization is the credential scope the
+# lookup ran in: the same user has different connections in each of their
+# organizations.  TTLCache handles expiry + eviction.
+#
+# A person's own only.  A team's expert's are looked up every time: a change to
+# one is announced for the team that owns it, not for whoever chats, so nothing
+# here would be evicted for it.
+_CacheKey = tuple[
+    str, str, str | None, frozenset[str], str | None, frozenset[str] | None
+]
 _token_cache: _LockedTTLCache = _LockedTTLCache(
     maxsize=_CACHE_MAX_SIZE, ttl=_TOKEN_CACHE_TTL
 )
@@ -138,13 +155,13 @@ _credential_id_cache: _LockedTTLCache = _LockedTTLCache(
     maxsize=_CACHE_MAX_SIZE, ttl=_TOKEN_CACHE_TTL
 )
 
-# GitHub user identity caches, keyed (user_id, credential_id, allowed_ids): a
-# user with two GitHub accounts has two identities, and a chat that picked one
-# must not be served the other's. credential_id is None when no account was
-# picked, allowed_ids None outside an expert.
+# GitHub user identity caches, keyed (user_id, scope, credential_id,
+# allowed_ids): a user with two GitHub accounts has two identities, and a chat
+# that picked one must not be served the other's. credential_id is None when
+# no account was picked, allowed_ids None outside an expert.
 # Declared here so invalidate_user_provider_cache() can reference them.
 _GH_IDENTITY_CACHE_TTL = 600.0  # 10 min — profile data rarely changes
-_IdentityKey = tuple[str, str | None, frozenset[str] | None]
+_IdentityKey = tuple[str, str | None, str | None, frozenset[str] | None]
 _gh_identity_cache: _LockedTTLCache = _LockedTTLCache(
     maxsize=_CACHE_MAX_SIZE, ttl=_GH_IDENTITY_CACHE_TTL
 )
@@ -160,21 +177,6 @@ _gh_identity_null_cache: _LockedTTLCache = _LockedTTLCache(
 _GITHUB_API = Requests(raise_for_status=False, retry_max_attempts=1)
 
 
-def _canonical_provider(provider: str) -> str:
-    """``"ProviderName.GITHUB"`` -> ``"github"``.
-
-    Credentials persisted under Python 3.13's ``str(StrEnum)`` carry the enum's
-    repr as their provider, and change events pass it on as stored, while
-    lookups (and so cache keys) use the canonical value.
-    """
-    if provider.startswith("ProviderName."):
-        try:
-            return ProviderName[provider.removeprefix("ProviderName.")].value
-        except KeyError:
-            pass
-    return provider
-
-
 def invalidate_user_provider_cache(user_id: str, provider: str) -> None:
     """Remove the cached entry for *user_id*/*provider* from both caches.
 
@@ -186,7 +188,8 @@ def invalidate_user_provider_cache(user_id: str, provider: str) -> None:
     ``get_github_user_git_identity()`` re-fetches the user's profile on
     the next call instead of serving stale identity data.
     """
-    provider = _canonical_provider(provider)
+    # Change events pass the provider as stored; cache keys use the canonical one.
+    provider = canonical_provider(provider)
     # Every scope-specific entry for this pair is stale too.
     _token_cache.pop_prefix((user_id, provider))
     _null_cache.pop_prefix((user_id, provider))
@@ -207,7 +210,7 @@ except RuntimeError:
     pass
 
 # Module-level singleton to avoid re-instantiating IntegrationCredentialsManager
-# on every cache-miss call to get_provider_token().
+# on every cache-miss call to get_provider_token().  The person's own.
 _manager = IntegrationCredentialsManager()
 
 
@@ -218,9 +221,21 @@ def _cache_key(
     credential_id: str | None,
     allowed_ids: frozenset[str] | None,
 ) -> _CacheKey:
-    if required or credential_id or allowed_ids is not None:
-        return (user_id, provider, required, credential_id, allowed_ids)
-    return (user_id, provider)
+    return (
+        user_id,
+        provider,
+        credential_organization_id(),
+        required,
+        credential_id,
+        allowed_ids,
+    )
+
+
+def _scope() -> str | None:
+    """Whose GitHub profile a cached one is: the person's own accounts' in this
+    organization, or the team's expert's."""
+    actor = acting_team_expert()
+    return f"team-expert:{actor.expert_id}" if actor else credential_organization_id()
 
 
 async def expert_allowed_ids(
@@ -230,9 +245,30 @@ async def expert_allowed_ids(
     credentials granted to it.  ``None`` (no narrowing) outside an expert."""
     if expert_id is None:
         return None
+    if (actor := acting_team_expert()) and actor.expert_id == expert_id:
+        given = await turn_connections().store.get_all_creds(user_id)
+        return frozenset(c.id for c in given if not is_system_credential(c.id))
     return frozenset(
         await experts_db().expert_allowed_credential_ids(user_id, expert_id)
     )
+
+
+async def _still_allowed(
+    allowed_ids: frozenset[str] | None, strict: bool, provider: str
+) -> frozenset[str] | None:
+    """For a team's expert, what it has now of *allowed_ids*, to check what was
+    read or cached before. As given for everyone else."""
+    actor = acting_team_expert()
+    if actor is None:
+        return allowed_ids
+    try:
+        has = await granted_now(actor)
+    except Exception as e:
+        logger.warning("Failed to read a team expert's connections", exc_info=True)
+        if strict:
+            raise ProviderTokenUnavailable(provider) from e
+        return frozenset()
+    return has if allowed_ids is None else has & allowed_ids
 
 
 class ProviderTokenUnavailable(Exception):
@@ -262,7 +298,8 @@ async def get_provider_token(
     granted (``expert_allowed_ids``); system credentials are never filtered.
     It has no default, so every caller decides: ``None`` outside an expert.
     Both found tokens and "not connected" results are cached for 60 s, and a
-    credential write in any process evicts the entry before that lapses.
+    credential write in any process evicts the entry before that lapses. Nothing
+    is cached for a team's expert.
     With *strict*, a failed credential read or a failed refresh with no other
     token to fall back to raises ``ProviderTokenUnavailable`` instead of
     returning ``None``: for a caller to whom "not connected" means something
@@ -275,13 +312,51 @@ async def get_provider_token(
     cache_key = _cache_key(
         user_id, provider, required_scopes, credential_id, allowed_ids
     )
-
-    if cache_key in _null_cache:
+    cached = acting_team_expert() is None
+    if cached and cache_key in _null_cache:
         return None
-    if cached := _token_cache.get(cache_key):
-        return cached
+    if cached and (token := _token_cache.get(cache_key)):
+        return token
+    try:
+        found = await _find_token(
+            user_id, provider, required_scopes, credential_id, allowed_ids, lock
+        )
+    except ProviderTokenUnavailable:
+        # Not cached as "not connected": the next call should look again instead
+        # of being blocked for 60 s.
+        if strict:
+            raise
+        return None
+    if cached and found:
+        # A refresh publishes, and this process's own listener may evict the
+        # entry just written; the cost is one extra lookup, not a leak.
+        _token_cache[cache_key] = found.token
+        _credential_id_cache[cache_key] = found.credential_id
+    elif cached:
+        _null_cache[cache_key] = True
+    return found.token if found else None
 
-    manager = _manager
+
+class _FoundToken(NamedTuple):
+    token: str
+    credential_id: str
+
+
+async def _find_token(
+    user_id: str,
+    provider: str,
+    required_scopes: frozenset[str],
+    credential_id: str | None,
+    allowed_ids: frozenset[str] | None,
+    lock: bool = False,
+) -> _FoundToken | None:
+    """``get_provider_token``'s choice, looked up now, and which credential it is.
+
+    Raises:
+        ProviderTokenUnavailable: a read or a refresh failed and nothing else
+            serves.
+    """
+    manager = turn_connections(_manager)
     try:
         creds_list = await manager.store.get_creds_by_provider(user_id, provider)
     except Exception as e:
@@ -291,9 +366,7 @@ async def get_provider_token(
             user_id,
             exc_info=True,
         )
-        if strict:
-            raise ProviderTokenUnavailable(provider) from e
-        return None
+        raise ProviderTokenUnavailable(provider) from e
 
     if credential_id is not None:
         # The user picked this one. If it is gone, that is "not connected",
@@ -351,11 +424,19 @@ async def get_provider_token(
                 # preventing the LLM from receiving a non-functional token.
                 refresh_failed = True
                 continue
-            # A refresh here publishes, and this process's own listener may evict
-            # the entry just written; the cost is one extra lookup, not a leak.
-            _token_cache[cache_key] = token
-            _credential_id_cache[cache_key] = creds.id
-            return token
+            return _FoundToken(token, creds.id)
+
+    if refresh_failed:
+        # The refresh can have waited long enough for a team's expert to lose the
+        # API key read before it.
+        still = await _still_allowed(
+            frozenset(c.id for c in creds_list), True, provider
+        )
+        creds_list = [
+            c
+            for c in creds_list
+            if still is None or c.id in still or is_system_credential(c.id)
+        ]
 
     # Pass 2: fall back to an API key that hasn't expired (no refresh needed).
     for creds in creds_list:
@@ -363,18 +444,11 @@ async def get_provider_token(
             api_key_creds = cast(APIKeyCredentials, creds)
             if api_key_creds.is_expired():
                 continue
-            token = api_key_creds.api_key.get_secret_value()
-            _token_cache[cache_key] = token
-            _credential_id_cache[cache_key] = creds.id
-            return token
+            return _FoundToken(api_key_creds.api_key.get_secret_value(), creds.id)
 
-    # Only cache "not connected" when the user truly has no credentials for this
-    # provider.  If we had OAuth credentials but refresh failed (e.g. transient
-    # network error, event-loop mismatch), do NOT cache the negative result —
-    # the next call should retry the refresh instead of being blocked for 60 s.
-    if not refresh_failed:
-        _null_cache[cache_key] = True
-    elif strict:
+    # A credential whose refresh failed (a transient network error, an event-loop
+    # mismatch) is unknown, not "not connected".
+    if refresh_failed:
         raise ProviderTokenUnavailable(provider)
     return None
 
@@ -436,6 +510,14 @@ async def get_provider_credential_id(
     """The id of the stored credential ``get_provider_token`` picks with the
     same arguments, or ``None`` if it finds none: the same choice, named
     instead of handed over."""
+    if acting_team_expert() is not None:
+        try:
+            found = await _find_token(
+                user_id, provider, required_scopes, credential_id, allowed_ids
+            )
+        except ProviderTokenUnavailable:
+            return None
+        return found.credential_id if found else None
     cache_key = _cache_key(
         user_id, provider, required_scopes, credential_id, allowed_ids
     )
@@ -506,17 +588,18 @@ async def placeholder_grants(
     failed refresh) is left out, and so is one outside the run's ceiling
     *providers* (``None``: every provider)."""
     grants: dict[str, str] = {}
-    for provider, _ in _permitted(providers):
-        scopes = (required_scopes or {}).get(provider, frozenset())
-        credential_id = await get_provider_credential_id(
-            user_id,
-            provider,
-            scopes,
-            (selected or {}).get(provider),
-            allowed_ids=allowed_ids,
-        )
-        if credential_id:
-            grants[provider] = credential_id
+    with one_look():
+        for provider, _ in _permitted(providers):
+            scopes = (required_scopes or {}).get(provider, frozenset())
+            credential_id = await get_provider_credential_id(
+                user_id,
+                provider,
+                scopes,
+                (selected or {}).get(provider),
+                allowed_ids=allowed_ids,
+            )
+            if credential_id:
+                grants[provider] = credential_id
     return grants
 
 
@@ -630,6 +713,108 @@ async def get_integration_env_vars(
     return env
 
 
+async def connections_kept_from_the_shell(behind_proxy: bool) -> list[str]:
+    """The services a team's expert is connected to that its shell gets nothing
+    for, because its box isn't behind the swap proxy, which would keep the key out
+    of it. Empty for everyone else."""
+    actor = acting_team_expert()
+    if actor is None or behind_proxy:
+        return []
+    usable = await turn_connections().store.get_all_creds(actor.user_id)
+    providers = {
+        canonical_provider(c.provider) for c in usable if not is_system_credential(c.id)
+    }
+    return [
+        entry["name"]
+        for slug, entry in SUPPORTED_PROVIDERS.items()
+        if slug in providers
+    ]
+
+
+@asynccontextmanager
+async def leased_integration_env_vars(
+    user_id: str,
+    lease_sink: list[CredentialLease] | None = None,
+    required_scopes: Mapping[str, frozenset[str]] | None = None,
+    selected: Mapping[str, str] | None = None,
+    providers: Collection[str] | None = None,
+    *,
+    allowed_ids: frozenset[str] | None,
+) -> AsyncIterator[dict[str, str]]:
+    """``get_integration_env_vars``, with each injected credential held under
+    a lease for as long as the context is open.
+
+    The same candidates as ``get_integration_env_vars``: the chat's pick when
+    there is one, only an expert's grants (*allowed_ids*, system credentials
+    never filtered), and no provider outside the run's ceiling *providers*.
+
+    Nothing for a team's expert: these are the real tokens, and whoever chats
+    with it could have it print one. Behind the swap proxy its shell gets
+    placeholders instead (`placeholder_grants`); without it, no connection.
+    """
+    if acting_team_expert() is not None:
+        yield {}
+        return
+    leases = []
+    env: dict[str, str] = {}
+    try:
+        for provider, var_names in _permitted(providers):
+            credentials = await _manager.store.get_creds_by_provider(user_id, provider)
+            selected_id = (selected or {}).get(provider)
+            if selected_id is not None:
+                credentials = [c for c in credentials if c.id == selected_id]
+            if allowed_ids is not None:
+                credentials = [
+                    c
+                    for c in credentials
+                    if c.id in allowed_ids or is_system_credential(c.id)
+                ]
+            scopes = (required_scopes or {}).get(provider, frozenset())
+            candidates = sorted(
+                credentials,
+                key=lambda item: (
+                    item.type != "oauth2",
+                    (
+                        0
+                        if item.type == "oauth2"
+                        and scopes <= set(cast(OAuth2Credentials, item).scopes or [])
+                        else 1
+                    ),
+                    (
+                        0
+                        if item.type == "oauth2"
+                        and "repo" in (cast(OAuth2Credentials, item).scopes or [])
+                        else 1
+                    ),
+                ),
+            )
+            lease = None
+            for candidate in candidates:
+                try:
+                    lease = await _manager.acquire_lease(user_id, candidate.id)
+                    break
+                except ValueError:
+                    continue
+            if lease is None:
+                continue
+            leases.append(lease)
+            if lease_sink is not None:
+                lease_sink.append(lease)
+            leased = lease.credentials
+            if leased.type == "oauth2":
+                token = cast(OAuth2Credentials, leased).access_token.get_secret_value()
+            elif leased.type == "api_key":
+                token = cast(APIKeyCredentials, leased).api_key.get_secret_value()
+            else:
+                continue
+            for var_name in var_names:
+                env[var_name] = token
+        yield env
+    finally:
+        for lease in reversed(leases):
+            await lease.release()
+
+
 # ---------------------------------------------------------------------------
 # GitHub user identity (for git committer env vars)
 # ---------------------------------------------------------------------------
@@ -640,6 +825,7 @@ async def get_github_user_git_identity(
     credential_id: str | None = None,
     *,
     allowed_ids: frozenset[str] | None,
+    access_token: str | None = None,
 ) -> dict[str, str] | None:
     """Fetch the GitHub user's name and email for git committer env vars.
 
@@ -655,13 +841,19 @@ async def get_github_user_git_identity(
     Results are cached for 10 minutes; "not connected" results are cached for
     60 s (same as null-token cache).
     """
-    key: _IdentityKey = (user_id, credential_id, allowed_ids)
+    allowed_ids = await _still_allowed(allowed_ids, False, "github")
+    key: _IdentityKey = (
+        user_id,
+        _scope(),
+        credential_id,
+        allowed_ids,
+    )
     if key in _gh_identity_null_cache:
         return None
     if cached := _gh_identity_cache.get(key):
         return cached
 
-    token = await get_provider_token(
+    token = access_token or await get_provider_token(
         user_id, "github", frozenset(), credential_id, allowed_ids=allowed_ids
     )
     if not token:

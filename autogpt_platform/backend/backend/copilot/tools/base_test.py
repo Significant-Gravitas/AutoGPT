@@ -1,7 +1,10 @@
 """Tests for BaseTool large-output persistence in execute()."""
 
+import asyncio
 import json
 import re
+import uuid
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -21,6 +24,7 @@ from backend.copilot.llm_attribution import set_turn_trace_id
 from backend.copilot.model import ChatSession
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.copilot.tools import TOOL_REGISTRY
+from backend.copilot.tools._test_data import mock_session
 from backend.copilot.tools.base import (
     _DIGEST_PREVIEW_CHARS,
     _DIGEST_THRESHOLD,
@@ -29,6 +33,7 @@ from backend.copilot.tools.base import (
     _index_json,
     _outline,
     _persist_and_summarize,
+    _record_activity,
     _summarize_binary_fields,
 )
 from backend.copilot.tools.models import (
@@ -48,9 +53,21 @@ from backend.copilot.tools.workspace_files import (
 )
 from backend.copilot.trial_reads import shared_trial_read, trial_reads_shared
 from backend.copilot.usage_activation import get_ready_usage_state
+from backend.data.acting_for import (
+    ACTING_FOR_HEADER,
+    ActingFor,
+    acting_for_headers,
+)
+from backend.data.activity_event import ActivityEventDraft
+from backend.data.db_accessors import (
+    LiveResourceAccessGuard,
+    LiveResourceAccessRevoked,
+    LiveResourceAccessUnconfirmed,
+)
 from backend.data.pro_activation import UsageActivationState
 from backend.data.subscription_trial import TrialState
 from backend.data.workspace import WorkspaceFile
+from backend.util.exceptions import DatabaseError
 
 
 class _HugeOutputTool(BaseTool):
@@ -78,6 +95,34 @@ class _HugeOutputTool(BaseTool):
         )
 
 
+class _AuthenticatedTool(_HugeOutputTool):
+    @property
+    def requires_auth(self) -> bool:
+        return True
+
+
+class _DeclaredAccessTool(_AuthenticatedTool):
+    def __init__(self, access: str, additional: tuple[str, ...]) -> None:
+        super().__init__(output_size=100)
+        self._access, self._additional = access, additional
+
+    @property
+    def resource_access(self):
+        return self._access
+
+    def additional_resource_accesses(self, **kwargs):
+        return self._additional
+
+
+class _MultiAccessTool(_AuthenticatedTool):
+    @property
+    def resource_access(self):
+        return "create"
+
+    def additional_resource_accesses(self, **kwargs):
+        return ("execute",)
+
+
 # ---------------------------------------------------------------------------
 # _persist_and_summarize
 # ---------------------------------------------------------------------------
@@ -87,20 +132,11 @@ class TestPersistAndSummarize:
     @pytest.mark.asyncio
     async def test_returns_middle_out_preview_with_retrieval_instructions(self):
         raw = "A" * 200_000
-
-        mock_workspace = MagicMock()
-        mock_workspace.id = "ws-1"
-        mock_db = AsyncMock()
-        mock_db.get_or_create_workspace = AsyncMock(return_value=mock_workspace)
-
         mock_manager = AsyncMock()
 
-        with (
-            patch("backend.copilot.tools.base.workspace_db", return_value=mock_db),
-            patch(
-                "backend.copilot.tools.base.WorkspaceManager",
-                return_value=mock_manager,
-            ),
+        with patch(
+            "backend.copilot.tools.base.get_workspace_manager",
+            new=AsyncMock(return_value=mock_manager),
         ):
             result = await _persist_and_summarize(raw, "user-1", "session-1", "tc-123")
 
@@ -125,10 +161,11 @@ class TestPersistAndSummarize:
     async def test_fallback_on_workspace_error(self):
         """If workspace write fails, return raw output for normal truncation."""
         raw = "B" * 200_000
-        mock_db = AsyncMock()
-        mock_db.get_or_create_workspace = AsyncMock(side_effect=RuntimeError("boom"))
 
-        with patch("backend.copilot.tools.base.workspace_db", return_value=mock_db):
+        with patch(
+            "backend.copilot.tools.base.get_workspace_manager",
+            new=AsyncMock(side_effect=RuntimeError("boom")),
+        ):
             result = await _persist_and_summarize(raw, "user-1", "session-1", "tc-fail")
 
         assert result == raw  # unchanged — fallback to normal truncation
@@ -160,7 +197,7 @@ class TestBaseToolExecuteLargeOutput:
     async def test_small_output_not_persisted(self):
         """Outputs under the threshold go through without persistence."""
         tool = _HugeOutputTool(output_size=100)
-        session = MagicMock()
+        session = mock_session()
         session.session_id = "s-1"
 
         with patch(
@@ -171,26 +208,246 @@ class TestBaseToolExecuteLargeOutput:
         persist_mock.assert_not_awaited()
         assert "<tool-output-truncated" not in str(result.output)
 
+
+def _scope_seen_by(tool, monkeypatch) -> tuple[list[dict[str, str]], MagicMock]:
+    """Record the scope *tool*'s run names (`acting_for_headers`), in a
+    session in ``org-1``/``team-1`` whose access checks all say yes: what
+    each run saw, and the session to run it in."""
+    seen: list[dict[str, str]] = []
+    original = tool._execute
+
+    async def execute(*args, **kwargs):
+        seen.append(acting_for_headers())
+        return await original(*args, **kwargs)
+
+    tool._execute = execute
+    session = mock_session(
+        session_id="session-1",
+        organization_id="org-1",
+        team_id="team-1",
+        external_caller=False,
+    )
+    scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+    monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: scope_db)
+    return seen, session
+
+
+class TestBaseToolAuthorization:
+    @pytest.mark.asyncio
+    async def test_anonymous_call_returns_login_without_executing(self):
+        tool = _AuthenticatedTool(output_size=100)
+        tool._execute = AsyncMock()
+        session = mock_session(session_id="session-1")
+
+        result = await tool.execute(None, session, "call-1")
+
+        assert result.success is False
+        assert "sign in" in str(result.output).lower()
+        tool._execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_live_role_downgrade_blocks_tool(self, monkeypatch):
+        tool = _AuthenticatedTool(output_size=100)
+        tool._execute = AsyncMock()
+        session = mock_session(
+            session_id="session-1",
+            organization_id="org-1",
+            team_id="team-1",
+        )
+        scope_db = MagicMock(has_live_resource_access=AsyncMock(return_value=False))
+        monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: scope_db)
+
+        result = await tool.execute("user-1", session, "call-1")
+
+        assert result.success is False
+        tool._execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_tool_acts_for_its_user_for_the_access_it_needs(self, monkeypatch):
+        """What a tool writes is checked in the call that writes it: the tool
+        runs acting for its user in the session's scope, for the access it
+        needs (`acting_for`), and leaves no scope behind."""
+        tool = _MultiAccessTool(output_size=100)
+        seen, session = _scope_seen_by(tool, monkeypatch)
+
+        await tool.execute("user-1", session, "call-1")
+
+        scope = ActingFor(
+            user_id="user-1", organization_id="org-1", team_id="team-1", access="create"
+        ).model_dump_json()
+        assert (seen, acting_for_headers()) == ([{ACTING_FOR_HEADER: scope}], {})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("access", "additional", "writes_as"),
+        [
+            ("view", (), "execute"),
+            ("view", ("create",), "create"),
+            ("create", ("execute",), "create"),
+            ("execute", ("delete",), "delete"),
+            ("delete", (), "delete"),
+        ],
+        ids=[
+            "a view tool",
+            "a view tool that also creates",
+            "a creating tool that also runs",
+            "a running tool that also deletes",
+            "a deleting tool",
+        ],
+    )
+    async def test_a_tools_writes_are_checked_for_the_strictest_access(
+        self,
+        monkeypatch,
+        access: str,
+        additional: tuple[str, ...],
+        writes_as: str,
+    ):
+        """A tool's writes are checked for the strictest of the accesses it
+        declared and its turn's own, execute: a view tool's writes ask what
+        the turn asks, never view alone, and an access a tool adds counts."""
+        tool = _DeclaredAccessTool(access, additional)
+        seen, session = _scope_seen_by(tool, monkeypatch)
+
+        await tool.execute("user-1", session, "call-1")
+
+        scope = ActingFor(
+            user_id="user-1",
+            organization_id="org-1",
+            team_id="team-1",
+            access=writes_as,
+        ).model_dump_json()
+        assert seen == [{ACTING_FOR_HEADER: scope}]
+
+    @pytest.mark.asyncio
+    async def test_additional_access_denial_blocks_tool(self, monkeypatch):
+        tool = _MultiAccessTool(output_size=100)
+        tool._execute = AsyncMock()
+        session = mock_session(
+            session_id="session-1",
+            organization_id="org-1",
+            team_id="team-1",
+        )
+        checked = []
+
+        async def allow_create_only(*args):
+            checked.append(args[-1])
+            return args[-1] == "create"
+
+        scope_db = MagicMock(
+            has_live_resource_access=AsyncMock(side_effect=allow_create_only)
+        )
+        monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: scope_db)
+
+        result = await tool.execute("user-1", session, "call-1")
+
+        assert result.success is False
+        assert checked == ["create", "execute"]
+        tool._execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_tool_checks_each_access_once_before_it_runs_and_once_after(
+        self, monkeypatch
+    ):
+        """The check before a tool is its guards' own first check, not a
+        second one ahead of it."""
+        tool = _MultiAccessTool(output_size=100)
+        session = mock_session(
+            session_id="session-1",
+            organization_id="org-1",
+            team_id="team-1",
+        )
+        checked = []
+
+        async def has_access(*args):
+            checked.append(args[-1])
+            return True
+
+        scope_db = MagicMock(has_live_resource_access=AsyncMock(side_effect=has_access))
+        monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: scope_db)
+        # Only the checks around the tool: no heartbeat check while it runs.
+        monkeypatch.setattr(LiveResourceAccessGuard, "check_interval", 60.0)
+
+        await tool.execute("user-1", session, "call-1")
+
+        assert sorted(checked) == ["create", "create", "execute", "execute"]
+
+    @pytest.mark.asyncio
+    async def test_a_tool_whose_access_check_gets_no_answer_does_not_run(
+        self, monkeypatch
+    ):
+        """No answer isn't a "no": the tool doesn't run, and its caller hears
+        that access couldn't be confirmed, not the transport error."""
+        tool = _AuthenticatedTool(output_size=100)
+        tool._execute = AsyncMock()
+        session = mock_session(
+            session_id="session-1",
+            organization_id="org-1",
+            team_id="team-1",
+        )
+        scope_db = MagicMock(
+            has_live_resource_access=AsyncMock(side_effect=ConnectionError("down"))
+        )
+        monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: scope_db)
+
+        with pytest.raises(LiveResourceAccessUnconfirmed):
+            await tool.execute("user-1", session, "call-1")
+        tool._execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("revoked", ["create", "execute"])
+    async def test_a_running_tool_stops_once_either_access_goes(
+        self, monkeypatch, revoked
+    ):
+        """A running tool holds no locks, so it doesn't hold up a membership
+        change. Each of its accesses is checked again every second instead,
+        and the first one gone stops the tool."""
+        tool = _MultiAccessTool(output_size=100)
+        session = mock_session(
+            session_id="session-1",
+            organization_id="org-1",
+            team_id="team-1",
+        )
+        live = {"create", "execute"}
+        running = asyncio.Event()
+        stopped = asyncio.Event()
+
+        async def has_access(*args):
+            return args[-1] in live
+
+        async def execute(*args, **kwargs):
+            running.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        scope_db = MagicMock(has_live_resource_access=AsyncMock(side_effect=has_access))
+        monkeypatch.setattr("backend.copilot.tools.base.credit_db", lambda: scope_db)
+        monkeypatch.setattr(LiveResourceAccessGuard, "check_interval", 0.01)
+        tool._execute = AsyncMock(side_effect=execute)
+
+        call = asyncio.ensure_future(tool.execute("user-1", session, "call-1"))
+        await asyncio.wait_for(running.wait(), 10)
+        live.discard(revoked)
+
+        with pytest.raises(LiveResourceAccessRevoked, match="workspace_access_revoked"):
+            await asyncio.wait_for(call, 10)
+        assert stopped.is_set()
+        tool._execute.assert_awaited_once()
+
     @pytest.mark.asyncio
     async def test_large_output_persisted(self):
         """Outputs over the threshold trigger persistence + preview."""
         tool = _HugeOutputTool(output_size=_LARGE_OUTPUT_THRESHOLD + 10_000)
-        session = MagicMock()
+        session = mock_session()
         session.session_id = "s-1"
         session.external_caller = False
 
-        mock_workspace = MagicMock()
-        mock_workspace.id = "ws-1"
-        mock_db = AsyncMock()
-        mock_db.get_or_create_workspace = AsyncMock(return_value=mock_workspace)
         mock_manager = AsyncMock()
 
-        with (
-            patch("backend.copilot.tools.base.workspace_db", return_value=mock_db),
-            patch(
-                "backend.copilot.tools.base.WorkspaceManager",
-                return_value=mock_manager,
-            ),
+        with patch(
+            "backend.copilot.tools.base.get_workspace_manager",
+            new=AsyncMock(return_value=mock_manager),
         ):
             result = await tool.execute("user-1", session, "tc-big")
 
@@ -205,7 +462,7 @@ class TestBaseToolExecuteLargeOutput:
         bash_exec can't open (SECRT-3181). The workspace copy has to come
         first, and the preview the model gets has to stay under that line."""
         tool = _HugeOutputTool(output_size=size)
-        session = MagicMock()
+        session = mock_session()
         session.session_id = "s-1"
         session.external_caller = False
         manager = AsyncMock()
@@ -224,7 +481,7 @@ class TestBaseToolExecuteLargeOutput:
         """An MCP client can't follow a preview to its copy; each one was a
         scanned write into the caller's workspace, counted against its quota."""
         tool = _HugeOutputTool(output_size=size)
-        session = MagicMock()
+        session = mock_session()
         session.session_id = "s-1"
         session.external_caller = True
 
@@ -263,7 +520,9 @@ class TestBaseToolExecuteLargeOutput:
         )
         reader.read_file_head_by_id = AsyncMock(side_effect=lambda _id, n: raw[:n])
         writer = AsyncMock()
-        session = MagicMock(session_id="s-1", external_caller=False)
+        session = mock_session(
+            session_id="s-1", external_caller=False, organization_id=None, team_id=None
+        )
         db_patch, mgr_patch = _workspace_patches(writer)
 
         with (
@@ -286,7 +545,7 @@ class TestBaseToolExecuteLargeOutput:
     async def test_no_persistence_without_user_id(self):
         """Anonymous users skip persistence (no workspace)."""
         tool = _HugeOutputTool(output_size=_LARGE_OUTPUT_THRESHOLD + 10_000)
-        session = MagicMock()
+        session = mock_session()
         session.session_id = "s-1"
 
         # user_id=None → should not attempt persistence
@@ -407,13 +666,12 @@ class _RetrievalTool(ReadWorkspaceFileTool):
 
 
 def _workspace_patches(manager):
-    workspace = MagicMock()
-    workspace.id = "ws-1"
-    db = AsyncMock()
-    db.get_or_create_workspace = AsyncMock(return_value=workspace)
     return (
-        patch("backend.copilot.tools.base.workspace_db", return_value=db),
-        patch("backend.copilot.tools.base.WorkspaceManager", return_value=manager),
+        patch(
+            "backend.copilot.tools.base.get_workspace_manager",
+            AsyncMock(return_value=manager),
+        ),
+        nullcontext(),
     )
 
 
@@ -421,9 +679,10 @@ async def _execute_with_flag(tool, flag_on: bool, manager=None):
     """The digest used to sit behind a feature flag; it is now always on, so
     ``flag_on`` is kept only so the call sites read as before."""
     assert flag_on
-    session = MagicMock()
+    session = mock_session()
     session.session_id = "s-1"
     session.external_caller = False
+    session.organization_id = session.team_id = None
     db_patch, mgr_patch = _workspace_patches(manager or AsyncMock())
     with db_patch, mgr_patch:
         return await tool.execute("user-1", session, "tc-digest")
@@ -772,7 +1031,7 @@ class TestEnvelopeEnforcement:
                 raise AssertionError("_execute must not run for a denied tool")
 
         tool = _Spy()
-        session = MagicMock(session_id="s1")
+        session = mock_session(session_id="s1")
         set_execution_context(
             "u1",
             None,
@@ -826,7 +1085,7 @@ class TestEnvelopeEnforcement:
             ),
         )
         try:
-            await tool.execute("u1", MagicMock(session_id="s1"), "call-2")
+            await tool.execute("u1", mock_session(session_id="s1"), "call-2")
         finally:
             set_execution_context(None, None, envelope=None)
         assert tool.ran is True
@@ -1001,7 +1260,7 @@ class TestGateEnforcement:
                 ),
             ),
         ):
-            result = await tool.execute("u1", MagicMock(session_id="s1"), "call-1")
+            result = await tool.execute("u1", mock_session(session_id="s1"), "call-1")
 
         assert result.success is False
         assert tool.ran is False, "the gated tool's body executed anyway"
@@ -1024,7 +1283,9 @@ class TestGateEnforcement:
         )
         try:
             with patch("backend.copilot.gate.check_action", new=check):
-                result = await tool.execute("u1", MagicMock(session_id="s1"), "call-2")
+                result = await tool.execute(
+                    "u1", mock_session(session_id="s1"), "call-2"
+                )
         finally:
             set_execution_context(None, None, envelope=None)
 
@@ -1038,7 +1299,7 @@ class TestGateEnforcement:
         tool = self._spy_tool()
         crash = AsyncMock(side_effect=RuntimeError("gate down"))
         with patch("backend.copilot.gate.check_action", new=crash):
-            result = await tool.execute("u1", MagicMock(session_id="s1"), "call-3")
+            result = await tool.execute("u1", mock_session(session_id="s1"), "call-3")
 
         assert result.success is False
         assert tool.ran is False
@@ -1053,7 +1314,7 @@ class TestGateEnforcement:
         reviews = MagicMock()
         with (
             patch(
-                "backend.copilot.gate.is_feature_enabled",
+                "backend.copilot.gate.get_flag_variant",
                 new=AsyncMock(return_value=False),
             ),
             patch("backend.copilot.gate.chat_rules.get_redis_async", new=redis),
@@ -1102,7 +1363,7 @@ class TestTrialReads:
                 seen.append(await shared_trial_read(user_id, read))
                 return await super()._execute(user_id, session, **kwargs)
 
-        session = MagicMock()
+        session = mock_session()
         session.session_id = "s-1"
         with trial_reads_shared():
             assert await shared_trial_read("user-1", read) is at_the_start
@@ -1131,7 +1392,7 @@ class TestTrialReads:
                 seen.append(await get_ready_usage_state(user_id))
                 return await super()._execute(user_id, session, **kwargs)
 
-        session = MagicMock()
+        session = mock_session()
         session.session_id = "s-1"
         with (
             patch(
@@ -1191,7 +1452,7 @@ class TestPostHogToolSpans:
         )
 
         await tool.execute(
-            "u1", MagicMock(session_id="s1"), "call-1", query=email_subject
+            "u1", mock_session(session_id="s1"), "call-1", query=email_subject
         )
 
         capture.assert_called_once()
@@ -1205,22 +1466,68 @@ class TestPostHogToolSpans:
         assert email_subject not in repr(properties)
 
     @pytest.mark.asyncio
-    async def test_a_tool_that_answers_with_an_error_failed(self, capture):
-        tool = self._tool(ErrorResponse(message="no such label", session_id="s1"))
+    @pytest.mark.parametrize(
+        "error, reason",
+        [
+            ("missing_url", "missing_url"),
+            ("No label named 'Invoices from Bob'", "ErrorResponse"),
+            ("label_invoices_bob", "ErrorResponse"),
+            (None, "ErrorResponse"),
+        ],
+    )
+    async def test_a_tool_that_answers_with_an_error_failed_with_its_code_only(
+        self, capture, error, reason
+    ):
+        """Only a code a tool declares says why it failed; anything else, even
+        shaped like a code, can quote the user's mail."""
+        tool = self._tool(
+            ErrorResponse(message="no such label", error=error, session_id="s1")
+        )
 
-        await tool.execute("u1", MagicMock(session_id="s1"), "call-1")
+        await tool.execute("u1", mock_session(session_id="s1"), "call-1")
 
         properties = capture.call_args.args[2]
         assert properties["$ai_is_error"] is True
-        assert "$ai_error" not in properties
-        assert "no such label" not in repr(properties)
+        assert properties["$ai_error"] == reason
+        assert "label" not in repr(properties)
+
+    @pytest.mark.asyncio
+    async def test_a_real_tool_failing_in_its_own_words_sends_only_its_type(
+        self, capture
+    ):
+        store = MagicMock()
+        store.get_store_agents = AsyncMock(side_effect=DatabaseError("invoice_2026"))
+        chat = mock_session(session_id="s1", expert_id=None)
+
+        with patch("backend.copilot.tools.agent_search.store_db", return_value=store):
+            result = await TOOL_REGISTRY["find_agent"].execute(
+                "u1", chat, "call-1", query="q"
+            )
+
+        assert "invoice_2026" in result.output
+        properties = capture.call_args.args[2]
+        assert properties["$ai_is_error"] is True
+        assert properties["$ai_error"] == "ErrorResponse"
+        assert "invoice_2026" not in repr(properties)
+
+    @pytest.mark.asyncio
+    async def test_a_tool_the_session_disabled_failed_with_that_code(self, capture):
+        tool = self._tool(ToolResponseBase(type=ResponseType.NO_RESULTS, message=""))
+
+        with patch("backend.copilot.tools.base.gate_denied", return_value=True):
+            result = await tool.execute("u1", mock_session(session_id="s1"), "call-1")
+
+        assert result.success is False
+        properties = capture.call_args.args[2]
+        assert properties["$ai_is_error"] is True
+        assert properties["$ai_error"] == "tool_disabled"
 
     @pytest.mark.asyncio
     async def test_a_call_waiting_for_an_approval_did_not_fail(self, capture):
         """An approval card is the user's decision to make, not the tool
         failing, so it must not count against the tool."""
         tool = self._tool(ToolResponseBase(type=ResponseType.NO_RESULTS, message=""))
-        session = MagicMock(session_id="s1")
+        session = mock_session(session_id="s1")
         refusal = tool._refusal("call-1", session, "Needs your approval")
         with patch.object(tool, "_gate", new=AsyncMock(return_value=(refusal, False))):
             result = await tool.execute("u1", session, "call-1")
@@ -1236,7 +1543,7 @@ class TestPostHogToolSpans:
         with patch.object(
             type(tool), "requires_auth", new_callable=lambda: property(lambda _: True)
         ):
-            result = await tool.execute(None, MagicMock(session_id="s1"), "call-1")
+            result = await tool.execute(None, mock_session(session_id="s1"), "call-1")
 
         assert result.success is False
         properties = capture.call_args.args[2]
@@ -1248,7 +1555,7 @@ class TestPostHogToolSpans:
     ):
         tool = self._tool(error=True)
 
-        result = await tool.execute("u1", MagicMock(session_id="s1"), "call-1")
+        result = await tool.execute("u1", mock_session(session_id="s1"), "call-1")
 
         assert result.success is False
         properties = capture.call_args.args[2]
@@ -1343,7 +1650,7 @@ class TestGateTracesOfGoogleCalls:
             patch("backend.copilot.tools.base._record_activity", new=recorded),
         ):
             await self._block_tool(provider, raises=fails == "running").execute(
-                "u1", MagicMock(session_id="s1"), "call-1", id=block.id
+                "u1", mock_session(session_id="s1"), "call-1", id=block.id
             )
 
         def expected(redacted: bool) -> dict[str, str]:
@@ -1382,7 +1689,7 @@ class TestGateTracesOfGoogleCalls:
                 patch("backend.copilot.tools.base._record_activity", new=AsyncMock()),
             ):
                 await self._block_tool("google").execute(
-                    "u1", MagicMock(session_id="s1"), "call-1"
+                    "u1", mock_session(session_id="s1"), "call-1"
                 )
         finally:
             model_view.reset(token)
@@ -1394,13 +1701,10 @@ class TestPersistedGoogleOutputIsFlagged:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("google", [True, False])
     async def test_the_saved_file_says_whether_it_holds_google_data(self, google):
-        workspace = MagicMock(id="ws-1")
-        db = AsyncMock()
-        db.get_or_create_workspace = AsyncMock(return_value=workspace)
         manager = AsyncMock()
-        with (
-            patch("backend.copilot.tools.base.workspace_db", return_value=db),
-            patch("backend.copilot.tools.base.WorkspaceManager", return_value=manager),
+        with patch(
+            "backend.copilot.tools.base.get_workspace_manager",
+            new=AsyncMock(return_value=manager),
         ):
             await _persist_and_summarize(
                 "A" * 200_000, "u1", "s1", "call-1", google_data=google
@@ -1408,3 +1712,29 @@ class TestPersistedGoogleOutputIsFlagged:
 
         metadata = manager.write_file.await_args.kwargs["metadata"]
         assert metadata.get(GOOGLE_DATA_METADATA_KEY, False) is google
+
+
+@pytest.mark.asyncio
+async def test_each_tool_activity_event_is_keyed_by_an_id_of_its_own():
+    """A tool's activity event is sent with an id minted for it, so the
+    client's resend after a lost answer records it once; two events never
+    share one."""
+    database = AsyncMock()
+    tool = MagicMock()
+    tool.activity_event = MagicMock(
+        side_effect=lambda **_: ActivityEventDraft(
+            category="FILE", event_type="file.created", title="notes.txt"
+        )
+    )
+    session = mock_session(session_id="s1", expert_id=None, organization_id=None)
+
+    with patch("backend.copilot.tools.base.activity_event_db", return_value=database):
+        for _ in range(2):
+            await _record_activity(tool, "u1", session, MagicMock(), {})
+
+    keys = [
+        call.kwargs["event_id"]
+        for call in database.create_activity_event.await_args_list
+    ]
+    assert len(set(keys)) == 2
+    assert all(uuid.UUID(key).version == 4 for key in keys)

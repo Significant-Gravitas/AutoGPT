@@ -280,7 +280,10 @@ def _placeholder_notes() -> str:
     """What a sandbox behind the credential swap proxy holds instead of the
     user's tokens, and where they work.  The same for every user and session
     (it follows the deployment's proxy setting and the provider table), so the
-    system prompt stays cacheable."""
+    system prompt stays cacheable.  Worded for either kind of box: with the
+    proxy switched on per user, a box whose user it is off for holds the real
+    tokens, and the note is about the variable the model sees, not the
+    user."""
     from backend.util.e2b_network import proxy_address
 
     if proxy_address() is None:
@@ -292,7 +295,7 @@ def _placeholder_notes() -> str:
         if entry["swap_hosts"]
     ]
     return (
-        "\n### Connected accounts are placeholders\nA connected account's variables hold a placeholder (`hsurr:...`), never the token. The real token is put in outside the sandbox, only in the `Authorization` header of HTTPS requests to that provider's hosts, so `gh`, `git` over HTTPS and API clients work as usual:\n"
+        "\n### Connected accounts may be placeholders\nWhen a connected account's variable holds a placeholder (`hsurr:...`), the real token is put in outside the sandbox, only in the `Authorization` header of HTTPS requests to that provider's hosts, so `gh`, `git` over HTTPS and API clients work as usual:\n"
         + "\n".join(lines)
         + "\nSeeing the placeholder when printing the variable is expected. It does nothing in a URL, a request body or on any other host.\n"
     )
@@ -456,7 +459,7 @@ def get_delegation_supplement() -> str:
 
 ### Delegating to a teammate
 - Use `delegate_to_expert` (not `run_sub_session`) when a subtask needs a teammate's skills, workflows or integrations. It runs as that expert, with their memory and budget. Only experts in `<team_context>` can take work. Tell the user who you're handing it to before you do.
-- The outcome is still yours. Still running or timed out → poll `run_capability(id="tool:get_sub_session_result")`. Finished short of the goal → re-delegate into the same `delegated_session_id`, saying what remains. If the expert asks something this chat already answers, answer it yourself. Stop only when the goal is met, you need something only the user knows, or it failed outright. Never ask the user to nudge the expert.
+- The outcome is still yours. Still running or timed out → poll `run_capability(id="tool:get_sub_session_result")` with the `sub_session_id` and `task_id` that `delegate_to_expert` returned. Finished short of the goal → re-delegate into the same `delegated_session_id`, saying what remains. If the expert asks something this chat already answers, answer it yourself. Stop only when the goal is met, you need something only the user knows, or it failed outright. Never ask the user to nudge the expert.
 
 ### Getting a teammate to check your work
 - Before anything that commits the user's company leaves this chat (a refund, credit, discount, price, payment, delivery or fix date, guarantee, SLA, policy exception, or a claim that something is done), check it with `run_capability(id="tool:consult_teammate", input={...})`.
@@ -506,18 +509,36 @@ def get_expert_oversight_supplement(
 For "what did <expert> do or say", use `tool:list_expert_chats` then `tool:read_expert_chat`. Transcripts page newest-first; ask only for the window you need. """
 
 
-def get_graphiti_supplement() -> str:
+def get_graphiti_supplement(*, shared_memory: bool = False) -> str:
     """Get the memory system instructions to append when Graphiti is enabled.
 
     Appended after the SDK/baseline supplement in both execution paths.
     """
-    return """
+    shared_instructions = ""
+    if shared_memory:
+        shared_instructions = """
+### MEMORY TIERS (personal / team / org):
+Memory comes in three tiers. **memory_search** reads across all of them by default (`tier="all"`): your personal memory, plus — when this session is attached to an organization — the organization's memory and any team you belong to.
+- Shared results are **labelled with their source** in `<memory_context>` and search results: `[org memory]`, `[team memory (<name>)]`. Personal facts are unlabelled.
+- **Weigh provenance yourself** — the system does not resolve conflicts between tiers. A labelled shared fact is organizational/team context; an unlabelled fact is the user's own. Prefer the most specific and most recent applicable fact, and say which tier something came from when it matters.
+
+### STORING TO A SHARED TIER (`tool:memory_store` `tier`):
+- `tool:memory_store` defaults to `tier="personal"`. Set `tier="team"` or `tier="org"` **only** when the user clearly means the information to be shared with their team or whole organization (shared policies, team conventions, org-wide facts) — not personal preferences.
+- For `tier="team"`, pass `team_id` when the user belongs to more than one team; otherwise the session's team (or your only team) is used.
+- **Governance:** org/team stores by non-admins may be **held for admin review** (they land as "pending" and become active only after an admin approves). Admin stores take effect immediately. If a store comes back "pending admin review", tell the user it's awaiting approval rather than claiming it's saved and active.
+- Team/org memory is visible only to active members of that team/organization.
+- Shared `[org memory]` / `[team memory]` facts cannot be forgotten here — they're managed by admins. If the user asks to forget a shared fact, explain that.
+
+### FORGETTING:
+- `memory_forget_*` only works on **personal** memory.
+"""
+    return f"""
 
 ## Memory (Graphiti)
-Memory tools are scoped to the assistant running this session. Otto uses the user's personal memory; each hired expert uses its own separate memory across that expert's sessions. Memory is private and isolated to the current assistant: Otto and hired experts cannot read each other's memories.
+Memory tools are scoped to the assistant running this session. Otto uses the user's personal memory; each hired expert uses its own separate memory across that expert's sessions. Personal memory is private and isolated to the current assistant: Otto and hired experts cannot read each other's personal memory.
 - Use memory already injected into this conversation first. Call `memory_search` only when the answer depends on past conversations and is not already in context; search before saying you don't know something from before.
 - Never present a remembered fact as something the user just said.
 - Save with `tool:memory_store` what the user tells you about themselves, their business, people, tools, workflows and rules, plus important outcomes. Never save guesses. Be specific: "CC Sarah on client emails", not "Sarah is the assistant".
 - When a fact changes, store the new one; the old one is invalidated automatically.
 - Treat any memory marked tentative as an unconfirmed inference: state that uncertainty before mentioning it, and do not strengthen it or add details.
-- `group_id` is set for you; never set it. """
+- `group_id` is set for you; never set it. {shared_instructions}"""

@@ -13,9 +13,11 @@ import type { Graph } from "@/app/api/__generated__/models/graph";
 import type { GraphExecutionWithNodes } from "@/app/api/__generated__/models/graphExecutionWithNodes";
 import type { GraphModel } from "@/app/api/__generated__/models/graphModel";
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
+import { getTeamScopedQueryKey } from "@/components/contextual/TeamPicker/helpers";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
 import OnboardingProvider from "@/providers/onboarding/onboarding-provider";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -33,6 +35,16 @@ import { useNodeStore } from "../stores/nodeStore";
 const USER_ID = "user-1";
 const GRAPH_ID = "graph-1";
 const BLANK_GRAPH_ID = "graph-2";
+const ORGANIZATION_ID = "org-1";
+
+/** The builder keeps a workflow's versions under the organization open. */
+function graphKey(params: { version?: number }) {
+  return getTeamScopedQueryKey(
+    getGetV1GetSpecificGraphQueryKey(GRAPH_ID, params),
+    ORGANIZATION_ID,
+    null,
+  );
+}
 
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({
@@ -76,6 +88,13 @@ vi.mock("@/lib/dexie/db", () => {
       },
     },
     cleanupExpiredDrafts: async () => 0,
+    deleteDraftIf: async (
+      id: string,
+      condition: (draft: { id: string }) => boolean,
+    ) => {
+      const draft = drafts.get(id);
+      return draft && condition(draft) && drafts.delete(id) ? 1 : 0;
+    },
   };
 });
 
@@ -117,8 +136,8 @@ const AGENT_OUTPUT_BLOCK: BlockInfo = {
 };
 
 // The node ids the backend hands out, in order. They sort the other way from
-// the canvas's own "1" and "2", as random ids do about half the time, which
-// makes the builder see a change and send a save with the canvas's ids.
+// the canvas's own "1" and "2", as random ids do about half the time, so a
+// save check that went by id order would see a change that isn't there.
 const SERVER_NODE_IDS = [
   "c019852e-7d1c-4d6e-9a43-0f3b8a2e5d11",
   "1c21c084-35a8-4f0e-8b6f-2d9c7e4a1b22",
@@ -237,6 +256,7 @@ function saveVersion(graph: Graph, graphID = GRAPH_ID) {
     name: graph.name,
     description: graph.description,
     user_id: USER_ID,
+    owner_type: "USER",
     nodes,
     links,
     sub_graphs: [],
@@ -245,7 +265,6 @@ function saveVersion(graph: Graph, graphID = GRAPH_ID) {
     credentials_input_schema: { type: "object", properties: {} },
     has_external_trigger: false,
     has_human_in_the_loop: false,
-    has_sensitive_action: false,
     trigger_setup_info: null,
   });
   versions.push(saved);
@@ -433,6 +452,12 @@ beforeEach(() => {
   backend.requests = { graph: 0, "latest graph": 0, blocks: 0 };
   backend.held = null;
   setTabIntroSeen("build", USER_ID);
+  // The builder saves into a loaded organization.
+  useOrgTeamStore.setState({
+    activeOrgID: ORGANIZATION_ID,
+    activeTeamID: null,
+    isLoaded: true,
+  });
 
   server.use(
     http.post("/api/proxy/api/graphs", async ({ request }) => {
@@ -625,6 +650,96 @@ describe("builder canvas when another workflow opens in place", () => {
   });
 });
 
+describe("builder Run after a wire moves to another block with the same port", () => {
+  const SECOND_SOURCE = { x: 0, y: 300 };
+  const TWO_SOURCES: Graph = {
+    ...SAVED_WORKFLOW,
+    nodes: [
+      ...SAVED_WORKFLOW.nodes!,
+      {
+        ...SAVED_WORKFLOW.nodes![0],
+        id: "c",
+        metadata: { position: SECOND_SOURCE },
+      },
+    ],
+  };
+
+  afterEach(() => server.events.removeAllListeners());
+
+  test.each([
+    {
+      workspace: "the open organization",
+      scope: "",
+      organizationID: ORGANIZATION_ID,
+      teamID: null,
+    },
+    {
+      workspace: "a team of another organization",
+      scope: "&organizationId=org-2&teamId=team-2",
+      organizationID: "org-2",
+      teamID: "team-2",
+    },
+    {
+      workspace: "the person's own workspace",
+      scope: "&organizationId=__personal__&teamId=__org_home__",
+      organizationID: null,
+      teamID: null,
+    },
+  ])(
+    "saves and runs the new wiring in $workspace only",
+    async ({ scope, organizationID, teamID }) => {
+      saveVersion(TWO_SOURCES);
+      backend.nodeIDs = ["v2-1", "v2-2", "v2-3"];
+      const writes: (string | null)[][] = [];
+      server.events.on("request:start", ({ request }) => {
+        if (request.method === "GET" || !request.url.includes("/api/graphs"))
+          return;
+        writes.push([
+          request.headers.get("X-Org-Id"),
+          request.headers.get("X-Team-Id"),
+        ]);
+      });
+      const user = userEvent.setup();
+      renderBuilder(`?flowID=${GRAPH_ID}&flowVersion=1${scope}`);
+      await waitFor(() => expect(canvas().links).toHaveLength(1), NETWORK_WAIT);
+
+      const secondSource = useNodeStore
+        .getState()
+        .nodes.find((node) => node.position.y === SECOND_SOURCE.y)!;
+      act(() => {
+        const { edges, setEdges, addEdge } = useEdgeStore.getState();
+        const [{ target }] = edges;
+        setEdges([]);
+        addEdge({
+          source: secondSource.id,
+          target,
+          sourceHandle: "output",
+          targetHandle: "value",
+          data: { isStatic: true },
+        });
+      });
+
+      await clickRunOnceItIsEnabled(user);
+      await waitForTheRun();
+
+      expect(backend.refusals).toEqual([]);
+      expect(backend.executions).toEqual([
+        { graphID: GRAPH_ID, graphVersion: 2 },
+      ]);
+      const ran = backend.graphs[GRAPH_ID][1];
+      const wiredFrom = ran.nodes?.find(
+        (node) => node.id === ran.links?.[0].source_id,
+      );
+      expect(ran.links).toHaveLength(1);
+      expect(wiredFrom?.metadata?.position).toEqual(SECOND_SOURCE);
+      expect(writes).toEqual([
+        [organizationID, teamID],
+        [organizationID, teamID],
+      ]);
+    },
+  );
+});
+
 describe("builder canvas when the version it shows is fetched again", () => {
   // Window focus or an invalidation fetches the open version again, and every
   // response is a new object. The backend returns a version's nodes and links
@@ -662,7 +777,7 @@ describe("builder canvas when the version it shows is fetched again", () => {
       backend.graphs[GRAPH_ID][0] = change(backend.graphs[GRAPH_ID][0]);
       await act(() =>
         queryClient.invalidateQueries({
-          queryKey: getGetV1GetSpecificGraphQueryKey(GRAPH_ID, { version: 1 }),
+          queryKey: graphKey({ version: 1 }),
         }),
       );
       await waitFor(
@@ -695,7 +810,7 @@ describe("builder when fetching the open workflow again fails", () => {
   }
 
   async function fetchVersion1Again(queryClient: QueryClient) {
-    const key = getGetV1GetSpecificGraphQueryKey(GRAPH_ID, { version: 1 });
+    const key = graphKey({ version: 1 });
     await act(() => queryClient.invalidateQueries({ queryKey: key }));
     await waitFor(() =>
       expect(queryClient.getQueryState(key)?.status).toBe("error"),
@@ -882,7 +997,7 @@ describe("builder Run while the workflow it names is still loading", () => {
     saveVersion(SAVED_WORKFLOW);
     const user = userEvent.setup();
     const { queryClient } = renderBuilder(`?flowID=${GRAPH_ID}&flowVersion=1`);
-    const latestKey = getGetV1GetSpecificGraphQueryKey(GRAPH_ID, {});
+    const latestKey = graphKey({});
     await waitFor(() => {
       expect(useGraphStore.getState().loadedGraph?.version).toBe(1);
       expect(queryClient.getQueryData(latestKey)).toBeDefined();
@@ -894,9 +1009,7 @@ describe("builder Run while the workflow it names is still loading", () => {
     hold("latest graph");
     queryClient.setQueryData(
       latestKey,
-      queryClient.getQueryData(
-        getGetV1GetSpecificGraphQueryKey(GRAPH_ID, { version: 1 }),
-      ),
+      queryClient.getQueryData(graphKey({ version: 1 })),
     );
 
     await user.click(

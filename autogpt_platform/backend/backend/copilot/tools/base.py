@@ -2,6 +2,7 @@
 
 import json
 import logging
+import uuid
 from collections import deque
 from typing import TYPE_CHECKING, Any, Literal, Sequence
 
@@ -11,7 +12,12 @@ from prisma.enums import APIKeyPermission
 from prisma.errors import ClientNotConnectedError
 
 from backend.copilot.ai_spans import mark_tool_failed, mark_tool_raised, tool_span
-from backend.copilot.context import args_already_bound, get_current_envelope
+from backend.copilot.context import (
+    args_already_bound,
+    get_current_envelope,
+    get_workspace_manager,
+)
+from backend.copilot.expert_reach import carry_own_team_only
 from backend.copilot.google_data_redaction import (
     GOOGLE_DATA_METADATA_KEY,
     is_google_call,
@@ -21,18 +27,35 @@ from backend.copilot.google_data_redaction import (
 )
 from backend.copilot.model import ChatSession
 from backend.copilot.response_model import StreamToolOutputAvailable
+from backend.copilot.session_permissions import TEAM_EXPERT_ALLOWED_TOOLS
 from backend.copilot.tool_call_context import tool_call_context
 from backend.copilot.tool_image import HeldImage, parse_held_image
+from backend.copilot.tools.team_expert_answers import answer_for_team_expert
 from backend.copilot.trial_reads import trial_reads_fresh
 from backend.copilot.turn_tracing import tool_transaction
+from backend.data.acting_for import access_to_act_for, acting_for
 from backend.data.activity_event import ActivityEventDraft
-from backend.data.db_accessors import activity_event_db, workspace_db
+from backend.data.db_accessors import (
+    LiveResourceAccessGuard,
+    LiveResourceAccessRevoked,
+    LiveResourceAccessUnconfirmed,
+    activity_event_db,
+    credit_db,
+)
+from backend.data.tenancy import ResourceAccess
 from backend.data.workspace_internal import TOOL_OUTPUT_PURPOSE
+from backend.integrations.credential_scope import (
+    acting_as,
+    acting_team_expert,
+    credential_scope,
+)
+from backend.integrations.expert_connections import team_expert_actor
 from backend.util import tracing
+from backend.util.exceptions import ExpertNotFoundError
 from backend.util.truncate import truncate
-from backend.util.workspace import WorkspaceManager
 
 from .capability_gates import gate_denied, gate_denied_error
+from .external_links import caller_strings
 from .models import (
     ApprovalRequiredResponse,
     ErrorResponse,
@@ -44,10 +67,17 @@ from .models import (
 
 if TYPE_CHECKING:
     from backend.copilot.gate import Decision
+    from backend.copilot.gate.executed_files import RunFiles
     from backend.copilot.gate.headline import Headline
     from backend.copilot.gate.subject import Subject
 
 logger = logging.getLogger(__name__)
+
+# What a tool answers in a chat whose expert, a team's, can't be worked with now.
+_EXPERT_GONE = (
+    "This expert isn't available any more, so nothing was done. Ask the user to "
+    "start a new chat."
+)
 
 # Outputs that stop a call to wait on the user (an approval card, a sign-in),
 # which is not the tool failing.  The chat mounts the card from the output's
@@ -141,8 +171,7 @@ async def _persist_and_summarize(
             outline = _outline(summarized, offsets, _DIGEST_PREVIEW_CHARS)
 
     try:
-        workspace = await workspace_db().get_or_create_workspace(user_id)
-        manager = WorkspaceManager(user_id, workspace.id, session_id)
+        manager = await get_workspace_manager(user_id, session_id)
         await manager.write_file(
             content=body.encode("utf-8"),
             filename=f"{tool_call_id}.json",
@@ -347,7 +376,18 @@ async def _record_activity(
         draft.session_id = draft.session_id or session.session_id
         draft.expert_id = draft.expert_id or session.expert_id
         draft.organization_id = draft.organization_id or session.organization_id
-        await activity_event_db().create_activity_event(user_id=user_id, draft=draft)
+        # Minted once, so the client's resend after a lost answer records the
+        # event once.
+        await activity_event_db().create_activity_event(
+            user_id=user_id, draft=draft, event_id=str(uuid.uuid4())
+        )
+    except LiveResourceAccessRevoked:
+        # Refused in its call: the user's access there ended as the tool ran.
+        logger.info(
+            "Skipped the activity event for tool %s: the user's access to the "
+            "chat's workspace is gone",
+            tool.name,
+        )
     except Exception:
         logger.warning(
             "Failed to record activity event for tool %s", tool.name, exc_info=True
@@ -405,6 +445,14 @@ class BaseTool:
     # run such a call on its own, in the order the model wrote it, so a copy
     # made beside the command building the file never stores half of it.
     writes_files: bool = False
+    # True where the tool's text echoes values the caller chose that can read
+    # as a page in the app (workspace paths, folder names, a docs path): an
+    # External API client then gets all of the tool's message and suggestions
+    # as written, since a file or folder named /library is not the Library
+    # page; its link fields still become full links. `execute` reads it, so a
+    # tool another tool's `_execute` calls directly answers under the outer
+    # tool's setting.
+    echoes_caller_paths: bool = False
 
     @property
     def name(self) -> str:
@@ -432,6 +480,13 @@ class BaseTool:
 
         Index-only: never sent to the model, so they cost no schema budget.
         """
+        return ()
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "execute"
+
+    def additional_resource_accesses(self, **kwargs) -> tuple[ResourceAccess, ...]:
         return ()
 
     @property
@@ -472,6 +527,16 @@ class BaseTool:
         surface when it reaches something the v2 API has no permission for.
         """
         return self.parameters
+
+    @property
+    def external_description(self) -> str:
+        """The description the MCP server advertises in place of ``description``.
+
+        Override where ``description`` steers Otto through something only its
+        chat has, such as a card, so an external client's model isn't sent
+        looking for it.
+        """
+        return self.description
 
     def external_permissions(self, args: dict[str, Any]) -> list[APIKeyPermission]:
         """Permissions an external call needs on top of ``allow_external_use``'s.
@@ -525,9 +590,9 @@ class BaseTool:
         approval binds what runs and a changed file asks again."""
         return args
 
-    async def gate_context(self, args: dict[str, Any]) -> dict[str, str | None] | None:
-        """The content of files this call runs, by path, for the supervisor; None
-        for one that could not be read, which holds the call."""
+    async def gate_context(self, args: dict[str, Any]) -> "RunFiles | None":
+        """The files this call runs, for the supervisor. One that could not be read,
+        or told from the call, holds it."""
         return None
 
     def as_openai_tool(self) -> ChatCompletionToolParam:
@@ -565,10 +630,15 @@ class BaseTool:
 
         """
         with (
+            credential_scope(session.organization_id),
             tool_transaction(self.name, tool_call_id, session.session_id) as span,
             tool_call_context(tool_call_id),
             trial_reads_fresh(),
-            answering_external_caller(session.external_caller),
+            answering_external_caller(
+                session.external_caller,
+                not self.echoes_caller_paths,
+                caller_strings(kwargs) if session.external_caller else (),
+            ),
             tool_span(
                 self.name,
                 user_id=user_id,
@@ -576,7 +646,7 @@ class BaseTool:
                 tool_call_id=tool_call_id,
             ) as outcome,
         ):
-            output = await self._execute_checked(
+            output = await self._execute_as_its_expert(
                 user_id, session, tool_call_id, **kwargs
             )
             span.set_tag("copilot.tool.success", "true" if output.success else "false")
@@ -584,7 +654,86 @@ class BaseTool:
                 outcome.is_error = True
             return output
 
+    async def _execute_as_its_expert(
+        self,
+        user_id: str | None,
+        session: ChatSession,
+        tool_call_id: str,
+        **kwargs,
+    ) -> StreamToolOutputAvailable:
+        """Runs the call as the chat's expert, if a team owns it. Nothing runs
+        when it can't be said whose connections the call may use."""
+        try:
+            actor = await team_expert_actor(user_id, session.expert_id)
+        except ExpertNotFoundError as e:
+            mark_tool_raised(e)
+            return self._refused(
+                session, tool_call_id, "expert_unavailable", _EXPERT_GONE
+            )
+        except Exception as e:
+            logger.warning("Whose expert calls %s?", self.name, exc_info=True)
+            mark_tool_raised(e)
+            return self._refused(
+                session,
+                tool_call_id,
+                "expert_unanswered",
+                "Which connections this expert may use could not be checked, so "
+                "nothing ran. Try again in a moment.",
+            )
+        with acting_as(actor):
+            return await self._execute_checked(user_id, session, tool_call_id, **kwargs)
+
+    def _refused(
+        self, session: ChatSession, tool_call_id: str, error: str, message: str
+    ) -> StreamToolOutputAvailable:
+        return StreamToolOutputAvailable(
+            toolCallId=tool_call_id,
+            toolName=self.name,
+            output=ErrorResponse(
+                message=message, error=error, session_id=session.session_id
+            ).model_dump_json(),
+            success=False,
+        )
+
     async def _execute_checked(
+        self,
+        user_id: str | None,
+        session: ChatSession,
+        tool_call_id: str,
+        **kwargs,
+    ) -> StreamToolOutputAvailable:
+        if not self.requires_auth or not user_id:
+            return await self._execute_authorized(
+                user_id, session, tool_call_id, **kwargs
+            )
+        # The tool's accesses are checked before it runs and once a second while
+        # it does; a tool can run for minutes, and locks held that long would
+        # hold up membership changes. What the tool writes
+        # is checked in the call that writes it: it acts for the user there
+        # (`acting_for`), for the strictest of its accesses and its turn's own,
+        # execute, which the turn needs to run at all (`access_to_act_for`; of
+        # two that ask the same, the tool's own), so each write on the
+        # database manager's list is refused once that access is gone.
+        scope_db = credit_db()
+        scope = (user_id, session.organization_id, session.team_id)
+        accesses = (self.resource_access, *self.additional_resource_accesses(**kwargs))
+        guards = [
+            LiveResourceAccessGuard(scope_db, *scope, access) for access in accesses
+        ]
+        try:
+            for guard in guards:
+                await guard.validate()
+        except LiveResourceAccessUnconfirmed:
+            raise
+        except LiveResourceAccessRevoked:
+            return self._access_denied(session, tool_call_id)
+        action = self._execute_authorized(user_id, session, tool_call_id, **kwargs)
+        for guard in reversed(guards):
+            action = guard.run(action, validated=True)
+        with acting_for(*scope, access_to_act_for(*scope, *accesses, "execute")):
+            return await action
+
+    async def _execute_authorized(
         self,
         user_id: str | None,
         session: ChatSession,
@@ -609,8 +758,25 @@ class BaseTool:
                 success=False,
             )
 
+        if session.metadata.team_expert and acting_team_expert() is None:
+            # Its expert is gone, and the chat isn't the person's own instead.
+            return self._refused(
+                session, tool_call_id, "expert_unavailable", _EXPERT_GONE
+            )
         # Hiding a tool from the schema is presentation; this is the boundary.
         # A spawned turn's envelope can only ever be narrower than its spawner's.
+        if (
+            acting_team_expert() is not None
+            and self.name not in TEAM_EXPERT_ALLOWED_TOOLS
+        ):
+            return self._refused(
+                session,
+                tool_call_id,
+                "not_for_team_experts",
+                "An expert a team owns can't do this in a chat. Say so plainly, and "
+                "don't try another way.",
+            )
+        carry_own_team_only(session)
         envelope = get_current_envelope()
         if envelope is not None and not envelope.permits(self.name):
             logger.warning(
@@ -619,18 +785,20 @@ class BaseTool:
                 session.session_id,
                 envelope.depth,
             )
+            refusal = ErrorResponse(
+                message=(
+                    f"{self.name} is not available in this delegated turn, "
+                    "so the call did not run and nothing was created or "
+                    "changed. Say so in your report, and never report that "
+                    "it happened."
+                ),
+                session_id=session.session_id,
+            )
+            mark_tool_failed(refusal.failure_reason())
             return StreamToolOutputAvailable(
                 toolCallId=tool_call_id,
                 toolName=self.name,
-                output=ErrorResponse(
-                    message=(
-                        f"{self.name} is not available in this delegated turn, "
-                        "so the call did not run and nothing was created or "
-                        "changed. Say so in your report, and never report that "
-                        "it happened."
-                    ),
-                    session_id=session.session_id,
-                ).model_dump_json(),
+                output=refusal.model_dump_json(),
                 success=False,
             )
 
@@ -638,12 +806,12 @@ class BaseTool:
         # dispatch, so gating it by name has to happen on the way in or it
         # does not happen at all.
         if gate_denied(self.name):
+            denial = gate_denied_error(self.name, session.session_id)
+            mark_tool_failed(denial.failure_reason())
             return StreamToolOutputAvailable(
                 toolCallId=tool_call_id,
                 toolName=self.name,
-                output=gate_denied_error(
-                    self.name, session.session_id
-                ).model_dump_json(),
+                output=denial.model_dump_json(),
                 success=False,
             )
 
@@ -693,10 +861,12 @@ class BaseTool:
         # the tool returned Google data still redacts what the judge traces.
         google_data = False
         try:
-            result = await self._execute(user_id, session, **run_kwargs)
+            result = await answer_for_team_expert(
+                await self._execute(user_id, session, **run_kwargs)
+            )
             google_data, outside = result.holds_google_data, result.outside
             if result.type == ResponseType.ERROR:
-                mark_tool_failed()
+                mark_tool_failed(result.failure_reason())
             if user_id:
                 await _record_activity(self, user_id, session, result, kwargs)
             raw_output = full = result.model_dump_json(exclude_none=True)
@@ -937,6 +1107,19 @@ class BaseTool:
                 review_id=review_id,
                 ask=headline.ask,
                 object=headline.object,
+            ).model_dump_json(),
+            success=False,
+        )
+
+    def _access_denied(
+        self, session: ChatSession, tool_call_id: str
+    ) -> StreamToolOutputAvailable:
+        return StreamToolOutputAvailable(
+            toolCallId=tool_call_id,
+            toolName=self.name,
+            output=ErrorResponse(
+                message="Your current organization role cannot use this tool",
+                session_id=session.session_id,
             ).model_dump_json(),
             success=False,
         )

@@ -56,8 +56,17 @@ function message(index: number, role?: "user" | "assistant"): ChatMessage {
   } as ChatMessage;
 }
 
-function toRows(messages: ChatMessage[]): TranscriptRow[] {
-  return messages.map((m, rowIndex) => ({ message: m, rowIndex }));
+/** `keys` gives a row a key other than its message id, as a saved copy keeps
+ *  the key of the streamed message it replaced. */
+function toRows(
+  messages: ChatMessage[],
+  keys: Record<string, string> = {},
+): TranscriptRow[] {
+  return messages.map((m, rowIndex) => ({
+    message: m,
+    rowIndex,
+    renderKey: keys[m.id] ?? m.id,
+  }));
 }
 
 function Counter({ id }: { id: string }) {
@@ -71,13 +80,19 @@ function Counter({ id }: { id: string }) {
 
 let jump: JumpToMessage | null = null;
 
-function Transcript({ messages }: { messages: ChatMessage[] }) {
+function Transcript({
+  messages,
+  keys,
+}: {
+  messages: ChatMessage[];
+  keys?: Record<string, string>;
+}) {
   const jumpRef = useRef<JumpToMessage | null>(null);
   jump = (id) => jumpRef.current?.(id);
   const lastUser = messages.findLast((m) => m.role === "user");
   return (
     <VirtualTranscript
-      rows={toRows(messages)}
+      rows={toRows(messages, keys)}
       renderRow={({ message: m }) => (
         <div data-message-id={m.id}>
           <span>{(m.parts[0] as { text: string }).text}</span>
@@ -404,6 +419,37 @@ describe("VirtualTranscript", () => {
 
       expect(mountedIDs()).toContain("m50");
       expect(stick.scroller!.scrollTop).toBe(50 * ROW_STRIDE);
+    });
+
+    it("keeps a row's measured height when its saved copy takes over its key", () => {
+      const messages = Array.from({ length: 500 }, (_, i) => message(i));
+      const { rerender } = renderTranscript(messages);
+      stick.state.isAtBottom = false;
+      scrollTo(TALL_INDEX * ROW_STRIDE);
+      expect(mountedIDs()).toContain(`m${TALL_INDEX}`);
+
+      // The tall row's saved copy arrives under a new id and the old key, so
+      // the row on screen stays mounted and is not measured again.
+      const savedID = `saved-${TALL_INDEX}`;
+      rerender(
+        <Transcript
+          messages={messages.map((m, i) =>
+            i === TALL_INDEX ? { ...m, id: savedID } : m,
+          )}
+          keys={{ [savedID]: `m${TALL_INDEX}` }}
+        />,
+      );
+      expect(mountedIDs()).toContain(savedID);
+      scrollTo((TALL_INDEX + 20) * ROW_STRIDE);
+      expect(mountedIDs()).not.toContain(savedID);
+
+      // The padding above the window still holds the row's real height.
+      const firstRow = document.querySelector<HTMLElement>("[data-index]")!;
+      const list = firstRow.parentElement as HTMLElement;
+      expect(parseFloat(list.style.paddingTop)).toBe(
+        Number(firstRow.dataset.index) * ROW_STRIDE +
+          (TALL_HEIGHT - ROW_HEIGHT),
+      );
     });
 
     it("does not move for a row that enters below the viewport", () => {

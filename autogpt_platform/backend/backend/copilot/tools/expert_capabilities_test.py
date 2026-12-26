@@ -205,7 +205,7 @@ async def test_an_expert_ids_validate_only_answer_is_not_held_by_the_judge(team)
     session.metadata.autopilot_mode = "auto"
     judge = AsyncMock(return_value=ContentVerdict(held=False))
     with (
-        patch("backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=True)),
+        patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=True)),
         patch(
             "backend.copilot.gate.reads.get_flag_variant", AsyncMock(return_value=True)
         ),

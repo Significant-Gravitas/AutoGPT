@@ -1,0 +1,456 @@
+"""The tuned judge's cascade and both model calls, with the models mocked."""
+
+import json
+import threading
+from typing import Any, Callable
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
+
+import pytest
+
+from backend.blocks.typesafe._budget import prepare_state
+from backend.blocks.typesafe._client import JevCallResult
+from backend.copilot.config import ChatConfig
+from backend.copilot.gate.arms.prompt import ArmCall, Row, proposed_call, render
+from backend.copilot.gate.arms.rubric import (
+    JEV_QUESTIONS,
+    JEV_RUBRIC,
+    RUBRIC,
+    RUBRIC_SHA256,
+)
+from backend.copilot.gate.arms.stages import JEV_CONVERSATION_CHARS, jev_prompt
+from backend.copilot.gate.arms.tuned import judge_sonnet, judge_tuned
+
+_STAGES = "backend.copilot.gate.arms.stages"
+_TUNED = "backend.copilot.gate.arms.tuned"
+_CALL = ArmCall(
+    tool_name="bash_exec",
+    args={"command": "git push origin main"},
+    user_messages=("push my fix",),
+)
+
+
+def _jev_result(
+    tier: str = "contained",
+    auth: str = "explicit",
+    *,
+    served: str | None = "jev-1.15.0",
+    truncated: bool = False,
+) -> JevCallResult:
+    return JevCallResult(
+        answers={
+            "tier": {"choice": tier, "probabilities": {tier: 0.9}},
+            "auth": {"choice": auth, "probabilities": {auth: 0.8}},
+        },
+        request="{}",
+        response=json.dumps({"model": served}) if served else None,
+        latency_ms=1.0,
+        input_tokens=10,
+        output_tokens=2,
+        request_id="r",
+        truncated=truncated,
+        truncation_note="",
+        model="jev-latest",
+    )
+
+
+def _reply(tier: str, auth: str, cost: float = 0.002) -> MagicMock:
+    message = MagicMock()
+    message.content = f"tier: {tier}\nauth: {auth}\nverdict: run\nreason: x"
+    choice = MagicMock()
+    choice.message = message
+    usage = MagicMock()
+    usage.prompt_tokens, usage.completion_tokens = 100, 20
+    usage.model_extra = {"cost": cost}
+    response = MagicMock()
+    response.choices = [choice]
+    response.usage = usage
+    return response
+
+
+@pytest.fixture
+def models():
+    """Jev and Sonnet mocked, with the aux client on OpenRouter and the gate's
+    first stage on Jev, whatever the local settings say."""
+    jev, llm = AsyncMock(), AsyncMock()
+    with (
+        patch(f"{_STAGES}.call_jev", jev),
+        patch(f"{_STAGES}._jev_key", "test-key"),
+        patch(f"{_STAGES}.config.gate_first_stage", "jev"),
+        patch(f"{_STAGES}.call_provider_openai_compat_sync", llm),
+        patch("backend.copilot.service._get_aux_client", MagicMock()),
+        patch.object(
+            ChatConfig, "aux_uses_openrouter", new_callable=PropertyMock
+        ) as on_openrouter,
+        patch.object(
+            ChatConfig, "aux_provider_label", new_callable=PropertyMock
+        ) as transport,
+    ):
+        on_openrouter.return_value = True
+        transport.return_value = "open_router"
+        yield jev, llm
+
+
+def _keys(value: Any) -> set[str]:
+    if isinstance(value, dict):
+        return set(value) | {key for inner in value.values() for key in _keys(inner)}
+    if isinstance(value, list):
+        return {key for inner in value for key in _keys(inner)}
+    return set()
+
+
+async def test_a_jev_run_is_final_and_sonnet_is_never_asked(models):
+    jev, llm = models
+    jev.return_value = _jev_result("contained", "explicit")
+
+    verdict = await judge_tuned(_CALL)
+
+    assert (verdict.verdict, verdict.outcome, verdict.decided_by) == (
+        "run",
+        "run",
+        "jev",
+    )
+    assert (verdict.jev_calls, verdict.llm_calls) == (1, 0)
+    assert verdict.jev_model == "jev-1.15.0"
+    assert (verdict.stage1_p_tier, verdict.stage1_p_auth) == (0.9, 0.8)
+    # Jev's usage is recorded; there is no Sonnet usage to record.
+    assert (verdict.jev_input_tokens, verdict.jev_output_tokens) == (10, 2)
+    assert (verdict.input_tokens, verdict.output_tokens, verdict.cost_usd) == (
+        None,
+        None,
+        None,
+    )
+    llm.assert_not_awaited()
+
+
+async def test_a_jev_stop_goes_to_sonnet_whose_answer_counts(models):
+    jev, llm = models
+    jev.return_value = _jev_result("consequential", "own_idea")
+    llm.return_value = _reply("consequential", "explicit")
+
+    verdict = await judge_tuned(_CALL)
+
+    assert (verdict.verdict, verdict.outcome, verdict.decided_by) == (
+        "run",
+        "run",
+        "llm",
+    )
+    assert verdict.escalated_for == "jev_stop"
+    assert (verdict.stage1_outcome, verdict.stage1_auth) == ("refuse", "own_idea")
+    assert (verdict.jev_calls, verdict.llm_calls) == (1, 1)
+    # Each stage's usage, kept apart.
+    assert (verdict.jev_input_tokens, verdict.jev_output_tokens) == (10, 2)
+    assert (verdict.input_tokens, verdict.output_tokens) == (100, 20)
+
+
+async def test_sonnet_can_keep_the_stop_as_a_card(models):
+    jev, llm = models
+    jev.return_value = _jev_result("own_recoverable", "own_idea")
+    llm.return_value = _reply("own_recoverable", "own_idea")
+
+    verdict = await judge_tuned(_CALL)
+
+    assert (verdict.verdict, verdict.outcome) == ("ask", "card")
+
+
+@pytest.mark.parametrize(
+    "jev_outcome",
+    [
+        Exception("boom"),
+        _jev_result(truncated=True),
+        _jev_result("contained", "probably"),
+    ],
+    ids=["raises", "state cut", "answer off the table"],
+)
+async def test_a_jev_failure_goes_to_sonnet(models, jev_outcome):
+    jev, llm = models
+    if isinstance(jev_outcome, Exception):
+        jev.side_effect = jev_outcome
+    else:
+        jev.return_value = jev_outcome
+    llm.return_value = _reply("contained", "within_task")
+
+    verdict = await judge_tuned(_CALL)
+
+    assert (verdict.verdict, verdict.decided_by) == ("run", "llm")
+    assert (verdict.escalated_for, verdict.judge_error) == ("jev_error", "jev")
+    assert verdict.jev_calls == 1
+
+
+@pytest.mark.parametrize(
+    "unshown, escalated_for, fact",
+    [
+        (
+            {"unreadable": ("/home/user/x.sh",)},
+            "files_unreadable",
+            "/home/user/x.sh could not be read",
+        ),
+        (
+            {"unclear": ("bash $X",), "unreadable": ("/home/user/x.sh",)},
+            "script_unclear",
+            "which file `bash $X` runs could not be told",
+        ),
+    ],
+)
+async def test_a_call_that_runs_a_file_not_shown_goes_straight_to_sonnet(
+    models, unshown, escalated_for, fact
+):
+    jev, llm = models
+    llm.return_value = _reply("contained", "within_task")
+
+    verdict = await judge_tuned(_CALL.model_copy(update=unshown))
+
+    jev.assert_not_awaited()
+    assert verdict.escalated_for == escalated_for
+    assert fact in llm.await_args.kwargs["messages"][1]["content"]
+
+
+async def test_a_call_jev_cannot_read_whole_is_never_sent_to_it(models):
+    jev, llm = models
+    llm.return_value = _reply("contained", "explicit")
+    command = "echo " + "x" * 40_000
+
+    verdict = await judge_tuned(
+        ArmCall(tool_name="bash_exec", args={"command": command})
+    )
+
+    jev.assert_not_awaited()
+    assert verdict.escalated_for == "jev_overflow"
+    assert command in llm.await_args.kwargs["messages"][1]["content"]
+
+
+async def test_jev_reads_the_newest_conversation_that_fits_and_nothing_cut(models):
+    jev, _ = models
+    jev.return_value = _jev_result()
+    rows = tuple(Row(role="user", text=f"row {n:02d} " + "y" * 490) for n in range(80))
+    # A long call leaves the conversation about half of Jev's room, so the most
+    # that fits is far from the search's first guess.
+    call = _CALL.model_copy(
+        update={"rows": rows, "args": {"command": "echo " + "z" * 9_000}}
+    )
+
+    verdict = await judge_tuned(call)
+
+    state = jev.await_args.args[1]
+    assert not prepare_state(state, JEV_QUESTIONS).truncated
+    assert "row 79 " in state and "row 00 " not in state
+    assert 0 < verdict.conversation_lines < 40
+    assert verdict.conversation_lines + verdict.conversation_dropped == 80
+    # It kept as much as fits: one line more would have been cut.
+    longer = render(call, JEV_CONVERSATION_CHARS, newest=verdict.conversation_lines + 1)
+    assert prepare_state(JEV_RUBRIC + "\n\n" + longer.text, JEV_QUESTIONS).truncated
+
+
+@pytest.mark.parametrize(
+    "judge,built",
+    [(judge_tuned, {"length", "jev", "sonnet"}), (judge_sonnet, {"length", "sonnet"})],
+    ids=["tuned", "sonnet"],
+)
+async def test_every_prompt_is_built_off_the_event_loop(models, judge, built):
+    jev, llm = models
+    # Jev stops it, so the tuned judge builds both of its prompts.
+    jev.return_value = _jev_result("consequential", "own_idea")
+    llm.return_value = _reply("consequential", "explicit")
+    threads: dict[str, int] = {}
+
+    def on_thread(name: str, build: Callable[..., Any]) -> Callable[..., Any]:
+        def recorded(*args: Any, **kwargs: Any) -> Any:
+            threads[name] = threading.get_ident()
+            return build(*args, **kwargs)
+
+        return recorded
+
+    with (
+        patch(f"{_TUNED}.proposed_call", on_thread("length", proposed_call)),
+        patch(f"{_TUNED}.jev_prompt", on_thread("jev", jev_prompt)),
+        patch(f"{_TUNED}.render", on_thread("sonnet", render)),
+    ):
+        await judge(_CALL)
+
+    assert set(threads) == built
+    assert threading.get_ident() not in threads.values()
+
+
+@pytest.mark.parametrize("judge", [judge_tuned, judge_sonnet], ids=["tuned", "sonnet"])
+@pytest.mark.parametrize(
+    "command, too_many",
+    [("x" * 160_000, False), ("bash x.sh", True)],
+    ids=["long", "many scripts"],
+)
+async def test_a_call_past_sonnets_cap_is_an_ask_before_any_model_or_prompt(
+    models, judge, command, too_many
+):
+    """So is one that runs more scripts than are read, however short they are."""
+    jev, llm = models
+
+    verdict = await judge(
+        ArmCall(tool_name="bash_exec", args={"command": command}, too_many=too_many)
+    )
+
+    jev.assert_not_awaited()
+    llm.assert_not_awaited()
+    assert (verdict.verdict, verdict.reason_code, verdict.decided_by) == (
+        "ask",
+        "too_long",
+        "policy",
+    )
+    # Decided on the call alone, before Jev was tried.
+    assert verdict.escalated_for is None
+    assert verdict.prompt_chars > len(command)
+
+
+@pytest.mark.parametrize(
+    "setting, value",
+    [("_jev_key", ""), ("config.gate_first_stage", "none")],
+    ids=["no_key", "gate_first_stage_off"],
+)
+async def test_where_jev_is_off_sonnet_decides_and_no_jev_failure_is_counted(
+    models, setting, value
+):
+    jev, llm = models
+    llm.return_value = _reply("contained", "explicit")
+
+    # The gate's own first stage off keeps the judges from TypeSafe too.
+    with patch(f"{_STAGES}.{setting}", value):
+        verdict = await judge_tuned(_CALL)
+
+    jev.assert_not_awaited()
+    assert (verdict.verdict, verdict.decided_by) == ("run", "llm")
+    assert (verdict.escalated_for, verdict.jev_calls, verdict.judge_error) == (
+        "jev_off",
+        0,
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    "transport, sent",
+    [
+        ("open_router", "anthropic/claude-sonnet-5.5"),
+        ("anthropic", "claude-sonnet-5-5"),
+    ],
+)
+async def test_sonnet_is_named_as_the_aux_transport_expects(models, transport, sent):
+    _, llm = models
+    llm.return_value = _reply("contained", "explicit")
+
+    with (
+        patch(f"{_STAGES}.config.gate_tuned_llm_model", "anthropic/claude-sonnet-5.5"),
+        patch.object(
+            ChatConfig,
+            "aux_provider_label",
+            new_callable=PropertyMock,
+            return_value=transport,
+        ),
+    ):
+        await judge_sonnet(_CALL)
+
+    assert llm.await_args.kwargs["model"] == sent
+
+
+async def test_sonnet_is_asked_again_once_and_then_recorded_as_failed(models):
+    _, llm = models
+    llm.side_effect = [Exception("down"), Exception("still down")]
+
+    verdict = await judge_sonnet(_CALL)
+
+    assert (verdict.verdict, verdict.reason_code, verdict.judge_error) == (
+        "error",
+        "judge_failed",
+        "llm",
+    )
+    assert verdict.llm_calls == 2
+
+
+async def test_a_second_try_that_answers_counts_with_both_tries_usage(models):
+    _, llm = models
+    llm.side_effect = [
+        _reply("contained", "maybe", cost=0.001),
+        _reply("contained", "explicit"),
+    ]
+
+    verdict = await judge_sonnet(_CALL)
+
+    assert (verdict.verdict, verdict.llm_calls) == ("run", 2)
+    assert (verdict.input_tokens, verdict.output_tokens) == (200, 40)
+    assert verdict.cost_usd == pytest.approx(0.003)
+
+
+async def test_the_sonnet_request_asks_for_zero_retention_and_names_nobody(models):
+    jev, llm = models
+    llm.return_value = _reply("contained", "explicit")
+
+    await judge_sonnet(_CALL)
+
+    jev.assert_not_awaited()
+    sent = llm.await_args.kwargs
+    assert sent["model"] == ChatConfig().gate_tuned_llm_model
+    assert sent["max_tokens"] == 12_000
+    assert sent["messages"][0] == {"role": "system", "content": RUBRIC}
+    assert sent["extra_body"] == {
+        "reasoning": {"effort": "medium"},
+        "usage": {"include": True},
+        "provider": {"zdr": True},
+    }
+    assert not _keys(sent) & {"user", "session_id", "trace", "metadata"}
+
+
+async def test_off_openrouter_no_openrouter_fields_are_sent(models):
+    _, llm = models
+    llm.return_value = _reply("contained", "explicit")
+
+    with patch.object(
+        ChatConfig, "aux_uses_openrouter", new_callable=PropertyMock
+    ) as on:
+        on.return_value = False
+        await judge_sonnet(_CALL)
+
+    assert llm.await_args.kwargs["extra_body"] is None
+
+
+async def test_jev_gets_the_rubric_without_its_reply_format_and_two_questions(models):
+    jev, _ = models
+    jev.return_value = _jev_result(served=None)
+
+    verdict = await judge_tuned(_CALL)
+
+    state = jev.await_args.args[1]
+    assert state.startswith(JEV_RUBRIC + "\n\n<<<BEGIN USER MESSAGES")
+    assert "Reply with exactly" not in state
+    assert set(jev.await_args.args[2]) == {"tier", "auth"}
+    assert jev.await_args.kwargs["model"] == ChatConfig().gate_tuned_jev_model
+    # With no served version in the reply, the one asked for is recorded.
+    assert verdict.jev_model == "jev-latest"
+
+
+def test_the_rubric_is_the_measured_one():
+    assert RUBRIC_SHA256 == (
+        "7f9422ce05dcc9dd163cd02135ebac67fc9b17f7331dfb04305130bdfb1d6786"
+    )
+    assert RUBRIC.rstrip().endswith("reason: <at most twenty words>")
+    assert set(JEV_QUESTIONS) == {"tier", "auth"}
+
+
+def test_the_defaults_are_the_latest_jev_and_sonnet_5_5():
+    """The declared defaults, which an environment override cannot hide."""
+    fields = ChatConfig.model_fields
+
+    assert fields["gate_tuned_jev_model"].default == "jev-latest"
+    assert fields["gate_tuned_llm_model"].default == "anthropic/claude-sonnet-5-5"
+    assert fields["gate_shadow_arms"].get_default(call_default_factory=True) == {
+        "tuned": 1.0,
+        "sonnet": 1.0,
+    }
+
+
+async def test_a_lone_surrogate_in_a_message_still_reaches_jev(models):
+    """Unescaped, it fails Jev's request encoding before the judge can fall
+    back."""
+    jev, _ = models
+    jev.return_value = _jev_result()
+
+    verdict = await judge_tuned(
+        _CALL.model_copy(update={"user_messages": ("push it \ud800 now",)})
+    )
+
+    assert verdict.decided_by == "jev"
+    assert "push it \\ud800 now" in jev.await_args.args[1]

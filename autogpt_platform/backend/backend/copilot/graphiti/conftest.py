@@ -36,7 +36,7 @@ from collections.abc import Awaitable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import AsyncIterator, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
@@ -52,7 +52,7 @@ from redis.asyncio import Redis
 
 from backend.copilot import database_manager_fixtures
 
-from . import recall_forget, scope_lock
+from . import forget_marker, recall_forget, rollout, scope_lock
 from .client import _build_graphiti
 from .config import graphiti_config
 from .falkordb_driver import AutoGPTFalkorDriver
@@ -62,6 +62,15 @@ from .scope import MemoryScope
 # No database manager runs in the copilot-sdk shard (see sdk/conftest.py).
 fake_database_manager_clients = database_manager_fixtures.fake_database_manager_clients
 database_manager = database_manager_fixtures.database_manager
+
+
+@pytest.fixture(autouse=True)
+def _enable_shared_memory_rollout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shared-memory behavior tests turn on shared memory, which the rollout
+    leaves out (`rollout.SHARED_MEMORY`), and opt into the organization
+    rollout."""
+    monkeypatch.setattr(rollout, "SHARED_MEMORY", True)
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
@@ -148,12 +157,14 @@ def stub_graphiti_client():
 @pytest.fixture(autouse=True)
 def lock_redis(mocker: MockerFixture) -> FakeRedis:
     """Every test's own in-memory Redis for the graph write lock
-    (``scope_lock.py``), so no unit test reaches for a real one; the live
-    tests' ``scope_graph`` swaps in FalkorDB's own (``live_lock``)."""
+    (``scope_lock.py``) and the forget note (``forget_marker.py``), so no
+    unit test reaches for a real one; the live tests' ``scope_graph`` swaps
+    in FalkorDB's own for the lock (``live_lock``)."""
     redis = FakeRedis()
-    mocker.patch.object(
-        scope_lock, "get_redis_async", mocker.AsyncMock(return_value=redis)
-    )
+    for module in (scope_lock, forget_marker):
+        mocker.patch.object(
+            module, "get_redis_async", mocker.AsyncMock(return_value=redis)
+        )
     return redis
 
 
@@ -217,6 +228,16 @@ def falkordb_available() -> bool:
     return True
 
 
+@pytest.fixture
+def patient_connects(falkordb_available: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gives a live test longer to open a connection than production allows.
+
+    Ingestion opens several at once, and on a busy CI runner one can take
+    longer than the 1-second default. A test about that deadline sets its own.
+    """
+    monkeypatch.setattr(graphiti_config, "falkordb_socket_connect_timeout", 10.0)
+
+
 def _new_test_group_id() -> str:
     """Mint a unique group_id for the current test.
 
@@ -243,7 +264,7 @@ async def _drop_database(driver: AutoGPTFalkorDriver) -> None:
 
 @pytest_asyncio.fixture(loop_scope="function")
 async def clean_graph(
-    falkordb_available: bool,
+    patient_connects: None,
 ) -> AsyncIterator[tuple[AutoGPTFalkorDriver, str]]:
     """A per-test FalkorDB driver scoped to a fresh group_id.
 
@@ -279,7 +300,7 @@ async def clean_graph(
 
 @pytest_asyncio.fixture(loop_scope="function")
 async def scope_graph(
-    falkordb_available: bool,
+    patient_connects: None,
     live_lock: Redis,
 ) -> AsyncIterator[tuple[AutoGPTFalkorDriver, MemoryScope]]:
     """A fresh account scope and a driver on that scope's own database.
@@ -373,3 +394,43 @@ async def seeded_graph(
         now=now_iso,
     )
     return driver, group_id
+
+
+@pytest.fixture(autouse=True)
+def memory_storage_boundary(request, monkeypatch):
+    """Stand-ins for what the memory code reads from Postgres through the
+    database manager, which no test here runs. Every test gets one for the
+    memory registry (`backend.data.memory_scope`), in every module that reads
+    it. An integration test reads and writes FalkorDB alone, so it also gets a
+    stand-in for `has_live_resource_access` that always allows the read or
+    write, the check that the owner may still reach where the memory lives.
+    Both are tested against Postgres: `org_scope_integration_test` overrides
+    this fixture, and `ingest_checked_db_test` keeps the real check."""
+    from backend.copilot.dream import orchestrator
+    from backend.copilot.graphiti import context, ingest, maintenance, scope_resolution
+    from backend.data import db_accessors
+
+    memory_store = MagicMock()
+    memory_store.get_personal_memory_organization = AsyncMock(return_value="org-1")
+    memory_store.register_memory_scope = AsyncMock()
+    memory_store.list_memory_scopes = AsyncMock(return_value=[])
+    for module in (scope_resolution, db_accessors, ingest, maintenance, orchestrator):
+        monkeypatch.setattr(module, "memory_db", lambda: memory_store)
+    if request.node.get_closest_marker("integration"):
+        access = MagicMock(has_live_resource_access=AsyncMock(return_value=True))
+        for module in (scope_resolution, ingest, context):
+            monkeypatch.setattr(module, "credit_db", lambda: access)
+
+
+@pytest.fixture(autouse=True)
+def memory_is_set_up(monkeypatch):
+    """The keys memory needs are present and accepted, so a test that stores a
+    memory reaches the queue. CI has no memory keys, and `store_memory` now
+    refuses up front without them. A test of that refusal patches these names
+    itself, as `tools/graphiti_store_setup_test` does."""
+    from backend.copilot.tools import graphiti_store
+
+    ok = MagicMock(status="ok", message=None)
+    monkeypatch.setattr(graphiti_store, "user_setup_problem", lambda: None)
+    monkeypatch.setattr(graphiti_store, "probe_embedder", AsyncMock(return_value=ok))
+    monkeypatch.setattr(graphiti_store, "probe_llm", AsyncMock(return_value=ok))
