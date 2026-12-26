@@ -15,6 +15,11 @@ KEPT = {
     f"workspaces/cli-sessions/{USER}/s3.jsonl": 10,
     f"workspaces/{USER}/f/a.txt": 10,
 }
+PAGE = 10
+SEVERAL_PAGES = {
+    f"workspaces/chat-transcripts/{USER}/s{n}.jsonl": 1_000_000
+    for n in range(4 * PAGE + 5)
+}
 
 
 def _gcs_error(status: int, name: str) -> aiohttp.ClientResponseError:
@@ -24,15 +29,30 @@ def _gcs_error(status: int, name: str) -> aiohttp.ClientResponseError:
 
 
 class FakeBucket:
-    def __init__(self, objects: dict[str, int]):
+    """Lists in pages, as Cloud Storage does: a page names the next one only
+    when there is one and the request's `fields` ask for it."""
+
+    def __init__(self, objects: dict[str, int], page_size: int = 1000):
         self.objects = dict(objects)
+        self.page_size = page_size
+        self.pages_listed = 0
         self.deleted: list[str] = []
         self.fail: set[str] = set()
 
     async def list_objects(self, bucket: str, *, params: dict[str, str] | None = None):
         assert bucket == BUCKET and params
+        self.pages_listed += 1
         names = sorted(n for n in self.objects if n.startswith(params["prefix"]))
-        return {"items": [{"name": n, "size": str(self.objects[n])} for n in names]}
+        start = int(params.get("pageToken", 0))
+        end = start + self.page_size
+        page: dict = {
+            "items": [
+                {"name": n, "size": str(self.objects[n])} for n in names[start:end]
+            ]
+        }
+        if end < len(names) and "nextPageToken" in params["fields"]:
+            page["nextPageToken"] = str(end)
+        return page
 
     async def delete(self, bucket: str, object_name: str) -> None:
         if object_name in self.fail:
@@ -71,6 +91,29 @@ async def test_apply_deletes_everything_under_the_prefix_and_nothing_else(
     assert sorted(bucket.deleted) == sorted(TRANSCRIPTS)
     assert set(bucket.objects) == set(KEPT)
     assert "deleted 3 of 3 files" in capsys.readouterr().out
+
+
+async def test_dry_run_counts_a_folder_of_several_pages(monkeypatch, capsys):
+    _one_bucket(monkeypatch)
+    bucket = FakeBucket({**SEVERAL_PAGES, **KEPT}, page_size=PAGE)
+
+    assert await tool.run(apply=False, client=bucket) == 0
+
+    assert bucket.pages_listed == 5
+    assert bucket.deleted == []
+    assert "would delete 45 of 45 files (45.0 MB listed)" in capsys.readouterr().out
+
+
+async def test_apply_deletes_a_folder_of_several_pages(monkeypatch, capsys):
+    _one_bucket(monkeypatch)
+    bucket = FakeBucket({**SEVERAL_PAGES, **KEPT}, page_size=PAGE)
+
+    assert await tool.run(apply=True, client=bucket) == 0
+
+    assert bucket.pages_listed == 5
+    assert sorted(bucket.deleted) == sorted(SEVERAL_PAGES)
+    assert set(bucket.objects) == set(KEPT)
+    assert "deleted 45 of 45 files (45.0 MB listed)" in capsys.readouterr().out
 
 
 async def test_a_failed_delete_exits_non_zero_and_names_no_file(monkeypatch, capsys):
