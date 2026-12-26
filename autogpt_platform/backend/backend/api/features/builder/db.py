@@ -2,7 +2,7 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from typing import Any, Awaitable, Sequence, get_args, get_origin
+from typing import Any, Awaitable, Sequence, cast, get_args, get_origin
 
 import prisma
 from prisma.models import mv_suggested_blocks
@@ -262,7 +262,8 @@ async def get_recent_searches(
     """
     where: prisma.types.BuilderSearchHistoryWhereInput = {
         "userId": user_id,
-        "organizationId": organization_id,
+        # The column is required: given None, Prisma refuses the query.
+        "organizationId": cast(str, organization_id),
     }
     if team_id_restriction is not None:
         where["teamId"] = team_id_restriction
@@ -684,18 +685,14 @@ async def get_counts(
     }
     if organization_id is not None:
         team_ids = await get_user_team_ids(user_id, organization_id)
-        where = {
-            "isDeleted": False,
-            "isArchived": False,
-            "AND": [
-                visibility_filter(
-                    user_id,
-                    organization_id,
-                    team_ids,
-                    team_id_restriction=team_id_restriction,
-                )
-            ],
-        }
+        where = {"isDeleted": False, "isArchived": False}
+        placement = visibility_filter(
+            user_id,
+            organization_id,
+            team_ids,
+            team_id_restriction=team_id_restriction,
+        )
+        where["AND"] = [cast(prisma.types.LibraryAgentWhereInput, placement)]
     my_agents = await prisma.models.LibraryAgent.prisma().count(where=where)
     counts = await _get_static_counts()
     return CountResponse(

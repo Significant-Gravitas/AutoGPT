@@ -4,6 +4,8 @@ A row is a switch a person turned off; no row means on. Every read and write
 is keyed by the person, so one teammate's switch never silences another's.
 """
 
+from typing import TypedDict
+
 from prisma.enums import ExpertNotificationScope
 from prisma.models import ExpertNotificationMute
 
@@ -60,15 +62,21 @@ async def set_expert_muted(user_id: str, expert_id: str, muted: bool) -> None:
 
     The caller checks first that the person can see the expert.
     """
-    key = {
+    key: _MuteKey = {
         "userId": user_id,
         "expertId": expert_id,
         "scope": ExpertNotificationScope.ALL,
     }
     if not muted:
-        await ExpertNotificationMute.prisma().delete_many(where=key)
+        await ExpertNotificationMute.prisma().delete_many(where={**key})
         return
     await ExpertNotificationMute.prisma().upsert(
         where={"userId_expertId_scope": key},
-        data={"create": key, "update": {}},
+        data={"create": {**key}, "update": {}},
     )
+
+
+class _MuteKey(TypedDict):
+    userId: str
+    expertId: str
+    scope: ExpertNotificationScope

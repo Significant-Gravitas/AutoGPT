@@ -5,6 +5,7 @@ import uuid
 import prisma.models
 import pytest
 
+from backend.api.features.orgs.db import create_org
 from backend.data import integrations
 from backend.data.tenancy import tenancy_for_new_row
 from backend.data.user import get_or_create_user
@@ -58,6 +59,29 @@ async def test_a_webhooks_triggers_are_found_and_detached_by_graph(
 
     await integrations.unlink_webhook_triggers(webhook_id, user_id)
     assert not await integrations.webhooks_have_triggers([webhook_id])
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_webhook_joins_its_tenants_team_and_leaves_it_with_none(
+    server: SpinTestServer,
+):
+    user_id = await _user()
+    # A personal organization's rows always keep its one team.
+    org = await create_org("Webhooks", f"wh-{user_id}", user_id)
+    team = await prisma.models.Team.prisma().find_first_or_raise(
+        where={"orgId": org.id, "isDefault": True}
+    )
+    webhook_id = await _webhook(user_id)
+
+    await integrations.set_webhook_tenancy(
+        webhook_id, organization_id=org.id, team_id=team.id
+    )
+    assert await _stored_team(webhook_id) == team.id
+
+    await integrations.set_webhook_tenancy(
+        webhook_id, organization_id=org.id, team_id=None
+    )
+    assert await _stored_team(webhook_id) is None
 
 
 async def _user() -> str:
@@ -124,3 +148,10 @@ async def _attached(webhook_id: str) -> list[prisma.models.AgentPreset]:
     return await prisma.models.AgentPreset.prisma().find_many(
         where={"webhookId": webhook_id}
     )
+
+
+async def _stored_team(webhook_id: str) -> str | None:
+    webhook = await prisma.models.IntegrationWebhook.prisma().find_unique_or_raise(
+        where={"id": webhook_id}
+    )
+    return webhook.teamId

@@ -3136,7 +3136,7 @@ class TestOrgDbListUserOrgs:
             "orgId": ORG_ID,
             "userId": USER_ID,
             "status": "ACTIVE",
-            "Org": {"deletedAt": None},
+            "Org": {"is": {"deletedAt": None}},
         }
 
 
@@ -3499,7 +3499,7 @@ class TestSoftDeleteOrg:
 
         # Verify the query includes deletedAt filter
         where = self.prisma.orgmember.find_many.call_args[1]["where"]
-        assert where["Org"]["deletedAt"] is None
+        assert where["Org"]["is"]["deletedAt"] is None
 
 
 class TestSelfRemovalPrevention:
@@ -4724,7 +4724,7 @@ class TestPersonalOrgBootstrapOnDemand:
         assert query["where"] == {
             "userId": "old-user",
             "isOwner": True,
-            "Org": {"isPersonal": True, "deletedAt": None},
+            "Org": {"is": {"isPersonal": True, "deletedAt": None}},
         }
         assert query["order"] == {"createdAt": "asc"}
         # The default team as the workspace list reads it: not archived, and

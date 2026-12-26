@@ -30,7 +30,7 @@ async def test_shared_memory_org_access_returns_prisma_free_role() -> None:
             "orgId": "org-1",
             "userId": "user-1",
             "status": "ACTIVE",
-            "Org": {"deletedAt": None},
+            "Org": {"is": {"deletedAt": None}},
         }
     )
 

@@ -10,7 +10,7 @@ Split out of ``experts_db`` to keep both files within the size guideline.
 import logging
 import uuid
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import prisma.models
 import prisma.types
@@ -484,12 +484,16 @@ async def reattach_expert_triggers(user_id: str, expert_id: str) -> None:
             "isDeleted": False,
             "deactivatedByExpertArchive": True,
         },
-        data={
-            "isActive": True,
-            "deactivatedByExpertArchive": False,
-            "organizationId": organization_id,
-            "teamId": team_id,
-        },
+        # Prisma accepts this unchecked input; its generator doesn't type it yet.
+        data=cast(
+            prisma.types.AgentPresetUpdateManyMutationInput,
+            {
+                "isActive": True,
+                "deactivatedByExpertArchive": False,
+                "organizationId": organization_id,
+                "teamId": team_id,
+            },
+        ),
     )
     # Scoped to the routines archiving paused, never one the owner had already
     # switched off — the same distinction `deactivatedByExpertArchive` draws

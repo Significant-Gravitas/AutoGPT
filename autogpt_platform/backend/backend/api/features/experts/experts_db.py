@@ -194,7 +194,10 @@ def raised_identity(name: str) -> str:
 
 # Postgres promises no row order without this, so the profile's workflow grid
 # could reshuffle between loads; createdAt keeps the roster's authored order.
-_WORKFLOW_ORDER = [{"createdAt": "asc"}, {"id": "asc"}]
+_WORKFLOW_ORDER: list[prisma.types.ExpertWorkflowOrderByInput] = [
+    {"createdAt": "asc"},
+    {"id": "asc"},
+]
 # A template workflow has no LibraryAgent until hired (template rows always
 # carry storeListingVersionId), whereas a row whose library agent was deleted
 # (or orphaned with both source columns NULL) would link to a page that 404s.
@@ -211,7 +214,7 @@ _WORKFLOW_ROW_INCLUDE: prisma.types.ExpertWorkflowInclude = {
     "LibraryAgent": {"include": {"AgentGraph": {"include": {"Nodes": True}}}},
     "StoreListingVersion": True,
 }
-WORKFLOW_INCLUDE = {
+WORKFLOW_INCLUDE: prisma.types.ExpertInclude = {
     "Workflows": {
         "where": LIVE_WORKFLOWS,
         "include": _WORKFLOW_ROW_INCLUDE,
@@ -928,7 +931,11 @@ async def list_expert_runs(
         ),
         _classify_run_outputs(execution_ids),
     )
-    reviewing = {review["graphExecId"] for review in waiting_reviews}
+    reviewing = {
+        graph_exec_id
+        for review in waiting_reviews
+        if (graph_exec_id := review.get("graphExecId"))
+    }
 
     return [
         _to_expert_run(
@@ -1035,7 +1042,7 @@ async def _classify_run_outputs(
         where={
             "agentGraphExecutionId": {"in": execution_ids},
             "Node": {"is": {"agentBlockId": {"in": list(get_output_block_ids())}}},
-            "executionStatus": {"not": prisma.enums.AgentExecutionStatus.INCOMPLETE},
+            "NOT": [{"executionStatus": prisma.enums.AgentExecutionStatus.INCOMPLETE}],
         },
         include={"Input": True, "Output": True},
     )
@@ -1609,7 +1616,9 @@ async def _reserve_hired_expert(
             if existing.organizationId != organization_id:
                 scope_data["organizationId"] = organization_id
             if existing.teamId != team_id:
-                scope_data["teamId"] = team_id
+                scope_data["Team"] = (
+                    {"connect": {"id": team_id}} if team_id else {"disconnect": True}
+                )
             if not existing.isArchived:
                 if scope_data:
                     existing_id = existing.id
@@ -2522,28 +2531,35 @@ async def update_soul_fields_if_current(
         voice_preferences=voice_preferences,
         boundaries=boundaries,
     )
-    comparisons: dict[str, str] = {}
-    for field, value, expected in (
+    where: prisma.types.ExpertWhereInput = {
+        "id": expert_id,
+        **owned_rows_where(user_id),
+        "isTemplate": False,
+        "isArchived": False,
+    }
+    soul_fields: tuple[
+        tuple[
+            Literal["identity", "voicePreferences", "boundaries"],
+            str | None,
+            str | None,
+        ],
+        ...,
+    ] = (
         ("identity", identity, expected_identity),
         ("voicePreferences", voice_preferences, expected_voice_preferences),
         ("boundaries", boundaries, expected_boundaries),
-    ):
+    )
+    for field, value, expected in soul_fields:
         if value is None:
             continue
         if expected is None:
             raise ValueError(f"Expected value required for {field}")
-        comparisons[field] = expected
+        where[field] = expected
     if await _owned_active_expert(user_id, expert_id) is None:
         return False
 
     updated = await prisma.models.Expert.prisma().update_many(
-        where={
-            "id": expert_id,
-            **owned_rows_where(user_id),
-            "isTemplate": False,
-            "isArchived": False,
-            **comparisons,
-        },
+        where=where,
         data=data,
     )
     if updated != 1:
@@ -2932,13 +2948,14 @@ async def resolve_expert_for_graph(
     Raises:
         ExpertNotFoundError: if any matching expert is not PRIVATE.
     """
-    library_agent_where: dict[str, object] = {
+    library_agent_where: prisma.types.LibraryAgentWhereInput = {
         "userId": user_id,
         "agentGraphId": graph_id,
         "isDeleted": False,
     }
     if enforce_scope:
-        library_agent_where["organizationId"] = organization_id
+        # The column is required: given None, Prisma refuses the query.
+        library_agent_where["organizationId"] = cast(str, organization_id)
         library_agent_where["teamId"] = team_id
 
     rows = await prisma.models.ExpertWorkflow.prisma().find_many(
@@ -3093,7 +3110,8 @@ async def assign_pod(user_id: str, expert_id: str, pod_id: str | None) -> Expert
                 "isTemplate": False,
                 "isArchived": False,
             },
-            data={"podId": pod_id},
+            # Prisma accepts this unchecked input; its generator doesn't type it yet.
+            data=cast(prisma.types.ExpertUpdateManyMutationInput, {"podId": pod_id}),
         )
     except prisma.errors.ForeignKeyViolationError:
         # Clearing the FK cannot violate it, so pod_id is set here: the pod was

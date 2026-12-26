@@ -6,8 +6,9 @@ or the organization's they may use, whatever credential mode the grant row
 stores (SECRT-3068).
 """
 
-from prisma.enums import GrantCapability, GrantPrincipalType
+from prisma.enums import GrantCapability, GrantPrincipalType, OrgMemberStatus
 from prisma.models import AgentGraphGrant
+from prisma.types import AgentGraphGrantWhereInput
 
 from backend.data.db import prisma
 
@@ -47,7 +48,7 @@ async def resolve_graph_grants(
     organization_id: str | None = None,
     team_id_restriction: str | None = None,
 ) -> list[AgentGraphGrant]:
-    where: dict = {"agentGraphId": graph_id}
+    where: AgentGraphGrantWhereInput = {"agentGraphId": graph_id}
     if organization_id is not None:
         where["organizationId"] = organization_id
     if team_id_restriction is not None:
@@ -107,7 +108,7 @@ async def _held_by(
     memberships = await prisma.teammember.find_many(
         where={
             "userId": user_id,
-            "status": "ACTIVE",
+            "status": OrgMemberStatus.ACTIVE,
             "teamId": {"in": [row.principalId for row in eligible]},
             "Team": {"is": {"archivedAt": None}},
         },
@@ -116,7 +117,7 @@ async def _held_by(
     org_memberships = await prisma.orgmember.find_many(
         where={
             "userId": user_id,
-            "status": "ACTIVE",
+            "status": OrgMemberStatus.ACTIVE,
             "orgId": {"in": sorted({row.organizationId for row in eligible})},
             "Org": {"is": {"deletedAt": None}},
         }

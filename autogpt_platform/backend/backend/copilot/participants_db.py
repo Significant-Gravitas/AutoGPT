@@ -14,6 +14,7 @@ who said what.
 from datetime import UTC, datetime
 from typing import Literal
 
+from prisma.enums import ChatParticipantRole
 from prisma.models import ChatSession as PrismaChatSession
 from prisma.models import ChatSessionParticipant as PrismaChatSessionParticipant
 from prisma.types import (
@@ -99,7 +100,9 @@ async def add_chat_participants(
         await PrismaChatSessionParticipant.prisma(tx).upsert(
             where=_row(session_id, owner_id),
             data={
-                "create": _new_row(session_id, owner_id, "OWNER", None),
+                "create": _new_row(
+                    session_id, owner_id, ChatParticipantRole.OWNER, None
+                ),
                 "update": {"leftAt": None},
             },
         )
@@ -107,7 +110,12 @@ async def add_chat_participants(
             await PrismaChatSessionParticipant.prisma(tx).upsert(
                 where=_row(session_id, user_id),
                 data={
-                    "create": _new_row(session_id, user_id, "MEMBER", added_by_user_id),
+                    "create": _new_row(
+                        session_id,
+                        user_id,
+                        ChatParticipantRole.MEMBER,
+                        added_by_user_id,
+                    ),
                     "update": {
                         "leftAt": None,
                         "joinedAt": datetime.now(UTC),
@@ -127,7 +135,7 @@ async def remove_chat_participant(session_id: str, user_id: str) -> bool:
             "sessionId": session_id,
             "userId": user_id,
             "leftAt": None,
-            "role": "MEMBER",
+            "role": ChatParticipantRole.MEMBER,
         },
         data={"leftAt": datetime.now(UTC)},
     )
@@ -141,7 +149,7 @@ def _row(session_id: str, user_id: str) -> ChatSessionParticipantWhereUniqueInpu
 def _new_row(
     session_id: str,
     user_id: str,
-    role: Literal["OWNER", "MEMBER"],
+    role: ChatParticipantRole,
     added_by_user_id: str | None,
 ) -> ChatSessionParticipantCreateInput:
     row: ChatSessionParticipantCreateInput = {

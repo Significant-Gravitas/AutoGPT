@@ -708,7 +708,11 @@ async def get_near_expiry_oauth_credentials(
     never user-scoped requests. Access-token expiry does not invalidate a refresh grant.
     """
     rows = await prisma.integrationcredential.find_many(
-        where={"ownerType": "USER", "status": "active", "credentialType": "oauth2"}
+        where={
+            "ownerType": CredentialOwnerType.USER,
+            "status": "active",
+            "credentialType": "oauth2",
+        }
     )
     now = int(time())
     candidates: list[tuple[str, str, OAuth2Credentials]] = []
@@ -1581,7 +1585,7 @@ async def get_briefing_candidates(
     """
     try:
         where: UserWhereInput = {
-            "briefingFrequency": {"not": BriefingFrequency.OFF},
+            "NOT": [{"briefingFrequency": BriefingFrequency.OFF}],
             "timezone": {"in": timezones},
         }
         # The consumer drops a briefing for anyone outside the audience, so

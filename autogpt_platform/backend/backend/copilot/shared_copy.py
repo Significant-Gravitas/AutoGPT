@@ -11,7 +11,7 @@ creator, and in the new chat it would read as if it described whoever asks.
 """
 
 from collections import Counter
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 from prisma.models import ChatMessage as PrismaChatMessage
@@ -94,8 +94,10 @@ async def _history(
     where: ChatMessageWhereInput = {"sessionId": session_id}
     if history == "from_message":
         # Starting on a user message keeps every tool result after its call.
+        # The column is required: given None, Prisma refuses the query.
+        sequence = cast(int, from_sequence)
         start = await PrismaChatMessage.prisma().find_first(
-            where={"sessionId": session_id, "sequence": from_sequence, "role": "user"}
+            where={"sessionId": session_id, "sequence": sequence, "role": "user"}
         )
         if from_sequence is None or start is None:
             raise HistoryChoiceError("Start from one of the messages people sent.")

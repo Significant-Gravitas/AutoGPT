@@ -25,7 +25,7 @@ import prisma.models
 import pytest
 from autogpt_libs.auth import get_optional_user_id, get_user_id
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
-from prisma.enums import SubscriptionTier
+from prisma.enums import OrgMemberStatus, SubscriptionTier
 from pydantic import BaseModel
 
 from backend.api.features.experts import experts_db
@@ -236,7 +236,11 @@ class World:
         )
         for member in members:
             await prisma.models.OrgMember.prisma().create(
-                data={"orgId": org.id, "userId": member.user_id, "status": "ACTIVE"}
+                data={
+                    "orgId": org.id,
+                    "userId": member.user_id,
+                    "status": OrgMemberStatus.ACTIVE,
+                }
             )
             await self._join(member, team.id)
         if plan is not None:
@@ -272,7 +276,7 @@ class World:
         organization."""
         await prisma.models.TeamMember.prisma().update_many(
             where={"teamId": workspace.team_id, "userId": member.user_id},
-            data={"status": "REMOVED"},
+            data={"status": OrgMemberStatus.REMOVED},
         )
 
     async def end_plan(self, workspace: Workspace) -> None:
@@ -298,7 +302,11 @@ class World:
 
     async def _join(self, member: Account, team_id: str) -> None:
         await prisma.models.TeamMember.prisma().create(
-            data={"teamId": team_id, "userId": member.user_id, "status": "ACTIVE"}
+            data={
+                "teamId": team_id,
+                "userId": member.user_id,
+                "status": OrgMemberStatus.ACTIVE,
+            }
         )
 
     async def chat(

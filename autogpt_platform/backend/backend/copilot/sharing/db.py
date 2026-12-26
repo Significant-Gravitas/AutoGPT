@@ -167,7 +167,8 @@ async def enable_chat_session_share(
         where={
             "id": session_id,
             "userId": user_id,
-            "organizationId": organization_id,
+            # The column is required: given None, Prisma refuses the query.
+            "organizationId": cast(str, organization_id),
             "teamId": team_id,
             "archivedAt": None,
         },
@@ -200,7 +201,7 @@ async def enable_chat_session_share(
                 where={
                     "id": {"in": list(execution_ids)},
                     "userId": user_id,
-                    "organizationId": organization_id,
+                    "organizationId": session_tx.organizationId,
                     "teamId": team_id,
                     "isDeleted": False,
                 },
@@ -373,7 +374,8 @@ async def disable_chat_session_share(
         where={
             "id": session_id,
             "userId": user_id,
-            "organizationId": organization_id,
+            # The column is required: given None, Prisma refuses the query.
+            "organizationId": cast(str, organization_id),
             "teamId": team_id,
         },
     )
@@ -655,7 +657,8 @@ async def get_chat_share_state(
         where={
             "id": session_id,
             "userId": user_id,
-            "organizationId": organization_id,
+            # The column is required: given None, Prisma refuses the query.
+            "organizationId": cast(str, organization_id),
             "teamId": team_id,
         },
     )

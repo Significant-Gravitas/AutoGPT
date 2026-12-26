@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Sequence
+from typing import cast
 
 import prisma.errors
 import prisma.models
@@ -391,7 +392,8 @@ async def _library_agent_row(
             "id": library_agent_id,
             "userId": user_id,
             "isDeleted": False,
-            "organizationId": organization_id,
+            # The column is required: given None, Prisma refuses the query.
+            "organizationId": cast(str, organization_id),
         }
     )
     if row is None:

@@ -214,7 +214,9 @@ async def give_credential(
             data={
                 "ownerType": owner_type,
                 "ownerId": team_id or organization_id,
-                "teamId": team_id,
+                "Workspace": (
+                    {"connect": {"id": team_id}} if team_id else {"disconnect": True}
+                ),
             },
         )
         # Kept for a delete that takes neither of this transaction's locks.
@@ -244,7 +246,7 @@ async def remove_shared_credential(
             where={
                 "id": credential_id,
                 "organizationId": organization_id,
-                "ownerType": {"in": SHARED_OWNER_TYPES},
+                "OR": [{"ownerType": owner} for owner in SHARED_OWNER_TYPES],
                 "status": "active",
             }
         )
@@ -346,7 +348,7 @@ async def _held(organization_id: str, team_id: str | None, tx: Prisma) -> int:
     return await tx.integrationcredential.count(
         where={
             "organizationId": organization_id,
-            "ownerType": {"in": SHARED_OWNER_TYPES},
+            "OR": [{"ownerType": owner} for owner in SHARED_OWNER_TYPES],
             "ownerId": team_id or organization_id,
             "status": "active",
         }

@@ -4,6 +4,7 @@ switched on for its members."""
 
 from datetime import datetime, timezone
 
+from prisma.enums import OrgMemberStatus
 from prisma.models import Organization, OrgBalance, OrgInvitation, OrgMember
 from pydantic import BaseModel
 
@@ -41,11 +42,11 @@ async def org_plan_summary(org_id: str) -> OrgPlanSummary:
     if org is None or org.deletedAt is not None:
         raise NotFoundError(f"Organization #{org_id} not found")
     owner = await OrgMember.prisma().find_first(
-        where={"orgId": org_id, "isOwner": True, "status": "ACTIVE"},
+        where={"orgId": org_id, "isOwner": True, "status": OrgMemberStatus.ACTIVE},
         include={"User": True},
     )
     members = await OrgMember.prisma().count(
-        where={"orgId": org_id, "status": "ACTIVE"}
+        where={"orgId": org_id, "status": OrgMemberStatus.ACTIVE}
     )
     pending = await OrgInvitation.prisma().count(
         where={

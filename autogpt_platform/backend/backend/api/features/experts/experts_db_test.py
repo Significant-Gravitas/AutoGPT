@@ -2559,7 +2559,10 @@ async def test_existing_private_hire_backfills_missing_scope():
     assert state == "existing"
     tx.expert.update.assert_awaited_once_with(
         where={"id": "expert-1"},
-        data={"organizationId": "personal-org", "teamId": "personal-team"},
+        data={
+            "organizationId": "personal-org",
+            "Team": {"connect": {"id": "personal-team"}},
+        },
         include=experts_db.WORKFLOW_INCLUDE,
     )
 

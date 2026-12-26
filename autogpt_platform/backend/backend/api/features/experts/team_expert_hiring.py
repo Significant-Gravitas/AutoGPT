@@ -8,10 +8,10 @@ those too.
 """
 
 import logging
+from typing import TypedDict
 
 import prisma.models
 from prisma.enums import ExpertSetupStatus, OwnerType, ResourceVisibility
-from prisma.types import ExpertCreateInput
 
 from backend.api.features.experts.avatar_catalog import is_builtin_avatar_url
 from backend.api.features.experts.errors import (
@@ -201,7 +201,15 @@ async def _set_up(
     )
 
 
-def _owned_by_team(standing: TeamExpertStanding, user_id: str) -> ExpertCreateInput:
+class _TeamOwnership(TypedDict):
+    ownerType: OwnerType
+    visibility: ResourceVisibility
+    organizationId: str
+    teamId: str
+    createdByUserId: str
+
+
+def _owned_by_team(standing: TeamExpertStanding, user_id: str) -> _TeamOwnership:
     """What makes a new expert the team's, hired by *user_id*, who doesn't
     own it."""
     return {

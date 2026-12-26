@@ -211,13 +211,14 @@ async def change_setup(
         before = await _hold_setup(tx, setup_id)
         if before is not None and before.creditReference != terms.credit_reference:
             await _refuse_a_used_reference(tx, terms, before.email)
+        data: prisma.types.OrgCustomerSetupUpdateManyMutationInput = {
+            **terms.columns(),
+            "setByUserId": admin_user_id,
+        }
+        if not refused:
+            data["accessRevoked"] = False
         changed = await OrgCustomerSetup.prisma(tx).update_many(
-            where={"id": setup_id},
-            data={
-                **terms.columns(),
-                "setByUserId": admin_user_id,
-                **({} if refused else {"accessRevoked": False}),
-            },
+            where={"id": setup_id}, data=data
         )
         if before is None or changed != 1:
             raise NotFoundError(_GONE)

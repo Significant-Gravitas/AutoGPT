@@ -1,5 +1,6 @@
 """Guards on claiming the one-row-per-user brain dump."""
 
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -377,3 +378,72 @@ async def test_clear_audio_paths_with_nothing_to_clear_skips_the_query(
 
     assert await db.clear_audio_paths([]) == 0
     update_many.assert_not_awaited()
+
+
+_PROMPTS = ([{"title": "Plan\x00 my week"}], [{"title": "Plan my week"}])
+_TEAM = ({"name": "Ops\x00 lead"}, {"name": "Ops lead"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "write, column, value",
+    [
+        (
+            lambda prompts: db.replace_suggested_prompts(
+                USER_ID, datetime.now(timezone.utc), prompts
+            ),
+            "suggestedPrompts",
+            _PROMPTS,
+        ),
+        (
+            lambda prompts: db.store_greeting(USER_ID, RECORDING_ID, "Hi", prompts),
+            "suggestedPrompts",
+            _PROMPTS,
+        ),
+        (
+            lambda prompts: db.replace_plan(
+                USER_ID, RECORDING_ID, datetime.now(timezone.utc), prompts, {}
+            ),
+            "suggestedPrompts",
+            _PROMPTS,
+        ),
+        (
+            lambda team: db.replace_team(
+                USER_ID, RECORDING_ID, datetime.now(timezone.utc), team
+            ),
+            "recommendedExperts",
+            _TEAM,
+        ),
+        (
+            lambda team: db.replace_plan(
+                USER_ID, RECORDING_ID, datetime.now(timezone.utc), [], team
+            ),
+            "recommendedExperts",
+            _TEAM,
+        ),
+    ],
+    ids=[
+        "replace_suggested_prompts",
+        "store_greeting",
+        "replace_plan",
+        "replace_team-team",
+        "replace_plan-team",
+    ],
+)
+async def test_json_columns_are_stored_without_nul_characters(
+    mocker: MockerFixture, write, column, value
+):
+    """Postgres refuses a NUL inside jsonb text, which failed the whole write."""
+    update_many = AsyncMock(return_value=1)
+    mocker.patch.object(
+        OnboardingBrainDump,
+        "prisma",
+        MagicMock(return_value=MagicMock(update_many=update_many)),
+    )
+    sent, kept = value
+
+    await write(sent)
+
+    stored = update_many.await_args.kwargs["data"][column]
+    assert isinstance(stored, Json)
+    assert stored.data == kept

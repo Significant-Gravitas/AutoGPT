@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 from fastapi import HTTPException
 from prisma import Prisma
+from prisma.enums import OrgMemberStatus
 
 from backend.data.org_plan import OrgPlanSnapshot, read_org_plan_snapshot
 from backend.util.platform_payment import is_platform_payment_enabled
@@ -47,7 +48,9 @@ async def assert_free_seat(
 async def seats_in_use(client: Prisma, org_id: str) -> int:
     """Active members plus pending invitations: unexpired, and not accepted,
     declined or revoked."""
-    members = await client.orgmember.count(where={"orgId": org_id, "status": "ACTIVE"})
+    members = await client.orgmember.count(
+        where={"orgId": org_id, "status": OrgMemberStatus.ACTIVE}
+    )
     pending = await client.orginvitation.count(
         where={
             "orgId": org_id,

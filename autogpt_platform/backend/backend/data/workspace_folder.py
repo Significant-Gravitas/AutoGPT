@@ -9,13 +9,19 @@ Mirrors the Library folder implementation.
 
 import logging
 from datetime import datetime
-from typing import Optional
+from typing import Optional, TypedDict, cast
 
 import pydantic
 from prisma import Prisma
 from prisma.errors import UniqueViolationError
 from prisma.models import UserWorkspaceFile, UserWorkspaceFolder
-from prisma.types import UserWorkspaceFileWhereInput
+from prisma.types import (
+    UserWorkspaceFileUpdateManyMutationInput,
+    UserWorkspaceFileWhereInput,
+    UserWorkspaceFolderCreateInput,
+    UserWorkspaceFolderUpdateManyMutationInput,
+    UserWorkspaceFolderWhereInput,
+)
 
 from backend.api.features.library.exceptions import (
     FolderAlreadyExistsError,
@@ -74,7 +80,13 @@ class WorkspaceFolder(pydantic.BaseModel):
         )
 
 
-def _scope_where(organization_id: str | None, team_id: str | None) -> dict:
+class _ScopeWhere(TypedDict):
+    organizationId: str | None
+    teamId: str | None
+    scopeResolved: bool
+
+
+def _scope_where(organization_id: str | None, team_id: str | None) -> _ScopeWhere:
     return {"organizationId": organization_id, "teamId": team_id, "scopeResolved": True}
 
 
@@ -123,9 +135,9 @@ async def _file_counts(
         count=True,
     )
     return {
-        row["folderId"]: int((row.get("_count") or {}).get("_all") or 0)
+        folder_id: int((row.get("_count") or {}).get("_all") or 0)
         for row in rows
-        if row.get("folderId")
+        if (folder_id := row.get("folderId"))
     }
 
 
@@ -224,7 +236,7 @@ async def create_folder(
     check against a live parent and an insert under it must not straddle a
     delete of that parent's subtree.
     """
-    create_data: dict = {
+    create_data: UserWorkspaceFolderCreateInput = {
         "name": name,
         "Workspace": {"connect": {"id": workspace_id}},
         **_scope_where(organization_id, team_id),
@@ -280,7 +292,7 @@ async def _name_taken(
     — so this check exists to answer 409 rather than a unique violation, and
     the indexes are the race-safe backstop.
     """
-    where: dict = {
+    where: UserWorkspaceFolderWhereInput = {
         "workspaceId": workspace_id,
         "name": name,
         "parentId": parent_id,
@@ -396,9 +408,12 @@ async def apply_folder_update(
         ):
             raise FolderAlreadyExistsError("A folder with this name already exists")
 
-        data: dict = {}
+        data: UserWorkspaceFolderUpdateManyMutationInput = {}
         if moving:
-            data["parentId"] = destination
+            # Prisma accepts this unchecked input; its generator doesn't type it yet.
+            data = cast(
+                UserWorkspaceFolderUpdateManyMutationInput, {"parentId": destination}
+            )
         if name is not None:
             data["name"] = name
         if icon is not None:
@@ -516,7 +531,8 @@ async def delete_folder(
                 "workspaceId": workspace_id,
                 **_scope_where(organization_id, team_id),
             },
-            data={"folderId": None},
+            # Prisma accepts this unchecked input; its generator doesn't type it yet.
+            data=cast(UserWorkspaceFileUpdateManyMutationInput, {"folderId": None}),
         )
         # update_many with an isDeleted guard so a concurrent delete that slips
         # past the ownership check above is a no-op rather than re-deleting a
@@ -641,7 +657,7 @@ async def bulk_move_files_to_folder(
 
     # Move and read back in one transaction so the returned list reflects
     # exactly what this call moved, even under concurrent writes.
-    scope: dict = {
+    scope: UserWorkspaceFileWhereInput = {
         "id": {"in": file_ids},
         "workspaceId": workspace_id,
         "isDeleted": False,
@@ -650,7 +666,10 @@ async def bulk_move_files_to_folder(
     async with transaction() as tx:
         await UserWorkspaceFile.prisma(tx).update_many(
             where=scope,
-            data={"folderId": folder_id},
+            # Prisma accepts this unchecked input; its generator doesn't type it yet.
+            data=cast(
+                UserWorkspaceFileUpdateManyMutationInput, {"folderId": folder_id}
+            ),
         )
         files = await UserWorkspaceFile.prisma(tx).find_many(where=scope)
     return [WorkspaceFile.from_db(f) for f in files]

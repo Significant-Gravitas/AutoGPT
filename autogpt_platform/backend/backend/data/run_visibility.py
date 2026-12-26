@@ -44,6 +44,6 @@ def run_reader_filter(user_id: str) -> AgentGraphExecutionWhereInput:
     return {
         "OR": [
             {"userId": user_id},
-            {"visibility": {"in": SHARED_RUN_VISIBILITIES}},
+            *({"visibility": shared} for shared in SHARED_RUN_VISIBILITIES),
         ]
     }

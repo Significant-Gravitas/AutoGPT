@@ -1594,7 +1594,7 @@ async def test_own_personal_org_is_a_live_personal_org_the_caller_owns(
             "userId": "u1",
             "orgId": "org-1",
             "isOwner": True,
-            "Org": {"isPersonal": True, "deletedAt": None},
+            "Org": {"is": {"isPersonal": True, "deletedAt": None}},
         }
     )
 

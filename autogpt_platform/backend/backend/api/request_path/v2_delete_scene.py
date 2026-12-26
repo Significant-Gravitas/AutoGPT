@@ -10,13 +10,14 @@ from contextlib import asynccontextmanager
 from typing import Literal
 
 import httpx
-from prisma.enums import APIKeyPermission
+from prisma.enums import APIKeyPermission, OrgMemberStatus
 from pydantic import BaseModel
 
 from backend.api.request_path.conftest import Account, Accounts
 from backend.data import execution as execution_db
 from backend.data.auth import api_key
 from backend.data.db import prisma
+from backend.util.json import SafeJson
 
 Kind = Literal["run", "folder", "preset"]
 KINDS: list[Kind] = ["run", "folder", "preset"]
@@ -57,18 +58,19 @@ class Scene(BaseModel):
             where={
                 "teamId_userId": {"teamId": self.squad, "userId": self.caller.user_id}
             },
-            data={"status": "SUSPENDED"},
+            data={"status": OrgMemberStatus.SUSPENDED},
         )
 
     async def still_there(self) -> bool:
-        where = {"id": self.item_id}
         if self.kind == "run":
-            run = await prisma.agentgraphexecution.find_unique(where=where)
+            run = await prisma.agentgraphexecution.find_unique(
+                where={"id": self.item_id}
+            )
             return run is not None and not run.isDeleted
         if self.kind == "folder":
-            folder = await prisma.libraryfolder.find_unique(where=where)
+            folder = await prisma.libraryfolder.find_unique(where={"id": self.item_id})
             return folder is not None and not folder.isDeleted
-        preset = await prisma.agentpreset.find_unique(where=where)
+        preset = await prisma.agentpreset.find_unique(where={"id": self.item_id})
         return preset is not None and not preset.isDeleted
 
 
@@ -111,7 +113,7 @@ async def make_scene(
         data={
             "teamId": squad,
             "userId": caller.user_id,
-            "status": "ACTIVE",
+            "status": OrgMemberStatus.ACTIVE,
             "isAdmin": team_admin,
         }
     )
@@ -186,7 +188,7 @@ async def _webhook(caller: Account, org_id: str, team_id: str) -> str:
             "webhookType": "repo",
             "resource": "acme/plans",
             "events": ["push"],
-            "config": "{}",
+            "config": SafeJson({}),
             "secret": uuid.uuid4().hex,
             "providerWebhookId": "",
             "organizationId": org_id,

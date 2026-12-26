@@ -10,6 +10,7 @@ from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, check_org_permission
 from fastapi import APIRouter, HTTPException, Query, Security
 from prisma import Prisma
+from prisma.enums import OrgMemberStatus
 from prisma.errors import UniqueViolationError
 from prisma.models import OrgInvitation
 from prisma.types import OrgInvitationWhereInput
@@ -661,13 +662,13 @@ async def join_from_invitation(
                         "userId": user_id,
                         "isAdmin": invitation.isAdmin,
                         "isBillingManager": invitation.isBillingManager,
-                        "status": "ACTIVE",
+                        "status": OrgMemberStatus.ACTIVE,
                         "invitedByUserId": invitation.invitedByUserId,
                     },
                     "update": {
                         "isAdmin": invitation.isAdmin,
                         "isBillingManager": invitation.isBillingManager,
-                        "status": "ACTIVE",
+                        "status": OrgMemberStatus.ACTIVE,
                         "invitedByUserId": invitation.invitedByUserId,
                     },
                 },
@@ -688,13 +689,13 @@ async def join_from_invitation(
                             "userId": user_id,
                             "isAdmin": is_admin,
                             "isBillingManager": is_billing_manager,
-                            "status": "ACTIVE",
+                            "status": OrgMemberStatus.ACTIVE,
                             "invitedByUserId": invitation.invitedByUserId,
                         },
                         "update": {
                             "isAdmin": is_admin,
                             "isBillingManager": is_billing_manager,
-                            "status": "ACTIVE",
+                            "status": OrgMemberStatus.ACTIVE,
                             "invitedByUserId": invitation.invitedByUserId,
                         },
                     },
@@ -715,7 +716,7 @@ async def _inviter_may_grant_billing(
         where={
             "orgId": invitation.orgId,
             "userId": invitation.invitedByUserId,
-            "status": "ACTIVE",
+            "status": OrgMemberStatus.ACTIVE,
         }
     )
     return inviter is not None and (inviter.isOwner or inviter.isBillingManager)

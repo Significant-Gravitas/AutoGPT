@@ -9,6 +9,8 @@ Deleting a run ends its share in the same transaction, so a deleted run
 leaves no token, file allowlist or chat link behind.
 """
 
+from typing import cast
+
 from prisma import Prisma
 from prisma.enums import SharedVia
 from prisma.models import AgentGraphExecution, ChatLinkedShare, SharedExecutionFile
@@ -45,7 +47,8 @@ async def soft_delete_and_unshare_execution(
     """
     where: AgentGraphExecutionWhereInput = {"id": execution_id, "userId": user_id}
     if exact_scope or organization_id is not None:
-        where["organizationId"] = organization_id
+        # The column is required: given None, Prisma refuses the query.
+        where["organizationId"] = cast(str, organization_id)
         if exact_scope or team_id is not None:
             where["teamId"] = team_id
     async with transaction() as tx:

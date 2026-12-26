@@ -115,6 +115,7 @@ async def seed_listing(
         team_id=team_id,
     )
     organization_id, team_id = graph.organization_id, graph.team_id
+    assert organization_id is not None
     listing = await prisma.models.StoreListing.prisma().create(
         data={
             "slug": graph_id,
@@ -145,7 +146,8 @@ async def seed_listing(
         version_ids.append(version.id)
     if statuses and statuses[0] == APPROVED:
         await prisma.models.StoreListing.prisma().update(
-            where={"id": listing.id}, data={"activeVersionId": version_ids[0]}
+            where={"id": listing.id},
+            data={"ActiveVersion": {"connect": {"id": version_ids[0]}}},
         )
     return version_ids
 

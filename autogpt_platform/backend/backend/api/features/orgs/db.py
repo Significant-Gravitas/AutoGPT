@@ -5,18 +5,32 @@ import logging
 from asyncio import sleep
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
+from typing import NotRequired, TypedDict
 
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction
 from prisma import Json, Prisma
-from prisma.enums import OrgMemberStatus
+from prisma.enums import (
+    AgentExecutionStatus,
+    OrgAliasType,
+    OrgMemberStatus,
+    SeatStatus,
+    SeatType,
+    TeamJoinPolicy,
+)
 from prisma.errors import UniqueViolationError
 from prisma.models import Organization
 from prisma.types import (
+    ExpertWhereInput,
+    OrganizationProfileUpdateInput,
+    OrganizationUpdateInput,
+    OrgInvitationWhereInput,
     OrgMemberInclude,
+    OrgMemberUpdateInput,
     OrgMemberWhereInput,
     TeamOrderByInput,
     TeamWhereInput,
+    UserWorkspaceRelationFilter,
 )
 
 from backend.data.auth.api_key import revoke_api_keys
@@ -122,8 +136,8 @@ async def get_shared_memory_org_access(
         where={
             "orgId": org_id,
             "userId": user_id,
-            "status": "ACTIVE",
-            "Org": {"deletedAt": None},
+            "status": OrgMemberStatus.ACTIVE,
+            "Org": {"is": {"deletedAt": None}},
         }
     )
     if member is None:
@@ -144,7 +158,7 @@ async def list_shared_memory_team_access(
     memberships = await prisma.teammember.find_many(
         where={
             "userId": user_id,
-            "status": "ACTIVE",
+            "status": OrgMemberStatus.ACTIVE,
             "Team": {
                 "is": {
                     "orgId": org_id,
@@ -153,7 +167,10 @@ async def list_shared_memory_team_access(
                         "is": {
                             "deletedAt": None,
                             "Members": {
-                                "some": {"userId": user_id, "status": "ACTIVE"}
+                                "some": {
+                                    "userId": user_id,
+                                    "status": OrgMemberStatus.ACTIVE,
+                                }
                             },
                         }
                     },
@@ -197,7 +214,7 @@ async def _find_personal_org_member(
         where={
             "userId": user_id,
             "isOwner": True,
-            "Org": {"isPersonal": True, "deletedAt": None},
+            "Org": {"is": {"isPersonal": True, "deletedAt": None}},
         },
         order={"createdAt": "asc"},
         include=include,
@@ -581,7 +598,6 @@ async def write_team_org(
             "description": description,
             "isPersonal": False,
             "bootstrapUserId": user_id,
-            "settings": "{}",
         }
     )
 
@@ -591,7 +607,7 @@ async def write_team_org(
             "userId": user_id,
             "isOwner": True,
             "isAdmin": True,
-            "status": "ACTIVE",
+            "status": OrgMemberStatus.ACTIVE,
         }
     )
 
@@ -600,7 +616,7 @@ async def write_team_org(
             "name": general_team.GENERAL_TEAM_NAME,
             "orgId": org.id,
             "isDefault": True,
-            "joinPolicy": "OPEN",
+            "joinPolicy": TeamJoinPolicy.OPEN,
             "createdByUserId": user_id,
         }
     )
@@ -610,7 +626,7 @@ async def write_team_org(
             "teamId": workspace.id,
             "userId": user_id,
             "isAdmin": True,
-            "status": "ACTIVE",
+            "status": OrgMemberStatus.ACTIVE,
         }
     )
 
@@ -626,8 +642,8 @@ async def write_team_org(
         data={
             "organizationId": org.id,
             "userId": user_id,
-            "seatType": "FREE",
-            "status": "ACTIVE",
+            "seatType": SeatType.FREE,
+            "status": SeatStatus.ACTIVE,
             "assignedByUserId": user_id,
         }
     )
@@ -643,8 +659,8 @@ async def list_user_orgs(user_id: str) -> list[OrgResponse]:
     memberships = await prisma.orgmember.find_many(
         where={
             "userId": user_id,
-            "status": "ACTIVE",
-            "Org": {"deletedAt": None},
+            "status": OrgMemberStatus.ACTIVE,
+            "Org": {"is": {"deletedAt": None}},
         },
         include={"Org": True},
         # Oldest membership first, by createdAt like get_request_context's
@@ -692,8 +708,8 @@ async def is_org_member(org_id: str, user_id: str) -> bool:
         where={
             "orgId": org_id,
             "userId": user_id,
-            "status": "ACTIVE",
-            "Org": {"deletedAt": None},
+            "status": OrgMemberStatus.ACTIVE,
+            "Org": {"is": {"deletedAt": None}},
         }
     )
     return member is not None
@@ -732,7 +748,7 @@ async def update_org(
         if current is None or current.deletedAt is not None:
             raise NotFoundError(f"Organization {org_id} not found")
 
-        update_dict: dict = {}
+        update_dict: OrganizationUpdateInput = {}
         if data.name is not None:
             update_dict["name"] = data.name
         if data.description is not None:
@@ -759,7 +775,7 @@ async def update_org(
                     data={
                         "organizationId": org_id,
                         "aliasSlug": current.slug,
-                        "aliasType": "RENAME",
+                        "aliasType": OrgAliasType.RENAME,
                     }
                 )
             update_dict["slug"] = data.slug
@@ -767,7 +783,7 @@ async def update_org(
         if update_dict:
             await tx.organization.update(where={"id": org_id}, data=update_dict)
 
-        profile_update: dict = {}
+        profile_update: OrganizationProfileUpdateInput = {}
         if data.name is not None:
             profile_update["displayName"] = data.name
         if data.slug is not None:
@@ -915,7 +931,7 @@ async def _active_member_ids(client: Prisma, org_id: str) -> list[str]:
 async def list_org_members(org_id: str) -> list[OrgMemberResponse]:
     """List all active members of an organization."""
     members = await prisma.orgmember.find_many(
-        where={"orgId": org_id, "status": "ACTIVE"},
+        where={"orgId": org_id, "status": OrgMemberStatus.ACTIVE},
         include={"User": True},
     )
     return [OrgMemberResponse.from_db(m) for m in members]
@@ -941,7 +957,7 @@ async def assert_not_last_team_admin(client: Prisma, org_id: str, user_id: str) 
         where={
             "userId": user_id,
             "isAdmin": True,
-            "status": "ACTIVE",
+            "status": OrgMemberStatus.ACTIVE,
             # The default team's admins are the organization's
             # (`general_team`), so it never runs out of them.
             "Team": {"is": {"orgId": org_id, "archivedAt": None, "isDefault": False}},
@@ -960,7 +976,7 @@ async def assert_not_last_team_admin(client: Prisma, org_id: str, user_id: str) 
                 "teamId": team_id,
                 "userId": {"not": user_id},
                 "isAdmin": True,
-                "status": "ACTIVE",
+                "status": OrgMemberStatus.ACTIVE,
             }
         )
         if other_admins == 0:
@@ -994,7 +1010,7 @@ async def add_org_member(
                 "userId": user_id,
                 "isAdmin": is_admin,
                 "isBillingManager": is_billing_manager,
-                "status": "ACTIVE",
+                "status": OrgMemberStatus.ACTIVE,
                 "invitedByUserId": invited_by,
             },
             include={"User": True},
@@ -1011,7 +1027,7 @@ async def add_org_member(
                     "userId": user_id,
                     "isAdmin": general_team.is_admin(member),
                     "isBillingManager": member.isBillingManager,
-                    "status": "ACTIVE",
+                    "status": OrgMemberStatus.ACTIVE,
                 }
             )
 
@@ -1029,8 +1045,8 @@ async def check_membership_count(
     await lock_account_orgs(tx, user_id)
     where: OrgMemberWhereInput = {
         "userId": user_id,
-        "status": "ACTIVE",
-        "Org": {"deletedAt": None},
+        "status": OrgMemberStatus.ACTIVE,
+        "Org": {"is": {"deletedAt": None}},
     }
     if joining_org_id:
         # Re-joining the same org stays the unique violation callers expect.
@@ -1075,7 +1091,7 @@ async def update_org_member(
             wants_billing_manager=is_billing_manager,
         )
 
-        update_data: dict = {}
+        update_data: OrgMemberUpdateInput = {}
         if is_admin is not None:
             update_data["isAdmin"] = is_admin
         if is_billing_manager is not None:
@@ -1104,7 +1120,7 @@ async def _revoke_pending_member_invitations(
 ) -> None:
     db = client or prisma
     user = await db.user.find_unique(where={"id": user_id})
-    filters: list[dict] = [{"targetUserId": user_id}]
+    filters: list[OrgInvitationWhereInput] = [{"targetUserId": user_id}]
     if user is not None and user.email:
         filters.append({"email": {"equals": user.email, "mode": "insensitive"}})
     await db.orginvitation.update_many(
@@ -1118,15 +1134,30 @@ async def _revoke_pending_member_invitations(
     )
 
 
-def _resource_where(org_id: str, user_id: str, team_id: str | None) -> dict:
-    where = {"organizationId": org_id, "userId": user_id}
+class _ResourceWhere(TypedDict):
+    organizationId: str
+    userId: str
+    teamId: NotRequired[str]
+
+
+def _resource_where(org_id: str, user_id: str, team_id: str | None) -> _ResourceWhere:
+    where: _ResourceWhere = {"organizationId": org_id, "userId": user_id}
     if team_id is not None:
         where["teamId"] = team_id
     return where
 
 
-def _workspace_resource_where(org_id: str, user_id: str, team_id: str | None) -> dict:
-    where = {
+class _WorkspaceResourceWhere(TypedDict):
+    organizationId: str
+    Workspace: UserWorkspaceRelationFilter
+    isDeleted: bool
+    teamId: NotRequired[str]
+
+
+def _workspace_resource_where(
+    org_id: str, user_id: str, team_id: str | None
+) -> _WorkspaceResourceWhere:
+    where: _WorkspaceResourceWhere = {
         "organizationId": org_id,
         "Workspace": {"is": {"userId": user_id}},
         "isDeleted": False,
@@ -1149,7 +1180,7 @@ async def assert_no_owned_resources(
     team it ends.
     """
     where = _resource_where(org_id, user_id, team_id)
-    expert_where = {
+    expert_where: ExpertWhereInput = {
         "organizationId": org_id,
         **owned_rows_where(user_id),
         "isArchived": False,
@@ -1158,23 +1189,26 @@ async def assert_no_owned_resources(
         expert_where["teamId"] = team_id
     workspace_where = _workspace_resource_where(org_id, user_id, team_id)
     counts = [
-        await client.agentgraph.count(where=where),
+        await client.agentgraph.count(where={**where}),
         await client.libraryagent.count(where={**where, "isDeleted": False}),
         await client.libraryfolder.count(where={**where, "isDeleted": False}),
         await client.agentpreset.count(where={**where, "isDeleted": False}),
-        await client.integrationwebhook.count(where=where),
-        await client.chatsession.count(where=where),
+        await client.integrationwebhook.count(where={**where}),
+        await client.chatsession.count(where={**where}),
         await client.agentgraphexecution.count(
             where={
                 **where,
-                "executionStatus": {
-                    "in": ["INCOMPLETE", "QUEUED", "RUNNING", "REVIEW"]
-                },
+                "OR": [
+                    {"executionStatus": AgentExecutionStatus.INCOMPLETE},
+                    {"executionStatus": AgentExecutionStatus.QUEUED},
+                    {"executionStatus": AgentExecutionStatus.RUNNING},
+                    {"executionStatus": AgentExecutionStatus.REVIEW},
+                ],
             }
         ),
         await client.expert.count(where=expert_where),
-        await client.userworkspacefile.count(where=workspace_where),
-        await client.userworkspacefolder.count(where=workspace_where),
+        await client.userworkspacefile.count(where={**workspace_where}),
+        await client.userworkspacefolder.count(where={**workspace_where}),
     ]
     if any(counts):
         scope = "workspace" if team_id is not None else "organization"
@@ -1244,7 +1278,7 @@ async def start_org_member_removal(
         other_memberships = await tx.orgmember.count(
             where={
                 "userId": user_id,
-                "status": "ACTIVE",
+                "status": OrgMemberStatus.ACTIVE,
                 "orgId": {"not": org_id},
                 "Org": {"is": {"deletedAt": None}},
             }
@@ -1257,7 +1291,7 @@ async def start_org_member_removal(
         await assert_not_last_team_admin(tx, org_id, user_id)
         await tx.orgmember.update(
             where={"orgId_userId": {"orgId": org_id, "userId": user_id}},
-            data={"status": "SUSPENDED"},
+            data={"status": OrgMemberStatus.SUSPENDED},
         )
 
 
@@ -1291,7 +1325,7 @@ async def finalize_org_member_removal(
             raise ValueError("Cannot remove the org owner. Transfer ownership first.")
         await assert_not_last_team_admin(tx, org_id, user_id)
         await assert_no_owned_resources(tx, org_id, user_id)
-        invitation_identity: list[dict[str, object]] = [
+        invitation_identity: list[OrgInvitationWhereInput] = [
             {"targetUserId": user_id},
             {"invitedByUserId": user_id},
         ]
@@ -1324,7 +1358,7 @@ async def member_team_ids(org_id: str, user_id: str) -> list[str]:
     memberships = await prisma.teammember.find_many(
         where={
             "userId": user_id,
-            "status": "ACTIVE",
+            "status": OrgMemberStatus.ACTIVE,
             "Team": {"is": {"orgId": org_id}},
         }
     )
@@ -1341,8 +1375,12 @@ async def restore_org_member(
         org = await tx.organization.find_first(where={"id": org_id, "deletedAt": None})
         if org is not None:
             await tx.orgmember.update_many(
-                where={"orgId": org_id, "userId": user_id, "status": "SUSPENDED"},
-                data={"status": "ACTIVE"},
+                where={
+                    "orgId": org_id,
+                    "userId": user_id,
+                    "status": OrgMemberStatus.SUSPENDED,
+                },
+                data={"status": OrgMemberStatus.ACTIVE},
             )
 
 
@@ -1452,7 +1490,7 @@ async def create_org_alias(
             data={
                 "organizationId": org_id,
                 "aliasSlug": alias_slug,
-                "aliasType": "MANUAL",
+                "aliasType": OrgAliasType.MANUAL,
                 "createdByUserId": user_id,
             }
         )

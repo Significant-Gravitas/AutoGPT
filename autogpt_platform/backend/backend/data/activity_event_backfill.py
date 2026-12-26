@@ -16,6 +16,7 @@ import asyncio
 import logging
 import re
 
+import prisma.enums
 import prisma.models
 import prisma.types
 
@@ -60,7 +61,10 @@ async def _backfill_batch(
         return 0
 
     existing = await prisma.models.ActivityEvent.prisma().find_many(
-        where={"category": "FILE", "objectId": {"in": [f.id for f in agent_files]}}
+        where={
+            "category": prisma.enums.ActivityEventCategory.FILE,
+            "objectId": {"in": [f.id for f in agent_files]},
+        }
     )
     seen_file_ids = {event.objectId for event in existing}
 
@@ -89,7 +93,7 @@ async def _backfill_batch(
                 "organizationId": session.organizationId if session else None,
                 "expertId": session.expertId if session else None,
                 "sessionId": session.id if session else None,
-                "category": "FILE",
+                "category": prisma.enums.ActivityEventCategory.FILE,
                 "eventType": "file.created",
                 "objectId": file.id,
                 "title": file.name,
@@ -107,7 +111,7 @@ async def _backfill_batch(
     if dry_run:
         for row in rows:
             logger.info(
-                "Would create event for file %s (%s)", row["title"], row["userId"]
+                "Would create event for file %s (%s)", row["title"], row.get("userId")
             )
         return len(rows)
     if rows:
@@ -128,12 +132,13 @@ async def _tag_personal_orgs(
     untagged = [row for row in rows if not row.get("organizationId")]
     # One owner at a time, on purpose: a lookup can create the owner's
     # personal org, and a batch can name many owners.
+    owners = {user_id for row in untagged if (user_id := row.get("userId"))}
     personal_orgs = {
-        user_id: (await tenancy_for_new_row(user_id, None))[0]
-        for user_id in {row["userId"] for row in untagged}
+        user_id: (await tenancy_for_new_row(user_id, None))[0] for user_id in owners
     }
     for row in untagged:
-        row["organizationId"] = personal_orgs[row["userId"]]
+        if user_id := row.get("userId"):
+            row["organizationId"] = personal_orgs[user_id]
 
 
 async def _main() -> None:

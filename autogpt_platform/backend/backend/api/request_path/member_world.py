@@ -20,7 +20,7 @@ from typing import Any
 import fastapi
 import pytest
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
-from prisma.enums import CreditTransactionType, OwnerType
+from prisma.enums import CreditTransactionType, OrgMemberStatus, OwnerType
 from pydantic import BaseModel
 
 from backend.api.features.blocks.routes import _get_cached_blocks
@@ -152,12 +152,15 @@ async def build_world(accounts: Accounts) -> World:
     squad = await accounts.team(org_id, owner)
     for person in (me, peer):
         await prisma.teammember.create(
-            data={"teamId": squad, "userId": person.user_id, "status": "ACTIVE"}
+            data={
+                "teamId": squad,
+                "userId": person.user_id,
+                "status": OrgMemberStatus.ACTIVE,
+            }
         )
     graph, entry = await _team_workflow(owner, org_id, squad)
     design = await accounts.team(org_id, owner)
     design_graph, _ = await _team_workflow(owner, org_id, design)
-    in_squad = {"organizationId": org_id, "teamId": squad}
     return World(
         me=me,
         owner=owner,
@@ -174,7 +177,9 @@ async def build_world(accounts: Accounts) -> World:
         # Their own, which a member may publish.
         my_graph_id=await accounts.own_workflow(me, org_id, squad),
         chat_id=(
-            await prisma.chatsession.create(data={"userId": me.user_id, **in_squad})
+            await prisma.chatsession.create(
+                data={"userId": me.user_id, "organizationId": org_id, "teamId": squad}
+            )
         ).id,
         run_id=await _run(me, graph, org_id, squad, "This week"),
         schedule_id=await _schedule(me, graph, org_id, squad),
@@ -186,13 +191,19 @@ async def build_world(accounts: Accounts) -> World:
                     "userId": me.user_id,
                     "agentGraphId": graph.id,
                     "agentGraphVersion": graph.version,
-                    **in_squad,
+                    "organizationId": org_id,
+                    "teamId": squad,
                 }
             )
         ).id,
         folder_id=(
             await prisma.libraryfolder.create(
-                data={"userId": me.user_id, "name": "Briefs", **in_squad}
+                data={
+                    "userId": me.user_id,
+                    "name": "Briefs",
+                    "organizationId": org_id,
+                    "teamId": squad,
+                }
             )
         ).id,
         expert_id=(

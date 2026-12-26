@@ -501,7 +501,7 @@ async def get_user_team_memberships(
             where={
                 "userId": user_id,
                 "orgId": organization_id,
-                "status": "ACTIVE",
+                "status": OrgMemberStatus.ACTIVE,
                 "Org": {"is": {"deletedAt": None}},
             }
         )
@@ -511,7 +511,7 @@ async def get_user_team_memberships(
     return await prisma.teammember.find_many(
         where={
             "userId": user_id,
-            "status": "ACTIVE",
+            "status": OrgMemberStatus.ACTIVE,
             "Team": {"is": {"orgId": organization_id, "archivedAt": None}},
         }
     )
@@ -1777,7 +1777,7 @@ async def is_own_personal_org(user_id: str, organization_id: str) -> bool:
             "userId": user_id,
             "orgId": organization_id,
             "isOwner": True,
-            "Org": {"isPersonal": True, "deletedAt": None},
+            "Org": {"is": {"isPersonal": True, "deletedAt": None}},
         }
     )
     return membership is not None
@@ -1813,7 +1813,11 @@ async def require_role_where_resource_lives(
     if not organization_id:
         return
     org_member = await prisma.orgmember.find_first(
-        where={"userId": user_id, "orgId": organization_id, "status": "ACTIVE"}
+        where={
+            "userId": user_id,
+            "orgId": organization_id,
+            "status": OrgMemberStatus.ACTIVE,
+        }
     )
     if org_member is None:
         return
@@ -1822,7 +1826,7 @@ async def require_role_where_resource_lives(
             where={
                 "userId": user_id,
                 "teamId": team_id,
-                "status": "ACTIVE",
+                "status": OrgMemberStatus.ACTIVE,
                 "Team": {"is": {"orgId": organization_id}},
             }
         )
