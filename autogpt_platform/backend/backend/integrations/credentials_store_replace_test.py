@@ -278,6 +278,39 @@ async def test_a_removal_reaches_nobody_elses_login_that_cant_be_read(owner: str
     assert await _status(unread) == "active"
 
 
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "why, said",
+    [("another key", "it can't be decrypted"), ("a field is gone", "provider")],
+)
+async def test_the_log_says_why_a_login_was_kept_and_never_its_value(
+    owner: str, caplog: pytest.LogCaptureFixture, why: str, said: str
+):
+    store = IntegrationCredentialsStore()
+    unread = _api_key("github")
+    await store.add_creds(owner, unread)
+    if why == "another key":
+        await _make_unreadable(unread)
+    else:
+        payload = unread.model_dump()
+        del payload["provider"]
+        await IntegrationCredential.prisma().update(
+            where={"id": unread.id},
+            data={"encryptedPayload": JSONCryptor().encrypt(payload)},
+        )
+    caplog.clear()
+
+    await store.add_creds(owner, _api_key("notion"))
+
+    lines = [r for r in caplog.records if unread.id in r.getMessage()]
+    assert [(r.levelname, r.getMessage().split()[0]) for r in lines] == [
+        ("ERROR", "Corrupt"),  # when the list was read
+        ("WARNING", "Kept"),
+    ]
+    assert all(said in r.getMessage() for r in lines)
+    assert unread.api_key.get_secret_value() not in caplog.text
+
+
 def test_the_managed_services_are_the_registered_ones():
     register_all()
     assert MANAGED_PROVIDERS == set(get_managed_providers())

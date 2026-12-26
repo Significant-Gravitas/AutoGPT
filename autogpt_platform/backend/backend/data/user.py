@@ -4,6 +4,7 @@ import contextvars
 import hashlib
 import hmac
 import logging
+from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from time import time
@@ -24,8 +25,9 @@ from prisma.types import (
     UserUpdateInput,
     UserWhereInput,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
+from backend.api.utils.validation_errors import describe_validation_error
 from backend.data.account_deletion import is_account_closed
 from backend.data.auth.ban import is_ban_active
 from backend.data.cookie_consent import (
@@ -646,25 +648,39 @@ async def get_user_credentials(
         },
         order={"createdAt": "asc"},
     )
+    return [credentials for _, credentials in _readable(rows)]
+
+
+def _readable(
+    rows: list[IntegrationCredential],
+) -> Iterator[tuple[IntegrationCredential, Credentials]]:
+    """Those of *rows* that can be read; the others are logged."""
     cryptor = JSONCryptor()
-    return [c for row in rows if (c := _saved_credentials(row, cryptor)) is not None]
+    for row in rows:
+        saved, why_not = _saved_credentials(row, cryptor)
+        if saved is None:
+            logger.error(
+                f"Corrupt credential row {row.id} for user {row.ownerId}; "
+                f"skipping: {why_not}"
+            )
+        else:
+            yield row, saved
 
 
 def _saved_credentials(
     row: IntegrationCredential, cryptor: JSONCryptor
-) -> Credentials | None:
-    """None, logged, when the row can't be read."""
+) -> tuple[Credentials | None, str]:
+    """None when the row can't be read, and why not: with the fields that failed,
+    never what was in them, which the error's own text can quote."""
+    data = cryptor.decrypt(row.encryptedPayload)
+    if not data:
+        return None, "it can't be decrypted"
     try:
-        return CREDENTIALS_ADAPTER.validate_python(
-            cryptor.decrypt(row.encryptedPayload)
-        )
+        return CREDENTIALS_ADAPTER.validate_python(data), ""
+    except ValidationError as e:
+        return None, describe_validation_error(e)
     except Exception as e:
-        # The error's text can quote what it was given.
-        logger.error(
-            f"Corrupt credential row {row.id} for user {row.ownerId}; skipping: "
-            f"{type(e).__name__}"
-        )
-        return None
+        return None, type(e).__name__
 
 
 async def get_near_expiry_oauth_credentials(
@@ -679,20 +695,9 @@ async def get_near_expiry_oauth_credentials(
         where={"ownerType": "USER", "status": "active", "credentialType": "oauth2"}
     )
     now = int(time())
-    cryptor = JSONCryptor()
     candidates: list[tuple[str, str, OAuth2Credentials]] = []
 
-    for row in rows:
-        try:
-            credential = CREDENTIALS_ADAPTER.validate_python(
-                cryptor.decrypt(row.encryptedPayload)
-            )
-        except Exception:
-            logger.error(
-                f"Corrupt credential row {row.id} for user {row.ownerId}; skipping"
-            )
-            continue
-
+    for row, credential in _readable(rows):
         if credential.type != "oauth2":
             continue
         if (
@@ -731,6 +736,8 @@ async def set_user_credentials(
     ``get_user_credentials``, which leaves such a row out, so its absence doesn't
     say that anybody removed it. Two callers do say it: *removed_id* is a row to
     remove, and *replaced_provider* the service whose every login is replaced.
+    This assumes that the server that read the list and the one that writes it have
+    the same encryption key.
 
     Runs as one transaction. Credential reads take no lock, so a reader must
     see the old list or the new one: committed row by row, it could see a
@@ -783,13 +790,17 @@ async def set_user_credentials(
         for row in existing_rows:
             if row.id in incoming_ids or row.status != "active":
                 continue
-            if _saved_credentials(row, cryptor) is not None or _meant_to_go(
-                row, removed_id, replaced_provider
-            ):
-                await tx.integrationcredential.update(
-                    where={"id": row.id},
-                    data={"status": "revoked"},
+            saved, why_not = _saved_credentials(row, cryptor)
+            if saved is None and not _meant_to_go(row, removed_id, replaced_provider):
+                logger.warning(
+                    f"Kept credential row {row.id} of user {user_id} while others "
+                    f"were saved, as it can't be read: {why_not}"
                 )
+                continue
+            await tx.integrationcredential.update(
+                where={"id": row.id},
+                data={"status": "revoked"},
+            )
 
 
 def _meant_to_go(
