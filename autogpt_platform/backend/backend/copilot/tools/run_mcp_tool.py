@@ -537,7 +537,11 @@ class RunMCPToolTool(BaseTool):
                 raise
             logger.warning("MCP client error for %s: %s", server_host(server_url), e)
             hint, listed = await self._build_error_hint(
-                client, tool_name, capability_id, e.code == ERROR_METHOD_NOT_FOUND
+                client,
+                server_url,
+                tool_name,
+                capability_id,
+                e.code == ERROR_METHOD_NOT_FOUND,
             )
             return ErrorResponse(
                 message=f"{e}{hint}", session_id=session_id
@@ -550,7 +554,7 @@ class RunMCPToolTool(BaseTool):
                 if item.get("type") == "text"
             )
             hint, listed = await self._build_error_hint(
-                client, tool_name, capability_id
+                client, server_url, tool_name, capability_id
             )
             return ErrorResponse(
                 message=(
@@ -574,6 +578,7 @@ class RunMCPToolTool(BaseTool):
     async def _build_error_hint(
         self,
         client: MCPClient,
+        server_url: str,
         tool_name: str,
         capability_id: str,
         method_not_found: bool = False,
@@ -607,7 +612,7 @@ class RunMCPToolTool(BaseTool):
             )
             # A gateway's own list never names the tools behind it, so calling
             # one of those by its id lands here.
-            return hint + gateway_note(client.server_url, capability_id), listed
+            return hint + gateway_note(server_url, capability_id), listed
         except Exception:
             # Best-effort — a failed hint lookup must not mask the original
             # tool error.

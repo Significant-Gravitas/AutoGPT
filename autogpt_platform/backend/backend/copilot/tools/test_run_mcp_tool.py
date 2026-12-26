@@ -621,7 +621,6 @@ async def test_unknown_tool_error_lists_available_names():
             mock_client.list_tools = AsyncMock(
                 return_value=_make_tool_list("notion-search", "notion-fetch")
             )
-            mock_client.server_url = _SERVER_URL
             with patch(
                 "backend.copilot.tools.run_mcp_tool.MCPClient",
                 return_value=mock_client,
