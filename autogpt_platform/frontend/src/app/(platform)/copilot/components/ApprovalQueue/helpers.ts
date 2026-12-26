@@ -276,10 +276,12 @@ export const MAX_APPROVE_ALL = 5;
 
 export function canApproveAll(items: ApprovalItem[], compact: boolean) {
   if (items.length < 2 || items.length > MAX_APPROVE_ALL) return false;
-  const key = items[0].subject.key;
+  const { subject, approveCoversChat } = items[0];
   return items.every(
     (item) =>
-      item.subject.key === key &&
+      item.subject.key === subject.key &&
+      // One button says one thing, so its yes is the same for every card.
+      item.approveCoversChat === approveCoversChat &&
       !item.subject.irreversible &&
       !isHeldRead(item) &&
       !item.spend &&
@@ -295,9 +297,7 @@ export function approveLabel(item: ApprovalItem) {
 export function approveAllLabel(items: ApprovalItem[]) {
   const label =
     items.length === 2 ? "Approve both" : `Approve all ${items.length}`;
-  return items.every((item) => item.approveCoversChat)
-    ? `${label} for this chat`
-    : label;
+  return items[0]?.approveCoversChat ? `${label} for this chat` : label;
 }
 
 // An answer sends what was pressed: the rule picked from the menu, or what the

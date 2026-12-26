@@ -510,9 +510,15 @@ class TestAnApprovalIsForWhatItsCardNamed:
 
         assert scene.sent() == []
 
-    @pytest.mark.parametrize("fails", ["when it is asked about", "when it runs"])
+    @pytest.mark.parametrize(
+        "fails, told",
+        [
+            ("when it is asked about", "Make the call again."),
+            ("when it runs", "could not be checked just now. Tell the user and stop."),
+        ],
+    )
     async def test_a_call_whose_question_is_not_on_record_does_not_run(
-        self, scene: Scene, monkeypatch: pytest.MonkeyPatch, fails: str
+        self, scene: Scene, monkeypatch: pytest.MonkeyPatch, fails: str, told: str
     ):
         """Its card still opens and is answered; nothing says what it named."""
         chat = scene.chat()
@@ -530,7 +536,7 @@ class TestAnApprovalIsForWhatItsCardNamed:
 
         assert scene.sent() == []
         (late,) = turn.delivered
-        assert "the call no longer matches what was approved" in late.content
+        assert told in late.content
 
     async def test_a_card_that_named_the_file_still_runs_its_call(self, scene: Scene):
         chat = scene.chat()
@@ -630,6 +636,23 @@ class TestInThePopUp:
             "clipboard_write",
         ]
         assert scene.cards.rows == {}
+
+    async def test_a_call_that_cannot_run_is_told_why_and_nobody_is_asked(
+        self, scene: Scene, approvals, platform
+    ):
+        scene.approvals = approvals
+        chat = scene.chat(source_platform=platform)
+        await scene.answer_the_popup(chat, allow=True)
+        turn = await scene.turn(chat)
+
+        too_long = {"tool": "run_script", "arguments": {"script": "x" * 30_000}}
+        assert read(await turn.call({"tool": "Click"}))["code"] == "INVALID_ARGUMENT"
+        assert read(await turn.call(too_long))["code"] == "APPROVAL_REQUIRED"
+        scene.computer.computer.tools = AsyncMock(
+            side_effect=ShimComputerUseError("SHIM_OVERLOADED", "too busy")
+        )
+        assert read(await turn.call(SEE))["code"] == "SHIM_OVERLOADED"
+        assert scene.cards.rows == {} and scene.sent() == []
 
     async def test_its_no_keeps_the_tools_away_and_does_not_ask_again(
         self, scene: Scene, approvals, platform

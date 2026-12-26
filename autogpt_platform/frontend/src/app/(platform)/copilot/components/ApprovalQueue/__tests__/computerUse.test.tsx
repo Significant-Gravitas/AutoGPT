@@ -192,3 +192,19 @@ test.each([
     })),
   );
 });
+
+test("cards whose yes differs are not approved by one button", async () => {
+  const [first, second] = copies("Computer Use", 2);
+  renderQueue([
+    first,
+    {
+      ...second,
+      payload: { ...Object(second.payload), approve_covers_chat: false },
+    },
+  ]);
+
+  expect(await screen.findAllByRole("button", { name: "Reject" })).toHaveLength(
+    2,
+  );
+  expect(screen.queryByRole("button", { name: /^Approve both/ })).toBeNull();
+});

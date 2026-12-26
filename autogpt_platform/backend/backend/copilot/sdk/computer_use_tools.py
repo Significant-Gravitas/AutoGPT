@@ -45,6 +45,7 @@ from backend.copilot.sdk.computer_use_approval import (
 from backend.copilot.sdk.computer_use_asking import (
     answer_unasked,
     computer_of,
+    could_not_be_checked,
     how_it_asks,
     not_what_was_approved,
     note_what_is_asked,
@@ -186,11 +187,16 @@ async def _unapproved(
             "user what you wanted to do, or do the task without it.",
             details,
         )
-    if approved_for(key) and (
-        key == use_key(place) or await was_asked_as(use.user_id, use.session, args, key)
-    ):
-        return None
-    return err("APPROVAL_REQUIRED", not_what_was_approved(call.tool), details)
+    refusal = not_what_was_approved(call.tool)
+    if approved_for(key):
+        if key == use_key(place):
+            return None
+        asked = await was_asked_as(use.user_id, use.session, args, key)
+        if asked:
+            return None
+        if asked is None:
+            refusal = could_not_be_checked(call.tool)
+    return err("APPROVAL_REQUIRED", refusal, details)
 
 
 def _too_long(call: _Call) -> dict[str, Any]:

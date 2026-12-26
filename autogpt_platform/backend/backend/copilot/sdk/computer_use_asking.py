@@ -137,8 +137,8 @@ async def note_what_is_asked(
 
 async def was_asked_as(
     user_id: str, session: ChatSession, args: dict[str, Any], subject_key: str
-) -> bool:
-    """Whether this very call was last asked about as *subject_key*. No, where
+) -> bool | None:
+    """Whether this very call was last asked about as *subject_key*, None where
     that cannot be read."""
     try:
         redis = await get_redis_async()
@@ -149,7 +149,7 @@ async def was_asked_as(
             "was asked about",
             exc_info=True,
         )
-        return False
+        return None
     return (asked.decode() if isinstance(asked, bytes) else asked) == subject_key
 
 
@@ -160,6 +160,15 @@ def not_what_was_approved(called: str) -> str:
     return (
         f"`{called}` did not run: the call no longer matches what was approved, "
         "so nothing approved it as it stands. Make the call again."
+    )
+
+
+def could_not_be_checked(called: str) -> str:
+    """What it is answered with where that cannot be read. Not "make it again":
+    the user would be asked again, and the call refused again."""
+    return (
+        f"`{called}` did not run: what the user approved could not be checked "
+        "just now. Tell the user and stop."
     )
 
 
