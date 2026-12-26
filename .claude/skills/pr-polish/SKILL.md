@@ -1,6 +1,6 @@
 ---
 name: pr-polish
-description: Alternate /pr-review and /pr-address on a PR until the PR is truly mergeable — no new review findings, zero unresolved inline threads, zero unaddressed top-level reviews or issue comments, all CI checks green, and two consecutive quiet polls after CI settles. Use when the user wants a PR polished to merge-ready without setting a fixed number of rounds.
+description: Alternate /pr-review and /pr-address on a PR until the PR is truly mergeable — no new actionable review findings, zero unresolved inline threads, zero unaddressed actionable top-level reviews or issue comments, all CI checks green, and two consecutive quiet polls after CI settles. Use when the user wants a PR polished to merge-ready without setting a fixed number of rounds.
 user-invocable: true
 argument-hint: "[PR number or URL] — if omitted, finds PR for current branch."
 metadata:
@@ -12,12 +12,12 @@ metadata:
 
 **Goal.** Drive a PR to merge-ready by alternating `/pr-review` and `/pr-address` until **all** of the following hold:
 
-1. The most recent `/pr-review` produces **zero new findings** (no new inline comments, no new top-level reviews with a non-empty body).
+1. The most recent `/pr-review` produces **zero new findings** (no new actionable inline comments or concrete top-level requests).
 2. Every inline review thread reachable via GraphQL reports `isResolved: true`.
-3. Every non-bot, non-author top-level review has been acknowledged (replied-to) OR resolved via a thread it spawned.
-4. Every non-bot, non-author issue comment has been acknowledged (replied-to).
+3. Every actionable non-bot, non-author top-level review has been acknowledged or resolved via a thread it spawned.
+4. Every actionable non-bot, non-author issue comment has been acknowledged (replied-to).
 5. Every CI check is `conclusion: "success"` or `"skipped"` / `"neutral"` — none `"failure"` or still pending.
-6. **Two consecutive post-CI polls** (≥60s apart) stay clean — no new threads, no new non-empty reviews, no new issue comments. Bots (coderabbitai, sentry, autogpt-pr-reviewer) frequently post late after CI settles; a single green snapshot is not sufficient.
+6. **Two consecutive post-CI polls** (≥60s apart) stay clean — no new actionable threads, reviews, or issue comments. Bots (coderabbitai, sentry, autogpt-pr-reviewer) frequently post late after CI settles; a single green snapshot is not sufficient.
 7. **No requested-but-unanswered review.** If a `/review` comment was posted on the PR and the review bot has not replied yet, quiet polls do **not** count toward condition 6 — keep polling until the review lands or the wait budget expires. See [Waiting on a requested bot review](#waiting-on-a-requested-bot-review).
 
 **Do not stop at a fixed number of rounds.** If round N introduces new comments, round N+1 is required. Cap at `_MAX_ROUNDS = 10` as a safety valve, but expect 2–5 in practice.
@@ -62,8 +62,17 @@ while round < _MAX_ROUNDS:
     findings = diff_state(PR, baseline)
     if findings.total == 0:
         break  # no new findings → go to polish polling
-    invoke_skill("pr-address", PR)  # resolves every unresolved thread + CI failure
-# Post-loop: polish polling (see below).
+    result = invoke_skill("pr-address", PR, max_address_passes=_MAX_ROUNDS)
+    if not valid_address_result(result, _MAX_ROUNDS):
+        report("NOT merge-ready: /pr-address returned an invalid pass-budget result")
+        stop
+    if result.budget_exhausted:
+        report("NOT merge-ready: /pr-address exhausted its pass budget with work remaining")
+        stop
+else:
+    report("NOT merge-ready: round cap reached; last address changes need review")
+    stop  # do not treat cap exhaustion as a clean review
+# Only the clean-review break above reaches polish polling.
 polish_polling(PR)
 ```
 
@@ -101,7 +110,7 @@ gh api graphql -f query="
 
 # Top-level reviews — count + latest id per non-empty review
 gh api "repos/Significant-Gravitas/AutoGPT/pulls/${PR}/reviews" --paginate \
-  --jq '[.[] | select((.body // "") != "") | {id, user: .user.login, state, submitted_at}]' \
+  --jq '[.[] | select((.body // "") != "") | {id, user: .user.login, state, submitted_at, body}]' \
   > /tmp/baseline_reviews.json
 
 # Issue comments — count + latest id per non-bot, non-author comment.
@@ -117,7 +126,7 @@ gh api "repos/Significant-Gravitas/AutoGPT/issues/${PR}/comments" --paginate --s
   | jq --arg author "$AUTHOR" \
       '[.[][] | select(.user.type != "Bot" and .user.login != $author)
              | select((.body // "") | test("^\\s*/[a-z-]+\\s*$") | not)
-             | {id, user: .user.login, created_at}]' \
+             | {id, user: .user.login, created_at, body}]' \
   > /tmp/baseline_issue_comments.json
 ```
 
@@ -127,12 +136,15 @@ After `/pr-review` runs, any of these counting as "new findings" means another a
 
 - New inline thread `id` not in the baseline.
 - An existing thread whose latest comment `databaseId` is higher than the baseline's (new reply on an old thread).
-- A new top-level review `id` with a non-empty body.
-- A new issue comment `id` from a non-bot, non-author user.
+- A top-level review with `CHANGES_REQUESTED` or a concrete request for a change, test, or evidence. Generic summaries and completion notices do not count. Inline findings are counted through their review threads.
+- A new non-bot, non-author issue comment that raises a technical concern or requests a concrete change, including PR-description, documentation, test, or evidence updates. Acknowledgements and status-only updates do not count.
 
-If any of the four buckets is non-empty → not done; invoke `/pr-address` and loop.
+If any actionable bucket is non-empty → not done; invoke `/pr-address` and loop.
 
 ## Polish polling
+
+`review_has_actionable_finding(review)` is true for `CHANGES_REQUESTED` or a concrete change request, including PR-description, documentation, testing, or evidence updates. `issue_comment_has_actionable_finding(comment)` is true for a non-bot, non-author request for a concrete change/test/evidence or a technical correctness concern. Generic bot summaries, empty resolution events, acknowledgements, and status-only updates are false. Inline findings are counted through unresolved review threads.
+
 
 Once `/pr-review` produces zero new findings, do **not** exit yet. Bots (coderabbitai, sentry, autogpt-pr-reviewer) commonly post late reviews after CI settles — 30–90 seconds after the final push. Poll at 60-second intervals:
 
@@ -140,6 +152,7 @@ Once `/pr-review` produces zero new findings, do **not** exit yet. Bots (coderab
 NON_SUCCESS_TERMINAL = {"failure", "cancelled", "timed_out", "action_required", "startup_failure"}
 clean_polls = 0
 required_clean = 2
+polling_address_passes = 0
 while clean_polls < required_clean:
     # 1. CI gate — any terminal non-success conclusion (not just "failure")
     # must trigger /pr-address. "success", "skipped", "neutral" are clean;
@@ -147,9 +160,20 @@ while clean_polls < required_clean:
     # blocker that won't self-resolve.
     ci = fetch_check_runs(PR)
     if any ci.conclusion in NON_SUCCESS_TERMINAL:
-        invoke_skill("pr-address", PR)  # address failures + any new comments
+        if polling_address_passes >= _MAX_ROUNDS:
+            report("NOT merge-ready: polish polling address-pass cap reached; CI failures remain")
+            stop
+        remaining_address_passes = _MAX_ROUNDS - polling_address_passes
+        result = invoke_skill("pr-address", PR, max_address_passes=remaining_address_passes)
+        if not valid_address_result(result, remaining_address_passes):
+            report("NOT merge-ready: /pr-address returned an invalid pass-budget result")
+            stop
+        polling_address_passes += result.address_passes_used
         baseline = snapshot_state(PR)   # reset — push during address invalidates old baseline
         clean_polls = 0
+        if result.budget_exhausted:
+            report("NOT merge-ready: polish polling address-pass cap reached; CI failures or findings remain")
+            stop
         continue
     if any ci.conclusion is None (still in_progress):
         sleep 60; continue  # wait without counting this as clean
@@ -157,14 +181,30 @@ while clean_polls < required_clean:
     # 2. Comment / thread gate
     threads = fetch_unresolved_threads(PR)
     new_issue_comments = diff_against_baseline(issue_comments)
+    actionable_issue_comments = [comment for comment in new_issue_comments if issue_comment_has_actionable_finding(comment.body)]
     new_reviews = diff_against_baseline(reviews)
-    if threads or new_issue_comments or new_reviews:
-        invoke_skill("pr-address", PR)
-        baseline = snapshot_state(PR)   # reset — the address loop just dealt with these,
-                                        # otherwise they stay "new" relative to the old baseline forever
+    actionable_reviews = [review for review in new_reviews if review_has_actionable_finding(review.state, review.body)]
+    if new_issue_comments and not actionable_issue_comments:
+        baseline.issue_comments = issue_comments  # consume non-actionable updates
+    if new_reviews and not actionable_reviews:
+        baseline.reviews = reviews  # consume summary-only reviews without charging a pass
+    actionable_work_remains = bool(threads or actionable_issue_comments or actionable_reviews)
+    if actionable_work_remains:
+        if polling_address_passes >= _MAX_ROUNDS:
+            report("NOT merge-ready: polling address-pass cap reached with actionable work remaining")
+            stop
+        remaining_address_passes = _MAX_ROUNDS - polling_address_passes
+        result = invoke_skill("pr-address", PR, max_address_passes=remaining_address_passes)
+        if not valid_address_result(result, remaining_address_passes):
+            report("NOT merge-ready: /pr-address returned an invalid pass-budget result")
+            stop
+        polling_address_passes += result.address_passes_used
+        baseline = snapshot_state(PR)  # re-read after the child addresses this batch
         clean_polls = 0
+        if result.budget_exhausted:
+            report("NOT merge-ready: polling address-pass cap reached with actionable work remaining")
+            stop
         continue
-
     # 3. Mergeability gate
     mergeable = gh api repos/.../pulls/${PR} --jq '.mergeable'
     if mergeable == false (CONFLICTING):
@@ -185,8 +225,10 @@ while clean_polls < required_clean:
     sleep 60
 ```
 
-Only after `clean_polls == 2` do you report `ORCHESTRATOR:DONE`.
-
+Only after `clean_polls == 2` do you report `ORCHESTRATOR:DONE`. If all `_MAX_ROUNDS` address passes are used
+and a later snapshot still shows an actionable finding or terminal CI failure, stop before another address pass and report `NOT merge-ready`.
+A final allowed pass that clears the last issue can still proceed through the two clean polls.
+This budget is separate from the outer review-round cap.
 ### Concrete CI fetch (don't parse `gh pr checks` text columns)
 
 The `fetch_check_runs(PR)` step above must use `--json`, not the default text output. Job names can contain spaces and parentheses (e.g. `test (3.11)`, `Analyze (python)`), so `gh pr checks $PR | awk '{print $2}'` extracts `(3.11)` instead of the status — leading to a clean-poll firing while jobs are still pending.
@@ -276,17 +318,34 @@ A single green snapshot can be misleading — the final CI check often completes
 - Sentry bug predictions that land on new line numbers post-push.
 - Merge conflicts introduced by a race between your push and a merge to `dev`.
 
-## Invocation pattern
+## Actionability filters
 
-Delegate to existing skills with the `Skill` tool; do not re-implement the review or address logic inline. This keeps the polish loop focused on orchestration and lets the child skills evolve independently.
+review_has_actionable_finding(review) is true when the state is CHANGES_REQUESTED or the review requests a concrete change, including PR-description, documentation, test, or evidence updates. issue_comment_has_actionable_finding(comment) is true for a non-bot, non-author technical concern or a concrete request for a change, test, or evidence. Generic summaries, completion notices, empty resolution events, acknowledgements, and status-only updates are false. Inline findings are counted through unresolved review threads.
+
+## Address-result validation
+
+A valid child result has a non-Boolean integer address_passes_used from zero through the supplied positive limit, Boolean actionable_work_remains and budget_exhausted fields, and an exhaustion flag that is true exactly when actionable work remains and the used count reaches the limit.
 
 ```python
-Skill(skill="pr-review",  args=pr_url)
-Skill(skill="pr-address", args=pr_url)
+def valid_address_result(result, limit):
+    try:
+        used = result.address_passes_used
+        actionable = result.actionable_work_remains
+        exhausted = result.budget_exhausted
+    except AttributeError:
+        return False
+    return (
+        type(limit) is int and limit >= 1
+        and type(used) is int and 0 <= used <= limit
+        and type(actionable) is bool
+        and type(exhausted) is bool
+        and exhausted == (actionable and used >= limit)
+    )
 ```
 
-After each child invocation, re-query GitHub state directly — never trust a summary for the stop condition. The orchestrator's `ORCHESTRATOR:DONE` is verified against actual GraphQL / REST responses per the rules in `pr-address`'s "Verify actual count before outputting ORCHESTRATOR:DONE" section.
+## Invocation pattern
 
+Delegate review and address work to the existing skills. Pass the remaining address budget to the child and validate its result before changing baseline state.
 ### **Auto-continue: do NOT end your response between child skills**
 
 `/pr-polish` is a single orchestration task — one invocation drives the PR all the way to merge-ready. When a child `Skill()` call returns control to you:
@@ -295,7 +354,7 @@ After each child invocation, re-query GitHub state directly — never trust a su
 - Do NOT wait for user confirmation to continue.
 - Immediately, in the same response, perform the next loop step: state diff → decide next action → next `Skill()` call or polling sleep.
 
-The child skill returning is a **loop iteration boundary**, not a conversation turn boundary. You are expected to keep going until one of the exit conditions in the opening section is met (2 consecutive clean polls, `_MAX_ROUNDS` hit, or an unrecoverable error).
+The child skill returning is a **loop iteration boundary**, not a conversation turn boundary. Keep going until one of the exit conditions is met: two consecutive clean polls, the outer review-round cap, the polling address-pass cap with actionable work remaining, or an unrecoverable error.
 
 If the user needs to approve a risky action mid-loop (e.g., a force-push or a destructive git operation), pause there — but not at the routine "round N finished, round N+1 needed" boundary. Those are silent transitions.
 
@@ -321,13 +380,13 @@ This skill issues many GraphQL calls (one review-thread query per outer iteratio
 
 ## Safety valves
 
-- `_MAX_ROUNDS = 10` — if review+address rounds exceed this, stop and escalate to the user with a summary of what's still unresolved. A PR that cannot converge in 10 rounds has systemic issues that need human judgment.
+- `_MAX_ROUNDS = 10` caps the outer review+address rounds. If that outer loop exhausts the cap, stop and escalate with the unreviewed final address changes.
 - After each commit, run `poetry run format` / `pnpm format && pnpm lint && pnpm types` per the target codebase's conventions. A failing format check is CI `failure` that will never self-resolve.
 - Every `/pr-review` round checks for **duplicate** concerns first (via `pr-review`'s own "Fetch existing review comments" step) so the loop does not re-post the same finding that a prior round already resolved.
 
 ## Reporting
 
-When the skill finishes (either via two clean polls or hitting `_MAX_ROUNDS`), produce a compact summary:
+When the skill finishes via two clean polls, outer review-round exhaustion, or a polling address-pass cap with actionable work remaining, produce a compact summary:
 
 ```
 PR #{N} polish complete ({rounds_completed} rounds):
@@ -337,11 +396,21 @@ PR #{N} polish complete ({rounds_completed} rounds):
 Final state: CI green, {total} threads all resolved, mergeable.
 ```
 
-If exiting via `_MAX_ROUNDS`, flag explicitly:
+If the outer review-round loop exits via `_MAX_ROUNDS`, flag that condition explicitly and note that the final address changes were not re-reviewed:
 
 ```
 PR #{N} polish stopped at {_MAX_ROUNDS} rounds — NOT merge-ready:
 - {N} threads still unresolved: {titles}
+- CI status: {summary}
+- Round 10 address changes have not been re-reviewed.
+Needs human review.
+```
+
+If the polling address-pass cap is reached while actionable work remains, use a separate report. Do not describe this as outer-round exhaustion or as unreviewed round-10 changes:
+
+```text
+PR #{N} polish stopped after {address_passes_used} polling address passes — NOT merge-ready:
+- {N} unresolved threads or findings: {titles}
 - CI status: {summary}
 Needs human review.
 ```
