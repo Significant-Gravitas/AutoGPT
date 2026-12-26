@@ -1,7 +1,8 @@
+import os
 from base64 import b64encode
 from pathlib import Path
 from typing import Iterator, Optional
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from git.exc import GitCommandError, InvalidGitRepositoryError, NoSuchPathError
 from git.repo import Repo
@@ -101,16 +102,21 @@ class GitOperationsComponent(
     def _get_credentials(self) -> dict[str, str]:
         """Get environment variables with which git can sign in to GitHub.
 
-        Git only sends them to GitHub, and doesn't save them with the repository.
+        Git doesn't save them, and only uses them if the username is in the address of
+        the repository. That is the case if clone_repository created it. For others, git
+        signs in with whatever the user has set up.
         """
         username, api_key = self.config.github_username, self.config.github_api_key
         if not username or not api_key:
             return {}
-        login = b64encode(f"{username}:{api_key.get_secret_value()}".encode())
-        env = {"GIT_CONFIG_COUNT": str(len(GITHUB_HOSTS))}
-        for i, host in enumerate(GITHUB_HOSTS):
-            env[f"GIT_CONFIG_KEY_{i}"] = f"http.https://{host}/.extraHeader"
-            env[f"GIT_CONFIG_VALUE_{i}"] = f"Authorization: Basic {login.decode()}"
+        login = b64encode(f"{username}:{api_key.get_secret_value()}".encode()).decode()
+        env = {"GIT_TERMINAL_PROMPT": "0"}  # The agent can't type a password
+        first = int(os.getenv("GIT_CONFIG_COUNT") or 0)  # after the user's settings
+        for i, host in enumerate(GITHUB_HOSTS, first):
+            address = f"https://{quote(username)}@{host}/"
+            env[f"GIT_CONFIG_KEY_{i}"] = f"http.{address}.extraHeader"
+            env[f"GIT_CONFIG_VALUE_{i}"] = f"Authorization: Basic {login}"
+        env["GIT_CONFIG_COUNT"] = str(first + len(GITHUB_HOSTS))
         return env
 
     @command(
@@ -138,17 +144,22 @@ class GitOperationsComponent(
         Returns:
             str: The result of the clone operation.
         """
-        hostname = (urlparse(url).hostname or "").lower()
+        parsed_url = urlparse(url)
+        hostname = (parsed_url.hostname or "").lower()
         if hostname not in GITHUB_HOSTS:
             raise CommandExecutionError(
                 f"Refusing to clone from non-GitHub host '{hostname}'"
             )
 
+        credentials = self._get_credentials()
+        if credentials:
+            address = f"{quote(self.config.github_username or '')}@{hostname}"
+            parsed_url = parsed_url._replace(netloc=address)
         try:
             Repo.clone_from(
-                url=url,
+                url=parsed_url.geturl(),
                 to_path=self.workspace.get_path(clone_path),
-                env=self._get_credentials(),
+                env=credentials,
             )
         except Exception as e:
             raise CommandExecutionError(f"Could not clone repo: {e}")

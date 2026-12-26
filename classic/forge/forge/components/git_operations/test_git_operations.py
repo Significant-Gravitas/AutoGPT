@@ -136,23 +136,30 @@ def test_clone_repository_error(
         git_ops_component.clone_repository(url, clone_path)
 
 
-def test_git_can_sign_in_to_github_and_nowhere_else(
-    storage: FileStorage, mock_clone_from
+def test_git_signs_in_to_repositories_that_it_cloned_from_github(
+    storage: FileStorage, mock_clone_from, monkeypatch: pytest.MonkeyPatch
 ):
     config = GitOperationsConfiguration(github_username="me", github_api_key="key")  # type: ignore # noqa: E501
     component = GitOperationsComponent(storage, config)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "user.name")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "Me")
 
     component.clone_repository("https://github.com/owner/repo.git", "repo")
 
-    env = mock_clone_from.call_args.kwargs["env"]
-    assert mock_clone_from.call_args.kwargs["url"].startswith("https://github.com/")
+    clone = mock_clone_from.call_args.kwargs
+    assert clone["url"] == "https://me@github.com/owner/repo.git"
     git = Git(storage.root)
-    git.update_environment(**env)
+    git.update_environment(**clone["env"])
+    assert git.config("user.name") == "Me"
     for url, header in (
-        ("https://github.com/owner/repo.git", "Authorization: Basic bWU6a2V5"),
-        ("https://www.github.com/owner/repo", "Authorization: Basic bWU6a2V5"),
-        ("https://github.com.example.com/owner/repo", ""),
-        ("http://github.com/owner/repo.git", ""),
+        (clone["url"], "Authorization: Basic bWU6a2V5"),
+        ("https://me@www.github.com/owner/repo", "Authorization: Basic bWU6a2V5"),
+        # Git has to sign in to these in its own way
+        ("https://github.com/owner/repo.git", ""),
+        ("https://you@github.com/owner/repo.git", ""),
+        ("https://me@github.com.example.com/owner/repo", ""),
+        ("http://me@github.com/owner/repo.git", ""),
     ):
         lookup = ["git", "config", "--get-urlmatch", "http.extraHeader", url]
         assert git.execute(lookup, with_exceptions=False) == header
