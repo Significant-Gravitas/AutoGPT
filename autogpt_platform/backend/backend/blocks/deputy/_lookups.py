@@ -96,15 +96,26 @@ async def list_locations(api: DeputyAPI) -> tuple[list[Location], bool]:
     return locations, companies.next_offset is None and units.next_offset is None
 
 
+async def _every_location(api: DeputyAPI) -> list[Location]:
+    """For a lookup, where one that was not read could be the one meant."""
+    locations, complete = await list_locations(api)
+    if not complete:
+        raise ValueError(
+            "Deputy has more locations and areas than one run can look through, "
+            "so this one can't be told apart for sure."
+        )
+    return locations
+
+
 async def find_location(api: DeputyAPI, wanted: str) -> Location:
-    locations, _ = await list_locations(api)
+    locations = await _every_location(api)
     return _pick(locations, wanted, "location")
 
 
 async def find_area(api: DeputyAPI, area: str, location: str) -> tuple[Area, Location]:
     """The area to schedule in. Areas such as "Kitchen" repeat across
     locations, so a name in several of them needs the location too."""
-    locations, _ = await list_locations(api)
+    locations = await _every_location(api)
     if location.strip():
         places = [_pick(locations, location, "location")]
     else:

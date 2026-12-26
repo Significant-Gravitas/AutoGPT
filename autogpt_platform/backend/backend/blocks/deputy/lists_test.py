@@ -181,6 +181,17 @@ async def test_an_unknown_location_is_not_an_empty_schedule(deputy):
         await list_shifts(location="Mall")
 
 
+@pytest.mark.parametrize("block", [list_shifts, list_timesheets])
+async def test_a_location_list_too_long_to_read_is_not_an_empty_schedule(deputy, block):
+    """Harbour's areas could be among those that were not read."""
+    deputy.on(AREAS, [{**KITCHEN, "Id": n} for n in range(1, MAX_RECORDS + 1)])
+
+    with pytest.raises(BlockError, match="more locations and areas"):
+        await block(location="Harbour")
+
+    assert deputy.sent(SHIFTS) + deputy.sent(TIMESHEETS) == []
+
+
 async def test_a_person_is_found_by_exact_name(deputy):
     deputy.on(EMPLOYEES, [LINDA, {**LINDA, "Id": 3, "DisplayName": "Linda Parker"}])
 
