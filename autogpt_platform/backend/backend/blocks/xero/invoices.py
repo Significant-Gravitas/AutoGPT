@@ -289,8 +289,8 @@ class XeroCreateInvoiceBlock(Block):
             default=False,
         )
         due_date: date | None = SchemaField(
-            description="When payment is due; empty uses the customer's or the "
-            "organisation's payment terms",
+            description="When payment is due, needed to approve the invoice; Xero "
+            "does not fill it in from payment terms",
             default=None,
         )
         invoice_date: date | None = SchemaField(
@@ -340,6 +340,7 @@ class XeroCreateInvoiceBlock(Block):
                 "credentials": TEST_CREDENTIALS_INPUT,
                 "contact_id": _TEST_INVOICE.contact_id,
                 "approve": True,
+                "due_date": "2026-12-02",
                 "lines": [
                     {
                         "description": "Onsite project management",
@@ -389,6 +390,11 @@ def invoice_payload(data: XeroCreateInvoiceBlock.Input) -> dict[str, Any]:
     """The Invoice create body. Xero works out each line's amount and tax."""
     if not data.lines:
         raise ValueError("An invoice needs at least one line.")
+    if data.approve and not data.due_date:
+        raise ValueError(
+            "Approving an invoice needs a due date. Give one, or leave the "
+            "invoice as a draft."
+        )
     payload: dict[str, Any] = {
         "Type": SALES_INVOICE,
         "Contact": {"ContactID": xero_id(data.contact_id, "A Xero contact id")},

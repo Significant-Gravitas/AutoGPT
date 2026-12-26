@@ -784,6 +784,12 @@ def test_an_invoice_with_no_lines_is_refused():
         invoice_payload(_create(lines=[]))
 
 
+def test_approving_an_invoice_without_a_due_date_is_refused():
+    # Xero refuses it too: its API ignores the organisation's payment terms.
+    with pytest.raises(ValueError, match="needs a due date"):
+        invoice_payload(_create(approve=True))
+
+
 @pytest.mark.parametrize(
     "default_currency, sent", [("EUR", "EUR"), ("", None)], ids=["eur", "base"]
 )

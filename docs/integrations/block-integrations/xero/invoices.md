@@ -27,7 +27,7 @@ Creates the invoice through Xero's API as a draft, or as approved when `approve`
 | contact_id | Who is billed (from Find Xero Contacts) | str | Yes |
 | lines | What is billed: a description or item, quantity and price per line | List[XeroInvoiceLineInput] | Yes |
 | approve | Approve the invoice, so it is in the books and can be emailed. Off leaves a draft someone can review and approve in Xero. | bool | No |
-| due_date | When payment is due; empty uses the customer's or the organisation's payment terms | str (date) | No |
+| due_date | When payment is due, needed to approve the invoice; Xero does not fill it in from payment terms | str (date) | No |
 | invoice_date | The date on the invoice; empty is today in the organisation's time zone | str (date) | No |
 | invoice_number | Invoice number; empty lets Xero number it | str | No |
 | reference | Reference shown on the invoice, e.g. a purchase order number | str | No |
