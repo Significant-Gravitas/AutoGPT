@@ -148,10 +148,14 @@ def test_aimlapi_catalog_entry_is_filed_under_the_aiml_api_provider():
 
 
 # Every tool the server listed on 2026-12-26. The billed ones charge the user's
-# AI/ML API balance, so the effect map must make each of them ask first.
-AIMLAPI_FREE_TOOLS = [
+# AI/ML API balance, so the effect map must make each of them ask first. The two
+# jev_ searches cost about $0.002 each, but searching is what the connection is
+# for, so they run without asking, as AnySearch's do.
+AIMLAPI_LOOKUP_TOOLS = [
     "account_balance",
     "account_usage",
+    "jev_model_search",
+    "jev_tool_search",
     "job_result",
     "job_status",
     "model_get",
@@ -170,8 +174,6 @@ AIMLAPI_BILLED_TOOLS = [
     "embeddings_create",
     "image_edit",
     "image_generate",
-    "jev_model_search",
-    "jev_tool_search",
     "llm_chat",
     "speech_generate",
     "speech_transcribe",
@@ -185,14 +187,14 @@ def test_aimlapi_billed_tools_are_never_mapped_as_reads(tool: str):
     assert mcp_tool_effect("https://mcp.aimlapi.com/mcp", tool) == "external"
 
 
-@pytest.mark.parametrize("tool", AIMLAPI_FREE_TOOLS)
-def test_aimlapi_free_tools_are_mapped_as_reads(tool: str):
+@pytest.mark.parametrize("tool", AIMLAPI_LOOKUP_TOOLS)
+def test_aimlapi_lookups_are_mapped_as_reads(tool: str):
     assert mcp_tool_effect("https://mcp.aimlapi.com/mcp", tool) == "read"
 
 
 def test_aimlapi_effect_map_names_exactly_the_published_tools():
     effects = get_mcp_effect_maps()["mcp_aimlapi"]
-    assert sorted(effects.read) == AIMLAPI_FREE_TOOLS
+    assert sorted(effects.read) == AIMLAPI_LOOKUP_TOOLS
     assert sorted(effects.external) == AIMLAPI_BILLED_TOOLS
     assert effects.irreversible == []
 
@@ -210,9 +212,8 @@ def test_a_gateways_steps_name_tools_its_effect_map_knows(entry: MCPCatalogEntry
         mcp_tool_effect(entry.mcp_server.server_url, step.tool)
         for step in (gateway.steps.search, gateway.steps.inspect, gateway.steps.run)
     ]
-    # Every step is mapped, and running a tool is never taken for a lookup.
-    assert None not in effects
-    assert effects[1:] == ["read", "external"]
+    # Finding a tool never asks the user; running one is judged as a run.
+    assert effects == ["read", "read", "external"]
 
 
 def test_aimlapi_is_a_gateway_with_steps_and_its_catalog_reply_leaves_them_out():
