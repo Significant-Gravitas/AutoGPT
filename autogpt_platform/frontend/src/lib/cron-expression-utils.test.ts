@@ -60,6 +60,8 @@ describe("humanizeCronExpression", () => {
     ["fri-mon/2", "Friday, Sunday"],
     ["2,mon-fri/9007199254740993", "Tuesday, Monday"],
     ["2,?/2", "Tuesday, Sunday, Thursday, Saturday"],
+    ["?/2", "Sunday, Tuesday, Thursday, Saturday"],
+    ["1,?", "Monday, Sunday, Tuesday, Wednesday, Thursday, Friday, Saturday"],
   ])("accepts and describes named weekday steps for %s", (weekday, label) => {
     const cron = `0 9 * * ${weekday}`;
     expect(isSupportedCronExpression(cron)).toBe(true);
@@ -68,6 +70,15 @@ describe("humanizeCronExpression", () => {
 
   it.each(["mon-fri/0", "xxx-fri/2", "mon-fri/2/2"])(
     "rejects malformed weekday steps for %s",
+    (weekday) => {
+      expect(isSupportedCronExpression(`0 9 * * ${weekday}`)).toBe(false);
+    },
+  );
+
+  // The Scheduler expands `?` only inside a list or with a step; APScheduler
+  // refuses a lone `?` and `?` as either end of a range.
+  it.each(["?", "?-3", "1-?", "?/0"])(
+    "rejects weekday fields the Scheduler refuses for %s",
     (weekday) => {
       expect(isSupportedCronExpression(`0 9 * * ${weekday}`)).toBe(false);
     },

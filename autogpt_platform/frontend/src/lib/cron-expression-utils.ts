@@ -350,6 +350,9 @@ const MAX_CRON_LENGTH = 200;
 
 export function expandWeekDays(dayOfWeek: string): number[] | null {
   if (dayOfWeek.length > MAX_CRON_LENGTH) return null;
+  // backend/util/cron.py hands a lone `?` to APScheduler unchanged, which
+  // refuses it; only `?` inside a list or with a step is expanded to days.
+  if (dayOfWeek === "?") return null;
   const names = WEEKDAY_NAMES;
   function weekdayNumber(value: string): number {
     const numeric = parseCronNumber(value, 0, 7);
@@ -371,7 +374,8 @@ export function expandWeekDays(dayOfWeek: string): number[] | null {
     if (step === 0) return null;
 
     const [rawStart, end, extraEnd] = range.split("-", 3);
-    // The Scheduler reads `?` as `*` here (backend/util/cron.py).
+    // Within a list or with a step, the Scheduler reads `?` as `*`
+    // (backend/util/cron.py).
     const start = rawStart === "?" ? "*" : rawStart;
     if (extraEnd !== undefined || (start === "*" && end !== undefined)) {
       return null;
