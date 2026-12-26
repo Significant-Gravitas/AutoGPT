@@ -314,8 +314,6 @@ class _LoginsClient(AppServiceClient):
     def get_service_type(cls):
         return AppService
 
-    def get_logins(self) -> list[OAuth2Credentials]: ...
-
 
 async def test_sentry_gets_nothing_of_an_answer_that_fails_validation(
     service_output: io.StringIO, sentry: CapturingTransport
