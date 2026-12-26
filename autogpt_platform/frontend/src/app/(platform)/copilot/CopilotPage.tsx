@@ -2,6 +2,7 @@
 
 import { LowCreditBanner } from "@/components/layout/TopUpPrompt/LowCreditBanner/LowCreditBanner";
 import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
+import { preloadMessageResponse } from "@/components/organisms/Message/Message";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { cn } from "@/lib/utils";
 import dynamic from "next/dynamic";
@@ -18,6 +19,9 @@ import {
   FLOATING_CONTROLS_BAND_ID,
 } from "./helpers/floatingControlsBand";
 import { useIsMobile } from "./useIsMobile";
+
+// A chat's messages arrive after hydration; the renderer downloads during it.
+if (typeof window !== "undefined") void preloadMessageResponse();
 
 const ArtifactPanel = dynamic(
   () =>
