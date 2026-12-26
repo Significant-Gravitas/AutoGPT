@@ -44,6 +44,8 @@ def test_query_json_with_a_list_at_the_top(data: DataProcessorComponent):
     assert data.query_json("[5, 6]", "[1]") == "6"
     with pytest.raises(DataProcessingError, match="Path query failed at '2'"):
         data.query_json("[5, 6]", "[2]")
+    with pytest.raises(DataProcessingError, match="Invalid path"):
+        data.query_json("[5, 6]", "[1")
 
 
 @pytest.mark.parametrize(
@@ -99,3 +101,5 @@ def test_csv_commands_explain_what_is_wrong(data: DataProcessorComponent):
         data.aggregate_csv(CSV, "age", "mean")
     with pytest.raises(DataProcessingError, match="'city' has no numbers"):
         data.aggregate_csv(CSV, "city", "sum")
+    with pytest.raises(DataProcessingError, match="CSV parsing error"):
+        data.filter_csv(CSV.replace("\n", "\r"), "age", "gt", "30")

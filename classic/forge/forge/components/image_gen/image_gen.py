@@ -67,11 +67,11 @@ class ImageGeneratorComponent(
     def _get_provider(self) -> Optional[ImageProvider]:
         """Get the configured provider, or another one if that lacks credentials."""
         usable: dict[ImageProvider, bool] = {
-            "dalle": bool(self.openai_credentials),
-            "huggingface": bool(self.config.huggingface_api_token),
             # Usually runs on the user's own computer, where it may not need any
             "sdwebui": bool(self.config.sd_webui_auth)
             or self.config.image_provider == "sdwebui",
+            "dalle": bool(self.openai_credentials),
+            "huggingface": bool(self.config.huggingface_api_token),
         }
         if usable[self.config.image_provider]:
             return self.config.image_provider

@@ -197,6 +197,11 @@ def test_huggingface_fail_request_with_delay(
         ({"huggingface_api_token": "1"}, False, "generate_image_with_hf"),
         ({"huggingface_api_token": "1"}, True, "generate_image_with_dalle"),
         ({"sd_webui_auth": "a:b"}, False, "generate_image_with_sd_webui"),
+        (
+            {"sd_webui_auth": "a:b", "huggingface_api_token": "1"},
+            False,
+            "generate_image_with_sd_webui",
+        ),
         ({"image_provider": "huggingface"}, True, "generate_image_with_dalle"),
         ({"image_provider": "sdwebui"}, True, "generate_image_with_sd_webui"),
     ],
@@ -208,6 +213,8 @@ def test_the_provider_depends_on_the_credentials(
     storage: FileStorage,
     monkeypatch: pytest.MonkeyPatch,
 ):
+    monkeypatch.delenv("HUGGINGFACE_API_TOKEN", raising=False)
+    monkeypatch.delenv("SD_WEBUI_AUTH", raising=False)
     key = OpenAICredentials(api_key=SecretStr("1")) if has_openai_key else None
     component = ImageGeneratorComponent(
         storage, ImageGeneratorConfiguration.model_validate(config), key

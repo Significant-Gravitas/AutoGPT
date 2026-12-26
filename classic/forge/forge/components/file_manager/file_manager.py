@@ -218,8 +218,12 @@ class FileManagerComponent(
 
     def _list_files(self, folder: str | Path) -> list[Path]:
         files = self.workspace.list_files(folder)
-        # An empty workspace may not exist as a folder yet
-        if not files and Path(folder) != Path() and not self.workspace.exists(folder):
+        if (
+            not files
+            and not self.workspace.exists(folder)
+            # An empty workspace may not exist as a folder yet
+            and self.workspace.get_path(folder) != self.workspace.root
+        ):
             raise CommandExecutionError(f"Folder '{folder}' does not exist.")
         return files
 

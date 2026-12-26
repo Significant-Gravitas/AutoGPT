@@ -21,15 +21,17 @@ class MathUtilsConfiguration(BaseModel):
     pass  # No configuration needed for now
 
 
-def power(base: float, exponent: float) -> float:
+def power(base: float, exponent: float, modulus: Optional[int] = None) -> float:
     """Raise a number to a power, unless the result has thousands of digits."""
     if (
         isinstance(base, int)
         and isinstance(exponent, int)
+        and not modulus
+        and abs(base) > 1
         and base.bit_length() * exponent > 10_000
     ):
         raise OverflowError
-    return base**exponent
+    return pow(base, exponent, modulus)  # type: ignore
 
 
 class SafeEvaluator(ast.NodeVisitor):

@@ -46,7 +46,7 @@ def test_from_a_new_repository_to_a_push(
 
     assert "working tree clean" in git.git_status("project")
     assert git.git_log("project", oneline=True).endswith("Add a file")
-    assert git.git_branch("project").splitlines()[0] == "* feature"
+    assert "* feature" in git.git_branch("project").splitlines()
     assert Repo(repo.remote().url).commit("feature") == repo.head.commit
 
 

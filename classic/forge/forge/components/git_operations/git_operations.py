@@ -460,7 +460,7 @@ class GitOperationsComponent(
                 return f"Deleted branch '{name}'"
             else:
                 # Create branch
-                repo.git.branch(name)
+                repo.git.branch("--", name)
                 return f"Created branch '{name}'"
 
         except GitCommandError as e:

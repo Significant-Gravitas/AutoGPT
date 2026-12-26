@@ -161,6 +161,8 @@ class DataProcessorComponent(
         """
         result = data
         path = re.sub(r"^\$(?=[.\[]|$)", "", path)  # stands for the whole document
+        if not re.fullmatch(r"((^|\.)[^.\[\]]+|\[-?\d+\])*", path):
+            raise DataProcessingError(f"Invalid path '{path}'")
         # "users[0].name" consists of "users", "[0]" and "name"
         for segment in re.findall(r"\[-?\d+\]|[^.\[\]]+", path):
             key = segment.strip("[]")
@@ -334,7 +336,10 @@ class DataProcessorComponent(
 
     def _find_column(self, csv_string: str, column: str) -> str:
         """Get the name of a column from its name or index."""
-        columns = next(csv.reader(io.StringIO(csv_string)), [])
+        try:
+            columns = next(csv.reader(io.StringIO(csv_string)), [])
+        except csv.Error as e:
+            raise DataProcessingError(f"CSV parsing error: {e}")
         if column in columns or not columns:
             return column
         if column.isdecimal() and int(column) < len(columns):
