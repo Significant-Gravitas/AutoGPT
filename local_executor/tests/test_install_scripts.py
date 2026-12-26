@@ -746,6 +746,9 @@ class Computer:
         # (CI installs the package) is one the script would find.
         self.path = os.pathsep.join([str(self.stand_ins), "/usr/bin", "/bin", "/usr/sbin", "/sbin"])
         self.runs_on("Linux", "x86_64")
+        # Run by an ordinary account, whoever runs the tests: the script
+        # says a warning first to root, which a test of that stands in for.
+        self.stand_in("id", "echo 1000")
         proof.stand_in_curl(self.stand_ins)
         self.process = 0
         # How long a run of the script may take, in seconds.
