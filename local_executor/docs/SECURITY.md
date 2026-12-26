@@ -494,20 +494,22 @@ released and unchanged. What that means for trust:
   ("Access is denied"). Besides the system and the administrators' group,
   only that account has an entry on the app's folders. A folder an earlier
   build made as an administrator stays closed, and the app does not open
-  it by itself. The account puts it out of the way: with the app quit, in
-  an ordinary Command Prompt (not one opened as an administrator),
+  it by itself. The account the folder belongs to puts it out of the way:
+  with the app quit, in a Command Prompt that account opened as an
+  administrator (Windows refuses it without),
   `ren "%USERPROFILE%\.autogpt-local-executor" .autogpt-local-executor-closed`
-  (in PowerShell, with `$env:USERPROFILE` for `%USERPROFILE%`), or the
-  same by hand in Explorer. The folder above it is the account's, and that
-  is enough to rename it. The app makes a new one at its next start, and
-  what the old one held stays in the old one: the value this computer's ID
-  is made from, so AutoGPT takes this for a new computer, and a pause and
-  the menu's switches, so commands and computer use are on again where they
-  had been turned off. No command here gives the account the old folder:
-  `icacls` with `/T` goes through a link inside it, with `/L` as well, and
-  would give away what the link leads to, and any program running as the
-  account can put a link there. Where `AUTOGPT_SHIM_FALLBACK_DIR` puts the
-  app's folder somewhere else, that folder is the one to rename. Where
+  (in PowerShell, with `$env:USERPROFILE` for `%USERPROFILE%`). In a
+  prompt opened with another account's name and password, write the
+  folder's path out in its place. The app makes a new one at its next
+  start, and what the old one held stays in the old one: the value this
+  computer's ID is made from, so AutoGPT takes this for a new computer,
+  and a pause and the menu's switches, so commands and computer use are on
+  again where they had been turned off. The line gives nobody anything: a
+  link found under that name is itself renamed, and what it leads to is
+  left alone. `icacls` with `/T`, which could open the old folder, goes
+  through a link in it, with `/L` as well, and changes who may open what
+  the link leads to. Where `AUTOGPT_SHIM_FALLBACK_DIR` puts the app's
+  folder somewhere else, that folder is the one to rename. Where
   Windows won't make a folder for the account by name, it is made by
   `mkdir`'s mode, and the program says so, and that a later start without
   an administrator's rights may then not be able to open it. That mode is

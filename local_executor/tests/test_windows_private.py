@@ -449,40 +449,47 @@ def test_on_windows_the_account_keeps_its_folder_where_the_administrators_group_
     assert _to_a_person(tmp_path, ours) == "open"
 
 
+SECURITY = Path(__file__).parents[1] / "docs" / "SECURITY.md"
+
+
 def _documented_line() -> str:
     """What docs/SECURITY.md has the account write about a closed folder,
     as Command Prompt takes it."""
-    text = (Path(__file__).parents[1] / "docs" / "SECURITY.md").read_text(encoding="utf-8")
-    [line] = re.findall(r"`(ren [^`]+)`", text)
+    [line] = re.findall(r"`(ren [^`]+)`", SECURITY.read_text(encoding="utf-8"))
     return str(line)
 
 
-def test_the_documented_line_renames_the_shims_own_folder_and_gives_nobody_anything() -> None:
-    """The folder by its own name, to another beside it. And no line there
-    that gives an account a folder and what is in it: `icacls` goes
-    through a link inside one, to whatever the link leads to."""
-    text = (Path(__file__).parents[1] / "docs" / "SECURITY.md").read_text(encoding="utf-8")
+def _run_the_documented_line(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As the test's own process is run, which on a runner is as an
+    administrator, for an account whose own folder is `home`."""
+    monkeypatch.setenv("USERPROFILE", str(home))
+    subprocess.run(
+        f'cmd.exe /d /s /c "{_documented_line()}"', check=True, capture_output=True, timeout=60
+    )
 
+
+def test_the_documented_line_renames_the_shims_own_folder_and_no_line_gives_it_away() -> None:
+    """The folder by its own name, to another beside it. And none that
+    gives an account a folder and what is in it: `icacls` goes through a
+    link inside one, to whatever the link leads to."""
     assert _documented_line() == (
         'ren "%USERPROFILE%\\.autogpt-local-executor" .autogpt-local-executor-closed'
     )
-    assert "/grant" not in text
+    assert "/grant" not in SECURITY.read_text(encoding="utf-8")
 
 
 @on_windows
-def test_on_windows_a_folder_made_by_its_mode_is_closed_to_the_account_which_puts_it_away(
+def test_on_windows_a_folder_made_by_its_mode_is_closed_to_the_account_until_it_is_put_away(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Why the shim's folders are not made by `mkdir`'s mode: where
     Python gives that to the folder's owner alone, a folder the
     administrators' group owns is closed to the account's own programs.
-    And what docs/SECURITY.md has the account do about a folder made so,
-    run as the account's own programs are: it is out of the way, and the
-    one made in its place is open."""
+    And what docs/SECURITY.md has the account do about a folder made so:
+    it is out of the way, with nobody given a way in, and the one made in
+    its place is open."""
     _only_as_an_administrator()
-    home = tmp_path / "home"
-    windows_private.make(home)
-    closed = home / ".autogpt-local-executor"
+    closed = tmp_path / ".autogpt-local-executor"
     os.mkdir(closed, mode=0o700)
     if OWNER not in {one for one, _rights, _inherited in _who_may(closed)[1]}:
         pytest.skip("this Python gives mkdir's mode no effect on Windows (3.12.4 and later do)")
@@ -491,11 +498,35 @@ def test_on_windows_a_folder_made_by_its_mode_is_closed_to_the_account_which_put
 
     assert _to_a_person(tmp_path, closed) == "PermissionError"
 
-    monkeypatch.setenv("USERPROFILE", str(home))
-    assert _run_as_a_person(f'cmd.exe /d /s /c "{_documented_line()}"', tmp_path) == 0
-    aside = home / ".autogpt-local-executor-closed"
-    assert not closed.exists() and _who_may(aside) == was
+    _run_the_documented_line(tmp_path, monkeypatch)
+    assert not closed.exists()
+    assert _who_may(tmp_path / ".autogpt-local-executor-closed") == was
 
     windows_private.make(closed)
     _as_the_administrators_groups(closed)
     assert _to_a_person(tmp_path, closed) == "open", _who_may(closed)
+
+
+@on_windows
+def test_on_windows_the_documented_line_leaves_alone_what_a_link_leads_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link in the place of the shim's folder: the link is renamed, and
+    the folder it leads to stays where and as it was."""
+    other = tmp_path / "other"
+    windows_private.make(other)
+    (other / "kept").write_bytes(b"x")
+    was = _who_may(other)
+    link = tmp_path / ".autogpt-local-executor"
+    subprocess.run(
+        ["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(other)],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+
+    _run_the_documented_line(tmp_path, monkeypatch)
+
+    assert not link.exists()
+    assert (tmp_path / ".autogpt-local-executor-closed" / "kept").read_bytes() == b"x"
+    assert (other / "kept").read_bytes() == b"x" and _who_may(other) == was
