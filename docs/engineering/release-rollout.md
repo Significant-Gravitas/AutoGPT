@@ -37,8 +37,9 @@ history. Feature flags themselves are described in
    and hold it on a phone. One message is the rule. If a sheet ever takes more,
    each ends with its number, such as "1 of 2": copy them all, in order.
 4. Paste it into the release-notes agent under GitHub's generated notes, with
-   one line before it and one after. The last one is for the agent, so it isn't
-   in the post:
+   one line before it and one after. **Don't leave out the last line**: without
+   it, the agent can list a beta feature without saying that it's in beta. It is
+   for the agent, so it isn't in the post.
 
    ```text
    --- rollout sheet ---

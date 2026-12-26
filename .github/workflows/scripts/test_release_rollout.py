@@ -1185,7 +1185,7 @@ class TestHighlights(unittest.TestCase):
     def test_without_highlights_it_reads_in_this_release(self):
         notes = (
             "## ⚠️ Breaking change\n- **Not this.** x\n"
-            "{}## 🧩 In this release\n### Otto\n- **One.** x\n- plain\n### Admin\n- **Two**, x\n"
+            "{}## 🧩 Also in this release\n### Otto\n- **One.** x\n- plain\n### Admin\n- **Two**, x\n"
             "## 🛠️ For self-hosters and developers\n- **Nor this.** x\n"
         )
 
@@ -1197,11 +1197,13 @@ class TestHighlights(unittest.TestCase):
         self.assertEqual(
             rr.highlights(notes.format("## ✨ Highlights\n- plain\n")), ["One", "Two"]
         )
+        self.assertEqual(rr.highlights("## 🧩 In this release\n- **A.** x\n"), ["A"])
         self.assertEqual(rr.highlights("## 🔥 What's New?\n- **#1** - x\n"), [])
 
     def test_it_stops_at_work_in_progress_and_at_a_rule(self):
         for stop in (
             "Work in progress:",
+            "🚧 Work in progress:",
             "### Work in progress",
             "**Work in progress**",
             "- **Work in progress:** x",
@@ -1216,8 +1218,8 @@ class TestHighlights(unittest.TestCase):
         for line, title in {
             "* **Ends with a colon:** x": "Ends with a colon",
             "  - **Nested, and `code`** x": "Nested, and code",
-            "- **`GET /graphs/{graph_id}/runs/{run_id}` works.**": "GET /graphs/{graph\\_id}/runs/{run\\_id} works",
-            "- **[API](https://x.example) is new**": "\\[API\\](https:\u200b//x.example) is new",
+            "- **`GET /graphs/{graph_id}/runs/{run_id}` works.**": "GET /graphs/{graph_id}/runs/{run_id} works",
+            "- **[API](https://x.example) for @you**": "[API](https://x.example) for @\u200byou",
             "- **A title that goes on and on, as few of them ever do, is cut at the end of a whole word**": "A title that goes on and on, as few of them ever do, is cut at the end of a …",
         }.items():
             with self.subTest(line=line):
@@ -2349,7 +2351,11 @@ class TestDigest(unittest.TestCase):
                     {"pr": pr, "touched": [], "introduced": []} for pr in (number, 100)
                 ],
             }
-            for number, titles in ((4, ["A1", "A2", "A3"]), (5, []), (6, ["C1", "C2"]))
+            for number, titles in (
+                (4, ["A1", "A2", "A3"]),
+                (5, []),
+                (6, ["[C_1](https://x)", "C2"]),
+            )
         ]
 
         services = FakeServices()
@@ -2364,7 +2370,8 @@ class TestDigest(unittest.TestCase):
                 "## Shipped 3 Dec to 10 Dec",
                 # #100 is in all three and counts once.
                 "[3 releases](https://github.com/Significant-Gravitas/AutoGPT/releases), 4 PRs",
-                "- C1",
+                # Written outside, so it is made plain text where it is posted.
+                "- \\[C\\_1\\](https:\u200b//x)",
                 "- A1",
                 "- C2",
                 "- A2",

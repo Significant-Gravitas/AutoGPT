@@ -679,13 +679,13 @@ def highlights(body: str) -> list[str]:
         for line in body.splitlines():
             if re.match(r"##\s", line) or line.strip() == "---":
                 reading = wanted in line.lower()
-            elif re.match(r"[-#*\s]*work in progress", line, re.IGNORECASE):
+            elif re.match(r"\W*work in progress", line, re.IGNORECASE):
                 reading = False
             elif reading and (lead := LEAD_RE.match(line)):
                 title = textwrap.shorten(
                     clean(lead[1]).rstrip(" .:"), TITLE_CHARS, placeholder=" …"
                 )
-                titles.append(inert(title))
+                titles.append(title)
         if titles:
             return titles
     return []
@@ -1480,13 +1480,14 @@ def digest_lines(ctx: Context) -> list[str]:
     # newest release's before the others', then each one's second, and so on.
     led_with = itertools.zip_longest(*(r["highlights"] for r in reversed(releases)))
     titles = [title for row in led_with for title in row if title]
-    lines += [f"- {title}" for title in titles[:MAX_TITLES]]
+    lines += [f"- {inert(title)}" for title in titles[:MAX_TITLES]]
     if len(titles) > MAX_TITLES:
         lines.append(f"- and {len(titles) - MAX_TITLES} more")
     changed, unclear, waiting = [], [], []
     for key in ctx.declared:
         flag = ctx.flags.get(key)
         if flag:
+            # history() says unknown for a flag that changed during the read.
             now = history(flag, ctx.trail, ctx.config_keys, ctx.cohorts, ctx.now).now
             stops = week(
                 flag, ctx.trail, start, end, ctx.now, ctx.config_keys, ctx.cohorts
