@@ -238,6 +238,7 @@ _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
     "qwen/qwen4-max": "none",
     "tencent/hy4": "none",
     "tencent/hy4-preview": "none",
+    "tencent/hy4.1-flash": "none",
     # Reasoning is optional and on by default, with no effort levels. OpenRouter
     # doesn't flag GLM 4.6, 4.6V and MiMo V2.6 as on by default, but they spent
     # 9 to 16 of the 16 tokens on it.

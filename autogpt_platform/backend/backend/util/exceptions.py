@@ -409,6 +409,11 @@ class DatabaseError(Exception):
     pass
 
 
+class UnreadableIntegrationsError(Exception):
+    """A person's integrations record is there but can't be decrypted or validated.
+    It must be left as it is: it may be readable again under the right key."""
+
+
 class RedisError(Exception):
     """Raised when there is an error interacting with Redis"""
 
@@ -523,6 +528,20 @@ class ScopeLocksBusyError(DatabaseError):
     where the error is raised, and doesn't cross the RPC."""
 
     lock: str = "unknown"
+
+
+NEW_CHAT_UNAVAILABLE_MESSAGE = (
+    "Your chat couldn't be started just now. Try again in a moment."
+)
+
+
+class NewChatUnavailableError(DatabaseError):
+    """A chat wasn't created because Redis, which holds what waits for a chat's
+    next turn, failed or didn't answer in time. The create is rolled back, so
+    asking again is safe (HTTP 503). Its message is written for the person."""
+
+    def __init__(self, message: str = NEW_CHAT_UNAVAILABLE_MESSAGE):
+        super().__init__(message)
 
 
 class ExpertRunPausedError(ValueError):

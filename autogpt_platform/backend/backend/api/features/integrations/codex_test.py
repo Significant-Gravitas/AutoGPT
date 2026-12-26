@@ -673,7 +673,7 @@ def test_codex_delete_logs_out_then_deletes_even_if_logout_fails():
         ),
         patch(
             "backend.api.features.integrations.router.remove_all_webhooks_for_credentials",
-            new=AsyncMock(),
+            new=AsyncMock(return_value=False),
         ),
         patch(
             "backend.api.features.integrations.router.revoke_codex_credentials",
@@ -690,7 +690,11 @@ def test_codex_delete_logs_out_then_deletes_even_if_logout_fails():
         response = client.delete("/codex/credentials/codex-credential?force=true")
 
     assert response.status_code == 200
-    assert response.json() == {"deleted": True, "revoked": False}
+    assert response.json() == {
+        "deleted": True,
+        "revoked": False,
+        "webhooks_left": False,
+    }
     manager.acquire_lease.assert_awaited_once_with(
         TEST_USER_ID, "codex-credential", refresh=False
     )
@@ -883,7 +887,7 @@ def test_codex_delete_removes_expired_credential_whose_refresh_fails(
         patch("backend.api.features.integrations.router.creds_manager", manager),
         patch(
             "backend.api.features.integrations.router.remove_all_webhooks_for_credentials",
-            new=AsyncMock(),
+            new=AsyncMock(return_value=False),
         ),
         patch(
             "backend.api.features.integrations.codex._get_codex_transport"
@@ -894,7 +898,11 @@ def test_codex_delete_removes_expired_credential_whose_refresh_fails(
         response = client.delete(f"/codex/credentials/{credentials.id}?force=true")
 
     assert response.status_code == 200
-    assert response.json() == {"deleted": True, "revoked": False}
+    assert response.json() == {
+        "deleted": True,
+        "revoked": False,
+        "webhooks_left": False,
+    }
     assert credentials.id not in rows
 
 
@@ -913,7 +921,7 @@ def test_codex_delete_never_reports_deleted_when_row_remains(error, expected_sta
         patch("backend.api.features.integrations.router.creds_manager") as manager,
         patch(
             "backend.api.features.integrations.router.remove_all_webhooks_for_credentials",
-            new=AsyncMock(),
+            new=AsyncMock(return_value=False),
         ),
         patch(
             "backend.api.features.integrations.router.revoke_codex_credentials",

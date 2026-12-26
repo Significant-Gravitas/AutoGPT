@@ -131,6 +131,11 @@ def provider_key(provider: "ProviderName | str") -> str:
     return getattr(provider, "value", None) or str(provider)
 
 
+# The services AutoGPT can hold a person's account for. Whether a saved login is such
+# a one is inside its encrypted part; its service isn't.
+MANAGED_PROVIDERS = frozenset({"agent_mail", "ayrshare"})
+
+
 def canonical_provider(stored: str) -> str:
     """The canonical provider value for a possibly-legacy stored string.
 

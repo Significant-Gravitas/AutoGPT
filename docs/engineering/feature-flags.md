@@ -131,8 +131,8 @@ code default, and nobody can switch the flag without a deploy.
      at 0%, no payload;
    - default on: switched on, one condition at 100%, saved in one step, so the
      feature is never off in between.
-3. Once the snapshot has refreshed (below), re-run the pull request's
-   "PostHog defines every declared flag" check.
+3. Re-run the pull request's "PostHog defines every declared flag" check. A
+   check that finds a flag missing asks PostHog again before it fails (below).
 
 Contributors without PostHog access ask a maintainer on the pull request to
 create the flag.
@@ -154,30 +154,58 @@ projects to create it in. PostHog flags the code no longer declares don't fail
 it; the log counts them, and the [Tuesday audit](feature-flag-audit-prompt.md)
 decides what to retire.
 
-**Where it reads PostHog.** The check holds no secret, so a pull request from
-a fork gets the same answer as any other.
-`.github/workflows/platform-feature-flags-snapshot.yml` reads both projects'
-flag lists on every push to `dev` and `master` and every 30 minutes, and
-publishes the `posthog-flag-keys` artifact: SHA-256 digests of the keys and
-nothing else. The pull request check uses the newest one written on `dev` or
-`master`. A maintainer can run the snapshot workflow by hand right after
-creating a flag. With no snapshot, or one more than 24 hours old, the
-comparison with PostHog warns and passes; a declaration the check can't read,
-or a string literal passed to a flag reader, still fails. The snapshot
-workflow also checks its own branch against
-what it read, so a flag deleted in PostHog turns `dev` red.
+**Where it reads PostHog.** The check holds no secret and never reads PostHog
+itself. `.github/workflows/platform-feature-flags-snapshot.yml` reads both
+projects' flag lists once a day, at 06:17 UTC, and publishes the
+`posthog-flag-keys` artifact: SHA-256 digests of the keys and nothing else.
+Every check, on a pull request, in the merge queue or on a push to `dev` or
+`master`, compares the code with the newest snapshot: of the five newest, the
+one PostHog was read for last, by the read time inside it.
 
-**The key.** The snapshot reads PostHog with `POSTHOG_FLAG_CHECK_READ_KEY`, a
-personal API key whose only scope is reading feature flags, limited to
-projects 281733 and 117338. It is a secret of the `feature-flag-check`
-environment, which only `dev` and `master` can use. Without it the snapshot
-job writes nothing and passes. Before a new key becomes the secret, run the
-script once by hand with it in `POSTHOG_FLAG_CHECK_READ_KEY`:
-`FLAG_CHECK_MODE=snapshot`, then `FLAG_CHECK_MODE=check`, on the same
-`FLAG_SNAPSHOT_PATH`. A declared flag the backend can't evaluate in memory
-fails `check`, and a local run names it before the first snapshot fails every
-pull request. To rotate it, make a new key with the same scope and projects,
-replace the secret, and then delete the old key.
+When that snapshot lacks a flag the code declares, the check asks the
+snapshot workflow on `dev` for a fresh read, waits for it, up to about seven
+minutes, and checks again. Only that second answer counts, so a flag created
+a minute ago passes without anyone refreshing anything. However many checks
+fail, PostHog is asked at most once every 10 minutes; a check that finds a
+read asked for on `dev` or `master` since then waits for that one. So a flag
+created just after a fresh read can fail its check for up to 10 minutes;
+re-run it then. A pull request from a fork can't ask: GitHub gives it a
+read-only token, so there the newest snapshot decides. A maintainer can also run the snapshot
+workflow by hand. A failing check's last line says which happened: PostHog
+was read again, a read was asked for but hadn't arrived in time, or none
+could be asked for.
+
+With no usable snapshot, none at all or none under 48 hours old, the
+comparison with PostHog warns and passes without asking for a read; a
+declaration the check can't read, or a string literal passed to a flag
+reader, still fails. A check that waits for a fresh read can still use the
+snapshot it started with, even if that turns 48 hours old during the wait.
+Every fresh read also checks its own branch against what it read, so a flag
+deleted in PostHog turns that branch red at the next daily read or the next
+check that asks.
+
+**No key.** No PostHog key is stored anywhere. The snapshot job asks GitHub
+for an OIDC token and trades it with PostHog for a token that reads one
+project's flags for a few minutes, through PostHog's
+[workload identity](https://posthog.com/docs/workload-identity). An
+organization admin adds a trusted workload in each project, Dev (281733) and
+Prod (117338): repository `Significant-Gravitas/AutoGPT`, condition
+environment `feature-flag-check`, scope `feature_flag:read`. PostHog trusts
+that environment, which only `dev` and `master` can use, so its branch rule is
+what keeps other branches out. Never add either workload without that
+environment condition: other workflows here can ask for an OIDC token, some
+on pull request branches. While PostHog trusts the job in neither project, the
+snapshot job writes nothing and passes with a warning. Trusted in only one, it
+fails, so add both workloads together. Only a run that reads PostHog checks
+this trust, so after adding or removing a trusted workload, run the snapshot
+workflow by hand and look at that run. Removing both later turns the
+comparison off the same way: checks then warn once the last snapshot is two
+days old.
+
+Before adding the trusted workloads, check that both projects define every
+flag the code declares, in a state the backend can evaluate in memory. The
+first snapshot starts the comparison on every pull request, and a flag either
+project lacks fails them all until it is created.
 
 **Removing a flag.** Remove the code first. Delete the PostHog definition once
 the release without that code is live, so a rolling deploy never reads a flag

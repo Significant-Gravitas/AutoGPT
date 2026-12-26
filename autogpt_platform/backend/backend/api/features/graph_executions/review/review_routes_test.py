@@ -1690,8 +1690,9 @@ async def test_an_approved_chat_card_sets_the_rule_it_asked_for(
     rule_key: str,
 ) -> None:
     """The rule lands on the subject the gate stored with the held call."""
+    card = {"subject": {"key": rule_key}}
     review = sample_pending_review.model_copy(
-        update={"graph_exec_id": None, "session_id": "s1"}
+        update={"graph_exec_id": None, "session_id": "s1", "payload": card}
     )
     held_call = HeldCall(
         review_id="test_node_123",
@@ -1724,7 +1725,9 @@ async def test_an_approved_chat_card_sets_the_rule_it_asked_for(
     set_scoped_rule = mocker.patch("backend.copilot.gate.chat_rules.set_scoped_rule")
     mocker.patch(
         "backend.copilot.gate.chat_rules.get_chat_session_metadata",
-        return_value=SimpleNamespace(expert_id="frankie"),
+        return_value=SimpleNamespace(
+            expert_id="frankie", metadata=SimpleNamespace(team_expert=False)
+        ),
     )
 
     response = await client.post(

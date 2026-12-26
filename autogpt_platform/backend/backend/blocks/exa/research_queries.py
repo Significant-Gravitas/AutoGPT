@@ -4,6 +4,7 @@ Legacy Research blocks that read a task: Get Research and Wait for Research.
 Both now read Exa Agent runs; see research.py for the migration notes.
 """
 
+from backend.blocks._person import PersonUse
 from backend.blocks._platform_credentials import refuse_platform_credentials
 from backend.sdk import (
     APIKeyCredentials,
@@ -32,6 +33,8 @@ _COMPLETED = ResearchTaskModel.from_agent_run(parse_run(SAMPLE_COMPLETED_RUN))
 
 class ExaGetResearchBlock(Block):
     """Get the status and results of a research task (an Exa Agent run)."""
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     refuses_platform_credentials = True
 
@@ -187,6 +190,8 @@ class ExaGetResearchBlock(Block):
 
 class ExaWaitForResearchBlock(Block):
     """Wait for a research task (an Exa Agent run) to complete."""
+
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     refuses_platform_credentials = True
     # Let the longest timeout input finish before the executor cancels run().

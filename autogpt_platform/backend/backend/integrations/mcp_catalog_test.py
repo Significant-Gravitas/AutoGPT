@@ -111,6 +111,26 @@ def test_openseo_catalog_entry_defaults_to_cloud_and_allows_self_hosting():
     assert entry.mcp_server.documentation_url == "https://openseo.so/docs/mcp"
 
 
+def test_monid_signs_in_with_oauth_and_takes_the_scopes_its_resource_lists():
+    entry = get_mcp_catalog_entry_for_url("https://mcp.monid.ai/v1")
+
+    assert entry is not None
+    assert entry.name == "mcp_monid"
+    assert entry.display_name == "Monid"
+    assert entry.mcp_server.icon_id == "monid"
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.allow_custom_url is False
+    # Monid documents only browser sign-in for its MCP server.
+    assert entry.mcp_server.auth_methods == ["oauth"]
+    # Its resource lists the scopes to ask for, offline_access among them, so
+    # pin nothing: a pinned list would go stale when Monid changes them. Ask
+    # for those only, not every scope its authorization server advertises,
+    # which adds public_metadata and private_metadata.
+    assert entry.mcp_server.oauth_scopes is None
+    assert entry.mcp_server.oauth_request_all_scopes is False
+    assert entry.mcp_server.provider is None
+
+
 def test_aimlapi_catalog_entry_is_filed_under_the_aiml_api_provider():
     entry = get_mcp_catalog_entry_for_url("https://mcp.aimlapi.com/mcp")
 
@@ -1123,10 +1143,22 @@ run_dry_log_checks search update_project_dates update_project_equipment
 update_project_staff update_task
 """.split()
 
+# From https://mcp.monid.ai/v1's tools/list after sign-in (server 2.6.3), since
+# Monid's docs publish no tool names. monid_run reaches every endpoint Monid
+# sells, including ones that send texts and email, mail letters, buy phone
+# numbers and pay.
+MONID_PUBLISHED_TOOLS = """
+monid_balance monid_discover monid_dispute monid_feedback monid_get_resource
+monid_get_resource_external monid_get_run monid_inspect monid_list_resource_events
+monid_list_resources monid_list_runs monid_list_workspaces monid_promo_codes
+monid_redeem_promo_code monid_release_resource monid_run monid_stop_run monid_topup
+""".split()
+
 
 @pytest.mark.parametrize(
     "name, published",
     [
+        ("mcp_monid", MONID_PUBLISHED_TOOLS),
         ("mcp_deel", DEEL_PUBLISHED_TOOLS),
         ("mcp_tax1099", TAX1099_PUBLISHED_TOOLS),
         ("mcp_godaddy", GODADDY_PUBLISHED_TOOLS),
@@ -1581,6 +1613,11 @@ def test_a_tool_cannot_carry_two_effects():
         ("https://mcp.launchdarkly.com/mcp", "toggle-flag", "external"),
         ("https://mcp.launchdarkly.com/mcp", "delete-flag", "irreversible"),
         ("https://mcp.launchdarkly.com/mcp", "not_published", None),
+        ("https://mcp.monid.ai/v1", "monid_discover", "read"),
+        ("https://mcp.monid.ai/v1", "monid_topup", "external"),
+        ("https://mcp.monid.ai/v1", "monid_run", "irreversible"),
+        ("https://mcp.monid.ai/v1", "monid_release_resource", "irreversible"),
+        ("https://mcp.monid.ai/v1", "not_published", None),
         ("https://mcp.example.com/mcp", "get_things", None),
     ],
 )

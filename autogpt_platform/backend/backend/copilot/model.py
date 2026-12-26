@@ -3,6 +3,7 @@ import logging
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from time import monotonic
 from typing import (
     Annotated,
     Any,
@@ -34,6 +35,7 @@ from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
+from backend.api.features.orgs.rollout import team_expert_chats_enabled
 from backend.data import ownership
 from backend.data.db_accessors import (
     LiveResourceAccessRevoked,
@@ -41,21 +43,24 @@ from backend.data.db_accessors import (
     chat_participants_db,
     experts_db,
     library_db,
+    team_expert_chats_db,
 )
 from backend.data.graph import GraphSettings
 from backend.data.redis_client import get_redis_async
 from backend.data.tenancy import has_live_resource_access, live_resource_access_barrier
+from backend.integrations.expert_connections import team_expert_actor
 from backend.util import json
 from backend.util.background import spawn_background_task
 from backend.util.exceptions import (
     DatabaseError,
     ExpertNotFoundError,
+    NewChatUnavailableError,
     NotFoundError,
     RedisError,
 )
 from backend.util.feature_flag import Flag, is_feature_enabled
 
-from .autopilot_mode import AutopilotMode
+from .autopilot_mode import DEFAULT_MODE, AutopilotMode, kept_to_the_teams
 from .config import ChatConfig, CopilotLlmAuthProvider
 from .duplicate_message_id import is_duplicate_chat_message_id_error
 from .expert_kickoff import is_hidden_chat_message
@@ -143,6 +148,36 @@ class LocalExecutionTargetMetadata(BaseModel):
     revision: int = Field(default=1, ge=1)
 
 
+# The first folder of a Local PC chat, and the most folders a chat holds: the
+# computer runs a few chats at once, and each folder is one of its sessions.
+PRIMARY_FOLDER_ID = "f0"
+MAX_LOCAL_FOLDERS = 4
+
+
+class LocalFolderGrant(BaseModel):
+    """A folder added to a Local PC conversation after its first one.
+
+    Each folder is its own session on the computer, with its own signed grant,
+    so one folder's grant can never reach another folder. The first folder
+    stays in ``execution_target``; its id is always ``f0`` and it is never
+    stored here.
+    """
+
+    folder_id: str = Field(pattern=r"^f[1-9][0-9]{0,2}$")
+    directory_ref: str = Field(min_length=1, max_length=256)
+    allowed_root: str = Field(min_length=1, max_length=32_767)
+    root_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    root_grant: str = Field(min_length=1, max_length=131_072)
+    revision: int = Field(default=1, ge=1)
+
+
+class PublicLocalFolder(BaseModel):
+    """What a client sees of a folder: never the grant."""
+
+    folder_id: str
+    allowed_root: str
+
+
 ExecutionTargetMetadata = Annotated[
     CloudExecutionTargetMetadata | LocalExecutionTargetMetadata,
     Field(discriminator="kind"),
@@ -156,8 +191,11 @@ class PublicCloudExecutionTargetMetadata(BaseModel):
 class PublicLocalExecutionTargetMetadata(BaseModel):
     kind: Literal["local"]
     machine_id: str
+    # The first folder.
     allowed_root: str
     revision: int
+    # Every folder of the chat, the first one first.
+    folders: list[PublicLocalFolder] = Field(default_factory=list)
 
 
 PublicExecutionTargetMetadata = Annotated[
@@ -200,6 +238,19 @@ class ChatSessionMetadata(BaseModel):
     execution_target: ExecutionTargetMetadata = Field(
         default_factory=CloudExecutionTargetMetadata
     )
+    # The folders added after the first, on a Local PC chat. Unlike the target
+    # this changes during the chat (a folder is added or removed), so it is
+    # written on its own key and never round-tripped from a turn's copy. Empty
+    # for a chat with one folder.
+    local_folders: list[LocalFolderGrant] = Field(default_factory=list)
+    # The highest folder number ever handed out in this chat. A removed
+    # folder's id stays retired, so a stale remove from another tab can never
+    # hit a newer folder that took the same id. Written with ``local_folders``.
+    last_folder_number: int = 0
+    # The folders after the first as the model was last told of them, by the
+    # first message's ``<env_context>`` or a ``<folder_update>`` notice since
+    # (``local_executor.folders_to_name``). None until it has been told of any.
+    folder_notice_roots: list[str] | None = None
 
     # Builder-panel binding: when set, the session is locked to the given
     # graph.  ``edit_agent`` / ``run_agent`` default their ``agent_id`` to
@@ -222,6 +273,15 @@ class ChatSessionMetadata(BaseModel):
     origin: ChatSessionOrigin | None = None
     # The chat's approval mode; None means the default (``copilot/gate``).
     autopilot_mode: AutopilotMode | None = None
+    # The looser one it had until those who manage its expert, a team's, set a
+    # stricter one.
+    autopilot_mode_before: AutopilotMode | None = None
+
+    # The chat's expert is one a team owns. Set by the server where the chat is
+    # made, and never changed, as an expert's owner never is. It says what the
+    # chat is given and shown; whether its person may still work with the expert
+    # is asked for every turn (``integrations.expert_connections``).
+    team_expert: bool = False
 
     # Session kind — distinguishes regular chats from dream-pass and
     # daydream artifacts so the frontend can render them differently
@@ -310,6 +370,8 @@ class PublicChatSessionMetadata(BaseModel):
     source_platform: str | None = None
     origin: ChatSessionOrigin | None = None
     autopilot_mode: AutopilotMode | None = None
+    # The chat's expert is one a team owns, not the person's own.
+    team_expert: bool = False
     kind: str = "normal"
     dream_pass_id: str | None = None
     delegated_by_expert_id: str | None = None
@@ -335,6 +397,18 @@ class PublicChatSessionMetadata(BaseModel):
                 machine_id=target.machine_id,
                 allowed_root=target.allowed_root,
                 revision=target.revision,
+                folders=[
+                    PublicLocalFolder(
+                        folder_id=PRIMARY_FOLDER_ID, allowed_root=target.allowed_root
+                    ),
+                    *(
+                        PublicLocalFolder(
+                            folder_id=folder.folder_id,
+                            allowed_root=folder.allowed_root,
+                        )
+                        for folder in metadata.local_folders
+                    ),
+                ],
             )
         else:
             public_target = PublicCloudExecutionTargetMetadata(kind="cloud")
@@ -348,6 +422,7 @@ class PublicChatSessionMetadata(BaseModel):
             source_platform=metadata.source_platform,
             origin=metadata.origin,
             autopilot_mode=metadata.autopilot_mode,
+            team_expert=metadata.team_expert,
             kind=metadata.kind,
             dream_pass_id=metadata.dream_pass_id,
             delegated_by_expert_id=metadata.delegated_by_expert_id,
@@ -437,10 +512,15 @@ class ChatMessage(BaseModel):
     trace_id: str | None = Field(default=None, exclude=True)
 
     stamps_pending_save: bool = Field(default=False, exclude=True)
-    """True when model/routing_source were stamped after this row was already
+    """True when model/routing_source, or a note in its metadata
+    (``turn_ending``), were stamped after this row was already
     persisted (mid-turn flush assigned its sequence before end-of-turn
     stamping ran). The save path back-fills flagged rows — same mechanism
     as ``tool_calls_pending_save`` below."""
+
+    metadata_to_add: dict[str, Any] | None = Field(default=None, exclude=True)
+    """Keys that go into the saved row's metadata with the stamps. Only they are sent:
+    the row's own can have changed since it was loaded."""
 
     tool_calls_pending_save: bool = Field(default=False, exclude=True)
     """True when ``tool_calls`` mutated after this row was already persisted.
@@ -648,6 +728,25 @@ class ChatSessionInfo(BaseModel):
     def dry_run(self) -> bool:
         """Convenience accessor for ``metadata.dry_run``."""
         return self.metadata.dry_run
+
+    @property
+    def box_expert_id(self) -> str | None:
+        """The expert whose own lasting computer this chat runs on. None for a
+        plain chat, and for one with a team's expert: that gets a box of its own,
+        so nothing one member did on it is there for another."""
+        return None if self.metadata.team_expert else self.expert_id
+
+    @property
+    def box_teams_expert_id(self) -> str | None:
+        """The team's expert this chat's own computer is made for."""
+        return self.expert_id if self.metadata.team_expert else None
+
+    @property
+    def has_private_memory(self) -> bool:
+        """Whether the chat reads its person's memory, or their expert's, and is
+        learned from. Not one that others read too, nor one with a team's expert:
+        what it knew would reach every member."""
+        return not self.is_multiplayer and not self.metadata.team_expert
 
     @classmethod
     def from_db(cls, prisma_session: PrismaChatSession) -> Self:
@@ -1154,8 +1253,50 @@ async def get_chat_session(
         logger.info(f"Cached session {session_id} from database")
     except Exception as e:
         logger.warning(f"Failed to cache session {session_id}: {e}")
+    else:
+        session = await _settle_folders_after_cache_fill(session)
 
     return session
+
+
+async def _settle_folders_after_cache_fill(session: ChatSession) -> ChatSession:
+    """Make a cache fill from the database agree with a folder change that
+    overlapped it.
+
+    This read takes no session lock, so a folder change can commit between the
+    database read and the cache write. That change refreshes the cache only
+    when an entry exists, so it would have skipped the cache and left this
+    older list in it. The list is read again after the write: the change
+    commits to the database before it looks at the cache, so if it missed the
+    entry, the new list is already readable here. A list that differs is taken
+    and the cache entry is dropped for the next read to fill. Only a Local PC
+    chat has folders, so no other is read twice.
+    """
+    if session.metadata.execution_target.kind != "local":
+        return session
+    try:
+        stored = await chat_db().get_chat_session_metadata(session.session_id)
+    except Exception as e:
+        logger.warning(
+            f"Could not re-check folders after caching session {session.session_id}: {e}"
+        )
+        return session
+    if stored is None or (
+        stored.metadata.local_folders == session.metadata.local_folders
+        and stored.metadata.last_folder_number == session.metadata.last_folder_number
+    ):
+        return session
+    await invalidate_session_cache(session.session_id)
+    return session.model_copy(
+        update={
+            "metadata": session.metadata.model_copy(
+                update={
+                    "local_folders": stored.metadata.local_folders,
+                    "last_folder_number": stored.metadata.last_folder_number,
+                }
+            )
+        }
+    )
 
 
 async def get_chat_session_metadata(
@@ -1210,8 +1351,7 @@ async def may_read_chat(
         ):
             return True
     logger.warning(
-        f"Session {session.session_id} user id mismatch: "
-        f"{session.user_id} != {user_id}"
+        f"Session {session.session_id} user id mismatch: {session.user_id} != {user_id}"
     )
     return False
 
@@ -1236,6 +1376,32 @@ async def _get_session_from_cache(session_id: str) -> ChatSession | None:
     except Exception as e:
         logger.error(f"Failed to deserialize session {session_id}: {e}", exc_info=True)
         raise RedisError(f"Corrupted session data for {session_id}") from e
+
+
+# Each try for the lock waits up to two seconds (``_get_session_lock``).
+_SAVE_WAIT_TRIES = 5
+_SAVE_WAIT_SECONDS = 10
+
+
+async def get_saved_chat_session(
+    session_id: str, *, wait_for_save: bool = True
+) -> ChatSession | None:
+    """A chat as the database has it, after a save that is under way. The cache can
+    hold rows whose save failed, and lacks those another pod is saving. Best effort:
+    a save that outlasts its lock, or Redis being down, isn't waited for, and none is
+    without *wait_for_save*. Whether the caller may read the chat is theirs to check.
+    """
+    started_at = monotonic()
+    for _ in range(_SAVE_WAIT_TRIES if wait_for_save else 0):
+        # Only waited for: a save must not wait for this read in turn.
+        async with _get_session_lock(session_id) as locked:
+            if locked is not False:
+                break
+        # One try can take minutes on a Redis that is connected and doesn't answer.
+        # It isn't cancelled: a Redis call can swallow that.
+        if monotonic() - started_at >= _SAVE_WAIT_SECONDS:
+            break
+    return await _get_session_from_db(session_id)
 
 
 async def _get_session_from_db(session_id: str) -> ChatSession | None:
@@ -1368,6 +1534,9 @@ async def upsert_chat_session(
                     "llm_auth_provider": cached_meta.llm_auth_provider,
                     "llm_credential_id": cached_meta.llm_credential_id,
                     "autopilot_mode": cached_meta.autopilot_mode,
+                    "local_folders": cached_meta.local_folders,
+                    "last_folder_number": cached_meta.last_folder_number,
+                    "autopilot_mode_before": cached_meta.autopilot_mode_before,
                     "onboarding_interview_stage": (
                         cached_meta.onboarding_interview_stage
                     ),
@@ -1608,6 +1777,7 @@ async def _save_session_to_db(
                 llm_auth_provider=msg.llm_auth_provider,
                 llm_credential_id=msg.llm_credential_id,
                 trace_id=msg.trace_id,
+                add_metadata=msg.metadata_to_add,
             )
         except LiveResourceAccessRevoked:
             # Checked in its own call (`SCOPED_WRITES`), as the rows were.
@@ -1624,6 +1794,7 @@ async def _save_session_to_db(
             return
         if updated:
             msg.stamps_pending_save = False
+            msg.metadata_to_add = None
 
     async def _backfill(msg: ChatMessage) -> None:
         assert msg.sequence is not None  # narrowed by the filter above
@@ -1884,16 +2055,32 @@ async def create_chat_session(
     Raises:
         SessionIdConflictError: *session_id* names a chat another create
             made: another user's, or one with any other setting.
+        NewChatUnavailableError: If Redis is out of reach. Nothing was
+            created, so the create can be sent again.
         DatabaseError: If the database write fails. We fail fast to ensure
             callers never receive a non-persisted session that only exists
             in cache (which would be lost when the cache expires).
     """
-    if expert_id is not None:
+    # None too for an expert of the person's own, which the next lines look for.
+    team_expert = await team_expert_actor(user_id, expert_id)
+    if team_expert is not None:
+        if not await team_expert_chats_enabled(user_id):
+            raise ExpertNotFoundError(team_expert.expert_id)
+        organization_id, team_id = team_expert.organization_id, team_expert.team_id
+        # The platform's model, never a sign-in of the person's own, whoever
+        # makes the chat: a subtask passes its parent's on.
+        llm_auth_provider, llm_credential_id = "platform", None
+    elif expert_id is not None:
         organization_id, team_id = await experts_db().resolve_private_expert_tenancy(
             user_id, expert_id
         )
     autopilot_mode = await _resolve_new_session_autopilot_mode(
-        user_id, expert_id, autopilot_mode, origin, inherited_autopilot_mode
+        user_id,
+        expert_id,
+        autopilot_mode,
+        origin,
+        inherited_autopilot_mode,
+        team_expert=team_expert is not None,
     )
 
     session = ChatSession.new(
@@ -1915,6 +2102,7 @@ async def create_chat_session(
         autopilot_mode=autopilot_mode,
         text_only_result=text_only_result,
     )
+    session.metadata.team_expert = team_expert is not None
 
     # Create in database first - fail fast if this fails
     try:
@@ -1930,6 +2118,9 @@ async def create_chat_session(
         # Domain error, not a persistence failure: the expert lost the
         # attribution race. Propagate so callers (scheduler skip path,
         # interactive 404) handle it as fail-closed, not as a 500.
+        raise
+    except NewChatUnavailableError:
+        # Says itself that asking again is safe, which a 503 passes on.
         raise
     except UniqueViolationError as e:
         # The insert was refused on the id: a chat this create would not
@@ -1960,6 +2151,8 @@ async def _resolve_new_session_autopilot_mode(
     requested: AutopilotMode | None,
     origin: ChatSessionOrigin,
     inherited: AutopilotMode | None = None,
+    *,
+    team_expert: bool = False,
 ) -> AutopilotMode | None:
     """Inherited > explicit request > the expert's default > None (platform default).
 
@@ -1967,6 +2160,11 @@ async def _resolve_new_session_autopilot_mode(
     scheduled follow-up or a block-opened session is not gated, so it is
     not looked up for one.
     """
+    if team_expert and expert_id is not None:
+        teams = await team_expert_chats_db().team_expert_autopilot_mode(
+            user_id, expert_id
+        )
+        return kept_to_the_teams(teams, inherited, requested)
     if inherited is not None:
         return inherited
     if requested is None and (expert_id is None or origin != "interactive"):
@@ -2489,17 +2687,23 @@ async def delete_chat_session(
     # Inline imports required: all tool modules import ChatSession from this
     # module, so any top-level import from tools.* would create a cycle.
     from backend.copilot.chat_session_embeddings import delete_chat_session_embedding
+    from backend.copilot.session_files import delete_session_files
 
     from .tools.agent_browser import close_browser_session
 
     # The cleanups below are best-effort and log their own failures, so they
     # run after the caller gets its answer instead of holding it up.
-    # The embedding row is user-scoped; without a user_id the filter would
-    # miss and the periodic embedder sweeps the orphan row instead.
+    # The embedding row and the session file are user-scoped; without a
+    # user_id the periodic embedder and the daily session file sweep remove
+    # them instead.
     if user_id:
         spawn_background_task(
             delete_chat_session_embedding(session_id, user_id),
             name=f"chat-embedding-delete-{session_id[:12]}",
+        )
+        spawn_background_task(
+            delete_session_files(user_id, [session_id]),
+            name=f"chat-session-file-delete-{session_id[:12]}",
         )
     spawn_background_task(
         close_browser_session(
@@ -2622,25 +2826,185 @@ async def update_session_autopilot_mode(
             raise RedisError(
                 f"Could not serialize mode update for session {session_id}"
             )
+        return await _write_autopilot_mode(session_id, user_id, mode)
 
-        updated = await chat_db().update_chat_session_autopilot_mode(
-            session_id, user_id, mode
+
+async def keep_session_to_the_teams_mode(
+    session_id: str, user_id: str, teams: AutopilotMode | None
+) -> AutopilotMode:
+    """Move a chat with a team's expert to *teams*, the mode its managers set, if
+    the chat's own is looser, and answer with the one it has then.
+
+    Compared with the stored mode under the lock every change takes, so a
+    stricter one the person picks at the same moment stays.
+    """
+    async with _get_session_lock(session_id) as lock_acquired:
+        if not lock_acquired:
+            raise RedisError(
+                f"Could not serialize mode update for session {session_id}"
+            )
+        stored = await chat_db().get_chat_session_metadata(session_id)
+        chosen = stored.metadata.autopilot_mode if stored else None
+        mode = kept_to_the_teams(teams, chosen or DEFAULT_MODE)
+        if mode != (chosen or DEFAULT_MODE):
+            await _write_autopilot_mode(session_id, user_id, mode, instead_of=chosen)
+        return mode
+
+
+async def _write_autopilot_mode(
+    session_id: str,
+    user_id: str,
+    mode: AutopilotMode,
+    *,
+    instead_of: AutopilotMode | None = None,
+) -> bool:
+    """Under the session lock. *instead_of* is the mode the chat had, where the
+    person didn't ask for the change."""
+    updated = await chat_db().update_chat_session_autopilot_mode(
+        session_id, user_id, mode, instead_of
+    )
+    if not updated:
+        return False
+
+    try:
+        cached = await _get_session_from_cache(session_id)
+        if cached:
+            cached.metadata.autopilot_mode = mode
+            cached.metadata.autopilot_mode_before = instead_of
+            await cache_chat_session(cached)
+    except Exception as e:
+        logger.warning(
+            f"Cache mode update failed for session {session_id}; "
+            f"evicting so the next read takes the database's mode: {e}"
         )
-        if not updated:
-            return False
+        await invalidate_session_cache(session_id)
+    return True
 
+
+async def reserve_session_folder_id(
+    session_id: str,
+    user_id: str,
+    pick: Callable[["ChatSessionMetadata"], str],
+) -> str | None:
+    """Hand out the id *pick* chooses for a folder about to be added, or None
+    if the chat is not this user's.
+
+    Taken under the session lock and written down before the computer is asked
+    for anything, so two tabs adding at once never share an id: each id is one
+    session on the computer, and undoing one add there must not end the
+    other's. An add that then fails leaves its id unused."""
+    async with _get_session_lock(session_id) as lock_acquired:
+        if not lock_acquired:
+            raise RedisError(
+                f"Could not serialize folder update for session {session_id}"
+            )
+        stored = await chat_db().get_chat_session_metadata(session_id)
+        if stored is None or stored.user_id != user_id:
+            return None
+        folder_id = pick(stored.metadata)
+        written = await _write_session_folders(
+            session_id,
+            user_id,
+            stored.metadata.local_folders,
+            max(stored.metadata.last_folder_number, int(folder_id[1:])),
+        )
+        return folder_id if written else None
+
+
+async def update_session_local_folders(
+    session_id: str,
+    user_id: str,
+    change: Callable[[list[LocalFolderGrant]], list[LocalFolderGrant]],
+) -> list[LocalFolderGrant] | None:
+    """Change a Local PC chat's folders after the first, and return the list
+    that was stored, or None if the chat is not this user's.
+
+    *change* gets the stored list and returns the new one, and runs under the
+    session lock with the write, so two folders added at once never overwrite
+    each other. Written through the cache as the approval mode is, so a turn
+    that finishes later cannot put the old list back.
+    """
+    async with _get_session_lock(session_id) as lock_acquired:
+        if not lock_acquired:
+            raise RedisError(
+                f"Could not serialize folder update for session {session_id}"
+            )
+        stored = await chat_db().get_chat_session_metadata(session_id)
+        if stored is None or stored.user_id != user_id:
+            return None
+        folders = change(list(stored.metadata.local_folders))
+        last_number = max(
+            [
+                stored.metadata.last_folder_number,
+                *(int(f.folder_id[1:]) for f in stored.metadata.local_folders),
+                *(int(f.folder_id[1:]) for f in folders),
+            ]
+        )
+        written = await _write_session_folders(
+            session_id, user_id, folders, last_number
+        )
+        return folders if written else None
+
+
+async def _write_session_folders(
+    session_id: str,
+    user_id: str,
+    folders: list[LocalFolderGrant],
+    last_number: int,
+) -> bool:
+    """Store the folders and the highest number handed out, in the database
+    and the cached chat, under the session lock its caller holds."""
+    updated = await chat_db().update_chat_session_local_folders(
+        session_id,
+        user_id,
+        [folder.model_dump() for folder in folders],
+        last_number,
+    )
+    if not updated:
+        return False
+
+    try:
+        cached = await _get_session_from_cache(session_id)
+        if cached:
+            cached.metadata.local_folders = folders
+            cached.metadata.last_folder_number = last_number
+            await cache_chat_session(cached)
+    except Exception as e:
+        logger.warning(
+            f"Cache folder update failed for session {session_id}; "
+            f"evicting so the next read takes the database's list: {e}"
+        )
+        await invalidate_session_cache(session_id)
+    return True
+
+
+async def record_folder_notice_roots(
+    session_id: str, user_id: str, roots: list[str]
+) -> None:
+    """Store the extra-folder roots a folder-update notice just named.
+
+    The cache write holds the session lock, so a folder change that lands
+    while the notice is recorded cannot be overwritten by this stale copy.
+    """
+    async with _get_session_lock(session_id) as lock_acquired:
+        if not lock_acquired:
+            await invalidate_session_cache(session_id)
+            raise RedisError(
+                f"Could not serialize folder-notice update for session {session_id}"
+            )
+        await chat_db().update_chat_session_folder_notice_roots(
+            session_id, user_id, roots
+        )
         try:
             cached = await _get_session_from_cache(session_id)
             if cached:
-                cached.metadata.autopilot_mode = mode
+                cached.metadata.folder_notice_roots = list(roots)
                 await cache_chat_session(cached)
         except Exception as e:
             logger.warning(
-                f"Cache mode update failed for session {session_id}; "
-                f"evicting so the next read takes the database's mode: {e}"
+                f"Cache folder-notice update failed for session {session_id}: {e}"
             )
             await invalidate_session_cache(session_id)
-        return True
 
 
 async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | None:
@@ -2658,6 +3022,10 @@ async def _with_stored_mutable_metadata(session: ChatSession) -> ChatSession | N
         return session
     update = {
         "autopilot_mode": stored.metadata.autopilot_mode,
+        "local_folders": stored.metadata.local_folders,
+        "last_folder_number": stored.metadata.last_folder_number,
+        "folder_notice_roots": stored.metadata.folder_notice_roots,
+        "autopilot_mode_before": stored.metadata.autopilot_mode_before,
         "onboarding_interview_stage": stored.metadata.onboarding_interview_stage,
         "onboarding_interview_ending": stored.metadata.onboarding_interview_ending,
         "onboarding_interview_first_task": (
@@ -2787,11 +3155,11 @@ async def update_session_pinned(
 
 
 @asynccontextmanager
-async def _get_session_lock(session_id: str) -> AsyncIterator[bool]:
+async def _get_session_lock(session_id: str) -> AsyncIterator[bool | None]:
     """Distributed Redis lock for a session, usable as an async context manager.
 
-    Yields True if the lock was acquired, False if it timed out or Redis was
-    unavailable. Callers should treat False as a degraded mode and prefer fresh
+    Yields True if the lock was acquired, False if it timed out and None if Redis
+    was unavailable. Callers should treat both as a degraded mode and prefer fresh
     DB reads over cache to avoid acting on stale state.
 
     Uses redis-py's built-in Lock (Lua-script acquire/release) so lock acquisition
@@ -2800,7 +3168,7 @@ async def _get_session_lock(session_id: str) -> AsyncIterator[bool]:
     """
     _lock_key = f"copilot:session_lock:{session_id}"
     lock = None
-    acquired = False
+    acquired: bool | None = False
     try:
         _redis = await get_redis_async()
         lock = _redis.lock(_lock_key, timeout=10, blocking_timeout=2)
@@ -2810,6 +3178,7 @@ async def _get_session_lock(session_id: str) -> AsyncIterator[bool]:
                 "Could not acquire session lock for %s within 2s", session_id
             )
     except Exception as e:
+        acquired = None
         logger.warning("Redis unavailable for session lock on %s: %s", session_id, e)
 
     try:

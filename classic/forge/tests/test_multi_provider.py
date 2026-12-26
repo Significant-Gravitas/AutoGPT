@@ -7,7 +7,11 @@ import pytest
 from forge.llm.providers.anthropic import AnthropicModelName
 from forge.llm.providers.groq import GroqModelName
 from forge.llm.providers.multi import CHAT_MODELS, MultiProvider
-from forge.llm.providers.openai import OPEN_AI_CHAT_MODELS, OpenAIModelName
+from forge.llm.providers.openai import (
+    OPEN_AI_CHAT_MODELS,
+    OpenAIModelName,
+    OpenAIProvider,
+)
 from forge.llm.providers.schema import (
     ChatMessage,
     ModelProviderBudget,
@@ -306,9 +310,31 @@ class TestOpenAIModelDefinitions:
             assert info.supports_reasoning_effort is True, f"{model} missing reasoning"
             assert info.has_function_call_api is True, f"{model} missing function calls"
             assert info.max_tokens in (
-                400_000,
-                1_000_000,
-            ), f"{model} unexpected context size {info.max_tokens}"
+                272_000,
+                922_000,
+            ), f"{model} unexpected input limit {info.max_tokens}"
+
+    @pytest.mark.parametrize(
+        "model",
+        [m for m, i in OPEN_AI_CHAT_MODELS.items() if i.supports_reasoning_effort],
+    )
+    def test_reasoning_effort_is_sent_to_every_model_that_supports_it(
+        self, monkeypatch, model
+    ):
+        monkeypatch.setenv("OPENAI_API_KEY", "test")
+        _, kwargs, _ = OpenAIProvider()._get_chat_completion_args(
+            prompt_messages=[ChatMessage.user("hi")],
+            model=model,
+            reasoning_effort="high",
+        )
+        assert kwargs.get("reasoning_effort") == "high"
+
+    @pytest.mark.parametrize("model", OPEN_AI_CHAT_MODELS)
+    def test_tokens_can_be_counted_for_every_model(self, monkeypatch, model):
+        monkeypatch.setenv("OPENAI_API_KEY", "test")
+        provider = OpenAIProvider()
+        assert provider.count_tokens("Hello there", model) == 2
+        assert provider.count_message_tokens(ChatMessage.user("hi"), model) > 0
 
     def test_pro_models_cost_more_than_base(self):
         """Pro variants must cost more than their base counterparts."""

@@ -441,6 +441,18 @@ class CredentialRejection(BaseModel):
     credential_title: str | None = None
 
 
+class MCPCatalogSetupInfo(BaseModel):
+    """What the MCP catalog says about a server's connect card.
+
+    Present only when the server is in the catalog, so the card can name it,
+    show its icon and offer only the sign-in methods it supports.
+    """
+
+    auth_methods: list[str]
+    icon_id: str | None = None
+    setup_instructions: str | None = None
+
+
 class SetupRequirementsResponse(ToolResponseBase):
     """Response for validate action."""
 
@@ -451,6 +463,7 @@ class SetupRequirementsResponse(ToolResponseBase):
     # Set only when a credential we had was rejected; its absence is what
     # "never connected" looks like, so the two cases stay distinguishable.
     rejection: CredentialRejection | None = None
+    mcp_catalog: MCPCatalogSetupInfo | None = None
 
 
 # Execution models
@@ -592,7 +605,20 @@ class SubSessionStatusResponse(ToolResponseBase):
     """
 
     type: ResponseType = ResponseType.MCP_TOOL_OUTPUT
-    background_task_id: str | None = None
+    background_task_id: str | None = Field(
+        default=None,
+        description=(
+            "Names a subtask started in the background. No tool takes it; it is not a "
+            "``task_id``."
+        ),
+    )
+    task_id: str | None = Field(
+        default=None,
+        description=(
+            "Names a task given to a teammate. Pass it to ``get_sub_session_result`` "
+            "to ask for this one, whatever else was given in the same chat."
+        ),
+    )
     status: Literal[
         "running",
         "completed",
@@ -1392,9 +1418,8 @@ class MCPToolInfo(BaseModel):
     )
     input_schema: dict[str, Any] | None = Field(
         default=None,
-        description="Full input schema. Omitted in discovery responses to "
-        "keep them small; the execution error path returns the failed "
-        "tool's full schema on demand.",
+        description="The tool's input schema; filled only when one tool is "
+        "described.",
     )
 
 
@@ -1404,6 +1429,10 @@ class MCPToolsDiscoveredResponse(ToolResponseBase):
     type: ResponseType = ResponseType.MCP_TOOLS_DISCOVERED
     server_url: str
     tools: list[MCPToolInfo]
+    listing: Literal["all", "names", "search", "tool"] = "all"
+    total_tools: int | None = None
+    tool_names: list[str] | None = None
+    query: str | None = None
 
 
 class MCPToolOutputResponse(ToolResponseBase):

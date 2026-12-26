@@ -110,6 +110,29 @@ def test_the_blocks_come_in_the_measured_order():
     ]
 
 
+def test_the_facts_open_with_what_the_judge_is_not_shown():
+    call = _call(unreadable=("/home/user/x.sh",), unclear=("bash $X",))
+
+    unclear, unreadable, *_ = _block(
+        render(call, 8000).text, "PLATFORM FACTS"
+    ).splitlines()
+
+    assert "bash $X" in unclear and "/home/user/x.sh" in unreadable
+
+
+def test_what_the_judge_is_not_shown_is_named_only_so_far():
+    call = _call(
+        unclear=tuple(f"bash $X{n}" for n in range(12)),
+        unreadable=tuple(f"{n}.sh" for n in range(11)),
+    )
+
+    facts = _block(render(call, 8000).text, "PLATFORM FACTS").splitlines()
+
+    assert len(facts) == 11 + 11
+    assert "bash $X9" in facts[9] and facts[10] == "- … and 2 more"
+    assert "9.sh" in facts[20] and facts[21] == "- … and 1 more"
+
+
 def test_a_bare_call_shows_only_the_users_words_and_the_call():
     prompt = render(_call(), 8000)
 

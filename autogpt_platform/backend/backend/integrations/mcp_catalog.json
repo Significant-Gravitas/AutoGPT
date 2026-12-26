@@ -1567,6 +1567,21 @@
     }
   },
   {
+    "name": "mcp_monid",
+    "display_name": "Monid",
+    "description": "Find leads and work emails, research people and companies, and run thousands of other data tools for web search, scraping, social media, maps and markets.",
+    "mcp_server": {
+      "server_url": "https://mcp.monid.ai/v1",
+      "documentation_url": "https://monid.ai/docs/guide/quickstart-mcp",
+      "setup_instructions": "Sign in with your Monid account. Finding tools and checking their prices is free. Each run is billed to your Monid balance, except tools Monid tags free, such as people search, LinkedIn profiles and work-email lookups, which cost nothing within Monid's daily limits.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "monid"
+    }
+  },
+  {
     "name": "mcp_neon",
     "display_name": "Neon",
     "description": "Manage Neon Postgres projects: create databases and branches, run SQL, review query performance and apply schema migrations.",

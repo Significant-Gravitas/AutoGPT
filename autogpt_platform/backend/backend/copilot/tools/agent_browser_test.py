@@ -89,6 +89,7 @@ def make_session(session_id: str = "test-session-123") -> ChatSession:
         session_id=session_id,
         external_caller=False,
         organization_id=None,
+        expert_id=None,
     )
 
 

@@ -69,3 +69,14 @@ export const CardVerificationFailed: Story = {
     },
   },
 };
+
+export const PrepaidCardRefused: Story = {
+  args: {
+    trial: {
+      ...meta.args.trial,
+      active: false,
+      status: "canceled",
+      rejection_reason: "prepaid_card",
+    },
+  },
+};
