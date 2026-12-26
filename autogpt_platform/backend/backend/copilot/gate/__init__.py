@@ -30,7 +30,6 @@ from pydantic import BaseModel, ConfigDict
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.context import get_current_envelope
-from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
 from backend.copilot.model import ChatSession, chat_of_origin
 from backend.copilot.stopped_call import Stopped
 from backend.copilot.tree import raise_ceiling, spent_past_ceiling
@@ -49,13 +48,13 @@ from . import (
 )
 from . import review as review_store
 from . import shadow_arms
-from .arms.call import judged_call
 from .card_approval import approved_on_card
-from .check_words import stopped_message
+from .check_words import refusal_message
 from .classifier import Judgement, supervise
 from .executed_files import RunFiles
 from .file_finder import shortened
 from .headline import Headline
+from .judged_input import RUN_FILES_KEY, RUNS_KEY, judged_args, typed_messages
 from .policy import (
     DEFAULT_MODE,
     PARKABLE,
@@ -69,7 +68,6 @@ from .policy import (
     strictest_mode,
     verdict_for_effect,
 )
-from .shadow_copy import rows_before
 from .spent_approval import FoldPass, passing, take_pass, unmatched, use
 from .subject import Subject
 from .tuned_answer import TunedAnswer
@@ -101,10 +99,6 @@ _TOO_MANY_SCRIPTS = (
     "This command could run too many files for the automatic check to read. "
     "Approve it yourself, or ask for it in smaller pieces."
 )
-# Where the supervisor reads the content of the files a command runs.
-RUN_FILES_KEY = "files_this_command_runs"
-# Where it reads what a judged outward block is: the call names only its id.
-RUNS_KEY = "capability_this_call_runs"
 # A chat driven from these runs in Auto, and its cards are answered in the channel.
 LINKED_CHAT_PLATFORMS = frozenset({"discord", "slack", "teams", "telegram"})
 # Any other linked platform has no buttons to answer a card with, so it runs
@@ -356,7 +350,7 @@ async def check_action(
     )
 
     tuned = partial(
-        _tuned_judgement,
+        deciding.tuned_judgement,
         tool_name,
         args,
         session,
@@ -570,36 +564,12 @@ async def _supervisor_judgement(
     )
     return await supervise(
         tool_name=tool_name,
-        args=_judged_args(args, files, runs),
+        args=judged_args(args, files, runs),
         user_messages=(
-            user_messages if user_messages is not None else _typed_messages(session)
+            user_messages if user_messages is not None else typed_messages(session)
         ),
         outward_judged=outward_judged,
     )
-
-
-async def _tuned_judgement(
-    tool_name: str,
-    args: dict[str, Any],
-    session: ChatSession,
-    subject: Subject | None,
-    effect: Effect,
-    context_of: Callable[[], Awaitable[RunFiles | None]] | None,
-    tool_call_id: str,
-    review_id: str,
-) -> Judgement:
-    """The tuned judge's, on what ``shadow_arms`` shows it of the same call."""
-    files = await context_of() if context_of is not None else None
-    call = judged_call(
-        tool_name=tool_name,
-        args=_judged_args(args, files, None),
-        user_messages=_typed_messages(session),
-        rows=rows_before(session.messages, tool_name, tool_call_id),
-        subject=subject,
-        effect=effect,
-        files=files,
-    )
-    return await deciding.tuned_judgement(session.session_id, review_id, call, files)
 
 
 def _repeat_check(
@@ -619,7 +589,7 @@ def _repeat_check(
 
     async def read() -> tuple[dict[str, Any], RunFiles]:
         files = await context_of() if context_of is not None else None
-        return _judged_args(args, files, None), files or RunFiles()
+        return judged_args(args, files), files or RunFiles()
 
     return partial(
         repeat.of_declined, session.session_id, user_id, tool_name, command, read
@@ -665,7 +635,7 @@ async def _shadow_inputs(
     effect = effect_for(tool_name)
     # Taken before any await, so neither a later message nor a rolled-back
     # turn can change what the judge reads.
-    user_messages = _typed_messages(session)
+    user_messages = typed_messages(session)
     chat = shadow_arms.snapshot(session, tool_name, tool_call_id)
     if await approved_on_card(
         tool_name, args, user_id, session.session_id, spend=False
@@ -679,7 +649,7 @@ async def _shadow_inputs(
     arm_call, arms_failed = shadow_arms.arm_call(
         chat,
         tool_name=tool_name,
-        args_of=partial(_judged_args, args, files, None),
+        args_of=partial(judged_args, args, files),
         user_messages=user_messages,
         subject=subject,
         effect=effect,
@@ -820,25 +790,6 @@ async def _park(
     )
 
 
-def refusal_message(
-    reason: str, review_id: str | None, stopped: Stopped | None = None
-) -> str:
-    """What the model reads instead of a result."""
-    if stopped is not None:
-        return stopped_message(stopped)
-    if review_id is None:
-        return (
-            f"Nothing ran. {reason} Tell the user what you wanted to do and why, "
-            "then stop. Do not retry or reach the same effect another way."
-        )
-    return (
-        f"Held for the user's approval (review {review_id}); nothing has run "
-        f"yet. {reason} If they approve, the result arrives later as a "
-        "<held_call_result> naming this call. Carry on with whatever does not "
-        "depend on it. Do not retry it or reach the same effect another way."
-    )
-
-
 def _spend_shown(estimate: int, spent: int, ceiling: int) -> dict[str, int]:
     """In microdollars: the card formats money itself."""
     return {
@@ -851,39 +802,6 @@ def _spend_shown(estimate: int, spent: int, ceiling: int) -> dict[str, int]:
 
 def _dollars(microdollars: int) -> str:
     return f"${max(microdollars, 0) / 1_000_000:,.2f}"
-
-
-def _judged_args(
-    args: dict[str, Any], files: RunFiles | None, runs: str | None
-) -> dict[str, Any]:
-    # Dropped first, so a model cannot hand the supervisor a harmless copy.
-    judged = {
-        key: value
-        for key, value in args.items()
-        if key not in (RUN_FILES_KEY, RUNS_KEY)
-    }
-    if files and files.shown:
-        judged[RUN_FILES_KEY] = files.shown
-    if runs:
-        judged[RUNS_KEY] = runs
-    return judged
-
-
-def _typed_messages(session: ChatSession, upto: int | None = None) -> list[str]:
-    """What the user typed, oldest first, among the first ``upto`` messages when
-    given; an answered card's rows and a row of nothing but the server's context
-    are not the user's words."""
-    # Deferred: copilot.service imports the tool registry, which imports this gate.
-    from backend.copilot.service import strip_injected_context_for_display
-
-    typed = [
-        strip_injected_context_for_display(message.content)
-        for message in without_stored_first_turn_memory(session.messages[:upto])
-        if message.role == "user"
-        and message.content
-        and not held.is_answer_row(message)
-    ]
-    return [message for message in typed if message.strip()]
 
 
 __all__ = [

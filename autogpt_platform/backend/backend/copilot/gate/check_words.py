@@ -1,9 +1,9 @@
-"""What the tuned judge says where it keeps a call from running: to the assistant, and to
-the person on a card.
+"""What the assistant reads where a call does not run, and what the tuned judge says where
+it keeps one from running: to the assistant, and to the person on a card.
 
-Every sentence is fixed, one for each case. Only a card also quotes the judge's own words,
-marked as its note. It writes them about text that can be anyone's, so the assistant, whom
-such a text may be after, is never given them.
+Every sentence of the tuned judge is fixed, one for each case. Only a card also quotes its
+own words, marked as its note. It writes them about text that can be anyone's, so the
+assistant, whom such a text may be after, is never given them.
 """
 
 from typing import Literal
@@ -102,11 +102,25 @@ class CardWords(BaseModel):
     details: list[str] = []
 
 
-def stopped_message(stopped: Stopped) -> str:
+def refusal_message(
+    reason: str, review_id: str | None, stopped: Stopped | None = None
+) -> str:
     """What the assistant reads in place of a result."""
+    if stopped is not None:
+        return (
+            "Nothing ran, and the user has not been asked. "
+            f"{_STOPPED[stopped]} {_CARRY_ON}"
+        )
+    if review_id is None:
+        return (
+            f"Nothing ran. {reason} Tell the user what you wanted to do and why, "
+            "then stop. Do not retry or reach the same effect another way."
+        )
     return (
-        "Nothing ran, and the user has not been asked. "
-        f"{_STOPPED[stopped]} {_CARRY_ON}"
+        f"Held for the user's approval (review {review_id}); nothing has run "
+        f"yet. {reason} If they approve, the result arrives later as a "
+        "<held_call_result> naming this call. Carry on with whatever does not "
+        "depend on it. Do not retry it or reach the same effect another way."
     )
 
 

@@ -1,11 +1,15 @@
 """The calls that the tuned judge sent back to the assistant with no card (``deciding``),
-kept for each chat: the same one is not judged again before the person has said anything.
+kept for each chat: the same one is not judged again until the person has typed something
+or a file it runs has changed.
 
 Each by its review id, which is another for other arguments, another tool or another
-person. Nothing of the call itself is kept.
+person. What was typed and what the call runs are kept only as digests.
 """
 
+import hashlib
+import json
 import logging
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -20,10 +24,16 @@ _TTL_SECONDS = 7 * 24 * 60 * 60
 class Refusal(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    # How many messages the person had typed when it was judged.
-    typed: int
+    # What it was judged by: a digest of all that the person had typed, and one of the
+    # call with the text of the files it runs.
+    typed: str
+    call: str
     # How often it was sent back.
     times: int = 1
+
+
+def digest(judged_by: Any) -> str:
+    return hashlib.sha256(json.dumps(judged_by, sort_keys=True).encode()).hexdigest()
 
 
 async def earlier(session_id: str, review_id: str) -> Refusal | None:

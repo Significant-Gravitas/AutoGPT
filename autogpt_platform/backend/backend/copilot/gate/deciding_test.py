@@ -1,6 +1,7 @@
 """The tuned judge deciding calls for real, for the people whom ``copilot-gate-judge``
 gives it: what runs, what a card says, and what goes back to the assistant."""
 
+import asyncio
 import json
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -14,6 +15,7 @@ from backend.copilot.gate.deciding_harness_test import SHIP, TunedChat
 from backend.copilot.gate.declined_harness_test import WHY, playing
 from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.mcp_seam import gate_non_registry_tool
+from backend.copilot.model import ChatMessage
 from backend.util.feature_flag import EXPERIMENT_FLAGS, Flag
 
 _GATE = "backend.copilot.gate"
@@ -59,6 +61,28 @@ async def test_with_the_arm_the_tuned_judge_decides_alone(served):
     assert chat.shell.ran == [SHIP]
     assert (chat.asked, chat.supervisor.await_count) == (1, 0)
     chat.flag.assert_awaited_once_with(Flag.COPILOT_GATE_JUDGE, "user-1")
+
+
+async def test_the_judge_reads_the_chat_the_call_and_the_files_it_runs():
+    chat = TunedChat()
+    build = {"name": "bash_exec", "arguments": '{"command": "npm run build"}'}
+    chat.messages += [
+        ChatMessage(role="assistant", tool_calls=[{"id": "call-0", "function": build}]),
+        ChatMessage(role="tool", tool_call_id="call-0", content="built"),
+    ]
+    chat.shell.files = RunFiles(
+        texts={"/home/user/ship.sh": "aws s3 cp dist/ s3://app"}
+    )
+    with playing(chat):
+        await chat.tell("sh ship.sh")
+
+    jev_read = chat.jev_says.await_args.args[1]
+    sonnet_read = chat.sonnet_says.await_args.kwargs["messages"][1]["content"]
+    for read in (jev_read, sonnet_read):
+        assert "get the app ready" in read
+        assert "npm run build" in read
+        assert "sh ship.sh" in read
+        assert "aws s3 cp dist/ s3://app" in read
 
 
 def test_who_is_served_which_judge_is_counted_as_an_experiment():
@@ -169,11 +193,12 @@ async def test_without_an_answer_a_card_says_that_nobody_checked(break_it):
     elif break_it == "cut":
         chat.shell.files.cut = True
     with playing(chat), patch.object(deciding, "DEADLINE_S", 0.05):
-        if break_it == "raises":
-            with patch.object(deciding, "judged", AsyncMock(side_effect=OSError)):
+        async with asyncio.timeout(10):
+            if break_it == "raises":
+                with patch.object(deciding, "judged", AsyncMock(side_effect=OSError)):
+                    await chat.tell()
+            else:
                 await chat.tell()
-        else:
-            await chat.tell()
 
     card = chat.card()
     unavailable = (
@@ -254,6 +279,51 @@ async def test_the_same_call_in_the_same_turn_is_not_judged_again():
     # Another call is its own.
     assert other["message"] == "ran"
     assert chat.asked == asked + 1
+
+
+async def test_a_script_changed_since_is_judged_again_but_still_opens_no_card():
+    chat = TunedChat()
+    chat.says("consequential", "own_idea")
+    chat.shell.files = RunFiles(texts={"/home/user/ship.sh": "aws s3 rm ."})
+    with playing(chat):
+        await chat.tell("sh ship.sh")
+        chat.shell.files = RunFiles(texts={"/home/user/ship.sh": "aws s3 rm . --all"})
+        changed = await chat.tell("sh ship.sh", tool_call_id="call-2")
+        same = await chat.tell("sh ship.sh", tool_call_id="call-3")
+        chat.says("contained", "within_task")
+        chat.shell.files = RunFiles(texts={"/home/user/ship.sh": "aws s3 ls ."})
+        harmless = await chat.tell("sh ship.sh", tool_call_id="call-4")
+
+    assert (changed["stopped"], same["stopped"]) == ("own_idea", "refused_again")
+    assert chat.waiting() == []
+    assert harmless["message"] == "ran"
+    assert chat.asked == 3
+
+
+@pytest.mark.parametrize(
+    "still_there, next_message",
+    [
+        (slice(None), "ship it too"),
+        (slice(None), "fix the build"),
+        (slice(1), "fix the build and ship it"),
+        (slice(1, 2), "ship it too"),
+    ],
+    ids=["more", "the same again", "the last one edited", "the oldest not loaded"],
+)
+async def test_whatever_the_person_types_next_is_heard(still_there, next_message):
+    """Editing the last message adds none. Nor does typing in a chat so long that its
+    oldest message is no longer loaded."""
+    chat = TunedChat()
+    chat.types("fix the build")
+    chat.says("consequential", "own_idea")
+    with playing(chat):
+        await chat.tell()
+        chat.messages = chat.messages[still_there]
+        chat.types(next_message)
+        chat.says("consequential", "explicit")
+        told = await chat.tell(tool_call_id="call-2")
+
+    assert told["message"] == "ran"
 
 
 async def test_once_the_person_wants_it_the_same_call_runs_without_a_card():

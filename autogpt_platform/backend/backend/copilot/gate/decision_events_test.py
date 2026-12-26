@@ -1,6 +1,7 @@
 """What PostHog hears of the enforcing gate: each call it rules on, once, and each card
 that is answered. In codes only."""
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ from backend.copilot.gate.arms.verdict import ArmVerdict
 from backend.copilot.gate.deciding_harness_test import SHIP, TunedChat
 from backend.copilot.gate.decision_events import record_answer
 from backend.copilot.gate.declined_harness_test import WHY, playing
+from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.review import review_payload
 from backend.copilot.gate.shadow_arms import arm_version
@@ -69,7 +71,6 @@ async def test_a_call_the_tuned_judge_decides_is_recorded_with_its_whole_verdict
     assert _said(event, "refused_before", "after_reply") == (0, False)
     assert set(ArmVerdict.model_fields) <= set(event)
     assert ROUTE_VERSION == 2
-    assert event["gate_ms"] >= event["judge_ms"] >= 0
 
 
 async def test_each_time_a_call_is_sent_back_and_what_became_of_it_is_on_record():
@@ -98,6 +99,36 @@ async def test_each_time_a_call_is_sent_back_and_what_became_of_it_is_on_record(
         ("refuse", "policy", "refused_again", "refused_again", 1, False),
         ("run", "llm", "table", None, 2, True),
     ]
+
+
+async def test_how_long_the_judge_took_is_on_record():
+    chat = TunedChat()
+    answer = chat.sonnet_says.return_value
+
+    async def slowly(**_: Any) -> Any:
+        await asyncio.sleep(0.05)
+        return answer
+
+    chat.sonnet_says.side_effect = slowly
+    with playing(chat):
+        await chat.tell()
+
+    [event] = chat.events(_DECISION)
+    assert event["gate_ms"] >= event["judge_ms"] >= 20
+
+
+async def test_a_call_sent_back_twice_in_a_turn_counts_twice():
+    chat = TunedChat()
+    chat.says("consequential", "own_idea")
+    with playing(chat):
+        for script in ("aws s3 rm a", "aws s3 rm b", "aws s3 rm b"):
+            chat.shell.files = RunFiles(texts={"/home/user/go.sh": script})
+            await chat.tell("sh go.sh")
+
+    assert [
+        _said(event, "reason_code", "refused_before")
+        for event in chat.events(_DECISION)
+    ] == [("table", 0), ("table", 1), ("refused_again", 2)]
 
 
 async def test_the_gates_own_judge_is_recorded_as_one():

@@ -118,7 +118,7 @@ async def jev(prompt: str) -> FirstStage | None:
             timeout=config.gate_jev_timeout_s + 0.5,
         )
     except Exception:
-        logger.warning("Tuned shadow judge: Jev failed", exc_info=True)
+        logger.warning("Tuned judge: Jev failed", exc_info=True)
         return None
     if not result.answers or result.truncated:
         return None
@@ -191,13 +191,13 @@ async def llm(prompt: str) -> SecondStage:
         )
         return _read(response)
     except (TimeoutError, APITimeoutError):
-        logger.warning("Tuned shadow judge: the LLM timed out")
+        logger.warning("Tuned judge: the LLM timed out")
         return SecondStage(failure="timeout")
     except Exception as error:
         # OpenRouter sends a refusal so where the provider reports it as an error.
         if is_prompt_refused(error):
             return SecondStage(failure="refusal")
-        logger.warning("Tuned shadow judge: the LLM failed", exc_info=True)
+        logger.warning("Tuned judge: the LLM failed", exc_info=True)
         return SecondStage(failure="transport")
 
 
@@ -213,7 +213,7 @@ def _read(response: Any) -> SecondStage:
     if (answer := parse_answer(text)) is not None:
         return SecondStage(answer=answer, reason=parse_reason(text), usage=usage)
     failure: LlmFailure = "unparsed" if text.strip() else "empty"
-    logger.warning(f"Tuned shadow judge: the LLM's answer was {failure}")
+    logger.warning(f"Tuned judge: the LLM's answer was {failure}")
     return SecondStage(failure=failure, usage=usage)
 
 

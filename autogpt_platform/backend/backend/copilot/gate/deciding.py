@@ -14,20 +14,26 @@ judged again, by their words too. If it still would not pass, a card asks them.
 import asyncio
 import logging
 import time
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 from backend.copilot.context import get_current_sandbox, is_local_pc_executor
+from backend.copilot.model import ChatSession
 from backend.copilot.stopped_call import Stopped
 from backend.util.feature_flag import Flag, get_flag_variant
 
 from . import refused
+from .arms.call import judged_call
 from .arms.prompt import ArmCall
 from .arms.tuned import Judged, judged
 from .arms.verdict import ArmVerdict
 from .check_words import Asks, card_words, held_reason, stopped_reason
 from .classifier import Judgement
 from .executed_files import RunFiles
+from .judged_input import judged_args, typed_messages
+from .policy import Effect
 from .refused import Refusal
+from .shadow_copy import rows_before
+from .subject import Subject
 from .tuned_answer import TunedAnswer
 
 logger = logging.getLogger(__name__)
@@ -73,17 +79,41 @@ async def _is_served_the_tuned(user_id: str) -> bool:
 
 
 async def tuned_judgement(
+    tool_name: str,
+    args: dict[str, Any],
+    session: ChatSession,
+    subject: Subject | None,
+    effect: Effect,
+    context_of: Callable[[], Awaitable[RunFiles | None]] | None,
+    tool_call_id: str,
+    review_id: str,
+) -> Judgement:
+    """The tuned judge's, on what ``shadow_arms`` shows it of the same call.
+    ``review_id`` names the call."""
+    files = await context_of() if context_of is not None else None
+    call = judged_call(
+        tool_name=tool_name,
+        args=judged_args(args, files),
+        user_messages=typed_messages(session),
+        rows=rows_before(session.messages, tool_name, tool_call_id),
+        subject=subject,
+        effect=effect,
+        files=files,
+    )
+    return await _answer(session.session_id, review_id, call, files)
+
+
+async def _answer(
     session_id: str, review_id: str, call: ArmCall, files: RunFiles | None
 ) -> Judgement:
-    """``review_id`` names the call; ``files`` are the ones it runs, for a card."""
-    typed = len(call.user_messages)
+    typed, made = refused.digest(call.user_messages), refused.digest(call.args)
     before = await refused.earlier(session_id, review_id)
-    if before is not None and before.typed == typed:
+    if before is not None and (before.typed, before.call) == (typed, made):
         return await _refused_again(session_id, review_id, before)
     deadline_s = _pace.deadline_s()
     answer = await _in_time(call, deadline_s)
     verdict = answer.verdict
-    after_reply = before is not None and typed > before.typed
+    after_reply = before is not None and before.typed != typed
     known = TunedAnswer(
         verdict=verdict,
         deadline_s=deadline_s,
@@ -95,7 +125,8 @@ async def tuned_judgement(
     stopped = _why_stopped(verdict)
     if stopped is not None and not after_reply:
         times = known.refused_before + 1
-        await refused.remember(session_id, review_id, Refusal(typed=typed, times=times))
+        refusal = Refusal(typed=typed, call=made, times=times)
+        await refused.remember(session_id, review_id, refusal)
         return _judgement(
             known.model_copy(update={"stopped": stopped}), stopped_reason(stopped)
         )
@@ -107,7 +138,7 @@ async def tuned_judgement(
 
 
 async def _refused_again(session_id: str, review_id: str, before: Refusal) -> Judgement:
-    """The same call in the same turn: nothing that it was judged by has changed."""
+    """The same call, on the same files, with nothing typed since."""
     again = before.model_copy(update={"times": before.times + 1})
     await refused.remember(session_id, review_id, again)
     answer = TunedAnswer(stopped="refused_again", refused_before=before.times)
