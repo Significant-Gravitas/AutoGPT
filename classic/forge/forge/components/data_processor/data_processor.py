@@ -160,8 +160,9 @@ class DataProcessorComponent(
             The value at the path
         """
         result = data
+        path = re.sub(r"^\$(?=[.\[]|$)", "", path)  # stands for the whole document
         # "users[0].name" consists of "users", "[0]" and "name"
-        for segment in re.findall(r"\[-?\d+\]|[^.\[\]]+", path.removeprefix("$")):
+        for segment in re.findall(r"\[-?\d+\]|[^.\[\]]+", path):
             key = segment.strip("[]")
             try:
                 if isinstance(result, dict):

@@ -12,7 +12,7 @@ cd classic
 poetry install
 
 # Configure
-cp .env.example .env
+cp forge/.env.example .env
 # Edit .env with your OPENAI_API_KEY
 
 # Run

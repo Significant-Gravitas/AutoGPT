@@ -21,15 +21,18 @@ def data() -> DataProcessorComponent:
         ("users.1.name", "Bob"),
         ("$.users[-1].name", "Bob"),
         ("first-name", "Eve"),
+        ("$schema", "https://example.com"),
         ("matrix[1][0]", 3),
         ("7", "seven"),
         ("", None),
+        ("$", None),
     ],
 )
 def test_query_json(data: DataProcessorComponent, path: str, expected: object):
     document = {
         "users": [{"name": "Ann"}, {"name": "Bob"}],
         "first-name": "Eve",
+        "$schema": "https://example.com",
         "matrix": [[1, 2], [3, 4]],
         "7": "seven",
     }

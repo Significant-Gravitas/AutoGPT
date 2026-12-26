@@ -75,7 +75,10 @@ def test_repositories_outside_of_the_workspace_are_left_alone(
         with pytest.raises(CommandExecutionError, match="not in a git repository"):
             git_ops_component.git_status(path)
 
-    # Unless that is what the workspace was opened for, like a folder of a project
+    # Unless the user has allowed paths outside of the workspace, and it is one
+    assert "No commits yet" in git_ops_component.git_status(str(around.working_dir))
+
+    # Or that is what the workspace was opened for, like a folder of a project
     git_ops_component = GitOperationsComponent(storage, search_parents=True)
     assert "No commits yet" in git_ops_component.git_status()
 

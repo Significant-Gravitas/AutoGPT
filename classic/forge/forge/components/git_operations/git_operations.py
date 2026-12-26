@@ -75,14 +75,16 @@ class GitOperationsComponent(
         Raises:
             CommandExecutionError: If the path is not in a git repository
         """
-        path = self.workspace.get_path(repo_path or ".")
+        path = self.workspace.get_path(repo_path or ".").resolve()
         try:
             repo = Repo(path, search_parent_directories=True)
         except (InvalidGitRepositoryError, NoSuchPathError):
             repo = None
-        if not repo or not (
-            self.search_parents
-            or Path(repo.working_dir).is_relative_to(self.workspace.root.resolve())
+        root = self.workspace.root.resolve()
+        if not repo or (
+            not self.search_parents
+            and path.is_relative_to(root)
+            and not Path(repo.working_dir).is_relative_to(root)
         ):
             raise CommandExecutionError(f"'{path}' is not in a git repository")
         return repo

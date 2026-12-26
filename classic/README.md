@@ -56,7 +56,7 @@ Configuration uses a layered system:
 Copy the example environment file and add your API keys:
 
 ```bash
-cp .env.example .env
+cp original_autogpt/.env.template .env
 ```
 
 Key environment variables:
