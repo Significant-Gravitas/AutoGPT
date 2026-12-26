@@ -1981,6 +1981,9 @@ async def extend_saved_session(
     The read, *extend* and the save hold the chat's lock together: *extend*
     sees every save made before it, and none made meanwhile is lost from the
     cache. Without the lock nothing is saved: that could put old data back.
+    The chat is read from the database, not the cache: a cached copy can
+    predate the last save, and saving it would write its old usage totals
+    and run records back over the committed ones.
 
     Returns False only when the lock was not had, so *extend* never ran.
     """
@@ -1988,7 +1991,7 @@ async def extend_saved_session(
         if not lock_acquired:
             logger.warning(f"Session {session_id} not extended: no lock")
             return False
-        session = await get_chat_session(session_id)
+        session = await _get_session_from_db(session_id)
         if session is None:
             return True
         saved = len(session.messages)

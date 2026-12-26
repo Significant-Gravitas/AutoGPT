@@ -142,6 +142,49 @@ async def test_final_save_refreshes_after_rows_commit_even_if_cache_fails(
     invalidate.assert_awaited_once_with(session.session_id)
 
 
+@pytest.mark.asyncio
+async def test_extend_saved_session_reads_the_database_not_the_cache(
+    mocker: MockerFixture,
+) -> None:
+    @asynccontextmanager
+    async def acquired_lock(_session_id: str):
+        yield True
+
+    stale = ChatSession.new(user_id="user-1", dry_run=False)
+    saved = stale.model_copy(deep=True)
+    saved.successful_agent_runs = {"graph-1": 1}
+    seen: list[ChatSession] = []
+
+    async def extend(session: ChatSession) -> None:
+        seen.append(session)
+        session.messages.append(ChatMessage(role="assistant", content="stopped"))
+
+    db = mocker.MagicMock(get_next_sequence=mocker.AsyncMock(return_value=0))
+    mocker.patch.object(chat_model, "chat_db", return_value=db)
+    mocker.patch.object(chat_model, "_get_session_lock", new=acquired_lock)
+    from_cache = mocker.patch.object(
+        chat_model,
+        "_get_session_from_cache",
+        new=mocker.AsyncMock(return_value=stale),
+    )
+    mocker.patch.object(
+        chat_model, "_get_session_from_db", new=mocker.AsyncMock(return_value=saved)
+    )
+    save = mocker.patch.object(
+        chat_model, "_save_session_to_db", new=mocker.AsyncMock()
+    )
+    mocker.patch.object(chat_model, "cache_chat_session", new=mocker.AsyncMock())
+
+    assert await chat_model.extend_saved_session(stale.session_id, extend)
+
+    # A copy cached before the engine's last save must not be written back.
+    from_cache.assert_not_awaited()
+    assert seen == [saved]
+    save.assert_awaited_once()
+    assert save.await_args is not None
+    assert save.await_args.args[0] is saved
+
+
 def test_legacy_session_metadata_defaults_to_cloud_execution() -> None:
     metadata = ChatSessionMetadata.model_validate({"dry_run": False})
     assert metadata.execution_target.kind == "cloud"
