@@ -2,7 +2,6 @@
 The application entry point. Can be invoked by a CLI or any other front end application.
 """
 
-import enum
 import logging
 import math
 import os
@@ -15,13 +14,12 @@ from typing import TYPE_CHECKING, Optional
 
 from autogpt.agent_factory.configurators import configure_agent_with_state, create_agent
 from autogpt.agents.agent_manager import AgentManager
-from autogpt.agents.prompt_strategies.one_shot import AssistantThoughts
 from autogpt.app.config import (
     AppConfig,
     ConfigBuilder,
     assert_config_has_required_llm_api_keys,
 )
-from colorama import Fore, Style
+from colorama import Fore
 
 from forge.agent_protocol.database import AgentDB
 from forge.components.action_history import EpisodicActionHistory
@@ -36,11 +34,7 @@ from forge.file_storage import FileStorageBackendName, get_storage
 from forge.llm.providers import MultiProvider
 from forge.logging.config import configure_logging
 from forge.logging.utils import print_attribute
-from forge.models.action import (
-    ActionInterruptedByHuman,
-    ActionProposal,
-    ActionSuccessResult,
-)
+from forge.models.action import ActionInterruptedByHuman, ActionSuccessResult
 from forge.models.utils import ModelWithSummary
 from forge.permissions import ApprovalScope, CommandPermissionManager
 from forge.utils.const import FINISH_COMMAND
@@ -620,14 +614,6 @@ def _get_cycle_budget(continuous_mode: bool, continuous_limit: int) -> int | flo
     return math.inf
 
 
-class UserFeedback(str, enum.Enum):
-    """Enum for user feedback."""
-
-    AUTHORIZE = "GENERATE NEXT COMMAND JSON"
-    EXIT = "EXIT"
-    TEXT = "TEXT"
-
-
 async def run_interaction_loop(
     agent: "Agent",
     ui_provider: Optional["UIProvider"] = None,
@@ -713,15 +699,15 @@ async def run_interaction_loop(
                 try:
                     action_proposal = await agent.propose_action()
                 except InvalidAgentResponseError as e:
-                    logger.warning(f"The agent's thoughts could not be parsed: {e}")
+                    logger.warning(f"The model gave no usable reply: {e}")
                     consecutive_failures += 1
                     if consecutive_failures >= 3:
                         logger.error(
-                            "The agent failed to output valid thoughts"
+                            "The model gave no usable reply"
                             f" {consecutive_failures} times in a row. Terminating..."
                         )
                         raise AgentTerminated(
-                            "The agent failed to output valid thoughts"
+                            "The model gave no usable reply"
                             f" {consecutive_failures} times in a row."
                         )
                     continue
@@ -734,9 +720,13 @@ async def run_interaction_loop(
         # Update User #
         ###############
         # Display the assistant's thoughts and the next command via UI provider
+        thoughts = action_proposal.thoughts
+        if isinstance(thoughts, ModelWithSummary) and not thoughts.summary():
+            # Some models only give a summary of what they thought before the reply
+            thoughts = action_proposal.explanation
         await ui_provider.display_thoughts(
             ai_name=ai_profile.ai_name,
-            thoughts=action_proposal.thoughts,
+            thoughts=thoughts,
             speak_mode=app_config.tts_config.speak_mode,
         )
 
@@ -827,142 +817,3 @@ async def run_interaction_loop(
                 if error.status == "error"
             )
             await ui_provider.display_result(error_msg, is_error=True)
-
-
-def update_user(
-    ai_profile: AIProfile,
-    action_proposal: "ActionProposal",
-    speak_mode: bool = False,
-) -> None:
-    """Prints the assistant's thoughts and the next command to the user.
-
-    Args:
-        config: The program's configuration.
-        ai_profile: The AI's personality/profile
-        command_name: The name of the command to execute.
-        command_args: The arguments for the command.
-        assistant_reply_dict: The assistant's reply.
-    """
-    logger = logging.getLogger(__name__)
-
-    print_assistant_thoughts(
-        ai_name=ai_profile.ai_name,
-        thoughts=action_proposal.thoughts,
-        speak_mode=speak_mode,
-    )
-
-    # First log new-line so user can differentiate sections better in console
-    print()
-    safe_tool_name = remove_ansi_escape(action_proposal.use_tool.name)
-    logger.info(
-        f"COMMAND = {Fore.CYAN}{safe_tool_name}{Style.RESET_ALL}  "
-        f"ARGUMENTS = {Fore.CYAN}{action_proposal.use_tool.arguments}{Style.RESET_ALL}",
-        extra={
-            "title": "NEXT ACTION:",
-            "title_color": Fore.CYAN,
-            "preserve_color": True,
-        },
-    )
-
-
-async def get_user_feedback(
-    config: AppConfig,
-    ai_profile: AIProfile,
-) -> tuple[UserFeedback, str, int | None]:
-    """Gets the user's feedback on the assistant's reply.
-
-    Args:
-        config: The program's configuration.
-        ai_profile: The AI's configuration.
-
-    Returns:
-        A tuple of the user's feedback, the user's input, and the number of
-        cycles remaining if the user has initiated a continuous cycle.
-    """
-    logger = logging.getLogger(__name__)
-
-    # ### GET USER AUTHORIZATION TO EXECUTE COMMAND ###
-    # Get key press: Prompt the user to press enter to continue or escape
-    # to exit
-    logger.info(
-        f"Enter '{config.authorise_key}' to authorise command, "
-        f"'{config.authorise_key} -N' to run N continuous commands, "
-        f"'{config.exit_key}' to exit program, or enter feedback for "
-        f"{ai_profile.ai_name}..."
-    )
-
-    user_feedback = None
-    user_input = ""
-    new_cycles_remaining = None
-
-    while user_feedback is None:
-        # Get input from user
-        console_input = clean_input(Fore.MAGENTA + "Input:" + Style.RESET_ALL)
-
-        # Parse user input
-        if console_input.lower().strip() == config.authorise_key:
-            user_feedback = UserFeedback.AUTHORIZE
-        elif console_input.lower().strip() == "":
-            logger.warning("Invalid input format.")
-        elif console_input.lower().startswith(f"{config.authorise_key} -"):
-            try:
-                user_feedback = UserFeedback.AUTHORIZE
-                new_cycles_remaining = abs(int(console_input.split(" ")[1]))
-            except ValueError:
-                logger.warning(
-                    f"Invalid input format. "
-                    f"Please enter '{config.authorise_key} -N'"
-                    " where N is the number of continuous tasks."
-                )
-        elif console_input.lower() in [config.exit_key, "exit"]:
-            user_feedback = UserFeedback.EXIT
-        else:
-            user_feedback = UserFeedback.TEXT
-            user_input = console_input
-
-    return user_feedback, user_input, new_cycles_remaining
-
-
-def print_assistant_thoughts(
-    ai_name: str,
-    thoughts: str | ModelWithSummary | AssistantThoughts,
-    speak_mode: bool = False,
-) -> None:
-    logger = logging.getLogger(__name__)
-
-    thoughts_text = remove_ansi_escape(
-        thoughts.reasoning
-        if isinstance(thoughts, AssistantThoughts)
-        else thoughts.summary() if isinstance(thoughts, ModelWithSummary) else thoughts
-    )
-    print_attribute(
-        f"{ai_name.upper()} THOUGHTS", thoughts_text, title_color=Fore.YELLOW
-    )
-
-    if isinstance(thoughts, AssistantThoughts):
-        if assistant_thoughts_plan := remove_ansi_escape(
-            "\n".join(f"- {p}" for p in thoughts.plan)
-        ):
-            print_attribute("PLAN", "", title_color=Fore.YELLOW)
-            # If it's a list, join it into a string
-            if isinstance(assistant_thoughts_plan, list):
-                assistant_thoughts_plan = "\n".join(assistant_thoughts_plan)
-            elif isinstance(assistant_thoughts_plan, dict):
-                assistant_thoughts_plan = str(assistant_thoughts_plan)
-
-            # Split the input_string using the newline character and dashes
-            lines = assistant_thoughts_plan.split("\n")
-            for line in lines:
-                line = line.lstrip("- ")
-                logger.info(
-                    line.strip(), extra={"title": "- ", "title_color": Fore.GREEN}
-                )
-        print_attribute(
-            "CRITICISM",
-            remove_ansi_escape(thoughts.self_criticism),
-            title_color=Fore.YELLOW,
-        )
-
-
-def remove_ansi_escape(s: str) -> str:
-    return s.replace("\x1b", "")

@@ -33,13 +33,13 @@ from forge.llm.providers.schema import (
 )
 from forge.models.action import ActionProposal, ActionResult
 from forge.models.config import UserConfigurable
-from forge.models.json_schema import JSONSchema
 from forge.models.utils import ModelWithSummary
 
 from .base import (
     BaseMultiStepPromptStrategy,
     BasePromptStrategyConfiguration,
-    get_called_tools,
+    get_response_format,
+    read_reply,
 )
 
 
@@ -102,7 +102,7 @@ class LATSThoughts(ModelWithSummary):
     )
 
     def summary(self) -> str:
-        return self.selected_action
+        return self.selected_action or self.reasoning
 
 
 class LATSActionProposal(ActionProposal):
@@ -190,9 +190,6 @@ class LATSPromptStrategy(BaseMultiStepPromptStrategy):
     ):
         super().__init__(configuration, logger)
         self.config: LATSPromptConfiguration = configuration
-        self.response_schema = JSONSchema.from_dict(
-            LATSActionProposal.model_json_schema()
-        )
 
         # LATS state
         self.root: Optional[LATSNode] = None
@@ -225,8 +222,11 @@ class LATSPromptStrategy(BaseMultiStepPromptStrategy):
             )
             self.current_node = self.root
 
+        response_format, response_prefill = get_response_format(
+            LATSActionProposal, self.config.asks_for_thoughts
+        )
         system_prompt = self._build_system_prompt(
-            ai_profile, ai_directives, commands, include_os_info
+            ai_profile, ai_directives, commands, include_os_info, response_format
         )
 
         # Add LATS-specific context
@@ -240,7 +240,7 @@ class LATSPromptStrategy(BaseMultiStepPromptStrategy):
                 ChatMessage.user(lats_context),
                 ChatMessage.user(self._get_phase_instruction()),
             ],
-            prefill_response='{\n    "thoughts":',
+            prefill_response=response_prefill if self.config.use_prefill else "",
             functions=commands,
         )
 
@@ -250,6 +250,7 @@ class LATSPromptStrategy(BaseMultiStepPromptStrategy):
         ai_directives: AIDirectives,
         commands: list[CompletionModelFunction],
         include_os_info: bool,
+        response_format: str,
     ) -> str:
         """Build the system prompt."""
         intro = self.generate_intro_prompt(ai_profile)
@@ -279,9 +280,12 @@ class LATSPromptStrategy(BaseMultiStepPromptStrategy):
             "- Prefer execute_python_code for importing and running modules\n"
         )
 
-        response_format = self._build_response_format()
-
-        parts = intro + [body, lats_intro, coding_guidance, response_format]
+        parts = intro + [
+            body,
+            lats_intro,
+            coding_guidance,
+            f"## Response Format\n{response_format}",
+        ]
         if include_os_info:
             parts.extend(self.generate_os_info())
 
@@ -315,8 +319,7 @@ class LATSPromptStrategy(BaseMultiStepPromptStrategy):
         if self.phase == LATSPhase.SELECTION:
             return (
                 "Select the next action to execute. Consider the search tree "
-                "state and choose the most promising action based on UCT scores "
-                "and your reasoning. "
+                "state and choose the most promising action. "
                 "For coding tasks, prioritize: "
                 "1) Running tests (pytest) to see current state, "
                 "2) Writing/fixing code to make tests pass, "
@@ -338,19 +341,7 @@ class LATSPromptStrategy(BaseMultiStepPromptStrategy):
                 "Score 1.0 for all tests passing, scale down based on failures."
             )
         else:
-            return "Execute the selected action."
-
-    def _build_response_format(self) -> str:
-        """Build response format instruction."""
-        response_schema = self.response_schema.model_copy(deep=True)
-        if response_schema.properties and "use_tool" in response_schema.properties:
-            del response_schema.properties["use_tool"]
-
-        return (
-            "## Response Format\n"
-            "Respond with a JSON object containing your thoughts and invoke a tool.\n"
-            f"{response_schema.to_typescript_object_interface('LATSResponse')}"
-        )
+            return "Execute the most promising action. If the task is complete, finish."
 
     async def expand_with_sub_agents(self, task: str, state: str) -> list[dict]:
         """Use sub-agents to generate candidate actions."""
@@ -464,11 +455,9 @@ class LATSPromptStrategy(BaseMultiStepPromptStrategy):
         """Parse the LLM response into a LATS action proposal."""
         self.logger.debug(f"LLM response content:\n{response.content[:500]}")
 
-        assistant_reply_dict = self.read_reply(response, LATSThoughts)
-
-        assistant_reply_dict.update(get_called_tools(response))
-
-        parsed_response = LATSActionProposal.model_validate(assistant_reply_dict)
+        parsed_response = LATSActionProposal.model_validate(
+            read_reply(response, LATSThoughts)
+        )
         parsed_response.raw_message = response.model_copy()
 
         # Update LATS state based on response

@@ -1,6 +1,6 @@
 import contextlib
 from pathlib import Path
-from typing import get_args
+from typing import Any, Callable, Optional, get_args
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -10,15 +10,13 @@ from autogpt.agents.prompt_strategies.reflexion import (
     ReflexionPhase,
     ReflexionPromptStrategy,
 )
-from autogpt.agents.prompt_strategies.rewoo import ReWOOPlan
-from autogpt.agents.prompt_strategies.tree_of_thoughts import (
-    ToTPhase,
-    TreeOfThoughtsPromptStrategy,
-)
+from autogpt.agents.prompt_strategies.rewoo import ReWOOPlan, ReWOOPromptStrategy
+from autogpt.agents.prompt_strategies.tree_of_thoughts import Approach
 from autogpt.app.config import PromptStrategyName
 from autogpt.app.main import _ask_for_follow_up, run_interaction_loop
 
 from forge.config.workspace_settings import AgentPermissions, WorkspaceSettings
+from forge.llm.providers.anthropic import AnthropicModelName
 from forge.llm.providers.multi import CHAT_MODELS
 from forge.llm.providers.schema import (
     AssistantChatMessage,
@@ -57,6 +55,8 @@ def agent_using(
     strategy: str, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> Agent:
     monkeypatch.setenv("PROMPT_STRATEGY", strategy)
+    # To count tokens for Claude models. These tests don't send any requests.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     return request.getfixturevalue("agent")
 
 
@@ -104,15 +104,26 @@ async def give_default_permissions(agent: Agent, tmp_path: Path) -> None:
 
 
 def script_replies(
-    agent: Agent, monkeypatch: pytest.MonkeyPatch, *replies: AssistantChatMessage
+    agent: Agent,
+    monkeypatch: pytest.MonkeyPatch,
+    *replies: AssistantChatMessage
+    | Callable[[list[ChatMessage]], AssistantChatMessage],
+    settings: Optional[list[dict[str, Any]]] = None,
 ) -> list[list[ChatMessage]]:
-    """Let the agent's model give these replies. Returns the prompts it gets."""
+    """Let the agent's model give these replies, which can depend on the prompt.
+
+    Returns the prompts it gets. Their settings are added to `settings`.
+    """
     remaining = list(replies)
     prompts: list[list[ChatMessage]] = []
 
-    async def reply(prompt, model_name, completion_parser, **_):
+    async def reply(prompt, model_name, completion_parser, **kwargs):
         prompts.append(prompt)
+        if settings is not None:
+            settings.append(kwargs)
         message = remaining.pop(0)
+        if not isinstance(message, AssistantChatMessage):
+            message = message(prompt)
         return ChatModelResponse(
             response=message,
             parsed_result=completion_parser(message),
@@ -135,6 +146,7 @@ def test_a_tool_call_without_text_is_accepted(
         tool_call_without_text("read_file", filename="source.txt")
     )
 
+    assert proposal
     assert proposal.use_tool.name == "read_file"
     assert proposal.use_tool.arguments == {"filename": "source.txt"}
 
@@ -212,6 +224,31 @@ async def test_no_command_of_a_reply_runs_if_the_user_wants_something_else(
     feedback = "Command not executed. User provided feedback: "
     feedback += "Write in English\nLeave b.txt alone"
     assert tool_results(prompts[-1]) == [(feedback, True)] * 3
+
+
+async def test_a_comment_of_the_user_survives_an_unusable_reply(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await give_default_permissions(agent, tmp_path)
+    agent.event_history.append_user_feedback("Write in English")
+    prompts = script_replies(
+        agent,
+        monkeypatch,
+        AssistantChatMessage(content=""),
+        tool_calls(call("read_file", filename="source.txt")),
+        tool_calls(call("finish", reason="done")),
+    )
+
+    with pytest.raises(InvalidAgentResponseError):
+        await agent.propose_action()
+    await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    has_comment = [
+        any("Write in English" in message.content for message in prompt)
+        for prompt in prompts
+    ]
+    assert has_comment == [True, True, False]
 
 
 async def test_a_reply_can_finish_along_with_other_commands(
@@ -440,26 +477,6 @@ def test_reflexion_stores_no_lesson_from_a_reply_without_text(
 
     assert strategy.memory.reflections == []
     assert strategy.current_phase == ReflexionPhase.PROPOSING
-
-
-def test_tree_of_thoughts_ignores_replies_without_text(
-    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
-) -> None:
-    strategy = agent_using("tree_of_thoughts", monkeypatch, request).prompt_strategy
-    assert isinstance(strategy, TreeOfThoughtsPromptStrategy)
-    reply = tool_call_without_text("read_file", filename="source.txt")
-    reply.content = """{"thoughts": {"reasoning": "", "evaluation": ""},
-        "candidates": [{"thought": "Read the source file"}]}"""
-    strategy.parse_response_content(reply)
-    assert strategy.tree
-    tree = strategy.tree.summary()
-
-    strategy.parse_response_content(tool_call_without_text("finish", reason="done"))
-    with pytest.raises(InvalidAgentResponseError):
-        strategy.parse_response_content(AssistantChatMessage(content=""))
-
-    assert strategy.tree.summary() == tree
-    assert strategy.current_phase == ToTPhase.GENERATING
 
 
 async def test_rewoo_leaves_its_plan_when_a_step_is_denied(
@@ -872,3 +889,268 @@ async def test_plan_execute_stays_on_a_step_until_it_succeeds(
             await agent.execute(proposal)
 
     assert current_steps == [0, 0, 0, 0, 1]
+
+
+@every_strategy
+@pytest.mark.parametrize(
+    "text, explanation",
+    [
+        ("I'll read the file.", "I'll read the file."),
+        ("It has {braces} in it.", "It has {braces} in it."),
+        ('{"thoughts": "Reading it"}', "Reading it"),
+        ('{"thoughts": {"reasoning": "Reading it", "plan": "Copy it"}}', "Reading it"),
+        ('Sure!\n```json\n{"reasoning": "Reading it"}\n```', "Reading it"),
+        # Not what these fields can have
+        ('{"reasoning": "Reading it", "plan": 1, "confidence": "high"}', "Reading it"),
+        ('{"reasoning": null, "observations": "", "confidence": 90}', ""),
+    ],
+)
+def test_an_action_does_not_need_complete_json(
+    strategy: str,
+    text: str,
+    explanation: str,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    agent = agent_using(strategy, monkeypatch, request)
+    reply = tool_call_without_text("read_file", filename="source.txt")
+    reply.content = text
+
+    proposal = agent.prompt_strategy.parse_response_content(reply)
+
+    assert proposal
+    assert proposal.use_tool.name == "read_file"
+    assert proposal.explanation == explanation
+
+
+@every_strategy
+async def test_the_history_is_compressed_unless_a_plan_needs_no_prompt(
+    strategy: str,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+) -> None:
+    agent = agent_using(strategy, monkeypatch, request)
+    await give_default_permissions(agent, tmp_path)
+    compress = AsyncMock()
+    monkeypatch.setattr(agent.history, "prepare_messages", compress)
+    plan = AssistantChatMessage(
+        content=f"{PLAN_EXECUTE_PLAN}\n\n1. [8] Copy it\n\n{REWOO_PLAN}"
+    )
+    read = tool_call_without_text("read_file", filename="source.txt")
+    asks_for_plan = strategy in ("rewoo", "plan_execute", "tree_of_thoughts")
+    script_replies(agent, monkeypatch, *([plan] if asks_for_plan else []), *[read] * 2)
+
+    for _ in range(2):
+        await agent.execute(await agent.propose_action())
+
+    assert compress.await_count == (1 if strategy == "rewoo" else 2)
+
+
+async def test_rewoo_can_write_code(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    agent = agent_using("rewoo", monkeypatch, request)
+    await give_default_permissions(agent, tmp_path)
+    plan = r"""Plan: Write a function (it's short).
+#E1 = write_file(filename="hi.py", contents="def hi(name=\"you\"):\n    print(name)\n")
+Plan: Read it.
+#E2 = read_file(filename="hi.py")"""
+    script_replies(agent, monkeypatch, AssistantChatMessage(content=plan))
+
+    results = [await agent.execute(await agent.propose_action()) for _ in range(2)]
+
+    code = 'def hi(name="you"):\n    print(name)\n'
+    assert agent.file_manager.workspace.read_file("hi.py") == code
+    assert results[1] == ActionSuccessResult(outputs=code)
+
+
+async def test_feedback_on_a_planned_step_reaches_the_model_after_the_plan(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    agent = agent_using("rewoo", monkeypatch, request)
+    await give_default_permissions(agent, tmp_path)
+    assert agent.permission_manager
+    agent.permission_manager.prompt_fn = lambda *_: (ApprovalScope.ONCE, "Tidy up")
+    plan = """Plan: Copy it.
+#E1 = copy_file(source="source.txt", destination="copy.txt")
+Plan: Read it.
+#E2 = read_file(filename="copy.txt")"""
+    done = tool_call_without_text("finish", reason="done")
+    prompts = script_replies(
+        agent, monkeypatch, AssistantChatMessage(content=plan), done
+    )
+
+    for _ in range(2):
+        await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    assert "Tidy up" in "\n".join(message.content for message in prompts[-1])
+
+
+async def test_rewoo_gives_every_planned_call_its_own_id(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    """APIs reject prompts with the same ID twice. Those can have plans of two tasks."""
+    agent = agent_using("rewoo", monkeypatch, request)
+    assert isinstance(agent.prompt_strategy, ReWOOPromptStrategy)
+    await give_default_permissions(agent, tmp_path)
+    script_replies(agent, monkeypatch, *[AssistantChatMessage(content=REWOO_PLAN)] * 2)
+
+    ids = set()
+    for _ in range(2):
+        proposal = await agent.propose_action()
+        ids.update(tool_call.id for tool_call in proposal.raw_message.tool_calls or [])
+        await agent.execute(proposal)
+        agent.prompt_strategy.reset()
+
+    assert len(ids) == 2
+
+
+async def test_plan_execute_gets_its_plan_in_a_reply_of_its_own(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    agent = agent_using("plan_execute", monkeypatch, request)
+    await give_default_permissions(agent, tmp_path)
+    plan = """There are 2 steps. The first one is simple.
+
+1. **Read `source.txt`** to get its content – Command: `read_file`
+   - Depends on: nothing
+2. Write the target (needs step 1)
+   - **Command:** `write_file`
+
+That's all."""
+    read = tool_call_without_text("read_file", filename="source.txt")
+    prompts = script_replies(
+        agent, monkeypatch, AssistantChatMessage(content=plan), read, read
+    )
+
+    proposal = await agent.propose_action()
+    await agent.execute(proposal)
+    await agent.propose_action()
+
+    assert proposal.use_tool.name == "read_file"
+    planning, first_step, second_step = (prompt[-1].content for prompt in prompts)
+    assert "Reply with only the plan" in planning
+    assert "Current Step: Read `source.txt`** to get its content\n" in first_step
+    assert "Current Step: Write the target (needs step 1)\n" in second_step
+
+
+def test_plan_execute_asks_again_if_there_is_no_plan(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> None:
+    strategy = agent_using("plan_execute", monkeypatch, request).prompt_strategy
+
+    with pytest.raises(InvalidAgentResponseError, match="numbered list"):
+        strategy.parse_response_content(AssistantChatMessage(content="Easy!"))
+
+
+async def test_reflexion_learns_from_failures_in_words(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    agent = agent_using("reflexion", monkeypatch, request)
+    agent.config.smart_llm = AnthropicModelName.CLAUDE5_6_SONNET_v1
+    await give_default_permissions(agent, tmp_path)
+    prompts = script_replies(
+        agent,
+        monkeypatch,
+        tool_call_without_text("read_file", filename="missing.txt"),
+        AssistantChatMessage(content="List the files before reading one."),
+        tool_call_without_text("read_file", filename="source.txt"),
+        tool_call_without_text("finish", reason="done"),
+    )
+
+    for _ in range(2):
+        await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    # Only the failure takes a reply of its own
+    _, reflection, *actions = (prompt[-1].content for prompt in prompts)
+    assert "Reply with only the lesson" in reflection
+    assert 'Action: read_file({"filename": "missing.txt"})' in reflection
+    assert len(actions) == 2
+    for prompt in actions:
+        assert "List the files before reading one." in prompt
+
+
+async def test_reflexion_learns_along_with_the_next_action_in_json(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    agent = agent_using("reflexion", monkeypatch, request)
+    await give_default_permissions(agent, tmp_path)
+    second = tool_call_without_text("read_file", filename="source.txt")
+    second.content = """{"what_failed": "The file is missing",
+        "lesson_learned": "List the files before reading one"}"""
+    prompts = script_replies(
+        agent,
+        monkeypatch,
+        tool_call_without_text("read_file", filename="missing.txt"),
+        second,
+        tool_call_without_text("finish", reason="done"),
+    )
+
+    await agent.execute(await agent.propose_action())
+    proposal = await agent.propose_action()
+    assert proposal.explanation == "List the files before reading one"
+    assert isinstance(agent.prompt_strategy, ReflexionPromptStrategy)
+    (reflection,) = agent.prompt_strategy.memory.reflections
+    assert not reflection.success
+    assert "Issue: The file is missing" in reflection.to_prompt_text()
+    assert "Lesson: List the files before" in reflection.to_prompt_text()
+    assert len(prompts) == 2
+
+
+async def test_tree_of_thoughts_backtracks_when_an_approach_keeps_failing(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    agent = agent_using("tree_of_thoughts", monkeypatch, request)
+    agent.history.config.enable_compression = False
+    await give_default_permissions(agent, tmp_path)
+    approaches = """1. [6] Copy the file
+2. [9] Read and write the file
+3. [2] Guess the content"""
+    fails = tool_call_without_text("read_file", filename="missing.txt")
+    works = tool_call_without_text("read_file", filename="source.txt")
+    prompts = script_replies(
+        agent,
+        monkeypatch,
+        AssistantChatMessage(content=approaches),
+        *[fails, fails, works, fails, fails, fails],
+        *[fails] * 3,
+        AssistantChatMessage(content="1. [7] Ask for the content"),
+        fails,
+    )
+
+    for _ in range(10):
+        await agent.execute(await agent.propose_action())
+
+    listing, *instructions = (prompt[-1].content for prompt in prompts)
+    assert "List 3 distinct approaches" in listing
+    # The best approach comes first. Something that works resets its failures.
+    for prompt in instructions[:6]:
+        assert "carrying out this approach: Read and write the file\n" in prompt
+    for prompt in instructions[6:9]:
+        assert "carrying out this approach: Copy the file\n" in prompt
+        assert "- Read and write the file (last error: Action failed" in prompt
+    # The last one is unlikely to work, so the model thinks of others
+    assert "List 3 distinct approaches" in instructions[9]
+    assert "- Copy the file (last error: Action failed" in instructions[9]
+    assert "carrying out this approach: Ask for the content\n" in instructions[10]
+
+
+@pytest.mark.parametrize(
+    "text, score, description",
+    [
+        ("[8] Do it", 8, "Do it"),
+        ("**[8/10]** Do it", 8, "Do it"),
+        ("**Do it** (score: 8.5/10)", 8.5, "Do it"),
+        ("[Score: 80] Do it", 10, "Do it"),
+        ("Do it in 3 steps\n   - Read\n   - Write", 5, "Do it in 3 steps"),
+    ],
+)
+def test_tree_of_thoughts_reads_approaches(
+    text: str, score: float, description: str
+) -> None:
+    approach = Approach.from_text(text)
+
+    assert (approach.score, approach.description) == (score, description)

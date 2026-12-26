@@ -152,9 +152,10 @@ class TerminalUIProvider(UIProvider):
                 else thoughts
             )
         )
-        print_attribute(
-            f"{ai_name.upper()} THOUGHTS", thoughts_text, title_color=Fore.YELLOW
-        )
+        if thoughts_text:
+            print_attribute(
+                f"{ai_name.upper()} THOUGHTS", thoughts_text, title_color=Fore.YELLOW
+            )
 
         if isinstance(thoughts, AssistantThoughts):
             if assistant_thoughts_plan := self._remove_ansi_escape(
@@ -174,11 +175,12 @@ class TerminalUIProvider(UIProvider):
                     self.logger.info(
                         line.strip(), extra={"title": "- ", "title_color": Fore.GREEN}
                     )
-            print_attribute(
-                "CRITICISM",
-                self._remove_ansi_escape(thoughts.self_criticism),
-                title_color=Fore.YELLOW,
-            )
+            if thoughts.self_criticism:
+                print_attribute(
+                    "CRITICISM",
+                    self._remove_ansi_escape(thoughts.self_criticism),
+                    title_color=Fore.YELLOW,
+                )
 
     async def display_command(self, name: str, arguments: dict[str, Any]) -> None:
         """Display the next command to be executed.

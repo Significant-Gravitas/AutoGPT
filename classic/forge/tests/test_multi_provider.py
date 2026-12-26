@@ -29,7 +29,7 @@ class TestChatModelsRegistry:
         assert OpenAIModelName.GPT4_O in CHAT_MODELS
 
     def test_contains_anthropic_models(self):
-        assert AnthropicModelName.CLAUDE4_SONNET_v1 in CHAT_MODELS
+        assert AnthropicModelName.CLAUDE5_6_SONNET_v1 in CHAT_MODELS
 
     def test_contains_groq_models(self):
         assert GroqModelName.MIXTRAL_8X7B in CHAT_MODELS
@@ -179,7 +179,7 @@ class TestGetModelProvider:
         mock_anthropic = MagicMock(spec=AnthropicProvider)
         provider._provider_instances[ModelProviderName.ANTHROPIC] = mock_anthropic
 
-        result = provider.get_model_provider(AnthropicModelName.CLAUDE4_SONNET_v1)
+        result = provider.get_model_provider(AnthropicModelName.CLAUDE5_6_SONNET_v1)
         assert result is mock_anthropic
 
     def test_routes_groq_model_to_groq_provider(self):

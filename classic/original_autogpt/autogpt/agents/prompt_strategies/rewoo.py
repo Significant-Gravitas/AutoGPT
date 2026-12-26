@@ -23,6 +23,7 @@ import re
 from enum import Enum
 from logging import Logger
 from typing import Any, Optional
+from uuid import uuid4
 
 from pydantic import Field
 
@@ -37,19 +38,26 @@ from forge.llm.providers.schema import (
 )
 from forge.models.action import ActionProposal, ActionResult
 from forge.models.config import UserConfigurable
-from forge.models.json_schema import JSONSchema
 from forge.models.utils import ModelWithSummary
+from forge.utils.exceptions import InvalidAgentResponseError
 
 from .base import (
     BaseMultiStepPromptStrategy,
     BasePromptStrategyConfiguration,
     PlannedStep,
     WorkerExecution,
-    get_called_tools,
+    get_response_format,
+    read_reply,
 )
+from .call_arguments import parse_arguments
 
 VARIABLE_PATTERN = re.compile(r"#E\d+(?![0-9A-Za-z])")
 """Placeholder for the result of a step. The color code #E1D5C3 is not one."""
+
+STEP_PATTERN = re.compile(
+    r"Plan:\W*((?:(?!Plan:).)+?)\n[^\w#]*(#E\d+)\s*=\s*(\w+)\s*([(\[])", re.DOTALL
+)
+"""The part of a planned step before its arguments"""
 
 
 class ReWOOPhase(str, Enum):
@@ -215,20 +223,21 @@ class ReWOOPromptConfiguration(BasePromptStrategyConfiguration):
         "- Include steps that create/modify files, write code, or produce output\n"
         "- The final steps should verify the task is done, not plan future work\n\n"
         "For each step:\n"
-        "1. Write your reasoning (Plan:)\n"
+        "1. Say what it is for (Plan:)\n"
         "2. Specify the tool to use and its arguments\n"
         "3. Assign a variable name (#E1, #E2, etc.) to store the result\n"
         "4. Later steps can reference earlier results using variable names\n\n"
         "Format each step EXACTLY as:\n"
-        "Plan: [Your reasoning for this step]\n"
-        '#E1 = tool_name(arg1="value1", arg2="value2")\n\n'
+        "Plan: [What this step is for]\n"
+        '#E1 = tool_name(arg1="value1", arg2="value2")\n'
+        'Inside the quotes, write \\" for a quote and \\n for a line break.\n\n'
         "Example plan:\n"
         "Plan: First, I need to list the files to understand the structure.\n"
         '#E1 = list_folder(folder=".")\n'
         "Plan: Next, I will read the main file to understand its contents.\n"
         '#E2 = read_file(filename="main.py")\n'
         "Plan: Finally, I will write the solution to a new file.\n"
-        '#E3 = write_to_file(filename="solution.txt", contents="The answer is 42")\n\n'
+        '#E3 = write_file(filename="solution.txt", contents="The answer is 42")\n\n'
         "Now create your plan following this EXACT format."
     )
 
@@ -315,9 +324,6 @@ class ReWOOPromptStrategy(BaseMultiStepPromptStrategy):
         self.config: ReWOOPromptConfiguration = configuration
         self.current_plan: Optional[ReWOOPlan] = None
         self.current_phase: ReWOOPhase = ReWOOPhase.PLANNING
-        self._response_schema = JSONSchema.from_dict(
-            ReWOOActionProposal.model_json_schema()
-        )
         # Worker execution tracking
         self._pending_step: Optional[PlannedStep] = None
         self._pending_substituted_args: Optional[dict[str, Any]] = None
@@ -506,33 +512,13 @@ class ReWOOPromptStrategy(BaseMultiStepPromptStrategy):
             return (
                 "Output your plan following the EXACT format specified in the "
                 "instructions. Each step must have:\n"
-                '- "Plan:" followed by your reasoning\n'
-                '- "#E[n] = tool_name(arg1=\\"value1\\", ...)" on the next line\n\n'
+                '- "Plan:" followed by what the step is for\n'
+                '- `#E[n] = tool_name(arg1="value1", ...)` on the next line\n\n'
                 "Do NOT call any tools directly - just write out the plan steps.",
                 "",  # No prefill for planning
             )
 
-        schema = self._response_schema.model_copy(deep=True)
-
-        assert schema.properties
-        if "use_tool" in schema.properties:
-            del schema.properties["use_tool"]
-
-        response_format = re.sub(
-            r"\n\s+",
-            "\n",
-            schema.to_typescript_object_interface("AssistantResponse"),
-        )
-        response_prefill = f'{{\n    "{list(schema.properties.keys())[0]}":'
-
-        return (
-            (
-                f"YOU MUST ALWAYS RESPOND WITH A JSON OBJECT OF THE FOLLOWING TYPE:\n"
-                f"{response_format}"
-                "\n\nYOU MUST ALSO INVOKE A TOOL!"
-            ),
-            response_prefill,
-        )
+        return get_response_format(ReWOOActionProposal, self.config.asks_for_thoughts)
 
     def _format_plan_with_results(self) -> str:
         """Format the plan with execution results for synthesis."""
@@ -556,91 +542,28 @@ class ReWOOPromptStrategy(BaseMultiStepPromptStrategy):
     def parse_response_content(
         self,
         response: AssistantChatMessage,
-    ) -> ReWOOActionProposal:
-        """Parse the LLM response."""
-        self.logger.debug(
-            "LLM response content:"
-            + (
-                f"\n{response.content}"
-                if "\n" in response.content
-                else f" '{response.content}'"
-            )
-        )
+    ) -> Optional[ReWOOActionProposal]:
+        """Parse the LLM response. The actions of a plan come from build_prompt."""
+        self.logger.debug(f"LLM response content:\n{response.content}")
 
-        # Parse plan from response FIRST if in planning phase.
         # During PLANNING, we expect plan text format, not JSON
         if self.current_phase == ReWOOPhase.PLANNING:
-            self.logger.info("ReWOO: Attempting to extract plan from PLANNING response")
-            plan = self._extract_plan_from_response(response.content)
-            if plan and plan.steps:
+            if plan := self._extract_plan_from_response(response.content):
                 self.current_plan = plan
-                # Transition to EXECUTING phase now that we have a plan
                 self.current_phase = ReWOOPhase.EXECUTING
-                self.logger.info(
-                    f"ReWOO: Extracted plan with {len(plan.steps)} steps, "
-                    f"transitioning to EXECUTING phase"
+                steps = "\n".join(f"{s.variable_name}: {s.thought}" for s in plan.steps)
+                self.logger.info(f"The plan is:\n{steps}")
+                return None
+            if not response.tool_calls:
+                raise InvalidAgentResponseError(
+                    "The reply has no plan. Write each step like this:\n"
+                    'Plan: [What this step is for]\n#E1 = tool_name(arg="value")'
                 )
+            self.logger.warning("ReWOO: The model acts without a plan")
 
-                # Use the first step of the plan as the action to execute
-                first_step = plan.steps[0]
-                first_action = AssistantFunctionCall(
-                    name=first_step.tool_name,
-                    arguments=first_step.tool_arguments,
-                )
-
-                # Build a complete proposal from the plan
-                thoughts = ReWOOThoughts(
-                    observations="Created ReWOO execution plan",
-                    reasoning=first_step.thought,
-                    plan=[f"{s.variable_name}: {s.thought}" for s in plan.steps],
-                )
-
-                # Create synthetic raw message
-                from forge.llm.providers.schema import AssistantToolCall
-
-                raw_message = AssistantChatMessage(
-                    content=response.content,
-                    tool_calls=[
-                        AssistantToolCall(
-                            id="rewoo_plan_step_0",
-                            type="function",
-                            function=first_action,
-                        )
-                    ],
-                )
-
-                return ReWOOActionProposal(
-                    thoughts=thoughts,
-                    use_tool=first_action,
-                    raw_message=raw_message,
-                )
-            else:
-                self.logger.warning(
-                    "ReWOO: Failed to extract plan from response, staying in PLANNING. "
-                    f"Plan: {plan}, Steps: {plan.steps if plan else 'N/A'}"
-                )
-                # Fall through to standard JSON parsing if plan extraction fails
-
-        # For non-planning phases or if plan extraction failed, parse as JSON
-        assistant_reply_dict = self.read_reply(response, ReWOOThoughts)
-        self.logger.debug(
-            "Parsing object extracted from LLM response:\n"
-            f"{json.dumps(assistant_reply_dict, indent=4)}"
+        parsed_response = ReWOOActionProposal.model_validate(
+            read_reply(response, ReWOOThoughts)
         )
-
-        assistant_reply_dict.update(get_called_tools(response))
-
-        # Ensure thoughts dict has required fields
-        thoughts_dict = assistant_reply_dict.get("thoughts", {})
-        if not isinstance(thoughts_dict, dict):
-            thoughts_dict = {"observations": "", "reasoning": ""}
-        if "observations" not in thoughts_dict:
-            thoughts_dict["observations"] = ""
-        if "reasoning" not in thoughts_dict:
-            thoughts_dict["reasoning"] = ""
-        assistant_reply_dict["thoughts"] = thoughts_dict
-
-        parsed_response = ReWOOActionProposal.model_validate(assistant_reply_dict)
         parsed_response.raw_message = response.model_copy()
 
         return parsed_response
@@ -652,59 +575,28 @@ class ReWOOPromptStrategy(BaseMultiStepPromptStrategy):
         1. Paper-style bracket format: #E1 = Tool[argument]
         2. Function-style parenthesis format: #E1 = tool(arg1="value1")
         """
-        self.logger.debug(f"ReWOO: Extracting plan from content:\n{content[:1000]}...")
         plan = ReWOOPlan()
-
-        # Pattern for paper-style bracket format: #E1 = Tool[argument]
-        bracket_pattern = re.compile(
-            r"Plan:\s*(.+?)\n\s*#(E\d+)\s*=\s*(\w+)\s*\[([^\]]*)\]",
-            re.MULTILINE | re.DOTALL,
-        )
-
-        # Pattern for function-style: #E1 = tool(arg="value")
-        paren_pattern = re.compile(
-            r"Plan:\s*(.+?)\n\s*#(E\d+)\s*=\s*(\w+)\s*\(([^)]*)\)",
-            re.MULTILINE | re.DOTALL,
-        )
-
-        # Try bracket format first (paper-style)
-        matches = bracket_pattern.findall(content)
-        is_bracket_format = bool(matches)
-        self.logger.debug(f"ReWOO: Bracket pattern matches: {len(matches)}")
-
-        if not matches:
-            # Fall back to parenthesis format
-            matches = paren_pattern.findall(content)
-            is_bracket_format = False
-            self.logger.debug(f"ReWOO: Paren pattern matches: {len(matches)}")
-
-        if not matches:
-            self.logger.warning(
-                "ReWOO: No plan pattern matched. Expected format:\n"
-                'Plan: [reasoning]\n#E1 = tool_name(arg="value")'
-            )
-
-        for match in matches[: self.config.max_plan_steps]:
-            thought, var_num, tool_name, args_str = match
-            variable_name = f"#{var_num}"
-
-            # Parse arguments based on format
-            if is_bracket_format:
+        steps = list(STEP_PATTERN.finditer(content))
+        ends = [step.start() for step in steps[1:]] + [len(content)]
+        for step, end in zip(steps[: self.config.max_plan_steps], ends):
+            thought, variable_name, tool_name, bracket = step.groups()
+            args_str = content[step.end() : end]
+            if bracket == "[":
+                args_str = args_str.split("]")[0]
                 tool_arguments = self._parse_bracket_arguments(args_str)
             else:
-                tool_arguments = self._parse_tool_arguments(args_str)
+                tool_arguments = parse_arguments(args_str)
 
-            # Find dependencies (references to other variables)
-            depends_on = VARIABLE_PATTERN.findall(args_str)
-
-            step = PlannedStep(
-                thought=thought.strip(),
-                tool_name=tool_name,
-                tool_arguments=tool_arguments,
-                variable_name=variable_name,
-                depends_on=depends_on,
+            plan.steps.append(
+                PlannedStep(
+                    thought=thought.strip(" *`\n"),
+                    tool_name=tool_name,
+                    tool_arguments=tool_arguments,
+                    variable_name=variable_name,
+                    # References to the results of other steps
+                    depends_on=VARIABLE_PATTERN.findall(str(tool_arguments)),
+                )
             )
-            plan.steps.append(step)
 
         return plan if plan.steps else None
 
@@ -751,68 +643,6 @@ class ReWOOPromptStrategy(BaseMultiStepPromptStrategy):
         else:
             # Single argument - treat as query
             arguments["query"] = args_str.strip("\"'")
-
-        return arguments
-
-    def _parse_tool_arguments(self, args_str: str) -> dict[str, Any]:
-        """Parse tool arguments from a string like 'arg1="value1", arg2=123'.
-
-        Supports:
-        - String values: arg="value"
-        - Numbers: arg=123 or arg=1.5
-        - Variable references: arg=#E1
-        - JSON arrays: arg=[{...}]
-        - JSON objects: arg={...}
-        - Booleans: arg=true/false
-        """
-        arguments: dict[str, Any] = {}
-
-        # Try to parse as JSON-like structure
-        # Handle both JSON format ("key": value) and Python format (key=value)
-        try:
-            json_str = args_str.strip()
-
-            # Convert Python-style key=value to JSON-style "key": value
-            # Match: word= at start or after comma, followed by any value
-            json_str = re.sub(r"(?:^|,\s*)(\w+)\s*=\s*", r'"\1": ', json_str)
-
-            # Wrap in braces
-            json_str = "{" + json_str + "}"
-
-            # Fix common Python-isms: single quotes -> double, True/False -> true/false
-            json_str = json_str.replace("'", '"')
-            json_str = re.sub(r"\bTrue\b", "true", json_str)
-            json_str = re.sub(r"\bFalse\b", "false", json_str)
-            json_str = re.sub(r"\bNone\b", "null", json_str)
-
-            parsed = json.loads(json_str)
-            if isinstance(parsed, dict):
-                return parsed
-        except (json.JSONDecodeError, ValueError):
-            pass
-
-        # Fall back to regex-based parsing for simpler cases
-        # Pattern for key=value where value can be:
-        # - quoted string: "..."
-        # - variable reference: #E1
-        # - number: 123 or 1.5
-        # - boolean: true/false
-        arg_pattern = re.compile(
-            r'(\w+)\s*=\s*(?:"([^"]*)"|(#E\d+)|(\d+\.?\d*)|(true|false))',
-            re.IGNORECASE,
-        )
-
-        for match in arg_pattern.finditer(args_str):
-            key = match.group(1)
-            if match.group(2) is not None:  # String value
-                arguments[key] = match.group(2)
-            elif match.group(3) is not None:  # Variable reference
-                arguments[key] = match.group(3)
-            elif match.group(4) is not None:  # Number
-                num_str = match.group(4)
-                arguments[key] = float(num_str) if "." in num_str else int(num_str)
-            elif match.group(5) is not None:  # Boolean
-                arguments[key] = match.group(5).lower() == "true"
 
         return arguments
 
@@ -885,7 +715,8 @@ class ReWOOPromptStrategy(BaseMultiStepPromptStrategy):
             content=f"[ReWOO EXECUTING] Planned action: {next_action.name}",
             tool_calls=[
                 AssistantToolCall(
-                    id=f"rewoo_step_{self.current_plan.current_step_index}",
+                    # Plans for several tasks can end up in the same prompt
+                    id=f"rewoo_{uuid4().hex}",
                     type="function",
                     function=next_action,
                 )
