@@ -74,6 +74,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Delete library folder",
@@ -302,8 +306,8 @@
           }
         ],
         "reference_totals": {
-          "folder_id": 1,
-          "agent_ids": 7
+          "agent_ids": 7,
+          "folder_id": 1
         },
         "tool_call_id": "call-move_agents_to_folder",
         "turn": 1,
@@ -319,6 +323,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Move workflows into library folder",
@@ -409,6 +417,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Pause a schedule",
@@ -499,6 +511,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Message another chat",
@@ -594,8 +610,8 @@
           }
         ],
         "reference_totals": {
-          "expert_id": 1,
-          "credential_id": 1
+          "credential_id": 1,
+          "expert_id": 1
         },
         "tool_call_id": "call-grant_expert_credential",
         "turn": 1,
@@ -611,6 +627,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Give a teammate an account",
@@ -701,6 +721,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Edit a workflow",
@@ -779,6 +803,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Update preset",
@@ -857,6 +885,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Delete a preset",
@@ -935,6 +967,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Schedule a routine",
@@ -1053,6 +1089,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Give a teammate a workflow",
@@ -1124,6 +1164,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Take a workflow from a teammate",
@@ -1213,6 +1257,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Confirm the team change",
@@ -1315,6 +1363,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Delete workspace file",
@@ -1386,6 +1438,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Delete a preset",
@@ -1482,6 +1538,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Schedule a follow-up",
@@ -1542,6 +1602,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Schedule a follow-up",
@@ -1632,6 +1696,10 @@
         "reason": "Ask First is on for this chat, so this action needs your approval.",
         "reason_kind": "mode",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Hand a task to a teammate",

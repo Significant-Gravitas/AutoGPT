@@ -67,6 +67,8 @@ export interface ApprovalItem {
   blockId: string | null;
   reason: string;
   reasonKind: ReasonKind;
+  // Lines under the reason: the check's note, and the files the call runs.
+  details: string[];
   mode: string | null;
   // A held read's flagged passage, which the card quotes.
   passage: string | null;
@@ -120,6 +122,9 @@ export function toApprovalItem(review: PendingHumanReviewModel): ApprovalItem {
     blockId: str(subject, "block_id"),
     reason: str(payload, "reason") ?? "",
     reasonKind: (str(payload, "reason_kind") as ReasonKind | null) ?? "mode",
+    details: asArray(payload.details).filter(
+      (line): line is string => typeof line === "string",
+    ),
     mode: str(payload, "mode"),
     passage: str(payload, "passage"),
     spend: toSpend(payload.spend),

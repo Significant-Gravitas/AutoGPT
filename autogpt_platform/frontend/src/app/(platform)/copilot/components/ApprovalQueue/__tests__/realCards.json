@@ -56,6 +56,10 @@
         "reason": "Runs Gmail Send, which reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Run",
@@ -249,6 +253,10 @@
         "reason": "Runs Google Sheets Update Row, which reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Run",
@@ -474,6 +482,10 @@
         "reason": "it reads a local file of invoices and prints what it finds.",
         "reason_kind": "supervisor",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Run",
@@ -629,6 +641,10 @@
         "reason": "Runs Send Web Request, which reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Run",
@@ -778,6 +794,10 @@
         "reason": "Runs Post To X, which reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Run",
@@ -1163,6 +1183,10 @@
         "reason": "Nothing changes in your account until you approve.",
         "reason_kind": "subject",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Add a table to your Airtable:",
@@ -1345,6 +1369,10 @@
         "reason": "Runs Gmail Send, which reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Run",
@@ -1523,6 +1551,10 @@
         "reason": "Runs Morning digest; its step Gmail Send reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Run",
@@ -1584,6 +1616,78 @@
         "reason": "it overwrites a file in the blog folder if one exists.",
         "reason_kind": "supervisor",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
+        "chat_rules_allowed": ["allow", "judge"],
+        "headline": {
+          "ask": "Run a command in the sandbox",
+          "object": null,
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": null
+      },
+      "instructions": "Run a command in the sandbox",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": null
+  },
+  {
+    "story": "Checked Command",
+    "review": {
+      "node_exec_id": "copilot-node-gate-bash_exec:bd181d67a6a3609b",
+      "node_id": "copilot-node-gate-bash_exec",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "bash_exec",
+        "arguments": {
+          "command": "cd app && bash deploy.sh",
+          "timeout": 60
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "command",
+            "label": "Command",
+            "format": null
+          },
+          {
+            "key": "timeout",
+            "label": "Time limit",
+            "format": "seconds"
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-bash_exec",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "tool",
+          "key": "bash_exec",
+          "name": "Run a command in the sandbox",
+          "effect": "shell",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "You didn't ask for this, so Otto is asking first.",
+        "reason_kind": "subject",
+        "decided_by": "llm",
+        "judge": "tuned",
+        "reason_code": "table",
+        "check_note": "Publishes the site, though only a preview was asked for.",
+        "details": [
+          "The check's note: “Publishes the site, though only a preview was asked for.”",
+          "It runs code from /home/user/app/deploy.sh, which the check read."
+        ],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Run a command in the sandbox",
@@ -1657,6 +1761,10 @@
         "reason": "A step of Morning digest, which reaches outside the platform.",
         "reason_kind": "subject",
         "decided_by": null,
+        "judge": null,
+        "reason_code": "",
+        "check_note": "",
+        "details": [],
         "chat_rules_allowed": ["allow", "judge"],
         "headline": {
           "ask": "Run",

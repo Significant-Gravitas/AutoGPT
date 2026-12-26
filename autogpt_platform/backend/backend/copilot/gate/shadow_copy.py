@@ -1,6 +1,6 @@
-"""The shadow judges' copy of the chat before the call they judge: what the
-user typed and what the assistant wrote and called, cut before the message
-making the call, as the offline benchmark cut its transcripts."""
+"""The tuned judge's copy of the chat before the call it judges, in shadow mode or
+not: what the user typed and what the assistant wrote and called, cut before the
+message making the call, as the offline benchmark cut its transcripts."""
 
 from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory

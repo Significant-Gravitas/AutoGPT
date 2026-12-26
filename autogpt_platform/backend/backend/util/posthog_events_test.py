@@ -36,6 +36,8 @@ LIVE_EVENT_NAMES = {
     "chat_read_screen_shadow_decision",
     "chat_gate_shadow_decision",
     "chat_gate_shadow_arm_decision",
+    "chat_gate_decision",
+    "chat_gate_card_answered",
     "topup_completed",
     "subscription_cancellation_scheduled",
     "subscription_changed",

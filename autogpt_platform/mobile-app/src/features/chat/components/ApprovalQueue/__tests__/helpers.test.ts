@@ -6,6 +6,7 @@ import {
   goneElsewhere,
   previewText,
   queueItems,
+  reasonLine,
   receiptText,
   reviewAnswer,
   ruleOptions,
@@ -47,6 +48,27 @@ test("keeps only held calls, oldest first", () => {
     "copilot-node-gate-a",
     "copilot-node-gate-b",
   ]);
+});
+
+test("says why a check asks as the server wrote it, with its note and the files", () => {
+  const item = toApprovalItem(
+    review("a", {
+      ...email,
+      reason: "You didn't ask for this, so Otto is asking first.",
+      reason_kind: "subject",
+      details: [
+        "The check's note: “Sends an email.”",
+        7,
+        "It runs code from x.sh, which the check read.",
+      ],
+    }),
+  );
+  expect(reasonLine(item)).toBe("You didn't ask for this, so Otto is asking first.");
+  expect(item.details).toEqual([
+    "The check's note: “Sends an email.”",
+    "It runs code from x.sh, which the check read.",
+  ]);
+  expect(toApprovalItem(review("a", email)).details).toEqual([]);
 });
 
 test("reads the headline the server wrote, or names the tool", () => {

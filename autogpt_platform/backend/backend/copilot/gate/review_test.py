@@ -112,6 +112,13 @@ def test_a_padded_argument_cannot_push_another_off_the_card():
     assert len(json.dumps(payload)) < 30_000
 
 
+def test_a_reason_in_a_judges_own_words_is_one_line_and_cut():
+    payload = review_payload("bash_exec", {}, reason="a\n b " + "word " * 200)
+
+    assert payload["reason"].startswith("a b word word")
+    assert len(payload["reason"]) == 300
+
+
 def test_the_headline_names_the_action_and_its_object():
     """Home and the channels read the same words as the card, from the server,
     and never from the reason, which the model can influence."""

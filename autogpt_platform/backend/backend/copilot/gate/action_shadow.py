@@ -236,7 +236,9 @@ def mode_verdict(
         return ModeVerdict(
             verdict=verdict, decided_by="rule", reason_code=code or f"rule_{verdict}"
         )
-    code = "subject_ask" if reason_kind == "subject" else f"mode_{verdict}"
+    # The shadow rules on no spending; the enforcing gate does (``decision_events``).
+    asks = {"subject": "subject_ask", "spend": "spend_ask"}
+    code = asks.get(reason_kind, f"mode_{verdict}")
     return ModeVerdict(verdict=verdict, decided_by="policy", reason_code=code)
 
 

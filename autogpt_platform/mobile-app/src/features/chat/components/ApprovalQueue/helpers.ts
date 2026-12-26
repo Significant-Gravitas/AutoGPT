@@ -46,6 +46,8 @@ export interface ApprovalItem {
   subject: { kind: string; name: string; irreversible: boolean };
   reason: string;
   reasonKind: string;
+  /** Lines under the reason: the check's note, and the files the call runs. */
+  details: string[];
   passage: string | null;
   unjudged: boolean;
   reader: string;
@@ -114,6 +116,7 @@ export function toApprovalItem(review: PendingReview): ApprovalItem {
     },
     reason: str(payload, "reason") ?? "",
     reasonKind: str(payload, "reason_kind") ?? "mode",
+    details: strings(payload.details),
     passage: str(payload, "passage"),
     unjudged: payload.judged === false,
     reader: str(payload, "reader") ?? OTTO_NAME,
