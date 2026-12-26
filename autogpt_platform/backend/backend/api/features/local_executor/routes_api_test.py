@@ -661,7 +661,6 @@ def test_executor_status_includes_server_side_consent() -> None:
         "kind": "none",
         "computer_use_consent": "denied",
         "computer_use_stands": None,
-        "display_name": None,
         "platform": None,
         "arch": None,
         "allowed_root": None,
@@ -726,7 +725,6 @@ def test_executor_status_uses_persistent_machine_when_child_is_detached() -> Non
     assert response.json()["kind"] == "shim"
     assert response.json()["allowed_root"] == "C:\\Users\\Ada\\Projects"
     assert response.json()["machine_id"] == "machine-1"
-    assert response.json()["display_name"] == "Workstation"
     assert response.json()["computer_use_tools"] == ["click"]
 
 

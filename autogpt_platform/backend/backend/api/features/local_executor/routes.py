@@ -207,7 +207,6 @@ async def get_session_executor(
         kind="shim",
         computer_use_consent=asking.consent,
         computer_use_stands=stands,
-        display_name=hello.display_name or None,
         platform=hello.platform or None,
         arch=hello.arch or None,
         allowed_root=hello.allowed_root or None,
