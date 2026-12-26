@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+import signal
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -50,6 +52,17 @@ async def test_a_read_that_does_not_end_is_stopped(monkeypatch) -> None:
         await asyncio.gather(ticking, return_exceptions=True)
 
     assert ticks >= 5
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no alarm")
+def test_a_reader_that_is_left_alone_ends_by_itself(monkeypatch) -> None:
+    """What started it can be killed, and then nothing holds it to its limit."""
+    monkeypatch.setattr(process, "_LEFT_ALONE_SECONDS", 0)
+    command = process._command(None, seconds=1)
+
+    with subprocess.Popen(command, stdin=subprocess.PIPE) as reader:
+        # It waits for a feed that never comes
+        assert reader.wait(timeout=30) == -signal.SIGALRM
 
 
 @pytest.mark.parametrize(("size", "seconds"), [(0, 10), (MB // 2, 10.5), (50 * MB, 60)])

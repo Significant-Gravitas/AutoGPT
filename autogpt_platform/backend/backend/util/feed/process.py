@@ -8,7 +8,9 @@ can be killed.
 
 import asyncio
 import json
+import math
 import os
+import signal
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -22,6 +24,8 @@ from backend.util.feed.reader import FeedTooLargeError, read_feed
 READ_SECONDS = 10
 READ_SECONDS_PER_MB = 1
 MAX_READERS = 4  # Reads at once, each with a process of its own; the others wait
+# The kernel ends a read this long after its limit, if whoever should have is gone
+_LEFT_ALONE_SECONDS = 5
 
 _EXIT_TOO_LARGE = 3
 _EXIT_NOT_A_FEED = 4
@@ -53,13 +57,7 @@ def _read_in_process(content: bytes, since: datetime | None) -> dict[str, Any]:
     seconds = READ_SECONDS + READ_SECONDS_PER_MB * len(content) / 1024**2
     try:
         done = subprocess.run(
-            [
-                sys.executable,
-                "-I",
-                "-c",
-                _program(),
-                since.isoformat() if since else "",
-            ],
+            _command(since, seconds),
             input=content,
             capture_output=True,
             timeout=seconds,
@@ -79,6 +77,12 @@ def _read_in_process(content: bytes, since: datetime | None) -> dict[str, Any]:
     raise RuntimeError(f"Feed reader exited with {done.returncode}: {reason}")
 
 
+def _command(since: datetime | None, seconds: float) -> list[str]:
+    ends_by_itself = str(math.ceil(seconds) + _LEFT_ALONE_SECONDS)
+    given = [since.isoformat() if since else "", ends_by_itself]
+    return [sys.executable, "-I", "-c", _program(), *given]
+
+
 def _program() -> str:
     """Runs this file as the process, wherever it's importable from here."""
     return (
@@ -89,9 +93,13 @@ def _program() -> str:
 
 def _main() -> int:
     """The process: a feed on stdin, the entries as JSON on stdout."""
-    since = datetime.fromisoformat(sys.argv[1]) if sys.argv[1] else None
+    since, seconds = sys.argv[1:]
+    if sys.platform != "win32":
+        signal.alarm(int(seconds))
     try:
-        feed = read_feed(sys.stdin.buffer.read(), since)
+        feed = read_feed(
+            sys.stdin.buffer.read(), datetime.fromisoformat(since) if since else None
+        )
     except FeedTooLargeError:
         return _EXIT_TOO_LARGE
     except ValueError as e:

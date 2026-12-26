@@ -50,6 +50,7 @@ _HARMLESS_MODULES = frozenset(
         "backend.integrations.providers",
         "backend.util.e2b_network",
         "backend.util.exceptions",
+        "backend.util.feed.process",
         "backend.util.feed.reader",
         "backend.util.file",
         "backend.util.file_content_parser",
