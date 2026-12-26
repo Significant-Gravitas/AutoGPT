@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from backend.api import rest_api
+from backend.data import api_activity
 from backend.data.db_manager import DatabaseManager
 from backend.executor import Scheduler
 from backend.util.process import AppProcess
@@ -311,6 +312,40 @@ async def test_a_service_that_dies_while_the_session_disconnects_is_named(
             pass
 
     assert not any(process.is_alive() for process in stand_ins.values())
+
+
+async def test_no_request_counts_are_written_once_the_session_disconnects(
+    stand_in_services, mocker
+):
+    """Writing them opens a Redis client again, just before the loop ends."""
+    mocker.patch.object(api_activity, "_tally", api_activity._Tally())
+    mocker.patch.object(api_activity, "_FLUSH_INTERVAL_SECONDS", 0.01)
+    connected = True
+    written_connected: list[bool] = []
+    first_write = asyncio.Event()
+
+    async def write(counts: dict) -> None:
+        written_connected.append(connected)
+        first_write.set()
+
+    def disconnect() -> None:
+        nonlocal connected
+        connected = False
+        # A request the disconnect waited for is counted too.
+        api_activity._tally._counts["api_requests:internal:day", "user"] += 1
+
+    mocker.patch.object(api_activity, "_write", write)
+    mocker.patch(
+        "backend.data.redis_client.disconnect_async",
+        AsyncMock(side_effect=disconnect),
+    )
+
+    async with SpinTestServer():
+        api_activity._tally.add("api_requests:internal:day", "user")
+        await first_write.wait()
+        api_activity._tally.add("api_requests:internal:day", "user")
+
+    assert all(written_connected)
 
 
 async def test_an_error_in_the_session_is_not_replaced_by_a_dead_service(
