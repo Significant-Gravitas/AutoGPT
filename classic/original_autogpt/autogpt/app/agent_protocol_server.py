@@ -215,12 +215,8 @@ class AgentProtocolServer:
         #  of this first step request, and just generate the first step proposal.
         is_init_step = not bool(agent.event_history)
         last_proposal, tool_result = None, None
-        execute_approved = False
+        tools: list[AssistantFunctionCall] = []
         additional_output: dict[str, Any] = {}
-
-        # HACK: only for compatibility with AGBenchmark
-        if step_request.input == "y":
-            step_request.input = ""
 
         user_input = step_request.input if not is_init_step else ""
 
@@ -230,12 +226,17 @@ class AgentProtocolServer:
             and not agent.event_history.current_episode.result
         ):
             last_proposal = agent.event_history.current_episode.action
-            execute_approved = not user_input
+            tools = last_proposal.get_tools()
 
             logger.debug(
-                f"Agent proposed {', '.join(map(str, last_proposal.get_tools()))}."
+                f"Agent proposed {', '.join(map(str, tools))}."
                 f" User input/feedback: {repr(user_input)}"
             )
+
+        # "y" means to go on, like an empty input, unless it answers a question
+        asks_user = any(tool.name == ASK_COMMAND for tool in tools)
+        if user_input == "y" and not asks_user:
+            user_input = ""
 
         # Save step request
         step = await self.db.create_step(task_id=task_id, input=step_request)
@@ -250,8 +251,7 @@ class AgentProtocolServer:
                 )
             )
 
-            tools = last_proposal.get_tools()
-            if any(tool.name == ASK_COMMAND for tool in tools):
+            if asks_user:
                 # The input is the answer. Commands that were called along with the
                 # question have not been shown to the user, so don't execute them.
                 tool_result = combine_results(
@@ -269,7 +269,7 @@ class AgentProtocolServer:
                     ],
                 )
                 await agent.register_result(last_proposal, tool_result)
-            elif execute_approved:
+            elif not user_input:
                 step = await self.db.update_step(
                     task_id=task_id,
                     step_id=step.step_id,
@@ -284,7 +284,6 @@ class AgentProtocolServer:
                     # There is a result if other commands were called along with it
                     tool_result = agent.event_history[-1].result
             else:
-                assert user_input
                 tool_result = await agent.do_not_execute(last_proposal, user_input)
         elif user_input:
             # The previous step failed, so there is no proposal that this responds to

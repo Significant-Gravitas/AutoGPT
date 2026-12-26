@@ -325,6 +325,23 @@ async def test_a_question_is_answered_before_other_commands_run(
     assert "Not executed, because the user had to answer a question" in prompts[-1]
 
 
+async def test_y_answers_a_question_and_approves_other_commands(
+    server: AgentProtocolServer, monkeypatch: pytest.MonkeyPatch
+):
+    script_proposals(
+        monkeypatch,
+        command("ask_user", question="Shall I write it down?"),
+        command("write_file", filename="a.txt", contents="Hello"),
+        command("finish", reason=""),
+    )
+
+    task_id, (_, step, _) = await take_steps(server, "y", "y")
+
+    assert step.additional_output
+    assert step.additional_output["last_action"]["result"]["outputs"] == "y"
+    assert server._get_task_agent_file_workspace(task_id).read_file("a.txt") == "Hello"
+
+
 async def test_an_answer_goes_to_every_question(
     server: AgentProtocolServer, monkeypatch: pytest.MonkeyPatch
 ):
