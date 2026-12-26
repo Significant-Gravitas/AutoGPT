@@ -48,6 +48,8 @@ def _enabled_local_executor_features():
                 side_effect=MachineNotConnectedError("MACHINE_NOT_CONNECTED", "offline")
             ),
         ),
+        # Approvals are off, so these chats ask in the consent dialog.
+        patch("backend.copilot.gate.get_flag_variant", AsyncMock(return_value=False)),
         patch(
             "backend.api.features.local_executor.routes.is_local_executor_enabled",
             AsyncMock(return_value=True),

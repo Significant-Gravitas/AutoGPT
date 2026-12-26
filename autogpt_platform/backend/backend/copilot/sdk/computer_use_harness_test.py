@@ -345,6 +345,8 @@ class Scene:
         with ExitStack() as stack:
             for target, stand_in in {
                 "backend.util.feature_flag._evaluate_flag_value": self._flag,
+                # A flag forced in the environment would be read first.
+                "backend.util.feature_flag._env_flag_override": Mock(return_value=None),
                 "backend.util.encryption.ENCRYPTION_KEY": Fernet.generate_key().decode(),
                 f"{_GATE}.supervise": self.supervisor,
                 f"{_GATE}.capture_cost_context": AsyncMock(return_value=cost),

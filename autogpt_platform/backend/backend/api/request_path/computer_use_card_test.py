@@ -54,6 +54,8 @@ def computer(monkeypatch: pytest.MonkeyPatch) -> LocalPCShim:
         "SHOW_ORG_SETTINGS",
     ):
         monkeypatch.setenv(f"FORCE_FLAG_{flag}", "true")
+    # Nothing reads what the computer answers: that would take a model.
+    monkeypatch.setenv("FORCE_FLAG_COPILOT_READ_SCREEN", "false")
     monkeypatch.setattr(
         local_routes,
         "_get_session_executor_hello",
