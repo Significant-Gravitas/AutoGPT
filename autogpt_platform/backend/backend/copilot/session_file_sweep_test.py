@@ -214,6 +214,22 @@ async def test_a_bucket_where_nearly_every_chat_looks_gone_is_left_alone():
     assert report.stopped.startswith("24 of 25 chats look gone")
 
 
+@pytest.mark.parametrize("gone, refused", [(18, False), (19, True)])
+@pytest.mark.asyncio
+async def test_a_bucket_of_twenty_chats_may_have_ninety_percent_gone(
+    gone: int, refused: bool
+):
+    chats = [f"{i:08x}-0000-4000-8000-000000000000" for i in range(20)]
+    bucket = FakeBucket({name: OLD for chat in chats for name in _files(chat)})
+
+    report = await _run(bucket, _existing(*chats[gone:]))
+
+    assert (report.chats, report.gone) == (20, gone)
+    assert bool(report.stopped) == refused
+    assert report.deleted_chats == (0 if refused else gone)
+    assert len(bucket.deleted) == (0 if refused else 2 * gone)
+
+
 @pytest.mark.asyncio
 async def test_a_listing_error_deletes_nothing_and_names_no_file(caplog):
     bucket = FakeBucket(_files(GONE))
