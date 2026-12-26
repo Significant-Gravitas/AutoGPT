@@ -23,7 +23,10 @@ def counted_until(day: date, zone: ZoneInfo) -> datetime:
 
 
 def rfc3339(moment: datetime) -> str:
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    utc = moment.astimezone(timezone.utc).replace(tzinfo=None)
+    return (
+        utc.isoformat(timespec="milliseconds" if utc.microsecond else "seconds") + "Z"
+    )
 
 
 def payment_range(
@@ -46,5 +49,7 @@ def payment_range(
         params["begin_time"] = rfc3339(begins)
     # Square's own end is now, which is also right for a day still under way.
     if end and (ends := day_after(end, zone)) <= now:
-        params["end_time"] = rfc3339(ends)
+        # Square includes a payment made exactly at end_time, and keeps
+        # milliseconds, so the day's last one is just short of midnight.
+        params["end_time"] = rfc3339(ends - timedelta(milliseconds=1))
     return params

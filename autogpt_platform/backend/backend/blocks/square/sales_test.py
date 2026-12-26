@@ -110,7 +110,8 @@ async def test_payments_are_asked_for_by_local_days_at_the_location(square):
     assert call["params"] == {
         "location_id": "LOC-MAIN",
         "begin_time": "2026-11-01T05:00:00Z",
-        "end_time": "2026-11-02T06:00:00Z",
+        # Square would include a payment made exactly at midnight.
+        "end_time": "2026-11-02T05:59:59.999Z",
         "limit": "1",
     }
     assert (found["has_more"], found["next_cursor"]) == (True, "page-2")
@@ -123,7 +124,7 @@ async def test_an_old_end_date_alone_covers_the_year_up_to_it(square):
 
     (call,) = square.sent(PAYMENTS)
     assert call["params"]["begin_time"] == "2024-01-01T06:00:00Z"
-    assert call["params"]["end_time"] == "2025-01-01T06:00:00Z"
+    assert call["params"]["end_time"] == "2025-01-01T05:59:59.999Z"
 
 
 async def test_a_status_or_customer_is_looked_for_across_pages(square):
