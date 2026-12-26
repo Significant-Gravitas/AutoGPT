@@ -37,6 +37,11 @@ async def raised_for(
 
 
 @pytest.mark.parametrize(
+    "kind",
+    [aiohttp.ClientConnectorError, aiohttp.ClientProxyConnectionError],
+    ids=["host", "proxy"],
+)
+@pytest.mark.parametrize(
     "failure, why",
     [
         (OSError(errno.ECONNREFUSED, TRIED), os.strerror(errno.ECONNREFUSED)),
@@ -49,13 +54,13 @@ async def raised_for(
 async def test_a_failed_connection_says_why_but_not_where(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    kind: type[aiohttp.ClientConnectorError],
     failure: OSError,
     why: str,
 ):
-    error = await raised_for(
-        aiohttp.ClientConnectorError(SERVICE, failure), monkeypatch
-    )
+    error = await raised_for(kind(SERVICE, failure), monkeypatch)
 
+    assert type(error) is kind
     assert (
         str(error) == f"Cannot connect to host service.example:443 ssl:default [{why}]"
     )

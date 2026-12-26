@@ -741,12 +741,12 @@ def http_status_error(status: int, reason: str | None, body: bytes) -> Exception
 def _without_addresses(
     error: aiohttp.ClientConnectorError,
 ) -> aiohttp.ClientConnectorError:
-    """A failed connection's error with the system's own word for the failure,
-    such as "Connection refused". asyncio's names each address it tried, and a
-    host the operator trusts can have a private one."""
+    """A copy of a failed connection's error, of the same class, with the system's
+    own word for the failure, such as "Connection refused". asyncio's names each
+    address it tried, and a host the operator trusts can have a private one."""
     connection_key, _ = error.args
     why = os.strerror(error.errno) if error.errno else "Connection failed"
-    return aiohttp.ClientConnectorError(connection_key, OSError(error.errno, why))
+    return type(error)(connection_key, OSError(error.errno, why))
 
 
 def _is_throttled(response: Response) -> bool:
