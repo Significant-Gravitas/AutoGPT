@@ -51,6 +51,8 @@ export interface ApprovalItem {
   reader: string;
   spend: ApprovalSpend | null;
   chatRulesAllowed: ChatRule[];
+  /** The server takes a plain Approve of this card as a yes for the whole chat. */
+  approveCoversChat: boolean;
   headline: { ask: string; object: string | null };
   headlineKeys: string[];
   preview: { tables: PreviewTable[]; covers: string[] } | null;
@@ -121,6 +123,7 @@ export function toApprovalItem(review: PendingReview): ApprovalItem {
     chatRulesAllowed: asArray(payload.chat_rules_allowed).filter(
       (rule): rule is ChatRule => rule === "allow" || rule === "judge",
     ),
+    approveCoversChat: payload.approve_covers_chat === true,
     headline:
       subject.kind === "block" && !preview
         ? { ask: "Run", object: str(subject, "name") }
@@ -163,7 +166,8 @@ export function reasonLine(item: ApprovalItem): string | null {
 }
 
 export function approveLabel(item: ApprovalItem) {
-  return isHeldRead(item) ? `Release to ${item.reader}` : "Approve";
+  if (isHeldRead(item)) return `Release to ${item.reader}`;
+  return item.approveCoversChat ? "Approve for this chat" : "Approve";
 }
 
 export function rejectLabel(item: ApprovalItem) {
