@@ -36,7 +36,7 @@ from prisma.models import ChatSession as PrismaChatSession
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from backend.api.features.orgs.rollout import team_expert_chats_enabled
-from backend.copilot.turn_save import TurnSaved, save_final_turn
+from backend.copilot.turn_save import TurnSaveTracker, write_then_notify
 from backend.data import ownership
 from backend.data.db_accessors import (
     LiveResourceAccessRevoked,
@@ -1450,7 +1450,7 @@ async def upsert_chat_session(
     session: ChatSession,
     *,
     persist_tenancy: bool = False,
-    on_db_saved: TurnSaved | None = None,
+    on_db_saved: TurnSaveTracker | None = None,
 ) -> ChatSession:
     """Update a chat session in both cache and database.
 
@@ -1620,7 +1620,7 @@ async def _save_session_to_db(
     *,
     skip_existence_check: bool = False,
     persist_tenancy: bool = False,
-    on_db_saved: TurnSaved | None = None,
+    on_db_saved: TurnSaveTracker | None = None,
 ) -> None:
     """Save or update a chat session in the database.
 
@@ -1629,7 +1629,7 @@ async def _save_session_to_db(
             and assume the session row already exists.  Saves one DB round trip
             for incremental saves during streaming.
     """
-    await save_final_turn(
+    await write_then_notify(
         _write_session_rows(
             session,
             existing_message_count,

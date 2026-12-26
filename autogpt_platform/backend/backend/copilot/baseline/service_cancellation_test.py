@@ -23,6 +23,7 @@ from backend.copilot.response_model import (
     StreamToolOutputAvailable,
 )
 from backend.copilot.tool_display import emit_tool_display_name
+from backend.copilot.turn_save import TurnSaveTracker
 
 
 @pytest.mark.asyncio
@@ -66,7 +67,7 @@ async def test_cancelled_stream_persists_named_calls_and_completed_sibling(
             user_id="user-1",
             session=session,
             is_user_message=False,
-            on_turn_saved=on_turn_saved,
+            on_turn_saved=TurnSaveTracker(on_turn_saved),
         ):
             if isinstance(event, StreamToolDisplayAvailable):
                 names[event.data.toolCallId] = event.data.displayName

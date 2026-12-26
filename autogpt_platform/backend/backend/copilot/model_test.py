@@ -26,6 +26,7 @@ from backend.copilot import model as chat_model
 from backend.copilot.constants import COPILOT_ERROR_PREFIX, COPILOT_SYSTEM_PREFIX
 from backend.copilot.continuation import KEEP_GOING_NOTE
 from backend.copilot.shared_copy import share_as_copy
+from backend.copilot.turn_save import TurnSaveTracker
 from backend.data.redis_client import get_redis_async
 from backend.util.exceptions import DatabaseError, NotFoundError, RedisError
 
@@ -130,7 +131,7 @@ async def test_final_save_refreshes_after_rows_commit_even_if_cache_fails(
     )
     mocker.patch.object(chat_model, "cache_chat_session", new=fail_cache)
     with pytest.raises(RedisError, match="cache failed"):
-        await upsert_chat_session(session, on_db_saved=refresh)
+        await upsert_chat_session(session, on_db_saved=TurnSaveTracker(refresh))
     await asyncio.wait_for(refreshed.wait(), timeout=5)
     assert events[0] == "committed"
     assert sorted(events[1:]) == ["cache", "refresh"]

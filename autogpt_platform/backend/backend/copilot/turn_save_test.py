@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from backend.copilot.turn_save import TurnSaveTracker, save_final_turn
+from backend.copilot.turn_save import TurnSaveTracker, write_then_notify
 from backend.util.exceptions import RedisError
 
 
@@ -15,7 +15,7 @@ async def test_failed_final_write_never_announces_saved_rows(failure) -> None:
     saved = AsyncMock()
     write = AsyncMock(side_effect=failure("write failed"))
     with pytest.raises(failure, match="write failed"):
-        await save_final_turn(write(), saved)
+        await write_then_notify(write(), TurnSaveTracker(saved))
     await asyncio.sleep(0)
     saved.assert_not_awaited()
 
@@ -35,7 +35,7 @@ async def test_saved_rows_refresh_after_backfills_even_on_cancellation(cancel):
         saved.set()
 
     driver = asyncio.create_task(
-        save_final_turn(AsyncMock()(), notify, backfill=backfill)
+        write_then_notify(AsyncMock()(), TurnSaveTracker(notify), backfill=backfill)
     )
     try:
         await asyncio.wait_for(repairing.wait(), timeout=5)
@@ -59,7 +59,7 @@ async def test_saved_rows_refresh_after_backfills_even_on_cancellation(cancel):
 async def test_notification_failure_does_not_turn_a_save_into_a_failure() -> None:
     saved = AsyncMock(side_effect=RuntimeError("notification failed"))
     write = AsyncMock()
-    await save_final_turn(write(), saved)
+    await write_then_notify(write(), TurnSaveTracker(saved))
     write.assert_awaited_once()
     await asyncio.sleep(0)
     saved.assert_awaited_once()
@@ -77,7 +77,7 @@ async def test_cancelled_baseline_write_cannot_replace_a_newer_turn() -> None:
         await release.wait()
         cache.append("stopped")
 
-    driver = asyncio.create_task(save_final_turn(write(), saved))
+    driver = asyncio.create_task(write_then_notify(write(), TurnSaveTracker(saved)))
     await asyncio.wait_for(started.wait(), timeout=5)
     driver.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -109,7 +109,7 @@ async def test_refresh_can_finish_after_cancel_once_rows_are_saved() -> None:
     hold = asyncio.Event()
 
     async def persist() -> None:
-        await save_final_turn(write(), refresh)
+        await write_then_notify(write(), TurnSaveTracker(refresh))
         order.append("cached")
         cached.set()
         await hold.wait()
@@ -153,6 +153,6 @@ async def test_commit_is_visible_before_the_notification_task_runs():
         delivered.set()
 
     saved = TurnSaveTracker(notify)
-    await save_final_turn(AsyncMock()(), saved)
+    await write_then_notify(AsyncMock()(), saved)
     assert saved.saved
     await asyncio.wait_for(delivered.wait(), timeout=5)

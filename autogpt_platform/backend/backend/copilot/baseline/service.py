@@ -233,7 +233,7 @@ from backend.copilot.transcript import (
 )
 from backend.copilot.transcript_builder import TranscriptBuilder
 from backend.copilot.turn_ending import note_broke_off
-from backend.copilot.turn_save import TurnSaved
+from backend.copilot.turn_save import TurnSaveTracker
 from backend.data.db_accessors import detached_context
 from backend.data.entitlement_limits import build_budget_ctx
 from backend.util import json as util_json
@@ -2104,7 +2104,7 @@ async def stream_chat_completion_baseline(
     organization_id: str | None = None,
     team_id: str | None = None,
     message_metadata: dict[str, Any] | None = None,
-    on_turn_saved: TurnSaved | None = None,
+    on_turn_saved: TurnSaveTracker | None = None,
     **_kwargs: Any,
 ) -> AsyncGenerator[StreamBaseResponse, None]:
     """Baseline LLM with tool calling via OpenAI-compatible API.

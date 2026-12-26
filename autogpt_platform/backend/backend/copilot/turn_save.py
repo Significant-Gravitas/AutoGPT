@@ -1,4 +1,4 @@
-"""Keep a turn's final write and its post-save signal together."""
+"""Keep a turn's database write and its post-save signal together."""
 
 import logging
 from collections.abc import Awaitable, Callable
@@ -35,9 +35,9 @@ class TurnSaveTracker:
             await self._notify()
 
 
-async def save_final_turn(
+async def write_then_notify(
     write: Awaitable[object],
-    on_turn_saved: TurnSaved | None,
+    on_saved: TurnSaveTracker | None,
     *,
     backfill: Callable[[], Awaitable[None]] | None = None,
 ) -> None:
@@ -50,15 +50,14 @@ async def save_final_turn(
     finally:
         # A cancelled repair must not hide the append that already committed.
         # Do not hold up the cache write on a slow notification.
-        if isinstance(on_turn_saved, TurnSaveTracker):
+        if on_saved is not None:
             # Completion can snapshot the flag before another task runs.
-            on_turn_saved.record_save()
-        if on_turn_saved is not None:
-            spawn_background_task(_notify(on_turn_saved), name="notify-saved-turn")
+            on_saved.record_save()
+            spawn_background_task(_notify(on_saved), name="notify-saved-turn")
 
 
-async def _notify(on_turn_saved: TurnSaved) -> None:
+async def _notify(on_saved: TurnSaved) -> None:
     try:
-        await on_turn_saved()
+        await on_saved()
     except Exception:
         logger.warning("Failed to notify readers of a saved turn", exc_info=True)

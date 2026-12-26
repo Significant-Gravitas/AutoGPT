@@ -77,7 +77,7 @@ from backend.copilot.tree import TurnEnvelope
 from backend.copilot.trial_cost_context import get_trial_cost_context
 from backend.copilot.trial_reads import SharedTrialReads, trial_reads_shared
 from backend.copilot.turn_pause import TurnPause
-from backend.copilot.turn_save import save_final_turn
+from backend.copilot.turn_save import write_then_notify
 from backend.copilot.turn_tracing import TurnTrace
 from backend.copilot.usage_activation import get_ready_usage_state
 from backend.data import db_accessors, tenancy
@@ -762,7 +762,9 @@ class TestExecuteAsyncAclose:
 
         class SavingStream(_TrackedStream):
             async def aclose(self) -> None:
-                await save_final_turn(save(), engine.call_args.kwargs["on_turn_saved"])
+                await write_then_notify(
+                    save(), engine.call_args.kwargs["on_turn_saved"]
+                )
                 # Let the background callback run before completion.
                 await asyncio.sleep(0)
                 await super().aclose()
