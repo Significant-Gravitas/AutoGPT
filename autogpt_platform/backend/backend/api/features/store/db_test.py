@@ -699,7 +699,8 @@ async def test_approve_sub_agent_preserves_graph_organization(mocker):
     store_listing = mocker.patch("prisma.models.StoreListing.prisma")
     store_listing.return_value = delegate
 
-    await db._approve_sub_agent(MagicMock(), graph, "Main Agent", 2, "publisher-1")
+    tx = MagicMock(execute_raw=AsyncMock())
+    await db._approve_sub_agent(tx, graph, "Main Agent", 2, "publisher-1")
 
     data = delegate.create.await_args.kwargs["data"]
     assert data["owningOrgId"] == "org-1"
@@ -2309,9 +2310,7 @@ async def test_parent_does_not_publish_over_a_different_new_revision(
     )
     versions = mocker.patch.object(prisma.models.StoreListingVersion, "prisma")
     with pytest.raises(ConflictError, match="changed during review"):
-        await db._approve_sub_agent(
-            mocker.MagicMock(), graph, "parent", 1, "user", "org"
-        )
+        await db._approve_sub_agent(mocker.MagicMock(), graph, "parent", 1, "user")
     versions.assert_not_called()
 
 

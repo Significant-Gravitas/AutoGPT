@@ -1,6 +1,9 @@
 """Concurrent Marketplace version allocation against PostgreSQL."""
 
 import asyncio
+import contextvars
+from collections.abc import Awaitable, Callable
+from typing import TypeVar
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -24,8 +27,23 @@ from backend.api.features.store.marketplace_db_test_helpers import (
 )
 from backend.data.db import transaction
 from backend.data.graph import Graph, create_graph
-from backend.data.tenancy import tenancy_for_new_row
+from backend.data.request_scopes import request_scope_record
 from backend.util.exceptions import ConflictError
+
+T = TypeVar("T")
+
+
+async def _in_a_request(call: Callable[[], Awaitable[T]]) -> T:
+    """*call* in a request of its own, as the API makes it: its access
+    barriers share one transaction (`backend.data.tenancy`). Outside a
+    request each workflow's barrier holds a connection of its own, and two
+    overlapping writers would want more than CI's pool has."""
+
+    async def in_a_request() -> T:
+        with request_scope_record():
+            return await call()
+
+    return await asyncio.create_task(in_a_request(), context=contextvars.Context())
 
 
 async def _overlap_submission(monkeypatch, owner, graph_id, second, *, live=None):
@@ -47,7 +65,7 @@ async def _overlap_submission(monkeypatch, owner, graph_id, second, *, live=None
 
     monkeypatch.setattr(actions, "create", hold_first_insert)
     async with asyncio.timeout(15), asyncio.TaskGroup() as requests:
-        first = requests.create_task(submit(owner, graph_id))
+        first = requests.create_task(_in_a_request(lambda: submit(owner, graph_id)))
         await inserted.wait()
         if live is not None:
             async with transaction() as tx:
@@ -55,7 +73,7 @@ async def _overlap_submission(monkeypatch, owner, graph_id, second, *, live=None
                     live, tx=tx, lock_rows=True
                 )
         competing.set()
-        other = requests.create_task(second())
+        other = requests.create_task(_in_a_request(second))
     return first.result(), other.result()
 
 
@@ -160,7 +178,6 @@ async def test_two_parents_can_approve_different_hidden_revisions(server, monkey
             await create_graph(
                 Graph(id=child, version=version, name=child, description="test"), owner
             )
-        org, _ = await tenancy_for_new_row(owner, None)
         lock = store_db._lock_submission_version
         # Both parents see an unlisted dependency before either can insert.
         ready = asyncio.Barrier(2)
@@ -177,7 +194,7 @@ async def test_two_parents_can_approve_different_hidden_revisions(server, monkey
                     where={"id": child, "version": version}
                 )
                 await store_db._approve_sub_agent(
-                    tx, graph, f"parent-{version}", 1, owner, org
+                    tx, graph, f"parent-{version}", 1, owner
                 )
 
         async with asyncio.timeout(15), asyncio.TaskGroup() as reviews:
