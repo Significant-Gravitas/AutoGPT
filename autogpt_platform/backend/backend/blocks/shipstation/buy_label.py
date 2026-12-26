@@ -1,5 +1,6 @@
 """Buy the shipping label of a shipment, for no more than a set price."""
 
+from asyncio import timeout
 from decimal import Decimal
 from typing import Literal
 
@@ -17,6 +18,7 @@ from backend.sdk import (
     CredentialsMetaInput,
     SchemaField,
 )
+from backend.util.request import HTTPServerError
 
 from ._api import ShipStationAPI, ShipStationError, path_id
 from ._claim import claim_purchase
@@ -30,6 +32,10 @@ from ._money import Money, show
 from ._purchase import current_price, refuse_a_second_label
 from ._rates import RateRecord
 from ._records import CurrencyCode, Positive
+
+# A run can be stopped after five minutes. This leaves the purchase its full time,
+# so that one is never cut off without saying what to check.
+CHECK_SECONDS = 120
 
 
 class Purchase(BaseModel):
@@ -155,14 +161,22 @@ class ShipStationBuyLabelBlock(Block):
             credentials.api_key.get_secret_value(), shipment_id
         )
         try:
-            await refuse_a_second_label(api, shipment_id)
-            rate = await current_price(
-                api,
-                shipment_id,
-                carrier_id,
-                data.service_code.strip(),
-                data.package_type.strip(),
-            )
+            try:
+                async with timeout(CHECK_SECONDS):
+                    await refuse_a_second_label(api, shipment_id)
+                    rate = await current_price(
+                        api,
+                        shipment_id,
+                        carrier_id,
+                        data.service_code.strip(),
+                        data.package_type.strip(),
+                    )
+            except TimeoutError:
+                raise HTTPServerError(
+                    "ShipStation took too long to give a price, so nothing was "
+                    "bought. Try again in a few minutes.",
+                    504,
+                ) from None
             if objection := data.objection_to(rate.most_it_can_charge):
                 raise ValueError(f"{objection} Nothing was bought.")
             rate_id = path_id(rate.rate_id, "rate")

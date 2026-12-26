@@ -1,4 +1,5 @@
 import asyncio
+from unittest.mock import patch
 
 import pytest
 
@@ -141,6 +142,20 @@ async def test_a_purchase_without_a_clear_answer_is_not_repeated_blind(fake):
         await buy()
     assert list(fake.redis.seconds_left.values()) == [HOLD_SECONDS]
     assert fake.routes.count(BUY) == 1
+
+
+async def test_slow_checks_leave_the_purchase_its_full_time(fake):
+    async def never(*args):
+        await asyncio.Event().wait()
+
+    with (
+        patch("backend.blocks.shipstation.buy_label.CHECK_SECONDS", 0),
+        patch("backend.blocks.shipstation.buy_label.current_price", never),
+        pytest.raises(BlockUnknownError, match="nothing was bought"),
+    ):
+        await buy()
+    assert BUY not in fake.routes
+    assert fake.redis.seconds_left == {}
 
 
 async def test_a_bought_label_frees_the_shipment_once_it_can_be_listed(fake):

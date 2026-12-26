@@ -152,7 +152,7 @@ async def test_carriers_that_gave_no_price_are_named_not_hidden():
 
 
 async def test_prices_in_two_currencies_are_not_ranked_against_each_other():
-    pounds = {"currency": "gbp", "amount": 1}
+    pounds = {"currency": "gbp", "amount": 20}
     with fake_shipstation() as fake:
         fake.on(
             RATES,
