@@ -136,6 +136,22 @@ async def test_a_yes_is_for_its_chat_and_a_rule_for_its_organization(
     assert card["payload"]["subject"]["name"] == "computer use on “OFFICE-PC”"
 
 
+async def test_a_button_that_only_says_approve_is_a_yes_to_one_call(
+    api: httpx.AsyncClient, accounts: Accounts, computer: LocalPCShim
+) -> None:
+    """The mobile app, until its button can say "for this chat"."""
+    me = await accounts.personal()
+    chat = await _chat(me, me.org_id, me.team_id)
+    assert held_for_a_card(await (await _turn(me, chat, computer)).call(SEE))
+
+    await _answer(api, await _card(api, chat, me.headers()), me.headers())
+
+    turn = await _turn(me, chat, computer)
+    assert [tool for tool, _ in asked_of(computer)] == ["get_window_state"]
+    assert held_for_a_card(await turn.call(CLICK))
+    assert [tool for tool, _ in asked_of(computer)] == ["get_window_state"]
+
+
 async def test_approvals_switched_on_and_off_in_the_middle_of_a_chat(
     api: httpx.AsyncClient,
     accounts: Accounts,
@@ -239,6 +255,12 @@ async def _approve(
     button, which sends the rule that it says."""
     if card["payload"]["approve_covers_chat"] and not rule:
         rule = {"chat_rule": "allow", "chat_rule_scope": "chat"}
+    await _answer(api, card, headers, **rule)
+
+
+async def _answer(
+    api: httpx.AsyncClient, card: dict[str, Any], headers: Headers, **rule: str
+) -> None:
     answer = {"node_exec_id": card["node_exec_id"], "approved": True, **rule}
     answered = await api.post(
         "/api/review/action", json={"reviews": [answer]}, headers=headers
