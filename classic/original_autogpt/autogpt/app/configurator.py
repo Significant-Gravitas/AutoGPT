@@ -87,11 +87,12 @@ async def check_models(
 
 def _get_replacement(model: ModelName, available: Container[ModelName]) -> ModelName:
     """Get the best of the current OpenAI models that costs no more than this model."""
-    old = CHAT_MODELS[model]
+    old = CHAT_MODELS.get(model)
     for replacement in (GPT_4_MODEL, OpenAIModelName.GPT6_1_TERRA):
         new = CHAT_MODELS[replacement]
         if (
-            replacement in available
+            old  # Not every name is that of a chat model
+            and replacement in available
             and new.prompt_token_cost <= old.prompt_token_cost
             and new.completion_token_cost <= old.completion_token_cost
         ):

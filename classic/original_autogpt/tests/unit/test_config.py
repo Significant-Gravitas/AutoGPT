@@ -73,6 +73,7 @@ async def test_fallback_to_gpt3_if_gpt4_not_available(
         (OpenAIModelName.O3, OpenAIModelName.GPT6_1_TERRA),
         (OpenAIModelName.GPT3_ROLLING, OpenAIModelName.GPT6_LUNA),
         (LlamafileModelName.MISTRAL_7B_INSTRUCT, OpenAIModelName.GPT6_LUNA),
+        (OpenAIModelName.EMBEDDING_v3_S, OpenAIModelName.GPT6_LUNA),
     ],
 )
 async def test_a_model_that_is_gone_is_replaced_by_one_that_costs_no_more(
@@ -255,6 +256,10 @@ def test_settings_recognize_every_model(model: str) -> None:
     "model, warning",
     [
         ("gpt-4-typo", "'gpt-4-typo' is not a recognized model name"),
+        (
+            "text-embedding-3-small",
+            "'text-embedding-3-small' is not a recognized model name",
+        ),
         ("gemma-7b-it", "'gemma-7b-it' is replaced by 'openai/gpt-oss-20b'"),
     ],
 )

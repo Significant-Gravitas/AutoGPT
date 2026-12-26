@@ -71,9 +71,11 @@ def validate_model_name(model_name: str) -> tuple[bool, str]:
     # Just warn, don't block
     try:
         replacement = TypeAdapter(ModelName).validate_python(model_name)
+        if replacement in CHAT_MODELS:
+            return True, f"Note: '{model_name}' is replaced by '{replacement.value}'"
     except ValidationError:
-        return True, f"Note: '{model_name}' is not a recognized model name"
-    return True, f"Note: '{model_name}' is replaced by '{replacement.value}'"
+        pass
+    return True, f"Note: '{model_name}' is not a recognized model name"
 
 
 def validate_port(port: int | str) -> tuple[bool, str]:
