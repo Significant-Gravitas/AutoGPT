@@ -89,6 +89,7 @@ from backend.copilot.tools.agent_browser import (
 from backend.copilot.trial_cost_context import trial_cost_context
 from backend.copilot.trial_reads import SharedTrialReads, trial_reads_shared
 from backend.copilot.turn_pause import TurnPause, pause_from_part
+from backend.copilot.turn_save import TurnSaveTracker
 from backend.copilot.turn_tracing import (
     MODEL_OUTPUT_CHUNKS,
     TurnTrace,
@@ -920,6 +921,7 @@ class CoPilotProcessor:
         last_refresh = time.monotonic()
         refresh_interval = 30.0  # Refresh lock every 30 seconds
         error_msg = None
+        save_tracker: TurnSaveTracker | None = None
         # Re-published with the error: the client keys its dialogs on the code.
         error_code: str | None = None
         credential_lease = None
@@ -1304,6 +1306,16 @@ class CoPilotProcessor:
             set_turn_span(entry.turn_id)
             set_turn_credential_pins(entry.credential_pins)
             turn.engine_started(engine)
+
+            async def on_turn_saved() -> None:
+                # Stop's timeout can close the turn while the engine is still
+                # saving. Only the final write knows when its rows are readable.
+                if cancel.is_set():
+                    await stream_registry.notify_stopped_turn_saved(
+                        entry.session_id, entry.turn_id
+                    )
+
+            save_tracker = TurnSaveTracker(on_turn_saved)
             raw_stream = stream_fn(
                 session_id=entry.session_id,
                 message=entry.message or None,
@@ -1320,6 +1332,7 @@ class CoPilotProcessor:
                 team_id=session.team_id,
                 credential_lease=credential_lease,
                 session=session,
+                on_turn_saved=save_tracker,
             )
             if engine in ("sdk", "baseline"):
                 stopped_reply = StoppedReply(session, entry.turn_id)
@@ -1448,6 +1461,7 @@ class CoPilotProcessor:
                             # A turn that failed before its session loaded
                             # has only the entry to go by.
                             turn_origin=turn.origin or turn_origin(entry),
+                            turn_saved=save_tracker is not None and save_tracker.saved,
                         )
                     )
                 except Exception as mark_err:

@@ -27,7 +27,7 @@ from backend.api.features.experts.models import (
     Expert,
     ExpertSetupStatus,
 )
-from backend.copilot import after_turn, budget_gate
+from backend.copilot import after_turn, budget_gate, stream_registry
 from backend.copilot.ai_spans import current_span_id
 from backend.copilot.background_task import BACKGROUND_TIMEOUT_MESSAGE
 from backend.copilot.constants import EMPTY_COMPLETION_NOTICE, STREAM_INCOMPLETE_MARKER
@@ -77,6 +77,7 @@ from backend.copilot.tree import TurnEnvelope
 from backend.copilot.trial_cost_context import get_trial_cost_context
 from backend.copilot.trial_reads import SharedTrialReads, trial_reads_shared
 from backend.copilot.turn_pause import TurnPause
+from backend.copilot.turn_save import save_final_turn
 from backend.copilot.turn_tracing import TurnTrace
 from backend.copilot.usage_activation import get_ready_usage_state
 from backend.data import db_accessors, tenancy
@@ -722,10 +723,101 @@ class TestExecuteAsyncAclose:
         cluster_lock = MagicMock()
 
         patches = self._patches(published)
-        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+        with (
+            patches[0],
+            patches[1],
+            patches[2],
+            patches[3] as mark,
+            patches[4],
+            patch.object(stream_registry, "notify_stopped_turn_saved") as refresh,
+        ):
+            mark.return_value = True
             await proc._execute_async(_make_entry(), cancel, cluster_lock, _make_log())
 
         assert published.aclose_called is True
+        mark.assert_awaited_once()
+        refresh.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("cancelled", "current_turn", "status", "should_refresh"),
+        [
+            (True, "turn-1", "failed", True),
+            (True, "turn-2", "failed", False),
+            (True, "turn-1", "running", False),
+            (False, "turn-1", "failed", False),
+        ],
+    )
+    async def test_only_a_late_stop_refreshes_the_same_turn_after_save(
+        self, cancelled: bool, current_turn: str, status: str, should_refresh: bool
+    ) -> None:
+        order: list[str] = []
+
+        async def save() -> None:
+            order.append("saved")
+
+        async def deliver_refresh(event, channel, *, raise_on_error) -> None:
+            assert raise_on_error
+            order.append("refresh")
+
+        class SavingStream(_TrackedStream):
+            async def aclose(self) -> None:
+                await save_final_turn(save(), engine.call_args.kwargs["on_turn_saved"])
+                # Let the background callback run before completion.
+                await asyncio.sleep(0)
+                await super().aclose()
+
+        published = SavingStream(events=[MagicMock()])
+        cancel = threading.Event()
+        if cancelled:
+            cancel.set()
+        redis = AsyncMock()
+        redis.hgetall.return_value = {
+            "turn_id": current_turn,
+            "user_id": "user-1",
+            "status": status,
+        }
+        patches = self._patches(published)
+        with (
+            patches[0],
+            patches[1] as engine,
+            patches[2],
+            patches[3] as mark,
+            patches[4],
+            patch.object(stream_registry, "get_redis_async", return_value=redis),
+            patch.object(stream_registry, "publish_chunk") as chunk,
+            patch.object(
+                stream_registry._notification_bus,
+                "publish_event",
+                side_effect=deliver_refresh,
+            ) as deliver,
+        ):
+            mark.return_value = status == "running"
+            await CoPilotProcessor()._execute_async(
+                _make_entry(), cancel, MagicMock(), _make_log()
+            )
+
+        assert published.aclose_called
+        # The processor publishes its setup status before it starts the engine.
+        chunk.assert_awaited_once()
+        assert isinstance(chunk.await_args.args[1], StreamStatus)
+        mark.assert_awaited_once()
+        assert mark.await_args.kwargs["turn_saved"] is True
+        redis.delete.assert_not_awaited()
+        if not should_refresh:
+            deliver.assert_not_awaited()
+            assert order == ["saved"]
+            return
+        deliver.assert_awaited_once()
+        assert order == ["saved", "refresh"]
+        event, channel = deliver.await_args.args
+        assert channel == event.user_id == "user-1"
+        assert event.payload.model_dump() == {
+            "type": "copilot_refresh",
+            "event": "stopped_turn_saved",
+            "session_id": "sess-1",
+            "turn_id": "turn-1",
+        }
 
     @pytest.mark.asyncio
     async def test_a_cancelled_turn_stops_sharing_its_trial_read(self) -> None:
@@ -1727,6 +1819,7 @@ async def test_a_refused_owners_turn_ends_before_anything_runs(
         turn_id="turn-1",
         skip_error_publish=False,
         turn_origin="scheduled",
+        turn_saved=False,
     )
     alert.assert_not_called()
 
@@ -1794,6 +1887,7 @@ async def test_unowned_expert_session_fails_before_engine_work() -> None:
         turn_id="turn-1",
         skip_error_publish=False,
         turn_origin="chat",
+        turn_saved=False,
     )
 
 
@@ -1870,6 +1964,7 @@ async def test_expert_tenancy_errors_publish_actionable_copy(
         turn_id="turn-1",
         skip_error_publish=False,
         turn_origin="chat",
+        turn_saved=False,
     )
 
 
@@ -2582,6 +2677,7 @@ async def test_codex_release_failure_does_not_fail_successful_turn():
         turn_id="turn-codex",
         skip_error_publish=False,
         turn_origin="chat",
+        turn_saved=False,
     )
 
 
@@ -2639,6 +2735,7 @@ async def test_codex_checkpoint_failure_fails_closed_after_successful_turn():
         turn_id="turn-codex",
         skip_error_publish=False,
         turn_origin="chat",
+        turn_saved=False,
     )
 
 
@@ -2677,6 +2774,7 @@ async def test_codex_queue_route_mismatch_fails_before_credential_acquire():
         turn_id="turn-codex",
         skip_error_publish=False,
         turn_origin="chat",
+        turn_saved=False,
     )
 
 
@@ -2722,6 +2820,7 @@ async def test_codex_entitlement_is_checked_before_credential_acquire():
         turn_id="turn-codex",
         skip_error_publish=False,
         turn_origin="chat",
+        turn_saved=False,
     )
 
 
@@ -2773,6 +2872,7 @@ async def test_codex_busy_credential_fails_closed_without_platform_fallback():
         turn_id="turn-codex",
         skip_error_publish=False,
         turn_origin="chat",
+        turn_saved=False,
     )
 
 

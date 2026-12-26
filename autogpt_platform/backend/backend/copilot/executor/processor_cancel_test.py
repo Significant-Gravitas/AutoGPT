@@ -99,4 +99,5 @@ async def test_user_stop_suppresses_cancellation_without_hiding_failures(mocker,
         ),
         skip_error_publish=mode in ("cooperative", "task_cancel"),
         turn_origin="chat",
+        turn_saved=False,
     )

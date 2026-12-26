@@ -15,7 +15,6 @@ import { Tab, type Screen } from "./tab";
 const KNOWN_WRONG: Record<string, string> = {
   F1: "a server-started turn that registers after the probes is not followed",
   F3: "an idle visible tab is not told of a turn another device starts",
-  V1i: "the server does not say again that a stopped turn ended once its last rows are saved (backend follow-up)",
 };
 const CASES = new Set<string>();
 
@@ -1998,11 +1997,12 @@ describe("two tabs on one chat", () => {
       await stopFirstTurnMidAnswer();
       idle.runtime.rereadIfIdle();
       await advance(1_000);
+      expect(idle.screen().chat).toEqual([`user: ${P1}`]);
       saveStoppedTurnRows();
-      await advance(30_000);
-      expect(idle.screen().chat.join("\n")).toContain(
-        "Let me fetch that page.",
-      );
+      // The executor sends copilot_refresh after the delayed save.
+      idle.runtime.rereadIfIdle();
+      await advance(1_000);
+      expect(idle.screen().chat).toEqual([`user: ${P1}`, STOPPED]);
     },
   );
 

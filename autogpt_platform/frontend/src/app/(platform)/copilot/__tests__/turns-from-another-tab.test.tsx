@@ -14,6 +14,7 @@ import { useCopilotStreamStore } from "../copilotStreamStore";
 import { useCopilotUIStore } from "../store";
 import { getTurnRuntime } from "../stream/turnRuntime";
 import { persistedPromptId } from "../stream/turnTail";
+import { CANCELLED_MARKER } from "../useCopilotStop";
 import {
   renderHost,
   resetChatRuntimes,
@@ -176,6 +177,243 @@ it(
           `user: ${MIKE}`,
           "assistant: Mike.",
         ]),
+      SETTLED,
+    );
+  },
+);
+
+it(
+  "an idle tab shows the partial answer saved after a slow Stop in another tab",
+  TEST_TIMEOUT,
+  async () => {
+    const socket = await openChat();
+    store("user", MIKE);
+    await act(async () =>
+      socket.receive({
+        method: "notification",
+        data: {
+          type: "copilot_completion",
+          event: "session_completed",
+          session_id: TEST_SESSION_ID,
+          status: "failed",
+          cancelled: true,
+          turn_id: "stopped-turn",
+        },
+      }),
+    );
+    const before = [`user: ${LIMA}`, "assistant: Lima.", `user: ${MIKE}`];
+    await waitFor(() => expect(transcript()).toEqual(before), SETTLED);
+
+    store("assistant", "Mik");
+    store("assistant", CANCELLED_MARKER);
+    const refresh = {
+      type: "copilot_refresh",
+      event: "stopped_turn_saved",
+      turn_id: "stopped-turn",
+    };
+    const reread = vi.spyOn(getTurnRuntime(TEST_SESSION_ID), "rereadIfIdle");
+    async function notifySaved(sessionID: string) {
+      await act(async () =>
+        socket.receive({
+          method: "notification",
+          data: { ...refresh, session_id: sessionID },
+        }),
+      );
+    }
+    await notifySaved("another-session");
+    expect(reread).not.toHaveBeenCalled();
+    await notifySaved(TEST_SESSION_ID);
+    expect(reread).toHaveBeenCalled();
+    await waitFor(
+      () => expect(transcript()).toEqual([...before, "assistant: Mik"]),
+      SETTLED,
+    );
+    act(() => {
+      reread.mockClear();
+      window.dispatchEvent(new Event("focus"));
+      expect(reread).not.toHaveBeenCalled();
+    });
+  },
+);
+
+it(
+  "keeps retrying a newer Stop after an older save hint arrives",
+  TEST_TIMEOUT,
+  async () => {
+    const socket = await openChat();
+    const reread = vi
+      .spyOn(getTurnRuntime(TEST_SESSION_ID), "rereadIfIdle")
+      .mockImplementation(() => {});
+    function notify(data: Record<string, unknown>) {
+      socket.receive({
+        method: "notification",
+        data: { session_id: TEST_SESSION_ID, ...data },
+      });
+    }
+    let readSucceeded = false;
+    const track = vi
+      .spyOn(getTurnRuntime(TEST_SESSION_ID), "trackSessionRead")
+      .mockReturnValue(() => readSucceeded);
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        notify({
+          type: "copilot_completion",
+          event: "session_completed",
+          cancelled: true,
+          turn_saved: true,
+          turn_id: "already-saved",
+        });
+        readSucceeded = true;
+        window.dispatchEvent(new Event("focus"));
+        vi.advanceTimersByTime(15_000);
+      });
+      expect(reread).toHaveBeenCalledTimes(1);
+      reread.mockClear();
+      readSucceeded = false;
+      act(() => {
+        notify({
+          type: "copilot_refresh",
+          event: "stopped_turn_saved",
+          turn_id: "reordered",
+        });
+        notify({
+          type: "copilot_completion",
+          event: "session_completed",
+          cancelled: true,
+          turn_id: "reordered",
+        });
+        // Both immediate reads failed. Focus retries until one succeeds.
+        window.dispatchEvent(new Event("focus"));
+        readSucceeded = true;
+        vi.advanceTimersByTime(15_000);
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(reread).toHaveBeenCalledTimes(3);
+      reread.mockClear();
+      readSucceeded = false;
+      act(() => {
+        notify({
+          type: "copilot_refresh",
+          event: "stopped_turn_saved",
+          turn_id: "missed-completion",
+        });
+        vi.advanceTimersByTime(10_000);
+        readSucceeded = true;
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(reread).toHaveBeenCalledTimes(2);
+      act(() => {
+        notify({
+          type: "copilot_completion",
+          event: "session_completed",
+          cancelled: true,
+          turn_id: "new",
+        });
+        notify({
+          type: "copilot_completion",
+          event: "session_completed",
+          cancelled: true,
+          turn_id: "old",
+        });
+        notify({
+          type: "copilot_refresh",
+          event: "stopped_turn_saved",
+          turn_id: "old",
+        });
+        notify({
+          type: "copilot_completion",
+          event: "session_completed",
+          turn_id: "old",
+          cancelled: false,
+        });
+      });
+      // A successful read after the older save can precede the newer write.
+      readSucceeded = true;
+      reread.mockClear();
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(reread).toHaveBeenCalledTimes(1);
+      act(() => {
+        vi.advanceTimersByTime(30_000);
+      });
+      expect(reread).toHaveBeenCalledTimes(2);
+      // The first turn never delivered its save hint. Exhaust its timers,
+      // then miss a different turn's completion while disconnected.
+      act(() => {
+        vi.advanceTimersByTime(600_000);
+      });
+      readSucceeded = false;
+      reread.mockClear();
+      act(() => {
+        notify({
+          type: "copilot_refresh",
+          event: "stopped_turn_saved",
+          turn_id: "later",
+        });
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(reread).toHaveBeenCalledTimes(2);
+      act(() => {
+        notify({
+          type: "copilot_refresh",
+          event: "stopped_turn_saved",
+          turn_id: "new",
+        });
+      });
+      reread.mockClear();
+      act(() => {
+        vi.advanceTimersByTime(60_000);
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(reread).toHaveBeenCalledTimes(3);
+      readSucceeded = true;
+      reread.mockClear();
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+        vi.advanceTimersByTime(120_000);
+      });
+      expect(reread).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      track.mockRestore();
+      reread.mockRestore();
+    }
+  },
+);
+
+it(
+  "recovers a missing post-save notification when the stopped chat regains focus",
+  TEST_TIMEOUT,
+  async () => {
+    const socket = await openChat();
+    store("user", MIKE);
+    await act(async () =>
+      socket.receive({
+        method: "notification",
+        data: {
+          type: "copilot_completion",
+          event: "session_completed",
+          session_id: TEST_SESSION_ID,
+          status: "failed",
+          cancelled: true,
+          turn_id: "stopped-turn",
+        },
+      }),
+    );
+    const before = [`user: ${LIMA}`, "assistant: Lima.", `user: ${MIKE}`];
+    await waitFor(() => expect(transcript()).toEqual(before), SETTLED);
+    store("assistant", "Mik");
+    store("assistant", CANCELLED_MARKER);
+    const reread = vi.spyOn(getTurnRuntime(TEST_SESSION_ID), "rereadIfIdle");
+    act(() => {
+      reread.mockClear();
+      window.dispatchEvent(new Event("focus"));
+      expect(reread).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(
+      () => expect(transcript()).toEqual([...before, "assistant: Mik"]),
       SETTLED,
     );
   },

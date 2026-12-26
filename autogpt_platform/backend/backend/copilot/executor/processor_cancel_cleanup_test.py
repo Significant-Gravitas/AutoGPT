@@ -199,6 +199,7 @@ def _expected(
         skip_error_publish=True,
         turn_id=_TURN_ID,
         turn_origin="chat",
+        turn_saved=False,
     )
     return {
         "cancels in flight when the cleanup was held": 0 if reply_sees_the_stop else 1,

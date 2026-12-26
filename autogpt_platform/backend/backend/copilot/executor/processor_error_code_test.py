@@ -115,6 +115,7 @@ async def test_a_streamed_errors_code_reaches_the_turns_completion() -> None:
         skip_error_publish=False,
         turn_id="turn-1",
         turn_origin="chat",
+        turn_saved=False,
     )
     assert _what_a_bot_user_is_told(mark_completed) is PROVIDER_LIMIT
 

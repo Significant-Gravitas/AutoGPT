@@ -112,6 +112,7 @@ from backend.copilot.credit_billing import credit_billed_turn, wait_for_cost
 from backend.copilot.turn_ending import note_broke_off
 from backend.copilot.turn_budget import resolve_turn_budget
 from backend.copilot.turn_pause import TurnPause, append_pause_marker
+from backend.copilot.turn_save import TurnSaved, TurnSaveTracker
 from backend.data.db_accessors import chat_db, detached_context
 from backend.copilot.graphiti.rollout import shared_memory_enabled
 from backend.data.redis_client import get_redis_async
@@ -5665,6 +5666,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
     turn_start: int | None = None,
     continued_pending: list[PendingMessage] | None = None,
     stand_in_model_url: str | None = None,
+    on_turn_saved: TurnSaved | None = None,
     **_kwargs: Any,
 ) -> AsyncGenerator[StreamBaseResponse, None]:
     # Pyright's complexity heuristic bails on this ~1500 LoC function (retry
@@ -7878,7 +7880,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             ):
                 note_broke_off(session.messages[pre_turn_message_count:])
             try:
-                await asyncio.shield(upsert_chat_session(session))
+                await asyncio.shield(
+                    upsert_chat_session(session)
+                    if on_turn_saved is None
+                    else upsert_chat_session(session, on_db_saved=on_turn_saved)
+                )
                 logger.info(
                     "%s Session persisted in finally with %d messages",
                     log_prefix,
@@ -8153,6 +8159,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             # the original ``file_ids`` / ``context`` metadata (sentry
             # r3105523410 — text-only requeue silently stripped it).
             _auto_requeued = False
+            if isinstance(on_turn_saved, TurnSaveTracker):
+                on_turn_saved = on_turn_saved.continuation()
             _first_auto_event = True
             # The continuation reads its expert again instead of reusing the
             # turn's check: the user may have archived the expert since.
@@ -8196,6 +8204,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     # scripted model; dropping this would hand it to the
                     # deployment's provider.
                     stand_in_model_url=stand_in_model_url,
+                    on_turn_saved=on_turn_saved,
                 ):
                     if _first_auto_event:
                         _first_auto_event = False
