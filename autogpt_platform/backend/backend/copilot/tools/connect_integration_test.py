@@ -23,40 +23,43 @@ class TestConnectIntegrationTool:
     @pytest.mark.parametrize("expert_id", [None, "developer"])
     async def test_isolated_shell_explains_github_before_setup(self, expert_id):
         session = make_session(user_id=_TEST_USER_ID, expert_id=expert_id)
-        set_execution_context(_TEST_USER_ID, session, sandbox=None)
-        with patch(
-            "backend.copilot.tools.connect_integration.credentials_for_gaps",
-            AsyncMock(return_value=[]),
-        ) as credentials:
-            result = await self._make_tool()._execute(
-                user_id=_TEST_USER_ID,
-                session=session,
-                provider=" GitHub ",
-                for_shell=True,
+        try:
+            set_execution_context(_TEST_USER_ID, session, sandbox=None)
+            with patch(
+                "backend.copilot.tools.connect_integration.credentials_for_gaps",
+                AsyncMock(return_value=[]),
+            ) as credentials:
+                result = await self._make_tool()._execute(
+                    user_id=_TEST_USER_ID,
+                    session=session,
+                    provider=" GitHub ",
+                    for_shell=True,
+                )
+            assert isinstance(result, ErrorResponse)
+            assert result.session_id == session.session_id
+            assert "network" in result.message
+            assert "Local PC" in result.message
+            assert "enable a cloud sandbox" in result.message
+            assert "E2B_API_KEY" not in result.message
+            credentials.assert_not_awaited()
+            session.messages.extend(
+                [
+                    _connect_call('{"provider": "github", "scopes": ["read:org"]}'),
+                    _connect_call(
+                        '{"provider": "github", "for_shell": true, "scopes": ["workflow"]}',
+                        call_id="refused",
+                    ),
+                    ChatMessage(
+                        role="tool",
+                        tool_call_id="refused",
+                        content=result.model_dump_json(),
+                    ),
+                ]
             )
-        assert isinstance(result, ErrorResponse)
-        assert result.session_id == session.session_id
-        assert "network" in result.message
-        assert "Local PC" in result.message
-        assert "enable a cloud sandbox" in result.message
-        assert "E2B_API_KEY" not in result.message
-        credentials.assert_not_awaited()
-        session.messages.extend(
-            [
-                _connect_call('{"provider": "github", "scopes": ["read:org"]}'),
-                _connect_call(
-                    '{"provider": "github", "for_shell": true, "scopes": ["workflow"]}',
-                    call_id="refused",
-                ),
-                ChatMessage(
-                    role="tool",
-                    tool_call_id="refused",
-                    content=result.model_dump_json(),
-                ),
-            ]
-        )
-        set_execution_context(_TEST_USER_ID, session, sandbox=Mock())
-        assert requested_scopes(session)["github"] == {"repo", "read:org"}
+            set_execution_context(_TEST_USER_ID, session, sandbox=Mock())
+            assert requested_scopes(session)["github"] == {"repo", "read:org"}
+        finally:
+            set_execution_context(None, None)
 
     @pytest.mark.asyncio(loop_scope="session")
     @pytest.mark.parametrize(
@@ -66,31 +69,34 @@ class TestConnectIntegrationTool:
     )
     async def test_github_setup_card(self, sandbox, options):
         session = make_session(user_id=_TEST_USER_ID)
-        set_execution_context(_TEST_USER_ID, session, sandbox=sandbox)
-        with patch(
-            "backend.copilot.tools.connect_integration.credentials_for_gaps",
-            AsyncMock(return_value=[]),
-        ):
-            result = await self._make_tool()._execute(
-                user_id=_TEST_USER_ID, session=session, provider="github", **options
+        try:
+            set_execution_context(_TEST_USER_ID, session, sandbox=sandbox)
+            with patch(
+                "backend.copilot.tools.connect_integration.credentials_for_gaps",
+                AsyncMock(return_value=[]),
+            ):
+                result = await self._make_tool()._execute(
+                    user_id=_TEST_USER_ID, session=session, provider="github", **options
+                )
+            assert isinstance(result, SetupRequirementsResponse)
+            assert json.loads(result.model_dump_json())["for_shell"] is (
+                sandbox is not None
             )
-        assert isinstance(result, SetupRequirementsResponse)
-        assert json.loads(result.model_dump_json())["for_shell"] is (
-            sandbox is not None
-        )
-        if sandbox is not None:
-            session.messages.extend(
-                [
-                    _connect_call('{"provider": "github", "for_shell": true}'),
-                    ChatMessage(
-                        role="tool",
-                        tool_call_id="call-1",
-                        content=result.model_dump_json(),
-                    ),
-                ]
-            )
-            assert requested_scopes(session)["github"] == {"repo"}
-        assert result.setup_info.agent_id == "connect_github"
+            if sandbox is not None:
+                session.messages.extend(
+                    [
+                        _connect_call('{"provider": "github", "for_shell": true}'),
+                        ChatMessage(
+                            role="tool",
+                            tool_call_id="call-1",
+                            content=result.model_dump_json(),
+                        ),
+                    ]
+                )
+                assert requested_scopes(session)["github"] == {"repo"}
+            assert result.setup_info.agent_id == "connect_github"
+        finally:
+            set_execution_context(None, None)
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_unknown_provider_returns_error(self):
