@@ -16,7 +16,7 @@ import {
 } from "@/components/contextual/TeamPicker/helpers";
 import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { hasUnknownSchedules } from "@/services/schedules/scheduler-availability";
-import { useRecheckWhileSchedulesUnknown } from "@/services/schedules/useRecheckWhileSchedulesUnknown";
+import { useSchedulerProbe } from "@/services/schedules/useSchedulerProbe";
 
 interface Props {
   searchTerm: string;
@@ -34,7 +34,6 @@ export function useFavoriteAgents({
     page_size: 10,
     search_term: searchTerm || undefined,
   };
-  const recheckWhileSchedulesUnknown = useRecheckWhileSchedulesUnknown();
   // Waits for the workspace, as the Library list does: asked before it
   // opens, the favorites would be asked again once it did, under its key.
   const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
@@ -46,16 +45,11 @@ export function useFavoriteAgents({
     isFetchingNextPage,
     isLoading,
     isPlaceholderData,
+    refetch,
   } = useGetV2ListFavoriteLibraryAgentsInfinite(params, {
     query: {
       enabled: isTenantReady,
       getNextPageParam: getPaginationNextPageNumber,
-      refetchInterval: (query) =>
-        recheckWhileSchedulesUnknown(
-          hasUnknownSchedules(
-            query.state.data ? unpaginate(query.state.data, "agents") : [],
-          ),
-        ),
       placeholderData: keepPreviousData,
       queryKey: getTeamScopedQueryKey(
         getGetV2ListFavoriteLibraryAgentsQueryKey(params),
@@ -73,6 +67,9 @@ export function useFavoriteAgents({
   // A query that waits reports it isn't loading: the empty list would show
   // before it was asked.
   const agentLoading = isLoading || isPlaceholderData || !isTenantReady;
+
+  // The Favorites list re-reads through the probe in useSchedulerProbe.
+  useSchedulerProbe(hasUnknownSchedules(allAgents), refetch);
 
   const agentCount = getPaginatedTotalCount(agentsQueryData);
 

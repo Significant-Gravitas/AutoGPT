@@ -360,6 +360,10 @@ export function NewAgentLibraryView() {
           </SelectedViewLayout>
         ) : (
           <SelectedViewLayout agent={agent} banner={renderBanners()}>
+            <SchedulesUnavailableNotice
+              show={schedulesUnavailable && !hasAnyItems}
+              className="mb-4"
+            />
             <EmptyTasks
               agent={agent}
               onRun={onRunInitiated}

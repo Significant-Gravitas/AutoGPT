@@ -42,7 +42,7 @@ import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { getTenantEntityKey } from "@/services/org-team/identity";
 import { hasUnknownSchedules } from "@/services/schedules/scheduler-availability";
-import { useRecheckWhileSchedulesUnknown } from "@/services/schedules/useRecheckWhileSchedulesUnknown";
+import { useSchedulerProbe } from "@/services/schedules/useSchedulerProbe";
 
 const FILTER_EXHAUST_THRESHOLD = 3;
 
@@ -125,7 +125,6 @@ export function useLibraryAgentList({
     ? selectedFolderScope.teamId
     : activeTeamID;
 
-  const recheckWhileSchedulesUnknown = useRecheckWhileSchedulesUnknown();
   const {
     data: agentsQueryData,
     fetchNextPage,
@@ -133,16 +132,11 @@ export function useLibraryAgentList({
     isFetching,
     isFetchingNextPage,
     isLoading: allAgentsLoading,
+    refetch,
   } = useGetV2ListLibraryAgentsInfinite(agentParams, {
     query: {
       enabled: isTenantReady,
       getNextPageParam: getPaginationNextPageNumber,
-      refetchInterval: (query) =>
-        recheckWhileSchedulesUnknown(
-          hasUnknownSchedules(
-            query.state.data ? unpaginate(query.state.data, "agents") : [],
-          ),
-        ),
       queryKey: getTeamScopedQueryKey(
         getGetV2ListLibraryAgentsQueryKey(agentParams),
         queryOrganizationId,
@@ -464,6 +458,11 @@ export function useLibraryAgentList({
     completedGraphIds,
   );
   const schedulesUnknown = hasUnknownSchedules(agents);
+
+  // The All list re-reads through the probe in useSchedulerProbe; Favorites
+  // has its own probe in useFavoriteAgents, so a Favorites-only unknown
+  // must not re-read the All pages.
+  useSchedulerProbe(hasUnknownSchedules(allAgentsList), refetch);
 
   useEffect(() => {
     if (statusFilter === "all") {

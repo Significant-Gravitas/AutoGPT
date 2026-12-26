@@ -9,7 +9,7 @@ import {
 } from "@/components/contextual/TeamPicker/helpers";
 import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 import { hasUnknownSchedules } from "@/services/schedules/scheduler-availability";
-import { useRecheckWhileSchedulesUnknown } from "@/services/schedules/useRecheckWhileSchedulesUnknown";
+import { useSchedulerProbe } from "@/services/schedules/useSchedulerProbe";
 import { useEffect, useMemo } from "react";
 import { buildAgentInfoMap } from "./store";
 
@@ -28,7 +28,6 @@ export function useLibraryAgents() {
     page_size: PAGE_SIZE,
     is_hidden: false,
   };
-  const recheckWhileSchedulesUnknown = useRecheckWhileSchedulesUnknown();
   const {
     data: agentsQueryData,
     isLoading: isRefreshing,
@@ -36,16 +35,11 @@ export function useLibraryAgents() {
     isFetching,
     isFetchNextPageError,
     fetchNextPage,
+    refetch,
   } = useGetV2ListLibraryAgentsInfinite(params, {
     query: {
       enabled: isTenantReady,
       getNextPageParam: getPaginationNextPageNumber,
-      refetchInterval: (query) =>
-        recheckWhileSchedulesUnknown(
-          hasUnknownSchedules(
-            query.state.data ? unpaginate(query.state.data, "agents") : [],
-          ),
-        ),
       queryKey: getTeamScopedQueryKey(
         getGetV2ListLibraryAgentsQueryKey(params),
         activeOrgID,
@@ -58,6 +52,15 @@ export function useLibraryAgents() {
     },
     request: getTenantRequestInit(activeOrgID, activeTeamID, isTenantReady),
   });
+
+  // The briefing's Scheduled and Idle counts stay unknown until the
+  // scheduler answers. While they are, a cheap probe — one read of the
+  // user's schedule list — checks whether it is back, instead of re-reading
+  // every loaded page; once it answers, this list re-reads once per answer while its schedules stay unknown.
+  const schedulesUnknown = hasUnknownSchedules(
+    agentsQueryData ? unpaginate(agentsQueryData, "agents") : [],
+  );
+  useSchedulerProbe(schedulesUnknown, refetch);
 
   const loadedPages = agentsQueryData?.pages.length ?? 0;
   // A failed page keeps hasNextPage true, so stop on the error instead of
