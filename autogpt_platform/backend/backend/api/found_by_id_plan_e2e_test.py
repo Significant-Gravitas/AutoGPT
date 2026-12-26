@@ -169,18 +169,10 @@ ROUTES = {
         method="POST",
         path="/api/experts/{id}/schedules/no-such-schedule/resume",
         params={"workflow_id": "no-such-workflow"},
-        # The schedule the page showed, which is someone else's: the route
-        # finds the expert and checks its plan before it looks at the schedule.
-        body={
-            "id": "no-such-schedule",
-            "name": "Morning report",
-            "user_id": "someone-else",
-            "graph_id": "no-such-graph",
-            "graph_version": 1,
-            "cron": "0 9 * * *",
-            "input_data": {},
-            "next_run_time": "",
-        },
+        # The fingerprint of a schedule the page showed, which is not there:
+        # the route finds the expert and checks its plan before it looks at
+        # the schedule.
+        body={"fingerprint": "no-such-fingerprint"},
         finds="expert",
         let_through=(404, "Schedule not found"),
     ),
