@@ -6,6 +6,7 @@ import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graph
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
 import { useQueryClient } from "@tanstack/react-query";
+import { resumeErrorMessage } from "./helpers";
 
 export function useResumeSchedule(
   expertID: string,
@@ -17,10 +18,10 @@ export function useResumeSchedule(
   const { toast } = useToast();
   const { mutate, isPending } = useResumeExpertWorkflowSchedule({
     mutation: {
-      onError: () => {
+      onError: (error) => {
         toast({
           title: `Could not resume ${name}`,
-          description: "Please try again.",
+          description: resumeErrorMessage(error),
           variant: "destructive",
         });
       },

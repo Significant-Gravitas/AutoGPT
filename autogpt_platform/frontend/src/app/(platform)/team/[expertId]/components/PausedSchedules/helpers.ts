@@ -1,8 +1,29 @@
 import type { Expert } from "@/app/api/__generated__/models/expert";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { safeHumanizeCronExpression } from "@/lib/cron-expression-utils";
 
 export function scheduleName(schedule: GraphExecutionJobInfo) {
   return schedule.name || schedule.agent_name || "Untitled schedule";
+}
+
+// Tells apart paused schedules that share a name.
+export function scheduleDetails(schedule: GraphExecutionJobInfo) {
+  return `${safeHumanizeCronExpression(schedule.cron)}, ${schedule.timezone || "UTC"}`;
+}
+
+export function resumeErrorMessage(error: unknown) {
+  const status = error instanceof ApiError ? error.status : undefined;
+  switch (status) {
+    case 402:
+      return "The plan this expert is on does not cover running it.";
+    case 404:
+      return "This schedule was changed or removed. The list now shows its current state.";
+    case 409:
+      return "This expert's schedules are paused or being changed. Try again in a moment.";
+    default:
+      return "Please try again.";
+  }
 }
 
 export function pausedSchedules(

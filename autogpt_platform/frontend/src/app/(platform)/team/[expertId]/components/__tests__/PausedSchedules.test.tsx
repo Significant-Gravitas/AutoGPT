@@ -7,12 +7,14 @@ import { useGetV1ListExecutionSchedulesForAUser } from "@/app/api/__generated__/
 import { getGetV1ListExecutionSchedulesForAUserMockHandler } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { okData } from "@/app/api/helpers";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { server } from "@/mocks/mock-server";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { expect, test } from "vitest";
 import { PausedSchedules } from "../PausedSchedules/PausedSchedules";
+import { resumeErrorMessage } from "../PausedSchedules/helpers";
 
 const morning: GraphExecutionJobInfo = {
   id: "morning",
@@ -51,7 +53,7 @@ function ScheduleList() {
   return <PausedSchedules expert={expert} schedules={okData(data) ?? []} />;
 }
 
-test("same-name schedules show the cadence, timezone and selected ID", () => {
+test("same-name schedules show their cadence and timezone in words", () => {
   const evening = {
     ...morning,
     id: "evening",
@@ -60,8 +62,8 @@ test("same-name schedules show the cadence, timezone and selected ID", () => {
   };
   render(<PausedSchedules expert={expert} schedules={[morning, evening]} />);
   for (const label of [
-    "Morning report (0 9 * * * UTC, morning)",
-    "Morning report (0 18 * * * Europe/Paris, evening)",
+    "Morning report (Every day at 09:00, UTC)",
+    "Morning report (Every day at 18:00, Europe/Paris)",
   ]) {
     expect(screen.getByText(label)).not.toBeNull();
     expect(
@@ -170,4 +172,13 @@ test("a failed resume keeps the choice available for a retry", async () => {
   });
   await user.click(button);
   await waitFor(() => expect(attempts).toBe(2));
+});
+
+test("a failed resume says why by its status", () => {
+  const failure = (status: number) => new ApiError("failed", status, {});
+  expect(resumeErrorMessage(failure(404))).toMatch(/changed or removed/);
+  expect(resumeErrorMessage(failure(409))).toMatch(/paused or being changed/);
+  expect(resumeErrorMessage(failure(402))).toMatch(/plan/);
+  expect(resumeErrorMessage(failure(503))).toBe("Please try again.");
+  expect(resumeErrorMessage(new Error("offline"))).toBe("Please try again.");
 });

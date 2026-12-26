@@ -1,7 +1,7 @@
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { Text } from "@/components/atoms/Text/Text";
 import { Button } from "@/components/atoms/Button/Button";
-import { scheduleName } from "./helpers";
+import { scheduleDetails, scheduleName } from "./helpers";
 import { useResumeSchedule } from "./useResumeSchedule";
 
 interface Props {
@@ -18,9 +18,7 @@ export function PausedSchedule({
   showDetails,
 }: Props) {
   const name = scheduleName(schedule);
-  const label = showDetails
-    ? `${name} (${schedule.cron} ${schedule.timezone || "UTC"}, ${schedule.id})`
-    : name;
+  const label = showDetails ? `${name} (${scheduleDetails(schedule)})` : name;
   const { resume, isPending } = useResumeSchedule(
     expertID,
     workflowID,
