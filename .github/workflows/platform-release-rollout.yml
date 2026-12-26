@@ -2,11 +2,11 @@ name: AutoGPT Platform - Rollout sheet and weekly digest
 
 # Posts two things to the team's #eng-general channel in Discord:
 # - the rollout sheet, run by hand before a release: which feature flags are
-#   not on for everyone, since when, and which pull requests in a release
-#   range touch each one. The release lead pastes it under GitHub's generated
-#   notes for the notes agent.
-# - the weekly shipped digest, every Thursday morning: the releases of the last
-#   seven days and every flag whose audience changed.
+#   not on for everyone, and which pull requests in a release range touch each
+#   one. The release lead pastes it under GitHub's generated notes for the
+#   notes agent.
+# - the weekly shipped digest, every Thursday morning: what the releases of the
+#   last seven days led with, and every flag whose audience changed.
 # Runbook: docs/engineering/release-rollout.md
 #
 # Two jobs, on master only. `collect` reads git and GitHub's release list and
