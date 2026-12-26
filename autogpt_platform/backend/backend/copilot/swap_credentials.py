@@ -210,11 +210,9 @@ async def resolve_swap_credential(
     if actor is not None and values:
         # The first may have gone while a later one waited for its refresh.
         still = await granted_now(actor)
-        values = {
-            id: value
-            for id, value in values.items()
-            if id in still or is_system_credential(id)
-        }
+        for id in list(values):
+            if id not in still and not is_system_credential(id):
+                scrub_only[id] = values.pop(id)
     if not values:
         if failure is not None:
             raise failure

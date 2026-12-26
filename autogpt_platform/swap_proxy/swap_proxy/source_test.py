@@ -230,7 +230,8 @@ async def test_what_is_only_to_be_scrubbed_comes_apart_from_what_is_swapped():
     assert (credential.scrub_only, credential.incomplete) == ({}, False)
 
 
-async def test_an_incomplete_answer_is_used_and_not_cached():
+async def test_an_incomplete_answer_is_used_and_not_cached(monkeypatch):
+    monkeypatch.setattr(source_module.time, "monotonic", lambda: 1000.0)
     source, calls = _answers(_answer(incomplete=True), _answer(), _answer())
     found = [
         await source.resolve("user-a", "github", "github.com", "box-1")

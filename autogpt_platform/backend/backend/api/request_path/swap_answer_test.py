@@ -163,8 +163,15 @@ async def test_the_answer_says_when_it_doesnt_know_every_login(
     """The key is still known from the answer before. The sign-in isn't, and now none
     can be read."""
     await _runs_out(box, box.sign_in)
-    await _answer(service, box)
     with monkeypatch.context() as no_database:
+        # The change just made is announced to every process, this one included, and
+        # may arrive at any moment: it must not take the key out of the cache here.
+        for forget in (
+            "invalidate_user_provider_cache",
+            "_invalidate_all_provider_caches",
+        ):
+            no_database.setattr(integration_creds, forget, MagicMock())
+        await _answer(service, box)
         no_database.setattr(
             user_db, "get_user_credentials", AsyncMock(side_effect=ConnectionError())
         )
