@@ -548,6 +548,34 @@ def test_delete_file_success(mocker):
     mock_manager.delete_file.assert_called_once_with("file-aaa-bbb")
 
 
+_SHARED_PATHS = [
+    "/skills/_shared/refs/guide.md",
+    "/experts/expert-a/skills/_shared/guide.md",
+]
+
+
+@pytest.mark.parametrize("path", _SHARED_PATHS)
+def test_delete_file_refuses_a_shared_skill_file(mocker, path):
+    """The shared-file route checks which skills list a file; this one does not."""
+    mocker.patch(
+        "backend.api.features.workspace.routes.get_workspace",
+        return_value=_make_workspace(),
+    )
+    mock_manager = mocker.MagicMock()
+    mock_manager.get_file_info = mocker.AsyncMock(return_value=_make_file(path=path))
+    mock_manager.delete_file = mocker.AsyncMock(return_value=True)
+    mocker.patch(
+        "backend.api.features.workspace.routes.WorkspaceManager",
+        return_value=mock_manager,
+    )
+
+    response = client.delete("/files/file-aaa-bbb")
+
+    assert response.status_code == 409
+    assert "/api/skills/_shared" in response.json()["detail"]
+    mock_manager.delete_file.assert_not_called()
+
+
 @pytest.mark.parametrize("found_first", [False, True])
 def test_delete_file_not_found(mocker, found_first):
     """A file that is missing, or gone by the time it is deleted, is a 404."""
@@ -679,8 +707,9 @@ async def test_a_deleted_skill_file_leaves_the_index_when_cleanup_fails(error):
         patch(f"{_ROUTES}.WorkspaceManager", return_value=files),
     ):
         assert [s.name for s in await list_user_skills("u-1", "expert-1")] == ["brief"]
-        with patch.object(files, "delete_file", delete_then_fail), pytest.raises(
-            type(error)
+        with (
+            patch.object(files, "delete_file", delete_then_fail),
+            pytest.raises(type(error)),
         ):
             await delete_workspace_file(
                 ctx=_personal_ctx(), file_id=f"id-{_EXPERT_SKILL}"
@@ -1419,9 +1448,10 @@ class TestCreateFileDownloadResponse:
         )
 
         file = _make_file(storage_path="gcs://bucket/file.txt")
-        with caplog.at_level("WARNING"), pytest.raises(
-            fastapi.HTTPException
-        ) as exc_info:
+        with (
+            caplog.at_level("WARNING"),
+            pytest.raises(fastapi.HTTPException) as exc_info,
+        ):
             await create_file_download_response(file)
         assert exc_info.value.status_code == 502
         assert mock_storage.retrieve_stream.call_count == 2
@@ -1807,6 +1837,22 @@ def test_rename_file_success(
         team_id="test-team",
         with_team_ids=None,
     )
+
+
+@pytest.mark.parametrize("path", _SHARED_PATHS)
+@patch("backend.api.features.workspace.routes.rename_workspace_file")
+@patch("backend.api.features.workspace.routes.get_workspace")
+def test_rename_file_refuses_a_shared_skill_file(
+    mock_get_workspace, mock_rename, mocker, path
+):
+    _reads_file(mocker, _make_file(path=path))
+    mock_get_workspace.return_value = _make_workspace()
+
+    response = client.patch("/files/f1", json={"name": "other.md"})
+
+    assert response.status_code == 409
+    assert "/api/skills/_shared" in response.json()["detail"]
+    mock_rename.assert_not_awaited()
 
 
 @patch("backend.api.features.workspace.routes.rename_workspace_file")

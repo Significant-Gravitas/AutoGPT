@@ -22,7 +22,10 @@ from backend.api.features.workspace.preview import build_preview_response
 from backend.api.features.workspace.service import store_workspace_upload
 from backend.api.org_rollout import require_personal_scope_without_collaboration
 from backend.copilot.db import ChatSessionSource, get_chat_session_sources
-from backend.copilot.tools.skills import invalidate_skills_index_for_path
+from backend.copilot.tools.skills import (
+    invalidate_skills_index_for_path,
+    is_shared_file_path,
+)
 from backend.data import workspace as workspace_db
 from backend.data.db_accessors import LiveResourceAccessRevoked, credit_db
 from backend.data.entitlement import enforce_payment_paywall
@@ -78,6 +81,12 @@ def _sanitize_filename_for_header(
 
 
 logger = logging.getLogger(__name__)
+
+# The shared library is changed only through ``/api/skills/_shared``: that is
+# where a file a skill still lists is refused, so a skill never loses it.
+_SHARED_FILE_DETAIL = (
+    "This is a shared skill file; change it through /api/skills/_shared/{path}"
+)
 
 router = fastapi.APIRouter(
     dependencies=[fastapi.Security(requires_user)],
@@ -412,6 +421,8 @@ async def delete_workspace_file(
     file = await manager.get_file_info(file_id)
     if file is None:
         raise fastapi.HTTPException(status_code=404, detail="File not found")
+    if is_shared_file_path(file.path):
+        raise fastapi.HTTPException(status_code=409, detail=_SHARED_FILE_DETAIL)
     try:
         if not await manager.delete_file(file_id):
             raise fastapi.HTTPException(status_code=404, detail="File not found")
@@ -447,6 +458,8 @@ async def rename_workspace_file_route(
     file = await manager.get_file_info(file_id)
     if file is None:
         raise fastapi.HTTPException(status_code=404, detail="File not found")
+    if is_shared_file_path(file.path):
+        raise fastapi.HTTPException(status_code=409, detail=_SHARED_FILE_DETAIL)
     try:
         await _require_live_workspace(ctx, "create")
         # The rename itself under the scope's barrier, which checks again: a

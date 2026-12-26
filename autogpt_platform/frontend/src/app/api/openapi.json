@@ -21839,6 +21839,196 @@
         }
       }
     },
+    "/api/skills/_shared": {
+      "get": {
+        "tags": ["v1", "skills"],
+        "summary": "List the shared files skills can point at",
+        "description": "Every shared file of one owner and the skills that use it. Shared files\nbelong to the owner whose skills use them: another expert's, or another\nuser's, are never listed.",
+        "operationId": "listCopilotSharedFiles",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "string" }, { "type": "null" }],
+              "description": "List this expert's shared files instead of personal Otto's.",
+              "title": "Expert Id"
+            },
+            "description": "List this expert's shared files instead of personal Otto's."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/CopilotSharedFile" },
+                  "title": "Response Listcopilotsharedfiles"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/skills/_shared/{path}": {
+      "delete": {
+        "tags": ["v1", "skills"],
+        "summary": "Delete a shared file",
+        "description": "Delete a shared file. A file a skill still lists is refused with 409\nnaming those skills, so none is left unable to load.",
+        "operationId": "deleteCopilotSharedFile",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Path of the shared file",
+              "title": "Path"
+            },
+            "description": "Path of the shared file"
+          },
+          {
+            "name": "expert_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "string" }, { "type": "null" }],
+              "description": "Delete this expert's shared file.",
+              "title": "Expert Id"
+            },
+            "description": "Delete this expert's shared file."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": { "type": "string" },
+                  "title": "Response Deletecopilotsharedfile"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Shared file not found" },
+          "409": {
+            "description": "Skills still use it, or the delete was not ordered"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": ["v1", "skills"],
+        "summary": "Create or replace a shared file",
+        "description": "Store one file once; every skill that lists it sees the new content the\nnext time it loads.",
+        "operationId": "putCopilotSharedFile",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "path",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Path the skills list the file by",
+              "title": "Path"
+            },
+            "description": "Path the skills list the file by"
+          },
+          {
+            "name": "is_executable",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Mark it runnable.",
+              "default": false,
+              "title": "Is Executable"
+            },
+            "description": "Mark it runnable."
+          },
+          {
+            "name": "expert_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "string" }, { "type": "null" }],
+              "description": "Store it as this expert's shared file.",
+              "title": "Expert Id"
+            },
+            "description": "Store it as this expert's shared file."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_putCopilotSharedFile"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/CopilotSharedFile" }
+              }
+            }
+          },
+          "400": {
+            "description": "Unusable path, or content a skill may not hold"
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "409": {
+            "description": "Could not be ordered with another skill change"
+          },
+          "413": { "description": "File or file count over the limit" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/skills/package": {
       "post": {
         "tags": ["v1", "skills"],
@@ -26944,6 +27134,14 @@
         "required": ["file"],
         "title": "Body_postV2Upload submission media"
       },
+      "Body_putCopilotSharedFile": {
+        "properties": {
+          "file": { "type": "string", "format": "binary", "title": "File" }
+        },
+        "type": "object",
+        "required": ["file"],
+        "title": "Body_putCopilotSharedFile"
+      },
       "Body_uploadCopilotSkillPackage": {
         "properties": {
           "file": { "type": "string", "format": "binary", "title": "File" }
@@ -28631,6 +28829,27 @@
         "title": "CopilotPermissions",
         "description": "Capability filter for a single copilot execution.\n\nAttributes:\n    tools: Tool names to filter (short names, e.g. ``run_capability``).\n    tools_exclude: When True (default) ``tools`` is a blacklist;\n        when False it is a whitelist.  Ignored when *tools* is empty.\n    blocks: Block identifiers (name, full UUID, or 8-char partial UUID).\n    blocks_exclude: Same semantics as *tools_exclude* but for blocks.\n    block_ceilings: The block filters of the runs this one runs under;\n        a block must pass each of them as well.\n    providers: Provider slugs (``github``) whose connected accounts the\n        run's sandbox may use.\n    providers_exclude: Same semantics as *tools_exclude* but for\n        providers."
       },
+      "CopilotSharedFile": {
+        "properties": {
+          "path": { "type": "string", "title": "Path" },
+          "size_bytes": { "type": "integer", "title": "Size Bytes" },
+          "is_executable": {
+            "type": "boolean",
+            "title": "Is Executable",
+            "default": false
+          },
+          "used_by": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Used By",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": ["path", "size_bytes"],
+        "title": "CopilotSharedFile",
+        "description": "One file in an owner's shared files, which skills point at instead of\ncarrying their own copy."
+      },
       "CopilotSkillDetail": {
         "properties": {
           "name": { "type": "string", "title": "Name" },
@@ -28655,6 +28874,12 @@
             "items": { "$ref": "#/components/schemas/CopilotSkillFile" },
             "type": "array",
             "title": "Files",
+            "default": []
+          },
+          "shared": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Shared",
             "default": []
           }
         },

@@ -18,6 +18,7 @@ from backend.copilot.tools.skills import (
     MAX_PACKAGE_FILES,
     BuiltInSkillError,
     ParsedSkill,
+    SharedFileInUseError,
     SkillFile,
     SkillLimitError,
     SkillNotFoundError,
@@ -68,6 +69,9 @@ EXPECTED_OPERATIONS = {
     ("delete", "/api/skills/{name}"): "deleteCopilotSkill",
     ("get", "/api/skills/{name}"): "readCopilotSkill",
     ("get", "/api/skills/{name}/package"): "downloadCopilotSkillPackage",
+    ("get", "/api/skills/_shared"): "listCopilotSharedFiles",
+    ("put", "/api/skills/_shared/{path}"): "putCopilotSharedFile",
+    ("delete", "/api/skills/_shared/{path}"): "deleteCopilotSharedFile",
 }
 
 
@@ -97,7 +101,9 @@ def test_skill_path_is_served_by_this_module(path: str):
     handlers = {
         route.endpoint.__module__
         for route in real_app.routes
-        if isinstance(route, APIRoute) and route.path == path
+        if isinstance(route, APIRoute)
+        # ``{path:path}`` is published as ``{path}``.
+        and route.path.replace(":path}", "}") == path
     }
     assert handlers == {"backend.api.features.skills.routes"}
 
@@ -847,3 +853,172 @@ def test_upload_returns_parsed_command_settings(package, hint):
         listed = client.get("/skills").json()
         assert listed[0]["argument_hint"] == response.json()["argument_hint"]
         assert listed[0]["user_invocable"] == response.json()["user_invocable"]
+
+
+# ---------------------------------------------------------------------------
+# Shared files
+# ---------------------------------------------------------------------------
+
+
+def _put_shared(path: str, data: bytes = b"hello", **params):
+    return client.put(
+        f"/skills/_shared/{path}", files={"file": ("f", data)}, params=params
+    )
+
+
+def test_a_shared_file_round_trips_and_lists_with_the_skills_using_it() -> None:
+    fake = _FakeWorkspaceManager()
+    with _patch_skills_path(fake):
+        put = _put_shared("references/style.md", b"v1")
+        assert put.status_code == 200
+        assert put.json()["path"] == "references/style.md"
+        assert fake.files["/skills/_shared/references/style.md"] == b"v1"
+
+        listed = client.get("/skills/_shared")
+        assert listed.status_code == 200
+        assert [f["path"] for f in listed.json()] == ["references/style.md"]
+        assert listed.json()[0]["used_by"] == []
+
+        # The list is not mistaken for a skill called "_shared".
+        assert client.get("/skills/_shared").json() != {"detail": "Not Found"}
+
+        deleted = client.delete("/skills/_shared/references/style.md")
+        assert deleted.status_code == 200
+        assert deleted.json() == {"path": "references/style.md"}
+        assert "/skills/_shared/references/style.md" not in fake.files
+
+
+def test_a_shared_file_stays_in_the_folder_of_the_owner_named(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    mocker.patch(
+        "backend.api.features.skills.routes.experts_db.owns_private_active_expert",
+        AsyncMock(return_value=True),
+    )
+    fake = _FakeWorkspaceManager()
+    with _patch_skills_path(fake):
+        assert _put_shared("a.md", b"otto").status_code == 200
+        assert _put_shared("a.md", b"exp", expert_id="expert-1").status_code == 200
+
+        assert fake.files["/skills/_shared/a.md"] == b"otto"
+        assert fake.files["/experts/expert-1/skills/_shared/a.md"] == b"exp"
+        assert [f["path"] for f in client.get("/skills/_shared").json()] == ["a.md"]
+        other = client.get("/skills/_shared", params={"expert_id": "expert-2"})
+        assert other.json() == []
+
+
+def test_shared_routes_refuse_an_expert_the_caller_does_not_own(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    mocker.patch(
+        "backend.api.features.skills.routes.experts_db.owns_private_active_expert",
+        AsyncMock(return_value=False),
+    )
+    stores = {
+        name: mocker.patch(f"backend.api.features.skills.routes.{name}", AsyncMock())
+        for name in ("list_shared_files", "store_shared_file", "delete_shared_file")
+    }
+    params = {"expert_id": "not-mine"}
+
+    responses = [
+        client.get("/skills/_shared", params=params),
+        _put_shared("a.md", **params),
+        client.delete("/skills/_shared/a.md", params=params),
+    ]
+
+    assert [r.status_code for r in responses] == [404, 404, 404]
+    for mock in stores.values():
+        mock.assert_not_awaited()
+
+
+def test_deleting_a_file_skills_still_use_is_409_and_names_them(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    mocker.patch(
+        "backend.api.features.skills.routes.delete_shared_file",
+        AsyncMock(side_effect=SharedFileInUseError("style.md", ["alpha", "beta"])),
+    )
+
+    response = client.delete("/skills/_shared/style.md")
+
+    assert response.status_code == 409
+    assert "alpha" in response.json()["detail"] and "beta" in response.json()["detail"]
+
+
+def test_deleting_a_missing_shared_file_is_404(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    mocker.patch(
+        "backend.api.features.skills.routes.delete_shared_file",
+        AsyncMock(side_effect=SkillNotFoundError("gone")),
+    )
+    assert client.delete("/skills/_shared/gone.md").status_code == 404
+
+
+@pytest.mark.parametrize("path", ["SKILL.md", "_shared/x.md", ".hidden/x.md"])
+def test_an_unusable_shared_path_is_400(path: str) -> None:
+    with _patch_skills_path(_FakeWorkspaceManager()):
+        assert _put_shared(path).status_code == 400
+
+
+def test_a_shared_file_over_the_limits_is_413(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    from backend.copilot.tools.skills import SkillPackageError
+
+    mocker.patch(
+        "backend.api.features.skills.routes.store_shared_file",
+        AsyncMock(side_effect=SkillPackageError("too many", over_limit=True)),
+    )
+    assert _put_shared("a.md").status_code == 413
+
+
+def test_a_shared_file_rejected_by_virus_scan_is_400(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    mocker.patch(
+        "backend.api.features.skills.routes.store_shared_file",
+        AsyncMock(side_effect=VirusDetectedError("eicar")),
+    )
+    response = _put_shared("a.md")
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Skill content rejected by virus scan"
+
+
+def test_a_shared_file_with_a_secret_is_400() -> None:
+    with _patch_skills_path(_FakeWorkspaceManager()):
+        response = _put_shared(
+            "notes.md", b"token = ghp_" + b"a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+        )
+    assert response.status_code == 400
+
+
+def test_the_skill_detail_reports_the_shared_files_it_lists() -> None:
+    fake = _FakeWorkspaceManager()
+    with _patch_skills_path(fake):
+        assert _put_shared("style.md", b"v1").status_code == 200
+        created = client.post(
+            "/skills",
+            json={
+                "content": "---\nname: alpha\ndescription: d\nshared:\n  - style.md\n---\nbody\n"
+            },
+        )
+        assert created.status_code in (200, 201), created.text
+        detail = client.get("/skills/alpha")
+        assert detail.status_code == 200
+        assert detail.json()["shared"] == ["style.md"]
+        assert client.get("/skills/_shared").json()[0]["used_by"] == ["alpha"]
+        # In use now, so the delete is refused and the file is still there.
+        assert client.delete("/skills/_shared/style.md").status_code == 409
+        assert "/skills/_shared/style.md" in fake.files
+
+
+def test_a_skill_with_a_malformed_shared_list_is_rejected_on_upload() -> None:
+    with _patch_skills_path(_FakeWorkspaceManager()):
+        response = client.post(
+            "/skills",
+            json={
+                "content": "---\nname: alpha\ndescription: d\nshared: style.md\n---\nbody\n"
+            },
+        )
+    assert response.status_code == 400
