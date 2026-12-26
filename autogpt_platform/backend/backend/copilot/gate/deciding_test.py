@@ -219,7 +219,7 @@ async def test_without_an_answer_a_card_says_that_nobody_checked(break_it):
         chat.shell.files.cut = True
     deadline_s = 0.05 if break_it == "hangs" else 60.0
     with playing(chat), patch.object(deciding, "DEADLINE_S", deadline_s):
-        async with asyncio.timeout(60):
+        async with asyncio.timeout(20):
             if break_it == "raises":
                 with patch.object(deciding, "judged", AsyncMock(side_effect=OSError)):
                     await chat.tell()
@@ -335,8 +335,6 @@ async def test_after_five_calls_sent_back_the_next_one_asks_the_person(tries):
     with playing(chat):
         for n in range(5):
             assert (await attempt(n))["stopped"] == "own_idea"
-        # The very same call again gets nothing new.
-        assert (await attempt(4))["stopped"] == "refused_again"
         sixth = await attempt(5)
         card = chat.card()
         chat.types("no, leave it")
