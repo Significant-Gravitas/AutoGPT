@@ -697,6 +697,9 @@ async def test_plan_execute_stays_on_a_step_until_it_succeeds(
         ('{"thoughts": "Reading it"}', "Reading it"),
         ('{"thoughts": {"reasoning": "Reading it", "plan": "Copy it"}}', "Reading it"),
         ('Sure!\n```json\n{"reasoning": "Reading it"}\n```', "Reading it"),
+        # Not what these fields can have
+        ('{"reasoning": "Reading it", "plan": 1, "confidence": "high"}', "Reading it"),
+        ('{"reasoning": null, "observations": "", "confidence": 90}', ""),
     ],
 )
 def test_an_action_does_not_need_complete_json(
