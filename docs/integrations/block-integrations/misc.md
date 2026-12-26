@@ -1008,7 +1008,7 @@ This block fetches and parses RSS or Atom feeds from a URL. Filter entries by ti
 
 Each entry is output individually, enabling processing of new content as it appears. The block also outputs all entries as a list for batch processing.
 
-If the feed can't be read, because the address is wrong, the site is down or the feed is larger than 10 MB, the block fails and its `error` output says why. When polling, it first skips up to two failed polls in a row, unless it has never read the feed.
+If the feed can't be read, because the address is wrong, the site is down or the feed is larger than 100 MB (10 MB if it has errors or unusual markup), the block fails and its `error` output says why. When polling, it first skips up to two failed polls in a row, unless it has never read the feed.
 <!-- END MANUAL -->
 
 ### Inputs
