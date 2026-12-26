@@ -17,12 +17,6 @@ from backend.data import execution as execution_db
 from backend.data.account_erasure.models import StepReport, StepStatus, Subject
 from backend.util.clients import get_scheduler_client
 
-_UNFINISHED = [
-    execution_db.ExecutionStatus.INCOMPLETE,
-    execution_db.ExecutionStatus.QUEUED,
-    execution_db.ExecutionStatus.RUNNING,
-]
-
 
 async def stop_work(subject: Subject, *, dry_run: bool) -> StepReport:
     """A dry run counts the schedules and unfinished runs left; an apply
@@ -45,7 +39,8 @@ async def stop_work(subject: Subject, *, dry_run: bool) -> StepReport:
         user_id=subject.user_id, include_paused=True
     )
     runs = await execution_db.get_graph_executions_count(
-        user_id=subject.user_id, statuses=_UNFINISHED
+        user_id=subject.user_id,
+        statuses=execution_db.UNFINISHED_GRAPH_EXECUTION_STATUSES,
     )
     return StepReport(
         name="stop_work",

@@ -50,6 +50,11 @@ async def test_a_work_dry_run_only_counts(work_calls):
     report = await work.stop_work(SUBJECT, dry_run=True)
 
     assert report.counts == {"schedules": 2, "unfinished_runs": 1}
+    # The apply ends a run paused for a review too, so the count includes it.
+    assert (
+        work.execution_db.ExecutionStatus.REVIEW
+        in work_calls.runs.await_args.kwargs["statuses"]
+    )
     assert work_calls.scheduler.get_execution_schedules.await_args.kwargs[
         "include_paused"
     ]

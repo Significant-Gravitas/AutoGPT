@@ -45,7 +45,11 @@ LATE_CHILD_WAIT_SECONDS = 5.0
 RUN_STOPS_DEADLINE_SECONDS = 20.0
 
 # No executor holds such a run, so it ignores a cancel; its stop ends it at once.
-_IDLE_STATUSES = [ExecutionStatus.INCOMPLETE, ExecutionStatus.QUEUED]
+_IDLE_STATUSES = [
+    ExecutionStatus.INCOMPLETE,
+    ExecutionStatus.QUEUED,
+    ExecutionStatus.REVIEW,
+]
 _UNFINISHED_STATUSES = [*_IDLE_STATUSES, ExecutionStatus.RUNNING]
 
 
