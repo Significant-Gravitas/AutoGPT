@@ -1031,6 +1031,53 @@ class GraphModel(Graph, GraphMeta):
             if not v[0].is_auto_credential
         }
 
+    def optional_step_credentials_masks(
+        self, graph_credentials_inputs: Mapping[str, Any]
+    ) -> dict[str, dict[str, Any]]:
+        """Each optional step's own saved key, for required fields a run leaves
+        to the steps.
+
+        A run that sends no key for a field lets each step use its own. A
+        required step reads its key from its saved inputs, but the executor
+        ignores an optional step's saved key unless the run passes it, so it
+        is passed here and checked like any other key: a stale one fails the
+        run instead of skipping the step as if it had none.
+        """
+        if isinstance(self, GraphModelWithoutNodes):
+            return {}
+        nodes_by_id = {
+            node.id: node for graph in (self, *self.sub_graphs) for node in graph.nodes
+        }
+        linked_inputs = {
+            (link.sink_id, sanitize_pin_name(link.sink_name))
+            for graph in (self, *self.sub_graphs)
+            for link in graph.links
+        }
+        masks: dict[str, dict[str, Any]] = {}
+        for key, (
+            _,
+            node_field_pairs,
+            is_required,
+        ) in self.regular_credentials_inputs.items():
+            if not is_required or key in graph_credentials_inputs:
+                continue
+            for node_id, field_name in node_field_pairs:
+                node = nodes_by_id.get(node_id)
+                if node is None:
+                    continue
+                saved = node.input_default.get(field_name)
+                if not isinstance(saved, dict) or not saved.get("id"):
+                    continue
+                field = node.block.input_schema.get_credentials_fields_info().get(
+                    field_name
+                )
+                if field is None or _slot_requires_credentials(
+                    node, field_name, field, linked_inputs
+                ):
+                    continue
+                masks.setdefault(node_id, {})[field_name] = dict(saved)
+        return masks
+
     def reassign_ids(
         self,
         user_id: str,

@@ -4564,6 +4564,41 @@ def test_multi_provider_bindings_keep_empty_and_optional_inputs():
     ]
 
 
+def test_optional_steps_keep_their_own_keys_when_a_run_leaves_a_field_out():
+    from backend.blocks.tavily.search import TavilySearchBlock
+
+    def key(credentials_id: str) -> dict[str, str]:
+        return {"id": credentials_id, "provider": "tavily", "type": "api_key"}
+
+    tavily = TavilySearchBlock().id
+    required = _node("required", tavily, {"credentials": key("shared")})
+    optional = _node("optional", tavily, {"credentials": key("shared")})
+    optional.metadata = {"credentials_optional": True}
+    unset = _node("unset", tavily, {})
+    unset.metadata = {"credentials_optional": True}
+    graph = _graph_with([required, optional, unset])
+    [field] = graph.credentials_input_schema["required"]
+
+    assert graph.optional_step_credentials_masks({}) == {
+        "optional": {"credentials": key("shared")}
+    }
+    # A key the run sends fills every step, so nothing is added.
+    assert graph.optional_step_credentials_masks({field: key("other")}) == {}
+
+
+def test_optional_only_fields_leave_saved_keys_unread():
+    from backend.blocks.tavily.search import TavilySearchBlock
+
+    optional = _node(
+        "optional",
+        TavilySearchBlock().id,
+        {"credentials": {"id": "stale", "provider": "tavily", "type": "api_key"}},
+    )
+    optional.metadata = {"credentials_optional": True}
+
+    assert _graph_with([optional]).optional_step_credentials_masks({}) == {}
+
+
 def test_codegen_with_explicit_openai_transport_matches_default_case():
     graph = _graph_with(
         [

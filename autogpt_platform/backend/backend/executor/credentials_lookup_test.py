@@ -285,3 +285,117 @@ def _graph(
         }
         nodes.append(node)
     return MagicMock(nodes=nodes)
+
+
+@pytest.mark.asyncio
+async def test_a_run_left_to_the_steps_keeps_an_optional_steps_own_key(
+    mocker: MockerFixture,
+):
+    """A required and an optional step share a field and its saved key, and
+    the run sends no key for it: the optional step runs on its own key
+    instead of being skipped as if it had none."""
+    _patch_store(mocker, AsyncMock(return_value=[STORED]))
+
+    _, _, masks, skipped = await _validate_shared_field_run(mocker, STORED.id)
+
+    assert masks == {"optional": {"credentials": _saved_tavily_key(STORED.id)}}
+    assert skipped == set()
+
+
+@pytest.mark.asyncio
+async def test_a_stale_key_on_an_optional_step_fails_a_run_left_to_the_steps(
+    mocker: MockerFixture,
+):
+    """The optional step's own key is checked like any other: a key that no
+    longer exists fails the run rather than silently skipping the step."""
+    _patch_store(mocker, AsyncMock(return_value=[STORED]))
+
+    with pytest.raises(GraphValidationError) as raised:
+        await _validate_shared_field_run(mocker, "deleted-key")
+
+    assert raised.value.node_errors == {
+        "optional": {"credentials": f"{CRED_ERR_UNKNOWN_PREFIX}deleted-key"}
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_shared_key_still_fills_an_optional_step(mocker: MockerFixture):
+    other = STORED.model_copy(update={"id": "other-tavily-key"})
+    _patch_store(mocker, AsyncMock(return_value=[STORED, other]))
+    shared = {"id": other.id, "provider": "tavily", "type": "api_key"}
+
+    _, _, masks, skipped = await _validate_shared_field_run(
+        mocker, STORED.id, credentials_inputs={"tavily_api_key_credentials": shared}
+    )
+
+    assert masks["optional"]["credentials"]["id"] == other.id
+    assert masks["required"]["credentials"]["id"] == other.id
+    assert skipped == set()
+
+
+def _saved_tavily_key(credentials_id: str) -> dict:
+    return {
+        "id": credentials_id,
+        "provider": "tavily",
+        "type": "api_key",
+        "title": "Tavily",
+    }
+
+
+async def _validate_shared_field_run(
+    mocker: MockerFixture,
+    optional_key: str,
+    credentials_inputs: dict | None = None,
+):
+    """Validate a run of a workflow whose required and optional Tavily steps
+    share one field, each with its own saved key."""
+    from datetime import datetime, timezone
+
+    from backend.data.graph import NodeModel
+    from backend.data.model import CredentialsMetaInput
+
+    def step(node_id: str, credentials_id: str, **metadata) -> NodeModel:
+        return NodeModel(
+            id=node_id,
+            block_id=TavilySearchBlock().id,
+            input_default={
+                "query": "hi",
+                "credentials": _saved_tavily_key(credentials_id),
+            },
+            metadata=metadata,
+            graph_id="shared-field",
+            graph_version=1,
+        )
+
+    graph = GraphModel(
+        id="shared-field",
+        version=1,
+        name="Shared field",
+        description="",
+        user_id="user-a",
+        created_at=datetime.now(timezone.utc),
+        nodes=[
+            step("required", STORED.id),
+            step("optional", optional_key, credentials_optional=True),
+        ],
+        links=[],
+    )
+    assert graph.credentials_input_schema["required"] == ["tavily_api_key_credentials"]
+    db = MagicMock(
+        get_graph=AsyncMock(return_value=graph),
+        validate_graph_execution_permissions=AsyncMock(),
+    )
+    mocker.patch("backend.executor.utils.graph_db", db)
+    mocker.patch(
+        "backend.executor.utils.get_database_manager_async_client", return_value=db
+    )
+    mocker.patch.object(GraphModel, "validate_graph_get_errors", return_value={})
+    return await validate_and_construct_node_execution_input(
+        "shared-field",
+        "user-a",
+        {},
+        graph_credentials_inputs={
+            key: CredentialsMetaInput.model_validate(value)
+            for key, value in (credentials_inputs or {}).items()
+        },
+    )

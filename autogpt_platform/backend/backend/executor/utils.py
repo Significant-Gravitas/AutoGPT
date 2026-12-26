@@ -1355,11 +1355,15 @@ async def validate_and_construct_node_execution_input(
         team_id_restriction=team_id_restriction,
     )
 
+    # Fields the run leaves out keep each step's own key, optional steps' too.
     nodes_input_masks = _merge_nodes_input_masks(
-        (
-            make_node_credentials_input_map(graph, graph_credentials_inputs)
-            if graph_credentials_inputs
-            else {}
+        _merge_nodes_input_masks(
+            graph.optional_step_credentials_masks(graph_credentials_inputs or {}),
+            (
+                make_node_credentials_input_map(graph, graph_credentials_inputs)
+                if graph_credentials_inputs
+                else {}
+            ),
         ),
         nodes_input_masks or {},
     )
