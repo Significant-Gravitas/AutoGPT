@@ -267,6 +267,12 @@ async function expectPlatformKeyPicked() {
   await expectPickerOn(PLATFORM_KEY);
 }
 
+async function clickManualRunWhenEnabled() {
+  const run = screen.getByRole("button", { name: "Manual Run" });
+  await waitFor(() => expect(run.hasAttribute("disabled")).toBe(false));
+  await userEvent.click(run);
+}
+
 async function runAndGetKey(
   executeBodies: Array<{ credentials_inputs?: unknown }>,
   field = FIELD,
@@ -544,7 +550,7 @@ test("Manual Run preserves different providers despite an available platform fal
   });
   renderRunDialog();
   await screen.findByText("Use saved step keys");
-  await userEvent.click(screen.getByRole("button", { name: "Manual Run" }));
+  await clickManualRunWhenEnabled();
   await waitFor(() => expect(bodies[0]?.credentials_inputs).toEqual({}));
 });
 
@@ -567,9 +573,9 @@ test.each([false, true])(
       await screen.findByRole("option", { name: "Anthropic" }),
     );
     act(() => setStepKeys([USER_OPENAI_KEY]));
-    expect(screen.getByRole("combobox", { name: "Provider" }).textContent).toBe(
-      "Anthropic",
-    );
+    expect(
+      (await screen.findByRole("combobox", { name: "Provider" })).textContent,
+    ).toBe("Anthropic");
     dialog.close();
     await waitFor(() =>
       expect(screen.queryByRole("combobox", { name: "Provider" })).toBeNull(),
@@ -813,7 +819,7 @@ test("Manual Run keeps separate Gmail and Calendar grants without a shared overr
   });
   renderRunDialog();
   await screen.findByText(/Using saved step keys/);
-  await userEvent.click(screen.getByRole("button", { name: "Manual Run" }));
+  await clickManualRunWhenEnabled();
   await waitFor(() => expect(bodies[0]?.credentials_inputs).toEqual({}));
 });
 
@@ -838,7 +844,7 @@ test("Manual Run allows a platform key for Exa Search alongside a personal Webse
   });
   renderRunDialog();
   await screen.findByText(/Using saved step keys/);
-  await userEvent.click(screen.getByRole("button", { name: "Manual Run" }));
+  await clickManualRunWhenEnabled();
   await waitFor(() => expect(bodies[0]?.credentials_inputs).toEqual({}));
 });
 

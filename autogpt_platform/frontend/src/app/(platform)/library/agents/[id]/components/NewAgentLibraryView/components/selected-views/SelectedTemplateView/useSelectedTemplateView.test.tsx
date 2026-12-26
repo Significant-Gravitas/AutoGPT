@@ -1023,7 +1023,7 @@ test.each(["refetch", "409", "409 with failed refresh"])(
   },
 );
 
-test("a saved optional clear guards against a later preset override at execution", async () => {
+test("starting after a saved optional clear names the field as left to the step keys", async () => {
   const { render, agent, executions, saves } = setupStepTemplate({
     storedOpenAI: true,
   });
