@@ -614,11 +614,6 @@ async def get_provider_credential_id(
         user_id, provider, required_scopes, credential_id, allowed_ids
     )
     for _ in range(2):
-        epoch = (
-            _identity_epoch(user_id)
-            if provider == "github" and required_scopes
-            else None
-        )
         token = await get_provider_token(
             user_id, provider, required_scopes, credential_id, allowed_ids=allowed_ids
         )
@@ -634,14 +629,43 @@ async def get_provider_credential_id(
                 # The caches evict separately. Resolve the pair together.
                 _token_cache.pop(cache_key, None)
                 continue
-            if epoch is not None and _identity_epochs.get((user_id, provider)) is epoch:
-                profile = _profile_key(user_id, token)
-                if _cached_profile(profile):
-                    selection = (user_id, _scope(), picked, allowed_ids)
-                    _gh_identity_null_cache.pop(selection, None)
-                    _grant_profiles[selection] = profile
             return picked
     return None
+
+
+def link_github_grant_profile(
+    user_id: str,
+    granted_id: str,
+    required_scopes: frozenset[str] = frozenset(),
+    credential_id: str | None = None,
+    *,
+    allowed_ids: frozenset[str] | None,
+) -> None:
+    """Let ``get_github_user_git_identity(user_id, granted_id, ...)`` reuse the
+    author already cached for the token behind *granted_id*.
+
+    *granted_id* is what ``placeholder_grants`` chose for GitHub with the same
+    *required_scopes*, *credential_id* and *allowed_ids*, and was granted to a
+    box behind the swap proxy.  The link is made only while that choice is
+    still cached for the same token and its author is cached too, so it never
+    points at another account's author, and it makes no lookup of its own.
+    Nothing for a team's expert, whose tokens are never cached.
+    """
+    if acting_team_expert() is not None:
+        return
+    cache_key = _cache_key(
+        user_id, "github", required_scopes, credential_id, allowed_ids
+    )
+    with _identity_lock:
+        token = _token_cache.get(cache_key)
+        if not token or _credential_id_cache.get(cache_key) != granted_id:
+            return
+        profile = _profile_key(user_id, token)
+        if not _cached_profile(profile):
+            return
+        selection = (user_id, _scope(), granted_id, allowed_ids)
+        _gh_identity_null_cache.pop(selection, None)
+        _grant_profiles[selection] = profile
 
 
 def swap_placeholder(provider: str, credential_id: str) -> str:
@@ -1008,7 +1032,8 @@ async def get_github_user_git_identity(
 
     *credential_id* is the GitHub account the user picked in this chat, and
     *allowed_ids* an expert's grants, so the identity matches the token the
-    sandbox was given.
+    sandbox was given.  With *access_token*, the exact token a command was
+    handed, the author is that token's and *credential_id* is not looked up.
 
     Results are cached for 10 minutes; "not connected" results are cached for
     60 s (same as null-token cache).
@@ -1063,13 +1088,6 @@ async def get_github_user_git_identity(
 
 def _profile_key(user_id: str, token: str) -> tuple[str, bytes]:
     return user_id, hashlib.sha256(token.encode()).digest()
-
-
-async def github_git_identity_for_token(
-    user_id: str, token: str
-) -> dict[str, str] | None:
-    """Resolve the author from the precise token supplied to this command."""
-    return await _profile_for_command(user_id, token, _identity_epoch(user_id), None)
 
 
 async def _profile_for_command(

@@ -500,12 +500,8 @@ class TestBashExecE2BTokenInjection:
                 side_effect=lambda *_args, **_kwargs: _lease_env({"GH_TOKEN": "token"}),
             ) as get_env,
             patch(
-                f"{module}.github_git_identity_for_token",
-                new=AsyncMock(return_value={"GIT_AUTHOR_NAME": "Work"}),
-            ) as profile,
-            patch(
                 f"{module}.get_github_user_git_identity",
-                new=AsyncMock(return_value=None),
+                new=AsyncMock(return_value={"GIT_AUTHOR_NAME": "Work"}),
             ) as identity,
         ):
             await _make_tool()._execute_on_e2b(
@@ -520,11 +516,13 @@ class TestBashExecE2BTokenInjection:
             identity.assert_awaited_once_with(
                 _USER, "work", allowed_ids=None, access_token=None
             )
-            profile.assert_not_awaited()
             get_env.assert_not_called()
         else:
-            profile.assert_awaited_once_with(_USER, "token")
-            identity.assert_not_awaited()
+            # The author of the exact token the command was given, not a
+            # second lookup that could pick another account.
+            identity.assert_awaited_once_with(
+                _USER, None, allowed_ids=None, access_token="token"
+            )
             get_env.assert_called_once_with(
                 _USER, [], {"github": scopes}, {}, None, allowed_ids=None
             )
