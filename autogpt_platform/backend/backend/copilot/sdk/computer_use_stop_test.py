@@ -4,6 +4,7 @@ allowing" does. Played as a person meets it (``computer_use_harness_test``)."""
 import asyncio
 import time
 from collections.abc import AsyncIterator
+from itertools import count
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -62,8 +63,28 @@ async def allow_from_now_on(
     return made
 
 
+async def approved_and_waiting(scene: Scene) -> ChatSession:
+    """A chat whose next turn starts a call that the person approved, and only that."""
+    chat = scene.chat()
+    await (await scene.turn(chat)).call(PASTE)
+    await scene.answer(for_one_call=True)
+    return chat
+
+
 async def asks(scene: Scene, chat: ChatSession, call: dict[str, Any] = CLICK) -> bool:
     return held_for_a_card(await (await scene.turn(chat)).call(call))
+
+
+def lost_from(broken: pytest.MonkeyPatch, module: Any, name: str, nth: int) -> None:
+    """The store is out of reach from the *nth* time that *module* uses it so."""
+    use, uses = getattr(module, name), count(1)
+
+    async def lost(*args: Any, **kwargs: Any) -> Any:
+        if next(uses) >= nth:
+            raise ConnectionError("out of reach")
+        return await use(*args, **kwargs)
+
+    broken.setattr(module, name, lost)
 
 
 class TestWhereACardAsks:
@@ -117,9 +138,7 @@ class TestWhereACardAsks:
         self, scene: Scene, scope, stopped: bool
     ):
         chat = await allow_from_now_on(scene, scope, id="session-2")
-        waiting = scene.chat()
-        await (await scene.turn(waiting)).call(PASTE)
-        await scene.answer(for_one_call=True)
+        waiting = await approved_and_waiting(scene)
 
         await scene.stop_allowing(chat)
         await scene.turn(waiting)
@@ -186,16 +205,9 @@ class TestWhereACardAsks:
         with_its_own = await allowed(scene, id="session-0")
         given_in = await allow_from_now_on(scene, "team")
         chat = scene.chat(id="session-2")
-        delete, done = chat_rules.string_compare_and_set, []
-
-        async def gives_up(*args: Any, **kwargs: Any) -> bool:
-            if done:
-                raise ConnectionError("out of reach")
-            done.append(args)
-            return await delete(*args, **kwargs)
 
         with monkeypatch.context() as broken:
-            broken.setattr(chat_rules, "string_compare_and_set", gives_up)
+            lost_from(broken, chat_rules, "string_compare_and_set", 2)
             with pytest.raises(fastapi.HTTPException):
                 await scene.stop_allowing(chat)
         assert await scene.stands(chat) == ("allowed", "team", True)
@@ -204,6 +216,56 @@ class TestWhereACardAsks:
 
         for one in (chat, given_in, with_its_own):
             assert await asks(scene, one)
+
+    @pytest.mark.parametrize("nth", [1, 2])
+    async def test_one_that_failed_halfway_ends_the_calls_that_wait(
+        self, scene: Scene, monkeypatch: pytest.MonkeyPatch, nth: int
+    ):
+        """In each chat that it reaches, however little of the yes it took back."""
+        chat = await allow_from_now_on(scene, "team", id="session-2")
+        waiting = await approved_and_waiting(scene)
+
+        with monkeypatch.context() as broken:
+            lost_from(broken, chat_rules, "string_compare_and_set", nth)
+            with pytest.raises(fastapi.HTTPException):
+                await scene.stop_allowing(chat)
+        await scene.turn(waiting)
+
+        assert [tool for tool, _ in scene.sent()] == ["get_window_state"]
+
+    async def test_one_that_could_not_begin_leaves_the_next_its_whole_reach(
+        self, scene: Scene, monkeypatch: pytest.MonkeyPatch
+    ):
+        chat = await allow_from_now_on(scene, "team", id="session-2")
+        waiting = await approved_and_waiting(scene)
+
+        with monkeypatch.context() as broken:
+            # What was asked about is read, and then the stop can't be kept.
+            lost_from(broken, computer_use_asking, "get_redis_async", 2)
+            with pytest.raises(fastapi.HTTPException):
+                await scene.stop_allowing(chat)
+        assert await scene.stands(chat) == ("allowed", "team", True)
+
+        await scene.stop_allowing(chat)
+        await scene.turn(waiting)
+
+        assert [tool for tool, _ in scene.sent()] == ["get_window_state"]
+
+    async def test_one_that_has_taken_the_yes_back_has_worked(
+        self, scene: Scene, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Though all that comes after it fails: nobody is told that computer use is still
+        allowed, and to try again."""
+        chat = await allow_from_now_on(scene, "team", id="session-2")
+        waiting = await approved_and_waiting(scene)
+
+        with monkeypatch.context() as broken:
+            lost_from(broken, computer_use_asking, "get_redis_async", 3)
+            await scene.stop_allowing(chat)
+        await scene.turn(waiting)
+
+        assert await scene.stands(chat) == ASKS
+        assert [tool for tool, _ in scene.sent()] == ["get_window_state"]
 
     async def test_a_yes_for_another_chat_stands(self, scene: Scene):
         chat, other = await allowed(scene), await allowed(scene, id="session-2")

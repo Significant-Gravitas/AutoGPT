@@ -180,13 +180,23 @@ async def stop_allowing(user_id: str, session: ChatSession) -> bool:
             for one in asked_about
             if reach == "team" or one.expert_id == session.expert_id
         }
+    # While the yes still says how far the stop reaches: what fails after this can leave
+    # less of it for the next try to go by.
+    await _note_the_stop(user_id, session, place, reach)
     if on_a_card:
         await set_computer_use_consent(session.session_id, user_id, approved=False)
     await chat_rules.take_back(chats, subjects, user_id, up_to=reach)
     if not on_a_card:
         await set_computer_use_consent(session.session_id, user_id, approved=False)
-    # Once the yes is gone, so that a call it let run until then is from before the stop.
-    await _note_the_stop(user_id, session, place, reach)
+    try:
+        # And once it is gone, as it let calls run until then.
+        await _note_the_stop(user_id, session, place, reach)
+    except Exception:
+        # It is taken back all the same, so the user is not told that it is still allowed.
+        logger.warning(
+            f"Could not keep when it was taken back in {session.session_id}",
+            exc_info=True,
+        )
     return True
 
 
