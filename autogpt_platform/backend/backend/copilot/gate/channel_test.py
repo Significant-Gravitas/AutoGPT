@@ -61,5 +61,9 @@ def test_the_longest_card_still_fits_one_message():
 
     assert CUT_SHORT in shown.text
     # The headline, the reason, the note, the files and that.
-    assert len(shown.text.splitlines()) == 5
+    _, reason, *others = shown.text.splitlines()
+    assert len(others) == 3
+    # However many could not be read, the reason still says what else is not known.
+    assert "The check couldn't read no/home/user/long" in reason
+    assert "… It isn't clear what this runs: /home/user/long" in reason
     assert len(shown.text) <= discord_config.MAX_MESSAGE_LENGTH

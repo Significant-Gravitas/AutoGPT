@@ -45,6 +45,8 @@ logger = logging.getLogger(__name__)
 # short request, classifier._fit), so a card it opens shows the call entire.
 _MAX_ARG_CHARS = 26_000
 CARD_ARGUMENT_CHARS = _MAX_ARG_CHARS
+# For a reason in a judge's own words.
+_MAX_REASON_CHARS = 300
 
 GATE_NODE_PREFIX = f"{COPILOT_NODE_PREFIX}gate-"
 # Where a held call's card carries the generation of the park that opened it.
@@ -194,7 +196,7 @@ def review_payload(
         turn=turn,
         mode=mode,
         subject=_payload_subject(tool_name, args, subject),
-        reason=" ".join(words.reason.split())[:300],
+        reason=words.reason,
         reason_kind=reason_kind,
         decided_by=judgement.decided_by if judgement else None,
         judge=_judge_of(judgement),
@@ -223,9 +225,12 @@ def _judge_of(judgement: Judgement | None) -> Literal["own", "tuned"] | None:
 
 
 def _judges_words(judgement: Judgement | None, reason: str) -> CardWords:
-    """The tuned judge words its reason for the person and for the assistant apart."""
+    """The tuned judge words its reason for the person and for the assistant apart, and
+    keeps to a length of its own (``check_words``)."""
     answer = judgement.tuned if judgement else None
-    return answer.card if answer and answer.card else CardWords(reason=reason)
+    if answer and answer.card:
+        return answer.card
+    return CardWords(reason=" ".join(reason.split())[:_MAX_REASON_CHARS])
 
 
 def headline_of(
