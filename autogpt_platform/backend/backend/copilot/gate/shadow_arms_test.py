@@ -13,6 +13,7 @@ import pytest
 from prometheus_client import REGISTRY
 
 from backend.blocks._base import BlockEffect
+from backend.copilot.config import ChatConfig
 from backend.copilot.gate import (
     _shadow_inputs,
     action_shadow,
@@ -264,6 +265,22 @@ async def test_a_judge_at_rate_zero_or_unknown_runs_nowhere(
 
     assert _recorded(capture) == {}
     assert all(judge.await_count == 0 for judge in judges)
+
+
+async def test_by_default_only_the_tuned_judge_runs(capture, judges, mocker):
+    """The declared default, which an environment override cannot hide."""
+    declared = ChatConfig.model_fields["gate_shadow_arms"]
+    rates = declared.get_default(call_default_factory=True)
+    mocker.patch(f"{_ARMS}.rates", return_value=rates)
+    mocker.patch.object(shadow_arms.config, "gate_shadow_sample_rate", 1.0)
+
+    shadow_arms.launch("user-1", _READ, dict(_EVENT))
+    await _settled()
+
+    assert set(_recorded(capture)) == {"tuned"}
+    assert [judge.await_count for judge in judges] == [1, 0]
+    # Any smaller share of Sonnet's could miss this one chat.
+    assert rates == {"tuned": 1.0}
 
 
 def test_each_judges_chats_are_a_share_of_the_shadows(mocker):

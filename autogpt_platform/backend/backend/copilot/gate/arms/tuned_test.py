@@ -436,10 +436,6 @@ def test_the_defaults_are_the_latest_jev_and_sonnet_5_5():
 
     assert fields["gate_tuned_jev_model"].default == "jev-latest"
     assert fields["gate_tuned_llm_model"].default == "anthropic/claude-sonnet-5-5"
-    assert fields["gate_shadow_arms"].get_default(call_default_factory=True) == {
-        "tuned": 1.0,
-        "sonnet": 1.0,
-    }
 
 
 async def test_a_lone_surrogate_in_a_message_still_reaches_jev(models):
