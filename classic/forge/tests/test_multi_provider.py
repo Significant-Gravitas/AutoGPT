@@ -3,10 +3,11 @@
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic import SecretStr, TypeAdapter
 
 from forge.llm.providers.anthropic import AnthropicModelName
-from forge.llm.providers.groq import GroqModelName
-from forge.llm.providers.multi import CHAT_MODELS, MultiProvider
+from forge.llm.providers.groq import RETIRED_MODELS, GroqModelName
+from forge.llm.providers.multi import CHAT_MODELS, ModelName, MultiProvider
 from forge.llm.providers.openai import (
     OPEN_AI_CHAT_MODELS,
     OpenAIModelName,
@@ -32,7 +33,26 @@ class TestChatModelsRegistry:
         assert AnthropicModelName.CLAUDE4_SONNET_v1 in CHAT_MODELS
 
     def test_contains_groq_models(self):
-        assert GroqModelName.MIXTRAL_8X7B in CHAT_MODELS
+        assert GroqModelName.GPT_OSS_120B in CHAT_MODELS
+
+    @pytest.mark.parametrize("retired, replacement", RETIRED_MODELS.items())
+    def test_retired_groq_models_are_replaced(self, retired, replacement, caplog):
+        config = TypeAdapter(ModelName)
+        assert config.validate_python(retired) is replacement
+        assert config.validate_json(f'"{retired}"') is replacement
+        assert replacement in CHAT_MODELS
+
+        warning = f"{retired} is no longer supported. Using {replacement.value} instead"
+        assert warning in caplog.text
+
+    async def test_groq_client_can_be_created(self):
+        from forge.llm.providers.groq import GroqCredentials, GroqProvider
+
+        settings = GroqProvider.default_settings.model_copy(deep=True)
+        settings.credentials = GroqCredentials(api_key=SecretStr("gsk_test"))
+        provider = GroqProvider(settings=settings)
+        assert provider.count_tokens("Hello world", GroqModelName.GPT_OSS_120B) == 2
+        await provider._client.close()
 
     def test_gpt5_models_registered(self):
         assert OpenAIModelName.GPT5 in CHAT_MODELS
@@ -189,7 +209,7 @@ class TestGetModelProvider:
         mock_groq = MagicMock(spec=GroqProvider)
         provider._provider_instances[ModelProviderName.GROQ] = mock_groq
 
-        result = provider.get_model_provider(GroqModelName.MIXTRAL_8X7B)
+        result = provider.get_model_provider(GroqModelName.GPT_OSS_120B)
         assert result is mock_groq
 
     def test_unknown_model_raises_key_error(self):
