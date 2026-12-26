@@ -8,7 +8,10 @@ is kept in a GitHub deployment record on the release's tag.
 
 With ANNOUNCE_MODE=check, the release's own run uses it read-only: the run
 fails when the release needs a person, such as notes with no Highlights
-section. Runbook: docs/engineering/release-announcements.md
+section. A first post pings the role at most once per PING_GAP; one the cap
+holds back is offered to the team, and with ANNOUNCE_MODE=anyway the same run
+watches that offer and pings if the team asks. Runbook:
+docs/engineering/release-announcements.md
 
 Python's standard library only: nothing is installed in the job that holds
 the webhook. Nothing taken from the release notes is printed to the log.
@@ -52,10 +55,13 @@ TASK = "discord-release-post"
 # The ledger of team notices: its own task, so the post records and the
 # ledger are never read as each other.
 NOTICE_TASK = "discord-release-notice"
+# The ledger of pings: one record per try at a ping, across every release, so
+# the weekly cap can find the job's last ping.
+PING_TASK = "discord-release-ping"
 BOT_LOGIN = "github-actions[bot]"
 WORKFLOW_URL = f"https://github.com/{REPOSITORY}/actions/workflows/platform-release-announce.yml"
 
-MODES = ("", "check")
+MODES = ("", "check", "anyway")
 ACTIONS = ("sync", "remove")
 EVENTS = ("manual", "published", "released", "edited", "deleted", "unpublished")
 # Automatic runs that post a removed release again.
@@ -68,6 +74,26 @@ GONE_EVENTS = ("deleted", "unpublished")
 # An automatic run posts only a release published this recently.
 FRESH_WINDOW = datetime.timedelta(hours=24)
 STATUS_PAGES = 10
+
+# A release post pings by itself only when the job's last ping is at least
+# this old: about once a week, with a day of slack, so a release on the same
+# weekday as last week's ping still pings.
+PING_GAP = datetime.timedelta(days=6)
+# No ping at all, asked for or not, within this long of the last one.
+ANYWAY_GAP = datetime.timedelta(hours=24)
+# How long after a capped post the team can ask for its ping.
+ANYWAY_WINDOW = datetime.timedelta(hours=2)
+ANYWAY_POLL = 30.0
+# The reaction that asks for the ping, how many of it, and on how many reads
+# in a row, so one that is added and taken back at once doesn't ping.
+ANYWAY_EMOJI = "\U0001F514"
+ANYWAY_MIN_REACTIONS = 1
+ANYWAY_CONFIRM_READS = 2
+# Failed reads of the offer in a row before the job gives up.
+ANYWAY_READ_FAILURES = 20
+# Pages of the ping ledger read. A longer ledger reads as capped.
+LEDGER_PAGES = 10
+DISCORD_EPOCH_MS = 1420070400000
 
 # Discord's cap on a message's text.
 CONTENT_LIMIT = 2000
@@ -107,6 +133,9 @@ STATUS_RE = re.compile(
 # What a run can leave for the team notice, and the ledger's status forms.
 NOTICE_KINDS = ("waiting", "unusable", "late", "lost")
 LEDGER_RE = re.compile(r"v1 (?:noticed (?:waiting|unusable|late|lost|failed [0-9a-f]{8})|clear)")
+PING_STATUS_RE = re.compile(r"v1 (?:(pinged) ([0-9]{17,20})|(unpinged))")
+# The post job's output for `anyway`: the offer's message id, then the post's.
+OFFER_RE = re.compile(r"([0-9]{17,20}),([0-9]{17,20})")
 
 USER_AGENT = f"DiscordBot (https://github.com/{REPOSITORY}, 1)"
 ZWSP = "​"
@@ -188,6 +217,10 @@ class DiscordRefused(AnnounceError):
 
 class DiscordUnclear(AnnounceError):
     """No clear answer from Discord: the request may or may not have landed."""
+
+
+class GuardRefused(AnnounceError):
+    """The two webhooks failed the guard, so nothing is sent to the team channel."""
 
 
 class TransportError(Exception):
@@ -709,6 +742,17 @@ class GitHub:
             raise AnnounceError("Could not read the post records from GitHub.")
         return [item for item in data if isinstance(item, dict)]
 
+    def deployment_page(self, environment: str, task: str, page: int) -> tuple[list[dict], bool]:
+        """One page of the environment's records for a task, on every tag, and
+        whether GitHub filled it: "full" counts what came back, before any
+        filter, so records that don't count can't hide one that does."""
+        query = urllib.parse.urlencode({"task": task, "environment": environment, "per_page": 100, "page": int(page)})
+        response = self._call("GET", f"/repos/{REPOSITORY}/deployments?{query}")
+        data = response.json()
+        if response.status != 200 or not isinstance(data, list):
+            raise AnnounceError("Could not read the ping records from GitHub.")
+        return [item for item in data if isinstance(item, dict)], len(data) >= 100
+
     def statuses(self, deployment_id: int, page: int = 1) -> list[dict]:
         response = self._call(
             "GET",
@@ -813,19 +857,41 @@ class _Webhook:
         channel = str(data.get("channel_id") or "")
         return channel if ID_RE.fullmatch(channel) else None
 
+    def where(self) -> tuple[str, str] | None:
+        """The server and channel the webhook posts to. Never fails."""
+        try:
+            response = self._call("GET", "")
+        except AnnounceError:
+            return None
+        data = response.json()
+        if response.status != 200 or not isinstance(data, dict):
+            return None
+        guild, channel = str(data.get("guild_id") or ""), str(data.get("channel_id") or "")
+        if not (ID_RE.fullmatch(guild) and ID_RE.fullmatch(channel)):
+            return None
+        return guild, channel
+
 
 class NoticeWebhook(_Webhook):
-    """The team channel's webhook. It only sends; it never edits or deletes."""
+    """The team channel's webhook. It sends, and reads back the offer it sent;
+    it never edits or deletes."""
 
     secret_name = "DISCORD_NOTICE_WEBHOOK_URL"
 
-    def send(self, text: str) -> None:
+    def send(self, text: str) -> str | None:
+        """Sends one line; returns its message id, or None if the answer had none."""
         response = self._call("POST", "?wait=true", {"content": text, "allowed_mentions": {"parse": []}})
         if response.status == 200:
-            return
+            data = response.json()
+            message_id = str(data.get("id", "")) if isinstance(data, dict) else ""
+            return message_id if ID_RE.fullmatch(message_id) else None
         if 400 <= response.status < 500:
             raise DiscordRefused("Discord refused the team notice.")
         raise DiscordUnclear("Discord's answer to the team notice was not understood.")
+
+    def read(self, message_id: str) -> Response:
+        """One read of a message this webhook sent: the offer and its reactions."""
+        return self._call("GET", f"/messages/{message_id}")
 
 
 class Discord(_Webhook):
@@ -963,6 +1029,111 @@ def read_records(github: GitHub, tag: str, environment: str, release_id: int | N
     return records
 
 
+# --- Ping records ------------------------------------------------------------
+
+
+@dataclasses.dataclass
+class PingRecord:
+    deployment_id: int
+    tag: str
+    release_id: int | None
+    created_at: datetime.datetime  # set by GitHub just before the ping's Discord call
+    state: str  # pinged, unpinged, or unknown (no status in a known form)
+    message_id: str | None = None
+
+    @property
+    def counts(self) -> bool:
+        """A ping may have gone out: anything but a clear refusal."""
+        return self.state != "unpinged"
+
+
+def _created_at(deployment: dict) -> datetime.datetime | None:
+    try:
+        when = datetime.datetime.fromisoformat(str(deployment.get("created_at") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when if when.tzinfo is not None else None
+
+
+def _ping_record(github: GitHub, deployment: dict) -> PingRecord | None:
+    """A ping record the workflow wrote, with its newest status in a known
+    form, read over bounded pages; or None for anything else."""
+    tag, created = deployment.get("ref"), _created_at(deployment)
+    if (
+        (deployment.get("creator") or {}).get("login") != BOT_LOGIN
+        or deployment.get("task") != PING_TASK
+        or not isinstance(deployment.get("id"), int)
+        or not isinstance(tag, str)
+        or not TAG_RE.fullmatch(tag)
+        or created is None
+    ):
+        return None
+    record = PingRecord(deployment["id"], tag, _release_id(deployment), created, "unknown")
+    for page in range(1, STATUS_PAGES + 1):
+        statuses = github.statuses(deployment["id"], page)
+        for status in statuses:  # newest first
+            if (status.get("creator") or {}).get("login") != BOT_LOGIN:
+                continue
+            match = PING_STATUS_RE.fullmatch(str(status.get("description") or ""))
+            if match:
+                record.state, record.message_id = ("pinged", match.group(2)) if match.group(1) else ("unpinged", None)
+                return record
+        if len(statuses) < 100:
+            break
+    return record  # no status in a known form: it counts
+
+
+def recent_pings(github: GitHub, environment: str, now: datetime.datetime,
+                 within: datetime.timedelta) -> list[PingRecord] | None:
+    """The ping records made within `within` before now, on any tag, newest
+    first. Every page is read, whatever order GitHub lists them in, up to
+    LEDGER_PAGES; a longer ledger returns None, which callers read as capped.
+    Raises AnnounceError when the ledger can't be read."""
+    found = []
+    for page in range(1, LEDGER_PAGES + 1):
+        deployments, full = github.deployment_page(environment, PING_TASK, page)
+        for deployment in deployments:
+            created = _created_at(deployment)
+            if created is None or now - created >= within:
+                continue
+            record = _ping_record(github, deployment)
+            if record is not None:
+                found.append(record)
+        if not full:
+            found.sort(key=lambda record: (record.created_at, record.deployment_id), reverse=True)
+            return found
+    return None
+
+
+def newest_counting(records: list[PingRecord]) -> PingRecord | None:
+    return next((record for record in records if record.counts), None)
+
+
+def release_pings(github: GitHub, tag: str, environment: str, release_id: int | None) -> list[PingRecord]:
+    """This release's ping records; without an id, every one on the tag."""
+    records = []
+    for deployment in github.deployments(tag, environment, PING_TASK):
+        if deployment.get("ref") != tag or (release_id is not None and _release_id(deployment) != release_id):
+            continue
+        record = _ping_record(github, deployment)
+        if record is not None:
+            records.append(record)
+    return records
+
+
+def snowflake_time(message_id: str) -> datetime.datetime:
+    """When Discord created a message, from its id."""
+    millis = (int(message_id) >> 22) + DISCORD_EPOCH_MS
+    return datetime.datetime.fromtimestamp(millis / 1000, datetime.timezone.utc)
+
+
+def write_ping_status(ctx: "Context", deployment_id: int, description: str) -> None:
+    """Ping-record statuses are written like the notice ledger's: inactive,
+    never auto-inactivated, and with no link, so nothing GitHub does by itself
+    changes them."""
+    ctx.github.add_status(deployment_id, "inactive", description, None, ctx.log_url)
+
+
 # --- The job -----------------------------------------------------------------
 
 
@@ -987,6 +1158,12 @@ class Context:
     release: dict | None = None
     # The release the event was about, from the relay; None without one.
     release_id: int | None = None
+    # A first post the weekly cap held back: its message id, for the offer to
+    # ping anyway, why it didn't ping, and the job's last ping, if known.
+    offer_post: str | None = None
+    # cap; long: more ping records than the job reads; unrecorded: the ping record couldn't be made
+    offer_reason: str = "cap"
+    last_ping: PingRecord | None = None
 
     def say(self, text: str) -> None:
         """Fixed text and validated values only: never anything from the notes."""
@@ -1037,20 +1214,46 @@ def may_ping(ctx: Context, release: dict, record: Record | None) -> bool:
 
 def post(ctx: Context, release: dict, rendered: Rendered, record: Record | None) -> None:
     """A first post, or a post again. The record is written before Discord is
-    called, so a post can never exist without one."""
+    called, so a post can never exist without one.
+
+    A post that may ping reads the ping ledger first. Within PING_GAP of the
+    job's last ping it goes out without the ping, and the team is offered the
+    ping. A ping is recorded just before the Discord call that carries it, so
+    every doubt lands on "a ping went out" and the cap holds."""
     if not rendered.has_highlights:
         raise AnnounceError("Refused to post a release with no highlights.")
     ping = ctx.ping_role if may_ping(ctx, release, record) else None
+    capped = False
+    if ping:
+        # Read before anything is written: a ledger that can't be read fails the run here.
+        recent = recent_pings(ctx.github, ctx.record_environment, ctx.now, PING_GAP)
+        last = newest_counting(recent) if recent is not None else None
+        if recent is None or last is not None:
+            ping, capped, ctx.last_ping = None, True, last
+            ctx.offer_reason = "cap" if recent is not None else "long"
     deployment_id = (
         record.deployment_id
         if record is not None
         else ctx.github.create_deployment(ctx.tag, ctx.record_environment, release["id"])
     )
     ctx.github.add_status(deployment_id, "in_progress", "v1 pending", None, ctx.log_url)
+    ping_id = None
+    if ping:
+        try:
+            ping_id = ctx.github.create_deployment(
+                ctx.tag, ctx.record_environment, release["id"], task=PING_TASK, description="Role ping for this release",
+            )
+        except AnnounceError:
+            ping, capped, ctx.offer_reason = None, True, "unrecorded"
     try:
         message = ctx.discord.create(payload_for_create(rendered, ping))
     except DiscordRefused:
         ctx.github.add_status(deployment_id, "failure", "v1 unposted", None, ctx.log_url)
+        if ping_id is not None:
+            try:
+                write_ping_status(ctx, ping_id, "v1 unpinged")
+            except AnnounceError:
+                pass  # the record has no status, so it counts: no automatic ping for PING_GAP
         raise
     except DiscordUnclear:
         raise AnnounceError(UNKNOWN_STATE) from None
@@ -1080,7 +1283,8 @@ def post(ctx: Context, release: dict, rendered: Rendered, record: Record | None)
         except AnnounceError:
             raise AnnounceError(UNKNOWN_STATE) from None
         if landed and landed[0].state == "posted" and landed[0].message_id == message_id:
-            ctx.say(f"Posted message {message_id}.")
+            ctx.say(f"Posted message {message_id}{' with the role ping' if ping else ''}.")
+            _after_post(ctx, message_id, ping_id, capped)
             return
         ctx.discord.delete(message_id)
         raise AnnounceError(
@@ -1088,6 +1292,28 @@ def post(ctx: Context, release: dict, rendered: Rendered, record: Record | None)
             "deleted. Run the workflow again with action sync."
         ) from None
     ctx.say(f"Posted message {message_id}{' with the role ping' if ping else ''}.")
+    _after_post(ctx, message_id, ping_id, capped)
+
+
+def _after_post(ctx: Context, message_id: str, ping_id: int | None, capped: bool) -> None:
+    """Records the ping, or readies the offer for a post the cap held back."""
+    if ping_id is not None:
+        try:
+            write_ping_status(ctx, ping_id, f"v1 pinged {message_id}")
+        except AnnounceError:
+            ctx.say("The ping went out, but its record's status could not be written. The record still counts as a ping.")
+    if not capped:
+        return
+    floor_hours = int(ANYWAY_GAP.total_seconds() // 3600)
+    if ctx.offer_reason == "long":
+        ctx.say("Posted without the ping: the ping records are more than the job reads, so it can't tell when the "
+                "last ping was. No offer to ping anyway.")
+    elif ctx.last_ping is not None and ctx.now - ctx.last_ping.created_at < ANYWAY_GAP:
+        ctx.say(f"Posted without the ping, and no offer to ping anyway: the role was pinged under {floor_hours} hours ago.")
+    else:
+        ctx.offer_post = message_id
+        ctx.say(f"Posted without the ping: the role was pinged in the last {PING_GAP.days} days."
+                if ctx.offer_reason == "cap" else "Posted without the ping: the ping could not be recorded.")
 
 
 def deleted_in_discord(ctx: Context, release: dict, rendered: Rendered, record: Record) -> None:
@@ -1159,9 +1385,29 @@ def remove(ctx: Context, record: Record) -> None:
     ctx.say(f"Removed message {record.message_id}.")
 
 
+def remove_pings(ctx: Context, release_id: int | None, post_ids: set[str]) -> None:
+    """After the release's posts are gone: deletes its "ping anyway" messages.
+    Never fails, so a ping record can't stop a post's removal."""
+    try:
+        pings = release_pings(ctx.github, ctx.tag, ctx.record_environment, release_id)
+    except AnnounceError:
+        ctx.say("The release's ping records could not be read. Delete any stray ping message for this release in #announcements by hand.")
+        return
+    for ping in pings:
+        if ping.state == "pinged" and ping.message_id and ping.message_id not in post_ids:
+            try:
+                ctx.discord.delete(ping.message_id)  # a 404 is fine
+                ctx.say(f"Removed ping message {ping.message_id}.")
+            except AnnounceError:
+                ctx.say("A ping message could not be removed. Delete it in #announcements by hand.")
+        elif ping.state == "unknown":
+            ctx.say("A ping for this release may have gone out without a record of its message. "
+                    "Delete any stray ping message for this release in #announcements by hand.")
+
+
 def take_down(ctx: Context, release_id: int | None) -> None:
     """Removes the post recorded for one release, or, without an id, every
-    post recorded on the tag."""
+    post recorded on the tag, and then its ping messages."""
     records = read_records(ctx.github, ctx.tag, ctx.record_environment, release_id)
     if any(record.half_written for record in records):
         raise AnnounceError(UNKNOWN_STATE)
@@ -1170,6 +1416,7 @@ def take_down(ctx: Context, release_id: int | None) -> None:
         remove(ctx, record)
     if not posted:
         ctx.say("The release is not published, and no post is recorded: nothing to do.")
+    remove_pings(ctx, release_id, {record.message_id for record in records if record.message_id})
 
 
 def published_recently(release: dict, now: datetime.datetime) -> bool:
@@ -1195,6 +1442,7 @@ def sync(ctx: Context) -> None:
                 removed_any = True
         if not removed_any:
             ctx.say("Nothing to remove: no post is recorded for this release.")
+        remove_pings(ctx, None, {record.message_id for record in records if record.message_id})
         return
 
     if ctx.event in GONE_EVENTS and ctx.release_id is not None:
@@ -1439,6 +1687,230 @@ def notify(ctx: Context, notice_url: str, transport: Transport, sleep: Callable[
     return 0
 
 
+# --- The offer to ping anyway ------------------------------------------------
+
+
+def guard_offer(discord: Discord, notifier: NoticeWebhook) -> tuple[str, str]:
+    """An offer can ping the public server, so its channel is a boundary: the
+    two webhooks must be readable, different, in different channels and in
+    different servers. Returns the post webhook's server and channel; raises
+    GuardRefused otherwise."""
+    post_place, notice_place = discord.where(), notifier.where()
+    if (
+        post_place is None
+        or notice_place is None
+        or notifier.webhook_id == discord.webhook_id
+        or notice_place[1] == post_place[1]
+        or notice_place[0] == post_place[0]
+    ):
+        raise GuardRefused(
+            "Its webhook could not be read, or it posts to the release post's channel or server."
+        )
+    return post_place
+
+
+def offer_text(ctx: Context, post_link: str) -> str:
+    """The offer: fixed text, the validated tag, times and links the script
+    builds. The deadline shown is from the run's start, a little before the
+    window really closes."""
+    name = f"AutoGPT Platform {version_text(parse_tag(ctx.tag))}"
+    deadline = int((ctx.now + ANYWAY_WINDOW).timestamp())
+    last = ctx.last_ping
+    if ctx.offer_reason == "unrecorded" or last is None:
+        why = "The job couldn't record a ping, so it didn't send one."
+    elif last.state == "pinged":
+        why = f"Release posts ping at most once a week, and the last ping went out <t:{int(last.created_at.timestamp())}:R>."
+    else:
+        # A record with no status: the job doesn't know that a ping went out.
+        why = f"Release posts ping at most once a week, and a ping may have gone out <t:{int(last.created_at.timestamp())}:R>."
+    how_many = "" if ANYWAY_MIN_REACTIONS == 1 else f" ({ANYWAY_MIN_REACTIONS} reactions are needed)"
+    return (
+        f"**{name} was announced without the Alert ping.** {why} To ping Alert for this release anyway, "
+        f"react to this message with {ANYWAY_EMOJI} before <t:{deadline}:t>{how_many}. Post: <{post_link}>"
+    )
+
+
+class OfferWebhook(NoticeWebhook):
+    """The webhook of a channel made for offers, when there is one."""
+
+    secret_name = "DISCORD_OFFER_WEBHOOK_URL"
+
+
+def offer_client(env: Mapping[str, str], transport: Transport, sleep: Callable[[float], None]) -> NoticeWebhook | None:
+    """Offers, and every line about one, go through DISCORD_OFFER_WEBHOOK_URL
+    when it is set, and through the notice webhook otherwise; None with
+    neither. Raises AnnounceError for a secret that isn't a webhook URL."""
+    offer = env.get("DISCORD_OFFER_WEBHOOK_URL", "").strip()
+    if offer:
+        return OfferWebhook(offer, transport, sleep)
+    notice = env.get("DISCORD_NOTICE_WEBHOOK_URL", "").strip()
+    return NoticeWebhook(notice, transport, sleep) if notice else None
+
+
+def make_offer(ctx: Context, env: Mapping[str, str], transport: Transport, sleep: Callable[[float], None]) -> int:
+    """After a capped first post, as the post job's last Discord call: one
+    line in the offer channel offering the ping, and the job output that hands
+    it to `anyway`. Returns the exit code it adds. The offer's id goes nowhere
+    public: not the log, the summary or a record."""
+    try:
+        notifier = offer_client(env, transport, sleep)
+    except AnnounceError as error:
+        return _failed(ctx.out, ctx.summary, f"The offer to ping anyway could not be sent. {error}")
+    if notifier is None:
+        ctx.say("Posted without the ping, and no offer: there is no offer or notice webhook.")
+        return 0
+    output_path = env.get("GITHUB_OUTPUT")
+    if not output_path:
+        return _failed(ctx.out, ctx.summary, "No offer to ping anyway: the job has no output to hand it on with.")
+    try:
+        guild, channel = guard_offer(ctx.discord, notifier)
+        post_link = f"https://discord.com/channels/{guild}/{channel}/{ctx.offer_post}"
+        offer_id = notifier.send(offer_text(ctx, post_link))
+    except AnnounceError as error:
+        return _failed(ctx.out, ctx.summary, f"The offer to ping anyway could not be sent. {error}")
+    if offer_id is None:
+        return _failed(ctx.out, ctx.summary, "The offer to ping anyway was sent, but nothing can watch it.")
+    with open(output_path, "a", encoding="utf-8") as handle:
+        handle.write(f"offer={offer_id},{ctx.offer_post}\n")
+    ctx.say("Sent the team an offer to ping anyway.")
+    return 0
+
+
+def _team_line(notifier: NoticeWebhook, text: str, ctx: Context) -> None:
+    """A line for the team after an offer. Never fails the run on its own."""
+    try:
+        notifier.send(text)
+    except AnnounceError:
+        ctx.say("The line for the team could not be sent.")
+
+
+def reaction_count(message: object) -> int:
+    """How many of ANYWAY_EMOJI the offer carries, with every type checked:
+    a standard emoji (no id), the exact code point, an integer that isn't a
+    bool. Normal reactions only when the read says how many those are, so a
+    super reaction alone doesn't count."""
+    reactions = message.get("reactions") if isinstance(message, dict) else None
+    if not isinstance(reactions, list):
+        return 0
+    for entry in reactions:
+        emoji = entry.get("emoji") if isinstance(entry, dict) else None
+        if not isinstance(emoji, dict) or emoji.get("id") is not None or emoji.get("name") != ANYWAY_EMOJI:
+            continue
+        details = entry.get("count_details")
+        count = details.get("normal") if isinstance(details, dict) and "normal" in details else entry.get("count")
+        return count if type(count) is int else 0
+    return 0
+
+
+def anyway(ctx: Context, notifier: NoticeWebhook, offer_id: str, post_id: str,
+           clock: Callable[[], datetime.datetime], sleep: Callable[[float], None]) -> None:
+    """`anyway` mode: watches the offer until its window closes, and pings
+    once the reaction is there on ANYWAY_CONFIRM_READS reads in a row.
+    Raises AnnounceError, with a fixed message, when it needs a person."""
+    deadline = snowflake_time(offer_id) + ANYWAY_WINDOW
+    if clock() >= deadline:
+        ctx.say("The offer's window has closed: nothing to do.")
+        return
+    if ctx.ping_role is None:
+        ctx.say("Pings are off (DISCORD_PING_ROLE_ID is not set to an allowed role): nothing to do.")
+        return
+    place = guard_offer(ctx.discord, notifier)
+    seen, failures = 0, 0
+    while clock() < deadline:
+        try:
+            response = notifier.read(offer_id)
+        except (DiscordUnclear, DiscordRefused):  # no answer, a server error, rate limits
+            failures, seen = failures + 1, 0  # a failed read starts the two-read count again
+            if failures >= ANYWAY_READ_FAILURES:
+                raise AnnounceError("The offer could not be read, many times in a row.") from None
+            sleep(ANYWAY_POLL)
+            continue
+        data = response.json()
+        if response.status == 404 and isinstance(data, dict) and data.get("code") == UNKNOWN_MESSAGE:
+            ctx.say("The offer was withdrawn: its message was deleted.")
+            return
+        if response.status != 200 or not isinstance(data, dict):
+            raise AnnounceError("Discord refused to read the offer, so it can't be watched.")
+        failures = 0
+        if data.get("edited_timestamp"):
+            raise AnnounceError("The offer was edited, so it no longer counts.")
+        seen = seen + 1 if reaction_count(data) >= ANYWAY_MIN_REACTIONS else 0
+        if seen >= ANYWAY_CONFIRM_READS:
+            ping_anyway(ctx, notifier, post_id, deadline, clock, place)
+            return
+        sleep(ANYWAY_POLL)
+    ctx.say("No reaction: the post stays as it is, without a ping.")
+
+
+def ping_anyway(ctx: Context, notifier: NoticeWebhook, post_id: str, deadline: datetime.datetime,
+                clock: Callable[[], datetime.datetime], place: tuple[str, str]) -> None:
+    """The team asked. Each check stops at the first that fails; nothing is
+    pinged unless all pass. The release's post and its record are never
+    touched."""
+    name = f"AutoGPT Platform {version_text(parse_tag(ctx.tag))}"
+    if clock() >= deadline:
+        ctx.say("The offer's window closed before the ping: nothing was sent.")
+        return
+
+    def stop(why: str, line: str | None = None) -> None:
+        ctx.say(f"Not pinged: {why}")
+        if line:
+            _team_line(notifier, f"**{name} wasn't pinged.** {line}", ctx)
+
+    release = ctx.github.release(ctx.tag)
+    ctx.release = release
+    if release is None or release.get("draft") or release.get("prerelease") or not isinstance(release.get("id"), int):
+        return stop("the release is no longer published.")
+    records = read_records(ctx.github, ctx.tag, ctx.record_environment, release["id"])
+    record = records[0] if records else None
+    if record is None or record.state != "posted" or record.message_id != post_id:
+        return stop("the release's post record has changed since the offer.")
+    if not ctx.discord.exists(post_id):  # any answer but 200 or "Unknown Message" raises: red, no ping
+        return stop("the post was deleted in Discord.", "Its post is no longer in the channel.")
+    own = [ping for ping in release_pings(ctx.github, ctx.tag, ctx.record_environment, release["id"]) if ping.counts]
+    recent = recent_pings(ctx.github, ctx.record_environment, clock(), ANYWAY_GAP)
+    last = newest_counting(recent) if recent is not None else None
+    if own or recent is None or last is not None:
+        newest = last or (max(own, key=lambda ping: ping.created_at) if own else None)
+        when = f"<t:{int(newest.created_at.timestamp())}:R>" if newest is not None else "recently"
+        return stop("another ping is too recent, or this release was already pinged.", f"Alert was pinged {when}.")
+
+    ping_id = ctx.github.create_deployment(
+        ctx.tag, ctx.record_environment, release["id"], task=PING_TASK, description="Role ping for this release",
+    )
+    link_base = f"https://discord.com/channels/{place[0]}/{place[1]}/"
+    post_link = link_base + post_id
+    payload = {
+        "content": f"**{name} is out.** [See what's new](<{post_link}>)\n<@&{ctx.ping_role}>",
+        "allowed_mentions": {"parse": [], "roles": [ctx.ping_role]},
+        "flags": SUPPRESS_EMBEDS,
+    }
+    try:
+        message = ctx.discord.create(payload)
+    except DiscordRefused:
+        try:
+            write_ping_status(ctx, ping_id, "v1 unpinged")
+        except AnnounceError:
+            pass  # no status: the record counts
+        raise AnnounceError("Discord refused the ping message.") from None
+    except DiscordUnclear:
+        raise AnnounceError("Ping state unknown: check #announcements for a ping message for this release.") from None
+    message_id = str(message["id"])
+    if not check_mentions(message, ctx.ping_role):
+        ctx.discord.delete(message_id)
+        raise AnnounceError(
+            "The ping message mentioned something it should not have, so it was deleted. "
+            f"Mentions: everyone={bool(message.get('mention_everyone'))}, "
+            f"users={len(message.get('mentions') or [])}, roles={len(message.get('mention_roles') or [])}."
+        )
+    try:
+        write_ping_status(ctx, ping_id, f"v1 pinged {message_id}")
+    except AnnounceError:
+        ctx.say("The ping went out, but its record's status could not be written. The record still counts as a ping.")
+    ctx.say(f"Pinged the role for this release: message {message_id}.")
+    _team_line(notifier, f"**Pinged Alert for {name}.** <{link_base}{message_id}>", ctx)
+
+
 def _failed(out, summary: list[str], text: str) -> int:
     out.write(f"::error::{text}\n")
     summary.append(text)
@@ -1459,14 +1931,50 @@ def _summary_of_render(rendered: Rendered) -> list[str]:
     return lines
 
 
+def run_anyway(ctx: Context, env: Mapping[str, str], transport: Transport, sleep: Callable[[float], None],
+               clock: Callable[[], datetime.datetime]) -> int:
+    """`anyway` mode: the post job's offer, read from its output."""
+    match = OFFER_RE.fullmatch(env.get("ANNOUNCE_OFFER", ""))
+    if not match:
+        return _failed(ctx.out, ctx.summary, "Failed: the offer to watch is not in the expected form.")
+    offer_id, post_id = match.group(1), match.group(2)
+    try:
+        notifier = offer_client(env, transport, sleep)
+        if notifier is None:
+            raise AnnounceError("There is no offer or notice webhook, so the offer can't be read.")
+    except AnnounceError as error:
+        return _failed(ctx.out, ctx.summary, f"Failed: {error}")
+    ctx.say(f"{ctx.tag}: watching the offer to ping anyway, in {ctx.environment}.")
+    name = f"AutoGPT Platform {version_text(parse_tag(ctx.tag))}"
+    run_link = f"<{ctx.log_url}>" if ctx.log_url else ""
+    try:
+        anyway(ctx, notifier, offer_id, post_id, clock, sleep)
+        return 0
+    except GuardRefused as error:
+        # The offer channel failed the guard: nothing is sent there.
+        return _failed(ctx.out, ctx.summary, f"Failed: {error}")
+    except AnnounceError as error:
+        code = _failed(ctx.out, ctx.summary, f"Failed: {error}")
+        _team_line(notifier, f"**The Alert ping for {name} needs a person.** {error} {run_link}".rstrip(), ctx)
+        return code
+    except Exception as error:
+        # Only the type: its message could quote a URL holding a webhook token.
+        text = f"Unexpected {type(error).__name__}; no details are logged."
+        code = _failed(ctx.out, ctx.summary, f"Failed: {text}")
+        _team_line(notifier, f"**The Alert ping for {name} needs a person.** {text} {run_link}".rstrip(), ctx)
+        return code
+
+
 def run(
     env: Mapping[str, str],
     transport: Transport = urllib_transport,
     out=sys.stdout,
     sleep: Callable[[float], None] = time.sleep,
     now: datetime.datetime | None = None,
+    clock: Callable[[], datetime.datetime] | None = None,
 ) -> int:
     summary: list[str] = []
+    clock = clock or (lambda: datetime.datetime.now(datetime.timezone.utc))
     try:
         mode = check_mode(env)
         tag, version, action, event, environment = check_inputs(env, mode)
@@ -1505,6 +2013,15 @@ def run(
             text = "DISCORD_NOTICE_WEBHOOK_URL is not a Discord webhook URL, so team notices can't be sent."
             out.write(f"::warning::{text}\n")
             summary.append(text)
+        # The offers channel's webhook, when there is one: masked now too.
+        offer_secret = env.get("DISCORD_OFFER_WEBHOOK_URL", "").strip()
+        offer_match = WEBHOOK_RE.fullmatch(offer_secret)
+        if offer_match:
+            out.write(f"::add-mask::{offer_match.group(2)}\n")
+        elif offer_secret:
+            text = "DISCORD_OFFER_WEBHOOK_URL is not a Discord webhook URL, so offers to ping anyway can't be sent."
+            out.write(f"::warning::{text}\n")
+            summary.append(text)
         ping_role, ignored = ping_role_for(env, environment)
         if ignored:
             text = "DISCORD_PING_ROLE_ID is not one of the allowed roles, so posts don't ping."
@@ -1525,9 +2042,11 @@ def run(
             log_url=log_url,
             out=out,
             summary=summary,
-            now=now or datetime.datetime.now(datetime.timezone.utc),
+            now=now or clock(),
             release_id=release_id,
         )
+        if mode == "anyway":
+            return run_anyway(ctx, env, transport, sleep, clock)
         ctx.say(f"{tag}: {action} after {event}, in {environment}.")
         code = 0
         try:
@@ -1544,6 +2063,10 @@ def run(
             code = max(code, notify(ctx, notice_url, transport, sleep))
         else:
             ctx.say("Team notices are off: there is no DISCORD_NOTICE_WEBHOOK_URL secret.")
+        # The offer is the last Discord call, so no later failure can leave
+        # an offer that nothing reads.
+        if ctx.offer_post is not None and ctx.failure is None:
+            code = max(code, make_offer(ctx, env, transport, sleep))
         return code
     except AnnounceError as error:
         return _failed(out, summary, f"Failed: {error}")

@@ -48,6 +48,10 @@ NOTICE_ID = "923456789012345678"
 NOTICE_TOKEN = "N0t1c3" + "y" * 62
 NOTICE_WEBHOOK = f"https://discord.com/api/webhooks/{NOTICE_ID}/{NOTICE_TOKEN}"
 NOTIFY = {"DISCORD_NOTICE_WEBHOOK_URL": NOTICE_WEBHOOK}
+OFFER_ID = "823456789012345678"
+OFFER_TOKEN = "0ff3r" + "z" * 63
+OFFER_WEBHOOK = f"https://discord.com/api/webhooks/{OFFER_ID}/{OFFER_TOKEN}"
+BELL = {"reactions": [{"emoji": {"id": None, "name": "\U0001F514"}, "count": 1}]}
 RUN_LINK = "<https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42>"
 NOTES_LINK = "Notes: <https://github.com/Significant-Gravitas/AutoGPT/releases/tag/autogpt-platform-beta-v0.12.1>"
 
@@ -97,8 +101,10 @@ class FakeWorld:
         self.status_write_lost = 0  # writes that land, but whose answer is lost
         self.force_mentions: dict | None = None
         self.read_mode = "ok"  # ok, 500, 403, unknown_webhook: answers to reading a post
-        # What Discord answered to each post and edit, oldest first.
+        # What Discord answered to each post and edit, oldest first, and what
+        # each post asked for.
         self.replies: list[dict] = []
+        self.created: list[dict] = []
         # The team notice webhook.
         self.notices: list[dict] = []
         self.notice_mode = "ok"  # ok, refuse, timeout, 500
@@ -107,6 +113,23 @@ class FakeWorld:
         self.unreadable_webhooks: set[str] = set()  # "post", "notice"
         self.ledger_write_failures = 0
         self.ledger_unreadable = False
+        # The ping ledger and the offer.
+        self.ping_ledger_unreadable = False
+        self.ping_ledger_oldest_first = False
+        self.ping_record_create_fails = False
+        self.post_guild = "223456789012345678"
+        self.notice_guild = "523456789012345678"
+        self.offer_guild = "623456789012345678"
+        self.offer_channel = "723456789012345678"
+        self.offers: list[dict] = []  # lines sent through the offer webhook
+        # Answers to reads of a message the notice or offer webhook sent, in
+        # order; the last one repeats. A dict is merged into a 200 answer;
+        # "gone" is Unknown Message; an int is that status; "timeout" and
+        # "500" fail the read.
+        self.team_reads: list = [{}]
+        self.team_messages: dict[str, dict] = {}
+        self.clock = None  # the Runner's clock, for message ids
+        self.serial = 0
 
     # -- setup helpers --
 
@@ -183,20 +206,28 @@ class FakeWorld:
             if self.ledger_unreadable and query["task"] == rdp.NOTICE_TASK:
                 return self._json(500, {"message": "Server Error"})
             found = [d for d in self.deployments
-                     if d["ref"] == query["ref"] and d["task"] == query["task"] and d["environment"] == query["environment"]]
-            return self._json(200, list(reversed(found)))
+                     if ("ref" not in query or d["ref"] == query["ref"]) and d["task"] == query["task"]
+                     and d["environment"] == query["environment"]]
+            if self.ping_ledger_unreadable and query["task"] == rdp.PING_TASK:
+                return self._json(500, {"message": "Server Error"})
+            ordered = list(reversed(found)) if not self.ping_ledger_oldest_first else found
+            per_page, page = int(query.get("per_page", 30)), int(query.get("page", 1))
+            return self._json(200, ordered[(page - 1) * per_page : page * per_page])
         match = re.fullmatch(r"deployments/([0-9]+)/statuses", parsed.path)
         if method == "GET" and match:
             per_page, page = int(query.get("per_page", 30)), int(query.get("page", 1))
             return self._json(200, self.statuses.get(int(match[1]), [])[(page - 1) * per_page : page * per_page])
         if method == "POST" and parsed.path == "deployments":
             assert payload["auto_merge"] is False and payload["required_contexts"] == []
+            if self.ping_record_create_fails and payload["task"] == rdp.PING_TASK:
+                return self._json(502, {"message": "Bad Gateway"})
             deployment_id = self.next_id
             self.next_id += 1
             self.deployments.append({
                 "id": deployment_id, "ref": payload["ref"], "task": payload["task"],
                 "environment": payload["environment"], "payload": payload["payload"],
-                "creator": {"login": rdp.BOT_LOGIN}, "created_at": "2026-12-06T12:00:00Z",
+                "creator": {"login": rdp.BOT_LOGIN},
+                "created_at": (self.clock() if self.clock else NOW).strftime("%Y-%m-%dT%H:%M:%SZ"),
             })
             self.statuses[deployment_id] = []
             return self._json(201, {"id": deployment_id})
@@ -218,10 +249,19 @@ class FakeWorld:
             return self._json(201, {})
         raise AssertionError(f"unexpected GitHub call {method} {path}")
 
+    def snowflake(self) -> str:
+        """A message id that holds the clock's time, as Discord's do."""
+        now = self.clock() if self.clock else NOW
+        self.serial += 1
+        return str(((int(now.timestamp() * 1000) - rdp.DISCORD_EPOCH_MS) << 22) + self.serial)
+
     def _discord(self, method, path, payload):
         notice_base = f"/webhooks/{NOTICE_ID}/{NOTICE_TOKEN}"
         if path.startswith(notice_base):
             return self._notice(method, path[len(notice_base):], payload)
+        offer_base = f"/webhooks/{OFFER_ID}/{OFFER_TOKEN}"
+        if path.startswith(offer_base):
+            return self._team("offer", method, path[len(offer_base):], payload)
         base = f"/webhooks/123456789012345678/{TOKEN}"
         assert path.startswith(base), "the script must build Discord URLs from the webhook"
         rest = path[len(base):]
@@ -232,7 +272,7 @@ class FakeWorld:
         if method == "GET" and rest == "":
             if "post" in self.unreadable_webhooks:
                 return self._json(404, {"message": "Unknown Webhook"})
-            return self._json(200, {"guild_id": "223456789012345678", "channel_id": self.post_channel})
+            return self._json(200, {"guild_id": self.post_guild, "channel_id": self.post_channel})
         if method == "POST" and rest == "?wait=true":
             if self.create_mode == "refuse":
                 return self._json(400, {"message": "Invalid Form Body"})
@@ -241,6 +281,7 @@ class FakeWorld:
             if self.create_mode == "500":
                 return self._json(500, {"message": "oops"})
             assert utf16(payload["content"]) <= rdp.CONTENT_LIMIT, "Discord refuses longer text"
+            self.created.append(payload)
             message_id = self.add_message(payload["content"], payload.get("embeds"), payload.get("flags", 0))
             return self._json(200, self._message(message_id, payload))
         match = re.fullmatch(r"/messages/([0-9]+)", rest)
@@ -271,11 +312,17 @@ class FakeWorld:
         raise AssertionError(f"unexpected Discord call {method} {rest}")
 
     def _notice(self, method, rest, payload):
-        self.calls.append((method, "notice:" + rest))
+        return self._team("notice", method, rest, payload)
+
+    def _team(self, kind, method, rest, payload):
+        """The notice webhook, or the offers channel's webhook."""
+        self.calls.append((method, f"{kind}:" + re.sub(r"[0-9]{17,20}", "<id>", rest)))
         if method == "GET" and rest == "":
-            if "notice" in self.unreadable_webhooks:
+            if kind in self.unreadable_webhooks:
                 return self._json(404, {"message": "Unknown Webhook"})
-            return self._json(200, {"guild_id": "523456789012345678", "channel_id": self.notice_channel})
+            guild, channel = ((self.notice_guild, self.notice_channel) if kind == "notice"
+                              else (self.offer_guild, self.offer_channel))
+            return self._json(200, {"guild_id": guild, "channel_id": channel})
         if method == "POST" and rest == "?wait=true":
             if self.notice_mode == "refuse":
                 return self._json(400, {"message": "Invalid Form Body"})
@@ -283,8 +330,25 @@ class FakeWorld:
                 raise rdp.TransportError()
             if self.notice_mode == "500":
                 return self._json(500, {"message": "oops"})
-            self.notices.append(payload)
-            return self._json(200, {"id": "999999999999999999", "content": payload["content"]})
+            (self.notices if kind == "notice" else self.offers).append(payload)
+            message_id = self.snowflake()
+            self.team_messages[message_id] = payload
+            return self._json(200, {"id": message_id, "content": payload["content"]})
+        match = re.fullmatch(r"/messages/([0-9]+)", rest)
+        if method == "GET" and match:
+            answer = self.team_reads.pop(0) if len(self.team_reads) > 1 else self.team_reads[0]
+            if answer == "timeout":
+                raise rdp.TransportError()
+            if answer == "500":
+                return self._json(500, {"message": "oops"})
+            if answer == "gone":
+                return self._json(404, {"message": "Unknown Message", "code": 10008})
+            if isinstance(answer, int):
+                return self._json(answer, {"message": "Refused", "code": 50001})
+            message = {"id": match[1], "content": self.team_messages.get(match[1], {}).get("content", ""),
+                       "edited_timestamp": None}
+            message.update(answer)
+            return self._json(200, message)
         raise AssertionError(f"unexpected team notice call {method} {rest}")
 
     def ledger(self) -> list[str]:
@@ -337,20 +401,36 @@ class Runner:
         self.world = world
         self.out = io.StringIO()
         self.slept: list[float] = []
+        self.outputs: dict[str, str] = {}
+        self.start = NOW
+        world.clock = self.clock
+
+    def clock(self) -> datetime.datetime:
+        """The time: the start, moved on by every sleep the script asked for."""
+        return self.start + datetime.timedelta(seconds=sum(self.slept))
 
     def run(self, **overrides) -> int:
         self.out = io.StringIO()
         with tempfile.TemporaryDirectory() as directory:
             summary = pathlib.Path(directory) / "summary.md"
+            output = pathlib.Path(directory) / "output.txt"
             code = rdp.run(
-                env(GITHUB_STEP_SUMMARY=str(summary), **overrides),
+                env(**{"GITHUB_STEP_SUMMARY": str(summary), "GITHUB_OUTPUT": str(output), **overrides}),
                 transport=self.world.transport,
                 out=self.out,
                 sleep=self.slept.append,
-                now=NOW,
+                now=self.clock(),
+                clock=self.clock,
             )
             self.summary = summary.read_text(encoding="utf-8") if summary.exists() else ""
+            self.outputs = (dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+                            if output.exists() else {})
         return code
+
+    def anyway(self, offer: str | None = None, **overrides) -> int:
+        """The anyway job, as the workflow starts it after a post run that made an offer."""
+        offer = self.outputs.get("offer", "") if offer is None else offer
+        return self.run(ANNOUNCE_MODE="anyway", ANNOUNCE_OFFER=offer, **overrides)
 
     def check(self, **overrides) -> int:
         """Check mode, as the release's own run starts it: on the tag, with
@@ -760,7 +840,7 @@ class Sync(unittest.TestCase):
         self.runner = Runner(self.world)
 
     def records(self):
-        return [d for d in self.world.deployments if d["environment"] == "discord-announcements-test-record"]
+        return [d for d in self.world.deployments if d["environment"] == "discord-announcements-test-record" and d["task"] == rdp.TASK]
 
     def test_not_configured_posts_nothing(self):
         self.world.add_release()
@@ -804,7 +884,7 @@ class Sync(unittest.TestCase):
         [new] = self.world.messages
         self.assertNotEqual(new, old)
         self.assertEqual(self.world.messages[new]["content"], rdp.render(TAG, HIGHLIGHTS_BODY).content)  # no ping
-        [record] = [d for d in self.world.deployments if d["environment"] == PRODUCTION_RECORDS]
+        [record] = [d for d in self.world.deployments if d["environment"] == PRODUCTION_RECORDS and d["task"] == rdp.TASK]
         self.assertTrue(self.world.newest_state(record["id"]).startswith(f"v1 posted {new} sha256:"))
         self.assertNotIn(("PATCH", "discord:/messages/<id>"), self.world.calls)
         self.assertIn("posting it again", self.runner.summary)
@@ -930,7 +1010,8 @@ class Sync(unittest.TestCase):
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="published", ANNOUNCE_RELEASE_ID=str(new["id"]), **PING), 0)
         [new_message] = self.world.messages
         self.assertNotEqual(new_message, old_message)
-        self.assertTrue(self.world.messages[new_message]["content"].endswith(f"\n<@&{ALERT_ROLE}>"))
+        # The old release's ping went out, so it still counts toward the weekly cap.
+        self.assertNotIn("<@&", self.world.messages[new_message]["content"])
         old_record, new_record = self.production_records()
         self.assertEqual(self.world.newest_state(old_record["id"]), "v1 removed")
         self.assertTrue(self.world.newest_state(new_record["id"]).startswith(f"v1 posted {new_message} "))
@@ -1890,6 +1971,609 @@ class Transport(unittest.TestCase):
                 rdp.Discord(url, lambda *a: None, lambda _: None)
 
 
+# --- The weekly cap and the offer to ping anyway (section 15) -------------------
+
+
+OTHER_TAG = "autogpt-platform-beta-v0.12.2"
+POST_LINK = "https://discord.com/channels/223456789012345678/323456789012345678/"
+
+
+def iso(when: datetime.datetime) -> str:
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def ping_record(world: FakeWorld, created: datetime.datetime, *history: str, tag: str = OTHER_TAG,
+                creator: str = rdp.BOT_LOGIN, environment: str = PRODUCTION_RECORDS, release_id: int = 999) -> int:
+    """A ping record as the workflow writes it, made at `created`, with its statuses oldest first."""
+    return world.add_record(tag, release_id, *history, task=rdp.PING_TASK, environment=environment,
+                            created_at=iso(created), creator=creator)
+
+
+def pinged(world: FakeWorld) -> bool:
+    [message] = world.messages.values()
+    return message["content"].endswith(f"\n<@&{ALERT_ROLE}>")
+
+
+def ping_records(world: FakeWorld) -> list[dict]:
+    return [d for d in world.deployments if d["task"] == rdp.PING_TASK]
+
+
+class PingCap(unittest.TestCase):
+    """At most one ping by itself in PING_GAP, every ping on the ledger first."""
+
+    def setUp(self):
+        self.world = FakeWorld()
+        self.runner = Runner(self.world)
+        self.release = self.world.add_release()
+
+    # Tests 40 and 43.
+
+    def test_an_empty_ledger_pings_and_the_ping_is_recorded_before_the_call(self):
+        self.assertEqual(self.runner.run(**PING), 0)
+        self.assertTrue(pinged(self.world))
+        [record] = ping_records(self.world)
+        [message_id] = self.world.messages
+        self.assertEqual(self.world.newest_state(record["id"]), f"v1 pinged {message_id}")
+        status = self.world.statuses[record["id"]][0]
+        self.assertEqual(status["state"], "inactive")
+        self.assertIsNone(status["environment_url"])
+        self.assertEqual((record["ref"], record["payload"]), (TAG, {"release_id": self.release["id"]}))
+        calls = self.world.calls
+        records_made = [i for i, call in enumerate(calls) if call == ("POST", "github:deployments")]
+        self.assertEqual(len(records_made), 2)  # the post record, then the ping record
+        self.assertLess(records_made[1], calls.index(("POST", "discord:?wait=true")))
+
+    def test_the_cap(self):
+        message = "923456789012345671"
+        for created, history, pings in (
+            (NOW - datetime.timedelta(days=5, hours=23), (f"v1 pinged {message}",), False),
+            (NOW - datetime.timedelta(days=6, minutes=1), (f"v1 pinged {message}",), True),
+            (NOW - datetime.timedelta(days=2), (), False),  # no status: a ping may have gone out
+            (NOW - datetime.timedelta(days=2), ("v1 unpinged",), True),
+            (NOW - datetime.timedelta(days=2), ("v1 unpinged", f"v1 pinged {message}"), False),
+            (NOW - datetime.timedelta(days=2), (f"v1 pinged {message}", "v1 unpinged"), True),
+        ):
+            world = FakeWorld()
+            world.add_release()
+            ping_record(world, created, *history)
+            self.assertEqual(Runner(world).run(**PING), 0)
+            self.assertEqual(pinged(world), pings, (created, history))
+
+    # Test 41.
+
+    def test_only_the_workflows_ping_records_count(self):
+        day_ago = NOW - datetime.timedelta(days=1)
+        for setup in (
+            lambda w: ping_record(w, day_ago, "v1 pinged 923456789012345671", creator="someone"),
+            lambda w: ping_record(w, day_ago, "v1 pinged 923456789012345671", tag="not-a-platform-tag"),
+            lambda w: ping_record(w, day_ago, "v1 pinged 923456789012345671", environment="discord-announcements-test-record"),
+            lambda w: w.add_record(OTHER_TAG, 999, "v1 pinged 923456789012345671", task="another-task",
+                                   environment=PRODUCTION_RECORDS, created_at=iso(day_ago)),
+            lambda w: w.add_record(OTHER_TAG, 999, posted(), environment=PRODUCTION_RECORDS, created_at=iso(day_ago)),
+            lambda w: w.add_record(OTHER_TAG, 999, "v1 noticed waiting", task=rdp.NOTICE_TASK,
+                                   environment=PRODUCTION_RECORDS, created_at=iso(day_ago)),
+        ):
+            world = FakeWorld()
+            world.add_release()
+            setup(world)
+            self.assertEqual(Runner(world).run(**PING), 0)
+            self.assertTrue(pinged(world))
+
+    def test_a_record_with_statuses_in_no_known_form_counts(self):
+        ping_record(self.world, NOW - datetime.timedelta(days=1), "Deployed by hand", "v1 pinged 1", "v1 unpinged x")
+        self.assertEqual(self.runner.run(**PING), 0)
+        self.assertFalse(pinged(self.world))
+
+    def test_ledger_and_post_records_stay_apart(self):
+        github = rdp.GitHub("ghs_test", self.world.transport, lambda _: None)
+        post_record = self.world.add_record(TAG, self.release["id"], posted(), environment=PRODUCTION_RECORDS)
+        ping = ping_record(self.world, NOW - datetime.timedelta(days=1), "v1 pinged 923456789012345671",
+                           tag=TAG, release_id=self.release["id"])
+        self.assertEqual([r.deployment_id for r in rdp.read_records(github, TAG, PRODUCTION_RECORDS, self.release["id"])],
+                         [post_record])
+        self.assertEqual([r.deployment_id for r in rdp.release_pings(github, TAG, PRODUCTION_RECORDS, self.release["id"])],
+                         [ping])
+
+    # Re-check 4, S6: every page, any order, and doubt reads as capped.
+
+    def test_records_that_dont_count_cant_hide_one_that_does(self):
+        ping_record(self.world, NOW - datetime.timedelta(days=1), "v1 pinged 923456789012345671")
+        for _ in range(100):
+            ping_record(self.world, NOW - datetime.timedelta(hours=1), "v1 pinged 923456789012345672", creator="someone")
+        self.assertEqual(self.runner.run(**PING), 0)
+        self.assertFalse(pinged(self.world))
+
+    def test_the_ledger_is_read_whatever_its_order(self):
+        self.world.ping_ledger_oldest_first = True
+        for _ in range(150):
+            ping_record(self.world, NOW - datetime.timedelta(days=30), "v1 pinged 923456789012345671")
+        ping_record(self.world, NOW - datetime.timedelta(days=1), "v1 pinged 923456789012345672")
+        self.assertEqual(self.runner.run(**PING), 0)
+        self.assertFalse(pinged(self.world))
+
+    def test_a_ledger_longer_than_is_read_reads_as_capped_with_no_offer(self):
+        for _ in range(rdp.LEDGER_PAGES * 100):
+            ping_record(self.world, NOW - datetime.timedelta(days=30), "v1 pinged 923456789012345671")
+        self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
+        self.assertFalse(pinged(self.world))
+        self.assertEqual(self.world.notices, [])
+        self.assertNotIn("offer", self.runner.outputs)
+        self.assertIn("more than the job reads", self.runner.out.getvalue())
+
+    def test_a_record_with_more_statuses_than_are_read_counts(self):
+        ping_record(self.world, NOW - datetime.timedelta(days=1), "v1 unpinged", *(["Deployed by hand"] * (rdp.STATUS_PAGES * 100)))
+        self.assertEqual(self.runner.run(**PING), 0)
+        self.assertFalse(pinged(self.world))
+
+    def test_an_unreadable_ledger_fails_the_run_before_anything_is_posted(self):
+        self.world.ping_ledger_unreadable = True
+        self.assertEqual(self.runner.run(**PING), 1)
+        self.assertEqual(self.world.messages, {})
+        self.assertEqual([d for d in self.world.deployments], [])
+
+    # Test 43.
+
+    def test_a_refused_post_records_unpinged_and_a_retry_pings(self):
+        self.world.create_mode = "refuse"
+        self.assertEqual(self.runner.run(**PING), 1)
+        [record] = ping_records(self.world)
+        self.assertEqual(self.world.newest_state(record["id"]), "v1 unpinged")
+        self.world.create_mode = "ok"
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="edited", **PING), 0)
+        self.assertTrue(pinged(self.world))
+        first, second = ping_records(self.world)
+        self.assertTrue(self.world.newest_state(second["id"]).startswith("v1 pinged "))
+
+    def test_an_unclear_post_leaves_the_ping_record_counting(self):
+        self.world.create_mode = "timeout"
+        self.assertEqual(self.runner.run(**PING), 1)
+        [record] = ping_records(self.world)
+        self.assertEqual(self.world.statuses[record["id"]], [])
+        github = rdp.GitHub("ghs_test", self.world.transport, lambda _: None)
+        [ping] = rdp.recent_pings(github, PRODUCTION_RECORDS, NOW, rdp.PING_GAP)
+        self.assertTrue(ping.counts)
+
+    def test_a_ping_status_that_cant_be_written_keeps_the_run_green(self):
+        self.world.status_write_failures = 3
+        self.world.status_write_failure_re = re.compile(r"v1 pinged ")
+        self.assertEqual(self.runner.run(**PING), 0)
+        self.assertTrue(pinged(self.world))
+        [record] = ping_records(self.world)
+        self.assertEqual(self.world.statuses[record["id"]], [])
+        self.assertIn("still counts as a ping", self.runner.out.getvalue())
+
+    # Test 44.
+
+    def offer_text(self, last: str, post_id: str, minimum: str = "") -> str:
+        deadline = int((NOW + rdp.ANYWAY_WINDOW).timestamp())
+        return (
+            "**AutoGPT Platform v0.12.1 was announced without the Alert ping.** Release posts ping at most once a "
+            f"week, and {last}. To ping Alert for this release anyway, react to this message with \U0001F514 before "
+            f"<t:{deadline}:t>{minimum}. Post: <{POST_LINK}{post_id}>"
+        )
+
+    def test_a_capped_post_goes_out_without_the_ping_and_offers_it(self):
+        two_days_ago = NOW - datetime.timedelta(days=2)
+        ping_record(self.world, two_days_ago, "v1 pinged 923456789012345671")
+        self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
+        [(post_id, message)] = self.world.messages.items()
+        self.assertNotIn("<@&", message["content"])
+        self.assertEqual(self.world.replies[0]["mention_roles"], [])
+        [offer] = self.world.notices
+        self.assertEqual(offer["content"], self.offer_text(f"the last ping went out <t:{int(two_days_ago.timestamp())}:R>", post_id))
+        self.assertEqual(offer["allowed_mentions"], {"parse": []})
+        [offer_id] = [mid for mid, payload in self.world.team_messages.items() if payload is offer]
+        self.assertEqual(self.runner.outputs, {"offer": f"{offer_id},{post_id}"})
+        # The offer's id is in no log line, summary or record.
+        self.assertNotIn(offer_id, self.runner.out.getvalue())
+        self.assertNotIn(offer_id, self.runner.summary)
+        for statuses in self.world.statuses.values():
+            for status in statuses:
+                self.assertNotIn(offer_id, status["description"])
+        # The offer is the run's last Discord call.
+        discord_calls = [call for call in self.world.calls if not call[1].startswith("github:")]
+        self.assertEqual(discord_calls[-1], ("POST", "notice:?wait=true"))
+        self.assertEqual(ping_records(self.world)[1:], [])  # no ping record for a capped post
+
+    def test_a_statusless_last_ping_may_have_gone_out(self):
+        two_days_ago = NOW - datetime.timedelta(days=2)
+        ping_record(self.world, two_days_ago)
+        self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
+        [post_id] = self.world.messages
+        [offer] = self.world.notices
+        self.assertEqual(offer["content"], self.offer_text(f"a ping may have gone out <t:{int(two_days_ago.timestamp())}:R>", post_id))
+
+    def test_runs_that_make_no_offer(self):
+        two_days_ago = NOW - datetime.timedelta(days=2)
+        for overrides, note in (
+            ({"ANNOUNCE_EVENT": "manual", **PING, **NOTIFY}, None),  # manual runs never ping
+            ({"ANNOUNCE_ENVIRONMENT": "discord-announcements", **NOTIFY}, None),  # no role set
+            (PING, "no offer: there is no offer or notice webhook"),
+        ):
+            world = FakeWorld()
+            world.add_release()
+            ping_record(world, two_days_ago, "v1 pinged 923456789012345671")
+            runner = Runner(world)
+            self.assertEqual(runner.run(**overrides), 0, overrides)
+            self.assertEqual((world.notices, world.offers, runner.outputs), ([], [], {}), overrides)
+            if note:
+                self.assertIn(note, runner.out.getvalue())
+        old = FakeWorld()
+        old.add_release(published_at=hours_ago(25))
+        ping_record(old, two_days_ago, "v1 pinged 923456789012345671")
+        runner = Runner(old)
+        self.assertEqual(runner.run(ANNOUNCE_EVENT="edited", **PING, **NOTIFY), 0)
+        self.assertEqual((old.messages, runner.outputs), ({}, {}))
+
+    # Test 45.
+
+    def test_a_ping_record_that_cant_be_made_posts_without_the_ping_and_offers_it(self):
+        self.world.ping_record_create_fails = True
+        self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
+        self.assertFalse(pinged(self.world))
+        [offer] = self.world.notices
+        self.assertIn("The job couldn't record a ping, so it didn't send one.", offer["content"])
+        self.assertIn("offer", self.runner.outputs)
+
+    # Test 46.
+
+    def test_an_offer_that_cant_be_sent_fails_the_run_and_leaves_the_post(self):
+        ping_record(self.world, NOW - datetime.timedelta(days=2), "v1 pinged 923456789012345671")
+        self.world.notice_mode = "refuse"
+        self.assertEqual(self.runner.run(**PING, **NOTIFY), 1)
+        self.assertEqual(self.runner.outputs, {})
+        [post_id] = self.world.messages
+        [record] = [d for d in self.world.deployments if d["task"] == rdp.TASK]
+        self.assertTrue(self.world.newest_state(record["id"]).startswith(f"v1 posted {post_id} "))
+        self.assertIn("The offer to ping anyway could not be sent.", self.runner.out.getvalue())
+
+    def test_no_job_output_no_offer(self):
+        ping_record(self.world, NOW - datetime.timedelta(days=2), "v1 pinged 923456789012345671")
+        self.assertEqual(self.runner.run(GITHUB_OUTPUT="", **PING, **NOTIFY), 1)
+        self.assertEqual(self.world.notices, [])
+
+    # Re-check 4, S1: the floor.
+
+    def test_no_offer_within_the_floor_and_nothing_to_the_team(self):
+        ping_record(self.world, NOW - datetime.timedelta(hours=23), "v1 pinged 923456789012345671")
+        self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
+        self.assertFalse(pinged(self.world))
+        self.assertEqual((self.world.notices, self.runner.outputs), ([], {}))
+        self.assertIn("no offer to ping anyway: the role was pinged under 24 hours ago", self.runner.summary)
+
+    # Test 57: the server rule.
+
+    def test_the_server_rule(self):
+        for setup in (
+            lambda w: setattr(w, "notice_guild", w.post_guild),
+            lambda w: w.unreadable_webhooks.add("notice"),
+            lambda w: w.unreadable_webhooks.add("post"),
+            lambda w: setattr(w, "notice_channel", w.post_channel),
+        ):
+            world = FakeWorld()
+            world.add_release()
+            ping_record(world, NOW - datetime.timedelta(days=2), "v1 pinged 923456789012345671")
+            setup(world)
+            runner = Runner(world)
+            self.assertEqual(runner.run(**PING, **NOTIFY), 1)
+            self.assertEqual((world.notices, runner.outputs), ([], {}))
+            self.assertEqual(len(world.messages), 1)  # the post is up
+
+    # Test 58: where offers go.
+
+    def test_the_offer_webhook_takes_offers_and_the_notice_webhook_the_rest(self):
+        ping_record(self.world, NOW - datetime.timedelta(days=2), "v1 pinged 923456789012345671")
+        self.assertEqual(self.runner.run(DISCORD_OFFER_WEBHOOK_URL=OFFER_WEBHOOK, **PING, **NOTIFY), 0)
+        self.assertEqual((len(self.world.offers), self.world.notices), (1, []))
+        self.assertIn(f"::add-mask::{OFFER_TOKEN}", self.runner.out.getvalue())
+        waiting = FakeWorld()
+        waiting.add_release(body=fixture("v0.12.2"))
+        self.assertEqual(Runner(waiting).run(DISCORD_OFFER_WEBHOOK_URL=OFFER_WEBHOOK, **PING, **NOTIFY), 0)
+        self.assertEqual((len(waiting.notices), waiting.offers), (1, []))  # other notices stay on the notice webhook
+
+    def test_an_offer_secret_in_the_wrong_form_is_flagged_and_sends_nothing(self):
+        ping_record(self.world, NOW - datetime.timedelta(days=2), "v1 pinged 923456789012345671")
+        wrong = f"https://discordapp.com/api/webhooks/{OFFER_ID}/{OFFER_TOKEN}"
+        self.assertEqual(self.runner.run(DISCORD_OFFER_WEBHOOK_URL=wrong, **PING, **NOTIFY), 1)
+        self.assertIn("::warning::DISCORD_OFFER_WEBHOOK_URL is not a Discord webhook URL", self.runner.out.getvalue())
+        self.assertEqual((self.world.offers, self.world.notices), ([], []))
+
+    # Test 60.
+
+    def test_the_offer_text_names_the_number_only_above_one(self):
+        two_days_ago = NOW - datetime.timedelta(days=2)
+        ping_record(self.world, two_days_ago, "v1 pinged 923456789012345671")
+        with mock.patch.object(rdp, "ANYWAY_MIN_REACTIONS", 2):
+            self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
+        [post_id] = self.world.messages
+        [offer] = self.world.notices
+        last = f"the last ping went out <t:{int(two_days_ago.timestamp())}:R>"
+        self.assertEqual(offer["content"], self.offer_text(last, post_id, " (2 reactions are needed)"))
+        at_one = self.offer_text(last, post_id)
+        for word in ("anyone", "enough", "needed"):
+            self.assertNotIn(word, at_one)
+
+    # Test 52, for a first post's own ping.
+
+    def test_a_first_posts_ping_is_taken_down_with_its_post(self):
+        self.assertEqual(self.runner.run(**PING), 0)
+        del self.world.releases[TAG]
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="deleted", ANNOUNCE_RELEASE_ID=str(self.release["id"]), **PING), 0)
+        self.assertEqual(self.world.messages, {})
+
+
+class ReactionMatch(unittest.TestCase):
+    """Test 47: only a standard 🔔, with an integer count, of normal reactions where the read says."""
+
+    def entry(self, **fields):
+        return {"reactions": [{"emoji": {"id": None, "name": "\U0001F514"}, "count": 1, **fields}]}
+
+    def test_the_match(self):
+        self.assertEqual(rdp.reaction_count(BELL), 1)
+        for message in (
+            {"reactions": [{"emoji": {"id": "1234567890123456789", "name": "bell"}, "count": 3}]},
+            {"reactions": [{"emoji": {"id": "1234567890123456789", "name": "\U0001F514"}, "count": 3}]},
+            {"reactions": [{"emoji": {"id": None, "name": "\U0001F44D"}, "count": 3}]},
+            {"reactions": [{"emoji": {"id": None, "name": "\U0001F515"}, "count": 3}]},
+            self.entry(count=0),
+            self.entry(count=True),
+            self.entry(count="1"),
+            {"reactions": [{"count": 2}]},
+            {"reactions": [None, "x"]},
+            {"reactions": "x"},
+            {},
+            [],
+        ):
+            self.assertEqual(rdp.reaction_count(message), 0, message)
+
+    def test_super_reactions_dont_count_when_the_read_says_how_many(self):
+        self.assertEqual(rdp.reaction_count(self.entry(count=1, count_details={"normal": 0, "burst": 1})), 0)
+        self.assertEqual(rdp.reaction_count(self.entry(count=2, count_details={"normal": 1, "burst": 1})), 1)
+        self.assertEqual(rdp.reaction_count(self.entry(count=2, count_details={"normal": 2, "burst": 0})), 2)
+        self.assertEqual(rdp.reaction_count(self.entry(count=2, count_details={"normal": True})), 0)
+
+
+class Anyway(unittest.TestCase):
+    """The `anyway` job: one ping, if the team asks in time and everything still holds."""
+
+    def setUp(self):
+        self.world = FakeWorld()
+        self.runner = Runner(self.world)
+        self.release = self.world.add_release()
+        ping_record(self.world, NOW - datetime.timedelta(days=2), "v1 pinged 923456789012345671")
+        self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
+        [self.post_id] = self.world.messages
+        self.offer = self.runner.outputs["offer"]
+        self.offer_id = self.offer.split(",")[0]
+        self.lines_before = len(self.world.notices)
+
+    def go(self, reads, offer: str | None = None, **overrides) -> int:
+        self.world.team_reads = list(reads)
+        return self.runner.anyway(offer, **{**PING, **NOTIFY, **overrides})
+
+    def ping_messages(self) -> dict:
+        return {mid: m for mid, m in self.world.messages.items() if mid != self.post_id}
+
+    def lines(self) -> list[str]:
+        return [payload["content"] for payload in self.world.notices[self.lines_before:]]
+
+    def reads(self) -> int:
+        return sum(1 for call in self.world.calls if call == ("GET", "notice:/messages/<id>"))
+
+    # Test 48.
+
+    def test_a_bell_on_two_reads_in_a_row_pings_once(self):
+        self.assertEqual(self.go([{}, BELL, BELL]), 0)
+        [(ping_id, ping)] = self.ping_messages().items()
+        self.assertEqual(
+            ping["content"],
+            f"**AutoGPT Platform v0.12.1 is out.** [See what's new](<{POST_LINK}{self.post_id}>)\n<@&{ALERT_ROLE}>",
+        )
+        self.assertEqual(ping["flags"], rdp.SUPPRESS_EMBEDS)
+        self.assertEqual(self.world.created[-1]["allowed_mentions"], {"parse": [], "roles": [ALERT_ROLE]})
+        self.assertEqual(self.world.replies[-1]["mention_roles"], [ALERT_ROLE])
+        records = [d for d in ping_records(self.world) if d["ref"] == TAG]
+        [record] = records
+        self.assertEqual(self.world.newest_state(record["id"]), f"v1 pinged {ping_id}")
+        self.assertEqual(self.lines(), [f"**Pinged Alert for AutoGPT Platform v0.12.1.** <{POST_LINK}{ping_id}>"])
+        self.assertEqual(self.reads(), 3)
+
+    def test_one_read_is_not_enough(self):
+        self.assertEqual(self.go([BELL, {}] * 200 + [{}]), 0)
+        self.assertEqual(self.ping_messages(), {})
+        self.assertIn("No reaction", self.runner.out.getvalue())
+
+    def test_no_reaction_until_the_deadline(self):
+        self.assertEqual(self.go([{}]), 0)
+        self.assertEqual(self.ping_messages(), {})
+        self.assertIn("No reaction: the post stays as it is, without a ping.", self.runner.out.getvalue())
+        self.assertEqual(self.lines(), [])
+        self.assertGreaterEqual(sum(self.runner.slept), rdp.ANYWAY_WINDOW.total_seconds() - rdp.ANYWAY_POLL)
+
+    # Test 49.
+
+    def test_a_closed_window_reads_nothing(self):
+        self.runner.slept.append(rdp.ANYWAY_WINDOW.total_seconds() + 1)
+        self.assertEqual(self.go([BELL]), 0)
+        self.assertEqual(self.reads(), 0)
+        self.assertIn("window has closed", self.runner.out.getvalue())
+
+    def test_a_deleted_offer_is_withdrawn(self):
+        self.assertEqual(self.go(["gone"]), 0)
+        self.assertIn("withdrawn", self.runner.out.getvalue())
+        self.assertEqual(self.ping_messages(), {})
+
+    def test_an_edited_offer_is_void(self):
+        self.assertEqual(self.go([{"edited_timestamp": "2026-12-06T12:05:00+00:00", **BELL}]), 1)
+        self.assertEqual(self.ping_messages(), {})
+        self.assertEqual(self.lines(), [
+            f"**The Alert ping for AutoGPT Platform v0.12.1 needs a person.** The offer was edited, so it no longer counts. {RUN_LINK}"
+        ])
+
+    def test_no_ping_when_the_release_or_its_record_changed(self):
+        for change in (
+            lambda: self.world.releases.pop(TAG),
+            lambda: self.world.releases[TAG].update(draft=True),
+            lambda: self.world.releases[TAG].update(prerelease=True),
+            lambda: self.world.statuses[[d for d in self.world.deployments if d["task"] == rdp.TASK][0]["id"]].insert(
+                0, {"description": "v1 removed", "state": "inactive", "creator": {"login": rdp.BOT_LOGIN}}),
+        ):
+            self.setUp()
+            change()
+            self.assertEqual(self.go([BELL, BELL]), 0)
+            self.assertEqual(self.ping_messages(), {})
+            self.assertEqual(self.lines(), [])
+        self.setUp()
+        self.assertEqual(self.go([BELL, BELL], offer=f"{self.offer_id},923456789012345679"), 0)
+        self.assertEqual(self.ping_messages(), {})
+
+    def test_a_post_deleted_in_discord_isnt_pinged(self):
+        del self.world.messages[self.post_id]
+        self.assertEqual(self.go([BELL, BELL]), 0)
+        self.assertEqual(self.ping_messages(), {})
+        self.assertEqual(self.lines(), ["**AutoGPT Platform v0.12.1 wasn't pinged.** Its post is no longer in the channel."])
+
+    def test_a_post_that_cant_be_read_stops_red(self):
+        self.world.read_mode = "403"
+        self.assertEqual(self.go([BELL, BELL]), 1)
+        self.assertEqual(self.ping_messages(), {})
+
+    def test_a_release_pinged_already_isnt_pinged_again(self):
+        own = NOW - datetime.timedelta(days=2, hours=1)
+        ping_record(self.world, own, "v1 pinged 923456789012345673", tag=TAG, release_id=self.release["id"])
+        self.assertEqual(self.go([BELL, BELL]), 0)
+        self.assertEqual(self.ping_messages(), {})
+        self.assertEqual(self.lines(), [f"**AutoGPT Platform v0.12.1 wasn't pinged.** Alert was pinged <t:{int(own.timestamp())}:R>."])
+
+    # Test 59: the floor, read again just before the ping.
+
+    def test_another_releases_ping_inside_the_floor_stops_it(self):
+        later = NOW + datetime.timedelta(minutes=10)
+        ping_record(self.world, later, "v1 pinged 923456789012345674", tag="autogpt-platform-beta-v0.12.3")
+        self.assertEqual(self.go([BELL, BELL]), 0)
+        self.assertEqual(self.ping_messages(), {})
+        self.assertEqual(self.lines(), [f"**AutoGPT Platform v0.12.1 wasn't pinged.** Alert was pinged <t:{int(later.timestamp())}:R>."])
+
+    # Test 50.
+
+    def test_a_refused_ping_message(self):
+        self.world.create_mode = "refuse"
+        self.assertEqual(self.go([BELL, BELL]), 1)
+        [record] = [d for d in ping_records(self.world) if d["ref"] == TAG]
+        self.assertEqual(self.world.newest_state(record["id"]), "v1 unpinged")
+        self.assertEqual(self.lines(), [
+            f"**The Alert ping for AutoGPT Platform v0.12.1 needs a person.** Discord refused the ping message. {RUN_LINK}"
+        ])
+
+    def test_an_unclear_ping_message_leaves_the_record_counting(self):
+        self.world.create_mode = "timeout"
+        self.assertEqual(self.go([BELL, BELL]), 1)
+        [record] = [d for d in ping_records(self.world) if d["ref"] == TAG]
+        self.assertEqual(self.world.statuses[record["id"]], [])
+        self.assertIn("Ping state unknown", self.lines()[0])
+
+    def test_a_ping_message_that_mentions_more_is_deleted(self):
+        self.world.force_mentions = {"mention_everyone": True}
+        self.assertEqual(self.go([BELL, BELL]), 1)
+        self.assertEqual(self.ping_messages(), {})
+        self.assertIn("so it was deleted. Mentions: everyone=True", self.lines()[0])
+
+    def test_twenty_failed_reads_fail_the_job_and_fewer_dont(self):
+        self.assertEqual(self.go(["timeout"]), 1)
+        self.assertEqual(self.reads(), rdp.ANYWAY_READ_FAILURES)
+        self.setUp()
+        self.assertEqual(self.go(["500"] * (rdp.ANYWAY_READ_FAILURES - 1) + [BELL, BELL]), 0)
+        self.assertEqual(len(self.ping_messages()), 1)
+
+    def test_a_failed_read_between_two_bells_starts_the_count_again(self):
+        self.assertEqual(self.go([BELL, "timeout", BELL, {}]), 0)
+        self.assertEqual(self.ping_messages(), {})
+
+    def test_a_refused_read_stops_at_once(self):
+        self.assertEqual(self.go([403]), 1)
+        self.assertEqual(self.reads(), 1)
+        self.assertNotIn("withdrawn", self.runner.out.getvalue())
+
+    # Test 51.
+
+    def test_it_never_touches_the_post_its_record_or_the_notice_ledger(self):
+        [record] = [d for d in self.world.deployments if d["task"] == rdp.TASK]
+        before = (dict(self.world.messages[self.post_id]), list(self.world.statuses[record["id"]]), self.world.ledger())
+        self.assertEqual(self.go([BELL, BELL]), 0)
+        after = (self.world.messages[self.post_id], self.world.statuses[record["id"]], self.world.ledger())
+        self.assertEqual(before, after)
+        self.assertFalse([call for call in self.world.calls if call[0] in ("PATCH", "DELETE")])
+
+    # Test 52.
+
+    def test_taking_the_release_down_removes_its_ping_message(self):
+        self.assertEqual(self.go([BELL, BELL]), 0)
+        self.assertEqual(len(self.world.messages), 2)
+        del self.world.releases[TAG]
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="deleted", ANNOUNCE_RELEASE_ID=str(self.release["id"]), **PING), 0)
+        self.assertEqual(self.world.messages, {})
+
+    def test_a_manual_remove_removes_the_ping_message_too_and_a_404_is_fine(self):
+        self.assertEqual(self.go([BELL, BELL]), 0)
+        [ping_id] = self.ping_messages()
+        del self.world.messages[ping_id]  # someone deleted it already
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual", ANNOUNCE_ACTION="remove", **PING), 0)
+        self.assertEqual(self.world.messages, {})
+
+    def test_a_statusless_ping_record_is_left_for_a_person(self):
+        ping_record(self.world, NOW, tag=TAG, release_id=self.release["id"])
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual", ANNOUNCE_ACTION="remove", **PING), 0)
+        self.assertEqual(self.world.messages, {})
+        self.assertIn("may have gone out", self.runner.out.getvalue())
+
+    # Test 53.
+
+    def test_the_offer_must_be_two_ids_before_any_call(self):
+        for bad in ("", "1,2", f"{self.offer}x", f"{self.offer},{self.post_id}", f"{self.post_id}"):
+            calls = len(self.world.calls)
+            self.assertEqual(self.go([BELL, BELL], offer=bad), 1, bad)
+            self.assertEqual(self.world.calls[calls:], [], bad)
+
+    def test_anyway_runs_on_master_only(self):
+        calls = len(self.world.calls)
+        self.assertEqual(self.go([BELL, BELL], GITHUB_REF=f"refs/tags/{TAG}"), 1)
+        self.assertEqual(self.world.calls[calls:], [])
+
+    def test_no_role_no_ping(self):
+        self.assertEqual(self.go([BELL, BELL], DISCORD_PING_ROLE_ID=""), 0)
+        self.assertEqual((self.ping_messages(), self.reads()), ({}, 0))
+
+    # Test 54.
+
+    def test_a_read_full_of_mention_syntax_logs_only_fixed_text(self):
+        noisy = {"content": "@everyone <@&1> https://evil.example UNIQUE-READ-MARKER", **BELL}
+        self.assertEqual(self.go([noisy, noisy]), 0)
+        stdout = self.runner.out.getvalue()
+        self.assertNotIn("evil", stdout)
+        self.assertNotIn("UNIQUE-READ-MARKER", stdout)
+        self.assertNotIn(self.offer_id, stdout)
+
+    # Test 57, at the job's start.
+
+    def test_the_server_rule_at_the_start_reads_nothing_and_sends_nothing(self):
+        self.world.notice_guild = self.world.post_guild
+        self.assertEqual(self.go([BELL, BELL]), 1)
+        self.assertEqual((self.reads(), self.ping_messages(), self.lines()), (0, {}, []))
+
+    def test_offer_lines_go_through_the_offer_webhook(self):
+        world = FakeWorld()
+        runner = Runner(world)
+        world.add_release()
+        ping_record(world, NOW - datetime.timedelta(days=2), "v1 pinged 923456789012345671")
+        both = {"DISCORD_OFFER_WEBHOOK_URL": OFFER_WEBHOOK, **PING, **NOTIFY}
+        self.assertEqual(runner.run(**both), 0)
+        world.team_reads = [BELL, BELL]
+        self.assertEqual(runner.anyway(**both), 0)
+        self.assertEqual(len(world.offers), 2)  # the offer, then the confirmation
+        self.assertTrue(world.offers[1]["content"].startswith("**Pinged Alert for"))
+        self.assertEqual(world.notices, [])
+
+
 # --- The workflow ------------------------------------------------------------
 
 
@@ -1964,8 +2648,8 @@ class Workflow(unittest.TestCase):
         self.assertNotIn("environment", check)
         self.assertEqual(check["permissions"], {"contents": "read", "deployments": "read"})
         self.assertNotIn("secrets.", yaml.safe_dump(check))
-        for job in self.jobs.values():
-            self.assertNotIn("needs", job)
+        for name in ("relay", "check"):
+            self.assertNotIn("needs", self.jobs[name])
         checkout, script = check["steps"]
         self.assertEqual(checkout["uses"], self.jobs["post"]["steps"][0]["uses"])
         self.assertEqual(checkout["with"]["ref"], "refs/heads/master")
@@ -2021,6 +2705,56 @@ class Workflow(unittest.TestCase):
             for step in job["steps"]:
                 if "uses" in step:
                     self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
+
+
+class AnywayWorkflow(unittest.TestCase):
+    """Test 55, and test 61's public text."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = WORKFLOW.read_text(encoding="utf-8")
+        cls.jobs = yaml.safe_load(cls.text)["jobs"]
+
+    def test_anyway_runs_only_after_a_post_that_made_an_offer(self):
+        anyway = self.jobs["anyway"]
+        self.assertEqual(
+            anyway["if"],
+            "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' "
+            "&& github.repository == 'Significant-Gravitas/AutoGPT' && needs.post.result == 'success' "
+            "&& needs.post.outputs.offer != ''",
+        )
+        for function in ("always()", "failure()", "cancelled()"):
+            self.assertNotIn(function, anyway["if"])
+        self.assertEqual(anyway["needs"], "post")
+        self.assertEqual(anyway["name"], "Ping the role when the team asks")
+        self.assertEqual(anyway["permissions"], {"contents": "read", "deployments": "write"})
+        self.assertEqual(anyway["timeout-minutes"], 130)
+        self.assertEqual(anyway["environment"], self.jobs["post"]["environment"])
+        self.assertNotIn("concurrency", anyway)
+        self.assertNotIn("env", anyway)
+
+    def test_anyway_checks_out_the_same_script_and_passes_the_offer_through_env(self):
+        checkout, script = self.jobs["anyway"]["steps"]
+        self.assertEqual(checkout, self.jobs["post"]["steps"][0])
+        self.assertEqual(script["env"]["ANNOUNCE_MODE"], "anyway")
+        self.assertEqual(script["env"]["ANNOUNCE_OFFER"], "${{ needs.post.outputs.offer }}")
+        post_env = dict(self.jobs["post"]["steps"][1]["env"])
+        self.assertEqual({k: v for k, v in script["env"].items() if k not in ("ANNOUNCE_MODE", "ANNOUNCE_OFFER")}, post_env)
+        self.assertEqual(script["run"], "python3 -I .github/workflows/scripts/release_discord_post.py")
+
+    def test_post_hands_on_the_offer_and_keeps_its_group(self):
+        post = self.jobs["post"]
+        self.assertEqual(post["outputs"], {"offer": "${{ steps.sync.outputs.offer }}"})
+        self.assertEqual(post["steps"][1]["id"], "sync")
+        self.assertEqual(post["steps"][1]["env"]["DISCORD_OFFER_WEBHOOK_URL"], "${{ secrets.DISCORD_OFFER_WEBHOOK_URL }}")
+        self.assertEqual(post["concurrency"]["group"], "release-announce-${{ inputs.target }}-${{ inputs.tag }}")
+
+    def test_public_text_names_no_member_count_channel_or_who(self):
+        runbook = RUNBOOK.read_text(encoding="utf-8")
+        cap = runbook.split("## The weekly ping cap", 1)[1].split("\n## ", 1)[0]
+        for name, text in (("workflow", self.text), ("runbook's cap section", cap)):
+            for word in ("3,127", "3127", "eng-general", "anyone", "enough"):
+                self.assertFalse(word in text.lower(), f"{name}: {word}")
 
 
 if __name__ == "__main__":

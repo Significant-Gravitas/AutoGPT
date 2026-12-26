@@ -35,7 +35,7 @@ One plain Discord message, in Markdown:
 
 - The highlights are copied as written. Headings inside the section become bold lines. Images, HTML and code fences are dropped, and links are kept only when they point at the places listed in `ALLOWED_LINKS`.
 - When the notes have a level-2 or level-3 heading with "Breaking" in it, the line "**Self-hosting?** This release has a breaking change. See the notes." goes above the link.
-- The first automatic post ends with a line that pings the role in `DISCORD_PING_ROLE_ID`. Edits send the message again without that line.
+- The first automatic post ends with a line that pings the role in `DISCORD_PING_ROLE_ID`, at most about once a week (see [The weekly ping cap](#the-weekly-ping-cap)). Edits send the message again without that line.
 - Link previews are off, so links show as links and no preview cards appear under the post.
 
 The code:
@@ -51,6 +51,7 @@ The code:
   - Without it, the run reads the release at the tag. If a new release has already taken the tag, the run doesn't find the old post.
 - **`check`** runs on a release's `released` and `edited` events, in the release's own run. It holds no secret and only reads. It checks the release notes and fails when they need a person, such as notes with no Highlights section. A passing check says nothing about the Discord post itself: the `post` run's summary says what happened there.
 - **`post`** runs on `master` only. It reads the release fresh from GitHub, renders the message, and posts, edits or removes it through the channel's webhook. Runs for the same release and target go one at a time; the others wait their turn.
+- **`anyway`**, shown as "Ping the role when the team asks", runs only after a `post` run that held its ping back and offered it to the team. It watches the offer until its window closes, and sends one short ping message if the team asks. It never touches the release's post.
 
 The `post` job keeps a record of which Discord message belongs to which release as a GitHub deployment on the release's tag, in the `discord-announcements-record` environment. Each record's "View deployment" link on the repository's Deployments page opens its post.
 
@@ -67,13 +68,26 @@ The same line isn't sent twice in a row for one release, as long as the job can 
 
 #announcements is an Announcement channel. The job doesn't send its posts on to servers that follow the channel. Pressing Publish on a post does, and the job's later edits then change those copies too.
 
+## The weekly ping cap
+
+A release post pings the role in `DISCORD_PING_ROLE_ID` by itself at most once every 6 days, counted from the job's last ping. Releases can ship several times a day, and a ping for each would be too many.
+
+- **A release the cap holds back** is posted as usual, without the ping line, and the job posts an offer in a team channel. To ping the role for that release anyway, react to the offer with 🔔 within 2 hours. The job checks every 30 seconds and acts once the 🔔 is there on two checks in a row: it sends a short message in #announcements that pings the role and links to the release's post, and a line in the team channel that says so.
+- **Within 24 hours of any ping** there is no ping and no offer. The run summary says why.
+- **Each ping is recorded** as a GitHub deployment with the task `discord-release-ping`, in the same record environment. The cap reads those records, and one the job couldn't finish writing counts as a ping.
+- **An offer ends** when its 2 hours are up, or when its line is deleted. An offer whose line was edited no longer counts.
+- **Taking a release's post down** (deleting or unpublishing the release, or a `remove`) also removes its ping message.
+- **Re-runs:** for a stopped "Ping the role when the team asks" job, use "Re-run failed jobs" within the 2 hours. "Re-run all jobs" makes no second offer, and the first one is then left with nothing watching it.
+- **To stop pings,** clear `DISCORD_PING_ROLE_ID`, then cancel any running "Ping the role when the team asks" job or delete its offer. A job that is already running keeps the role it started with.
+- Manual runs never ping and make no offer.
+
 ## Setup
 
 Two environments, in the repository's settings:
 
 | Environment | Deployment branches and tags | Holds |
 |---|---|---|
-| `discord-announcements` | Branch `master` only | Secret `DISCORD_WEBHOOK_URL`, the #announcements webhook. Secret `DISCORD_NOTICE_WEBHOOK_URL`, a webhook in a team channel. Optional variable `DISCORD_PING_ROLE_ID` |
+| `discord-announcements` | Branch `master` only | Secret `DISCORD_WEBHOOK_URL`, the #announcements webhook. Secret `DISCORD_NOTICE_WEBHOOK_URL`, a webhook in a team channel. Optional secret `DISCORD_OFFER_WEBHOOK_URL`, a webhook in a channel for the offers. Optional variable `DISCORD_PING_ROLE_ID` |
 | `discord-announcements-test` | Branch `master` only | Secret `DISCORD_WEBHOOK_URL`, a webhook in a private test server. Secret `DISCORD_NOTICE_WEBHOOK_URL`, a webhook in another channel of that server |
 
 The job's first post creates `discord-announcements-record` (or `discord-announcements-test-record`), with no rules, for its records. Leave those empty.
@@ -81,7 +95,8 @@ The job's first post creates `discord-announcements-record` (or `discord-announc
 - **On and off:** the job posts nothing until its environment has `DISCORD_WEBHOOK_URL`, and sends no team notices until it also has `DISCORD_NOTICE_WEBHOOK_URL`. The `check` job runs either way. Add the notice secret first.
 - **The notice webhook:** make it in a different channel from the post webhook. The job sends nothing through it otherwise.
 - **Existing environments:** if `discord-announcements` or `discord-announcements-test` already exists, check that its only deployment branch is `master` before pasting a secret.
-- **The ping:** set `DISCORD_PING_ROLE_ID` in `discord-announcements` to `1143463625097494538`, the Alert role. Each release's first post then pings it.
+- **The ping:** set `DISCORD_PING_ROLE_ID` in `discord-announcements` to `1143463625097494538`, the Alert role. A release's first post then pings it, at most about once a week.
+- **The offer webhook (optional):** offers, and every line about one, go through `DISCORD_OFFER_WEBHOOK_URL` when it is set, and through the notice webhook otherwise. Make it in a channel where only the people who may ask for a ping can add reactions. Whichever webhook carries the offers must be in a different server from the post webhook, or the job makes no offer.
 - **The webhook:** create it in the channel's settings, under Integrations, then Webhooks. Name it "AutoGPT" and give it the server's icon. Paste its URL straight into the secret field and nowhere else.
 - **Mention permission:** in #announcements, deny @everyone the "Mention @everyone, @here and All Roles" permission.
 - **Who can copy the webhook URL:** anyone with Manage Webhooks on the channel. Keep that list short.
@@ -127,7 +142,9 @@ New inputs need defaults.
 
 - **`ALLOWED_LINKS`:** the link shapes a post may contain. A link survives only if the whole URL matches one of them. Add a shape with a test.
 - **`MIN_VERSION`:** the oldest release the job posts.
-- **`ALLOWED_PING_ROLE_IDS`:** the roles a post may ping, per environment. Setting the environment variable `DISCORD_PING_ROLE_ID` to one of them makes each release's first post ping that role when it goes out by itself within 24 hours of publishing. Edits and manual runs never ping.
+- **`ALLOWED_PING_ROLE_IDS`:** the roles a post may ping, per environment. Setting the environment variable `DISCORD_PING_ROLE_ID` to one of them makes a release's first post ping that role when it goes out by itself within 24 hours of publishing, within the weekly cap. Edits and manual runs never ping.
+- **`PING_GAP`, `ANYWAY_GAP`, `ANYWAY_WINDOW`:** the cap's 6 days, the 24 hours with no ping at all, and the 2 hours an offer stays open.
+- **`ANYWAY_MIN_REACTIONS`, `ANYWAY_CONFIRM_READS`:** how many 🔔 an offer needs, and on how many checks in a row.
 
 ## Reddit
 
