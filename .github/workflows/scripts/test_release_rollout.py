@@ -2736,13 +2736,14 @@ class TestMessages(unittest.TestCase):
 
     def test_a_heading_stays_with_the_first_thing_under_it(self):
         # "### Two" alone would still fit the first message.
-        blocks = rr.section("One", ["a" * 1850]) + rr.section("Two", ["- first", "- b"])
+        second = ["- first", "- " + "b" * 60]
+        blocks = rr.section("One", ["a" * 1850]) + rr.section("Two", second)
 
         posts = rr.messages(blocks, "Weekly digest")
 
         self.assertEqual(
             self.bodies(posts, "Weekly digest"),
-            ["### One\n" + "a" * 1850, "### Two\n- first\n- b"],
+            ["### One\n" + "a" * 1850, "\n".join(["### Two", *second])],
         )
 
     def test_a_block_longer_than_a_message_is_cut_at_line_ends(self):
@@ -2803,8 +2804,35 @@ class TestMessages(unittest.TestCase):
         # It stops cutting the line once the messages are full.
         self.assertLessEqual(len(pulled), rr.MAX_MESSAGES + 1)
 
-    def test_a_short_text_is_one_message_without_a_part_number(self):
+    def test_a_text_that_fits_one_message_has_no_part_number(self):
         self.assertEqual(rr.messages(["a", "b"], "Weekly digest"), ["a\nb"])
+        # Up to the last unit: only a split needs room for the small print.
+        full = ["a" * 950, "b" * (rr.MESSAGE_BUDGET - 951)]
+        self.assertEqual(rr.messages(full, "Weekly digest"), ["\n".join(full)])
+        full[1] += "b"
+        self.assertEqual(
+            self.bodies(rr.messages(full, "Weekly digest"), "Weekly digest"), full
+        )
+
+    def test_a_cut_never_parts_a_backslash_from_what_it_escapes(self):
+        live = re.compile(r"(?<!\\)(?:\\\\)*\[")
+        for count in range(925, 940):
+            for before in ("", "x", "\\\\", "x\\\\"):
+                # Within the Highlights' limit, but longer than a message. As
+                # written, the bracket may follow three backslashes; the
+                # Highlights leave it one.
+                line = f"- {'😀' * count}{before}\\[docs](https://x.example)"
+                line += " and what is new in them this week"
+                (shown,) = rr.highlights(f"## Highlights\n{line}\n")
+                for text in (line, shown):
+                    with self.subTest(count=count, before=before, text=text[-70:]):
+                        posts = rr.messages([text], "Weekly digest")
+                        bodies = self.bodies(posts, "Weekly digest")
+
+                        self.assertEqual(len(bodies), 2)
+                        self.assertEqual("".join(bodies), text)
+                        for body in bodies:
+                            self.assertNotRegex(body, live)
 
     def test_outside_text_is_made_inert(self):
         self.assertEqual(

@@ -33,7 +33,8 @@ history. Feature flags themselves are described in
    Markdown: right-click a message on a computer, or press and hold it on a
    phone. The short sections come first and the long "Not on for everyone"
    list last, so a sheet that passes the 12-message cap loses whole flags from
-   the end of that list first. A final line says how many lines were cut.
+   the end of that list first. A final line says how many lines were cut; look
+   up the flags they held in PostHog before you publish the notes.
 
 Runs that post to the same channel wait for each other, so a sheet's messages
 never mix with the weekly digest's. The whole run waits, so a sheet is

@@ -1879,6 +1879,9 @@ def messages(blocks: list[str], title: str) -> list[str]:
     is never parted: it moves to the next one whole, and past the last one it is
     cut whole. A longer one is cut at line ends, and inside a line only when
     that line is longer than a message."""
+    whole = "\n".join(blocks)
+    if utf16_len(whole) <= MESSAGE_BUDGET:
+        return [whole]
     room = MESSAGE_BUDGET - utf16_len(_part(title, MAX_MESSAGES, MAX_MESSAGES))
     lines = sum(block.count("\n") + 1 for block in blocks)
     groups: list[list[Row]] = []
@@ -1910,8 +1913,6 @@ def messages(blocks: list[str], title: str) -> list[str]:
             last = [row for row in last if row.line < first_cut]
         kept = [row.text for row in last] + [_cut_notice(lines - first_cut)]
         bodies[MAX_MESSAGES - 1 :] = ["\n".join(kept)]
-    if len(bodies) == 1:
-        return bodies
     return [
         _part(title, number, len(bodies)) + body
         for number, body in enumerate(bodies, 1)
@@ -1942,8 +1943,9 @@ def _rows(blocks: list[str], room: int) -> Iterator[Row]:
 
 def _pieces(line: str, room: int) -> Iterator[str]:
     """*line* in pieces of at most *room* UTF-16 units, one at a time, measured
-    in one pass and never cut inside a character. The caller stops asking once
-    the messages are full, so the rest of a long line is never cut up."""
+    in one pass and never cut inside a character, or between a backslash and
+    what it escapes. The caller stops asking once the messages are full, so the
+    rest of a long line is never cut up."""
     if utf16_len(line) <= room:
         yield line
         return
@@ -1951,8 +1953,11 @@ def _pieces(line: str, room: int) -> Iterator[str]:
     for index, char in enumerate(line):
         units = 2 if ord(char) > 0xFFFF else 1
         if size + units > room:
-            yield line[start:index]
-            start, size = index, 0
+            piece = line[start:index]
+            # After an odd number of backslashes, the last one escapes *char*.
+            size = (len(piece) - len(piece.rstrip("\\"))) % 2
+            yield line[start : index - size]
+            start = index - size
         size += units
     yield line[start:]
 
