@@ -14,8 +14,10 @@ from pytest_snapshot.plugin import Snapshot
 
 from backend.api.rest_api import app as rest_app
 from backend.data.entitlement import enforce_payment_paywall
+from backend.data.execution import GraphExecutionMeta
 from backend.data.onboarding_steps import OnboardingStep
 from backend.util.exceptions import (
+    ExpertRunPausedError,
     MissingConfigError,
     NotAuthorizedError,
     WebhookRegistrationError,
@@ -151,6 +153,58 @@ def test_create_preset_from_run_without_saved_credentials_returns_400(
 
     assert response.status_code == 400
     assert "can't be turned into a preset" in response.json()["detail"]
+
+
+def test_execute_rejects_a_new_preset_override_for_saved_step_keys(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    routes = "backend.api.features.library.routes.presets"
+    mocker.patch(
+        f"{routes}.db.get_preset",
+        new_callable=AsyncMock,
+        return_value=_team_preset(
+            organization_id="test-org",
+            team_id="test-team",
+            credentials={"llm": {"id": "new", "provider": "openai", "type": "api_key"}},
+        ),
+    )
+    mocker.patch(f"{routes}.require_role_where_resource_lives", new_callable=AsyncMock)
+    add = mocker.patch(f"{routes}.add_graph_execution", new_callable=AsyncMock)
+
+    response = client.post(
+        "/presets/p-1/execute", json={"step_credential_fields": ["llm"]}
+    )
+
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["code"] == "preset_credentials_changed"
+    assert "Template credentials changed" in detail["message"]
+    add.assert_not_awaited()
+
+
+def test_execute_paused_expert_preserves_the_pause_reason(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    routes = "backend.api.features.library.routes.presets"
+    mocker.patch(
+        f"{routes}.db.get_preset",
+        new_callable=AsyncMock,
+        return_value=_team_preset(organization_id="test-org", team_id="test-team"),
+    )
+    mocker.patch(f"{routes}.require_role_where_resource_lives", new_callable=AsyncMock)
+    message = "The expert has reached its weekly budget."
+    mocker.patch(
+        f"{routes}.add_graph_execution",
+        new_callable=AsyncMock,
+        side_effect=ExpertRunPausedError(message, expert_id="expert-1"),
+    )
+    response = client.post(
+        "/presets/p-1/execute", json={"step_credential_fields": ["llm"]}
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"] == message
 
 
 def test_execute_a_webhook_triggered_preset_returns_400(
@@ -808,8 +862,9 @@ def _team_preset(**overrides) -> library_model.LibraryAgentPreset:
     )
 
 
+@pytest.mark.parametrize("body", [{}, {"step_credential_fields": ["llm"]}])
 def test_executing_a_preset_checks_the_role_where_the_preset_lives(
-    mocker: pytest_mock.MockFixture, test_user_id: str
+    mocker: pytest_mock.MockFixture, test_user_id: str, body: dict
 ) -> None:
     """The run lands in the preset's own org and team, so the role there must
     allow it."""
@@ -828,7 +883,11 @@ def test_executing_a_preset_checks_the_role_where_the_preset_lives(
     mocker.patch(
         "backend.api.features.library.routes.presets.db.get_preset",
         new_callable=AsyncMock,
-        return_value=_team_preset(),
+        return_value=_team_preset(
+            credentials={
+                "llm": {"id": "saved", "provider": "openai", "type": "api_key"}
+            }
+        ),
     )
     role_check = mocker.patch(
         "backend.api.features.library.routes.presets.require_role_where_resource_lives",
@@ -842,7 +901,7 @@ def test_executing_a_preset_checks_the_role_where_the_preset_lives(
         new_callable=AsyncMock,
     )
 
-    response = client.post("/presets/p-1/execute", json={})
+    response = client.post("/presets/p-1/execute", json=body)
 
     assert response.status_code == 403
     role_check.assert_awaited_once_with(
@@ -886,6 +945,58 @@ def test_a_preset_outside_the_requested_scope_is_not_found_and_not_run(
     assert response.status_code == 404, response.text
     role_check.assert_not_awaited()
     add.assert_not_awaited()
+
+
+@pytest.mark.parametrize("body", [{}, {"step_credential_fields": ["llm"]}])
+def test_executing_a_preset_in_the_request_scope_runs_with_its_stored_keys(
+    mocker: pytest_mock.MockFixture,
+    body: dict,
+) -> None:
+    """Naming step-bound fields doesn't drop the preset's own stored keys."""
+    app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    preset = _team_preset(
+        organization_id="test-org",
+        team_id="test-team",
+        credentials={
+            "search": {"id": "saved", "provider": "firecrawl", "type": "api_key"}
+        },
+    )
+    mocker.patch(
+        "backend.api.features.library.routes.presets.db.get_preset",
+        new_callable=AsyncMock,
+        return_value=preset,
+    )
+    role_check = mocker.patch(
+        "backend.api.features.library.routes.presets.require_role_where_resource_lives",
+        new_callable=AsyncMock,
+    )
+    add = mocker.patch(
+        "backend.api.features.library.routes.presets.add_graph_execution",
+        new_callable=AsyncMock,
+        return_value=GraphExecutionMeta.model_validate(
+            {
+                "id": "run-1",
+                "user_id": "test-user-id",
+                "graph_id": "graph-1",
+                "graph_version": 1,
+                "inputs": {},
+                "credential_inputs": None,
+                "nodes_input_masks": None,
+                "preset_id": "p-1",
+                "status": "QUEUED",
+                "stats": None,
+            }
+        ),
+    )
+
+    response = client.post("/presets/p-1/execute", json=body)
+
+    assert response.status_code == 200, response.text
+    add.assert_awaited_once()
+    assert add.await_args.kwargs["graph_credentials_inputs"] == preset.credentials
+    assert role_check.await_args.args[1:3] == ("test-org", "test-team")
+    assert add.await_args.kwargs["organization_id"] == "test-org"
+    assert add.await_args.kwargs["team_id"] == "test-team"
 
 
 def test_someone_who_only_views_a_team_runs_none_of_its_presets(

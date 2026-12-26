@@ -7,7 +7,9 @@ import {
   getPostV1ExecuteGraphAgentResponseMock,
 } from "@/app/api/__generated__/endpoints/graphs/graphs.msw";
 import { server } from "@/mocks/mock-server";
-import CredentialsProvider from "@/providers/agent-credentials/credentials-provider";
+import CredentialsProvider, {
+  CredentialsProvidersContext,
+} from "@/providers/agent-credentials/credentials-provider";
 import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { ReactFlowProvider } from "@xyflow/react";
@@ -100,7 +102,7 @@ function inputsWith(key?: Key) {
     credentials: {
       id: key.id,
       provider: key.provider,
-      type: "api_key",
+      type: key.type,
       title: key.title,
     },
   };
@@ -215,10 +217,24 @@ function mockBuilderRun({
   return executeBodies;
 }
 
-function renderRunDialog(purpose: "run" | "schedule" = "run") {
+function renderRunDialog(
+  purpose: "run" | "schedule" = "run",
+  waitForKey?: Key,
+) {
   function dialog(isOpen: boolean) {
     return (
       <CredentialsProvider>
+        {waitForKey && (
+          <CredentialsProvidersContext.Consumer>
+            {(providers) =>
+              Object.values(providers ?? {}).some((provider) =>
+                provider?.savedCredentials.some(
+                  (key) => key.id === waitForKey.id,
+                ),
+              ) && <span hidden>Saved credentials loaded</span>
+            }
+          </CredentialsProvidersContext.Consumer>
+        )}
         <ReactFlowProvider>
           <RunInputDialog
             isOpen={isOpen}
@@ -408,6 +424,261 @@ test("a builder run's LLM field, open to several providers, starts on the step's
   expect(await runAndGetKey(executeBodies, LLM_FIELD)).toBe(USER_OPENAI_KEY.id);
 });
 
+function boundField(schema: typeof FIRECRAWL_FIELD, ...ids: string[]) {
+  return {
+    ...schema,
+    credential_bindings: ids.map((node_id) => ({
+      node_id,
+      field_name: "credentials",
+      required: true,
+    })),
+  };
+}
+
+const SECOND_OPENAI_KEY = {
+  ...USER_OPENAI_KEY,
+  id: "other-openai",
+  title: "Other OpenAI key",
+};
+
+test("Manual Run preserves distinct saved accounts without an override", async () => {
+  const bodies = mockBuilderRun({
+    fieldSchema: boundField(FIRECRAWL_FIELD, "scrape-step-0", "scrape-step-1"),
+    stepKeys: [USER_KEY, OTHER_KEY],
+    savedCredentials: [USER_KEY, OTHER_KEY],
+    systemProviders: [],
+  });
+  renderRunDialog();
+  await screen.findByRole("combobox", { name: PICKER });
+  const run = screen.getByRole("button", { name: "Manual Run" });
+  await waitFor(() => expect(run.hasAttribute("disabled")).toBe(false));
+  expect(screen.getByText(/Using saved step keys/)).toBeDefined();
+  expect(screen.queryByText("required")).toBeNull();
+  await userEvent.click(run);
+  await waitFor(() => expect(bodies[0]?.credentials_inputs).toEqual({}));
+});
+
+test("Manual Run keeps different keys on a step and sub-workflow until an explicit override", async () => {
+  const bodies = mockBuilderRun({
+    stepKeys: [USER_OPENAI_KEY],
+    subWorkflowStepKeys: [SECOND_OPENAI_KEY],
+    field: LLM_FIELD,
+    fieldSchema: boundField(LLM_FIELD_SCHEMA, "scrape-step-0", "sub-step-0"),
+    savedCredentials: [USER_OPENAI_KEY, SECOND_OPENAI_KEY],
+    systemProviders: [],
+  });
+  renderRunDialog();
+  const run = await screen.findByRole("button", { name: "Manual Run" });
+  await waitFor(() => expect(run.hasAttribute("disabled")).toBe(false));
+  const provider = screen.getByRole("combobox", { name: "Provider" });
+  expect(provider.textContent).toBe("Use saved step keys");
+  await userEvent.click(run);
+  await waitFor(() => expect(bodies[0]?.credentials_inputs).toEqual({}));
+  await userEvent.click(provider);
+  await userEvent.click(
+    await screen.findByRole("option", { name: "Anthropic" }),
+  );
+  expect(run.hasAttribute("disabled")).toBe(true);
+  await userEvent.click(provider);
+  await userEvent.click(await screen.findByRole("option", { name: "OpenAI" }));
+  await userEvent.selectOptions(
+    await screen.findByRole("combobox", { name: LLM_PICKER }),
+    SECOND_OPENAI_KEY.id,
+  );
+  await userEvent.click(run);
+  await waitFor(() =>
+    expect(bodies[1]?.credentials_inputs).toMatchObject({
+      [LLM_FIELD]: { id: SECOND_OPENAI_KEY.id },
+    }),
+  );
+  await userEvent.click(provider);
+  await userEvent.click(
+    await screen.findByRole("option", { name: "Use saved step keys" }),
+  );
+  expect(provider.textContent).toBe("Use saved step keys");
+  await userEvent.click(run);
+  await waitFor(() => expect(bodies[2]?.credentials_inputs).toEqual({}));
+});
+
+test("Manual Run never fills a missing bound step from an unrelated saved key", async () => {
+  mockBuilderRun({
+    stepKeys: [USER_OPENAI_KEY, undefined, SECOND_OPENAI_KEY],
+    field: LLM_FIELD,
+    fieldSchema: boundField(LLM_FIELD_SCHEMA, "scrape-step-0", "scrape-step-1"),
+    savedCredentials: [USER_OPENAI_KEY, SECOND_OPENAI_KEY, OPENAI_PLATFORM_KEY],
+  });
+  renderRunDialog("run", SECOND_OPENAI_KEY);
+  await screen.findByText("Saved credentials loaded");
+  expect(screen.getByRole("combobox", { name: "Provider" }).textContent).toBe(
+    "Choose a provider",
+  );
+  expect(screen.getByText(/Some steps have no usable saved key/)).toBeDefined();
+  expect(
+    screen.queryByRole("link", { name: "Settings → Integrations" }),
+  ).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Manual Run" }).hasAttribute("disabled"),
+  ).toBe(true);
+});
+
+test("Manual Run preserves different providers despite an available platform fallback", async () => {
+  const bodies = mockBuilderRun({
+    stepKeys: [USER_OPENAI_KEY, ANTHROPIC_PLATFORM_KEY],
+    field: LLM_FIELD,
+    fieldSchema: boundField(LLM_FIELD_SCHEMA, "saved-id", "scrape-step-1"),
+    savedCredentials: [
+      USER_OPENAI_KEY,
+      OPENAI_PLATFORM_KEY,
+      ANTHROPIC_PLATFORM_KEY,
+    ],
+  });
+  const [first, second] = useNodeStore.getState().nodes;
+  useNodeStore.setState({
+    nodes: [
+      {
+        ...first,
+        data: { ...first.data, metadata: { backend_id: "saved-id" } },
+      },
+      second,
+    ],
+  });
+  renderRunDialog();
+  await screen.findByText("Use saved step keys");
+  await userEvent.click(screen.getByRole("button", { name: "Manual Run" }));
+  await waitFor(() => expect(bodies[0]?.credentials_inputs).toEqual({}));
+});
+
+test.each([false, true])(
+  "an explicit provider on an empty field survives a step key change (bound: %s)",
+  async (bound) => {
+    mockBuilderRun({
+      stepKeys: [undefined],
+      field: LLM_FIELD,
+      fieldSchema: bound
+        ? boundField(LLM_FIELD_SCHEMA, "scrape-step-0")
+        : LLM_FIELD_SCHEMA,
+      savedCredentials: [USER_OPENAI_KEY, SECOND_OPENAI_KEY],
+      systemProviders: [],
+    });
+    const dialog = renderRunDialog("run", USER_OPENAI_KEY);
+    await screen.findByText("Saved credentials loaded");
+    await userEvent.click(screen.getByRole("combobox", { name: "Provider" }));
+    await userEvent.click(
+      await screen.findByRole("option", { name: "Anthropic" }),
+    );
+    act(() => setStepKeys([USER_OPENAI_KEY]));
+    expect(screen.getByRole("combobox", { name: "Provider" }).textContent).toBe(
+      "Anthropic",
+    );
+    dialog.close();
+    await waitFor(() =>
+      expect(screen.queryByRole("combobox", { name: "Provider" })).toBeNull(),
+    );
+    dialog.reopen();
+    expect(
+      (await screen.findByRole("combobox", { name: "Provider" })).textContent,
+    ).toBe("Anthropic");
+    expect(
+      screen
+        .getByRole("button", { name: "Manual Run" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+  },
+);
+
+test("reopening shows the empty required provider despite another provider's platform key", async () => {
+  mockBuilderRun({
+    stepKeys: [USER_OPENAI_KEY],
+    field: LLM_FIELD,
+    fieldSchema: LLM_FIELD_SCHEMA,
+    savedCredentials: [USER_OPENAI_KEY, OPENAI_PLATFORM_KEY],
+    systemProviders: ["openai"],
+  });
+  const dialog = renderRunDialog();
+  await expectPickerOn(USER_OPENAI_KEY, LLM_PICKER);
+  await userEvent.click(screen.getByRole("combobox", { name: "Provider" }));
+  await userEvent.click(
+    await screen.findByRole("option", { name: "Anthropic" }),
+  );
+  dialog.close();
+  await waitFor(() =>
+    expect(screen.queryByRole("combobox", { name: "Provider" })).toBeNull(),
+  );
+  dialog.reopen();
+  const provider = await screen.findByRole("combobox", { name: "Provider" });
+  expect(provider.textContent).toBe("Anthropic");
+  expect(
+    screen.getByRole("button", { name: "Manual Run" }).hasAttribute("disabled"),
+  ).toBe(true);
+});
+
+test("Manual Run waits for a required key after switching providers", async () => {
+  const bodies = mockBuilderRun({
+    stepKeys: [USER_OPENAI_KEY],
+    field: LLM_FIELD,
+    fieldSchema: LLM_FIELD_SCHEMA,
+    savedCredentials: [USER_OPENAI_KEY, OPENAI_PLATFORM_KEY],
+    systemProviders: ["openai"],
+  });
+  renderRunDialog();
+  await expectPickerOn(USER_OPENAI_KEY, LLM_PICKER);
+  const run = screen.getByRole("button", { name: "Manual Run" });
+  expect(run.hasAttribute("disabled")).toBe(false);
+  await userEvent.click(screen.getByRole("combobox", { name: "Provider" }));
+  await userEvent.click(
+    await screen.findByRole("option", { name: "Anthropic" }),
+  );
+  expect(run.hasAttribute("disabled")).toBe(true);
+  await userEvent.click(run);
+  expect(bodies).toHaveLength(0);
+  await userEvent.click(
+    await screen.findByRole("combobox", { name: "Provider" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("option", { name: /^openai$/i }),
+  );
+  await userEvent.selectOptions(
+    await screen.findByRole("combobox", { name: LLM_PICKER }),
+    USER_OPENAI_KEY.id,
+  );
+  expect(await runAndGetKey(bodies, LLM_FIELD)).toBe(USER_OPENAI_KEY.id);
+});
+
+test("Manual Run waits for a key after a provider is picked on an optional field", async () => {
+  const bodies = mockBuilderRun({
+    stepKeys: [USER_OPENAI_KEY],
+    field: LLM_FIELD,
+    fieldSchema: LLM_FIELD_SCHEMA,
+    savedCredentials: [USER_OPENAI_KEY],
+    required: false,
+    systemProviders: [],
+  });
+  renderRunDialog();
+  await expectPickerOn(USER_OPENAI_KEY, LLM_PICKER);
+  const run = screen.getByRole("button", { name: "Manual Run" });
+  expect(run.hasAttribute("disabled")).toBe(false);
+  await userEvent.click(screen.getByRole("combobox", { name: "Provider" }));
+  await userEvent.click(
+    await screen.findByRole("option", { name: "Anthropic" }),
+  );
+  expect(run.hasAttribute("disabled")).toBe(true);
+  await userEvent.click(run);
+  expect(bodies).toHaveLength(0);
+  // Picking None on the field is a choice too, so the run goes without it.
+  await userEvent.click(
+    await screen.findByRole("combobox", { name: "Provider" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("option", { name: /^openai$/i }),
+  );
+  await userEvent.selectOptions(
+    await screen.findByRole("combobox", { name: LLM_PICKER }),
+    "__none__",
+  );
+  expect(run.hasAttribute("disabled")).toBe(false);
+  expect(await runAndGetKey(bodies, LLM_FIELD)).toBeUndefined();
+});
+
 test("a reopened builder dialog keeps None on an optional field", async () => {
   // No platform key, and two keys of the user's, so nothing picks one itself
   const executeBodies = mockBuilderRun({
@@ -511,6 +782,65 @@ const USER_EXA_KEY = {
   title: "My Exa key",
   is_system: false,
 };
+
+test("Manual Run keeps separate Gmail and Calendar grants without a shared override", async () => {
+  const grants = ["gmail", "calendar"].map((service) => ({
+    id: service,
+    provider: "google",
+    type: "oauth2",
+    title: service,
+    is_system: false,
+    scopes: [`https://www.googleapis.com/auth/${service}.readonly`],
+  }));
+  const schema = {
+    ...FIRECRAWL_FIELD,
+    credentials_provider: ["google"],
+    credentials_types: ["oauth2"],
+    credentials_scopes: grants.flatMap((grant) => grant.scopes),
+    credential_bindings: grants.map((grant, index) => ({
+      node_id: `scrape-step-${index}`,
+      field_name: "credentials",
+      required: true,
+      credentials_scopes: grant.scopes,
+    })),
+  };
+  const bodies = mockBuilderRun({
+    field: "google_oauth2_credentials",
+    fieldSchema: schema,
+    stepKeys: grants,
+    savedCredentials: grants,
+    systemProviders: [],
+  });
+  renderRunDialog();
+  await screen.findByText(/Using saved step keys/);
+  await userEvent.click(screen.getByRole("button", { name: "Manual Run" }));
+  await waitFor(() => expect(bodies[0]?.credentials_inputs).toEqual({}));
+});
+
+test("Manual Run allows a platform key for Exa Search alongside a personal Websets key", async () => {
+  const schema = boundField(
+    WEBSETS_FIELD_SCHEMA,
+    "scrape-step-0",
+    "scrape-step-1",
+  );
+  const fieldSchema = {
+    ...schema,
+    credential_bindings: schema.credential_bindings.map((binding, index) => ({
+      ...binding,
+      refuses_platform_credentials: index === 1,
+    })),
+  };
+  const bodies = mockBuilderRun({
+    field: WEBSETS_FIELD,
+    fieldSchema,
+    stepKeys: [EXA_PLATFORM_KEY, USER_EXA_KEY],
+    savedCredentials: [EXA_PLATFORM_KEY, USER_EXA_KEY],
+  });
+  renderRunDialog();
+  await screen.findByText(/Using saved step keys/);
+  await userEvent.click(screen.getByRole("button", { name: "Manual Run" }));
+  await waitFor(() => expect(bodies[0]?.credentials_inputs).toEqual({}));
+});
 
 function mockWebsetsBuilderRun(stepKey?: Key) {
   return mockBuilderRun({

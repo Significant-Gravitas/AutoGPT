@@ -13,7 +13,7 @@ interface Props {
 const providerList = new Intl.ListFormat("en", { type: "disjunction" });
 
 // Stands in for the picker of a field open to several providers when the user
-// has a key for none of them, so no single provider's keys can be shown
+// has a key for none of them, so no single provider's keys can be shown.
 export function ProviderKeyNotice({ providers, isOptional }: Props) {
   return (
     <div className="mb-6">

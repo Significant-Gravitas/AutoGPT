@@ -26,6 +26,13 @@ vi.mock("@/app/(platform)/build/hooks/useSaveGraph", () => ({
   useSaveGraph: () => ({ saveGraph: mockSaveGraph, isSaving: false }),
 }));
 
+const graphLoad = vi.hoisted(() => ({
+  showsSavedGraph: vi.fn(() => false),
+  waitForLoadedGraph: vi.fn(),
+  isSaveCancelled: vi.fn(() => false),
+}));
+vi.mock("@/app/(platform)/build/helpers/waitForLoadedGraph", () => graphLoad);
+
 const mockExecuteGraph = vi.fn();
 const mockStopGraph = vi.fn();
 interface ExecutionVariables {
@@ -95,6 +102,9 @@ import { useRunGraph } from "./useRunGraph";
 describe("useRunGraph", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    graphLoad.showsSavedGraph.mockReset().mockReturnValue(false);
+    graphLoad.isSaveCancelled.mockReset().mockReturnValue(false);
+    graphLoad.waitForLoadedGraph.mockReset();
     mockExecuteGraph.mockResolvedValue({
       status: 200,
       data: { id: "run-1", graph_id: "graph-1" },
@@ -150,6 +160,101 @@ describe("useRunGraph", () => {
 
     expect(mockExecuteGraph).not.toHaveBeenCalled();
     expect(graphState.setIsGraphRunning).not.toHaveBeenCalled();
+  });
+
+  it("stays busy until the saved graph loads and the dialog opens", async () => {
+    vi.spyOn(graphState, "hasCredentials").mockReturnValue(true);
+    mockSaveGraph.mockResolvedValue({ id: "graph-1", version: 2 });
+    let finishLoading!: () => void;
+    const loading = new Promise<void>((resolve) => {
+      finishLoading = resolve;
+    });
+    graphLoad.waitForLoadedGraph.mockReturnValueOnce(loading);
+    const { result } = renderHook(() => useRunGraph());
+
+    let run!: Promise<void>;
+    await act(async () => {
+      run = result.current.handleRunGraph();
+    });
+    try {
+      expect(graphLoad.waitForLoadedGraph).toHaveBeenCalledWith("graph-1", 2);
+      expect(result.current.isSaving).toBe(true);
+      expect(result.current.openRunInputDialog).toBe(false);
+    } finally {
+      await act(async () => {
+        finishLoading();
+        await run;
+      });
+    }
+    expect(result.current.isSaving).toBe(false);
+    expect(result.current.openRunInputDialog).toBe(true);
+  });
+
+  it("reports a load failure and waits for the saved version again on retry", async () => {
+    vi.spyOn(graphState, "hasCredentials").mockReturnValue(true);
+    mockSaveGraph.mockResolvedValue({ id: "graph-1", version: 2 });
+    graphLoad.waitForLoadedGraph.mockRejectedValueOnce(
+      new Error("Workflow failed to load"),
+    );
+    const { result } = renderHook(() => useRunGraph());
+
+    await act(async () => {
+      await result.current.handleRunGraph();
+    });
+    expect(result.current.openRunInputDialog).toBe(false);
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({ variant: "destructive" }),
+    );
+
+    await act(async () => {
+      await result.current.handleRunGraph();
+    });
+    expect(graphLoad.waitForLoadedGraph).toHaveBeenNthCalledWith(
+      2,
+      "graph-1",
+      2,
+    );
+    expect(mockToast).toHaveBeenCalledTimes(1);
+    expect(result.current.openRunInputDialog).toBe(true);
+  });
+
+  it("leaves the dialog closed without a toast when loading is cancelled", async () => {
+    vi.spyOn(graphState, "hasCredentials").mockReturnValue(true);
+    mockSaveGraph.mockResolvedValue({ id: "graph-1", version: 2 });
+    const cancelled = new Error("Save cancelled");
+    graphLoad.waitForLoadedGraph.mockRejectedValueOnce(cancelled);
+    graphLoad.isSaveCancelled.mockReturnValueOnce(true);
+    const { result } = renderHook(() => useRunGraph());
+
+    await act(async () => {
+      await result.current.handleRunGraph();
+    });
+
+    expect(graphLoad.isSaveCancelled).toHaveBeenCalledWith(cancelled);
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(result.current.isSaving).toBe(false);
+    expect(result.current.openRunInputDialog).toBe(false);
+    expect(mockExecuteGraph).not.toHaveBeenCalled();
+  });
+
+  it("opens the dialog without waiting when the saved version is already loaded", async () => {
+    vi.spyOn(graphState, "hasCredentials").mockReturnValue(true);
+    const saved = { id: "graph-1", version: 2 };
+    mockSaveGraph.mockResolvedValue(saved);
+    graphLoad.showsSavedGraph.mockReturnValueOnce(true);
+    const { result } = renderHook(() => useRunGraph());
+
+    await act(async () => {
+      await result.current.handleRunGraph();
+    });
+
+    expect(graphLoad.showsSavedGraph).toHaveBeenCalledWith(saved);
+    expect(graphLoad.waitForLoadedGraph).not.toHaveBeenCalled();
+    expect(result.current.runTarget).toEqual({
+      graphID: "graph-1",
+      graphVersion: 2,
+    });
+    expect(result.current.openRunInputDialog).toBe(true);
   });
 
   it("sends a simulation as a dry run", async () => {
