@@ -61,10 +61,13 @@ users at once.
    from the server, is turned back into its placeholder before the box sees it,
    and so is the exact base64 of an HTTP Basic pair the proxy built, which a
    server echoing the header would send back. The values scrubbed are the
-   user's current ones for that host plus any swapped into that very request. The host is the one the request and the
+   user's current ones for that host plus any swapped into that very request,
+   and the last saved one of a connection that yields no token any more, because
+   it expired or can't be refreshed (`scrub_only`): nothing is sent with it, but an
+   earlier request may have been. The host is the one the request and the
    connection name, proven or not: over plain http too, since removing a value
    never sends one. If the backend cannot say what the user's
-   values are, a text response with a body is refused (`refused-response` /
+   values are, or says its answer is `incomplete`, a text response with a body is refused (`refused-response` /
    `resolver-unavailable`) and a server websocket message dropped
    (`refused-message`), rather than passed on unscrubbed: a value can come back
    in a response that did not ask for it, from wherever it is stored at the
