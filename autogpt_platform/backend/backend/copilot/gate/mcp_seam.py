@@ -199,7 +199,7 @@ def _text_of(result: dict[str, Any]) -> str:
 
 def _error(tool_name: str, decision: Decision, session: ChatSession) -> dict[str, Any]:
     reason, review_id = decision.reason, decision.review_id
-    payload = {
+    payload: dict[str, Any] = {
         "type": "approval_required",
         "tool_name": tool_name,
         "reason": reason,
