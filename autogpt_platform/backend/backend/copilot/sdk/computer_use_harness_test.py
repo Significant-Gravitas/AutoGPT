@@ -293,16 +293,24 @@ class Scene:
         return await begin_turn(USER, chat, self.computer)
 
     async def answer(
-        self, approved: bool = True, rule: ChatRule | None = None, scope: Scope = "chat"
+        self,
+        approved: bool = True,
+        rule: ChatRule | None = None,
+        scope: Scope = "chat",
+        *,
+        cards: int = 1,
     ) -> None:
-        """Answer the one card that waits, by what the web chat, Home and the
+        """Answer the *cards* that wait, by what the web chat, Home and the
         mobile app send: a *rule* only where one was picked from the menu."""
-        (card,) = self.cards.waiting()
-        answer = {"node_exec_id": card.node_exec_id, "approved": approved}
+        waiting = self.cards.waiting()
+        assert len(waiting) == cards
+        answer: dict[str, Any] = {"approved": approved}
         if rule:
             answer |= {"chat_rule": rule, "chat_rule_scope": scope}
         await reviews.process_reviews(
-            USER, [ReviewItem.model_validate(answer)], wait_for_other_cards=True
+            USER,
+            [ReviewItem(node_exec_id=card.node_exec_id, **answer) for card in waiting],
+            wait_for_other_cards=True,
         )
 
     async def answer_the_popup(self, chat: ChatSession, allow: bool) -> None:

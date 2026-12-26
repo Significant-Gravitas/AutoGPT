@@ -162,6 +162,24 @@ class TestOnACard:
         other = await scene.turn(scene.chat(mode, id="session-2"))
         assert held_for_a_card(await other.call(SEE))
 
+    async def test_two_cards_approved_together_run_both_and_cover_the_chat(
+        self, scene: Scene
+    ):
+        """What the "Approve both for this chat" button sends."""
+        chat = scene.chat()
+        turn = await scene.turn(chat)
+        for call in (SEE, CLICK):
+            assert held_for_a_card(await turn.call(call))
+
+        await scene.answer(cards=2)
+        turn = await scene.turn(chat)
+
+        outcomes = [row.metadata["held_call"]["outcome"] for row in turn.delivered]
+        assert outcomes == ["approved", "approved"]
+        assert [tool for tool, _ in scene.sent()] == ["get_window_state", "click"]
+        assert not held_for_a_card(await turn.call(TYPE))
+        assert scene.cards.rows == {}
+
     @pytest.mark.parametrize("call", [SEE, CLICK, PASTE, COPY, FILE, SCRIPT])
     async def test_an_unsupervised_chat_is_asked_nothing(self, scene: Scene, call):
         chat = scene.chat("unsupervised")
