@@ -506,12 +506,12 @@ export function ExecutionsTable({
 
   return (
     <>
-      <Card>
+      <Card className="min-w-0">
         <TabsLine value={activeTab} onValueChange={handleTabChange}>
-          <CardHeader>
-            <div className="flex items-center justify-between">
+          <CardHeader className="min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <CardTitle>Executions</CardTitle>
-              <div className="flex gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
                 {/* Show Cleanup and Requeue buttons for stuck-queued tab */}
                 {activeTab === "stuck-queued" && total > 0 && (
                   <>
@@ -605,39 +605,41 @@ export function ExecutionsTable({
             </div>
 
             {/* Tabs for filtering */}
-            {/* oxlint-disable-next-line design-system/no-restyle -- TabsLineList has no inset variant; a padded wrapper would shorten its underline (src/components is P9's) */}
-            <TabsLineList className="px-6">
-              <TabsLineTrigger value="all">
-                All
-                {activeTab === "all" && ` (${total})`}
-              </TabsLineTrigger>
-              <TabsLineTrigger value="orphaned">
-                Orphaned
-                {diagnosticsData &&
-                  ` (${diagnosticsData.orphaned_running + diagnosticsData.orphaned_queued})`}
-              </TabsLineTrigger>
-              <TabsLineTrigger value="stuck-queued">
-                Stuck Queued
-                {diagnosticsData && ` (${diagnosticsData.stuck_queued_1h})`}
-              </TabsLineTrigger>
-              <TabsLineTrigger value="long-running">
-                Long-Running
-                {diagnosticsData && ` (${diagnosticsData.stuck_running_24h})`}
-              </TabsLineTrigger>
-              <TabsLineTrigger value="failed">
-                Failed
-                {diagnosticsData && ` (${diagnosticsData.failed_count_24h})`}
-              </TabsLineTrigger>
-              <TabsLineTrigger value="invalid">
-                Invalid States
-                {diagnosticsData &&
-                  ` (${diagnosticsData.invalid_queued_with_start + diagnosticsData.invalid_running_without_start})`}
-              </TabsLineTrigger>
-            </TabsLineList>
+            <div className="min-w-0 overflow-x-auto">
+              {/* oxlint-disable-next-line design-system/no-restyle -- TabsLineList has no inset variant; a padded wrapper would shorten its underline (src/components is P9's) */}
+              <TabsLineList className="min-w-max px-2 sm:px-6">
+                <TabsLineTrigger value="all">
+                  All
+                  {activeTab === "all" && ` (${total})`}
+                </TabsLineTrigger>
+                <TabsLineTrigger value="orphaned">
+                  Orphaned
+                  {diagnosticsData &&
+                    ` (${diagnosticsData.orphaned_running + diagnosticsData.orphaned_queued})`}
+                </TabsLineTrigger>
+                <TabsLineTrigger value="stuck-queued">
+                  Stuck Queued
+                  {diagnosticsData && ` (${diagnosticsData.stuck_queued_1h})`}
+                </TabsLineTrigger>
+                <TabsLineTrigger value="long-running">
+                  Long-Running
+                  {diagnosticsData && ` (${diagnosticsData.stuck_running_24h})`}
+                </TabsLineTrigger>
+                <TabsLineTrigger value="failed">
+                  Failed
+                  {diagnosticsData && ` (${diagnosticsData.failed_count_24h})`}
+                </TabsLineTrigger>
+                <TabsLineTrigger value="invalid">
+                  Invalid States
+                  {diagnosticsData &&
+                    ` (${diagnosticsData.invalid_queued_with_start + diagnosticsData.invalid_running_without_start})`}
+                </TabsLineTrigger>
+              </TabsLineList>
+            </div>
           </CardHeader>
 
           <TabsLineContent value={activeTab}>
-            <CardContent>
+            <CardContent className="min-w-0">
               {error ? (
                 <ErrorCard
                   httpError={error as { status?: number; message?: string }}
@@ -929,7 +931,7 @@ export function ExecutionsTable({
                   </Table>
 
                   {totalPages > 1 && (
-                    <div className="mt-4 flex items-center justify-between">
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
                       <Text
                         variant="body"
                         leading="5"
@@ -940,7 +942,7 @@ export function ExecutionsTable({
                         {Math.min(currentPage * pageSize, total)} of {total}{" "}
                         executions
                       </Text>
-                      <div className="flex gap-2">
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
                         <Button
                           variant="outline"
                           size="small"

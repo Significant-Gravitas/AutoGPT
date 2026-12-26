@@ -65,7 +65,7 @@ export function DiagnosticsContent() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-heading font-bold">System Diagnostics</h1>
           <p className="text-foreground-tertiary">
@@ -455,7 +455,7 @@ interface MetricRowProps {
 
 function MetricRow({ label, value, warning, note, dot }: MetricRowProps) {
   return (
-    <div className="flex items-center justify-between rounded-lg border p-4">
+    <div className="flex min-w-0 items-center justify-between gap-2 rounded-lg border p-4">
       <div>
         <Text variant="body" weight="medium" leading="5" tone="muted">
           {label}
