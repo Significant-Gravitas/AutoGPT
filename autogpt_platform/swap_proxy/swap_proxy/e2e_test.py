@@ -95,6 +95,8 @@ class Upstream:
 
     *pad* grows the answer by that many bytes; *chunked* sends it without a
     length, cut in the middle of *split_at* so a value straddles two chunks.
+    *unending* sends the head of a chunked answer and then "chunks" for as long
+    as somebody reads them, or nothing ("silence").
     """
 
     def __init__(self):
@@ -103,6 +105,8 @@ class Upstream:
         self.pad = 0
         self.chunked = False
         self.split_at = b""
+        self.unending = ""
+        self.hung_up = asyncio.Event()  # an unending answer's reader has gone
         # Something the provider holds and answers every request with, as a
         # gist the box once wrote a swapped value into would.
         self.stored = ""
@@ -138,7 +142,10 @@ class Upstream:
             stored = {"stored": self.stored} if self.stored else {}
             payload = json.dumps({**echoed, **stored, "pad": "x" * self.pad}).encode()
             head = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-            if self.chunked:
+            if self.unending:
+                writer.write(head + b"Transfer-Encoding: chunked\r\n\r\n")
+                await self._never_end(reader, writer)
+            elif self.chunked:
                 cut = payload.find(self.split_at) + len(self.split_at) // 2
                 writer.write(
                     head + b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
@@ -159,6 +166,16 @@ class Upstream:
             pass  # the proxy refused the exchange and hung up
         finally:
             writer.close()
+
+    async def _never_end(self, reader, writer) -> None:
+        try:
+            while self.unending == "chunks" and not reader.at_eof():
+                writer.write(b"400\r\n" + b"x" * 1024 + b"\r\n")
+                await writer.drain()
+                await asyncio.sleep(0.001)
+            await reader.read()
+        finally:
+            self.hung_up.set()
 
     @staticmethod
     async def _read_chunked(reader) -> bytes:
@@ -401,14 +418,11 @@ async def test_a_login_taken_away_between_two_requests_is_removed_and_not_sent(
         await upstream.stop()
 
 
-@pytest.mark.parametrize("chunked", [False, True])
-async def test_a_write_whose_answer_is_withheld_says_it_may_have_gone_through(
-    tmp_path, chunked
-):
+async def test_a_write_whose_answer_is_withheld_says_it_may_have_gone_through(tmp_path):
     redis, upstream = FakeRedis(), Upstream()
     redis.add_box(*BOX_A, "user-a", "session:s-a")
     await upstream.start()
-    upstream.chunked, upstream.stored, upstream.split_at = chunked, TOKEN_B, b"stored"
+    upstream.stored = TOKEN_B
     backend = Backend({"a": TOKEN_A}, {})
     backend.incomplete = True
     proxy = Proxy(redis, backend.source(), allow=["127.0.0.0/8", "::1"])
@@ -436,6 +450,33 @@ async def test_a_write_whose_answer_is_withheld_says_it_may_have_gone_through(
     assert b"may have gone through (the service answered 200)" in said
     assert f"content-length: {len(said)}".encode() in head.lower()
     assert TOKEN_A.encode() not in raw and TOKEN_B.encode() not in raw
+
+
+@pytest.mark.parametrize("unending", ["chunks", "silence"])
+async def test_a_withheld_answer_that_never_ends_is_hung_up_on(tmp_path, unending):
+    """On both sides: the box waits for nothing, and nobody reads on for it."""
+    redis, upstream = FakeRedis(), Upstream()
+    redis.add_box(*BOX_A, "user-a", "session:s-a")
+    await upstream.start()
+    upstream.unending = unending
+    backend = Backend({"a": TOKEN_A}, {})
+    backend.incomplete = True
+    proxy = Proxy(redis, backend.source(), allow=["127.0.0.0/8", "::1"])
+    await proxy.start(tmp_path)
+    try:
+        raw = await socks5_request(
+            proxy.port,
+            *BOX_A,
+            UPSTREAM_HOST,
+            upstream.port,
+            http_get(headers={"Authorization": "Bearer hsurr:github:a"}),
+        )
+        await asyncio.wait_for(upstream.hung_up.wait(), timeout=5)
+    finally:
+        await proxy.stop()
+        await upstream.stop()
+    assert len(upstream.seen) == 1
+    assert raw == b""
 
 
 async def test_each_box_gets_its_own_users_token(stack):

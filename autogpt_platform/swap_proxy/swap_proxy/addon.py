@@ -61,9 +61,11 @@ swapped into the flow itself, and the last saved value of every other connection
 the box was given, which goes into no request any more.  When the backend cannot
 say what the owner's values are, or knows only some of them, a text response is
 refused and a server websocket message is dropped, for an owner who gets swaps:
-an empty answer is not an empty set.  By then the request has been sent, so where the box can still be told,
-it reads that instead of the answer (``withheld``), rather than losing the
-connection and sending it again.
+an empty answer is not an empty set.  By then the request has been sent, so the
+box reads that in place of an answer held whole (``withheld``), rather than
+losing the connection and sending it again.  An answer of unknown length ends
+the exchange: mitmproxy cannot stop reading it once the box has been answered,
+and it may never end.
 
 A value is swapped only into a request that is provably going to the bound
 host: the scheme is https, mitmproxy has verified the upstream certificate
@@ -639,10 +641,7 @@ class SwapProxyAddon:
             return False
 
         if credentials is None:
-            if size is None:
-                self._withhold_response(flow, owner, _UNAVAILABLE, streaming=True)
-            else:  # too large to read to its end only to throw it away
-                refuse(_UNAVAILABLE)
+            refuse(_UNAVAILABLE)
             return
         if not credentials:
             return
@@ -807,31 +806,18 @@ class SwapProxyAddon:
         flow.metadata[_OWN_ANSWER] = True
 
     def _withhold_response(
-        self,
-        flow: http.HTTPFlow,
-        owner: Owner,
-        reason: str,
-        *,
-        streaming: bool = False,
+        self, flow: http.HTTPFlow, owner: Owner, reason: str
     ) -> None:
-        """Refuse a response none of which has been passed on yet: the box is told
-        so in its place.  *streaming*: its body is still to come, and is dropped."""
+        """Refuse a response held whole, none of it passed on: the box is told so
+        in its place."""
         assert flow.response is not None
         self._audit(owner, flow.request.pretty_host, "refused-response", reason=reason)
-        answer = withheld(flow.response)
         flow.metadata[_OWN_ANSWER] = True
-        if streaming:
-            said = [answer.raw_content or b""]
-
-            def drop(_chunk: bytes) -> list[bytes]:
-                return [said.pop()] if said else []
-
-            answer.stream = drop
-        flow.response = answer
+        flow.response = withheld(flow.response)
 
     def _refuse_response(self, flow: http.HTTPFlow, owner: Owner, reason: str) -> None:
         """Refuse a response by ending the exchange: part of it may be out already,
-        or it is no longer HTTP, or too large to wait for its end."""
+        or it is no longer HTTP, or its end is too far off, or may never come."""
         self._audit(owner, flow.request.pretty_host, "refused-response", reason=reason)
         if flow.killable:
             flow.kill()

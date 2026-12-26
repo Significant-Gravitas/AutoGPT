@@ -27,12 +27,9 @@ from backend.copilot.integration_creds import (
     get_provider_credential_id,
     get_provider_token,
     git_credential_helper_env,
-    grant_to_box,
-    granted_to_box,
     invalidate_user_provider_cache,
     placeholder_env,
     placeholder_grants,
-    renew_box_grants,
     swap_placeholder,
 )
 from backend.data.model import APIKeyCredentials, OAuth2Credentials

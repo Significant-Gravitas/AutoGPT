@@ -557,11 +557,7 @@ def assert_withheld(flow: http.HTTPFlow, answered: int = 200) -> None:
     assert flow.error is None and flow.response is not None
     assert flow.response.status_code == 424
     assert set(flow.response.headers) == {"content-type", "content-length"}
-    if callable(flow.response.stream):
-        chunks = [flow.response.stream(c) for c in (TOKEN.encode(), b"more", b"")]
-        said = b"".join(b"".join(c) for c in chunks if not isinstance(c, bytes))
-    else:
-        said = flow.response.raw_content or b""
+    said = flow.response.raw_content or b""
     assert len(said) == int(flow.response.headers["content-length"])
     assert f"may have gone through (the service answered {answered})" in said.decode()
     assert TOKEN.encode() not in said
@@ -587,8 +583,7 @@ async def test_a_response_without_a_length_is_refused_before_its_body(caplog):
     addon = addon_for(flow, source=source)
     with caplog.at_level(logging.INFO, logger="swap_proxy.audit"):
         await addon.responseheaders(flow)
-    assert flow.response is not None and callable(flow.response.stream)
-    assert_withheld(flow)
+    assert flow.error is not None and not flow.killable
     assert audit(caplog) == [("refused-response", "resolver-unavailable")]
 
 
@@ -740,7 +735,10 @@ async def test_a_response_is_refused_when_the_answer_is_incomplete(caplog, chunk
         await addon.responseheaders(flow)
         if not chunked:
             await addon.response(flow)
-    assert_withheld(flow, answered=201)
+    if chunked:  # it may never end, so the exchange does
+        assert flow.error is not None and not flow.killable
+    else:
+        assert_withheld(flow, answered=201)
     assert audit(caplog) == [("refused-response", "resolver-unavailable")]
 
 

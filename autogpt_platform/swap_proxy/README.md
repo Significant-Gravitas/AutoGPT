@@ -72,8 +72,9 @@ users at once.
    in a response that did not ask for it, from wherever it is stored at the
    provider. The request itself has been sent by then, so a write may have gone
    through although its answer is refused. The box is told so with a `424` that
-   carries the provider's status and asks to check before repeating it; only a
-   response that is too large, or already partly passed on, ends without a word.
+   carries the provider's status and asks to check before repeating it. A
+   response that is too large, declares no length (it may never end) or is
+   already partly passed on ends the connection instead, without a word.
    The scrub also runs over the body's bytes, with each value as UTF-8 and as
    UTF-16, whatever charset the body declares: a body that does not decode as
    declared is scrubbed that way instead of being let through, and one the box
@@ -115,7 +116,7 @@ for gigabytes cost the proxy no more than 20 MiB and are then turned away:
 | a held text body that… | request (with `swap_anywhere` only) | response |
 | --- | --- | --- |
 | decodes to more than 20 MiB | sent as it is; audited `body-not-swapped` / `decoded-too-large` | **refused**, with the `424` above if its length was known; audited `refused-response` / `decoded-too-large` |
-| is in an encoding that is not decoded (anything but `gzip`, `deflate`, `zstd`, or more than one), or is corrupt | sent as it is; audited `body-not-swapped` / `undecodable-encoding` | **refused**; audited `refused-response` / `undecodable-encoding` |
+| is in an encoding that is not decoded (anything but `gzip`, `deflate`, `zstd`, or more than one), or is corrupt | sent as it is; audited `body-not-swapped` / `undecodable-encoding` | **refused**, likewise; audited `refused-response` / `undecodable-encoding` |
 
 Brotli (`br`) is never decoded: a box can send a `br` body to any host, and
 nothing it needs sends one, so the proxy does not run a Brotli decoder on a
