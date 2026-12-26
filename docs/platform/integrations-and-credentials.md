@@ -99,7 +99,7 @@ Otto looks for a way in and offers what fits:
 
 - **The app's own API.** Many apps let you create an API key. Otto shows a card in the chat to paste it into, and uses the key only for requests to that app.
 - **A similar app** that AutoGPT already connects.
-- **A feature request.** Ask Otto to request the app, for example "Ask the AutoGPT team for a Plausible integration." Otto files it with the team, or adds yours to an existing request, and the chat shows **Feature request created** or **Added to existing feature request**.
+- **A feature request.** Ask Otto to request the app, for example "Ask the AutoGPT team for a Plausible integration." Otto files it with the team, or adds yours to an existing request, and the chat shows **Filed feature request** with the request's title.
 
 Zapier and Composio are both in **Connect a service** as MCP servers, and each works with hundreds of other apps. If your app works with one of them, connect it, and Otto can use your app through it.
 
