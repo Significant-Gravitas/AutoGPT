@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import backend.copilot.sdk.computer_use_approval as computer_use
 from backend.blocks.airtable.schema import AirtableCreateTableBlock
 from backend.blocks.ayrshare.post_to_x import PostToXBlock
 from backend.blocks.code_executor import ExecuteCodeStepBlock
@@ -25,11 +26,6 @@ from backend.copilot.gate.review import (
     review_payload,
 )
 from backend.copilot.gate.subject import block_subject, workflow_subject
-from backend.copilot.sdk.computer_use_approval import (
-    Computer,
-    Place,
-    computer_subject,
-)
 from backend.data.graph import GraphModel, NodeModel
 
 FIXTURE = (
@@ -216,6 +212,25 @@ def _block_card(story: str, block: Any, inputs: dict[str, Any]) -> dict[str, Any
     }
 
 
+def _computer_card(
+    story: str, tool: str, arguments: dict[str, Any], reaches: dict[str, str], team: str
+) -> dict[str, Any]:
+    computer = computer_use.Computer(
+        place=computer_use.Place(machine_id="machine-1", organization_id="org-1"),
+        name="OFFICE-PC",
+        team=team,
+    )
+    subject = computer_use.computer_subject(
+        tool, arguments, {"approval_arguments": reaches}, computer
+    )
+    call = {"tool": tool, "arguments": arguments}
+    return {
+        "story": story,
+        "review": _row("local_pc_computer", call, subject),
+        "schema": None,
+    }
+
+
 def _workflow_card() -> dict[str, Any]:
     send = GmailSendBlock()
     graph = GraphModel(
@@ -296,25 +311,6 @@ def _sandbox_command_card() -> dict[str, Any]:
     args = {"command": _COMMAND, "timeout": 60}
     row = _row("bash_exec", args, None, _SUPERVISOR_WRITE, "supervisor")
     return {"story": "Sandbox Command", "review": row, "schema": None}
-
-
-def _computer_card(
-    story: str, tool: str, arguments: dict[str, Any], reaches: dict[str, str], team: str
-) -> dict[str, Any]:
-    computer = Computer(
-        place=Place(machine_id="machine-1", organization_id="org-1"),
-        name="OFFICE-PC",
-        team=team,
-    )
-    subject = computer_subject(
-        tool, arguments, {"approval_arguments": reaches}, computer
-    )
-    call = {"tool": tool, "arguments": arguments}
-    return {
-        "story": story,
-        "review": _row("local_pc_computer", call, subject),
-        "schema": None,
-    }
 
 
 def _row(

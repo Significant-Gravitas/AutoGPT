@@ -28,6 +28,7 @@ async def test_a_crashing_gate_refuses_rather_than_runs():
         )
     assert result is not None
     assert result["isError"] is True
+    assert "so nothing ran" in json.loads(result["content"][0]["text"])["reason"]
     assert decision is None
 
 
