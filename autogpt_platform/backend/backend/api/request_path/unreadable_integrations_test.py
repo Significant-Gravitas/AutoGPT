@@ -4,6 +4,7 @@ the web app's routes, Postgres and Redis; only the provider is faked."""
 
 import asyncio
 import logging
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -123,6 +124,43 @@ async def test_a_sign_in_that_is_polled_is_found_until_one_caller_takes_it(
     assert await store.consume_state_token(*here) is not None
     assert await store.consume_state_token(*here) is None
     assert await store.peek_state_token(*here) is None
+
+
+@pytest.mark.parametrize("read_as", ["empty", "with another sign-in"])
+async def test_a_sign_in_goes_on_when_the_record_can_be_read_again(
+    person: Account, read_as: str
+) -> None:
+    store = IntegrationCredentialsStore()
+    token, _ = await store.store_state_token(person.user_id, "github", ["repo"])
+    here = (person.user_id, token, "github")
+
+    await user_db.update_user_integrations(person.user_id, UserIntegrations())
+    other = None
+    if read_as == "with another sign-in":
+        other, _ = await store.store_state_token(person.user_id, "github", ["gist"])
+
+    assert await store.peek_state_token(*here) is not None
+    assert await store.verify_state_token(*here) is not None
+    assert await store.verify_state_token(*here) is None
+    pending = (await user_db.get_user_integrations(person.user_id)).oauth_states
+    assert [state.token for state in pending] == ([other] if other else [])
+
+
+async def test_a_sign_in_ends_at_its_own_time_and_not_when_redis_forgets_it(
+    person: Account, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Redis counts from when it was kept, which can be later than its start."""
+    store = IntegrationCredentialsStore()
+    token, _ = await store.store_state_token(person.user_id, "github", ["repo"])
+    here = (person.user_id, token, "github")
+    assert await store.peek_state_token(*here) is not None
+
+    clock = MagicMock(wraps=datetime)
+    clock.now.side_effect = lambda tz: datetime.now(tz) + timedelta(seconds=601)
+    monkeypatch.setattr(credentials_store, "datetime", clock)
+
+    assert await store.peek_state_token(*here) is None
+    assert await store.verify_state_token(*here) is None
 
 
 async def test_an_account_starts_no_more_sign_ins_at_once_than_it_may(

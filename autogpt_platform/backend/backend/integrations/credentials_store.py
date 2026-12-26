@@ -738,8 +738,8 @@ class IntegrationCredentialsStore:
     async def _state_beside_the_record(
         self, user_id: str, token: str, provider: str, *, take: bool
     ) -> OAuthState | None:
-        """The sign-in *token* started while the person's record couldn't be read.
-        With *take* only one caller gets it."""
+        """The sign-in *token* started while the person's record couldn't be read, also
+        when it can be by now. With *take* only one caller gets it."""
         redis = await get_redis_async()
         pending, key = _state_keys(user_id, token)
         stored = await redis.get(key)
@@ -748,10 +748,8 @@ class IntegrationCredentialsStore:
         data = JSONCryptor().decrypt(sealed) if sealed else None
         if not data:
             return None
-        state = OAuthState.model_validate(data)
-        if not provider_matches(state.provider, provider):
-            return None
-        if not take:
+        state = _pending_state([OAuthState.model_validate(data)], token, provider)
+        if state is None or not take:
             return state
         if not await redis.delete(key):
             return None
@@ -771,37 +769,8 @@ class IntegrationCredentialsStore:
     async def verify_state_token(
         self, user_id: str, token: str, provider: str
     ) -> Optional[OAuthState]:
-        async with await self.locked_user_integrations(user_id):
-            try:
-                user_integrations = await self._get_user_integrations(user_id)
-            except UnreadableIntegrationsError:
-                return await self._state_beside_the_record(
-                    user_id, token, provider, take=True
-                )
-            oauth_states = user_integrations.oauth_states
-
-            now = datetime.now(timezone.utc)
-            valid_state = next(
-                (
-                    state
-                    for state in oauth_states
-                    if secrets.compare_digest(state.token, token)
-                    and provider_matches(state.provider, provider)
-                    and state.expires_at > now.timestamp()
-                ),
-                None,
-            )
-
-            if valid_state:
-                # Remove the used state
-                oauth_states.remove(valid_state)
-                user_integrations.oauth_states = oauth_states
-                await self.db_manager.update_user_integrations(
-                    user_id, user_integrations
-                )
-                return valid_state
-
-        return None
+        """Validate and remove a state token (one-time consumption)."""
+        return await self.consume_state_token(user_id, token, provider)
 
     async def peek_state_token(
         self, user_id: str, token: str, provider: str
@@ -820,23 +789,12 @@ class IntegrationCredentialsStore:
         consumption is still enforced under the lock in `consume_state_token`.
         """
         try:
-            user_integrations = await self._get_user_integrations(user_id)
+            states = (await self._get_user_integrations(user_id)).oauth_states
         except UnreadableIntegrationsError:
-            return await self._state_beside_the_record(
-                user_id, token, provider, take=False
-            )
-
-        now = datetime.now(timezone.utc)
-        return next(
-            (
-                state
-                for state in user_integrations.oauth_states
-                if secrets.compare_digest(state.token, token)
-                and provider_matches(state.provider, provider)
-                and state.expires_at > now.timestamp()
-            ),
-            None,
-        )
+            states = []
+        return _pending_state(
+            states, token, provider
+        ) or await self._state_beside_the_record(user_id, token, provider, take=False)
 
     async def consume_state_token(
         self, user_id: str, token: str, provider: str
@@ -850,32 +808,17 @@ class IntegrationCredentialsStore:
             try:
                 user_integrations = await self._get_user_integrations(user_id)
             except UnreadableIntegrationsError:
-                return await self._state_beside_the_record(
-                    user_id, token, provider, take=True
-                )
-            oauth_states = user_integrations.oauth_states
-
-            now = datetime.now(timezone.utc)
-            valid_state = next(
-                (
-                    state
-                    for state in oauth_states
-                    if secrets.compare_digest(state.token, token)
-                    and provider_matches(state.provider, provider)
-                    and state.expires_at > now.timestamp()
-                ),
-                None,
-            )
-
-            if valid_state:
-                oauth_states.remove(valid_state)
-                user_integrations.oauth_states = oauth_states
+                user_integrations = UserIntegrations()
+            state = _pending_state(user_integrations.oauth_states, token, provider)
+            if state:
+                user_integrations.oauth_states.remove(state)
                 await self.db_manager.update_user_integrations(
                     user_id, user_integrations
                 )
-                return valid_state
-
-        return None
+                return state
+            return await self._state_beside_the_record(
+                user_id, token, provider, take=True
+            )
 
     # =================== GET/SET HELPERS =================== #
 
@@ -950,6 +893,22 @@ def _state_keys(user_id: str, token: str) -> tuple[str, str]:
     of *token*. The braces put both in one slot, as one script writes them."""
     pending = f"integrations:oauth-states:{{{user_id}}}"
     return pending, f"{pending}:{hashlib.sha256(token.encode()).hexdigest()}"
+
+
+def _pending_state(
+    states: list[OAuthState], token: str, provider: str
+) -> OAuthState | None:
+    now = datetime.now(timezone.utc).timestamp()
+    return next(
+        (
+            state
+            for state in states
+            if secrets.compare_digest(state.token, token)
+            and provider_matches(state.provider, provider)
+            and state.expires_at > now
+        ),
+        None,
+    )
 
 
 def _too_many_pending() -> InvalidInputError:
