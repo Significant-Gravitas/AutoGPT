@@ -139,9 +139,9 @@ async def resolve_swap_credential(
     hosts send back, and swaps nothing.
 
     ``None`` for an unknown name, an unbound host, or a box that was given nothing
-    of it: in each case the placeholder goes out as it is.  :class:`NoLiveBox` if *box* is not a live box of
-    *user_id*'s that gets swaps (a revoked or rotated credential, a block's
-    box).  A failure to read the box's or the expert's grants raises too rather
+    of it: in each case the placeholder goes out as it is.  :class:`NoLiveBox` if
+    *box* is not a live box of *user_id*'s that gets swaps (a revoked or rotated
+    credential, a block's box).  A failure to read the box's or the expert's grants raises too rather
     than answering ``None``: the proxy scrubs responses against this answer, so a
     failure has to reach it as an outage (it refuses what it cannot scrub), not as
     "nothing to scrub".

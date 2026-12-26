@@ -58,10 +58,10 @@ The audit records a swap only for bytes that have not left yet.
 
 What is scrubbed is the owner's current values for the host plus those
 swapped into the flow itself, and the last saved value of every other connection
-the box was given, which goes into no request any more.  When the backend cannot say what the owner's values are,
-or knows only some of them, a text response is refused and a server websocket
-message is dropped, for an owner who gets swaps: an empty answer is not an
-empty set.  By then the request has been sent, so where the box can still be told,
+the box was given, which goes into no request any more.  When the backend cannot
+say what the owner's values are, or knows only some of them, a text response is
+refused and a server websocket message is dropped, for an owner who gets swaps:
+an empty answer is not an empty set.  By then the request has been sent, so where the box can still be told,
 it reads that instead of the answer (``withheld``), rather than losing the
 connection and sending it again.
 
