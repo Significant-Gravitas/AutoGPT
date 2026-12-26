@@ -19,6 +19,7 @@ from backend.blocks.autopilot import AutoPilotBlock
 from backend.blocks.basic import StoreValueBlock
 from backend.blocks.github.issues import GithubCommentBlock
 from backend.blocks.google._drive import GoogleDriveFile
+from backend.blocks.google.calendar import GoogleCalendarCreateEventBlock
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
 from backend.blocks.ideogram import IdeogramModelBlock
 from backend.blocks.io import AgentNumberInputBlock
@@ -416,6 +417,139 @@ def test_validate_exec_applies_linked_pin_after_all_defaults(
     data, message = validate_exec(node, {link.sink_name: 42})
     assert data is not None, message
     assert data["input"] == expected
+
+
+@pytest.mark.parametrize(
+    "pin", ["timing_@_duration_minutes", "timing_#_duration_minutes"]
+)
+def test_validate_exec_sets_a_linked_field_of_an_object_input(pin: str):
+    """The builder saves a link into one field of an object as `_@_`; the run passes
+    the object as a dict, so that field is set and the typed-in ones are kept."""
+    link = Link(source_id="source", source_name="output", sink_id="sink", sink_name=pin)
+    timing = {
+        "discriminator": "duration_timing",
+        "start_datetime": "2025-01-01T09:00:00",
+    }
+    node = Node(
+        id=link.sink_id,
+        block_id=GoogleCalendarCreateEventBlock().id,
+        input_default={
+            "event_title": "Coffee",
+            "timing": timing,
+            "credentials": {"id": "cred-id", "provider": "google", "type": "oauth2"},
+        },
+        input_links=[link],
+    )
+
+    data, message = validate_exec(node, {pin: 45})
+
+    assert data is not None, message
+    assert data["timing"] == {**timing, "duration_minutes": 45}
+
+
+_PAYLOAD = {
+    "type": "object",
+    "properties": {"title": {"type": "string"}, "body": {"type": "string"}},
+}
+_NODE_SCHEMA = {"type": "object", "properties": {"payload": _PAYLOAD}}
+_NODE_SCHEMA_WITH_DEFS = {
+    "type": "object",
+    "properties": {"payload": {"$ref": "#/$defs/Payload"}},
+    "$defs": {"Payload": _PAYLOAD},
+}
+
+
+@pytest.mark.parametrize("pin", ["payload_@_title", "payload_#_title"])
+@pytest.mark.parametrize(
+    "block_id, input_default",
+    [
+        (
+            AgentExecutorBlock().id,
+            {"input_schema": _NODE_SCHEMA, "inputs": {"payload": {"body": "typed"}}},
+        ),
+        (
+            MCPToolBlock().id,
+            {
+                "tool_input_schema": _NODE_SCHEMA,
+                "tool_arguments": {"payload": {"body": "typed"}},
+            },
+        ),
+        (
+            MCPToolBlock().id,
+            {
+                "tool_input_schema": _NODE_SCHEMA_WITH_DEFS,
+                "tool_arguments": {"payload": {"body": "typed"}},
+            },
+        ),
+    ],
+    ids=["sub-agent", "mcp-tool", "mcp-tool-with-defs"],
+)
+def test_validate_exec_sets_a_linked_field_of_a_node_defined_object_input(
+    block_id: str, input_default: dict, pin: str
+):
+    """A sub-agent's and an MCP tool's inputs are defined by the node, not the block."""
+    link = Link(source_id="source", source_name="output", sink_id="sink", sink_name=pin)
+    node = Node(
+        id=link.sink_id,
+        block_id=block_id,
+        input_default=input_default,
+        input_links=[link],
+    )
+
+    data, message = validate_exec(node, {pin: "linked"})
+
+    assert data is not None, message
+    assert data["payload"] == {"title": "linked", "body": "typed"}
+
+
+@pytest.mark.parametrize(
+    "tool_input_schema",
+    [
+        True,
+        "not a schema",
+        {"properties": ["payload"]},
+        {"properties": {"payload": True}},
+        {"properties": {"payload": False}},
+        {"properties": {"payload": {"$ref": "#/$defs/P"}}, "$defs": {"P": True}},
+        {"properties": {"payload": {"type": "object"}}, "$defs": ["P"]},
+    ],
+)
+def test_validate_exec_takes_a_link_into_a_node_schema_that_is_not_an_object(
+    tool_input_schema: object,
+):
+    """JSON Schema allows `true` and `false`, and a node's schema is outside input."""
+    link = Link(
+        source_id="source",
+        source_name="output",
+        sink_id="sink",
+        sink_name="payload_@_x",
+    )
+    node = Node(
+        id=link.sink_id,
+        block_id=MCPToolBlock().id,
+        input_default={"tool_input_schema": tool_input_schema},
+        input_links=[link],
+    )
+
+    data, message = validate_exec(node, {link.sink_name: "linked"})
+
+    assert data is not None, message
+
+
+def test_validate_exec_keeps_an_attribute_link_into_an_untyped_input():
+    link = Link(
+        source_id="source",
+        source_name="output",
+        sink_id="sink",
+        sink_name="input_@_name",
+    )
+    node = Node(id=link.sink_id, block_id=StoreValueBlock().id, input_links=[link])
+
+    data, message = validate_exec(node, {link.sink_name: "value"})
+
+    assert data is not None, message
+    assert isinstance(data["input"], MockObject)
+    assert data["input"].name == "value"
 
 
 @pytest.mark.asyncio
