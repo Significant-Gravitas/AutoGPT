@@ -1,5 +1,5 @@
-"""The migrations from 20261222120200 to 20261222120400, and those that let a
-team own an expert (2026122313), that close a table to writes until they
+"""The migrations from 20261222120200 to 20261222120400, those that let a team
+own an expert (2026122313), and those since, that close a table to writes until they
 commit (a column, key or check added, a key or check dropped, a column made
 required, a trigger made or dropped) each run their statements in a retry,
 as the structure test here requires of each of them that does one of those. A try waits at most half a second for each lock, under
@@ -47,6 +47,7 @@ RETRY_FILES = {
     "20261222120400_drop_rollout_triggers": "UserWorkspaceFile",
     "20261223130000_team_expert_managers": "Team",
     "20261223130100_team_owned_experts": "User",
+    "20261225120000_run_human_in_the_loop_safe_mode": "AgentGraphExecution",
 }
 # Each adds what the migrated test database already has, so once it has
 # its lock it fails here on the check that is there; only the case that
@@ -62,12 +63,14 @@ ADDS_WHAT_IS_THERE = {
 RUN_IN_AN_EARLIER_SCHEMA = {
     "20261223130000_team_expert_managers",
     "20261223130100_team_owned_experts",
+    "20261225120000_run_human_in_the_loop_safe_mode",
 }
 _EARLIER_SCHEMA = """
     CREATE TYPE "OwnerType" AS ENUM ('USER', 'TEAM', 'ORG');
     CREATE TYPE "ResourceVisibility" AS ENUM ('PRIVATE', 'TEAM', 'ORG');
     CREATE TABLE "User" ("id" TEXT PRIMARY KEY);
     CREATE TABLE "Team" ("id" TEXT PRIMARY KEY);
+    CREATE TABLE "AgentGraphExecution" ("id" TEXT PRIMARY KEY);
     CREATE TABLE "Expert" (
         "id" TEXT PRIMARY KEY,
         "isTemplate" BOOLEAN NOT NULL,
@@ -110,7 +113,7 @@ def test_each_file_that_closes_a_table_to_writes_is_one_retry() -> None:
     a lock and raises the last try's error, and nothing in it commits."""
     closes = {
         path.parent.name
-        for files in ("20261222*", "2026122313*")
+        for files in ("20261222*", "2026122313*", "20261225*")
         for path in MIGRATIONS.glob(f"{files}/migration.sql")
         if any(
             word in "\n".join(sql_statements(path.read_text(encoding="utf-8")))

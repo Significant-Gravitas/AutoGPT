@@ -42,12 +42,13 @@ from backend.copilot.gate import (
     RUN_FILES_KEY,
     RUNS_KEY,
     chat_rules,
+    declined,
     held,
     run_files,
 )
 from backend.copilot.gate.action_shadow import INPUTS_TIMEOUT_SECONDS
 from backend.copilot.gate.chat_rules import RuleHit
-from backend.copilot.gate.chat_rules_test import _Redis
+from backend.copilot.gate.chat_rules_test import _Redis, _row
 from backend.copilot.gate.classifier import Judgement
 from backend.copilot.gate.content import ContentVerdict
 from backend.copilot.gate.effects import block_effect, graph_effect
@@ -135,6 +136,7 @@ def gate():
         patch(f"{_GATE}.held.kept_for_its_card", AsyncMock(return_value=True)),
         patch(f"{_GATE}.chat_rules.rule_for", AsyncMock(return_value=None)),
         patch(f"{_GATE}.chat_rules.set_ask", AsyncMock()),
+        patch(f"{_GATE}.declined.in_chat", AsyncMock(return_value=declined.Answers())),
         patch(f"{_GATE}.reads.release_held_read", AsyncMock(return_value=None)),
         patch(f"{_GATE}.reads.screen_read", AsyncMock(return_value=None)),
     ):
@@ -299,7 +301,11 @@ async def test_an_ask_first_block_runs_once_allowed_at_any_scope(gate, ran, scop
         patch(f"{_GATE}.chat_rules.get_redis_async", AsyncMock(return_value=_Redis())),
         patch(
             f"{_GATE}.chat_rules.get_chat_session_metadata",
-            AsyncMock(return_value=SimpleNamespace(expert_id=None)),
+            AsyncMock(
+                return_value=SimpleNamespace(
+                    expert_id=None, metadata=ChatSessionMetadata()
+                )
+            ),
         ),
         patch(f"{_GATE}.supervise", judge),
     ):
@@ -307,7 +313,7 @@ async def test_an_ask_first_block_runs_once_allowed_at_any_scope(gate, ran, scop
         await chat_rules.set_answer_rules(
             "session-1" if scope == "chat" else "session-0",
             "user-1",
-            {"r": SimpleNamespace(status=ReviewStatus.APPROVED)},
+            {"r": _row(ReviewStatus.APPROVED, key)},
             {"r": "allow"},
             {"r": key},
             {"r": scope},
@@ -471,7 +477,9 @@ async def test_a_rejection_asks_for_the_subject_not_the_tool(gate, ran):
         patch(f"{_GATE}.review_store.review_id_for", return_value="x"),
     ):
         await _run_capability(_session(), GetWikipediaSummaryBlock().id, {"topic": "x"})
-    set_ask.assert_awaited_once_with("session-1", "block:abc", "user-1", None)
+    set_ask.assert_awaited_once_with(
+        "session-1", "block:abc", "user-1", None, this_chat_only=False
+    )
     gate.discard.assert_awaited_once_with(gate.find_review.return_value, "user-1")
 
 
@@ -618,7 +626,7 @@ async def test_a_judge_rule_from_a_run_does_not_cover_its_schedule(gate):
         await chat_rules.set_answer_rules(
             "session-1",
             "user-1",
-            {"r": SimpleNamespace(status=ReviewStatus.APPROVED)},
+            {"r": _row(ReviewStatus.APPROVED, f"workflow:{graph.id}")},
             {"r": "judge"},
             {"r": f"workflow:{graph.id}"},
         )

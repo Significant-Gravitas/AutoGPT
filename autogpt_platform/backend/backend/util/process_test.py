@@ -250,9 +250,11 @@ def test_local_starts_no_flags(mocker):
 
 @pytest.fixture
 def unfrozen_heap():
+    """Frozen again afterwards, as the tests after it need
+    (``pytest_collection_finish`` in ``backend/conftest.py``)."""
     gc.unfreeze()
     yield
-    gc.unfreeze()
+    gc.freeze()
 
 
 def test_freezing_exempts_the_live_heap_from_full_collections(unfrozen_heap):

@@ -298,6 +298,9 @@ def test_other_commands_run_no_file(command):
         "sudo -D /srv bash x.sh",
         "sudo --chroot=/srv ./x.sh",
         "node --run=build",
+        # Short for one that does, or for one that takes a file.
+        "env --chd=/tmp bash x.sh",
+        "xargs --arg-f=names bash -s -- < x.sh",
         # A shell that does not read its code as it is read here.
         "bash -P -c 'cd l/..; ./x.sh'",
         "bash -eo physical -c 'cd l/..; ./x.sh'",

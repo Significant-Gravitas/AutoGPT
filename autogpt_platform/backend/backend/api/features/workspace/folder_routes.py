@@ -13,7 +13,7 @@ import fastapi
 from autogpt_libs.auth.dependencies import get_request_context, requires_user
 from autogpt_libs.auth.models import RequestContext
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 from backend.api.utils.address_text import NO_NUL, AddressText
 from backend.data.db_accessors import LiveResourceAccessRevoked, credit_db
@@ -28,7 +28,12 @@ from backend.data.workspace_folder import (
     delete_folder,
     list_workspace_folders,
 )
-from backend.util.text_limits import MAX_ID_LENGTH, MAX_NAME_LENGTH, IDText
+from backend.util.text_limits import (
+    MAX_ID_LENGTH,
+    MAX_NAME_LENGTH,
+    UNSAVEABLE_CHARACTER,
+    IDText,
+)
 
 router = fastapi.APIRouter(
     dependencies=[fastapi.Security(requires_user)],
@@ -53,6 +58,25 @@ async def _run_scoped(
         raise fastapi.HTTPException(status_code=404, detail="Folder not found") from exc
 
 
+_FIELD_LABELS = {
+    "name": "Name",
+    "icon": "Icon",
+    "parent_id": "Parent folder",
+    "folder_id": "Folder",
+    "file_ids": "File",
+}
+
+
+def _reject_nul(value: T, info: ValidationInfo) -> T:
+    """Refuse text with a NUL, which Postgres can't store: people get one,
+    unseen, with text they paste."""
+    texts = value if isinstance(value, list) else [value]
+    if any(isinstance(text, str) and "\x00" in text for text in texts):
+        label = _FIELD_LABELS[info.field_name or ""]
+        raise ValueError(f"{label} {UNSAVEABLE_CHARACTER}")
+    return value
+
+
 class WorkspaceFolderCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=MAX_NAME_LENGTH)
     icon: str | None = Field(default=None, max_length=MAX_NAME_LENGTH)
@@ -61,6 +85,8 @@ class WorkspaceFolderCreateRequest(BaseModel):
     parent_id: AddressText | None = Field(
         default=None, min_length=1, max_length=MAX_ID_LENGTH
     )
+
+    _no_nul = field_validator("name", "icon", "parent_id")(_reject_nul)
 
 
 class WorkspaceFolderUpdateRequest(BaseModel):
@@ -73,6 +99,8 @@ class WorkspaceFolderUpdateRequest(BaseModel):
         default=None, min_length=1, max_length=MAX_ID_LENGTH
     )
 
+    _no_nul = field_validator("name", "icon", "parent_id")(_reject_nul)
+
 
 class BulkMoveFilesRequest(BaseModel):
     file_ids: list[Annotated[IDText, NO_NUL]]
@@ -81,6 +109,8 @@ class BulkMoveFilesRequest(BaseModel):
     folder_id: AddressText | None = Field(
         default=None, min_length=1, max_length=MAX_ID_LENGTH
     )
+
+    _no_nul = field_validator("file_ids", "folder_id")(_reject_nul)
 
 
 class WorkspaceFolderListResponse(BaseModel):

@@ -198,8 +198,7 @@ class _Reading:
         not there is left out: the command makes it, runs it from another folder, or
         fails."""
         await self._ask(path for target in targets for path in target.paths)
-        missing = [t for t in targets if None in map(self._has.get, t.paths)]
-        await self._ask(path for target in missing for path in target.then)
+        await self._ask(path for target in targets for path in self._then(target))
         texts: dict[str, str | None] = {}
         for path in (path for target in targets for path in self.where(target)):
             has = self._has[path]
@@ -211,9 +210,14 @@ class _Reading:
 
     def where(self, target: Target) -> list[str]:
         """The places that have the file, or something that could not be read."""
-        places = (*target.paths, *target.then)
+        places = (*target.paths, *self._then(target))
         there = [path for path in places if self._has.get(path) is not None]
         return there[:1] if target.nearest else there
+
+    def _then(self, target: Target) -> list[str]:
+        """Where else it is looked for, which is only if one of its own places lacks it."""
+        lacks_it = None in map(self._has.get, target.paths)
+        return target.then if lacks_it else []
 
     async def _ask(self, paths: Iterable[str]) -> None:
         new = [path for path in dict.fromkeys(paths) if path not in self._has]

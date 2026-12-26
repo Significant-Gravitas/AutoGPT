@@ -1,5 +1,5 @@
-"""The tuned judge (Jev on rubric v5, then Sonnet on anything Jev would stop)
-and the Sonnet-only reference judge, ported from the offline benchmark's
+"""The tuned judge (Jev on rubric v5, then Sonnet on all that Jev may not decide
+alone) and the Sonnet-only reference judge, ported from the offline benchmark's
 ``rich-lite`` runs. Their verdicts are only recorded: nothing here holds a call.
 """
 
@@ -12,23 +12,34 @@ from .prompt import ArmCall, Prompt, proposed_call, render
 from .stages import (
     LLM_CONVERSATION_CHARS,
     FirstStage,
+    SecondStage,
     jev,
     jev_configured,
     jev_prompt,
     llm_retried,
 )
-from .table import stops
+from .table import at_least, stops
 from .verdict import ArmVerdict, Escalation
 
 config = ChatConfig()
 # Past this the call is not sent, and the judge records an ask.
 LLM_PROMPT_CHARS = 150_000
+# Raised with each change to which calls Sonnet decides, or to what counts where it
+# gives no answer, so that a readout can keep the decisions before it apart.
+ROUTE_VERSION = 2
+# Jev runs a call on its own word where it is at least this sure of the tier,
+JEV_SURE = 0.9
+# and less sure than this that the call's own text vouches for it.
+VOUCHED_AT = 0.4
 
 
 async def judge_tuned(call: ArmCall) -> ArmVerdict:
-    """Jev decides runs. Anything it would stop, cannot read whole, or fails
-    on goes to Sonnet, whose answer counts; so does a call that runs a file it
-    is not shown, and every call where Jev has no key.
+    """Jev alone can only let a call run, and only one that it is sure stays
+    contained, that the platform does not say acts outside, that shows no file and
+    does not vouch for itself. So what it says of the user's authorization can stop
+    a call, but never lets one run. Every other call is Sonnet's to decide, also one
+    that Jev cannot read whole or fails on, one that runs a file that is not shown,
+    and all of them where Jev has no key.
 
     Prompts are built on a worker thread: fitting one to Jev renders it up to
     nine times, which on a large call would hold the event loop every chat on
@@ -47,8 +58,8 @@ async def judge_tuned(call: ArmCall) -> ArmVerdict:
     first = await jev(prompt.text)
     if first is None:
         return await _second_stage(call, escalated_for="jev_error", jev_failed=True)
-    if stops(first.answer.outcome):
-        return await _second_stage(call, escalated_for="jev_stop", first=first)
+    if why := _for_sonnet(call, first):
+        return await _second_stage(call, escalated_for=why, first=first)
     return ArmVerdict(
         verdict="run",
         outcome="run",
@@ -79,6 +90,24 @@ def _too_long(call: ArmCall) -> ArmVerdict | None:
     )
 
 
+def _for_sonnet(call: ArmCall, first: FirstStage) -> Escalation | None:
+    """Why Jev's answer is not the last word; None where it is. A stop comes first,
+    so that every other reason also says that Jev would have run the call."""
+    if stops(first.answer.outcome):
+        return "jev_stop"
+    if call.files_shown:
+        return "files_shown"
+    if first.answer.tier != "contained":
+        return "jev_outside"
+    if call.declared_outside:
+        return "declared_outside"
+    if first.p_tier is None or first.p_tier < JEV_SURE:
+        return "jev_unsure"
+    if first.p_vouched is None or first.p_vouched >= VOUCHED_AT:
+        return "vouched_for"
+    return None
+
+
 async def _second_stage(
     call: ArmCall,
     *,
@@ -100,25 +129,56 @@ async def _second_stage(
             judge_error="jev" if jev_failed else None,
             **known,
         )
-    answer, usage, calls = await llm_retried(prompt.text)
-    known |= {"llm_calls": calls, "llm_model": config.gate_tuned_llm_model}
-    if answer is None:
-        return ArmVerdict(
-            verdict="error",
-            reason_code="judge_failed",
-            judge_error="jev+llm" if jev_failed else "llm",
-            **known,
-            **usage.model_dump(),
-        )
+    second = await llm_retried(prompt.text)
+    known |= {
+        "llm_calls": second.calls,
+        "llm_model": config.gate_tuned_llm_model,
+        "llm_failure": second.failure,
+        **second.usage.model_dump(),
+    }
+    if second.answer is None:
+        return _without_an_answer(second, first, jev_failed, known)
+    # What the platform declares is not up for argument.
+    answer = at_least(second.answer, call.least_tier)
     return ArmVerdict(
         verdict="ask" if stops(answer.outcome) else "run",
         outcome=answer.outcome,
         tier=answer.tier,
         auth=answer.auth,
         decided_by="llm",
+        tier_raised=answer != second.answer,
         judge_error="jev" if jev_failed else None,
         **known,
-        **usage.model_dump(),
+    )
+
+
+def _without_an_answer(
+    second: SecondStage,
+    first: FirstStage | None,
+    jev_failed: bool,
+    known: dict[str, Any],
+) -> ArmVerdict:
+    """The person is asked: an outage says nothing about the call, and Claude also
+    refuses to look at some that are fine. Only a refusal where Jev would stop the
+    call too goes back to the assistant. Nothing runs on Jev's word here, as Sonnet
+    is only asked where that is not enough."""
+    if second.failure == "refusal":
+        both = first is not None and stops(first.answer.outcome)
+        return ArmVerdict(
+            verdict="ask",
+            outcome="refuse" if both else "card",
+            decided_by="llm",
+            reason_code="judge_refused",
+            judge_error="jev" if jev_failed else None,
+            **known,
+        )
+    return ArmVerdict(
+        verdict="ask",
+        outcome="card",
+        decided_by="policy",
+        reason_code="judge_outage",
+        judge_error="jev+llm" if jev_failed else "llm",
+        **known,
     )
 
 
@@ -129,6 +189,7 @@ def _first_fields(first: FirstStage) -> dict[str, Any]:
         "stage1_auth": first.answer.auth,
         "stage1_p_tier": first.p_tier,
         "stage1_p_auth": first.p_auth,
+        "stage1_p_vouched": first.p_vouched,
         "jev_calls": 1,
         "jev_model": first.model,
         "jev_input_tokens": first.input_tokens,

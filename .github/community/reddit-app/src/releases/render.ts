@@ -457,7 +457,9 @@ function bodyText(url: string, highlights: string, breaking: boolean, cut: boole
 export function render(tag: string, notes: string | null | undefined, options: RenderOptions): Rendered {
   const title = titleOf(tag);
   const url = `https://github.com/${options.repository}/releases/tag/${tag}`;
-  const footer = options.footer.trim();
+  // The moderators' footer goes in only if a post with no highlights fits it.
+  const footerFits = bodyText(url, "", false, false, options.footer.trim()).length <= BODY_LIMIT;
+  const footer = footerFits ? options.footer.trim() : "";
   const lines = (notes ?? "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
   const found = headings(lines);
   const breaking = found.some(({ level, text }) => (level === 2 || level === 3) && text.toLowerCase().includes("breaking"));
@@ -490,6 +492,7 @@ export function render(tag: string, notes: string | null | undefined, options: R
     cut = false;
     body = bodyText(url, "", breaking, false, footer);
   }
+  if (!footerFits) links.removed.push("the footer: too long for the post");
   const digest = createHash("sha256")
     .update(JSON.stringify({ v: 1, title, notes: bodyText(url, highlights, breaking, cut, "") }))
     .digest("hex");

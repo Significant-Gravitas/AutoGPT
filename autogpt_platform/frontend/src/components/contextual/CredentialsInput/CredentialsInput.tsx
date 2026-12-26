@@ -6,9 +6,11 @@ import {
   BlockIOCredentialsSubSchema,
   CredentialsMetaInput,
 } from "@/lib/autogpt-server-api/types";
+import { MICROSOFT_PROVIDER } from "@/lib/microsoft-setup";
 import { cn } from "@/lib/utils";
 import { toDisplayName } from "@/providers/agent-credentials/helper";
-import { useState } from "react";
+import { CredentialsActionsContext } from "@/providers/agent-credentials/credentials-provider";
+import { useContext, useState } from "react";
 import { APIKeyCredentialsModal } from "./components/APIKeyCredentialsModal/APIKeyCredentialsModal";
 import { ConnectCredentialDialog } from "./components/ConnectCredentialDialog/ConnectCredentialDialog";
 import { CredentialsFlatView } from "./components/CredentialsFlatView/CredentialsFlatView";
@@ -80,6 +82,7 @@ export function CredentialsInput({
     autoSelect,
   });
   const [isConnectDialogOpen, setConnectDialogOpen] = useState(false);
+  const credentialsActions = useContext(CredentialsActionsContext);
 
   if (!isLoaded(hookData)) {
     return null;
@@ -130,9 +133,11 @@ export function CredentialsInput({
   // The builder node keeps its per-type action flow; everywhere else goes
   // through the unified connect dialog, as does a provider that asks for its
   // account's server before signing in (Zendesk), since the dialog has the
-  // field for it.
+  // field for it, and Microsoft, which has its own sign-in view there.
   const usesConnectDialog =
-    variant === "default" || Boolean(getOAuthServerRule(provider));
+    variant === "default" ||
+    provider === MICROSOFT_PROVIDER ||
+    Boolean(getOAuthServerRule(provider));
 
   const displayName = toDisplayName(provider);
   const selectedCredentialIsSystem =
@@ -179,6 +184,20 @@ export function CredentialsInput({
               siblingInputs={siblingInputs}
               open={isConnectDialogOpen}
               onClose={() => setConnectDialogOpen(false)}
+              onConnected={
+                variant === "node"
+                  ? (credential) => {
+                      if (!credential) return;
+                      credentialsActions?.upsert(provider, credential);
+                      handleCredentialChange({
+                        id: credential.id,
+                        provider: credential.provider,
+                        type: credential.type,
+                        title: credential.title ?? undefined,
+                      });
+                    }
+                  : undefined
+              }
             />
           )}
           {hasMultipleCredentialTypes && (

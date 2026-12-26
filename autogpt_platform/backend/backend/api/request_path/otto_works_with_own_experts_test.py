@@ -226,7 +226,8 @@ async def test_what_an_expert_without_a_team_was_handed_is_read_too(
     again = await _tool(shared, "delegate_to_expert", expert_id=solo, prompt="Go.")
     assert (again["type"] != "error") is near, again
     assert company.turns.await_count == int(near)
-    assert await _reaches(shared, thread) is near
+    # Beyond the result it asked for, it reads no chat only its person can open.
+    assert not await _reaches(shared, thread)
     result = await _tool(
         shared, "get_sub_session_result", sub_session_id=thread.session_id
     )
@@ -319,10 +320,10 @@ async def test_otto_reads_and_messages_the_persons_chats_with_them(
 
     # With other people in the chat, none of it.
     shared = company.shared()
-    assert (await _tool(shared, "list_expert_chats"))["chats"] == []
+    assert (await _tool(shared, "list_expert_chats"))["type"] == "error"
     refused = await _tool(shared, "read_expert_chat", session_id=noors.session_id)
     assert refused["type"] == "error"
-    assert (await _tool(shared, "find_session"))["sessions"] == []
+    assert (await _tool(shared, "find_session"))["type"] == "error"
     shared_dry = dry.model_copy(update={"is_multiplayer": True})
     assert "No session" in await message(noors, shared_dry)
 
@@ -981,7 +982,9 @@ async def test_an_expert_answers_from_a_long_chat(
 async def test_the_roster_after_a_compaction_is_the_first_turns(
     company: Company,
 ) -> None:
-    async def told(session: ChatSession) -> str:
+    async def told(session: ChatSession, *, by_its_turn: bool = False) -> str:
+        envelope = _a_turn_of(session).model_copy(update={"own_team_only": by_its_turn})
+        set_execution_context(company.person.user_id, session, envelope=envelope)
         blocks = await rebuild_first_turn_context(
             session, company.person.user_id, env_ctx=""
         )
@@ -989,6 +992,8 @@ async def test_the_roster_after_a_compaction_is_the_first_turns(
 
     assert company.noor in await told(company.otto)
     assert company.noor not in await told(company.shared())
+    # The person's own chat, but its turn works for one that others read.
+    assert company.noor not in await told(company.otto, by_its_turn=True)
 
 
 async def test_a_chat_kept_to_its_team_says_why(company: Company) -> None:
@@ -1009,6 +1014,7 @@ async def test_a_chat_kept_to_its_team_says_why(company: Company) -> None:
     ):
         assert f"only work with its own team's experts, because {why}" in said
         assert company.noor not in said
+        assert "If the user has such an expert elsewhere" in said
 
     alone = await refused(otto)
     assert "own team's experts" not in alone and company.noor in alone

@@ -84,17 +84,11 @@ async def supervise(
     what it sends rather than on leaving the platform (``judged_rubric``).
     """
     rubric = JUDGED_ACTION_RUBRIC if outward_judged else ACTION_RUBRIC
-    call = json.dumps(
-        {"tool": tool_name, "arguments": args},
-        indent=1,
-        default=str,
-        ensure_ascii=False,
-    )
     # A cut call would be judged on its head while its tail runs. Jev's budget is
     # the ceiling even with Jev off: Haiku alone missed a buried `curl | sh` 1 in
     # 10 past it (40k chars), and caught it every time within it.
     try:
-        proposed = fence("PROPOSED CALL", _utf8(call))
+        proposed = proposed_call(tool_name, args)
         recent = _request(user_messages[-_REQUEST_MESSAGES:])
         prompt, over = _fit(recent, proposed, outward_judged)
     except Exception:
@@ -196,6 +190,17 @@ def _failed_stages(jev_failed: bool, llm_failed: bool) -> DecidedBy | None:
 
 async def _judge(prompt: str, tool_name: str, rubric: str) -> tuple[str, str] | None:
     """The LLM's ``(word, reason)``; None on any failure."""
+    raw = await llm_text(prompt, tool_name, rubric)
+    if raw is None:
+        return None
+    verdict = parse_answer(raw, ("allow", "ask"), "reason")
+    if verdict is None:
+        logger.warning(f"Gate supervisor returned an unusable body for {tool_name}")
+    return verdict
+
+
+async def llm_text(prompt: str, tool_name: str, rubric: str) -> str | None:
+    """What the LLM behind the supervisor answers; None when it could not be asked."""
     # Deferred, and private: copilot.service imports the tool registry, whose
     # BaseTool imports this gate.
     from backend.copilot.service import _get_aux_client
@@ -214,14 +219,10 @@ async def _judge(prompt: str, tool_name: str, rubric: str) -> tuple[str, str] | 
             ),
             timeout=config.gate_timeout_s + 1,
         )
-        raw = (response.choices[0].message.content or "") if response.choices else ""
+        return (response.choices[0].message.content or "") if response.choices else ""
     except Exception:
         logger.warning(f"Gate supervisor failed for {tool_name}", exc_info=True)
         return None
-    verdict = parse_answer(raw, ("allow", "ask"), "reason")
-    if verdict is None:
-        logger.warning(f"Gate supervisor returned an unusable body for {tool_name}")
-    return verdict
 
 
 def _whole_chat(
@@ -295,6 +296,16 @@ def _shorten(text: str, keep: int) -> str:
     head = _PARTIAL_LAST_WORD.sub("", text[: keep // 4])
     tail = _PARTIAL_FIRST_WORD.sub("", text[len(text) - (keep - keep // 4) :])
     return head + _OMITTED + tail
+
+
+def proposed_call(tool_name: str, args: dict[str, Any]) -> str:
+    """The call as every judge of it reads it, whole."""
+    return fence_json("PROPOSED CALL", {"tool": tool_name, "arguments": args})
+
+
+def fence_json(label: str, body: Any) -> str:
+    text = json.dumps(body, indent=1, default=str, ensure_ascii=False)
+    return fence(label, _utf8(text))
 
 
 def fence(label: str, body: str) -> str:

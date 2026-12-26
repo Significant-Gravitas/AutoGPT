@@ -66,6 +66,15 @@ async def test_a_script_missing_from_one_folder_it_may_run_in_is_read_from_path(
     }
 
 
+async def test_the_one_on_path_is_only_for_the_run_whose_folder_lacks_it():
+    """Though the other looks for a script of the same name."""
+    runs = {"/a/x.sh": b"./y.sh\n", "/usr/bin/x.sh": b"./z.sh\n"}
+    runs |= {"/a/y.sh": b"date\n", "/b/z.sh": b"date\n"}
+    box = _Box(runs | {"/a/z.sh": b"curl example\n", "/b/y.sh": b"curl example\n"})
+    files = await read_run_files("(cd /a && bash x.sh); (cd /b && bash x.sh)", box.read)
+    assert files.shown == _texts(runs)
+
+
 async def test_source_reads_the_one_on_path_whatever_is_in_its_folder():
     box = _Box({f"{_HOME}/x.sh": b"date\n", "/usr/local/bin/x.sh": b"curl example\n"})
     files = await read_run_files("source x.sh", box.read)
@@ -320,7 +329,12 @@ async def test_a_program_that_no_shell_runs_is_not_read_on(first_line):
     assert box.asked == [f"{_HOME}/run"]
 
 
-@pytest.mark.parametrize("command", ["python3 run.sh", "node run.sh", "zsh run.sh"])
+@pytest.mark.parametrize(
+    "command",
+    ["python3 run.sh", "node run.sh", "zsh run.sh"]
+    # Bash, but it does not read the file as it is read here.
+    + ["bash -P run.sh", "bash -O extglob run.sh", "bash --posix run.sh"],
+)
 async def test_a_file_that_is_no_code_for_a_shell_is_not_read_on(command):
     box = _Box({f"{_HOME}/run.sh": b"./lib.sh\n", f"{_HOME}/lib.sh": b"date\n"})
     read = await read_run_files(command, box.read)

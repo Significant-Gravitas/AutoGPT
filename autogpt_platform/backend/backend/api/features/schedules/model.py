@@ -5,11 +5,12 @@ import pydantic
 
 from backend.data.model import CredentialsMetaInput
 from backend.data.schedule import ScheduleName
+from backend.util.models import GraphVersion
 from backend.util.timezone_utils import MAX_TIMEZONE_LENGTH
 
 
 class ScheduleCreationRequest(pydantic.BaseModel):
-    graph_version: Optional[int] = None
+    graph_version: Optional[GraphVersion] = None
     name: ScheduleName
     cron: str
     inputs: dict[str, Any]

@@ -272,7 +272,8 @@ def _refuse_unshareable(session: ChatSessionInfo) -> None:
     # own messages, so nobody joins it or gets a copy, as no link shares it.
     if session.archived_at is not None or is_onboarding_interview(session):
         raise HTTPException(status_code=404, detail="Chat not found")
-    if session.expert_id is not None:
+    # The mark too: it stays on a chat whose expert is gone.
+    if session.expert_id is not None or session.metadata.team_expert:
         raise HTTPException(
             status_code=422,
             detail="Chats with an expert can't have other people in them yet.",

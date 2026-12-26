@@ -19,15 +19,26 @@ from backend.copilot import stream_registry
 from backend.copilot.baseline import service as baseline
 from backend.copilot.markers import is_stopped_marker
 from backend.copilot.model import ChatMessage, ChatSession
-from backend.copilot.response_model import StreamBaseResponse, StreamTextDelta
+from backend.copilot.response_model import (
+    StreamBaseResponse,
+    StreamTextDelta,
+    StreamToolOutputAvailable,
+)
 from backend.copilot.session_cleanup import INTERRUPTED_TOOL_RESULT
+from backend.copilot.tools.delegated_answer import answer_in
+from backend.copilot.tools.expert_delegation import DELEGATED_TASK_KEY
+from backend.copilot.tools.models import (
+    ApprovalRequiredResponse,
+    ClarificationNeededResponse,
+)
+from backend.copilot.turn_ending import has_no_answer, how_it_ended
 from backend.util.testing import cancel_left_running
 
 from .executor_turns import BaselineTurnsViaExecutor, Executor
 from .invoice import Route
 from .ledger import PlatformLedger
 from .provider import FakeProvider
-from .replies import GREETING
+from .replies import AFTER_TOOL, GREETING, TOOL_MARKER
 from .scenarios import SCENARIOS
 from .stop_mid_reply_test import _paying_user
 from .thread_billing_test import _config, _session
@@ -35,6 +46,12 @@ from .wire import TOOL_NAME
 
 StoppedAt = Literal["before any text", "in its text", "in a tool", "between two words"]
 _TEXT = "Looking at your calendar"
+_WAITS = {
+    "an approval": ApprovalRequiredResponse(
+        message="Held.", tool_name="send_email", reason="It asks.", review_id="r1"
+    ),
+    "an answer": ClarificationNeededResponse(message="Which week?", questions=[]),
+}
 
 paying_user = _paying_user
 
@@ -57,6 +74,8 @@ async def test_a_stopped_reply_keeps_its_text_and_says_it_was_stopped(
     calls = [call["id"] for row in reply for call in row.tool_calls or []]
     assert calls == (["call-1"] if stopped_at == "in a tool" else [])
     assert [row.role for row in reply] == (["assistant"] if chat.shown else [])
+    # Also without the marker, which can't follow once the next turn began.
+    assert not reply or has_no_answer(how_it_ended(reply))
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -106,6 +125,86 @@ async def test_a_reply_that_finished_is_not_marked(
         await ledger.settle()
 
     assert [row.content for row in chat.session.messages] == ["hello", GREETING]
+    assert not has_no_answer(how_it_ended(chat.session.messages))
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_what_was_written_before_a_failure_is_no_answer(
+    ledger: PlatformLedger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever the order in which the error and the text are saved."""
+    async with _DroppingProvider() as provider:
+        chat = _Chat(provider, monkeypatch)
+        await chat.send("plan my week")
+        await ledger.settle()
+
+    _asked, *reply = chat.session.messages
+    assert _TEXT in "".join(row.content or "" for row in reply)
+    assert has_no_answer(how_it_ended(reply))
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("failed", [True, False])
+@pytest.mark.parametrize("waits_for", list(_WAITS))
+async def test_a_card_is_the_end_of_a_task_only_when_its_turn_ended_there(
+    waits_for: str,
+    failed: bool,
+    ledger: PlatformLedger,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The provider hangs up after the tool gave its card, or goes on. The task is read
+    from the rows in the order the engine left them in."""
+    async with (
+        _DroppingProvider(after_the_tool=True) if failed else FakeProvider()
+    ) as provider:
+        chat = _Chat(provider, monkeypatch)
+
+        async def card(*, tool_call_id: str, **_: Any) -> StreamToolOutputAvailable:
+            return StreamToolOutputAvailable(
+                toolCallId=tool_call_id,
+                toolName=TOOL_NAME,
+                output=_WAITS[waits_for].model_dump_json(),
+            )
+
+        monkeypatch.setattr(baseline, "execute_tool", card)
+        await chat.send(f"plan my week {TOOL_MARKER}")
+        await ledger.settle()
+
+    task, *reply = chat.session.messages
+    task.metadata = {"from_session_id": "delegator", DELEGATED_TASK_KEY: "t-1"}
+    # The error is saved first, and the rows of the round after it.
+    assert [row.role for row in reply] == (
+        ["assistant", "assistant", "tool"]
+        if failed
+        else ["assistant", "tool", "assistant"]
+    )
+    for name in (None, "t-1"):
+        told = answer_in(chat.session, "delegator", "Bea", name)
+        assert (told.outcome, told.result.response_text) == (
+            ("failed", "") if failed else ("completed", AFTER_TOOL)
+        )
+
+
+class _DroppingProvider(FakeProvider):
+    """Hangs up in the middle of its answer, or *after_the_tool* it called gave its
+    result."""
+
+    def __init__(self, *, after_the_tool: bool = False) -> None:
+        super().__init__()
+        self._after_the_tool = after_the_tool
+        self._asked = 0
+
+    async def _chat(self, request: web.Request, route: Route) -> web.StreamResponse:
+        self._asked += 1
+        if self._after_the_tool and self._asked == 1:
+            return await super()._chat(request, route)
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        if not self._after_the_tool:
+            await response.write(_chunk({"content": _TEXT}))
+        assert request.transport is not None
+        request.transport.close()
+        return response
 
 
 class _HangingProvider(FakeProvider):

@@ -441,6 +441,8 @@ def test_a_line_joined_by_a_backslash_hides_nothing(command):
         "export npm_config_prefix=/srv/other; npm test",
         "cd app && export A=1 NPM_config_workspace=b && npm run build",
         "npm_config_script_shell=./x.sh bash -c 'npm test'",
+        "npm_config_workspace=a xargs -n1 npm test --",
+        "npm_config_workspace=a find . -name '*.x' -exec npm test \\;",
         "HOME=/srv; cd; npm test",
     ],
 )
