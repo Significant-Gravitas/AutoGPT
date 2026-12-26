@@ -28,6 +28,7 @@ class TodoistOAuthHandler(BaseOAuthHandler):
 
     AUTHORIZE_URL = "https://todoist.com/oauth/authorize"
     TOKEN_URL = "https://todoist.com/oauth/access_token"
+    USER_URL = "https://api.todoist.com/api/v1/user"
 
     def __init__(self, client_id: str, client_secret: str, redirect_uri: str):
         self.client_id = client_id
@@ -60,13 +61,11 @@ class TodoistOAuthHandler(BaseOAuthHandler):
         response = await Requests().post(self.TOKEN_URL, data=data)
         tokens = response.json()
 
-        response = await Requests().post(
-            "https://api.todoist.com/sync/v9/sync",
+        response = await Requests().get(
+            self.USER_URL,
             headers={"Authorization": f"Bearer {tokens['access_token']}"},
-            data={"sync_token": "*", "resource_types": '["user"]'},
         )
-        user_info = response.json()
-        user_email = user_info["user"].get("email")
+        user_email = response.json().get("email")
 
         return OAuth2Credentials(
             provider=self.PROVIDER_NAME,

@@ -74,7 +74,8 @@ async def test_todoist_stores_granted_scopes_and_falls_back_when_absent():
     async def exchange(token_response: dict) -> OAuth2Credentials:
         with mock_requests(
             "backend.integrations.oauth.todoist",
-            post=[token_response, {"user": {"email": "alice@example.com"}}],
+            post=[token_response],
+            get=[{"email": "alice@example.com"}],
         ):
             return await TodoistOAuthHandler(*CLIENT).exchange_code_for_tokens(
                 "code", ["data:read", "data:delete"], None
