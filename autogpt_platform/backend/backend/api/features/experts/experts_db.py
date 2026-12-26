@@ -52,6 +52,7 @@ from backend.api.features.experts.errors import (
     ExpertPodLimitReachedError,
     ExpertPodNameTakenError,
     ExpertPodNotFoundError,
+    ExpertScheduleCleanupError,
     ExpertTemplateNotFoundError,
     RaisedExpertLifetimeLimitExceededError,
 )
@@ -2846,6 +2847,15 @@ async def _install_marketplace_workflow(
     return _to_workflow_ref(row)
 
 
+# Scheduler time allowed for removing a workflow: the sweep of its remaining
+# schedules (one listing plus a pause per schedule), and two attempts to
+# delete its install-time schedule. Each RPC can wait up to 300 seconds.
+_REMOVAL_SWEEP_BUDGET = timedelta(seconds=300)
+_REMOVAL_DELETE_BUDGET = timedelta(seconds=600)
+# Database work after the scheduler deadline: the webhook update and unlink.
+_REMOVAL_DB_MARGIN = timedelta(seconds=30)
+
+
 async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> list[str]:
     """Detach a workflow from a hired expert and stop its triggers.
 
@@ -2877,10 +2887,20 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
         # Lock the installation before listing its schedules. A resume or
         # create holds a shared lock through the job write, even if the Redis
         # lease expires. It either precedes this sweep or sees the unlink.
-        # Allow a scheduler RPC for the sweep, two deletion attempts and
-        # database work. A timeout rolls back the unlink for a safe retry.
-        timeout = timedelta(seconds=930 if row.scheduleId else 330)
+        # The scheduler work (the listing, one pause per matching schedule
+        # in sequence, then up to two deletion attempts for the install-time
+        # schedule) shares one deadline. The transaction outlives it by a
+        # margin for the database work, so the sweep stops with a retryable
+        # error instead of the transaction expiring mid-sweep. Either way the
+        # unlink rolls back and removal can be retried.
+        scheduler_budget = _REMOVAL_SWEEP_BUDGET + (
+            _REMOVAL_DELETE_BUDGET if row.scheduleId else timedelta()
+        )
+        timeout = scheduler_budget + _REMOVAL_DB_MARGIN
         async with transaction(timeout=timeout) as tx:
+            deadline = asyncio.get_running_loop().time() + (
+                scheduler_budget.total_seconds()
+            )
             current = await query_raw_with_schema(
                 'SELECT id FROM {schema_prefix}"ExpertWorkflow" '
                 'WHERE id = $1 AND "expertId" = $2 '
@@ -2894,13 +2914,20 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
                 raise ConflictError("Workflow changed during removal. Please retry.")
             stopped: list[str] = []
             if row.LibraryAgent is not None:
-                stopped = await scheduling.suspend_workflow_triggers(
-                    user_id,
-                    expert_id,
-                    row.LibraryAgent.agentGraphId,
-                    except_schedule_id=row.scheduleId,
-                    lock=lock,
-                )
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        stopped = await scheduling.suspend_workflow_triggers(
+                            user_id,
+                            expert_id,
+                            row.LibraryAgent.agentGraphId,
+                            except_schedule_id=row.scheduleId,
+                            lock=lock,
+                        )
+                except TimeoutError as exc:
+                    raise ExpertScheduleCleanupError(
+                        "Some schedules may already be paused. "
+                        "Retry removal to stop all triggers."
+                    ) from exc
             if not await lock.refresh():
                 raise ConflictError("Workflow removal lost its lock. Please retry.")
             # Commit webhook changes and the unlink together. A failed
@@ -2917,9 +2944,15 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
                 )
                 stopped[:0] = [preset["name"] for preset in disabled]
             if row.scheduleId:
-                await scheduling.delete_workflow_schedule(
-                    row.scheduleId, user_id, expert_id
-                )
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        await scheduling.delete_workflow_schedule(
+                            row.scheduleId, user_id, expert_id
+                        )
+                except TimeoutError as exc:
+                    raise ExpertScheduleCleanupError(
+                        f"Could not delete workflow schedule #{row.scheduleId}"
+                    ) from exc
             await tx.expertworkflow.delete(where={"id": row.id})
     return stopped
 

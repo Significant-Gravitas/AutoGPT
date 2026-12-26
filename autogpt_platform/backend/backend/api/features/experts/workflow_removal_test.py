@@ -1,4 +1,6 @@
+import asyncio
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -330,3 +332,53 @@ async def test_failed_cadence_deletion_rolls_back_webhook_change(trigger_lock, m
     with pytest.raises(ExpertScheduleCleanupError):
         await experts_db.remove_workflow("owner", "expert", "workflow-1")
     assert active
+
+
+@pytest.mark.asyncio
+async def test_slow_sweep_stops_at_its_deadline_and_keeps_the_installation(
+    trigger_lock, mocker
+):
+    """One listing plus a pause per schedule run in sequence, so the sweep as a
+    whole is bounded, not each RPC. A sweep that outruns its deadline stops
+    with a retryable error before the unlink, while the transaction (which
+    outlives the deadline by the database margin) is still open."""
+    mocker.patch.object(experts_db, "_REMOVAL_SWEEP_BUDGET", timedelta(seconds=0.2))
+    mocker.patch.object(experts_db, "_REMOVAL_DB_MARGIN", timedelta(seconds=30))
+    mocker.patch.object(
+        prisma.models.Expert,
+        "prisma",
+        return_value=SimpleNamespace(find_first=AsyncMock(return_value=object())),
+    )
+    workflow_client = SimpleNamespace(
+        find_first=AsyncMock(
+            return_value=SimpleNamespace(
+                id="workflow-1",
+                scheduleId=None,
+                LibraryAgent=SimpleNamespace(agentGraphId="graph"),
+            )
+        ),
+        delete=AsyncMock(),
+    )
+    mocker.patch.object(
+        prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
+    )
+    schedules = [
+        SimpleNamespace(id=f"s{i}", graph_id="graph", name=f"s{i}", cron=None)
+        for i in range(3)
+    ]
+    mocker.patch.object(
+        scheduling, "_get_expert_schedules", AsyncMock(return_value=schedules)
+    )
+
+    async def slow_pause(schedule_id, *, user_id):
+        await asyncio.sleep(0.15)
+
+    scheduler = SimpleNamespace(pause_schedule=AsyncMock(side_effect=slow_pause))
+    mocker.patch.object(scheduling, "get_scheduler_client", return_value=scheduler)
+
+    with pytest.raises(ExpertScheduleCleanupError, match="Retry removal"):
+        await experts_db.remove_workflow("owner", "expert", "workflow-1")
+
+    assert trigger_lock.return_value.timeout == timedelta(seconds=30.2)
+    assert 0 < scheduler.pause_schedule.await_count < len(schedules)
+    workflow_client.delete.assert_not_awaited()
