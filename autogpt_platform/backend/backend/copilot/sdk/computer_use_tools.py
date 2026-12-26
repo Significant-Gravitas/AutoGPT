@@ -161,8 +161,16 @@ async def computer_use_subject(args: dict[str, Any]) -> Subject | None:
         return None
     computer = await computer_of(use.shim, use.guard, use.session)
     subject = computer_subject(call.tool, call.arguments, spec, computer)
-    own = None if subject.key == use_key(computer.place) else subject.key
-    await note_what_is_asked(use.user_id, use.session, args, own)
+    if not await note_what_is_asked(
+        use.user_id, use.session, args, computer.place, subject.key
+    ):
+        await answer_unasked(
+            err(
+                "APPROVAL_REQUIRED",
+                could_not_be_checked(call.tool),
+                {"tool": call.tool},
+            )
+        )
     return subject
 
 
@@ -172,7 +180,7 @@ async def _unapproved(
     """The MCP error for a call that nothing approved as what it is now, by the
     computer's tool list as it reads now; None for one that may run."""
     use = call.use
-    place = place_of(use.guard, use.session)
+    place = place_of(use.guard.machine_id, use.session)
     key = subject_key(call.tool, used, place)
     details = {"tool": call.tool, "arguments": used}
     if not use.on_a_card:

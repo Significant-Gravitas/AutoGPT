@@ -10,7 +10,10 @@ from autogpt_libs import auth
 from fastapi import APIRouter, Depends, HTTPException, Security, status
 from pydantic import ValidationError
 
-from backend.api.features.local_executor.consent import set_computer_use_consent
+from backend.api.features.local_executor.consent import (
+    ComputerUseStands,
+    set_computer_use_consent,
+)
 from backend.api.features.local_executor.gating import (
     is_computer_use_enabled,
     is_local_executor_enabled,
@@ -43,7 +46,12 @@ from backend.copilot.model import (
     ChatSessionInfo,
     get_chat_session_metadata,
 )
-from backend.copilot.sdk.computer_use_asking import how_it_asks
+from backend.copilot.sdk.computer_use_asking import (
+    Asking,
+    how_it_asks,
+    how_it_stands,
+    stop_allowing,
+)
 from backend.copilot.sdk.computer_use_policy import computer_use_scope
 from backend.copilot.sdk.recording_tools import (
     RecordingStateUnavailable,
@@ -185,22 +193,22 @@ async def get_session_executor(
     # Outside the computer-use rollout the machine shows no computer use, so
     # the consent dialog never opens.
     computer = hello if await is_computer_use_enabled(user_id) else None
-    asking = await how_it_asks(
-        user_id,
-        # The gate reads the chat's metadata, never its messages.
-        ChatSession(**session.model_dump(), messages=[]),
-        computer_use_scope(computer) if computer is not None else None,
-    )
+    scope = computer_use_scope(computer) if computer is not None else None
+    chat = _as_the_gate_reads_it(session)
+    asking = await how_it_asks(user_id, chat, scope)
+    stands = await _how_it_stands(user_id, chat, asking, offered=scope is not None)
     if hello is None:
         return ExecutorStatus(
             kind="none",
             computer_use_consent=asking.consent,
             computer_use_asks_on_a_card=asking.on_a_card,
+            computer_use_stands=stands,
         )
     return ExecutorStatus(
         kind="shim",
         computer_use_consent=asking.consent,
         computer_use_asks_on_a_card=asking.on_a_card,
+        computer_use_stands=stands,
         platform=hello.platform or None,
         arch=hello.arch or None,
         allowed_root=hello.allowed_root or None,
@@ -261,6 +269,36 @@ async def set_session_computer_use_consent(
         tools=_grantable_computer_use_tools(hello),
     )
     return ComputerUseConsentResponse(computer_use_consent=consent)
+
+
+@router.delete(
+    "/api/copilot/sessions/{session_id}/executor/consent",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["copilot"],
+)
+async def stop_allowing_computer_use(
+    session_id: SessionID,
+    user_id: Annotated[str, Security(auth.get_user_id)],
+) -> None:
+    """Take back what the caller allowed on this chat's computer, so that Otto asks
+    again. Open whatever the rollout or the computer says: a yes can always be taken
+    back."""
+    session = await _require_owned_session(session_id, user_id)
+    if session.metadata.execution_target.kind != "local":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This chat doesn't run on a computer of yours.",
+        )
+    try:
+        await stop_allowing(user_id, _as_the_gate_reads_it(session))
+    except Exception as exc:
+        logger.exception(
+            "Could not take back computer use in session %s", session_id[:12]
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not stop it just now. Try again.",
+        ) from exc
 
 
 @router.post(
@@ -358,6 +396,28 @@ async def review_session_recording(
     register_recording_reviewed(shim, recording_id, applied)
     await _release_reviewed_local_shim(session_id, user_id, shim)
     return applied
+
+
+def _as_the_gate_reads_it(session: ChatSessionInfo) -> ChatSession:
+    """The gate reads a chat's metadata, never its messages."""
+    return ChatSession(**session.model_dump(), messages=[])
+
+
+async def _how_it_stands(
+    user_id: str, chat: ChatSession, asking: Asking, *, offered: bool
+) -> ComputerUseStands | None:
+    """None where it can't be read: the rest of the status is still worth having."""
+    if chat.metadata.execution_target.kind != "local":
+        return None
+    try:
+        return await how_it_stands(user_id, chat, asking, offered=offered)
+    except Exception:
+        logger.warning(
+            "Could not read what is allowed in session %s",
+            chat.session_id[:12],
+            exc_info=True,
+        )
+        return None
 
 
 async def _require_owned_session(session_id: str, user_id: str) -> ChatSessionInfo:

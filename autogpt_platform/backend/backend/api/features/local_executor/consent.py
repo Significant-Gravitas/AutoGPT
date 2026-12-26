@@ -10,11 +10,28 @@ import logging
 from collections.abc import Iterable
 from typing import Literal
 
+from pydantic import BaseModel, ConfigDict
+
 from backend.data.redis_client import get_redis_async
 
 logger = logging.getLogger(__name__)
 
 ComputerUseConsent = Literal["pending", "approved", "denied"]
+
+
+class ComputerUseStands(BaseModel):
+    """How computer use goes in a chat now, by what the user answered."""
+
+    model_config = ConfigDict(frozen=True)
+
+    # "asks": Otto asks first. "allowed": it runs without asking. "judged": the
+    # approval system's supervisor decides whether to ask. "unsupervised": the chat's
+    # mode asks nothing. "refused": the user said no in Local PC's own pop-up.
+    how: Literal["asks", "allowed", "judged", "unsupervised", "refused"]
+    # How far the yes reaches that "Stop allowing" takes back: this chat, every chat
+    # with this expert (or with Otto), or every Expert. None where there is none.
+    reach: Literal["chat", "expert", "team"] | None = None
+
 
 _CONSENT_KEY_PREFIX = "copilot:local-executor:computer-use-consent:"
 _CONSENT_TTL_SECONDS = 60 * 60 * 24 * 30

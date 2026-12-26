@@ -233,6 +233,8 @@ class Scene:
         # What ``copilot-auto-mode`` is served as: true, "enforce", "shadow" or off.
         self.approvals: bool | str = True
         self.computer = connected()
+        # Whether the computer is on, and AutoGPT running there.
+        self.online = True
         # The organizations, by id: a team's by its name, their own by None.
         self.organizations: dict[str, str | None] = {ACME: "Acme", OWN: None}
         # A supervisor that would let anything run: only the person's word may
@@ -251,6 +253,7 @@ class Scene:
         mode: AutopilotMode = "auto",
         *,
         id: str = "session-1",
+        expert: str | None = None,
         organization: str | None = OWN,
         folders: int = 1,
         source_platform: str | None = None,
@@ -259,6 +262,7 @@ class Scene:
         chat = ChatSession(
             session_id=id,
             user_id=USER,
+            expert_id=expert,
             usage=[],
             started_at=datetime.now(UTC),
             updated_at=datetime.now(UTC),
@@ -336,6 +340,16 @@ class Scene:
         """What the web page reads every few seconds."""
         return await routes.get_session_executor(chat.session_id, USER)
 
+    async def stands(self, chat: ChatSession) -> tuple[str, str | None] | None:
+        """What the page says of computer use in the chat: how it goes, and how
+        far the yes reaches that "Stop allowing" takes back."""
+        stands = (await self.status(chat)).computer_use_stands
+        return (stands.how, stands.reach) if stands else None
+
+    async def stop_allowing(self, chat: ChatSession) -> None:
+        """Press the page's "Stop allowing"."""
+        await routes.stop_allowing_computer_use(chat.session_id, USER)
+
     async def popup_opens(self, chat: ChatSession) -> bool:
         """The page's own rule (``LocalPCComputerUseConsent.tsx``), as it was
         before cards asked as well: a tab open since then has it."""
@@ -403,8 +417,8 @@ class Scene:
     async def _team(self, organization_id: str) -> str | None:
         return self.organizations[organization_id]
 
-    async def _hello(self, *_: Any) -> ShimHello:
-        return hello_of(self.computer)
+    async def _hello(self, *_: Any) -> ShimHello | None:
+        return hello_of(self.computer) if self.online else None
 
 
 def held_for_a_card(result: dict[str, Any]) -> bool:

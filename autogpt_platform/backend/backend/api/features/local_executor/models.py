@@ -5,7 +5,10 @@ from typing import Annotated, Literal
 from fastapi import Path
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from backend.api.features.local_executor.consent import ComputerUseConsent
+from backend.api.features.local_executor.consent import (
+    ComputerUseConsent,
+    ComputerUseStands,
+)
 from backend.copilot.tools.recording_models import RecordingSummary, WorkflowRecording
 
 SessionID = Annotated[
@@ -86,6 +89,9 @@ class ExecutorStatus(BaseModel):
     # Otto asks for computer use on the approval system's card in this chat, so
     # ``computer_use_consent`` is nobody's answer.
     computer_use_asks_on_a_card: bool = False
+    # What the chat's page says of computer use. None where there is nothing to
+    # say: the computer isn't connected or offers none, and no yes is on record.
+    computer_use_stands: ComputerUseStands | None = None
     platform: str | None = None
     arch: str | None = None
     allowed_root: str | None = None

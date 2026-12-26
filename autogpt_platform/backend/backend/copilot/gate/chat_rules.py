@@ -13,7 +13,7 @@ accounts and spending.
 
 import logging
 from datetime import UTC, date, datetime, timedelta
-from typing import Literal, Mapping, get_args
+from typing import Collection, Literal, Mapping, get_args
 
 from prisma.enums import ReviewStatus
 from pydantic import BaseModel, ConfigDict
@@ -28,6 +28,8 @@ logger = logging.getLogger(__name__)
 ChatRule = Literal["allow", "judge", "ask"]
 _RULES: dict[str, ChatRule] = {rule: rule for rule in get_args(ChatRule)}
 Scope = Literal["chat", "expert", "team"]
+# From the narrowest to the widest.
+_SCOPES: tuple[Scope, ...] = get_args(Scope)
 _WIDER: tuple[Literal["expert", "team"], ...] = ("expert", "team")
 
 # Outlives any chat anyone is still in; dead chats expire out of Redis.
@@ -122,6 +124,62 @@ async def take_back_allow(
     )
     if hit is not None and hit.rule in ("allow", "unreadable"):
         await set_rule(session_id, user_id, rule_key, "judge")
+
+
+async def yes_reaches(
+    session_id: str,
+    rule_keys: Collection[str],
+    user_id: str,
+    expert_id: str | None,
+    *,
+    this_chat_only: bool = False,
+) -> Scope | None:
+    """How far the user's yes on any of these subjects reaches from this chat: the
+    widest scope one is on record at, None where every one of them asks. Raises where
+    that can't be read."""
+    up_to: Scope = "chat" if this_chat_only else "team"
+    yeses = await _yeses(session_id, rule_keys, user_id, expert_id, up_to)
+    return max(yeses.values(), key=_SCOPES.index, default=None)
+
+
+async def take_back(
+    session_id: str,
+    rule_keys: Collection[str],
+    user_id: str,
+    expert_id: str | None,
+    *,
+    up_to: Scope,
+) -> None:
+    """Take back the user's yes on these subjects, in this chat and at the wider scopes
+    *up_to* that one: a call then asks as if they had never answered. They declined
+    nothing (`set_ask`), so no ``ask`` is left, and one on record stays. Raises where it
+    can't be done, as they are told that it was."""
+    redis = await get_redis_async()
+    for key in await _yeses(session_id, rule_keys, user_id, expert_id, up_to):
+        await redis.delete(key)
+
+
+async def _yeses(
+    session_id: str,
+    rule_keys: Collection[str],
+    user_id: str,
+    expert_id: str | None,
+    up_to: Scope,
+) -> dict[str, Scope]:
+    """The rules that let one of these subjects go by, on the user's word or on the
+    supervisor's, by their key."""
+    asked: dict[str, Scope] = {}
+    for rule_key in rule_keys:
+        asked[_key(session_id, user_id, rule_key)] = "chat"
+        for scope in _WIDER[: _SCOPES.index(up_to)]:
+            asked[_scoped_key(scope, user_id, expert_id, rule_key)] = scope
+    redis = await get_redis_async()
+    stored = await redis.mget_nonatomic(list(asked))
+    return {
+        key: scope
+        for (key, scope), raw in zip(asked.items(), stored)
+        if raw is not None and _text(raw).partition(" ")[0] in ("allow", "judge")
+    }
 
 
 async def set_rule(

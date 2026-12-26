@@ -48,8 +48,10 @@ from backend.copilot.sdk.computer_use_approval import use_key, use_subject
 from backend.copilot.sdk.computer_use_asking import (
     answer_unasked,
     computer_of,
+    could_not_be_checked,
     how_it_asks,
     not_what_was_approved,
+    note_what_may_be_allowed,
     place_of,
 )
 from backend.copilot.sdk.computer_use_policy import guard_scope
@@ -373,6 +375,7 @@ class _Replay(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    user_id: str
     guard: ShimConnectionGuard
     session: ChatSession
     on_a_card: bool
@@ -389,7 +392,12 @@ async def _require_computer_use_consent(shim: LocalPCShim) -> _Replay | dict[str
         if user_id and session is not None and scope is not None
         else None
     )
-    if session is None or asking is None or asking.consent != "approved":
+    if (
+        not user_id
+        or session is None
+        or asking is None
+        or asking.consent != "approved"
+    ):
         return _err(
             "COMPUTER_USE_CONSENT_REQUIRED",
             "Computer control is not approved for this chat session. Stop and "
@@ -401,7 +409,9 @@ async def _require_computer_use_consent(shim: LocalPCShim) -> _Replay | dict[str
             "The Local PC executor reconnected while computer access was being "
             "checked. Retry after the current machine and capabilities are reviewed.",
         )
-    return _Replay(guard=guard, session=session, on_a_card=asking.on_a_card)
+    return _Replay(
+        user_id=user_id, guard=guard, session=session, on_a_card=asking.on_a_card
+    )
 
 
 async def _require_replay_input(shim: LocalPCShim) -> _Replay | dict[str, Any]:
@@ -620,7 +630,7 @@ async def _h_dry_run_skill(args: dict[str, Any]) -> dict[str, Any]:
         return run
     replay = run.replay
     if replay.on_a_card and not approved_for(
-        use_key(place_of(replay.guard, replay.session))
+        use_key(place_of(replay.guard.machine_id, replay.session))
     ):
         return _err("APPROVAL_REQUIRED", not_what_was_approved(_DRY_RUN_TOOL))
     if len(run.rows) < 2:
@@ -653,8 +663,16 @@ async def dry_run_subject(args: dict[str, Any]) -> Subject | None:
     if isinstance(run, dict):
         await answer_unasked(run)
         return None
-    computer = await computer_of(run.shim, run.replay.guard, run.replay.session)
-    return use_subject(computer)
+    replay = run.replay
+    computer = await computer_of(run.shim, replay.guard, replay.session)
+    subject = use_subject(computer)
+    if not await note_what_may_be_allowed(
+        replay.user_id, replay.session, computer.place, subject.key
+    ):
+        await answer_unasked(
+            _err("APPROVAL_REQUIRED", could_not_be_checked(_DRY_RUN_TOOL))
+        )
+    return subject
 
 
 async def _dry_run_of(args: dict[str, Any]) -> _DryRun | dict[str, Any]:
