@@ -12,7 +12,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { validateSchedule } from "../../../../modals/ScheduleAgentModal/components/ModalScheduleSection/helpers";
 import {
-  buildCron,
+  cronToSave,
   DAY_ITEMS,
   type EditScheduleForm,
   formFromSchedule,
@@ -36,6 +36,8 @@ export function useEditScheduleModal(
   const { toast } = useToast();
   const [isOpen, setIsOpen] = useState(false);
   const [form, setForm] = useState(() => formFromSchedule(schedule));
+  // The form as it opened, so a save sends the timing only when it changed.
+  const [opened, setOpened] = useState(form);
   const [errors, setErrors] = useState<FormErrors>({});
   const scheduleKeys = useEditScheduleKeys({ agent, schedule, isOpen });
 
@@ -47,7 +49,9 @@ export function useEditScheduleModal(
   // reloads from whichever schedule is current each time it opens.
   function handleOpenChange(open: boolean) {
     if (open) {
-      setForm(formFromSchedule(schedule));
+      const loaded = formFromSchedule(schedule);
+      setForm(loaded);
+      setOpened(loaded);
       setErrors({});
       scheduleKeys.start();
     }
@@ -98,11 +102,12 @@ export function useEditScheduleModal(
     if (keysError) errorsNow.keys = keysError;
     setErrors(errorsNow);
     if (Object.keys(errorsNow).length > 0) return;
+    const cron = cronToSave(form, opened);
     updateSchedule({
       scheduleId: schedule.id,
       data: {
         name: form.name,
-        ...(form.canEditTiming ? { cron: buildCron(form) } : {}),
+        ...(cron ? { cron } : {}),
         ...(credentials ? { credentials } : {}),
       },
     });

@@ -50,6 +50,19 @@ export function buildCron(form: EditScheduleForm): string {
   return `${minute} ${hour} * * ${days}`;
 }
 
+// The cron a save sends: none when the timing can't be edited, or when it is
+// unchanged since the form opened. A rename then never rewrites a timing
+// changed elsewhere meanwhile, such as in another tab.
+export function cronToSave(
+  form: EditScheduleForm,
+  opened: EditScheduleForm,
+): string | undefined {
+  if (!form.canEditTiming) return undefined;
+  const cron = buildCron(form);
+  if (opened.canEditTiming && cron === buildCron(opened)) return undefined;
+  return cron;
+}
+
 function parseEditableCron(cron: string) {
   const parts = cron.trim().split(/\s+/);
   if (parts.length !== 5) return undefined;

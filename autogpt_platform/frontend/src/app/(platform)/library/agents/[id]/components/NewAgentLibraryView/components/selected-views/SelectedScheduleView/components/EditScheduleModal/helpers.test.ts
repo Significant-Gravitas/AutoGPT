@@ -1,6 +1,6 @@
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { describe, expect, test } from "vitest";
-import { buildCron, formFromSchedule } from "./helpers";
+import { buildCron, cronToSave, formFromSchedule } from "./helpers";
 
 function formFor(cron: string) {
   return formFromSchedule({
@@ -31,4 +31,23 @@ describe("formFromSchedule", () => {
       expect(formFor(`0 8 * * ${days}`).canEditTiming).toBe(false);
     },
   );
+});
+
+describe("cronToSave", () => {
+  test("an unchanged timing is not sent, so a rename keeps the stored one", () => {
+    const opened = formFor("0 8 * * 1-5");
+    expect(cronToSave({ ...opened, name: "Renamed" }, opened)).toBeUndefined();
+  });
+
+  test("a changed timing is sent", () => {
+    const opened = formFor("0 8 * * 1-5");
+    expect(cronToSave({ ...opened, time: "09:30" }, opened)).toBe(
+      "30 9 * * 1,2,3,4,5",
+    );
+  });
+
+  test("a timing the form can't express is never sent", () => {
+    const opened = formFor("*/45 * * * *");
+    expect(cronToSave(opened, opened)).toBeUndefined();
+  });
 });
