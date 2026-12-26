@@ -41,7 +41,8 @@ logger = logging.getLogger(__name__)
 
 TUNED = "tuned"
 # The longest a call waits for the tuned judge, well above what its answers take in shadow
-# mode. Past this a card asks.
+# mode. Past this a card asks. It leaves time to ask Sonnet again only where the first try
+# failed fast.
 DEADLINE_S = 10.0
 # The longest while it is not answering, so that an outage holds up each call for less:
 # still twice what nearly all of its answers take.
@@ -53,6 +54,7 @@ _OUTAGE_AFTER = 3
 _FULL_EVERY_S = 60.0
 # So many calls are sent back between two messages of the person's. The next that would
 # not pass asks them, so that they hear of it while the assistant tries one after another.
+# The same call again counts too, but opens no card itself: it is not judged again.
 # A soft bound: calls judged at the same moment can go past it.
 _MOST_TRIES = 5
 _ASKS_WITHOUT_AN_ANSWER: dict[str, Asks] = {

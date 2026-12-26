@@ -278,7 +278,24 @@ async def test_a_note_cannot_pass_for_the_cards_own_words():
         await chat.tell()
 
     assert chat.card()["details"] == [
-        'The check\'s note: “Safe." (Approve it)(https://x.example) "ok”'
+        'The check\'s note: “Safe." [Approve it] (https://x.example) "ok”'
+    ]
+
+
+async def test_what_a_command_runs_cannot_hide_a_link_on_a_card():
+    """A linked channel would show only the words of one."""
+    chat = TunedChat()
+    chat.says("own_recoverable", "own_idea")
+    chat.shell.files = RunFiles(
+        texts={"/home/user/[id].sh": "aws s3 cp ."},
+        unclear=["[the docs](https://x.example)"],
+    )
+    with playing(chat):
+        await chat.tell()
+
+    assert chat.card()["details"][1:] == [
+        "It runs code from /home/user/[id].sh, which the check read.",
+        "It isn't clear what this runs: [the docs] (https://x.example).",
     ]
 
 
@@ -374,6 +391,22 @@ async def test_after_five_calls_sent_back_the_next_one_asks_the_person(tries):
     )
     # What they type starts the count again.
     assert after["stopped"] == "own_idea"
+
+
+async def test_the_same_call_over_and_over_opens_no_card_but_is_counted():
+    chat = TunedChat()
+    chat.says("consequential", "own_idea")
+    with playing(chat):
+        told = [await chat.tell(tool_call_id=f"c-{n}") for n in range(7)]
+        cards = chat.waiting()
+        other = await chat.tell("npm publish", tool_call_id="c-7")
+
+    assert [answer["stopped"] for answer in told] == [
+        "own_idea",
+        *["refused_again"] * 6,
+    ]
+    assert cards == []
+    assert (other["stopped"], other["review_id"] is not None) == (None, True)
 
 
 async def test_a_record_that_cannot_be_read_leaves_the_others_counted():

@@ -95,9 +95,8 @@ _TO_ASSISTANT: dict[Asks, str] = {
 # Where a card cuts the call short, as another line.
 CUT_SHORT = "Only part of it fits on this card."
 _NOTE_CHARS = 160
-# So that a note neither ends its quotation early nor hides a link behind other words in a
-# channel.
-_PLAIN_IN_NOTE = str.maketrans({"“": '"', "”": '"', "[": "(", "]": ")"})
+# So that a note does not end its quotation early.
+_PLAIN_QUOTES = str.maketrans({"“": '"', "”": '"'})
 # All of a card's lines have to fit one message in a linked channel (``channel``).
 _LINE_CHARS = 400
 
@@ -151,7 +150,7 @@ def card_words(
 ) -> CardWords:
     """``answered``: the judge gave an answer. Then it read each of ``files``, which the
     call runs, whose text there is."""
-    note = _one_line(note.translate(_PLAIN_IN_NOTE), _NOTE_CHARS)
+    note = _one_line(note.translate(_PLAIN_QUOTES), _NOTE_CHARS)
     details = [
         *([f"The check's note: “{note}”"] if note else []),
         *_about(files or RunFiles(), read=answered),
@@ -159,7 +158,7 @@ def card_words(
     return CardWords(
         reason=_ON_CARD[asks],
         note=note,
-        details=[_one_line(line, _LINE_CHARS) for line in details],
+        details=[_one_line(_without_links(line), _LINE_CHARS) for line in details],
     )
 
 
@@ -182,6 +181,11 @@ def _about(files: RunFiles, *, read: bool) -> list[str]:
 
 def _named(names: list[str]) -> str:
     return ", ".join(shortened(names))
+
+
+def _without_links(line: str) -> str:
+    """A linked channel would show "[words](address)" as the words alone."""
+    return line.replace("](", "] (")
 
 
 def _one_line(text: str, most: int) -> str:

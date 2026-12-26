@@ -56,8 +56,7 @@ class Flag(str, Enum):
     # Which judge decides a call for that gate where it enforces: ``control``, or
     # off, is the gate's own and ``tuned`` the one in ``copilot/gate/arms``. An
     # experiment, read only for a call that a judge decides, and not in every
-    # chat (``copilot/gate/deciding.py``). It goes, with the gate's own judge,
-    # once everyone has ``tuned``.
+    # chat (``copilot/gate/deciding.py``).
     COPILOT_GATE_JUDGE = "copilot-gate-judge"
     # The prompt-injection check on outside reads (``copilot/gate/reads.py``):
     # true or "enforce" holds a flagged read for the user; "shadow" judges every

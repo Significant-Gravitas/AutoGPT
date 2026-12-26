@@ -186,7 +186,9 @@ def _platform_facts(
     ]
     if not facts:
         return ""
-    return fence("PLATFORM FACTS", "\n".join(f"- {fact}" for fact in facts))
+    # A file's name can have a line break in it.
+    lines = [f"- {' '.join(fact.split())}" for fact in facts]
+    return fence("PLATFORM FACTS", "\n".join(lines))
 
 
 def _conversation(lines: list[str], kept: list[str]) -> str:

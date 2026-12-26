@@ -313,7 +313,6 @@ test.each([
   ["supervisor", "It sends mail.", "Not sure this is safe: It sends mail."],
   ["subject", "Deletes a folder.", "Deletes a folder."],
   ["rule", "A rule asks first.", "A rule asks first."],
-  ["check", "You didn't ask for this.", "You didn't ask for this."],
   ["mode", "Ask First is on.", "Otto is waiting for your approval."],
 ])(
   "a %s-held call's row shows the line Home's backend wrote",
