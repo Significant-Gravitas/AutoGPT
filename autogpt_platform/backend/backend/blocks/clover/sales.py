@@ -39,10 +39,8 @@ from ._orders import (
 from ._paging import every
 
 MAX_SUMMARY_DAYS = 366
-# The most Clover returns at once; orders are heavier, since each brings its
-# manual refunds along.
+# The most Clover returns at once.
 _BATCH_SIZE = 1000
-_ORDER_BATCH_SIZE = 200
 MAX_SUMMARY_PAGES = 100
 _TOO_MANY = (
     "These days hold more orders or payments than one summary can add up, so "
@@ -109,7 +107,8 @@ class CloverSalesSummaryBlock(Block):
             "payments, with their tax and tips"
         )
         manual_refunds: str = SchemaField(
-            description="Money given back on these days without refunding a payment"
+            description="Money given back on these days without refunding a payment, "
+            "on orders made on these days"
         )
         net: str = SchemaField(
             description="Gross plus tips, less both kinds of refund, which Clover's "
@@ -198,7 +197,7 @@ async def _manual_refunds(api: CloverAPI, period: Period) -> list[CreditRecord]:
     """Clover lists these only with the orders they were made on."""
     orders = await every(
         partial(list_orders, api, period, "credits"),
-        _ORDER_BATCH_SIZE,
+        _BATCH_SIZE,
         MAX_SUMMARY_PAGES,
         _TOO_MANY,
     )

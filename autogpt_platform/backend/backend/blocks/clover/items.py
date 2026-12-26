@@ -211,7 +211,7 @@ class CloverSetItemStockBlock(Block):
         item = await api.get(ItemRecord, f"/items/{item_id}", [("expand", "itemStock")])
         before = item.item_stock or StockRecord()
         body: dict[str, object] = {"quantity": _plain(stock)}
-        if before.stock_alert_threshold:
+        if before.stock_alert_threshold is not None:
             # Clover does not say that leaving it out keeps it.
             body["stockAlertThreshold"] = _plain(before.stock_alert_threshold)
         after = await api.write(

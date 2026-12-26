@@ -112,7 +112,7 @@ export function normalizeCloverServer(text: string): ServerCheck {
 const OAUTH_SERVER_RULES: Record<string, OAuthServerRule> = {
   clover: {
     label: "Clover address (outside the US and Canada)",
-    placeholder: "www.clover.com",
+    placeholder: "www.eu.clover.com",
     hint: "Leave empty in the US and Canada. Elsewhere, paste the address of your Clover dashboard.",
     check: normalizeCloverServer,
   },

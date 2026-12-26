@@ -17,7 +17,7 @@ Add up a Clover business's sales for a day or a range of days: payments taken, t
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Adds up every payment and refund on the days given, up to a year, in the business's own time zone. Only payments Clover shows as successful count; held or pending ones are in `unfinished_count`. Net is gross plus tips, less refunds: the figure Clover's own reports call Amount Collected. Clover's processing fees aren't in its API, so net does not take them off. If any part can't be read in full, the block stops with an error instead of giving a partial total.
+Adds up every payment and refund on the days given, up to a year, in the business's own time zone. Only payments Clover shows as successful count; held or pending ones are in `unfinished_count`. Net is gross plus tips, less refunds: the figure Clover's own reports call Amount Collected. Clover lists manual refunds only with their orders, so one added to an order from before these days is not in the total. Clover's processing fees aren't in its API, so net does not take them off. If any part can't be read in full, the block stops with an error instead of giving a partial total.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -36,7 +36,7 @@ Adds up every payment and refund on the days given, up to a year, in the busines
 | tax | The part of gross that is tax | str |
 | tips | Tips on those payments | str |
 | refunds | Refunds made on these days, including of earlier payments, with their tax and tips | str |
-| manual_refunds | Money given back on these days without refunding a payment | str |
+| manual_refunds | Money given back on these days without refunding a payment, on orders made on these days | str |
 | net | Gross plus tips, less both kinds of refund, which Clover's reports call Amount Collected; their Net Sales leaves tips out. Clover's processing fees are not taken off | str |
 | payment_count | Payments taken | int |
 | refund_count | Refunds of both kinds | int |

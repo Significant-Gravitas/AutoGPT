@@ -120,14 +120,17 @@ async def test_only_what_runs_low_can_be_asked_for(clover):
     assert clover.filters(ITEMS) == [["lowStock=true"], []]
 
 
-async def test_setting_stock_replaces_the_count_and_keeps_the_warning_level(clover):
-    clover.on(ITEM, item())
-    clover.on(STOCK, {"quantity": 24.0, "stockCount": 24, "stockAlertThreshold": 5})
+@pytest.mark.parametrize("level", [5, 0])
+async def test_setting_stock_replaces_the_count_and_keeps_the_warning_level(
+    clover, level
+):
+    clover.on(ITEM, item(itemStock={"quantity": 18.0, "stockAlertThreshold": level}))
+    clover.on(STOCK, {"quantity": 24.0, "stockAlertThreshold": level})
 
     result = await set_stock(24)
 
     (call,) = clover.sent(STOCK)
-    assert call["json"] == {"quantity": 24, "stockAlertThreshold": 5}
+    assert call["json"] == {"quantity": 24, "stockAlertThreshold": level}
     assert result == {
         "item_id": "ITEM1",
         "item_name": "Ground Coffee",

@@ -163,6 +163,24 @@ async def test_past_the_cap_clovers_own_search_is_used_and_the_doubt_is_told(clo
     assert (result["created"], result["may_be_duplicate"]) == (True, True)
 
 
+@pytest.mark.parametrize(
+    "search", ["emailAddress=sam@example.com", "phoneNumber=5550100100"]
+)
+async def test_past_the_cap_a_customer_clovers_search_finds_is_returned(clover, search):
+    clover.on_list(LIST, *[customer(f"OTHER-{n}") for n in range(5)])
+    clover.on_search(LIST, search, SAM)
+
+    with (
+        patch.object(_customers, "MAX_CHECK_PAGES", 2),
+        patch.object(_customers, "BATCH_SIZE", 2),
+    ):
+        result = await add_sam()
+
+    assert (result["customer_id"], result["created"]) == ("SAM", False)
+    assert result["may_be_duplicate"] is True
+    assert clover.sent(CREATE) == []
+
+
 async def test_a_match_found_among_too_many_may_not_be_the_only_one(clover):
     clover.on_list(LIST, SAM, *[customer(f"OTHER-{n}") for n in range(5)])
 
