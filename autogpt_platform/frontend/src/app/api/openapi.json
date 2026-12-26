@@ -6300,6 +6300,110 @@
         }
       }
     },
+    "/api/chat/sessions/{session_id}/folders": {
+      "post": {
+        "tags": ["v2", "chat", "chat"],
+        "summary": "Add Local Folder",
+        "description": "Add a folder on the chat's computer; the expert can use it from the\nchat's next message.",
+        "operationId": "postV2AddLocalFolder",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Session Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AddLocalFolderRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalFoldersResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": {
+            "description": "Session not found or not a Local PC session"
+          },
+          "409": { "description": "The folder cannot be added" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chat/sessions/{session_id}/folders/{folder_id}": {
+      "delete": {
+        "tags": ["v2", "chat", "chat"],
+        "summary": "Remove Local Folder",
+        "description": "Remove a folder added after the first. A command still running in it\nis stopped; the chat's other folders are untouched.",
+        "operationId": "deleteV2RemoveLocalFolder",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Session Id" }
+          },
+          {
+            "name": "folder_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^f[0-9]{1,3}$",
+              "title": "Folder Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalFoldersResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Session or folder not found" },
+          "409": { "description": "The first folder cannot be removed" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/chat/sessions/{session_id}/messages/pending": {
       "get": {
         "tags": ["v2", "chat", "chat"],
@@ -25217,6 +25321,31 @@
         "title": "ActiveStreamInfo",
         "description": "Information about an active stream for reconnection."
       },
+      "AddLocalFolderRequest": {
+        "properties": {
+          "expected_connection_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Expected Connection Id"
+          },
+          "browse_id": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Browse Id"
+          },
+          "directory_ref": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Directory Ref"
+          }
+        },
+        "type": "object",
+        "required": ["expected_connection_id", "browse_id", "directory_ref"],
+        "title": "AddLocalFolderRequest"
+      },
       "AddOrgCreditsRequest": {
         "properties": {
           "amount": {
@@ -33317,6 +33446,26 @@
         ],
         "title": "ExpertWorkflowRef"
       },
+      "ExtraDirectoryRequest": {
+        "properties": {
+          "browse_id": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Browse Id"
+          },
+          "directory_ref": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Directory Ref"
+          }
+        },
+        "type": "object",
+        "required": ["browse_id", "directory_ref"],
+        "title": "ExtraDirectoryRequest",
+        "description": "A folder picked in its own browse, as the folder picker opens a new\nbrowse each time."
+      },
       "FactListResponse": {
         "properties": {
           "user_id": { "type": "string", "title": "User Id" },
@@ -37339,6 +37488,13 @@
             "maxLength": 256,
             "minLength": 1,
             "title": "Directory Ref"
+          },
+          "extra_directories": {
+            "items": { "$ref": "#/components/schemas/ExtraDirectoryRequest" },
+            "type": "array",
+            "maxItems": 3,
+            "title": "Extra Directories",
+            "description": "More folders to start the chat with. directory_ref stays the chat's first folder."
           }
         },
         "type": "object",
@@ -37386,6 +37542,19 @@
         "type": "object",
         "required": ["client_id", "registered", "outcome"],
         "title": "LocalExecutorRegistration"
+      },
+      "LocalFoldersResponse": {
+        "properties": {
+          "folders": {
+            "items": { "$ref": "#/components/schemas/PublicLocalFolder" },
+            "type": "array",
+            "title": "Folders"
+          }
+        },
+        "type": "object",
+        "required": ["folders"],
+        "title": "LocalFoldersResponse",
+        "description": "Every folder of a Local PC chat, the first one first."
       },
       "LoginResponse": {
         "properties": {
@@ -41782,11 +41951,26 @@
           "kind": { "type": "string", "const": "local", "title": "Kind" },
           "machine_id": { "type": "string", "title": "Machine Id" },
           "allowed_root": { "type": "string", "title": "Allowed Root" },
-          "revision": { "type": "integer", "title": "Revision" }
+          "revision": { "type": "integer", "title": "Revision" },
+          "folders": {
+            "items": { "$ref": "#/components/schemas/PublicLocalFolder" },
+            "type": "array",
+            "title": "Folders"
+          }
         },
         "type": "object",
         "required": ["kind", "machine_id", "allowed_root", "revision"],
         "title": "PublicLocalExecutionTargetMetadata"
+      },
+      "PublicLocalFolder": {
+        "properties": {
+          "folder_id": { "type": "string", "title": "Folder Id" },
+          "allowed_root": { "type": "string", "title": "Allowed Root" }
+        },
+        "type": "object",
+        "required": ["folder_id", "allowed_root"],
+        "title": "PublicLocalFolder",
+        "description": "What a client sees of a folder: never the grant."
       },
       "PushSubscribeRequest": {
         "properties": {
