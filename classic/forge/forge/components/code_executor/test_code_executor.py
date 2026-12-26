@@ -156,8 +156,8 @@ def test_execute_shell_reports_a_failure(
     [
         ("print('1 test failed'); exit(1)", "1 test failed"),
         ("print('Testing'); raise ValueError('Oops')", "Testing.*ValueError: Oops"),
-        ("print('.' * 100_000 + 'F'); exit(1)", r"^\.{9998}F\n$"),
-        ("exit(3)", "Exit code: 3"),
+        ("print('.' * 100_000 + 'F'); exit(1)", r"^\.{9998}F$"),
+        ("exit(3)", "EXIT CODE: 3"),
     ],
 )
 async def test_execute_python_code_reports_why_it_failed(

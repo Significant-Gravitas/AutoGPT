@@ -275,15 +275,18 @@ class CodeExecutorComponent(
                 if result.returncode == 0:
                     return result.stdout
                 else:
-                    # The end of the output usually says what went wrong
-                    output = result.stdout[-10_000:]
+                    output = "\n".join(filter(None, [result.stdout, result.stderr]))
                     raise CodeExecutionError(
-                        "\n".join(filter(None, [output, result.stderr]))
-                        or f"Exit code: {result.returncode}"
+                        self._describe_failure(output, result.returncode)
                     )
 
         logger.debug("App is not running in a Docker container")
         return self._run_python_code_in_docker(file_path, args, timeout, env_vars)
+
+    @staticmethod
+    def _describe_failure(output: str, exit_code: int) -> str:
+        """Say why a script failed. The end of its output usually has the reason."""
+        return output[-10_000:].strip() or f"EXIT CODE: {exit_code}"
 
     @staticmethod
     def _command_name_variants(command_token: str) -> set[str]:
@@ -558,7 +561,11 @@ class CodeExecutorComponent(
                 )
 
                 if exec_result.exit_code != 0:
-                    raise CodeExecutionError(exec_result.output.decode("utf-8"))
+                    raise CodeExecutionError(
+                        self._describe_failure(
+                            exec_result.output.decode("utf-8"), exec_result.exit_code
+                        )
+                    )
 
                 return exec_result.output.decode("utf-8")
 
