@@ -333,7 +333,7 @@ class CapabilityIndex:
                 if (
                     entry.kind == "tool"
                     and allowed_tools is not None
-                    and entry.name not in allowed_tools
+                    and allowed_tools.isdisjoint(entry.answers_to or (entry.name,))
                 ):
                     continue
                 # A skill runs through ``read_skill``; a turn that may not

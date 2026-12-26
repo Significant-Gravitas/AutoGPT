@@ -1,0 +1,214 @@
+"""A routine's own run may switch a routine off, and still starts none.
+
+Switching one off stops work, as pausing its schedule does, which a routine's
+run may do. Refused with the rest of ``schedule_routine``, a routine whose work
+was done could only ask its owner to switch it off. The calls go in through
+``run_capability``, the way the model makes them on either engine.
+"""
+
+import json
+from contextlib import contextmanager
+from functools import partial
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from backend.api.features.experts.models import ExpertRoutine
+from backend.copilot.capabilities.registry import get_registry
+from backend.copilot.context import set_execution_context, set_turn_unattended
+from backend.copilot.model import ChatSession
+from backend.copilot.permissions import (
+    CopilotPermissions,
+    denied_tool_names,
+    routine_disabled_tools,
+)
+from backend.copilot.sdk.tool_adapter import (
+    _make_truncating_wrapper,
+    _text_from_mcp_result,
+    reset_pending_tool_outputs,
+    reset_tool_failure_counters,
+)
+from backend.copilot.tools import execute_tool
+from backend.copilot.tools.describe_capability import DescribeCapabilityTool
+from backend.copilot.tools.models import CapabilityDetailsResponse, ErrorResponse
+from backend.copilot.tools.run_capability import RunCapabilityTool
+
+USER = "user-switch-off"
+SWITCH_OFF = {"routine_id": "routine-1", "enabled": False}
+CREATE = {"title": "More", "prompt": "Look again.", "crons": ["0 9 * * *"]}
+HOW_TO_SWITCH_OFF = "It can still switch one off"
+
+
+def _routine_filter(*also_denied: str, granted: bool = True) -> CopilotPermissions:
+    denied = routine_disabled_tools(granted=granted) | set(also_denied)
+    return CopilotPermissions(tools=sorted(denied))
+
+
+def _routine(enabled: bool) -> ExpertRoutine:
+    return ExpertRoutine(
+        id="routine-1",
+        title="Sell the corn",
+        prompt="Sell a lot a day until it is gone.",
+        crons=["0 13 * * *"],
+        enabled=enabled,
+        grants_credentials=True,
+    )
+
+
+@pytest.fixture
+def experts():
+    db = MagicMock()
+    db.disable_routine = AsyncMock(return_value=_routine(False))
+    db.enable_routine = AsyncMock(return_value=_routine(True))
+    db.create_routine = AsyncMock(return_value=_routine(False))
+    with patch("backend.copilot.tools.routines.experts_db", return_value=db):
+        yield db
+
+
+@contextmanager
+def _scheduled_run(permissions: CopilotPermissions):
+    """A turn the scheduler fired under *permissions*, with what they deny
+    hidden the way both engines hide it."""
+    session = ChatSession.new(USER, dry_run=False)
+    set_execution_context(
+        USER,
+        session,
+        permissions=permissions,
+        hidden_tools=denied_tool_names(permissions),
+    )
+    set_turn_unattended(session, scheduled=True)
+    reset_pending_tool_outputs()
+    reset_tool_failure_counters()
+    try:
+        yield session
+    finally:
+        set_turn_unattended(session, scheduled=False)
+        set_execution_context(None, None)
+
+
+async def _schedule_routine(
+    engine: str, session: ChatSession, given: dict[str, Any]
+) -> dict[str, Any]:
+    call = {"id": "tool:schedule_routine", "input": given}
+    if engine == "sdk":
+        run_capability = _make_truncating_wrapper(
+            AsyncMock(side_effect=AssertionError("resolves to schedule_routine")),
+            "run_capability",
+            required_args=["id"],
+        )
+        return json.loads(_text_from_mcp_result(await run_capability(call)))
+    result = await execute_tool(
+        tool_name="run_capability",
+        parameters=call,
+        user_id=USER,
+        session=session,
+        tool_call_id="call-1",
+        disabled_groups=[],
+        disabled_tools=frozenset(),
+    )
+    return json.loads(result.output)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["sdk", "baseline"])
+@pytest.mark.parametrize("granted", [True, False])
+async def test_a_routine_whose_work_is_done_switches_itself_off(
+    experts, engine, granted
+):
+    with _scheduled_run(_routine_filter(granted=granted)) as session:
+        answer = await _schedule_routine(engine, session, SWITCH_OFF)
+
+    assert answer["type"] == "routine"
+    assert "'Sell the corn' is switched off" in answer["message"]
+    experts.disable_routine.assert_awaited_once_with(
+        USER, None, "routine-1", organization_id=None
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["sdk", "baseline"])
+@pytest.mark.parametrize(
+    "given",
+    [
+        {**CREATE, "enabled": True},
+        # Without a routine_id this makes a new one, only switched off.
+        {**CREATE, "enabled": False},
+        {"routine_id": "routine-1", "enabled": True},
+        {"routine_id": "routine-1", "enabled": True, "grants_credentials": True},
+        # Not the boolean the tool takes, so not read as "off".
+        {"routine_id": "routine-1", "enabled": "false"},
+    ],
+    ids=["new", "new-but-off", "on", "on-with-accounts", "text-for-off"],
+)
+async def test_a_routines_run_still_starts_nothing(experts, engine, given):
+    with _scheduled_run(_routine_filter()) as session:
+        answer = await _schedule_routine(engine, session, given)
+
+    assert answer["error"] == "tool_disabled"
+    assert "can be set up from a chat with the user" in answer["message"]
+    assert HOW_TO_SWITCH_OFF in answer["message"]
+    experts.create_routine.assert_not_awaited()
+    experts.enable_routine.assert_not_awaited()
+    experts.disable_routine.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["sdk", "baseline"])
+async def test_a_run_that_may_not_pause_may_not_switch_off(experts, engine):
+    """Whoever limited the turn that set the routine up kept it from stopping
+    scheduled work, and that holds for this way of stopping it too."""
+    with _scheduled_run(_routine_filter("pause_schedule")) as session:
+        answer = await _schedule_routine(engine, session, SWITCH_OFF)
+
+    assert answer["error"] == "tool_disabled"
+    assert HOW_TO_SWITCH_OFF not in answer["message"]
+    experts.disable_routine.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_filter_with_schedule_routine_alone_still_switches_off(experts):
+    only = CopilotPermissions(tools=["schedule_routine"], tools_exclude=False)
+    with _scheduled_run(only) as session:
+        answer = await _schedule_routine("baseline", session, SWITCH_OFF)
+
+    assert answer["type"] == "routine"
+    experts.disable_routine.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "look_up",
+    [
+        partial(DescribeCapabilityTool()._execute, USER),
+        partial(RunCapabilityTool()._execute, USER, validate_only=True),
+    ],
+    ids=["describe_capability", "validate_only"],
+)
+async def test_a_routines_run_can_look_up_how_to_switch_off(look_up):
+    """The model often reads a tool's description before its first call, and a
+    refusal there would send it back to asking the owner."""
+    with _scheduled_run(_routine_filter()) as session:
+        shown = await look_up(session=session, id="tool:schedule_routine")
+        refused = await look_up(session=session, id="tool:schedule_followup")
+
+    assert isinstance(shown, CapabilityDetailsResponse)
+    assert isinstance(refused, ErrorResponse)
+    assert refused.error == "tool_disabled"
+
+
+@pytest.mark.parametrize(
+    "permissions, listed",
+    [
+        (_routine_filter(), True),
+        (_routine_filter("pause_schedule"), False),
+        (None, True),
+    ],
+    ids=["routine", "routine-that-may-not-pause", "chat"],
+)
+def test_a_search_lists_it_where_it_can_do_something(permissions, listed):
+    found = get_registry().search("switch a routine off", permissions=permissions)
+
+    assert ("schedule_routine" in found.names) is listed
+    if permissions is not None:
+        assert "schedule_followup" not in found.names

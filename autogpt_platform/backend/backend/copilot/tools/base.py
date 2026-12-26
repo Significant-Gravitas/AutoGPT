@@ -482,6 +482,15 @@ class BaseTool:
         """
         return ()
 
+    def answers_to(self, args: dict[str, Any] | None) -> tuple[str, ...]:
+        """The names in a turn's tool filter that let it make a call with
+        *args*, any one of them enough; without *args*, any call at all.
+
+        For a tool whose arguments decide what it does: a call that only does
+        what another tool is for may run wherever that one may.
+        """
+        return (self.name,)
+
     @property
     def resource_access(self) -> ResourceAccess:
         return "execute"
@@ -805,7 +814,7 @@ class BaseTool:
         # A deferred tool arrives here resolved out of a ``run_capability``
         # dispatch, so gating it by name has to happen on the way in or it
         # does not happen at all.
-        if gate_denied(self.name):
+        if gate_denied(*self.answers_to(kwargs)):
             denial = gate_denied_error(self.name, session.session_id)
             mark_tool_failed(denial.failure_reason())
             return StreamToolOutputAvailable(

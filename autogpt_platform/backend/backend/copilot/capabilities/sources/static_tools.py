@@ -118,4 +118,5 @@ def _tool_entry(name: str, tool: "BaseTool", group: str | None) -> CapabilityEnt
         argument_names=list(properties),
         schema_ref=f"tool:{name}",
         eager=name in EAGER_CORE,
+        answers_to=tool.answers_to(None),
     )

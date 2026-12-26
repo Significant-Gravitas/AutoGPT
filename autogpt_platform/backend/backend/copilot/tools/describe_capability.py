@@ -127,9 +127,6 @@ class DescribeCapabilityTool(BaseTool):
         if entry.kind == "expert":
             return describe_expert(entry, session_id)
         if entry.kind == "tool":
-            name = entry.implementations[0].ref
-            if gate_denied(name):
-                return gate_denied_error(name, session_id, describing=True)
             return _describe_tool(entry, session_id, expand)
         if entry.kind == "mcp_server":
             if gate_denied(MCP_GATE):
@@ -223,9 +220,12 @@ def _without_properties(schema: dict[str, Any], names: set[str]) -> dict[str, An
 def _describe_tool(
     entry: CapabilityEntry, session_id: str, expand: bool
 ) -> ToolResponseBase:
-    tool = configured_tool(entry.implementations[0].ref)
+    name = entry.implementations[0].ref
+    tool = configured_tool(name)
     if tool is None:
         return ErrorResponse(message=UNKNOWN_ID_HINT, session_id=session_id)
+    if gate_denied(*tool.answers_to(None)):
+        return gate_denied_error(name, session_id, describing=True)
     parameters = tool.model_parameters
     parameters = parameters if expand else collapse_large_enums(parameters)
     return CapabilityDetailsResponse(
