@@ -691,6 +691,7 @@ async def test_a_value_only_to_be_scrubbed_is_never_swapped_in(caplog):
         await addon_for(flow, source=TwoConnections()).request(flow)
     assert flow.request.headers["authorization"] == "Bearer hsurr:github:a"
     assert audit(caplog) == [("refused", "hsurr:github")]
+    assert '"reason": "no-token"' in caplog.text
 
 
 @pytest.mark.parametrize("chunked", [False, True])

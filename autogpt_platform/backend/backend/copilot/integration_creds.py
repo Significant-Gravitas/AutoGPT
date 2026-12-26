@@ -340,10 +340,10 @@ async def get_provider_token(
 async def stored_tokens(
     user_id: str, provider: str, credential_ids: Collection[str]
 ) -> dict[str, str]:
-    """Credential id to token as last saved, for those of *credential_ids* still
-    stored: also one that is expired, or that can't be refreshed. To recognise a
-    token where it shows up, never to hand it out as one to use
-    (``get_provider_token``).
+    """Credential id to token as last saved, for those of *credential_ids* that the
+    person, or the team's expert at work, still has: also one that is expired, or that
+    can't be refreshed. To recognise a token where it shows up, never to hand it out as
+    one to use (``get_provider_token``).
 
     Raises:
         ProviderTokenUnavailable: they can't be read.
@@ -362,6 +362,8 @@ async def stored_tokens(
             tokens[creds.id] = creds.access_token.get_secret_value()
         elif creds.type == "api_key":
             tokens[creds.id] = creds.api_key.get_secret_value()
+        # Any other type has no token that `get_provider_token` hands out, so none of
+        # it was ever put in. One that gets there needs a branch here too.
     return tokens
 
 

@@ -289,7 +289,8 @@ class RequestSwap:
         if value is None:
             # hsurr:github:8080 keeps its :8080; an unknown entry is not a
             # reason to swap the name alone.
-            self._refuse(name, "unknown-entry")
+            known = entry in credential.scrub_only
+            self._refuse(name, "no-token" if known else "unknown-entry")
         return value
 
     def _refuse(self, name: str, reason: str) -> None:
