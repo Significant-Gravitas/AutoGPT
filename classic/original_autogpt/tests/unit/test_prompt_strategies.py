@@ -266,11 +266,15 @@ async def test_a_reply_can_finish_although_there_is_too_much_output(
     agent.config.send_token_limit = 300
     await agent.file_manager.workspace.write_file("long.txt", "word " * 101)
     read = call("read_file", filename="long.txt")
-    done = call("finish", reason="It has many words")
+    done = call("finish", reason="Many words: " + "word " * 102)
     script_replies(agent, monkeypatch, tool_calls(read, done))
 
-    with pytest.raises(AgentFinished, match="It has many words"):
+    with pytest.raises(AgentFinished, match="Many words"):
         await agent.execute(await agent.propose_action())
+
+    result = agent.event_history[-1].result
+    assert isinstance(result, ActionSuccessResult) and result.calls
+    assert [call_result.status for call_result in result.calls] == ["error", "success"]
 
 
 async def test_only_the_longest_output_is_left_out_if_there_is_too_much(
@@ -667,6 +671,38 @@ async def test_plan_execute_moves_on_for_every_step_that_was_done(
     _, first_step, after_the_plan = (prompt[-1].content for prompt in prompts)
     assert "Current Step: Read the source file" in first_step
     assert "You have executed all steps of your plan" in after_the_plan
+
+
+@pytest.mark.parametrize(
+    "files, current_step",
+    [
+        (["missing.txt", "source.txt"], "Read the first file"),
+        (["source.txt", "missing.txt"], "Read the second file"),
+        (["source.txt", "source.txt"], "Compare them"),
+    ],
+)
+async def test_plan_execute_tells_steps_with_the_same_command_apart(
+    files: list[str],
+    current_step: str,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+) -> None:
+    agent = agent_using("plan_execute", monkeypatch, request)
+    await give_default_permissions(agent, tmp_path)
+    plan = tool_calls(*(call("read_file", filename=name) for name in files))
+    plan.content = """1. Read the first file - Command: read_file
+2. Read the second file - Command: read_file
+3. Compare them - Command: execute_python_code
+
+{"thoughts": {"observations": "", "reasoning": "", "self_criticism": ""}}"""
+    done = tool_calls(call("finish", reason="done"))
+    prompts = script_replies(agent, monkeypatch, plan, done)
+
+    await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    assert f"Current Step: {current_step}" in prompts[-1][-1].content
 
 
 async def test_plan_execute_counts_failures_of_the_step_it_has_moved_on_to(

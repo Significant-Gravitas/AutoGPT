@@ -248,7 +248,7 @@ class ChallengeResult(BaseModel):
         return next(
             (
                 step.tool_args.get("reason", "").strip()
-                for step in reversed(self.steps)
+                for step in self.steps
                 if step.tool_name == "finish" and not step.is_error
             ),
             "",

@@ -535,10 +535,15 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
             else:
                 results.append(ActionSuccessResult(outputs=outcome.message))
 
-        # Leave out the longest outputs if there is too much for the prompt
+        # Leave out the longest outputs if there is too much for the prompt. The reason
+        # to finish is not for the prompt, but for the user.
         sizes = [
-            self.llm_provider.count_tokens(str(result), self.llm.name)
-            for result in results
+            (
+                0
+                if isinstance(outcome, AgentFinished)
+                else self.llm_provider.count_tokens(str(outcome), self.llm.name)
+            )
+            for outcome in outcomes
         ]
         while sum(sizes) > self.send_token_limit // 3:
             longest = sizes.index(max(sizes))

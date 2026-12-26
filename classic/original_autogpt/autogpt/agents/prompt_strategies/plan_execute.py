@@ -779,7 +779,8 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
         for command, command_result in proposal.match_results(result):
             if command_result.status == "error":
                 failures.append((command.name, command_result.reason))
-            else:
+            # If the same command failed before, this call was for a later step
+            elif command.name not in dict(failures):
                 worked.append(command.name)
 
         completed_step = False
