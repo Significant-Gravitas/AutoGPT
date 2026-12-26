@@ -40,9 +40,10 @@ _EC = "backend.copilot.expert_context"
 
 # SHA-256 of _CACHEABLE_SYSTEM_PROMPT. The prompt cache contract requires this
 # constant to stay byte-identical; re-pin it only for a deliberate prompt edit.
-# Last re-pinned for treating <session_context> follow-ups as a snapshot (#18335).
+# Last re-pinned for the seen-capabilities rule allowing query or tool on a
+# listed MCP server (SECRT-4271).
 _PRE_CHANGE_PROMPT_SHA256 = (
-    "f2e23617f32a8e80fcb16e64c8a9ca882d3721a1e4192a5005b08d668a62c8c3"
+    "90b394c7b0ec61728ff8f55b4db59271345bbd5464f527d23fe555721d95222d"
 )
 
 

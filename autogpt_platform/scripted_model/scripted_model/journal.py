@@ -147,6 +147,7 @@ class Journal:
                         "tool": r.tool,
                         "is_error": r.is_error,
                         "content": r.content[:MAX_RESULT_CHARS],
+                        "chars": len(r.content),
                     }
                     for r in conversation.tool_results
                 ],

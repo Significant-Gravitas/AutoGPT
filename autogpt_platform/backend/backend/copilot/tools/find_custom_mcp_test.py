@@ -13,6 +13,7 @@ from backend.copilot.context import set_execution_context
 from backend.copilot.tools._test_data import make_session
 from backend.copilot.tools.describe_capability import DescribeCapabilityTool
 from backend.copilot.tools.find_capability import NEEDS_EXPERT_GRANT, FindCapabilityTool
+from backend.copilot.tools.mcp_discovery import MCPToolLookup
 from backend.copilot.tools.models import (
     CapabilityDetailsResponse,
     CapabilityListResponse,
@@ -295,7 +296,14 @@ async def test_discovered_custom_server_id_can_be_described_and_run(
     capability_id = result.capabilities[0]["id"]
     described = await DescribeCapabilityTool()._execute(USER, session, id=capability_id)
     assert described is discovery
-    run_mcp.assert_awaited_once_with(USER, session, server_url=url)
+    run_mcp.assert_awaited_once_with(
+        USER,
+        session,
+        server_url=url,
+        lookup=MCPToolLookup(
+            capability_id=url, server_name="mcp.custom-payments.example.com"
+        ),
+    )
     validated = await RunCapabilityTool()._execute(
         USER, session, id=capability_id, input={}, validate_only=True
     )

@@ -9,7 +9,8 @@ A seat is occupied by either:
 * a **running trial** -- exactly the rows ``trial_is_active`` calls active, so
   the cap counts the same population the product calls "on trial"; or
 * a **checkout opened recently** -- a card screen someone is standing in
-  front of right now. Without this the cap would be enforced against a count
+  front of right now, or has just come back from with a prepaid card refused
+  and another to try. Without this the cap would be enforced against a count
   that ignores everyone mid-enrolment, and a burst of simultaneous checkouts
   would all be admitted.
 
@@ -42,15 +43,22 @@ _CAPACITY_LOCK = "trial-capacity"
 # Documented in docs/platform/rate-limits.md: update it with any change here.
 TRIAL_FULL = "The trial is full right now. Please check back later."
 
+# Mirrors TrialState.can_start: still at the card screen, or refused a prepaid
+# card there.
+_CAN_START = """(
+    "consumedAt" IS NULL
+    AND ("status" = 'checkout_pending'
+         OR ("status" = 'canceled' AND "rejectionReason" = 'prepaid_card'))
+)"""
+
 # One definition of "holding a seat", so the cap and the holder check can
 # never drift apart. $2 is the reservation window.
-_SEAT_HELD = """
+_SEAT_HELD = f"""
     -- running: mirrors trial_is_active()
     ("status" = 'trialing' AND "cardVerifiedAt" IS NOT NULL
      AND "endsAt" > NOW())
-    -- or standing at a checkout opened within the reservation window
-    OR ("status" = 'checkout_pending' AND "consumedAt" IS NULL
-        AND "updatedAt" > NOW() - $2::interval)
+    -- or enrolling, with a checkout touched within the reservation window
+    OR ({_CAN_START} AND "updatedAt" > NOW() - $2::interval)
 """
 
 # Row filters, both constants -- $1 is always a bound parameter.
@@ -110,7 +118,7 @@ async def renew_trial_seat(offer: TrialOffer, trial_id: str) -> bool:
             return False
         await execute_raw_with_schema(
             'UPDATE {schema_prefix}"SubscriptionTrial" SET "updatedAt" = NOW() '
-            'WHERE "id" = $1 AND "status" = \'checkout_pending\'',
+            f'WHERE "id" = $1 AND {_CAN_START}',
             trial_id,
             client=tx,
         )

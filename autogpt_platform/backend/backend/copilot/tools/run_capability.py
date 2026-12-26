@@ -54,6 +54,7 @@ from .helpers import (
     required_input_keys,
     resolve_block_credentials,
 )
+from .mcp_discovery import RUN_NAME_INDEX_MAX_CHARS, MCPToolLookup
 from .models import (
     CapabilityDetailsResponse,
     ErrorResponse,
@@ -497,4 +498,8 @@ async def _run_mcp(
         tool_name=tool_name,
         tool_arguments=dict(arguments or {}),
         surface_connect_card=connect,
+        lookup=MCPToolLookup(
+            capability_id=entry.id if entry else server_url,
+            name_index_max_chars=RUN_NAME_INDEX_MAX_CHARS,
+        ),
     )

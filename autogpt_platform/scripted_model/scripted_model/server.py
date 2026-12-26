@@ -241,19 +241,16 @@ class Handler(BaseHTTPRequestHandler):
             # No answer at all: the client sees the connection close.
             self.close_connection = True
             return
-        if answer.body is None:
-            data = answer.text.encode()
-            content_type = "text/plain; charset=utf-8"
-        else:
-            data = json.dumps(answer.body).encode()
-            content_type = "application/json"
+        content_type = (
+            "text/plain; charset=utf-8" if answer.body is None else "application/json"
+        )
         self.send_response(answer.status)
         for name, value in answer.headers.items():
             self.send_header(name, value)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Length", str(len(answer.data)))
         self.end_headers()
-        self.wfile.write(data)
+        self.wfile.write(answer.data)
 
     def _serve_stripe(self, headers: dict[str, str]) -> None:
         """The fake Stripe's API, checkout pages and journey controls."""
