@@ -1,6 +1,7 @@
 """Tests for the provider-agnostic inbox header precision classifier."""
 
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -437,6 +438,24 @@ def test_turbotax_mail_and_a_business_s_invoice_are_not_quickbooks_usage():
             user_email="dana@example.com",
         )
         assert [t.slug for t in own.detected_tools] == ["quickbooks"], subject
+
+
+def test_a_quickbooks_subject_with_a_long_run_of_spaces_is_classified_quickly():
+    # A document word followed by spaces and no number used to backtrack
+    # quadratically: 50,000 spaces took about 15 seconds, and classification
+    # runs on the event loop. It now takes milliseconds. The limit is CPU
+    # time, so a CI runner that pauses the process can't fail the test.
+    header = InboxMessageHeader(
+        from_name="QuickBooks",
+        from_email="quickbooks@notification.intuit.com",
+        subject="Invoice" + " " * 50_000 + "paid",
+    )
+
+    started = time.process_time()
+    result = classify_inbox_headers([header], source="google")
+
+    assert time.process_time() - started < 2
+    assert [t.slug for t in result.detected_tools] == ["quickbooks"]
 
 
 def test_every_slug_a_classifier_rule_names_is_in_the_supported_catalog():
