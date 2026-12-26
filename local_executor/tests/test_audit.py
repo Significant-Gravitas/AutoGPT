@@ -642,7 +642,7 @@ def test_get_or_create_audit_key_round_trips_via_keyring(
 
 @pytest.mark.parametrize("stored", ["not-hex!", "", "ab", "ab" * 31])
 def test_get_or_create_audit_key_preserves_corrupt_stored_value(stored: str) -> None:
-    store: dict[tuple[str, str], str] = {("autogpt-local-executor", "audit_key"): stored}
+    store: dict[tuple[str, str], str] = {("AutoGPT", "audit_key"): stored}
 
     def fake_get(svc: str, user: str) -> str | None:
         return store.get((svc, user))
@@ -660,7 +660,7 @@ def test_get_or_create_audit_key_preserves_corrupt_stored_value(stored: str) -> 
         with pytest.raises(RuntimeError, match="audit key"):
             get_or_create_audit_key()
         fallback.assert_not_called()
-    assert store[("autogpt-local-executor", "audit_key")] == stored
+    assert store[("AutoGPT", "audit_key")] == stored
 
 
 @pytest.mark.parametrize("blob", ["not-an-encrypted-key", "ab:cd", "00" * 16 + ":" + "ab" * 31])
@@ -1877,11 +1877,11 @@ def test_a_start_that_finds_no_key_while_another_makes_one_uses_that_one(
             assert looked.wait(timeout=30)
             start.join(timeout=1)
             assert start.is_alive(), f"made a key while another start made one: {outcome}"
-            store[("autogpt-local-executor", "audit_key")] = the_other_starts.hex()
+            store[("AutoGPT", "audit_key")] = the_other_starts.hex()
         start.join(timeout=30)
 
     assert outcome == [the_other_starts]
-    assert store == {("autogpt-local-executor", "audit_key"): the_other_starts.hex()}
+    assert store == {("AutoGPT", "audit_key"): the_other_starts.hex()}
 
 
 def test_a_file_key_is_made_and_read_under_the_same_lock(

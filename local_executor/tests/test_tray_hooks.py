@@ -652,6 +652,11 @@ class _Keychain:
         return self.held.get((service, name))
 
     def _delete(self, service: str, name: str) -> None:
+        if (service, name) not in self.held:
+            # As a keychain answers for an entry it does not hold. A
+            # sign-in is looked for, and deleted, under the name people
+            # read and under the one an earlier version kept it under.
+            raise auth.keyring.errors.PasswordDeleteError(name)
         self.at_delete()
         # Gone before it is said to be: a test that waits for the word and
         # then stores something there would have it taken away again.
@@ -981,6 +986,7 @@ def test_a_keychain_that_cant_be_read_is_still_asked_to_delete(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, no_lock_files: None
 ) -> None:
     keychain, autogpt = _Keychain(monkeypatch), _AutoGPT(monkeypatch)
+    keychain.sign_in(_config(PREVIEW))
 
     def locked(_service: str, _name: str) -> str:
         raise RuntimeError("the keychain is locked")
