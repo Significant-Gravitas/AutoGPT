@@ -56,10 +56,10 @@ RUN_NAME_INDEX_MAX_CHARS = 6_000
 ONE_TOOL_DESCRIPTION_MAX_CHARS = 2000
 ONE_TOOL_SCHEMA_MAX_CHARS = 8000
 EXPANDED_DESCRIPTION_MAX_CHARS = 8000
-# With expand=true the description and the schema share this, which keeps the
-# reply under the tool base's 45,000 characters, past which Otto gets a cut
-# preview and a file.
-EXPANDED_REPLY_MAX_CHARS = 43_000
+# With expand=true the schema gets what the rest of the reply leaves under the
+# tool base's 45,000 characters, past which Otto gets a cut preview and a file.
+# The reply is counted as the base counts it: as JSON, escapes included.
+EXPANDED_REPLY_MAX_CHARS = 45_000
 CLOSEST_NAMES = 10
 UNKNOWN_TOOL_LISTED_NAMES = 40
 
@@ -215,37 +215,60 @@ async def _one_tool(
         return await asyncio.to_thread(
             _no_such_tool, tools, lookup.tool, name, capability_id, session_id, partial
         )
-    description, schema_cap = _one_tool_caps(match.description, lookup.expand)
-    schema, input_schema = await asyncio.to_thread(
-        _parsed_schema, match.input_schema, schema_cap
-    )
-    info = MCPToolInfo(
-        name=match.name, description=description, input_schema=input_schema
-    )
     message = one_tool_message(lookup.tool, name, capability_id) + query_set_aside(
         lookup.query
     )
-    if info.description != match.description or schema.shortened:
+    room = _expanded_room(match, message, server_url, session_id)
+    if lookup.expand:
+        description = match.description[:EXPANDED_DESCRIPTION_MAX_CHARS]
+        schema_cap = room
+    else:
+        description = match.description[:ONE_TOOL_DESCRIPTION_MAX_CHARS]
+        schema_cap = ONE_TOOL_SCHEMA_MAX_CHARS
+    schema, input_schema = await asyncio.to_thread(
+        _parsed_schema, match.input_schema, schema_cap
+    )
+    if description != match.description or schema.shortened:
         message += shortened_note(
             lookup.expand,
             len(match.description) <= EXPANDED_DESCRIPTION_MAX_CHARS
-            and len(match.description) + schema.full_length <= EXPANDED_REPLY_MAX_CHARS,
+            and schema.full_length <= room,
         )
+    info = MCPToolInfo(
+        name=match.name, description=description, input_schema=input_schema
+    )
+    return _tool_reply(message, info, server_url, session_id).from_outside(info)
+
+
+def _expanded_room(
+    match: MCPTool, message: str, server_url: str, session_id: str
+) -> int:
+    """What an expanded reply leaves its schema: the limit less the rest of the
+    reply, the note it may carry included, counted as the tool base counts it."""
+    rest = _tool_reply(
+        message + shortened_note(True, False),
+        MCPToolInfo(
+            name=match.name,
+            description=match.description[:EXPANDED_DESCRIPTION_MAX_CHARS],
+            input_schema={},
+        ),
+        server_url,
+        session_id,
+    )
+    sent = len(rest.model_dump_json(exclude_none=True)) - len("{}")
+    return max(EXPANDED_REPLY_MAX_CHARS - sent, 0)
+
+
+def _tool_reply(
+    message: str, info: MCPToolInfo, server_url: str, session_id: str
+) -> MCPToolsDiscoveredResponse:
     return MCPToolsDiscoveredResponse(
         message=message,
         server_url=server_url,
         tools=[info],
         session_id=session_id,
         listing="tool",
-    ).from_outside(info)
-
-
-def _one_tool_caps(description: str, expand: bool) -> tuple[str, int]:
-    """The description as sent and the schema's cap."""
-    if not expand:
-        return description[:ONE_TOOL_DESCRIPTION_MAX_CHARS], ONE_TOOL_SCHEMA_MAX_CHARS
-    kept = description[:EXPANDED_DESCRIPTION_MAX_CHARS]
-    return kept, EXPANDED_REPLY_MAX_CHARS - len(kept)
+    )
 
 
 def _no_such_tool(

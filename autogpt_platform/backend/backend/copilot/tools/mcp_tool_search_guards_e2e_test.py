@@ -79,7 +79,25 @@ HOSTILE_LOOKUPS: dict[str, tuple[str, dict[str, Any], int]] = {
     ),
     "run": ("run", {}, RUN_NAME_INDEX_MAX_CHARS),
 }
+
+
+def _schema_of(length: int) -> dict[str, Any]:
+    """A schema whose JSON is *length* characters."""
+    empty = {"type": "object", "properties": {"blob": {"description": ""}}}
+    blob = "x" * (length - len(json.dumps(empty)))
+    return {"type": "object", "properties": {"blob": {"description": blob}}}
+
+
+# A description at the expanded cap whose quotes and newlines take two
+# characters each as sent, beside a schema that would fit were it counted raw
+# against 43,000 characters: too much for one reply of 45,000.
+QUOTED_DESCRIPTION = ('{"key": "value"}' + chr(10)) * 470 + "." * 10
 HOSTILE_SCHEMAS = [
+    tool(
+        "quoted_description",
+        QUOTED_DESCRIPTION,
+        _schema_of(43_000 - len(QUOTED_DESCRIPTION)),
+    ),
     tool(
         "schema_5000_properties",
         "Many properties.",
@@ -314,14 +332,11 @@ async def test_a_hostile_schema_is_cut_to_its_cap(
 
     assert isinstance(response, MCPToolsDiscoveredResponse)
     [info] = response.tools
-    cap = (
-        EXPANDED_REPLY_MAX_CHARS - len(info.description)
-        if expand
-        else ONE_TOOL_SCHEMA_MAX_CHARS
-    )
     assert info.input_schema is not None
-    assert len(json.dumps(info.input_schema)) <= cap
-    assert len(response.model_dump_json(exclude_none=True)) <= _LARGE_OUTPUT_THRESHOLD
+    if not expand:
+        assert len(json.dumps(info.input_schema)) <= ONE_TOOL_SCHEMA_MAX_CHARS
+    assert len(response.model_dump_json(exclude_none=True)) <= EXPANDED_REPLY_MAX_CHARS
+    assert EXPANDED_REPLY_MAX_CHARS == _LARGE_OUTPUT_THRESHOLD
     assert response.message.endswith(STILL_SHORTENED if expand else MORE_OF_IT)
     assert server.calls == []
 
