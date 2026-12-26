@@ -93,8 +93,10 @@ definition:
 
 Every doubt lands in **unknown**, because calling a restricted feature
 "everyone" would announce something users can't get. Archived flags are read
-too, and count as off. A rollout percentage shows one decimal, and never reads
-as 0% while it reaches anyone or as 100% while it leaves anyone out.
+too, and count as off. A flag that goes from unknown to everyone, for example by
+leaving an experiment, counts as now on for everyone. A rollout percentage shows
+one decimal, and never reads as 0% while it reaches anyone or as 100% while it
+leaves anyone out.
 
 The numbers after a flag are the pull requests in the range that touch it:
 their diff adds or removes the key, its `Flag`, `FrontendFlag` or `Experiment`
@@ -132,8 +134,9 @@ Posted every Thursday morning, after Wednesday's release:
   bold. "new" is a flag created that week, which ran on its code default until
   then. A flag the code reads that was deleted from PostHog is listed as such.
   "can't tell" is a flag that changed while PostHog was being read, that was
-  linked to an experiment or an early-access feature during the week, or that
-  was deleted after the week ended.
+  linked to an experiment or an early-access feature during the week, that was
+  edited while its audience is one the rules can't place, or that was deleted
+  after the week ended.
 - **Not on for everyone yet**: the flags that pull requests in the week's
   releases touch, with who has each one as the digest is posted.
 

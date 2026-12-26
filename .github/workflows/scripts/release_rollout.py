@@ -1278,11 +1278,11 @@ def history(
     if _changed_after(entries, read_at):
         return Change(CHANGED_DURING_READ)
     for entry in entries:
-        if entry.activity == "created":
-            # Before it existed in PostHog, the code ran on its default.
+        # Before PostHog had the flag, the code ran on its default. Before an
+        # entry that can't be undone, such as leaving an experiment, who had the
+        # flag was unknown.
+        if entry.activity == "created" or entry.opaque:
             return Change(now, entry.at)
-        if entry.opaque:
-            break  # what the flag was before this can't be told
         for field, before in entry.changes:
             state[field] = before
         if classify(flag.key, state, config_keys, cohorts) != now:
@@ -1324,6 +1324,8 @@ def week(
             stops = [earlier]
         elif created or earlier != stops[-1]:
             stops.append(earlier)
+        elif entry.changes and earlier.kind == "unknown":
+            return None  # edited, and the rules can't say who that reached
     return stops[::-1]
 
 
@@ -1480,7 +1482,7 @@ def digest_lines(ctx: Context) -> list[str]:
     for key in ctx.declared:
         flag = ctx.flags.get(key)
         if flag:
-            now = classify(key, flag.state, ctx.config_keys, ctx.cohorts)
+            now = history(flag, ctx.trail, ctx.config_keys, ctx.cohorts, ctx.now).now
             stops = week(
                 flag, ctx.trail, start, end, ctx.now, ctx.config_keys, ctx.cohorts
             )

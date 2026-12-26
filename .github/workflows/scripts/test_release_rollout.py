@@ -591,20 +591,21 @@ class TestSinceWhen(unittest.TestCase):
             )
         )
 
-    def test_an_entry_it_cannot_undo_ends_the_walk(self):
-        # What the flag was before that entry can't be told, so an older one
-        # doesn't date it either.
+    def test_an_entry_it_cannot_undo_dates_it(self):
+        # Tied to an experiment, or with targeting nobody could read, it was
+        # unknown until then. An older change doesn't date it.
         for change in (
-            ("experiment_set", [], [3]),
+            ("experiment_set", [3], []),
             ("filters", None, {"groups": [group(100)]}),
         ):
             with self.subTest(field=change[0]):
-                self.assertIsNone(
+                self.assertEqual(
                     self.changed_at(
                         flag(7, "k", group(100)),
                         entry("e2", 7, "2026-12-05T09:00:00Z", change),
                         entry("e1", 7, "2026-12-01T09:00:00Z", ("active", False, True)),
-                    )
+                    ),
+                    at("2026-12-05T09:00:00Z"),
                 )
 
     def test_a_change_to_the_runtime_is_undone(self):
@@ -715,6 +716,25 @@ class TestWeek(unittest.TestCase):
             with self.subTest(when=when):
                 self.assertEqual(
                     self.stops(flag(7, "k", group(100)), entry("e1", 7, when, linked)),
+                    expected,
+                )
+
+    def test_an_edit_to_a_flag_it_cannot_place_cannot_be_told(self):
+        # Unknown before and after, though its rollout went from 20% to 50%.
+        wider = ("filters", {"groups": [group(20)]}, {"groups": [group(50)]})
+        for when, change, expected in (
+            ("2026-12-06T10:00:00Z", wider, None),
+            ("2026-12-06T10:00:00Z", ("name", "old", "new"), ["unknown"]),
+            ("2026-12-01T10:00:00Z", wider, ["unknown"]),
+            ("2026-12-10T10:01:00Z", wider, ["unknown"]),
+        ):
+            with self.subTest(when=when, field=change[0]):
+                self.assertEqual(
+                    self.stops(
+                        flag(7, "k", group(50), evaluation_runtime="client"),
+                        entry("e1", 7, when, change),
+                        read_at=at("2026-12-10T10:05:00Z"),
+                    ),
                     expected,
                 )
 
@@ -2150,12 +2170,14 @@ class TestSheetLines(unittest.TestCase):
             self.lines(
                 flag(1, "just-before", group(100)),
                 flag(2, "just-after", group(100)),
+                flag(3, "out-of-its-experiment", group(100)),
                 activity=[
+                    entry("a3", 3, "2026-12-05T12:00:00Z", ("experiment_set", [3], [])),
                     entry("a2", 2, "2026-12-02T12:00:00Z", ("active", False, True)),
                     entry("a1", 1, "2026-12-02T11:59:59Z", ("active", False, True)),
                 ],
             )[2],
-            "**Now on for everyone:** `just-after`",
+            "**Now on for everyone:** `just-after`, `out-of-its-experiment`",
         )
 
     def test_with_nothing_held_back_it_says_so(self):
@@ -2475,8 +2497,8 @@ class TestDigest(unittest.TestCase):
         text = "\n".join(services.texts)
 
         self.assertEqual(code, 0)
-        # Who has each flag is told as of now: alpha-flag, beta-flag and
-        # staff-expert are on for everyone by the time this is read.
+        # Who has each flag is told as of now: alpha-flag and staff-expert are
+        # on for everyone by the time this is read, and beta-flag may not be.
         self.assertEqual(
             text.split("\n")[2:],
             [
@@ -2484,8 +2506,8 @@ class TestDigest(unittest.TestCase):
                 "- `price-map`: deleted from PostHog",
                 "- `missing-flag`: deleted from PostHog",
                 "- can't tell: `beta-flag`, `renamed-flag`",
-                "**Not on for everyone yet:** `renamed-flag` (not in PostHog), "
-                "`missing-flag` (not in PostHog)",
+                "**Not on for everyone yet:** `beta-flag` (unknown), "
+                "`renamed-flag` (not in PostHog), `missing-flag` (not in PostHog)",
             ],
         )
 
