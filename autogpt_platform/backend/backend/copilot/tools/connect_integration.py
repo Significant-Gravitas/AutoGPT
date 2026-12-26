@@ -73,29 +73,10 @@ def requested_scopes(session: ChatSession | None) -> dict[str, frozenset[str]]:
         if message.role == "tool" and message.tool_call_id and message.content:
             results[message.tool_call_id] = message.content
         for call in reversed(message.tool_calls or []):
-            function = call.get("function") or {}
-            name = str(function.get("name") or call.get("name") or "")
-            tool = name.rsplit("__", 1)[-1]
-            if tool not in (CONNECT_INTEGRATION_TOOL, "run_capability"):
+            parsed = _connect_call(call)
+            if parsed is None:
                 continue
-            # Both transcript shapes: nested under "function", or flat.
-            raw = function.get("arguments") or call.get("arguments") or "{}"
-            try:
-                args = raw if isinstance(raw, dict) else json.loads(raw)
-            except (TypeError, ValueError):
-                continue
-            if not isinstance(args, dict):
-                continue
-            # Baseline records the dispatcher. The SDK records the tool it ran.
-            if tool == "run_capability":
-                if (
-                    str(args.get("id") or "").strip().lower()
-                    != f"tool:{CONNECT_INTEGRATION_TOOL}"
-                ):
-                    continue
-                args = args.get("input")
-                if not isinstance(args, dict):
-                    continue
+            tool, args = parsed
             provider = str(args.get("provider") or "").strip().lower()
             if not provider or provider in found:
                 continue
@@ -104,38 +85,84 @@ def requested_scopes(session: ChatSession | None) -> dict[str, frozenset[str]]:
             scopes = args.get("scopes")
             extra = [str(x).strip() for x in scopes] if isinstance(scopes, list) else []
             if provider == "github":
-                raw_result = results.get(str(call.get("id")))
-                result = {}
-                if raw_result is not None:
-                    try:
-                        result = json.loads(raw_result)
-                    except ValueError:
-                        continue
-                    if (
-                        not isinstance(result, dict)
-                        or result.get("type") != ResponseType.SETUP_REQUIREMENTS
-                    ):
-                        continue
-                # Previews, refusals and standalone cards leave shell scopes
-                # unchanged. Old direct calls (including SDK-normalized
-                # calls) are a fallback only when no explicit shell card exists.
-                if (
-                    tool == CONNECT_INTEGRATION_TOOL
-                    and "for_shell" not in args
-                    and "for_shell" not in result
-                ):
+                card = _github_shell_card(tool, args, results.get(str(call.get("id"))))
+                if card is None:
+                    continue
+                if card == "legacy":
                     if legacy_github is None:
                         legacy_github = _merged_scopes(provider, extra)
-                    continue
-                if (
-                    not result
-                    or result.get("for_shell", args.get("for_shell")) is not True
-                ):
                     continue
             found[provider] = _merged_scopes(provider, extra)
     if legacy_github is not None:
         found.setdefault("github", legacy_github)
     return found
+
+
+def _connect_call(call: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
+    """The tool name and ``connect_integration`` arguments of a recorded call,
+    or ``None`` for any other call.
+
+    Baseline records the dispatcher (``run_capability`` with
+    ``id="tool:connect_integration"``); the SDK records the tool it ran.  Both
+    transcript shapes are read: arguments nested under ``"function"``, or flat.
+    """
+    function = call.get("function") or {}
+    name = str(function.get("name") or call.get("name") or "")
+    tool = name.rsplit("__", 1)[-1]
+    if tool not in (CONNECT_INTEGRATION_TOOL, "run_capability"):
+        return None
+    raw = function.get("arguments") or call.get("arguments") or "{}"
+    try:
+        args = raw if isinstance(raw, dict) else json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(args, dict):
+        return None
+    if tool == "run_capability":
+        if str(args.get("id") or "").strip().lower() != (
+            f"tool:{CONNECT_INTEGRATION_TOOL}"
+        ):
+            return None
+        args = args.get("input")
+        if not isinstance(args, dict):
+            return None
+    return tool, args
+
+
+def _github_shell_card(
+    tool: str, args: dict[str, Any], raw_result: str | None
+) -> str | None:
+    """Whether a recorded GitHub connect call sets the shell's scopes.
+
+    ``"shell"``: a setup card shown for a sandbox command (``for_shell``).
+    ``"legacy"``: a direct ``connect_integration`` card with no ``for_shell`` on
+    either the call or its result, recorded before the field existed; it counts
+    only when no explicit shell card does.  ``None``: a preview, a refusal, an
+    error or a standalone setup card, which leave the shell's scopes unchanged.
+
+    The legacy reading can be removed once no retained chat transcript can hold
+    a GitHub card without ``for_shell``.
+    """
+    result: Any = {}
+    if raw_result is not None:
+        try:
+            result = json.loads(raw_result)
+        except ValueError:
+            return None
+        if (
+            not isinstance(result, dict)
+            or result.get("type") != ResponseType.SETUP_REQUIREMENTS
+        ):
+            return None
+    if (
+        tool == CONNECT_INTEGRATION_TOOL
+        and "for_shell" not in args
+        and "for_shell" not in result
+    ):
+        return "legacy"
+    if not result or result.get("for_shell", args.get("for_shell")) is not True:
+        return None
+    return "shell"
 
 
 class ConnectIntegrationTool(BaseTool):
