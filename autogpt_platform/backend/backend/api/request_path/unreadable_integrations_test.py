@@ -2,6 +2,7 @@
 service, and the record stays as it is until it can be read again. End to end through
 the web app's routes, Postgres and Redis; only the provider is faked."""
 
+import asyncio
 import logging
 from unittest.mock import AsyncMock, MagicMock
 
@@ -17,6 +18,7 @@ from backend.api.request_path.conftest import Account, Accounts
 from backend.data import org_migration, shared_credentials
 from backend.data import user as user_db
 from backend.data.model import APIKeyCredentials, OAuth2Credentials, UserIntegrations
+from backend.integrations import credentials_store
 from backend.integrations.credentials_store import IntegrationCredentialsStore
 from backend.util.encryption import JSONCryptor
 from backend.util.exceptions import UnreadableIntegrationsError
@@ -121,6 +123,42 @@ async def test_a_sign_in_that_is_polled_is_found_until_one_caller_takes_it(
     assert await store.consume_state_token(*here) is not None
     assert await store.consume_state_token(*here) is None
     assert await store.peek_state_token(*here) is None
+
+
+async def test_an_account_starts_no_more_sign_ins_at_once_than_it_may(
+    api: httpx.AsyncClient, person: Account, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As with a record that can be read: one that is finished or has run out makes
+    room for another."""
+    monkeypatch.setattr(credentials_store, "MAX_PENDING_OAUTH_STATES_PER_USER", 3)
+    store = IntegrationCredentialsStore()
+
+    async def start() -> httpx.Response:
+        return await api.get(
+            "/api/integrations/github/login",
+            params={"scopes": "repo"},
+            headers=person.headers(),
+        )
+
+    await store.store_state_token(
+        person.user_id, "github", ["repo"], expires_in_seconds=1
+    )
+    await asyncio.sleep(1.1)
+    answers = await asyncio.gather(*(start() for _ in range(8)))
+
+    started = [answer for answer in answers if answer.status_code == 200]
+    assert len(started) == 3
+    for refused in set(answers) - set(started):
+        assert refused.status_code == 400
+        assert "at most 3 pending sign-ins" in refused.json()["detail"]
+
+    done = await api.post(
+        "/api/integrations/github/callback",
+        json={"code": "code", "state_token": started[0].json()["state_token"]},
+        headers=person.headers(),
+    )
+    assert done.status_code == 200, done.text
+    assert [(await start()).status_code for _ in range(2)] == [200, 400]
 
 
 async def test_no_edit_and_no_migration_writes_over_the_record(

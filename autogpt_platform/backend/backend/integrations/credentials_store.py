@@ -716,19 +716,22 @@ class IntegrationCredentialsStore:
                     s for s in user_integrations.oauth_states if s.expires_at > now
                 ]
                 if len(pending) >= MAX_PENDING_OAUTH_STATES_PER_USER:
-                    raise InvalidInputError(
-                        f"An account holds at most "
-                        f"{MAX_PENDING_OAUTH_STATES_PER_USER} pending sign-ins; "
-                        "finish or abandon one before starting another"
-                    )
+                    raise _too_many_pending()
                 user_integrations.oauth_states = [*pending, state]
         except UnreadableIntegrationsError as e:
             logger.error(f"{e}, so a sign-in started without it")
-            await (await get_redis_async()).set(
-                _state_key(user_id, token),
+            kept = await (await get_redis_async()).eval(
+                _KEEP_STATE_SCRIPT,
+                2,
+                *_state_keys(user_id, token),
+                int(datetime.now(timezone.utc).timestamp()),
+                MAX_PENDING_OAUTH_STATES_PER_USER,
+                state.expires_at,
+                expires_in_seconds,
                 JSONCryptor().encrypt(state.model_dump()),
-                ex=expires_in_seconds,
             )
+            if not kept:
+                raise _too_many_pending()
 
         return token, code_challenge
 
@@ -737,7 +740,8 @@ class IntegrationCredentialsStore:
     ) -> OAuthState | None:
         """The sign-in *token* started while the person's record couldn't be read.
         With *take* only one caller gets it."""
-        redis, key = await get_redis_async(), _state_key(user_id, token)
+        redis = await get_redis_async()
+        pending, key = _state_keys(user_id, token)
         stored = await redis.get(key)
         # The client decodes responses, which its stubs can't know.
         sealed = stored.decode() if isinstance(stored, bytes) else stored
@@ -747,7 +751,12 @@ class IntegrationCredentialsStore:
         state = OAuthState.model_validate(data)
         if not provider_matches(state.provider, provider):
             return None
-        return state if not take or await redis.delete(key) else None
+        if not take:
+            return state
+        if not await redis.delete(key):
+            return None
+        await redis.zrem(pending, key)
+        return state
 
     def _generate_code_challenge(self) -> tuple[str, str]:
         """
@@ -922,9 +931,32 @@ class IntegrationCredentialsStore:
         return locks.locked(key)
 
 
-def _state_key(user_id: str, token: str) -> str:
-    digest = hashlib.sha256(token.encode()).hexdigest()
-    return f"integrations:oauth-state:{user_id}:{digest}"
+# Keep a sign-in beside a record that can't be read, unless the account has the most
+# it may: counted and kept in one step. The first key lists the account's pending ones
+# by when they expire, and lasts as long as the last of them.
+_KEEP_STATE_SCRIPT = (
+    'redis.call("zremrangebyscore", KEYS[1], "-inf", ARGV[1]) '
+    'if redis.call("zcard", KEYS[1]) >= tonumber(ARGV[2]) then return 0 end '
+    'redis.call("zadd", KEYS[1], ARGV[3], KEYS[2]) '
+    'if redis.call("ttl", KEYS[1]) < tonumber(ARGV[4]) then '
+    'redis.call("expire", KEYS[1], ARGV[4]) end '
+    'redis.call("set", KEYS[2], ARGV[5], "EX", ARGV[4]) '
+    "return 1"
+)
+
+
+def _state_keys(user_id: str, token: str) -> tuple[str, str]:
+    """The list of *user_id*'s pending sign-ins kept beside their record, and the one
+    of *token*. The braces put both in one slot, as one script writes them."""
+    pending = f"integrations:oauth-states:{{{user_id}}}"
+    return pending, f"{pending}:{hashlib.sha256(token.encode()).hexdigest()}"
+
+
+def _too_many_pending() -> InvalidInputError:
+    return InvalidInputError(
+        f"An account holds at most {MAX_PENDING_OAUTH_STATES_PER_USER} pending "
+        "sign-ins; finish or abandon one before starting another"
+    )
 
 
 class CredentialsSnapshot:
