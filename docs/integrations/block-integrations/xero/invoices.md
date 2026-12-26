@@ -82,6 +82,7 @@ Asks Xero for sales invoices filtered by status, customer and due date, soonest 
 | error | Error message if the operation failed | str |
 | invoices | Matching sales invoices with their lines, soonest due first | List[XeroInvoice] |
 | total_due | What the returned invoices still have owing, in the organisation's base currency | float |
+| has_more | True when the list is full, so there may be more invoices and total_due covers only these; raise limit or narrow the dates | bool |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

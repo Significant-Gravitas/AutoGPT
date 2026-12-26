@@ -124,6 +124,10 @@ class XeroFindInvoicesBlock(Block):
             description="What the returned invoices still have owing, in the "
             "organisation's base currency"
         )
+        has_more: bool = SchemaField(
+            description="True when the list is full, so there may be more invoices "
+            "and total_due covers only these; raise limit or narrow the dates"
+        )
 
     def __init__(self):
         super().__init__(
@@ -143,6 +147,7 @@ class XeroFindInvoicesBlock(Block):
             test_output=[
                 ("invoices", [_TEST_INVOICE]),
                 ("total_due", _TEST_INVOICE.amount_due),
+                ("has_more", False),
             ],
             test_mock={"find_invoices": lambda credentials, params: [_TEST_INVOICE]},
             effect=BlockEffect.READ,
@@ -164,6 +169,7 @@ class XeroFindInvoicesBlock(Block):
         )
         yield "invoices", invoices
         yield "total_due", round(sum(i.due_in_base_currency() for i in invoices), 2)
+        yield "has_more", len(invoices) >= input_data.limit
 
 
 def invoice_params(data: XeroFindInvoicesBlock.Input, today: date) -> dict[str, str]:

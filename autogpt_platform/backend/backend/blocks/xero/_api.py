@@ -632,8 +632,8 @@ def _rate_limit_problem(response: Response) -> str:
 
 
 def retry_after(response: Response) -> int | None:
-    value = (response.headers or {}).get("Retry-After", "")
-    return int(value) if str(value).strip().isdigit() else None
+    value = str((response.headers or {}).get("Retry-After", "")).strip()
+    return int(value) if value.isascii() and value.isdigit() else None
 
 
 async def list_connections(
@@ -650,6 +650,7 @@ async def list_connections(
             "Accept": "application/json",
         },
         params={"authEventId": auth_event_id} if auth_event_id else None,
+        allow_redirects=False,
         timeout=REQUEST_TIMEOUT,
     )
     raise_for_xero_error(response)

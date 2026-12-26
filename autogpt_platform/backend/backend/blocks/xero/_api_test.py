@@ -48,7 +48,7 @@ from backend.blocks.xero.payments import XeroFindPaymentsBlock, payment_params
 from backend.copilot.tools.utils import credential_rejection_status
 from backend.data.execution import ExecutionContext
 from backend.util import json
-from backend.util.exceptions import BlockExecutionError
+from backend.util.exceptions import BlockError, BlockExecutionError
 from backend.util.request import HTTPServerError
 
 TODAY = date(2026, 11, 28)
@@ -1011,6 +1011,45 @@ async def test_a_sent_invoice_succeeds_even_if_reading_it_back_fails(read):
         ]
 
     assert outputs == [("sent", True)]
+
+
+@pytest.mark.parametrize("status", [400, 500], ids=["refused", "xero-error"])
+async def test_an_email_xero_turns_down_is_not_reported_as_sent(status: int):
+    http = Mock()
+    http.request = AsyncMock(return_value=_response(status, {"Message": "No"}))
+    outputs = []
+    with (
+        patch.object(XeroClient, "raw_requests", return_value=http),
+        pytest.raises(BlockError),
+    ):
+        async for output in XeroSendInvoiceBlock().execute(
+            {"credentials": TEST_CREDENTIALS_INPUT, "invoice_id": INVOICE_ID},
+            credentials=TEST_CREDENTIALS,
+            execution_context=ExecutionContext(),
+        ):
+            outputs.append(output)
+
+    assert outputs == []
+    # Sent once: another try could email the customer again.
+    assert http.request.await_count == 1
+
+
+@pytest.mark.parametrize("limit, has_more", [(1, True), (2, False)])
+async def test_a_full_list_says_its_total_may_be_partial(limit: int, has_more: bool):
+    invoice = XeroInvoice.model_validate(INVOICE)
+    with patch.object(
+        XeroFindInvoicesBlock, "find_invoices", AsyncMock(return_value=[invoice])
+    ):
+        outputs = {
+            name: value
+            async for name, value in XeroFindInvoicesBlock().execute(
+                {"credentials": TEST_CREDENTIALS_INPUT, "limit": limit},
+                credentials=TEST_CREDENTIALS,
+                execution_context=ExecutionContext(),
+            )
+        }
+
+    assert outputs["has_more"] is has_more
 
 
 async def test_a_sent_invoice_does_not_wait_long_to_be_read_back():

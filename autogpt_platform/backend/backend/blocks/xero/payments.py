@@ -84,6 +84,10 @@ class XeroFindPaymentsBlock(Block):
             description="What the returned payments came to, in the "
             "organisation's base currency"
         )
+        has_more: bool = SchemaField(
+            description="True when the list is full, so there may be more payments "
+            "and total covers only these; raise limit or narrow the dates"
+        )
 
     def __init__(self):
         super().__init__(
@@ -105,6 +109,7 @@ class XeroFindPaymentsBlock(Block):
             test_output=[
                 ("payments", [_TEST_PAYMENT]),
                 ("total", _TEST_PAYMENT.amount),
+                ("has_more", False),
             ],
             test_mock={
                 "find_payments": lambda credentials, params: [_TEST_PAYMENT],
@@ -138,6 +143,7 @@ class XeroFindPaymentsBlock(Block):
         else:
             total = sum(p.amount for p in payments)
         yield "total", round(total, 2)
+        yield "has_more", len(payments) >= input_data.limit
 
 
 def payment_params(data: XeroFindPaymentsBlock.Input) -> dict[str, str]:

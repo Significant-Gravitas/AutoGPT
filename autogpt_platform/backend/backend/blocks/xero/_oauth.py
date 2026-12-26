@@ -144,8 +144,9 @@ class XeroOAuthHandler(BaseOAuthHandler):
         only this organisation's connection is removed. Xero keeps one
         connection per Xero user and organisation, so another account here
         signed in with the same Xero login to the same organisation loses its
-        connection too. The credential is already deleted on our side by the
-        time this runs, so no failure here may turn the deletion into an error.
+        connection too. The credential is on its way out whatever happens
+        here: a failure must not stop its deletion, and a token renewed for the
+        call is not saved.
         """
         connection_id = (credentials.metadata or {}).get("connection_id")
         if not connection_id:

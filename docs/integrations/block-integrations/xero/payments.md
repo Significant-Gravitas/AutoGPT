@@ -37,6 +37,7 @@ Asks Xero for payments in one direction, received from customers by default, fil
 | error | Error message if the operation failed | str |
 | payments | Matching payments, newest first, each with the invoice or bill it paid | List[XeroPayment] |
 | total | What the returned payments came to, in the organisation's base currency | float |
+| has_more | True when the list is full, so there may be more payments and total covers only these; raise limit or narrow the dates | bool |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

@@ -102,6 +102,10 @@ class XeroFindBillsBlock(Block):
             description="What the returned bills still have owing, in the "
             "organisation's base currency"
         )
+        has_more: bool = SchemaField(
+            description="True when the list is full, so there may be more bills "
+            "and total_due covers only these; raise limit or narrow the dates"
+        )
 
     def __init__(self):
         super().__init__(
@@ -118,6 +122,7 @@ class XeroFindBillsBlock(Block):
             test_output=[
                 ("bills", [_TEST_BILL]),
                 ("total_due", _TEST_BILL.amount_due),
+                ("has_more", False),
             ],
             test_mock={"find_bills": lambda credentials, params: [_TEST_BILL]},
             effect=BlockEffect.READ,
@@ -139,6 +144,7 @@ class XeroFindBillsBlock(Block):
         )
         yield "bills", bills
         yield "total_due", round(sum(b.due_in_base_currency() for b in bills), 2)
+        yield "has_more", len(bills) >= input_data.limit
 
 
 def bill_params(data: XeroFindBillsBlock.Input, today: date) -> dict[str, str]:

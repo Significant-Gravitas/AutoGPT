@@ -38,6 +38,7 @@ Asks Xero for bills filtered by status, supplier and due date, soonest due first
 | error | Error message if the operation failed | str |
 | bills | Matching bills with their lines, soonest due first | List[XeroBill] |
 | total_due | What the returned bills still have owing, in the organisation's base currency | float |
+| has_more | True when the list is full, so there may be more bills and total_due covers only these; raise limit or narrow the dates | bool |
 
 ### Possible use case
 <!-- MANUAL: use_case -->
