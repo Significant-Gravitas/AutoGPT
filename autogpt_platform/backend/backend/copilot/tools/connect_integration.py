@@ -44,8 +44,8 @@ MANAGED_PROVIDERS: dict[str, str] = {AYRSHARE: "Ayrshare"}
 
 
 class _IntegrationSetupResponse(SetupRequirementsResponse):
-    # Persist the purpose even when the SDK omits default arguments. Older
-    # GitHub cards predate this field and may carry a shell account preference.
+    # Persist the purpose even when the SDK omits default arguments. A GitHub
+    # card without this field is read as a legacy shell request.
     for_shell: bool | None = None
 
 
