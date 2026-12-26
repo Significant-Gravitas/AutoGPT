@@ -10,6 +10,10 @@ import {
   installCookiebot,
   removeCookiebot,
 } from "@/tests/integrations/cookiebot";
+import {
+  clearGlobalPrivacyControl,
+  setGlobalPrivacyControl,
+} from "@/tests/integrations/global-privacy-control";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
@@ -87,6 +91,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  clearGlobalPrivacyControl();
   removeCookiebot();
   Reflect.deleteProperty(document, "cookie");
   setImpersonationViewer(null);
@@ -255,3 +260,111 @@ describe("MarketingConsentReporter", () => {
     await waitFor(() => expect(bodies).toHaveLength(2));
   });
 });
+
+describe("MarketingConsentReporter with Global Privacy Control", () => {
+  it("reports a decline over Cookiebot's accept, and keeps reporting it however the visitor answers", async () => {
+    const bodies = captureReports();
+    setGlobalPrivacyControl(true);
+    installCookiebot({ statistics: true, marketing: true });
+
+    renderPage();
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    act(() => answerCookiebot({ statistics: true, marketing: true }));
+    act(() => answerCookiebot({ statistics: true }));
+
+    expect(bodies).toEqual([{ marketing: false, answered_at: null }]);
+  });
+
+  it("reports a decline for a visitor Cookiebot doesn't ask, whose implied answer allows everything", async () => {
+    const bodies = captureReports();
+    setGlobalPrivacyControl(true);
+    setCookies("CookieConsent=-1");
+    installCookiebot({
+      preferences: true,
+      statistics: true,
+      marketing: true,
+    });
+
+    renderPage();
+
+    await waitFor(() =>
+      expect(bodies).toEqual([{ marketing: false, answered_at: null }]),
+    );
+  });
+
+  it("reports a decline before the visitor has answered", async () => {
+    const bodies = captureReports();
+    setGlobalPrivacyControl(true);
+    installCookiebot();
+
+    renderPage();
+
+    await waitFor(() =>
+      expect(bodies).toEqual([{ marketing: false, answered_at: null }]),
+    );
+  });
+
+  it("reports Cookiebot's own answer when the browser's setting is off", async () => {
+    const bodies = captureReports();
+    setGlobalPrivacyControl(false);
+    setCookies("CookieConsent=-1");
+    installCookiebot({ statistics: true, marketing: true });
+
+    renderPage();
+
+    await waitFor(() =>
+      expect(bodies).toEqual([{ marketing: true, answered_at: null }]),
+    );
+  });
+
+  it("reports nothing while an admin acts as someone else", async () => {
+    const bodies = captureReports();
+    setGlobalPrivacyControl(true);
+    auth.user = { id: "admin-1" };
+    setImpersonationViewer({ id: "admin-1", role: "admin" });
+    setCookies(
+      `${IMPERSONATION_COOKIE_NAME}=${encodeURIComponent(
+        encodeImpersonation({ target: "user-1", owner: "admin-1" }),
+      )}`,
+    );
+    installCookiebot({ marketing: true });
+
+    renderPage();
+    act(() => answerCookiebot({ marketing: true }));
+    await settleRequests();
+    expect(bodies).toEqual([]);
+
+    // The admin stops acting as them; the next answer is their own.
+    setImpersonationViewer(null);
+    act(() => answerCookiebot({ statistics: true, marketing: true }));
+    await waitFor(() =>
+      expect(bodies).toEqual([{ marketing: false, answered_at: null }]),
+    );
+  });
+
+  it("reports nothing without a Cookiebot domain group", async () => {
+    const bodies = captureReports();
+    setGlobalPrivacyControl(true);
+    vi.stubEnv("NEXT_PUBLIC_COOKIEBOT_CBID", "");
+    installCookiebot({ marketing: true });
+
+    renderPage();
+    act(() => answerCookiebot({ marketing: true }));
+    await settleRequests();
+    expect(bodies).toEqual([]);
+
+    // Only once there is one does the browser's setting count.
+    configureCookiebot();
+    act(() => answerCookiebot({ statistics: true, marketing: true }));
+    await waitFor(() =>
+      expect(bodies).toEqual([{ marketing: false, answered_at: null }]),
+    );
+  });
+});
+
+// Long enough for a report the page sent to reach the mocked backend.
+async function settleRequests() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  });
+}

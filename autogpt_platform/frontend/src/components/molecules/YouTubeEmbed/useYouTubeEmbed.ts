@@ -6,6 +6,7 @@ import {
   useConsent,
   useConsentManagerConfigured,
   useConsentManagerStatus,
+  useGlobalPrivacyControl,
 } from "@/services/consent/useConsent";
 import { getYouTubeLinks } from "./helpers";
 
@@ -19,10 +20,14 @@ export function useYouTubeEmbed(url: string) {
 
   const { videoId, embedUrl, watchUrl } = getYouTubeLinks(url);
   // With a banner configured, consent only ever comes from it, even while
-  // its script loads or after a blocker stopped it.
+  // its script loads or after a blocker stopped it. With Global Privacy
+  // Control on, no answer in the banner allows marketing, so the viewer loads
+  // each video on purpose instead, as without a banner.
   const hasConsentBanner = useConsentManagerConfigured();
+  const globalPrivacyControl = useGlobalPrivacyControl();
+  const bannerCanAllow = hasConsentBanner && !globalPrivacyControl;
   const loadedOnRequest =
-    !hasConsentBanner && videoId !== null && loadedVideoId === videoId;
+    !bannerCanAllow && videoId !== null && loadedVideoId === videoId;
 
   function loadVideo() {
     setLoadedVideoId(videoId);
@@ -33,10 +38,10 @@ export function useYouTubeEmbed(url: string) {
     embedUrl,
     watchUrl,
     showPlayer: consent.advertising || loadedOnRequest,
-    canLoadOnce: !hasConsentBanner && videoId !== null,
+    canLoadOnce: !bannerCanAllow && videoId !== null,
     // The banner can be opened from the notice (a blocker may have stopped it).
     canAllowHere:
-      videoId !== null && hasConsentBanner && managerStatus !== "unavailable",
+      videoId !== null && bannerCanAllow && managerStatus !== "unavailable",
     settingsReady: managerStatus === "ready",
     openSettings: openConsentSettings,
     loadVideo,

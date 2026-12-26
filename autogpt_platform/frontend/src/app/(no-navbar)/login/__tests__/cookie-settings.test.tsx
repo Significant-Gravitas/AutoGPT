@@ -49,7 +49,7 @@ describe("LoginPage cookie settings", () => {
     render(<LoginPage />);
 
     fireEvent.click(
-      await screen.findByRole("button", { name: "Cookie settings" }),
+      await screen.findByRole("button", { name: "Privacy settings" }),
     );
 
     expect(renew).toHaveBeenCalledOnce();
@@ -67,7 +67,7 @@ describe("LoginPage cookie settings", () => {
       await screen.findByText("Log in to your account to continue"),
     ).toBeDefined();
     expect(
-      screen.queryByRole("button", { name: "Cookie settings" }),
+      screen.queryByRole("button", { name: "Privacy settings" }),
     ).toBeNull();
 
     const { renew } = installCookiebot();
@@ -75,7 +75,7 @@ describe("LoginPage cookie settings", () => {
       window.dispatchEvent(new Event("CookiebotOnDialogInit"));
     });
     fireEvent.click(
-      await screen.findByRole("button", { name: "Cookie settings" }),
+      await screen.findByRole("button", { name: "Privacy settings" }),
     );
 
     expect(renew).toHaveBeenCalledOnce();
@@ -90,7 +90,7 @@ describe("LoginPage cookie settings", () => {
       await screen.findByText("Log in to your account to continue"),
     ).toBeDefined();
     expect(
-      screen.queryByRole("button", { name: "Cookie settings" }),
+      screen.queryByRole("button", { name: "Privacy settings" }),
     ).toBeNull();
   });
 
@@ -104,7 +104,7 @@ describe("LoginPage cookie settings", () => {
       await screen.findByText("Log in to your account to continue"),
     ).toBeDefined();
     expect(
-      screen.queryByRole("button", { name: "Cookie settings" }),
+      screen.queryByRole("button", { name: "Privacy settings" }),
     ).toBeNull();
   });
 });

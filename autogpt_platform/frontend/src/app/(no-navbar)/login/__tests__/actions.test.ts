@@ -1,6 +1,7 @@
 import { TERMS_VERSION } from "@/lib/legal";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { APIError } from "better-auth/api";
+import { configureCookiebot } from "@/tests/integrations/cookiebot";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const signInEmailMock = vi.fn();
@@ -11,6 +12,9 @@ const captureExceptionMock = vi.fn();
 const scheduleAccountCreatedGoalMock = vi.fn();
 const markAccountCreatedMock = vi.fn();
 const recordUserConsentMock = vi.fn();
+
+// Each test's request headers; none unless a test sets them.
+const request = vi.hoisted(() => ({ headers: {} as Record<string, string> }));
 
 vi.mock("@/lib/auth/auth", () => ({
   auth: {
@@ -47,7 +51,7 @@ vi.mock("@/app/api/helpers", () => ({
 }));
 
 vi.mock("next/headers", () => ({
-  headers: vi.fn(async () => new Headers()),
+  headers: vi.fn(async () => new Headers(request.headers)),
 }));
 
 vi.mock("@sentry/nextjs", () => ({
@@ -68,6 +72,7 @@ function userResponse(created: boolean, status = 200) {
 
 beforeEach(() => {
   signInEmailMock.mockReset();
+  request.headers = {};
   rollbackSessionMock.mockReset();
   createUserMock.mockReset();
   getOnboardingStatusMock.mockReset();
@@ -297,6 +302,47 @@ describe("login", () => {
     expect(result).toEqual({
       success: false,
       error: "Failed to login. Please try again.",
+    });
+  });
+});
+
+// A browser that accepted marketing in Cookiebot, with or without Global
+// Privacy Control on.
+const ACCEPTED_MARKETING = `CookieConsent=${encodeURIComponent(
+  "{stamp:'s1',necessary:true,preferences:true,statistics:true,marketing:true,method:'explicit',ver:1,utc:1765000000000,region:'us-06'}",
+)}`;
+
+describe("login: the Cookiebot marketing answer sent at sign-in", () => {
+  beforeEach(() => {
+    configureCookiebot();
+    signInEmailMock.mockResolvedValue({ user: { id: "user-1" } });
+    createUserMock.mockResolvedValue(userResponse(false));
+    getOnboardingStatusMock.mockResolvedValue({ shouldShowOnboarding: false });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("is a decline when the browser sends Global Privacy Control, whatever Cookiebot stored", async () => {
+    request.headers = { cookie: ACCEPTED_MARKETING, "sec-gpc": "1" };
+
+    await login("user@example.com", "hunter2-password");
+
+    expect(createUserMock).toHaveBeenCalledWith({
+      marketing: false,
+      answered_at: null,
+    });
+  });
+
+  it("is Cookiebot's stored answer without Global Privacy Control", async () => {
+    request.headers = { cookie: ACCEPTED_MARKETING };
+
+    await login("user@example.com", "hunter2-password");
+
+    expect(createUserMock).toHaveBeenCalledWith({
+      marketing: true,
+      answered_at: new Date(1765000000000),
     });
   });
 });

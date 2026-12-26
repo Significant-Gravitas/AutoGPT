@@ -10,6 +10,10 @@ import {
   installCookiebot,
   removeCookiebot,
 } from "@/tests/integrations/cookiebot";
+import {
+  clearGlobalPrivacyControl,
+  setGlobalPrivacyControl,
+} from "@/tests/integrations/global-privacy-control";
 
 let pathname = "/copilot";
 vi.mock("next/navigation", () => ({
@@ -66,6 +70,7 @@ describe("AdsConversionTracker", () => {
     vi.unstubAllEnvs();
     removeGtagShim();
     removeCookiebot();
+    clearGlobalPrivacyControl();
   });
 
   it("fires sign_up once for a just-created account and clears the flag", () => {
@@ -292,5 +297,40 @@ describe("AdsConversionTracker", () => {
     expect(pageViews()).toEqual([
       ["event", "page_view", { send_to: "AW-123", page_path: "/library" }],
     ]);
+  });
+
+  describe("with Global Privacy Control on", () => {
+    beforeEach(() => {
+      setGlobalPrivacyControl(true);
+    });
+
+    it("sends Google Ads no sign_up, even after the visitor allowed marketing, and stops retrying it", () => {
+      document.cookie = `${ACCOUNT_CREATED_COOKIE}=email; Path=/`;
+
+      render(<AdsConversionTracker />);
+
+      expect(conversions()).toEqual([]);
+      expect(document.cookie).not.toContain(`${ACCOUNT_CREATED_COOKIE}=email`);
+    });
+
+    it("sends Google Ads no checkout conversion", () => {
+      window.history.replaceState(
+        {},
+        "",
+        "/onboarding?subscription=success&session_id=cs_1&plan=MAX&cycle=monthly&topup=success",
+      );
+
+      render(<AdsConversionTracker />);
+
+      expect(conversions()).toEqual([]);
+    });
+
+    it("sends the Ads tag no page views", () => {
+      const { rerender } = render(<AdsConversionTracker />);
+      pathname = "/library";
+      rerender(<AdsConversionTracker />);
+
+      expect(pageViews()).toEqual([]);
+    });
   });
 });

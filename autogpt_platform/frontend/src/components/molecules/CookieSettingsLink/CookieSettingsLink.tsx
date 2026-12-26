@@ -15,6 +15,8 @@ interface Props {
   beforeOpen?: () => void | Promise<void>;
 }
 
+// The visitor's opt-out: it reopens Cookiebot, where they can take back
+// marketing (sharing for advertising) and any other optional category.
 export function CookieSettingsLink({ className, beforeOpen }: Props) {
   const configured = useConsentManagerConfigured();
   const status = useConsentManagerStatus();
@@ -44,7 +46,7 @@ export function CookieSettingsLink({ className, beforeOpen }: Props) {
         data-slot="cookie-settings-link-label"
         className="underline-offset-2 group-hover:text-foreground-strong group-hover:underline group-disabled:no-underline"
       >
-        Cookie settings
+        Privacy settings
       </Text>
     </button>
   );

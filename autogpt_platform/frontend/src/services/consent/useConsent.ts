@@ -15,6 +15,7 @@ import {
   type ConsentManagerStatus,
   type ConsentState,
 } from "./consent";
+import { isGlobalPrivacyControlOn } from "./global-privacy-control";
 
 let snapshot: ConsentState = NO_CONSENT;
 
@@ -67,6 +68,18 @@ export function useConsentManagerConfigured() {
     subscribeToNothing,
     isConsentManagerConfigured,
     isConsentManagerBuiltIn,
+  );
+}
+
+/**
+ * Whether the browser has Global Privacy Control on, for rendering. The
+ * server can't tell, so hydration renders it off and the browser's follows.
+ */
+export function useGlobalPrivacyControl() {
+  return useSyncExternalStore(
+    subscribeToNothing,
+    isGlobalPrivacyControlOn,
+    () => false,
   );
 }
 

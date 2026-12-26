@@ -78,6 +78,13 @@ export function SetupAnalytics(props: SetupProps) {
   );
 }
 
+// Google's own switches for keeping a visitor's data out of advertising.
+const GPC_GOOGLE_TAG_SETTINGS = {
+  restricted_data_processing: true,
+  allow_google_signals: false,
+  allow_ad_personalization_signals: false,
+};
+
 interface InitScriptArgs {
   GAID: string;
   adsID: string;
@@ -94,15 +101,21 @@ function buildGoogleTagInitScript({
   // The IDs come from env vars and go into a nonce-bearing inline script, so
   // they are escaped rather than interpolated raw: a stray quote in a misfilled
   // env var would otherwise become CSP-blessed script.
+  //
+  // A browser with Global Privacy Control on (global-privacy-control.ts) gets
+  // no Google Ads tag at all, and GA4 is told to keep its data out of
+  // advertising whatever Consent Mode says. The script reads the signal
+  // itself, so the server-rendered markup stays the same for every visitor.
   return [
     `window['${DATA_LAYER_NAME}'] = window['${DATA_LAYER_NAME}'] || [];`,
     `function gtag(){window['${DATA_LAYER_NAME}'].push(arguments);}`,
+    `if (navigator.globalPrivacyControl === true) gtag('set', ${JSON.stringify(GPC_GOOGLE_TAG_SETTINGS)});`,
     `gtag('js', new Date());`,
     GAID
       ? `gtag('config', ${JSON.stringify(GAID)}${debugMode ? ", { 'debug_mode': true }" : ""});`
       : "",
     adsID
-      ? `gtag('config', ${JSON.stringify(adsID)}, { 'allow_enhanced_conversions': true });`
+      ? `if (navigator.globalPrivacyControl !== true) gtag('config', ${JSON.stringify(adsID)}, { 'allow_enhanced_conversions': true });`
       : "",
   ].join("\n");
 }

@@ -39,7 +39,7 @@ describe("TourSidebar cookie settings on a phone", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Toggle Sidebar" }));
     fireEvent.click(
-      await screen.findByRole("button", { name: "Cookie settings" }),
+      await screen.findByRole("button", { name: "Privacy settings" }),
     );
 
     // The sheet blocks clicks outside itself, so the dialog must wait for it.

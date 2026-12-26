@@ -49,7 +49,7 @@ export function CookieSettingsCard({ index = 0 }: Props) {
             tone="muted"
             className="max-w-64 text-right"
           >
-            Cookie settings couldn&apos;t load. A content blocker may be
+            Privacy settings couldn&apos;t load. A content blocker may be
             stopping them.
           </Text>
         ) : (
@@ -60,7 +60,7 @@ export function CookieSettingsCard({ index = 0 }: Props) {
             disabled={status !== "ready"}
             onClick={openConsentSettings}
           >
-            Cookie settings
+            Privacy settings
           </Button>
         )}
       </div>
