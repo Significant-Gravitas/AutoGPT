@@ -5,10 +5,16 @@ import { cn } from "@/lib/utils";
 interface Props {
   health: MemoryHealthResponse | undefined;
   isLoading: boolean;
+  isChecking: boolean;
   isError: boolean;
 }
 
-export function MemoryHealthCard({ health, isLoading, isError }: Props) {
+export function MemoryHealthCard({
+  health,
+  isLoading,
+  isChecking,
+  isError,
+}: Props) {
   if (isLoading && !health) {
     return (
       <div
@@ -34,6 +40,7 @@ export function MemoryHealthCard({ health, isLoading, isError }: Props) {
         <Text variant="body-sm" tone="warning">
           The health check itself failed. Try Refresh.
         </Text>
+        <CheckingAgain isChecking={isChecking} />
       </div>
     );
   }
@@ -77,6 +84,19 @@ export function MemoryHealthCard({ health, isLoading, isError }: Props) {
             </li>
           ))}
         </ul>
+      )}
+      <CheckingAgain isChecking={isChecking} />
+    </div>
+  );
+}
+
+function CheckingAgain({ isChecking }: { isChecking: boolean }) {
+  return (
+    <div role="status">
+      {isChecking && (
+        <Text variant="body-sm" tone="muted">
+          Checking again...
+        </Text>
       )}
     </div>
   );

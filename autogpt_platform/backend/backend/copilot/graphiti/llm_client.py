@@ -9,6 +9,27 @@ from pydantic import BaseModel
 from .extraction_prompts import prepare_extraction_messages
 from .models import bare_model, is_luna_model, is_reasoning_model
 
+# The fewest output tokens the Responses API takes.
+_SMALLEST_ANSWER_TOKENS = 16
+
+
+class _Ready(BaseModel):
+    ok: bool
+
+    @classmethod
+    def model_validate_json(cls, json_data: Any, **_kwargs: Any) -> "_Ready":
+        """Takes any text. The SDK parses the answer before handing over the
+        response, and one cut short would raise and hide its status."""
+        return cls.model_construct()
+
+
+class FailedAnswer(Exception):
+    """The provider took the request (HTTP 200) and then failed to answer it."""
+
+    def __init__(self, code: str | None):
+        super().__init__("the provider failed to answer")
+        self.code = code
+
 
 class GraphitiOpenAIClient(OpenAIClient):
     """Preserve non-reasoning extraction on Luna with graphiti-core 0.30.2,
@@ -69,6 +90,23 @@ class GraphitiOpenAIClient(OpenAIClient):
             prompt_name,
             attribute_extraction=attribute_extraction,
         )
+
+    async def ask_smallest(self) -> None:
+        """Send the request extraction sends, with one field to answer, to see
+        that the provider takes and answers it. An answer cut short at the token
+        limit counts. Raises what the provider's refusal raises, or
+        ``FailedAnswer``."""
+        response = await self._create_structured_completion(
+            model=self._get_model_for_size(ModelSize.medium),
+            messages=[{"role": "user", "content": "Health check: set ok to true."}],
+            temperature=self.temperature,
+            max_tokens=_SMALLEST_ANSWER_TOKENS,
+            response_model=_Ready,
+            reasoning=self.reasoning,
+            verbosity=self.verbosity,
+        )
+        if response.error is not None or response.status in ("failed", "cancelled"):
+            raise FailedAnswer(response.error.code if response.error else None)
 
     async def _create_structured_completion(
         self,
