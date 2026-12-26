@@ -384,16 +384,7 @@ async def _process_batch(
                 )
 
             # Update the execution stats
-            # Convert GraphExecutionMeta.Stats to GraphExecutionStats for DB compatibility
-            if execution.stats:
-                if isinstance(execution.stats, GraphExecutionMeta.Stats):
-                    updated_stats = execution.stats.to_db()
-                else:
-                    # Already GraphExecutionStats
-                    updated_stats = execution.stats
-            else:
-                updated_stats = GraphExecutionStats()
-
+            updated_stats = execution.stats_to_write()
             updated_stats.activity_status = activity_response["activity_status"]
             updated_stats.correctness_score = activity_response["correctness_score"]
 

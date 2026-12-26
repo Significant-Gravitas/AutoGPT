@@ -29,7 +29,6 @@ from backend.copilot.gate.workflow import (
 from backend.data.execution import (
     ExecutionContext,
     ExecutionStatus,
-    GraphExecutionStats,
     get_graph_execution,
     get_graph_execution_meta,
     get_node_ids_by_node_exec_id,
@@ -488,7 +487,7 @@ async def _end_unfinished(run: AnsweredRun) -> None:
     )
     if stored is None:
         return
-    stats = stored.stats.to_db() if stored.stats else GraphExecutionStats()
+    stats = stored.stats_to_write()
     stats.error = stats.error or "This run couldn't go on after its last answer."
     ended = await update_graph_execution_stats(
         graph_exec_id=run.id,

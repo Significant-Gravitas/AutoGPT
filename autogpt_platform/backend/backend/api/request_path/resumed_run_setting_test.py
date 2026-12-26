@@ -466,6 +466,10 @@ async def test_a_half_ended_run_is_ended_unless_it_just_went_on(
         where={"agentGraphExecutionId": run.graph_exec_id},
         data={"executionStatus": AgentExecutionStatus.TERMINATED},
     )
+    await prisma.agentgraphexecution.update(
+        where={"id": run.graph_exec_id},
+        data={"stats": SafeJson({"is_dry_run": True, "cost": 7})},
+    )
     events = MagicMock(publish=AsyncMock())
     monkeypatch.setattr(review_service, "get_async_execution_event_bus", lambda: events)
     read, running = review_service.get_graph_execution, AgentExecutionStatus.RUNNING
@@ -491,6 +495,8 @@ async def test_a_half_ended_run_is_ended_unless_it_just_went_on(
     [ended] = [each for each in told if each.id == run.graph_exec_id]
     assert ended.status == AgentExecutionStatus.TERMINATED
     assert "couldn't go on after its last answer" in ended.stats.error
+    # The rest is kept, that it was a dry run included.
+    assert (ended.is_dry_run, ended.stats.cost) == (True, 7)
 
 
 async def test_the_api_doesnt_show_it(

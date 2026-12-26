@@ -358,6 +358,13 @@ class GraphExecutionMeta(BaseDbModel):
 
     stats: Stats | None
 
+    def stats_to_write(self) -> GraphExecutionStats:
+        """The run's stats for a write that replaces them. `Stats` alone doesn't know
+        that it was a dry run, which only this keeps."""
+        stats = self.stats.to_db() if self.stats else GraphExecutionStats()
+        stats.is_dry_run = self.is_dry_run
+        return stats
+
     @staticmethod
     def from_db(_graph_exec: AgentGraphExecution):
         start_time = _graph_exec.startedAt
