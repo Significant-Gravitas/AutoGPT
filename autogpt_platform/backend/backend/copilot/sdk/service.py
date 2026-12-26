@@ -5381,11 +5381,20 @@ async def _detach_turn_local_executor_unshielded(
 class _ScreenTools(BaseModel):
     """The turn's tools for the screen of the computer it runs on."""
 
-    computer_use: bool = False
-    recording: bool = False
+    # What the computer, the account and the person's answers give the chat.
+    has_computer_use: bool = False
+    has_recording: bool = False
     # The chat's organization keeps Otto off the screen, or could not be asked:
     # the turn has neither group.
     refused: bool = False
+
+    @property
+    def computer_use(self) -> bool:
+        return self.has_computer_use and not self.refused
+
+    @property
+    def recording(self) -> bool:
+        return self.has_recording and not self.refused
 
     def held_handlers(
         self,
@@ -5397,8 +5406,8 @@ class _ScreenTools(BaseModel):
         organization refuses by now goes to its handler too, which says why:
         without one it reads as a tool that no longer exists."""
         return held_call_handlers(
-            use_local_pc_computer=self.computer_use or self.refused,
-            use_recording=self.recording or self.refused,
+            use_local_pc_computer=self.has_computer_use,
+            use_recording=self.has_recording,
             local_pc_computer_tool_names=local_pc_computer_tool_names,
             hidden_tool_names=hidden_tool_names,
         )
@@ -5410,13 +5419,12 @@ async def _screen_tools(
     """Each handler asks everything here again at its own call."""
     if not isinstance(sandbox, LocalPCShim):
         return _ScreenTools()
-    if await screens_refused_to_otto(session.organization_id) is not None:
-        return _ScreenTools(refused=True)
     return _ScreenTools(
-        computer_use=await _offers_local_pc_computer(sandbox, session, user_id),
+        refused=await screens_refused_to_otto(session.organization_id) is not None,
+        has_computer_use=await _offers_local_pc_computer(sandbox, session, user_id),
         # Behind its own flag, off by default. The shim connects only for users
         # the LOCAL_PC_EXECUTOR flag lets in.
-        recording="recording" in (sandbox.capabilities or [])
+        has_recording="recording" in (sandbox.capabilities or [])
         and await is_feature_enabled(
             Flag.WORKFLOW_RECORDING, user_id or "anonymous", default=False
         ),

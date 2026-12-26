@@ -170,10 +170,13 @@ describe("Members' computers in the organization settings", () => {
     const user = await openSettings();
 
     await user.click(computersSwitch());
-    await waitFor(() =>
-      expect(switches()).toEqual({ computers: false, screens: false }),
-    );
-    refuse();
+    try {
+      await waitFor(() =>
+        expect(switches()).toEqual({ computers: false, screens: false }),
+      );
+    } finally {
+      refuse();
+    }
 
     expect(
       await screen.findByText("Failed to update organization"),

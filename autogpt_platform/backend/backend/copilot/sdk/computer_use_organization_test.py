@@ -25,6 +25,7 @@ from backend.copilot.sdk.computer_use_harness_test import (
     OWN,
     PASTE,
     SEE,
+    USER,
     Scene,
     connected,
     held_for_a_card,
@@ -148,6 +149,22 @@ async def test_an_approved_call_that_waited_says_why_it_did_not_run(
     assert "no longer exists" not in late.content
     assert scene.sent() == []
     assert scene.computer.recording.mock_calls == []
+
+
+async def test_no_call_that_waited_gets_a_tool_that_the_account_has_not(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The organization's no is told by the tools the chat would have without it, not
+    by one whose rollout has passed the person by."""
+    chat = scene.chat(organization=ACME)
+    scene.rule = OrgComputers(name="Acme", screens=False)
+
+    screen = await service._screen_tools(scene.computer, chat, USER)
+    assert set(screen.held_handlers()) == EVERY_SCREEN_TOOL
+
+    monkeypatch.setattr(service, "is_feature_enabled", AsyncMock(return_value=False))
+    screen = await service._screen_tools(scene.computer, chat, USER)
+    assert set(screen.held_handlers()) == {name for name, *_ in LOCAL_PC_COMPUTER_TOOLS}
 
 
 async def test_the_page_never_opens_the_popup_there(

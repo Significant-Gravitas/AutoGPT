@@ -5,7 +5,10 @@ import {
 } from "@/app/api/__generated__/endpoints/home/home.msw";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
-import { ORG_HEADER_NAME } from "@/services/org-team/header-names";
+import {
+  ORG_HEADER_NAME,
+  TEAM_HEADER_NAME,
+} from "@/services/org-team/header-names";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
 import {
@@ -23,6 +26,8 @@ import {
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { LocalFolderPicker } from "../components/EmptySession/components/ExecutionTargetPicker/components/LocalFolderPicker/LocalFolderPicker";
+import { CopilotTenantScopeProvider } from "../CopilotTenantScopeContext";
 import { useCopilotUIStore } from "../store";
 import { budgetHandlers, renderChat } from "./budget-helpers";
 import {
@@ -435,6 +440,47 @@ describe("choosing where a new chat runs", () => {
     await user.click(folder);
 
     expect(await within(dialog).findByText(NOT_IN_ACME)).toBeDefined();
+  });
+
+  test("an open folder dialog starts over when the chat's team changes", async () => {
+    server.use(
+      http.post(
+        `${EXECUTORS}/${MACHINE.machine_id}/directories`,
+        // Any other team's request falls through to the listing.
+        ({ request }) =>
+          request.headers.get(TEAM_HEADER_NAME) === "team-1"
+            ? new HttpResponse(null, { status: 500 })
+            : undefined,
+      ),
+    );
+    const inTeam = (teamId: string) => (
+      <CopilotTenantScopeProvider organizationId={ACME} teamId={teamId}>
+        <LocalFolderPicker
+          isOpen
+          machines={[MACHINE]}
+          selectedMachineID={MACHINE.machine_id}
+          selectedMachineLabel={null}
+          refusal={null}
+          isLoadingMachines={false}
+          isMachinesError={false}
+          isRefreshingMachines={false}
+          onOpenChange={vi.fn()}
+          onRefreshMachines={vi.fn()}
+          onSelectDirectory={vi.fn()}
+          onStale={vi.fn()}
+        />
+      </CopilotTenantScopeProvider>
+    );
+    const { rerender } = render(inTeam("team-1"));
+    const failed = "Could not load folders from this computer. Try again.";
+    expect(await screen.findByText(failed)).toBeDefined();
+
+    rerender(inTeam("team-2"));
+
+    expect(
+      await screen.findByRole("button", { name: "projects" }),
+    ).toBeDefined();
+    expect(screen.queryByText(failed)).toBeNull();
   });
 
   test("the steps to connect another give way to why when it goes off meanwhile", async () => {

@@ -46,11 +46,11 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
   const machineID = machine?.machine_id ?? null;
   const connectionID = machine?.connection_id ?? null;
 
-  // A different machine, connection or open state starts the browser over:
-  // reset while rendering, so no frame shows the previous machine's folders.
+  // A different machine, connection, organization, team or open state starts the
+  // browser over: reset while rendering, so no frame shows what was there before.
   const browseKey =
     isOpen && machineID && connectionID
-      ? `${machineID}\n${connectionID}`
+      ? [machineID, connectionID, scope.organizationId, scope.teamId].join("\n")
       : null;
   const [shownBrowseKey, setShownBrowseKey] = useState<string | null>(null);
   if (browseKey !== shownBrowseKey) {

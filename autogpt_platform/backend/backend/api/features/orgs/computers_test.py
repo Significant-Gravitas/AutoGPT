@@ -72,7 +72,11 @@ def _holds(stored: MagicMock, org: Organization | None) -> None:
         ),
         # Nobody here writes these, and what can't be told from a yes is a no.
         ({"membersComputers": {"allowed": "yes"}}, False, False),
+        ({"membersComputers": {"allowed": 1}}, False, False),
         ({"membersComputers": {"screensAllowed": 0}}, True, False),
+        ({"membersComputers": {"screensAllowed": 1.0}}, True, False),
+        ({"membersComputers": "off"}, False, False),
+        ({"membersComputers": None}, True, True),
     ],
     ids=[
         "nothing-set",
@@ -84,7 +88,11 @@ def _holds(stored: MagicMock, org: Organization | None) -> None:
         "computers-off",
         "screens-on-without-computers",
         "computers-not-a-boolean",
+        "computers-a-number",
         "screens-not-a-boolean",
+        "screens-a-number",
+        "not-a-group",
+        "no-group",
     ],
 )
 async def test_each_is_on_until_turned_off_and_screens_go_with_the_computers(

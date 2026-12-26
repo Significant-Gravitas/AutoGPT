@@ -35,10 +35,14 @@ class OrgComputers(MembersComputers):
 def members_computers(settings: dict) -> MembersComputers:
     """What *settings*, the organization's, say. Anything but true or nothing
     is off: a value nobody here wrote lets nobody in."""
-    kept = _kept(settings)
-    computers = kept.get(_COMPUTERS) in (None, True)
+    kept = settings.get(_KEY)
+    if kept is None:
+        return MembersComputers()
+    if not isinstance(kept, dict):
+        return MembersComputers(computers=False, screens=False)
+    computers = _is_on(kept.get(_COMPUTERS))
     return MembersComputers(
-        computers=computers, screens=computers and kept.get(_SCREENS) in (None, True)
+        computers=computers, screens=computers and _is_on(kept.get(_SCREENS))
     )
 
 
@@ -52,6 +56,11 @@ def with_members_computers(
     if screens is not None:
         kept[_SCREENS] = screens
     return {**settings, _KEY: kept}
+
+
+def _is_on(value: object) -> bool:
+    # Not ``in (None, True)``, which a 1 is in as well.
+    return value is None or value is True
 
 
 def _kept(settings: dict) -> dict:
