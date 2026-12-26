@@ -20,10 +20,9 @@ from backend.copilot.gate.held import (
     is_result_row,
     late_output,
 )
-from backend.copilot.hidden_rows import is_hidden_from_model
-from backend.copilot.markers import is_failure_marker
 from backend.copilot.model import CHAT_STATUS_IDLE, ChatMessage, ChatSession
 from backend.copilot.tree import HELD_IN_TREES_KEY, TREE_KEY
+from backend.copilot.turn_ending import has_no_answer, how_it_ended, last_said
 from backend.copilot.turn_queue import is_refusal_note
 from backend.util import json
 
@@ -72,26 +71,18 @@ def delegated_turn(
             is_own = task.goes_on_with(row)
         if is_own:
             continue
-        last = last_said(rows[start:index])
+        ending = how_it_ended(rows[start:index])
         return DelegatedTurn(
             messages=rows[start:index],
-            ended=is_refusal_note(last)
-            or is_failure_marker(last)
-            or (_is_an_ending(last) and not task.waits_for_something),
+            ended=ending == "refused"
+            or has_no_answer(ending)
+            or (
+                _is_an_ending(last_said(rows[start:index]))
+                and not task.waits_for_something
+            ),
             went_on=row,
         )
     return None
-
-
-def last_said(rows: list[ChatMessage]) -> ChatMessage:
-    """The last of *rows* that says or does something. What a model thought and what
-    the platform tells the user are rows for the page only, and can come after it."""
-    said = [
-        row
-        for row in rows
-        if row.role != "reasoning" and not is_hidden_from_model(row.metadata)
-    ]
-    return next((r for r in reversed(said) if r.content or r.tool_calls), rows[-1])
 
 
 def task_message(

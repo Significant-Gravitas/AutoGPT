@@ -58,7 +58,7 @@ from backend.data.db_accessors import chat_db, review_db
 from backend.data.redis_client import get_redis_async
 from backend.util.encryption import JSONCryptor
 
-from . import chat_rules
+from . import declined
 from . import review as review_store
 from .headline import headline_for
 from .policy import PARKABLE, effect_for
@@ -814,12 +814,8 @@ async def _settled(
         return await answered_read(user_id, row)
     if row.status == ReviewStatus.REJECTED:
         await review_store.discard(row, user_id)
-        await chat_rules.set_ask(
-            session.session_id,
-            call.rule_key or call.tool_name,
-            user_id,
-            session.expert_id,
-            this_chat_only=session.metadata.team_expert,
+        await declined.decline(
+            session, user_id, call.rule_key or call.tool_name, call.args, row
         )
         return "rejected", (
             "Nothing ran: the user declined this action. Do not retry it or "

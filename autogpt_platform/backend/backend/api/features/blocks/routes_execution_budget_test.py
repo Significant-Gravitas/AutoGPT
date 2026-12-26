@@ -2,7 +2,6 @@
 block's deadline."""
 
 import asyncio
-import gc
 import json
 import os
 import time
@@ -155,7 +154,6 @@ def _run_parent(monkeypatch: pytest.MonkeyPatch):
     start_run_parent()
     yield
     stop_run_parent()
-    gc.unfreeze()
 
 
 def _serve_blocks(mocker: pytest_mock.MockFixture) -> Mock:

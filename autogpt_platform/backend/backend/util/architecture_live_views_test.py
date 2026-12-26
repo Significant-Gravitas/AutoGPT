@@ -59,6 +59,7 @@ LETS_GO: frozenset[Route] = frozenset(
         ("GET", "/api/graphs/{graph_id}/versions"),
         ("GET", "/api/graphs/{graph_id}/versions/{version}"),
         ("GET", "/api/library/agents"),
+        ("GET", "/api/library/agents/batch"),
         ("GET", "/api/library/agents/by-graph/{graph_id}"),
         ("GET", "/api/library/agents/favorites"),
         ("GET", "/api/library/agents/marketplace/{store_listing_version_id}"),

@@ -461,6 +461,8 @@ async def list_sub_workspace_files(
     Returns ``None`` on lookup failure so callers can fall back to mining the
     tool-call log; an empty list means the sub genuinely wrote nothing.
     """
+    if among is not None and not among:
+        return []
     try:
         manager = await get_workspace_manager(user_id, inner_session_id)
         files = await manager.list_files(

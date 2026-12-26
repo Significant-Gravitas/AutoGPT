@@ -48,6 +48,9 @@ CARD_ARGUMENT_CHARS = _MAX_ARG_CHARS
 GATE_NODE_PREFIX = f"{COPILOT_NODE_PREFIX}gate-"
 # Where a held call's card carries the generation of the park that opened it.
 HELD_GENERATION = "held_generation"
+# Where a card carries why a command asks that does again what the user rejected
+# (``declined.Repeat``).
+REPEAT = "repeat"
 
 ReasonKind = Literal["mode", "subject", "supervisor", "rule", "spend", "content"]
 
@@ -300,9 +303,11 @@ async def open_review(
     tool_call_id: str = "",
     decided_by: DecidedBy | None = None,
     generation: str | None = None,
+    repeat: dict[str, Any] | None = None,
 ) -> Headline | None:
     """Park the call for approval; the card's headline, or None if nothing was
-    recorded. ``generation`` is stamped on a new card, as its held call has it."""
+    recorded. ``generation`` is stamped on a new card, as its held call has it, and so is
+    ``repeat`` (``REPEAT``)."""
     try:
         references = await resolve_references(tool_name, args, user_id, session)
         payload = review_payload(
@@ -317,8 +322,9 @@ async def open_review(
             tool_call_id=tool_call_id,
             turn=turn_of(session),
             references=references,
-            # How much a team's expert may do is for whoever manages it to say.
-            offer_rules=not session.metadata.team_expert,
+            # How much a team's expert may do is for whoever manages it to say. And a
+            # repeat asks under any rule, so none that its card could set answers it.
+            offer_rules=not session.metadata.team_expert and repeat is None,
         )
     except Exception:
         logger.warning(
@@ -330,6 +336,8 @@ async def open_review(
     headline = Headline.model_validate(payload["headline"])
     if generation is not None:
         payload[HELD_GENERATION] = generation
+    if repeat is not None:
+        payload[REPEAT] = repeat
     if not await open_review_row(review_id, user_id, session, payload, headline.text):
         return None
     return headline

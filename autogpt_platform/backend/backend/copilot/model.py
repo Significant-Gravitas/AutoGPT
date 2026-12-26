@@ -512,10 +512,15 @@ class ChatMessage(BaseModel):
     trace_id: str | None = Field(default=None, exclude=True)
 
     stamps_pending_save: bool = Field(default=False, exclude=True)
-    """True when model/routing_source were stamped after this row was already
+    """True when model/routing_source, or a note in its metadata
+    (``turn_ending``), were stamped after this row was already
     persisted (mid-turn flush assigned its sequence before end-of-turn
     stamping ran). The save path back-fills flagged rows — same mechanism
     as ``tool_calls_pending_save`` below."""
+
+    metadata_to_add: dict[str, Any] | None = Field(default=None, exclude=True)
+    """Keys that go into the saved row's metadata with the stamps. Only they are sent:
+    the row's own can have changed since it was loaded."""
 
     tool_calls_pending_save: bool = Field(default=False, exclude=True)
     """True when ``tool_calls`` mutated after this row was already persisted.
@@ -1772,6 +1777,7 @@ async def _save_session_to_db(
                 llm_auth_provider=msg.llm_auth_provider,
                 llm_credential_id=msg.llm_credential_id,
                 trace_id=msg.trace_id,
+                add_metadata=msg.metadata_to_add,
             )
         except LiveResourceAccessRevoked:
             # Checked in its own call (`SCOPED_WRITES`), as the rows were.
@@ -1788,6 +1794,7 @@ async def _save_session_to_db(
             return
         if updated:
             msg.stamps_pending_save = False
+            msg.metadata_to_add = None
 
     async def _backfill(msg: ChatMessage) -> None:
         assert msg.sequence is not None  # narrowed by the filter above

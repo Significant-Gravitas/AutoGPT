@@ -4,6 +4,7 @@ import os
 import pathlib
 from collections import defaultdict
 from io import BytesIO
+from typing import Any
 from uuid import uuid4
 
 from autogpt.agent_factory.configurators import configure_agent_with_state, create_agent
@@ -201,6 +202,7 @@ class AgentProtocolServer:
         is_init_step = not bool(agent.event_history)
         last_proposal, tool_result = None, None
         execute_approved = False
+        additional_output: dict[str, Any] = {}
 
         # HACK: only for compatibility with AGBenchmark
         if step_request.input == "y":
@@ -255,7 +257,6 @@ class AgentProtocolServer:
                     # Execute previously proposed action
                     tool_result = await agent.execute(last_proposal)
                 except AgentFinished:
-                    additional_output = {}
                     task_total_cost = agent.llm_provider.get_incurred_cost()
                     if task_total_cost > 0:
                         additional_output["task_total_cost"] = task_total_cost
@@ -275,6 +276,35 @@ class AgentProtocolServer:
             else:
                 assert user_input
                 tool_result = await agent.do_not_execute(last_proposal, user_input)
+        elif user_input:
+            # The previous step failed, so there is no proposal that this responds to
+            agent.event_history.append_user_feedback(user_input)
+
+        # Save this before anything else can fail. Otherwise, the next request would
+        # find the proposal still open, and carry it out.
+        await agent.file_manager.save_state()
+
+        # Report the result of the previously proposed action
+        output = ""
+        if last_proposal and tool_result:
+            if last_proposal.use_tool.name != ASK_COMMAND:
+                output = (
+                    f"`{last_proposal.use_tool}` returned:"
+                    + ("\n\n" if "\n" in str(tool_result) else " ")
+                    + f"{tool_result}\n\n"
+                )
+            additional_output["last_action"] = {
+                "name": last_proposal.use_tool.name,
+                "args": last_proposal.use_tool.arguments,
+                "result": (
+                    {
+                        "error": str(tool_result.error),
+                        "reason": tool_result.reason,
+                    }
+                    if isinstance(tool_result, ActionErrorResult)
+                    else json.loads(tool_result.model_dump_json())
+                ),
+            }
 
         # Propose next action
         try:
@@ -282,24 +312,16 @@ class AgentProtocolServer:
             next_tool_to_use = assistant_response.use_tool
             logger.debug(f"AI output: {assistant_response.thoughts}")
         except Exception as e:
+            output += f"An error occurred while proposing the next action: {e}"
             step = await self.db.update_step(
                 task_id=task_id,
                 step_id=step.step_id,
                 status="completed",
-                output=f"An error occurred while proposing the next action: {e}",
+                output=output,
+                additional_output=additional_output,
             )
             return step
 
-        # Format step output
-        output = (
-            (
-                f"`{last_proposal.use_tool}` returned:"
-                + ("\n\n" if "\n" in str(tool_result) else " ")
-                + f"{tool_result}\n\n"
-            )
-            if last_proposal and last_proposal.use_tool.name != ASK_COMMAND
-            else ""
-        )
         # Get thoughts summary or string representation
         thoughts = assistant_response.thoughts
         if isinstance(thoughts, str):
@@ -313,31 +335,7 @@ class AgentProtocolServer:
             else next_tool_to_use.arguments["question"]
         )
 
-        additional_output = {
-            **(
-                {
-                    "last_action": {
-                        "name": last_proposal.use_tool.name,
-                        "args": last_proposal.use_tool.arguments,
-                        "result": (
-                            ""
-                            if tool_result is None
-                            else (
-                                json.loads(tool_result.model_dump_json())
-                                if not isinstance(tool_result, ActionErrorResult)
-                                else {
-                                    "error": str(tool_result.error),
-                                    "reason": tool_result.reason,
-                                }
-                            )
-                        ),
-                    },
-                }
-                if last_proposal and tool_result
-                else {}
-            ),
-            **assistant_response.model_dump(),
-        }
+        additional_output.update(assistant_response.model_dump())
 
         task_cumulative_cost = agent.llm_provider.get_incurred_cost()
         if task_cumulative_cost > 0:
