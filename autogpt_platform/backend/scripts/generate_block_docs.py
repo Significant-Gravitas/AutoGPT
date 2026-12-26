@@ -295,6 +295,7 @@ def file_path_to_title(file_path: str) -> str:
     TITLE_FIXES = {
         "Llm": "LLM",
         "Github": "GitHub",
+        "Tinyfish": "TinyFish",
         "Api": "API",
         "Ai": "AI",
         "Oauth": "OAuth",
