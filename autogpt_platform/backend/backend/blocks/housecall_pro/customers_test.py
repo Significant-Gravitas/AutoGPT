@@ -142,7 +142,7 @@ async def test_too_many_similar_customers_adds_nobody():
     other = {**CUSTOMER, "id": "cus_9", "mobile_number": "9185550199"}
     with fake_housecall_pro() as fake:
         fake.on(CUSTOMERS, listing("customers", other, pages=500))
-        with pytest.raises(BlockExecutionError, match="Too many"):
+        with pytest.raises(BlockExecutionError, match="too many"):
             await run(CREATE, first_name="Sam", phone="9185550100")
     assert fake.changes() == []
 
@@ -151,7 +151,7 @@ async def test_a_match_in_a_search_cut_short_is_not_trusted():
     """A second customer with the same phone could be on a page not read."""
     with fake_housecall_pro() as fake:
         fake.on(CUSTOMERS, listing("customers", CUSTOMER, pages=500))
-        with pytest.raises(BlockExecutionError, match="Too many"):
+        with pytest.raises(BlockExecutionError, match="too many"):
             await run(CREATE, **SAM)
     assert fake.changes() == []
 
@@ -176,6 +176,33 @@ async def test_a_home_number_is_found_among_older_customers():
         saved = await run(CREATE, first_name="Sam", phone="9185550100")
     assert (saved["customer_id"], saved["created"]) == ("cus_1", False)
     assert fake.changes() == []
+
+
+async def test_a_home_number_found_among_too_many_customers_is_not_trusted():
+    old = {**CUSTOMER, "mobile_number": None, "home_number": "9185550100"}
+    with fake_housecall_pro() as fake:
+        fake.on(CUSTOMERS, _by_page([], [old], count=51))
+        with pytest.raises(BlockExecutionError, match="too many"):
+            await run(CREATE, **SAM, **HOME)
+    assert fake.changes() == []
+
+
+@pytest.mark.parametrize(
+    "given, on_file, same",
+    [
+        ("+1 918 555 0100", "(918) 555-0100", True),
+        ("9185550100", "19185550100", True),
+        ("+44 20 7946 0958", "2079460958", False),
+        ("+44 20 7946 0958", "+44 2079460958", True),
+    ],
+)
+async def test_only_the_north_american_code_can_be_left_out(given, on_file, same):
+    customer = {**CUSTOMER, "mobile_number": on_file}
+    with fake_housecall_pro() as fake:
+        fake.on(CUSTOMERS, listing("customers", customer))
+        fake.on(f"POST {CUSTOMERS.removeprefix('GET ')}", {**CUSTOMER, "id": "new"})
+        saved = await run(CREATE, first_name="Sam", phone=given)
+    assert (saved["customer_id"] == "cus_1") is same
 
 
 @pytest.mark.parametrize("pages, doubt", [(50, False), (51, True)])

@@ -375,6 +375,9 @@ async def _find_existing(
         for page in range(2, min(latest.total_pages, MAX_SCAN_PAGES) + 1):
             records += (await _customers_page(api, "", page)).customers
         checked_all = latest.total_pages <= MAX_SCAN_PAGES
+        if not checked_all and any(_same_phone(phone, r) for r in records):
+            # Someone not read could have this number too.
+            raise _too_many_alike()
     by_email = {r.id: r for r in records if _same_email(email, r)}
     by_phone = {r.id: r for r in records if _same_phone(phone, r)}
     # People in one household or office can share a phone or email, so the
@@ -397,10 +400,13 @@ async def _search_all(api: HousecallProAPI, term: str) -> list[CustomerRecord]:
         records += found.customers
         if page >= found.total_pages:
             return records
-    raise HousecallProError(
-        "Too many Housecall Pro customers are similar to this one to tell whether "
-        "they are already there, so nothing was changed. Look for them with Find "
-        "Housecall Pro Customers.",
+    raise _too_many_alike()
+
+
+def _too_many_alike() -> HousecallProError:
+    return HousecallProError(
+        "Housecall Pro has too many customers to tell which one this is, so nothing "
+        "was changed. Look for them with Find Housecall Pro Customers.",
         422,
     )
 
@@ -446,11 +452,11 @@ def _same_phone(phone: str, customer: CustomerRecord) -> bool:
 
 
 def _same_number(phone: str, other: str) -> bool:
-    if phone.startswith("+") and other.strip().startswith("+"):
-        return re.sub(r"\D", "", phone) == re.sub(r"\D", "", other)
     return bool(_digits(phone)) and _digits(phone) == _digits(other)
 
 
 def _digits(phone: str) -> str:
-    # The last ten digits, so "+1 (918) 555-0100" matches "918-555-0100".
-    return re.sub(r"\D", "", phone)[-10:]
+    """The number without the country code of the US and Canada, so
+    "+1 (918) 555-0100" is "918-555-0100". Another country's code stays."""
+    digits = re.sub(r"\D", "", phone)
+    return digits[1:] if len(digits) == 11 and digits.startswith("1") else digits
