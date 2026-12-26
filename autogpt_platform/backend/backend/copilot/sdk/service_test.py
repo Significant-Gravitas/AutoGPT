@@ -50,9 +50,9 @@ from .service import (
     _hidden_short_names_for_permissions,
     _humanise_tool_list,
     _idle_timeout_threshold,
-    _is_local_pc_computer_approved,
     _is_sdk_disconnect_error,
     _normalize_model_name,
+    _offers_local_pc_computer,
     _prepare_file_attachments,
     _raise_deferred_codex_cleanup_error,
     _record_result_usage,
@@ -512,7 +512,21 @@ class TestExecutorSetup:
         shim.kill.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_computer_use_registration_revalidates_machine_scope(self):
+    @pytest.mark.parametrize(
+        "on_a_card, answer, has_the_tools",
+        [
+            (False, "approved", True),
+            (False, "pending", False),
+            (False, "denied", False),
+            (True, "pending", True),
+            (True, "denied", True),
+        ],
+    )
+    async def test_computer_use_registration_revalidates_machine_scope(
+        self, on_a_card: bool, answer: str, has_the_tools: bool
+    ):
+        """Where the pop-up asks, its answer for this machine, driver and tools
+        decides. Where a card asks, the tools are there without one."""
         shim = LocalPCShim.__new__(LocalPCShim)
         shim.machine_id = "machine-1"
         shim.capabilities = ["computer_use"]
@@ -521,6 +535,7 @@ class TestExecutorSetup:
             name="cua-driver", version="0.38.0", runtime="direct"
         )
         shim.computer_use_tools = ["click", "type_text"]
+        chat = ChatSession.new("user-1", dry_run=False, session_id="session-1")
 
         with (
             patch(
@@ -529,16 +544,22 @@ class TestExecutorSetup:
                 return_value=True,
             ) as flag,
             patch(
-                "backend.copilot.sdk.service.is_computer_use_approved",
+                "backend.copilot.gate.gate_active", AsyncMock(return_value=on_a_card)
+            ),
+            patch(
+                "backend.copilot.sdk.computer_use_asking.get_computer_use_consent",
                 new_callable=AsyncMock,
-                return_value=True,
-            ) as approved,
+                return_value=answer,
+            ) as consent,
         ):
-            result = await _is_local_pc_computer_approved(shim, "session-1", "user-1")
+            result = await _offers_local_pc_computer(shim, chat, "user-1")
 
-        assert result is True
+        assert result is has_the_tools
         flag.assert_awaited_once_with("user-1")
-        approved.assert_awaited_once_with(
+        if on_a_card:
+            consent.assert_not_awaited()
+            return
+        consent.assert_awaited_once_with(
             "session-1",
             "user-1",
             machine_id="machine-1",

@@ -48,7 +48,7 @@ from backend.copilot.gate import (
 )
 from backend.copilot.gate.action_shadow import INPUTS_TIMEOUT_SECONDS
 from backend.copilot.gate.chat_rules import RuleHit
-from backend.copilot.gate.chat_rules_test import _Redis
+from backend.copilot.gate.chat_rules_test import _Redis, _row
 from backend.copilot.gate.classifier import Judgement
 from backend.copilot.gate.content import ContentVerdict
 from backend.copilot.gate.effects import block_effect, graph_effect
@@ -313,7 +313,7 @@ async def test_an_ask_first_block_runs_once_allowed_at_any_scope(gate, ran, scop
         await chat_rules.set_answer_rules(
             "session-1" if scope == "chat" else "session-0",
             "user-1",
-            {"r": SimpleNamespace(status=ReviewStatus.APPROVED)},
+            {"r": _row(ReviewStatus.APPROVED, key)},
             {"r": "allow"},
             {"r": key},
             {"r": scope},
@@ -626,7 +626,7 @@ async def test_a_judge_rule_from_a_run_does_not_cover_its_schedule(gate):
         await chat_rules.set_answer_rules(
             "session-1",
             "user-1",
-            {"r": SimpleNamespace(status=ReviewStatus.APPROVED)},
+            {"r": _row(ReviewStatus.APPROVED, f"workflow:{graph.id}")},
             {"r": "judge"},
             {"r": f"workflow:{graph.id}"},
         )
