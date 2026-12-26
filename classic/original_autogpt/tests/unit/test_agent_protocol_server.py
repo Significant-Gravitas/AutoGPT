@@ -324,6 +324,27 @@ async def test_a_question_is_answered_before_other_commands_run(
     assert "Not executed, because the user had to answer a question" in prompts[-1]
 
 
+async def test_an_answer_goes_to_every_question(
+    server: AgentProtocolServer, monkeypatch: pytest.MonkeyPatch
+):
+    prompts = script_proposals(
+        monkeypatch,
+        [
+            command("ask_user", question="Which color?"),
+            command("ask_user", question="Which size?"),
+        ],
+        command("finish", reason=""),
+    )
+
+    _, (questions, step) = await take_steps(server, "Turquoise and large")
+
+    assert questions.output and questions.output.endswith("Which color?\n\nWhich size?")
+    assert prompts[-1].count("ask_user returned: `Turquoise and large`") == 2
+    assert step.additional_output
+    results = [a["result"] for a in step.additional_output["last_actions"]]
+    assert [r["outputs"] for r in results] == ["Turquoise and large"] * 2
+
+
 @pytest.mark.parametrize(
     "filename, finishes", [("a.txt", True), ("missing.txt", False)]
 )

@@ -50,7 +50,7 @@ from .base import (
 )
 
 STEP_COMMAND = re.compile(
-    r"[^\w\n]*\b(?:Command|Tool|Action)\W*:\W*(\w+)", re.IGNORECASE
+    r"[^\w\n]{0,9}\b(?:Command|Tool|Action)\W*:\W*(\w+)", re.IGNORECASE
 )
 
 
@@ -730,23 +730,26 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
             self.record_step_failure(result.feedback)
             return
 
-        completed_step = False
+        worked: list[str] = []
         failures: list[tuple[str, str]] = []
         for command, command_result in proposal.match_results(result):
             if command_result.status == "error":
                 failures.append((command.name, command_result.reason))
-                continue
-            step = self.current_plan.get_current_step() if self.current_plan else None
-            if not step:
-                continue
-            if step.tool_name in self._commands:
-                completes_step = step.tool_name == command.name
             else:
+                worked.append(command.name)
+
+        completed_step = False
+        while worked and self.current_plan:
+            step = self.current_plan.get_current_step()
+            if step and step.tool_name in worked:
+                worked.remove(step.tool_name)
+            elif step and step.tool_name not in self._commands and not completed_step:
                 # The step names no command, so whatever was done at once completes it
-                completes_step = not completed_step
-            if completes_step:
-                self.record_step_success("Executed")
-                completed_step = True
+                worked.clear()
+            else:
+                break
+            self.record_step_success("Executed")
+            completed_step = True
 
         # If the plan moved on, only the command of the step that is next now counts
         step = self.current_plan.get_current_step() if self.current_plan else None

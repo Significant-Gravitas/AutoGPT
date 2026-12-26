@@ -50,7 +50,7 @@ from .schema import (
     _ModelName,
     _ModelProviderSettings,
 )
-from .utils import InvalidFunctionCallError, validate_tool_calls
+from .utils import CUT_OFF_ERROR, InvalidFunctionCallError, validate_tool_calls
 
 _T = TypeVar("_T")
 _P = ParamSpec("_P")
@@ -199,6 +199,11 @@ class BaseOpenAIChatProvider(
                 _assistant_msg, **parse_kwargs
             )
             parse_errors += _errors
+
+            if _response.choices[0].finish_reason == "length" and (
+                functions or not _assistant_msg.content
+            ):
+                parse_errors = [InvalidAgentResponseError(CUT_OFF_ERROR)]
 
             # Validate tool calls
             if not parse_errors and tool_calls and functions:
