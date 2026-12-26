@@ -47,7 +47,7 @@ async def buy(**changes):
 
 async def test_a_label_at_exactly_the_maximum_is_bought_once(fake):
     out = await buy(label_size="letter")
-    assert fake.routes == [SHIPMENT, LABELS, RATES, BUY]
+    assert fake.routes == [SHIPMENT, SHIPMENT, LABELS, RATES, BUY]
     assert fake.sent(RATES)[0]["json"] == {
         "shipment_id": "se-9",
         "rate_options": {"carrier_ids": ["se-1"], "service_codes": ["ups_ground"]},
@@ -116,7 +116,23 @@ async def test_two_runs_at_once_buy_one_label(fake):
     assert fake.routes.count(BUY) == 1
 
 
-async def test_other_shipments_and_connections_are_not_held_up(fake):
+async def test_a_new_key_for_the_account_does_not_get_around_the_claim(fake):
+    fake.on(BUY, TimeoutError())
+    with pytest.raises(Exception, match="may have been bought"):
+        await buy()
+    with pytest.raises(BlockExecutionError, match="Another run is buying"):
+        await buy(key="another-live-key")
+    assert fake.routes.count(BUY) == 1
+
+
+async def test_someone_without_the_shipment_cannot_claim_it(fake):
+    fake.on(SHIPMENT, refusal("not_found", status=404))
+    with pytest.raises(BlockExecutionError, match="no such record"):
+        await buy()
+    assert fake.redis.seconds_left == {}
+
+
+async def test_other_shipments_and_the_sandbox_are_not_held_up(fake):
     await buy()
     fake.on("GET /shipments/se-10", {"shipment_id": "se-10"})
     await buy(shipment_id="se-10")
@@ -125,7 +141,7 @@ async def test_other_shipments_and_connections_are_not_held_up(fake):
 
 
 @pytest.mark.parametrize(
-    "route, answer", [(SHIPMENT, reply({}, 503)), (BUY, refusal("insufficient_funds"))]
+    "route, answer", [(LABELS, reply({}, 503)), (BUY, refusal("insufficient_funds"))]
 )
 async def test_a_run_that_bought_nothing_can_be_repeated(fake, route, answer):
     fake.on(route, answer)
@@ -167,7 +183,7 @@ async def test_nothing_is_bought_when_the_claim_cannot_be_made(fake):
     fake.redis.down = True
     with pytest.raises(BlockUnknownError, match="nothing was bought"):
         await buy()
-    assert fake.routes == []
+    assert fake.routes == [SHIPMENT]
 
 
 @pytest.mark.parametrize(

@@ -1,8 +1,9 @@
 """Buy the shipping label of a shipment, for no more than a set price."""
 
 from asyncio import timeout
+from collections.abc import Awaitable
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, TypeVar
 
 from pydantic import BaseModel
 
@@ -29,13 +30,16 @@ from ._config import (
 )
 from ._labels import TEST_LABEL, LabelRecord, ShipStationLabel
 from ._money import Money, show
-from ._purchase import current_price, refuse_a_second_label
+from ._purchase import current_price, refuse_a_second_label, shipment_of
 from ._rates import RateRecord
 from ._records import CurrencyCode, Positive
 
-# A run can be stopped after five minutes. This leaves the purchase its full time,
-# so that one is never cut off without saying what to check.
-CHECK_SECONDS = 120
+# A run can be stopped after five minutes. With this limit on each of the three
+# checks, the purchase has its full time, so that one is never cut off without
+# saying what to check.
+CHECK_SECONDS = 50
+
+Checked = TypeVar("Checked")
 
 
 class Purchase(BaseModel):
@@ -157,24 +161,20 @@ class ShipStationBuyLabelBlock(Block):
         api = ShipStationAPI(credentials)
         shipment_id = path_id(data.shipment_id, "shipment")
         carrier_id = path_id(data.carrier_id, "carrier")
-        claim = await claim_purchase(credentials.id, shipment_id)
+        # Only the account that has the shipment gets to claim it.
+        await _in_time(shipment_of(api, shipment_id))
+        claim = await claim_purchase(shipment_id, api.is_test)
         try:
-            try:
-                async with timeout(CHECK_SECONDS):
-                    await refuse_a_second_label(api, shipment_id)
-                    rate = await current_price(
-                        api,
-                        shipment_id,
-                        carrier_id,
-                        data.service_code.strip(),
-                        data.package_type.strip(),
-                    )
-            except TimeoutError:
-                raise HTTPServerError(
-                    "ShipStation took too long to give a price, so nothing was "
-                    "bought. Try again in a few minutes.",
-                    504,
-                ) from None
+            await _in_time(refuse_a_second_label(api, shipment_id))
+            rate = await _in_time(
+                current_price(
+                    api,
+                    shipment_id,
+                    carrier_id,
+                    data.service_code.strip(),
+                    data.package_type.strip(),
+                )
+            )
             if objection := data.objection_to(rate.most_it_can_charge):
                 raise ValueError(f"{objection} Nothing was bought.")
             rate_id = path_id(rate.rate_id, "rate")
@@ -226,6 +226,18 @@ class ShipStationBuyLabelBlock(Block):
         yield "is_test", label.is_test
         yield "warnings", purchase.warnings
         yield "label", label
+
+
+async def _in_time(check: Awaitable[Checked]) -> Checked:
+    try:
+        async with timeout(CHECK_SECONDS):
+            return await check
+    except TimeoutError:
+        raise HTTPServerError(
+            "ShipStation took too long to answer, so nothing was bought. Try again "
+            "in a few minutes.",
+            504,
+        ) from None
 
 
 def _warnings(

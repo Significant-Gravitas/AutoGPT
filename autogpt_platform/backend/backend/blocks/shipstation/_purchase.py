@@ -9,10 +9,14 @@ from ._rates import RateRecord, RatesReply, quotes
 from .shipments import ShipmentRecord
 
 
+async def shipment_of(api: ShipStationAPI, shipment_id: str) -> ShipmentRecord:
+    return await api.get(ShipmentRecord, f"/v2/shipments/{shipment_id}")
+
+
 async def refuse_a_second_label(api: ShipStationAPI, shipment_id: str) -> None:
     """ShipStation has no idempotency keys, so a shipment's own labels are what
     keeps a repeated run from buying twice. A voided label can be replaced."""
-    shipment = await api.get(ShipmentRecord, f"/v2/shipments/{shipment_id}")
+    shipment = await shipment_of(api, shipment_id)
     if shipment.shipment_status in ("cancelled", "processing"):
         raise ValueError(
             f"This shipment is {shipment.shipment_status} in ShipStation. Nothing "

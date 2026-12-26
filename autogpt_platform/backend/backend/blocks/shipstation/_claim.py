@@ -45,9 +45,14 @@ class PurchaseClaim:
             logger.warning(f"ShipStation label claim not shortened: {type(e).__name__}")
 
 
-async def claim_purchase(connection_id: str, shipment_id: str) -> PurchaseClaim:
-    """Without the claim nothing is bought, since a label costs money."""
-    key = f"shipstation:label_purchase:{connection_id}:{shipment_id}"
+async def claim_purchase(shipment_id: str, is_test: bool) -> PurchaseClaim:
+    """Without the claim nothing is bought, since a label costs money.
+
+    It is on the shipment, not the connection, so it holds for everyone connected
+    to the account and for a new key. The caller first makes sure that the
+    shipment is in its own account."""
+    kind = "test" if is_test else "live"
+    key = f"shipstation:label_purchase:{kind}:{shipment_id}"
     try:
         async with timeout(_REDIS_SECONDS):
             redis = await get_redis_async()
