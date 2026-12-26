@@ -36,9 +36,8 @@ def redis():
         yield store
 
 
-def _row(status: ReviewStatus, subject: str | None = None) -> SimpleNamespace:
-    payload = {"subject": {"key": subject}} if subject else {}
-    return SimpleNamespace(status=status, payload=payload)
+def _row(status: ReviewStatus, subject: str = "mcp:h/t") -> SimpleNamespace:
+    return SimpleNamespace(status=status, payload={"subject": {"key": subject}})
 
 
 async def test_an_approved_card_rules_on_the_subject_it_named(redis):
@@ -85,12 +84,14 @@ async def test_a_rule_lands_only_on_what_its_card_named(redis, named, rule):
 async def test_an_unknown_chat_is_looked_up_once_and_costs_only_the_wider_rules(
     redis, lookup
 ):
-    approved = _row(ReviewStatus.APPROVED)
+    thing, shell = (
+        _row(ReviewStatus.APPROVED, key) for key in ("mcp:h/t", "bash_exec")
+    )
     with patch.object(chat_rules, "get_chat_session_metadata", lookup):
         await chat_rules.set_answer_rules(
             "s",
             "u",
-            {"a": approved, "b": approved},
+            {"a": thing, "b": shell},
             {"a": "allow", "b": "judge"},
             {"a": "mcp:h/t", "b": "bash_exec"},
             {"a": "expert", "b": "expert"},
