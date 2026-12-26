@@ -672,10 +672,11 @@ def write_file(path: Path, data: bytes) -> None:
 
 def _make_private(folder: Path) -> None:
     """Make `folder`, and each folder above it that isn't there yet, for
-    its owner alone. `mkdir(parents=True)` gives its mode to the last one
-    only and the account's default to those above it: under a loose umask
-    another account could write in one of them, and rename the daemon's
-    folder, with its lock and its pause, out from under it."""
+    the account alone (`_make_for_the_account`). `mkdir(parents=True)`
+    gives its mode to the last one only and the account's default to those
+    above it: under a loose umask another account could write in one of
+    them, and rename the daemon's folder, with its lock and its pause, out
+    from under it."""
     missing: list[Path] = []
     at = folder
     while not at.exists():

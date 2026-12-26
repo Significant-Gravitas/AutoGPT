@@ -13,6 +13,7 @@ import ctypes
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -448,32 +449,53 @@ def test_on_windows_the_account_keeps_its_folder_where_the_administrators_group_
     assert _to_a_person(tmp_path, ours) == "open"
 
 
+def _documented_line() -> str:
+    """What docs/SECURITY.md has the account write about a closed folder,
+    as Command Prompt takes it."""
+    text = (Path(__file__).parents[1] / "docs" / "SECURITY.md").read_text(encoding="utf-8")
+    [line] = re.findall(r"`(ren [^`]+)`", text)
+    return str(line)
+
+
+def test_the_documented_line_renames_the_shims_own_folder_and_gives_nobody_anything() -> None:
+    """The folder by its own name, to another beside it. And no line there
+    that gives an account a folder and what is in it: `icacls` goes
+    through a link inside one, to whatever the link leads to."""
+    text = (Path(__file__).parents[1] / "docs" / "SECURITY.md").read_text(encoding="utf-8")
+
+    assert _documented_line() == (
+        'ren "%USERPROFILE%\\.autogpt-local-executor" .autogpt-local-executor-closed'
+    )
+    assert "/grant" not in text
+
+
 @on_windows
-def test_on_windows_a_folder_made_by_its_mode_is_closed_to_the_account_until_it_is_given_it(
-    tmp_path: Path,
+def test_on_windows_a_folder_made_by_its_mode_is_closed_to_the_account_which_puts_it_away(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Why the shim's folders are not made by `mkdir`'s mode: where
     Python gives that to the folder's owner alone, a folder the
     administrators' group owns is closed to the account's own programs.
-    And what docs/SECURITY.md has the account do about a folder made so:
-    given to the account by name, as a folder made here is, it is open."""
+    And what docs/SECURITY.md has the account do about a folder made so,
+    run as the account's own programs are: it is out of the way, and the
+    one made in its place is open."""
     _only_as_an_administrator()
-    by_mode = tmp_path / "by-mode"
-    os.mkdir(by_mode, mode=0o700)
-    if OWNER not in {one for one, _rights, _inherited in _who_may(by_mode)[1]}:
+    home = tmp_path / "home"
+    windows_private.make(home)
+    closed = home / ".autogpt-local-executor"
+    os.mkdir(closed, mode=0o700)
+    if OWNER not in {one for one, _rights, _inherited in _who_may(closed)[1]}:
         pytest.skip("this Python gives mkdir's mode no effect on Windows (3.12.4 and later do)")
-    _as_the_administrators_groups(by_mode)
+    _as_the_administrators_groups(closed)
+    was = _who_may(closed)
 
-    assert _to_a_person(tmp_path, by_mode) == "PermissionError"
+    assert _to_a_person(tmp_path, closed) == "PermissionError"
 
-    # The account as the documented line names it: with its computer or
-    # domain, so that no other account of the same name is the one given it.
-    account = f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}"
-    subprocess.run(
-        ["icacls", str(by_mode), "/grant", f"{account}:(OI)(CI)F", "/T", "/Q"],
-        check=True,
-        capture_output=True,
-        timeout=60,
-    )
-    assert _this_account() in {one for one, _rights, _inherited in _who_may(by_mode)[1]}
-    assert _to_a_person(tmp_path, by_mode) == "open", _who_may(by_mode)
+    monkeypatch.setenv("USERPROFILE", str(home))
+    assert _run_as_a_person(f'cmd.exe /d /s /c "{_documented_line()}"', tmp_path) == 0
+    aside = home / ".autogpt-local-executor-closed"
+    assert not closed.exists() and _who_may(aside) == was
+
+    windows_private.make(closed)
+    _as_the_administrators_groups(closed)
+    assert _to_a_person(tmp_path, closed) == "open", _who_may(closed)
