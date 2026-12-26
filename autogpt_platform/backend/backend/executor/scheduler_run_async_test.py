@@ -95,13 +95,23 @@ def test_a_timed_out_session_file_sweep_stops(scheduler_loop, monkeypatch):
             stopped.set()
         return {}
 
+    submit = asyncio.run_coroutine_threadsafe
+
+    def submit_and_start(coro, loop):
+        """The time limit starts once the sweep is listing, however slowly
+        the loop's thread gets to it."""
+        future = submit(coro, loop)
+        assert started.wait(timeout=30)
+        return future
+
+    monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", submit_and_start)
     config = Config()
     config.copilot_session_file_sweep = "on"
     config.private_user_data_bucket = "private-bucket"
     config.sentry_environment = "dev"
     config.platform_base_url = config.frontend_base_url = ""
     monkeypatch.setattr(f"{_SCHEDULER_PATH}.config", config)
-    monkeypatch.setattr(f"{_SCHEDULER_PATH}.SESSION_FILE_SWEEP_TIMEOUT_SECONDS", 1)
+    monkeypatch.setattr(f"{_SCHEDULER_PATH}.SESSION_FILE_SWEEP_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(
         f"{_SCHEDULER_PATH}.sweep_session_files",
         partial(
@@ -114,8 +124,7 @@ def test_a_timed_out_session_file_sweep_stops(scheduler_loop, monkeypatch):
     with pytest.raises(TimeoutError):
         sweep_copilot_session_files()
 
-    assert started.is_set()
-    assert stopped.wait(timeout=2)
+    assert stopped.wait(timeout=30)
 
 
 def test_a_timed_out_graph_dispatch_still_publishes_its_execution(scheduler_loop):

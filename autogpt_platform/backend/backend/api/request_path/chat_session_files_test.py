@@ -3,13 +3,14 @@ database, the database service the sweep asks and the file storage are real."""
 
 import asyncio
 import uuid
-from collections.abc import Coroutine
+from collections.abc import AsyncIterator, Coroutine
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from backend.api.request_path.conftest import Account, Accounts
 from backend.copilot import model, transcript, transports
@@ -27,9 +28,12 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 SESSIONS = "/api/chat/sessions"
 
 
-@pytest.fixture
-def cleanups(monkeypatch: pytest.MonkeyPatch) -> dict[str, asyncio.Task]:
-    """What deleting a chat leaves to the background, by name."""
+@pytest_asyncio.fixture(loop_scope="session")
+async def cleanups(
+    accounts: Accounts, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[dict[str, asyncio.Task]]:
+    """What deleting a chat leaves to the background, by name. All of it ends
+    before `accounts` cleans up and disconnects the database."""
     spawned: dict[str, asyncio.Task] = {}
 
     def spawn(coro: Coroutine, *, name: str) -> asyncio.Task:
@@ -37,7 +41,14 @@ def cleanups(monkeypatch: pytest.MonkeyPatch) -> dict[str, asyncio.Task]:
         return spawned[name]
 
     monkeypatch.setattr(model, "spawn_background_task", spawn)
-    return spawned
+    try:
+        yield spawned
+    finally:
+        if spawned:
+            _, left = await asyncio.wait(spawned.values(), timeout=30)
+            for task in left:
+                task.cancel()
+            await asyncio.gather(*left, return_exceptions=True)
 
 
 @pytest.fixture(autouse=True)

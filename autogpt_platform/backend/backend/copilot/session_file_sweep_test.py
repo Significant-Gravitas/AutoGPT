@@ -121,6 +121,7 @@ def test_the_sweep_finds_the_files_where_a_turn_stores_them():
 
 @pytest.mark.asyncio
 async def test_deletes_only_the_files_of_gone_chats_older_than_a_day(caplog):
+    caplog.set_level(logging.INFO, logger=sweep.logger.name)
     bucket = FakeBucket(
         {
             **_files(LIVE),
@@ -305,6 +306,7 @@ async def test_a_file_without_a_version_is_kept():
 
 @pytest.mark.asyncio
 async def test_a_file_already_gone_counts_as_deleted(caplog):
+    caplog.set_level(logging.INFO, logger=sweep.logger.name)
     bucket = FakeBucket({**_files(GONE), **_files(LIVE)})
     bucket.delete_errors = {next(iter(_files(GONE))): _gcs_error(404)}
 
@@ -370,6 +372,7 @@ async def test_a_small_bucket_may_have_only_gone_chats():
 async def test_refuses_off_in_a_preview_or_without_a_bucket(
     caplog, mode: Mode, sentry_environment: str, bucket: str, reason: str
 ):
+    caplog.set_level(logging.INFO, logger=sweep.logger.name)
     config = _config(mode, sentry_environment)
     config.private_user_data_bucket = bucket
     config.media_gcs_bucket_name = ""
