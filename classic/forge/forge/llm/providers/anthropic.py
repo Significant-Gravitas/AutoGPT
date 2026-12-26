@@ -582,7 +582,8 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
                 "They will be merged, and removed from the rest of the prompt."
             )
         if functions and system_messages and system_messages[0].content.strip():
-            # The system prompt hardly changes between steps. Other system messages can.
+            # Prompts with tools are for the steps of an agent. The first system message
+            # hardly changes between steps, but others can.
             system_prompt, *others = (sm.content for sm in system_messages)
             kwargs["system"] = [
                 {"type": "text", "text": system_prompt, "cache_control": CACHE},
@@ -699,6 +700,10 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
                 + stored * CACHE_WRITE_RATE
                 + reused * model_info.cached_token_rate
             ),
+        )
+        self._logger.debug(
+            f"{model} completion usage: {input_tokens} input ({reused} from cache, "
+            f"{stored} stored), {usage.output_tokens} output - ${round(cost, 5)}"
         )
         return response, cost, input_tokens, usage.output_tokens
 

@@ -1124,7 +1124,7 @@ def test_tree_of_thoughts_reads_approaches(
     assert (approach.score, approach.description) == (score, description)
 
 
-async def test_steps_share_the_start_of_their_prompt(
+async def test_steps_of_the_default_strategy_share_the_start_of_their_prompt(
     agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Model providers only charge a fraction for the part that they have cached."""
