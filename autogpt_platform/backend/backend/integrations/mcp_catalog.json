@@ -831,7 +831,8 @@
       "connection_mode": "hosted",
       "auth_methods": [
         "oauth"
-      ]
+      ],
+      "icon_id": "depot"
     }
   },
   {
