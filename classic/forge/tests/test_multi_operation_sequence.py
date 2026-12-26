@@ -384,15 +384,7 @@ class TestOpenAIMultiOperationSequence:
 # ---------------------------------------------------------------------------
 # Anthropic multi-operation sequence
 # ---------------------------------------------------------------------------
-ANTHROPIC_TEST_MODELS = [
-    AnthropicModelName.CLAUDE3_HAIKU_v1,
-    AnthropicModelName.CLAUDE3_5_SONNET_v2,
-    AnthropicModelName.CLAUDE4_SONNET_v1,
-    AnthropicModelName.CLAUDE4_OPUS_v1,
-    AnthropicModelName.CLAUDE4_5_OPUS_v1,
-    AnthropicModelName.CLAUDE4_6_OPUS_v1,
-    AnthropicModelName.CLAUDE5_6_SONNET_v1,
-]
+ANTHROPIC_TEST_MODELS = list(AnthropicModelName)
 
 
 def _make_anthropic_response(

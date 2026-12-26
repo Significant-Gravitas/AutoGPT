@@ -4,7 +4,7 @@ import os
 import pathlib
 from collections import defaultdict
 from io import BytesIO
-from typing import Any
+from typing import Any, Optional
 from uuid import uuid4
 
 from autogpt.agent_factory.configurators import configure_agent_with_state, create_agent
@@ -34,7 +34,13 @@ from forge.agent_protocol.models import (
 )
 from forge.file_storage import FileStorage
 from forge.llm.providers import ModelProviderBudget, MultiProvider
-from forge.models.action import ActionErrorResult, ActionSuccessResult
+from forge.llm.providers.schema import AssistantFunctionCall
+from forge.models.action import (
+    ActionErrorResult,
+    ActionResult,
+    ActionSuccessResult,
+    combine_results,
+)
 from forge.utils.const import ASK_COMMAND, FINISH_COMMAND
 from forge.utils.exceptions import AgentFinished, NotFoundError
 
@@ -219,23 +225,16 @@ class AgentProtocolServer:
             execute_approved = not user_input
 
             logger.debug(
-                f"Agent proposed command {last_proposal.use_tool}."
+                f"Agent proposed {', '.join(map(str, last_proposal.get_tools()))}."
                 f" User input/feedback: {repr(user_input)}"
             )
 
         # Save step request
-        step = await self.db.create_step(
-            task_id=task_id,
-            input=step_request,
-            is_last=(
-                last_proposal is not None
-                and last_proposal.use_tool.name == FINISH_COMMAND
-                and execute_approved
-            ),
-        )
+        step = await self.db.create_step(task_id=task_id, input=step_request)
         agent.llm_provider = self._get_task_llm_provider(task, step.step_id)
 
         # Execute previously proposed action
+        finished: Optional[AgentFinished] = None
         if last_proposal:
             agent.file_manager.workspace.on_write_file = (
                 lambda path: self._on_agent_write_file(
@@ -243,8 +242,24 @@ class AgentProtocolServer:
                 )
             )
 
-            if last_proposal.use_tool.name == ASK_COMMAND:
-                tool_result = ActionSuccessResult(outputs=user_input)
+            tools = last_proposal.get_tools()
+            if any(tool.name == ASK_COMMAND for tool in tools):
+                # The input is the answer. Commands that were called along with the
+                # question have not been shown to the user, so don't execute them.
+                tool_result = combine_results(
+                    tools,
+                    [
+                        (
+                            ActionSuccessResult(outputs=user_input)
+                            if tool.name == ASK_COMMAND
+                            else ActionErrorResult(
+                                reason="Not executed, because the user had to answer "
+                                "a question first"
+                            )
+                        )
+                        for tool in tools
+                    ],
+                )
                 agent.event_history.register_result(tool_result)
             elif execute_approved:
                 step = await self.db.update_step(
@@ -256,23 +271,10 @@ class AgentProtocolServer:
                 try:
                     # Execute previously proposed action
                     tool_result = await agent.execute(last_proposal)
-                except AgentFinished:
-                    task_total_cost = agent.llm_provider.get_incurred_cost()
-                    if task_total_cost > 0:
-                        additional_output["task_total_cost"] = task_total_cost
-                        logger.info(
-                            f"Total LLM cost for task {task_id}: "
-                            f"${round(task_total_cost, 2)}"
-                        )
-
-                    step = await self.db.update_step(
-                        task_id=task_id,
-                        step_id=step.step_id,
-                        output=last_proposal.use_tool.arguments["reason"],
-                        additional_output=additional_output,
-                    )
-                    await agent.file_manager.save_state()
-                    return step
+                except AgentFinished as e:
+                    finished = e
+                    # There is a result if other commands were called along with it
+                    tool_result = agent.event_history[-1].result
             else:
                 assert user_input
                 tool_result = await agent.do_not_execute(last_proposal, user_input)
@@ -287,29 +289,39 @@ class AgentProtocolServer:
         # Report the result of the previously proposed action
         output = ""
         if last_proposal and tool_result:
-            if last_proposal.use_tool.name != ASK_COMMAND:
-                output = (
-                    f"`{last_proposal.use_tool}` returned:"
-                    + ("\n\n" if "\n" in str(tool_result) else " ")
-                    + f"{tool_result}\n\n"
+            results = last_proposal.match_results(tool_result)
+            output = "".join(
+                f"`{tool}` returned:"
+                + ("\n\n" if "\n" in str(result) else " ")
+                + f"{result}\n\n"
+                for tool, result in results
+                if tool.name != ASK_COMMAND
+                and not (finished and tool.name == FINISH_COMMAND)
+            )
+            last_actions = [_result_to_dict(tool, result) for tool, result in results]
+            additional_output["last_action"] = last_actions[0]
+            if len(last_actions) > 1:
+                additional_output["last_actions"] = last_actions
+
+        if finished:
+            task_total_cost = agent.llm_provider.get_incurred_cost()
+            if task_total_cost > 0:
+                additional_output["task_total_cost"] = task_total_cost
+                logger.info(
+                    f"Total LLM cost for task {task_id}: ${round(task_total_cost, 2)}"
                 )
-            additional_output["last_action"] = {
-                "name": last_proposal.use_tool.name,
-                "args": last_proposal.use_tool.arguments,
-                "result": (
-                    {
-                        "error": str(tool_result.error),
-                        "reason": tool_result.reason,
-                    }
-                    if isinstance(tool_result, ActionErrorResult)
-                    else json.loads(tool_result.model_dump_json())
-                ),
-            }
+            return await self.db.update_step(
+                task_id=task_id,
+                step_id=step.step_id,
+                status="completed",
+                output=output + finished.message,
+                additional_output=additional_output,
+                is_last=True,
+            )
 
         # Propose next action
         try:
             assistant_response = await agent.propose_action()
-            next_tool_to_use = assistant_response.use_tool
             logger.debug(f"AI output: {assistant_response.thoughts}")
         except Exception as e:
             output += f"An error occurred while proposing the next action: {e}"
@@ -322,18 +334,9 @@ class AgentProtocolServer:
             )
             return step
 
-        # Get thoughts summary or string representation
-        thoughts = assistant_response.thoughts
-        if isinstance(thoughts, str):
-            thoughts_output = thoughts
-        else:
-            thoughts_output = thoughts.summary()
-        output += f"{thoughts_output}\n\n"
-        output += (
-            f"Next Command: {next_tool_to_use}"
-            if next_tool_to_use.name != ASK_COMMAND
-            else next_tool_to_use.arguments["question"]
-        )
+        if assistant_response.explanation:
+            output += f"{assistant_response.explanation}\n\n"
+        output += _describe_next_step(assistant_response.get_tools())
 
         additional_output.update(assistant_response.model_dump())
 
@@ -484,3 +487,26 @@ class AgentProtocolServer:
 
 def task_agent_id(task_id: str | int) -> str:
     return f"AutoGPT-{task_id}"
+
+
+def _describe_next_step(tools: list[AssistantFunctionCall]) -> str:
+    """Tell the client which commands to approve, or which question to answer."""
+    if questions := [t.arguments["question"] for t in tools if t.name == ASK_COMMAND]:
+        return "\n\n".join(questions)
+    if len(tools) == 1:
+        return f"Next Command: {tools[0]}"
+    return "Next Commands:\n" + "\n".join(f"- {tool}" for tool in tools)
+
+
+def _result_to_dict(
+    tool: AssistantFunctionCall, result: ActionResult
+) -> dict[str, Any]:
+    return {
+        "name": tool.name,
+        "args": tool.arguments,
+        "result": (
+            {"error": str(result.error), "reason": result.reason}
+            if isinstance(result, ActionErrorResult)
+            else json.loads(result.model_dump_json(exclude={"calls"}))
+        ),
+    }

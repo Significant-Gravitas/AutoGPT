@@ -30,6 +30,7 @@ from openai.types.chat import (
 from openai.types.shared_params import FunctionDefinition
 
 from forge.json.parsing import json_loads
+from forge.utils.exceptions import InvalidAgentResponseError
 
 from .schema import (
     AssistantChatMessage,
@@ -275,7 +276,9 @@ class BaseOpenAIChatProvider(
                     )
                     continue
                 else:
-                    raise parse_errors[0]
+                    raise InvalidAgentResponseError(
+                        f"No usable response in {attempts} attempts: {parse_errors[0]}"
+                    ) from parse_errors[0]
 
     def _get_chat_completion_args(
         self,

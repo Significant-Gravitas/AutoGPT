@@ -9,13 +9,14 @@ from __future__ import annotations
 import asyncio
 import enum
 import platform
+import re
 from abc import ABC, abstractmethod
 from datetime import datetime
 from logging import Logger
 from typing import TYPE_CHECKING, Any, Literal, Optional, TypeVar
 
 import distro
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 from forge.agent.execution_context import (
     ExecutionContext,
@@ -33,13 +34,96 @@ from forge.llm.providers.schema import (
     AssistantFunctionCall,
     CompletionModelFunction,
 )
-from forge.models.action import ActionProposal
+from forge.models.action import ActionProposal, ActionResult
 from forge.models.config import SystemConfiguration, UserConfigurable
+from forge.models.json_schema import JSONSchema
 from forge.models.utils import ModelWithSummary
-from forge.utils.exceptions import InvalidAgentResponseError
+from forge.utils.exceptions import AgentFinished, InvalidAgentResponseError
 
 if TYPE_CHECKING:
     pass
+
+
+CALL_TOOLS_INSTRUCTION = (
+    "Call a tool in every reply, or several at once if they don't depend on each "
+    "other. Before that, tell the user in a short sentence what you are about to do."
+)
+FREE_FORMAT_INSTRUCTION = "Reply in the format that the user asks for."
+"""For replies that the strategy reads itself, instead of carrying out an action"""
+
+
+def get_response_format(
+    proposal: type[ActionProposal], asks_for_thoughts: bool
+) -> tuple[str, str]:
+    """Get the instructions on how to reply, and the start of such a reply."""
+    if not asks_for_thoughts:
+        return CALL_TOOLS_INSTRUCTION, ""
+
+    schema = JSONSchema.from_dict(proposal.model_json_schema())
+    assert schema.properties
+    # use_tool comes from tool_calls, so remove from JSON schema
+    schema.properties.pop("use_tool", None)
+
+    # Unindent for performance
+    response_format = re.sub(
+        r"\n\s+", "\n", schema.to_typescript_object_interface("AssistantResponse")
+    )
+    return (
+        "YOU MUST ALWAYS RESPOND WITH A JSON OBJECT OF THE FOLLOWING TYPE:\n"
+        f"{response_format}\n\nYOU MUST ALSO INVOKE A TOOL!",
+        f'{{\n    "{next(iter(schema.properties))}":',
+    )
+
+
+def read_numbered_list(text: str) -> list[str]:
+    """Get the items of a numbered list. An item can go on over several lines."""
+    number = r"^\W*(?:(?:Step|Approach) )?\d+[.):]\s+"
+    _, *items = re.split(number, text, flags=re.MULTILINE | re.IGNORECASE)
+    return [item.strip() for item in items]
+
+
+def read_reply(
+    response: AssistantChatMessage, thoughts: type[ModelWithSummary]
+) -> dict[str, Any]:
+    """Get the fields of an ActionProposal from a reply."""
+    if not response.tool_calls:
+        raise InvalidAgentResponseError(
+            "The reply does not use a tool. Use the next one, or finish if the task is "
+            "complete."
+        )
+    tools = [tool_call.function for tool_call in response.tool_calls]
+    return {
+        "thoughts": _read_thoughts(response.content, thoughts),
+        "use_tool": tools[0],
+        "use_tools": tools if len(tools) > 1 else None,
+    }
+
+
+def _read_thoughts(content: str, thoughts: type[ModelWithSummary]) -> dict[str, Any]:
+    """Get the thoughts from a reply, with blanks for what it doesn't mention.
+
+    Many models think before they reply, and then call a tool with little or no text.
+    Asking again doesn't change that, so take any text as the reason for the action.
+    """
+    found: dict[str, Any] = {"reasoning": content.strip()}
+    try:
+        reply = extract_dict_from_json(content)
+    except ValueError:
+        pass
+    else:
+        inner = reply.get("thoughts", reply)
+        if isinstance(inner, str):
+            found = {"reasoning": inner}
+        # Without any known field, it may just be a sentence with braces in it
+        elif isinstance(inner, dict) and inner.keys() & thoughts.model_fields.keys():
+            found = inner
+
+    for name, field in thoughts.model_fields.items():
+        if field.is_required() and found.get(name) is None:
+            found[name] = "" if field.annotation is str else []
+        elif field.annotation == list[str] and isinstance(found.get(name), str):
+            found[name] = [found[name]]
+    return found
 
 
 class PromptStrategyType(str, enum.Enum):
@@ -183,59 +267,6 @@ class WorkerExecution(BaseModel):
     )
 
 
-class Thought(BaseModel):
-    """A node in the Tree of Thoughts.
-
-    Represents a single thought/reasoning step that can branch into children.
-    Includes parent pointer for proper backtracking (per ToT paper).
-    """
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    content: str = Field(description="The thought content")
-    score: float = Field(default=0.0, description="Self-evaluation score (0-10)")
-    depth: int = Field(default=0, description="Depth in the tree")
-    children: list["Thought"] = Field(default_factory=list)
-    is_terminal: bool = Field(
-        default=False, description="Whether this thought leads to an action"
-    )
-    action: Optional[AssistantFunctionCall] = Field(
-        default=None, description="Action if terminal"
-    )
-
-    # Parent pointer for backtracking (excluded from serialization)
-    parent: Optional["Thought"] = Field(default=None, exclude=True)
-
-    # Categorical evaluation support (from ToT paper)
-    categorical_evaluation: Optional[Literal["sure", "maybe", "impossible"]] = Field(
-        default=None, description="Categorical evaluation: sure/maybe/impossible"
-    )
-    evaluation_votes: dict[str, int] = Field(
-        default_factory=dict, description="Vote counts for multi-sample evaluation"
-    )
-
-    def add_child(self, thought: "Thought") -> None:
-        """Add a child thought and set its parent pointer."""
-        thought.depth = self.depth + 1
-        thought.parent = self  # Set parent pointer for backtracking
-        self.children.append(thought)
-
-    def best_child(self) -> Optional["Thought"]:
-        """Return the highest-scoring child."""
-        if not self.children:
-            return None
-        return max(self.children, key=lambda t: t.score)
-
-    def get_path_to_root(self) -> list["Thought"]:
-        """Traverse parent pointers to get path from this node to root."""
-        path = []
-        node: Optional[Thought] = self
-        while node is not None:
-            path.append(node)
-            node = node.parent
-        return list(reversed(path))
-
-
 class BasePromptStrategyConfiguration(SystemConfiguration):
     """Base configuration for all prompt strategies."""
 
@@ -259,6 +290,8 @@ class BasePromptStrategyConfiguration(SystemConfiguration):
 
     body_template: str = UserConfigurable(default=DEFAULT_BODY_TEMPLATE)
     use_prefill: bool = True
+    asks_for_thoughts: bool = True
+    """Whether the model should write down its thoughts. Claude 5 refuses to."""
 
     # Sub-agent configuration
     enable_sub_agents: bool = UserConfigurable(default=True)
@@ -482,20 +515,17 @@ class BaseMultiStepPromptStrategy(ABC):
             # Propose next action
             proposal = await agent.propose_action()
 
-            # Check for finish command
-            if proposal.use_tool.name == "finish":
-                # Extract result from finish arguments
-                result = proposal.use_tool.arguments.get("reason", "")
-                handle.summary = result[:200] if result else "Task completed"
-                return result
-
             # Execute the action
-            result = await agent.execute(proposal)
+            try:
+                await agent.execute(proposal)
+            except AgentFinished as e:
+                handle.summary = e.message[:200] or "Task completed"
+                return e.message
 
             # Log progress
             self.logger.debug(
                 f"Sub-agent {handle.agent_id} cycle {cycle + 1}: "
-                f"{proposal.use_tool.name}"
+                + ", ".join(tool.name for tool in proposal.get_tools())
             )
 
         # Hit max cycles
@@ -597,29 +627,18 @@ class BaseMultiStepPromptStrategy(ABC):
         ...
 
     @abstractmethod
-    def parse_response_content(self, response: AssistantChatMessage) -> ActionProposal:
-        """Parse the LLM response into an action proposal."""
+    def parse_response_content(
+        self, response: AssistantChatMessage
+    ) -> Optional[ActionProposal]:
+        """Parse the LLM response into an action proposal.
+
+        Return None if the strategy has what it wanted from this reply, but needs
+        another one for the action. The agent then builds the next prompt.
+        """
         ...
 
-    def read_reply(
-        self, response: AssistantChatMessage, thoughts: type[ModelWithSummary]
-    ) -> dict[str, Any]:
-        """Get the JSON object from a reply.
-
-        Some models (e.g. GPT-5.4) call a tool without adding any text, and do the same
-        when asked again. Accept that, with blank thoughts.
-        """
-        if response.content:
-            return extract_dict_from_json(response.content)
-        if not response.tool_calls:
-            raise InvalidAgentResponseError("Assistant response has no text content")
-        return {
-            "thoughts": {
-                name: "" if field.annotation is str else []
-                for name, field in thoughts.model_fields.items()
-                if field.is_required()
-            }
-        }
+    def record_execution(self, proposal: ActionProposal, result: ActionResult) -> None:
+        """Take note of what came of an action. The agent calls this after each one."""
 
     def generate_intro_prompt(self, ai_profile: AIProfile) -> list[str]:
         """Generate the introduction part of the prompt."""

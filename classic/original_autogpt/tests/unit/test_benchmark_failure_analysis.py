@@ -29,21 +29,24 @@ def _failed_test(tmp_path, steps):
 
 
 def test_every_attempt_in_a_report_is_counted(tmp_path):
-    step = StepResult(
-        step_num=1,
-        tool_name="read_file",
-        tool_args={"filename": "a.txt"},
-        result="No such file",
-        is_error=True,
-        cumulative_cost=0.5,
-    )
+    steps = [
+        StepResult(
+            step_num=step_num,
+            tool_name="read_file",
+            tool_args={"filename": "a.txt"},
+            result="No such file",
+            is_error=True,
+            cumulative_cost=0.5,
+        )
+        for step_num in (1, 2, 3)
+    ]
     results = [
         ChallengeResult(
             challenge_name="ReadFile",
             config_name="one_shot/claude",
             attempt=attempt,
             success=attempt == 1,
-            steps=[step] * attempt,
+            steps=steps[:attempt],
             n_steps=attempt,
             cost=0.5,
         )
@@ -62,6 +65,16 @@ def test_every_attempt_in_a_report_is_counted(tmp_path):
     assert third.tool_distribution == {"read_file": 3}
     assert FailurePattern.TOOL_LOOP in third.patterns_detected
     assert analyzer.test_comparison["ReadFile"]["one_shot"] is second
+
+
+def test_reading_several_files_at_once_is_not_a_loop(tmp_path):
+    read = {"tool_name": "read_file", "result": "data", "is_error": False}
+
+    at_once = _failed_test(tmp_path, [{**read, "step_num": 1}] * 3)
+    one_by_one = _failed_test(tmp_path, [{**read, "step_num": i} for i in (1, 2, 3)])
+
+    assert FailurePattern.TOOL_LOOP not in at_once.patterns_detected
+    assert FailurePattern.TOOL_LOOP in one_by_one.patterns_detected
 
 
 def test_parse_flat_step_fields_from_report_generator(tmp_path):

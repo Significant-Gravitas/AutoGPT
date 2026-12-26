@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import json
 import platform
-import re
 from logging import Logger
 
 import distro
@@ -10,7 +8,6 @@ from pydantic import Field
 
 from forge.config.ai_directives import AIDirectives
 from forge.config.ai_profile import AIProfile
-from forge.json.parsing import extract_dict_from_json
 from forge.llm.prompting import ChatPrompt, LanguageModelClassification, PromptStrategy
 from forge.llm.prompting.utils import format_numbered_list
 from forge.llm.providers.schema import (
@@ -20,11 +17,9 @@ from forge.llm.providers.schema import (
 )
 from forge.models.action import ActionProposal
 from forge.models.config import SystemConfiguration, UserConfigurable
-from forge.models.json_schema import JSONSchema
 from forge.models.utils import ModelWithSummary
-from forge.utils.exceptions import InvalidAgentResponseError
 
-_RESPONSE_INTERFACE_NAME = "AssistantResponse"
+from .base import get_response_format, read_reply
 
 
 class AssistantThoughts(ModelWithSummary):
@@ -89,11 +84,21 @@ class OneShotAgentPromptConfiguration(SystemConfiguration):
         "- Run multiple search queries in parallel"
     )
 
+    DEFAULT_CONTINUE_INSTRUCTION: str = (
+        "Go on with the task, based on the progress you have made so far. If the next "
+        "commands don't depend on each other, for example to read several files, call "
+        "them all at once. When the task is complete, finish."
+    )
+
     body_template: str = UserConfigurable(default=DEFAULT_BODY_TEMPLATE)
     choose_action_instruction: str = UserConfigurable(
         default=DEFAULT_CHOOSE_ACTION_INSTRUCTION
     )
+    continue_instruction: str = UserConfigurable(default=DEFAULT_CONTINUE_INSTRUCTION)
+    """Replaces choose_action_instruction for models that don't write down thoughts"""
     use_prefill: bool = True
+    asks_for_thoughts: bool = True
+    """Whether the model should write down its thoughts. Claude 5 refuses to."""
 
     #########
     # State #
@@ -114,9 +119,6 @@ class OneShotAgentPromptStrategy(PromptStrategy):
         logger: Logger,
     ):
         self.config = configuration
-        self.response_schema = JSONSchema.from_dict(
-            OneShotAgentActionProposal.model_json_schema()
-        )
         self.logger = logger
 
     @property
@@ -145,7 +147,11 @@ class OneShotAgentPromptStrategy(PromptStrategy):
             include_os_info=include_os_info,
         )
 
-        final_instruction_msg = ChatMessage.user(self.config.choose_action_instruction)
+        final_instruction_msg = ChatMessage.user(
+            self.config.choose_action_instruction
+            if self.config.asks_for_thoughts
+            else self.config.continue_instruction
+        )
 
         return ChatPrompt(
             messages=[
@@ -172,7 +178,9 @@ class OneShotAgentPromptStrategy(PromptStrategy):
             str: The system prompt body
             str: The desired start for the LLM's response; used to steer the output
         """
-        response_fmt_instruction, response_prefill = self.response_format_instruction()
+        response_fmt_instruction, response_prefill = get_response_format(
+            OneShotAgentActionProposal, self.config.asks_for_thoughts
+        )
         system_prompt_parts = (
             self._generate_intro_prompt(ai_profile)
             + (self._generate_os_info() if include_os_info else [])
@@ -198,30 +206,6 @@ class OneShotAgentPromptStrategy(PromptStrategy):
         # Join non-empty parts together into paragraph format
         return (
             "\n\n".join(filter(None, system_prompt_parts)).strip("\n"),
-            response_prefill,
-        )
-
-    def response_format_instruction(self) -> tuple[str, str]:
-        response_schema = self.response_schema.model_copy(deep=True)
-        assert response_schema.properties
-        # use_tool comes from tool_calls, so remove from JSON schema
-        if "use_tool" in response_schema.properties:
-            del response_schema.properties["use_tool"]
-
-        # Unindent for performance
-        response_format = re.sub(
-            r"\n\s+",
-            "\n",
-            response_schema.to_typescript_object_interface(_RESPONSE_INTERFACE_NAME),
-        )
-        response_prefill = f'{{\n    "{list(response_schema.properties.keys())[0]}":'
-
-        return (
-            (
-                f"YOU MUST ALWAYS RESPOND WITH A JSON OBJECT OF THE FOLLOWING TYPE:\n"
-                f"{response_format}"
-                "\n\nYOU MUST ALSO INVOKE A TOOL!"
-            ),
             response_prefill,
         )
 
@@ -274,55 +258,9 @@ class OneShotAgentPromptStrategy(PromptStrategy):
         self,
         response: AssistantChatMessage,
     ) -> OneShotAgentActionProposal:
-        if not response.content:
-            # Some models (e.g. GPT-5) return tool_calls without text content.
-            # Use a minimal thoughts dict so we can still proceed.
-            if response.tool_calls:
-                self.logger.info(
-                    "Assistant response has no text content but has tool_calls; "
-                    "using default thoughts"
-                )
-                assistant_reply_dict: dict = {
-                    "thoughts": {
-                        "observations": "",
-                        "text": "",
-                        "reasoning": "",
-                        "self_criticism": "",
-                        "plan": [],
-                        "speak": "",
-                    }
-                }
-            else:
-                raise InvalidAgentResponseError(
-                    "Assistant response has no text content"
-                )
-        else:
-            self.logger.debug(
-                "LLM response content:"
-                + (
-                    f"\n{response.content}"
-                    if "\n" in response.content
-                    else f" '{response.content}'"
-                )
-            )
-            assistant_reply_dict = extract_dict_from_json(response.content)
-            self.logger.debug(
-                "Parsing object extracted from LLM response:\n"
-                f"{json.dumps(assistant_reply_dict, indent=4)}"
-            )
-
-        # Always expect tool calls - native tool calling is always enabled
-        if not response.tool_calls:
-            raise InvalidAgentResponseError("Assistant did not use a tool")
-        assistant_reply_dict["use_tool"] = response.tool_calls[0].function
-        # Capture all tool calls for parallel execution
-        if len(response.tool_calls) > 1:
-            assistant_reply_dict["use_tools"] = [
-                tc.function for tc in response.tool_calls
-            ]
-
+        self.logger.debug(f"LLM response content:\n{response.content}")
         parsed_response = OneShotAgentActionProposal.model_validate(
-            assistant_reply_dict
+            read_reply(response, AssistantThoughts)
         )
         parsed_response.raw_message = response.model_copy()
         return parsed_response
