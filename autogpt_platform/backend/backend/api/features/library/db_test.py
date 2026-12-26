@@ -883,6 +883,63 @@ async def test_system_install_of_a_listing_sends_nothing(add_to_library_steps):
 
 
 @pytest.mark.asyncio
+async def test_add_store_agent_to_library_forwards_custom_name(add_to_library_steps):
+    await db.add_store_agent_to_library(
+        "version123", "test-user", custom_name="  Custom Workflow  "
+    )
+
+    assert (
+        add_to_library_steps["restore"].await_args.kwargs["custom_name"]
+        == "Custom Workflow"
+    )
+    assert (
+        add_to_library_steps["add"].await_args.kwargs["custom_name"]
+        == "Custom Workflow"
+    )
+
+
+@pytest.mark.asyncio
+async def test_restore_existing_library_agent_persists_custom_name(mocker):
+    agent_graph = MagicMock(id="agent1", version=1)
+    store_version = MagicMock(
+        id="version123",
+        agentGraphId="agent1",
+        agentGraphVersion=1,
+        AgentGraph=agent_graph,
+        description="Marketplace description",
+        imageUrls=["https://example.com/agent.png"],
+    )
+    store_version.name = "Marketplace agent"
+    existing = MagicMock(id="library-agent", organizationId="org-personal")
+    restored = MagicMock(id="library-agent")
+    converted = MagicMock(id="library-agent")
+
+    library_client = mocker.patch("prisma.models.LibraryAgent.prisma")
+    library_client.return_value.find_unique = mocker.AsyncMock(return_value=existing)
+    library_client.return_value.update = mocker.AsyncMock(return_value=restored)
+    mocker.patch(
+        "backend.api.features.library._add_to_library._fetch_schedule_info",
+        new=mocker.AsyncMock(return_value={}),
+    )
+    mocker.patch(
+        "backend.data.tenancy.personal_org_tenancy",
+        new=mocker.AsyncMock(return_value=("org-personal", "team-default")),
+    )
+    mocker.patch(
+        "backend.api.features.library.model.LibraryAgent.from_db",
+        return_value=converted,
+    )
+
+    result = await restore_existing_library_agent(
+        store_version, "test-user", custom_name="  Restored Custom Name  "
+    )
+
+    assert result is converted
+    update_call = library_client.return_value.update.call_args
+    assert update_call.kwargs["data"]["name"] == "Restored Custom Name"
+
+
+@pytest.mark.asyncio
 async def test_transactional_marketplace_add_sends_nothing(add_to_library_steps):
     # The caller's transaction may still roll back; its own event covers it.
     await db.add_store_agent_to_library_in_transaction(

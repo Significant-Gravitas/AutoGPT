@@ -88,7 +88,7 @@ class AddToLibraryFromStoreBlock(Block):
                 ("library_agent_id", "test-library-id"),
                 ("agent_id", "test-agent-id"),
                 ("agent_version", 1),
-                ("agent_name", "Test Agent"),
+                ("agent_name", "My Custom Agent"),
                 ("message", "Agent successfully added to library"),
             ],
             test_mock={
@@ -96,7 +96,7 @@ class AddToLibraryFromStoreBlock(Block):
                     library_agent_id="test-library-id",
                     agent_id="test-agent-id",
                     agent_version=1,
-                    agent_name="Test Agent",
+                    agent_name="My Custom Agent",
                 )
             },
             effect=BlockEffect.PLATFORM,
@@ -131,21 +131,25 @@ class AddToLibraryFromStoreBlock(Block):
         """
         Add a store agent to the user's library using the existing library database function.
         """
-        library_agent = (
-            await get_database_manager_async_client().add_store_agent_to_library(
-                store_listing_version_id=store_listing_version_id, user_id=user_id
+        db_client = get_database_manager_async_client()
+        normalized_name = custom_name.strip() if custom_name else None
+        if normalized_name:
+            library_agent = await db_client.add_store_agent_to_library(
+                store_listing_version_id=store_listing_version_id,
+                user_id=user_id,
+                custom_name=normalized_name,
             )
-        )
-
-        # If custom name is provided, we could update the library agent name here
-        # For now, we'll just return the agent info
-        agent_name = custom_name if custom_name else library_agent.name
+        else:
+            library_agent = await db_client.add_store_agent_to_library(
+                store_listing_version_id=store_listing_version_id,
+                user_id=user_id,
+            )
 
         return LibraryAgent(
             library_agent_id=library_agent.id,
             agent_id=library_agent.graph_id,
             agent_version=library_agent.graph_version,
-            agent_name=agent_name,
+            agent_name=library_agent.name,
         )
 
 

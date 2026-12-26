@@ -92,7 +92,18 @@ def test_the_copilot_finds_a_parked_runs_card_chat_over_the_rpc() -> None:
 
 def test_add_store_agent_rpc_request_schema_is_constructible() -> None:
     manager = DatabaseManager()
-    manager._create_fastapi_endpoint(manager.add_store_agent_to_library)
+    endpoint = manager._create_fastapi_endpoint(manager.add_store_agent_to_library)
+    body = inspect.signature(endpoint).parameters["body"].annotation
+
+    without_custom = body.model_validate(
+        {"store_listing_version_id": "v1", "user_id": "u1"}
+    )
+    assert without_custom.custom_name is None
+
+    with_custom = body.model_validate(
+        {"store_listing_version_id": "v1", "user_id": "u1", "custom_name": "My Agent"}
+    )
+    assert with_custom.custom_name == "My Agent"
 
 
 def test_shared_memory_access_is_registered_on_rpc_clients() -> None:

@@ -60,6 +60,68 @@ async def test_add_to_library_from_store_block_success(mocker):
 
 
 @pytest.mark.asyncio
+async def test_add_to_library_from_store_block_persists_custom_name(mocker):
+    """When agent_name is given, the block forwards it to the DB client and
+    returns the name actually persisted on the library entry."""
+    persisted = _real_library_agent("Creator")
+    persisted.name = "My Custom Agent"
+    db_client = MagicMock()
+    db_client.add_store_agent_to_library = AsyncMock(return_value=persisted)
+    mocker.patch(
+        "backend.blocks.system.library_operations.get_database_manager_async_client",
+        return_value=db_client,
+    )
+
+    block = AddToLibraryFromStoreBlock()
+    outputs = {}
+    async for name, value in block.run(
+        block.Input(
+            store_listing_version_id="store-listing-v1",
+            agent_name="  My Custom Agent  ",
+        ),
+        user_id="test-user",
+    ):
+        outputs[name] = value
+
+    db_client.add_store_agent_to_library.assert_awaited_once_with(
+        store_listing_version_id="store-listing-v1",
+        user_id="test-user",
+        custom_name="My Custom Agent",
+    )
+    assert outputs["agent_name"] == "My Custom Agent"
+
+
+@pytest.mark.asyncio
+async def test_add_to_library_from_store_block_blank_name_uses_store_name(mocker):
+    """Blank/whitespace agent_name omits custom_name and returns the store listing name."""
+    persisted = _real_library_agent("Creator")
+    persisted.name = "Original Store Name"
+    db_client = MagicMock()
+    db_client.add_store_agent_to_library = AsyncMock(return_value=persisted)
+    mocker.patch(
+        "backend.blocks.system.library_operations.get_database_manager_async_client",
+        return_value=db_client,
+    )
+
+    block = AddToLibraryFromStoreBlock()
+    outputs = {}
+    async for name, value in block.run(
+        block.Input(
+            store_listing_version_id="store-listing-v1",
+            agent_name="   ",
+        ),
+        user_id="test-user",
+    ):
+        outputs[name] = value
+
+    db_client.add_store_agent_to_library.assert_awaited_once_with(
+        store_listing_version_id="store-listing-v1",
+        user_id="test-user",
+    )
+    assert outputs["agent_name"] == "Original Store Name"
+
+
+@pytest.mark.asyncio
 async def test_get_store_agent_details_block_success(mocker):
     """Test successful retrieval of store agent details."""
     block = GetStoreAgentDetailsBlock()

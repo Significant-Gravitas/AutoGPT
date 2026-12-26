@@ -90,6 +90,7 @@ from . import shared_entries
 from ._add_to_library import (
     add_graph_to_library,
     library_scope_key,
+    normalize_custom_name,
     resolve_graph_model_for_library,
     resolve_store_version_for_library,
     restore_existing_library_agent,
@@ -3132,6 +3133,7 @@ async def add_store_agent_to_library(
     team_id: str | None = None,
     *,
     track_listing_added: bool = True,
+    custom_name: str | None = None,
 ) -> library_model.LibraryAgent:
     """Adds a marketplace agent to the user's library.
 
@@ -3145,6 +3147,9 @@ async def add_store_agent_to_library(
     An entry the user has in another organization or team is a separate
     installation and is left alone.
 
+    With ``custom_name`` (non-blank), overrides the listing's published title on
+    the saved library entry.
+
     See also: `add_store_agent_to_library_as_admin()` which uses
     `get_graph_as_admin` to bypass marketplace status checks for admin review.
     """
@@ -3155,6 +3160,7 @@ async def add_store_agent_to_library(
         organization_id=organization_id,
         team_id=team_id,
         track_listing_added=track_listing_added,
+        custom_name=custom_name,
     )
 
 
@@ -3190,12 +3196,14 @@ async def _add_store_agent_to_library(
     organization_id: str | None = None,
     team_id: str | None = None,
     track_listing_added: bool,
+    custom_name: str | None = None,
 ) -> library_model.LibraryAgent:
     logger.debug(
         "Adding agent from store listing version #%s to library for user #%s",
         store_listing_version_id,
         user_id,
     )
+    normalized_name = normalize_custom_name(custom_name)
     store_listing_version = await resolve_store_version_for_library(
         store_listing_version_id, admin=False, tx=tx
     )
@@ -3207,6 +3215,7 @@ async def _add_store_agent_to_library(
             user_id,
             organization_id=organization_id,
             team_id=team_id,
+            custom_name=normalized_name,
         )
         if existing is not None:
             return existing
@@ -3220,6 +3229,7 @@ async def _add_store_agent_to_library(
         tx=tx,
         organization_id=organization_id,
         team_id=team_id,
+        custom_name=normalized_name,
     )
     if track_listing_added:
         track_listing_added_to_library(

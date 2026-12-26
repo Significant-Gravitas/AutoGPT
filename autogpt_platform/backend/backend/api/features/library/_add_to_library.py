@@ -20,6 +20,7 @@ from backend.data.includes import library_agent_include
 from backend.data.tenancy import tenancy_for_new_row
 from backend.util.exceptions import NotFoundError
 from backend.util.json import SafeJson
+from backend.util.text_limits import MAX_GRAPH_NAME_LENGTH
 
 from ._schedule_info import _fetch_schedule_info
 from .exceptions import LibraryAgentInAnotherOrganizationError
@@ -128,17 +129,38 @@ async def resolve_graph_for_library(
     return graph_model, slv
 
 
+def normalize_custom_name(custom_name: str | None) -> str | None:
+    """Normalize an optional custom library entry name, ignoring blank strings."""
+    if custom_name is None:
+        return None
+    normalized = custom_name.strip()
+    if not normalized:
+        return None
+    if "\x00" in normalized:
+        raise ValueError("Agent name must not contain NUL characters")
+    if len(normalized) > MAX_GRAPH_NAME_LENGTH:
+        raise ValueError(
+            f"Agent name must be at most {MAX_GRAPH_NAME_LENGTH} characters"
+        )
+    return normalized
+
+
 def marketplace_metadata(
     store_listing_version: prisma.models.StoreListingVersion,
+    *,
+    custom_name: str | None = None,
 ) -> dict[str, str | None]:
     """Snapshot the marketplace listing's title/description/image.
 
-    Returns the published ``name``, ``description`` and first image URL so a
-    downloaded agent shows up in the library exactly as it appears in the
-    marketplace.
+    Returns the published ``name`` (or ``custom_name`` when non-blank),
+    ``description`` and first image URL so a downloaded agent shows up in the
+    library with the expected metadata.
     """
+    resolved_name = normalize_custom_name(custom_name)
     return {
-        "name": store_listing_version.name,
+        "name": (
+            resolved_name if resolved_name is not None else store_listing_version.name
+        ),
         "description": store_listing_version.description,
         "imageUrl": (
             store_listing_version.imageUrls[0]
@@ -154,6 +176,7 @@ async def restore_existing_library_agent(
     *,
     organization_id: str | None = None,
     team_id: str | None = None,
+    custom_name: str | None = None,
 ) -> library_model.LibraryAgent | None:
     """Restore and return an existing library entry without loading its graph.
 
@@ -164,6 +187,7 @@ async def restore_existing_library_agent(
     organization tag disagrees with that scope is left alone and
     ``LibraryAgentInAnotherOrganizationError`` raised.
     """
+    marketplace = marketplace_metadata(store_listing_version, custom_name=custom_name)
     ag = _require_graph(store_listing_version)
     if organization_id is None:
         organization_id, team_id = await tenancy_for_new_row(user_id, None)
@@ -199,7 +223,7 @@ async def restore_existing_library_agent(
         data={
             "isDeleted": False,
             "isArchived": False,
-            **marketplace_metadata(store_listing_version),
+            **marketplace,
             **tenancy_update,
         },
         include=library_agent_include(
@@ -226,6 +250,7 @@ async def add_graph_to_library(
     tx: prisma.Prisma | None = None,
     organization_id: str | None = None,
     team_id: str | None = None,
+    custom_name: str | None = None,
 ) -> library_model.LibraryAgent:
     """Check existing / restore soft-deleted / create new LibraryAgent.
 
@@ -234,11 +259,11 @@ async def add_graph_to_library(
     atomic with the caller's other writes; catching a uniqueness error inside
     PostgreSQL's transaction would leave that transaction aborted.
     """
+    marketplace = marketplace_metadata(store_listing_version, custom_name=custom_name)
     settings_json = SafeJson(GraphSettings().model_dump())
     _include = library_agent_include(
         user_id, include_nodes=False, include_executions=False
     )
-    marketplace = marketplace_metadata(store_listing_version)
     # Only an explicit tenancy re-tags an existing entry; the default one
     # merely picks the scope to add to.
     explicit_tenancy = organization_id is not None
