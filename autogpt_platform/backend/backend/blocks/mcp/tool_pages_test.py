@@ -3,11 +3,13 @@ import gzip
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from pydantic import BaseModel
 from yarl import URL
 
 from backend.blocks.mcp import tool_pages
@@ -19,6 +21,7 @@ from backend.blocks.mcp.protocol import (
     MCPProtocolEra,
 )
 from backend.blocks.mcp.tool_pages import ReplyBytes, collect_tool_pages
+from backend.util import request
 from backend.util.request import (
     HTTPClientError,
     Requests,
@@ -70,6 +73,28 @@ async def test_empty_cursor_is_a_cursor():
     )
 
     assert [t["name"] for t in await collect_tool_pages(send, SERVER)] == ["a", "b"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_list_of_one_page_is_read_as_any_other_page_is():
+    first = {"name": "a", "description": "first"}
+    send, calls = _sender(
+        {
+            None: {
+                "tools": [
+                    first,
+                    {"name": "a", "description": "later"},
+                    {"description": "it has no name"},
+                    {"name": "b", "inputSchema": "not an object"},
+                    "c",
+                    {"name": "d"},
+                ]
+            }
+        }
+    )
+
+    assert await collect_tool_pages(send, SERVER) == [first, {"name": "d"}]
+    assert len(calls) == 1
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -216,6 +241,22 @@ async def test_a_page_that_never_answers_keeps_the_ones_before_it(monkeypatch):
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_the_time_limit_counts_the_first_page(monkeypatch):
+    """A caller times the whole list. The first page is kept, however long it
+    took, and no more are waited for."""
+    monkeypatch.setattr(tool_pages, "MAX_PAGING_SECONDS", 0.05)
+
+    async def send(method, params=None, *, reply_bytes):
+        if params is None:
+            await asyncio.sleep(0.1)
+            return {"tools": [{"name": "a"}], "nextCursor": "p2"}
+        await asyncio.sleep(0)
+        return {"tools": [{"name": "b"}]}
+
+    assert await collect_tool_pages(send, SERVER) == [{"name": "a"}]
+
+
+@pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
     "limit, value, pages",
     [("MAX_TOOL_PAGES", 3, 3), ("MAX_PAGED_TOOLS", 4, 2), ("MAX_PAGED_BYTES", 20, 2)],
@@ -240,12 +281,20 @@ async def test_a_list_that_never_ends_is_left_at_each_limit(
     assert sent == pages
 
 
+class Busy(BaseModel):
+    """A 429 with a body, which is asked again."""
+
+    body: bytes
+
+
 @pytest_asyncio.fixture(loop_scope="session")
 async def serve(monkeypatch: pytest.MonkeyPatch):
     """Lists the tools of a server on this machine that answers with *pages*
     (the last one again and again), or asks it what *ask* does, and says what it
     was sent. These tests are about sizes, so the time limit is out of the way."""
     monkeypatch.setattr(tool_pages, "MAX_PAGING_SECONDS", 600)
+    # No waits between the tries of a request either.
+    monkeypatch.setattr(request, "sleep", AsyncMock())
     servers: list[TestServer] = []
     trusted_here = Requests.__init__
 
@@ -258,17 +307,20 @@ async def serve(monkeypatch: pytest.MonkeyPatch):
         return [tool.name for tool in await client.list_tools()]
 
     async def list_from(
-        pages: list[bytes],
+        pages: list[bytes | Busy],
         era: MCPProtocolEra = MCPProtocolEra.LEGACY,
         ask: Callable[[MCPClient], Awaitable[Any]] = names,
     ) -> tuple[Any, list[int]]:
         nonlocal origin
         sent: list[int] = []
 
-        async def answer(request: web.Request) -> web.Response:
-            sent.append(len(await request.read()))
+        async def answer(asked: web.Request) -> web.Response:
+            sent.append(len(await asked.read()))
+            page = pages[min(len(sent), len(pages)) - 1]
+            busy = isinstance(page, Busy)
             return web.Response(
-                body=gzip.compress(pages[min(len(sent), len(pages)) - 1], 1),
+                status=429 if busy else 200,
+                body=gzip.compress(page.body if busy else page, 1),
                 headers={
                     "Content-Type": "application/json",
                     "Content-Encoding": "gzip",
@@ -322,6 +374,26 @@ async def test_pages_count_together_toward_the_size_limit(serve):
 
     assert names == ["a", "b"]
     assert len(sent) == 3
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_replies_a_page_was_asked_again_after_count_too(serve):
+    most = b"0" * (tool_pages.MAX_PAGED_BYTES * 2 // 3)
+    half = tool_pages.MAX_PAGED_BYTES // len("0, ") // 2
+
+    names, sent = await serve(
+        [_page("a", "p2"), Busy(body=most), _page("b", filler=half)]
+    )
+
+    assert names == ["a"]
+    assert len(sent) == 3
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_page_asked_again_after_a_short_reply_is_read(serve):
+    names, _ = await serve([_page("a", "p2"), Busy(body=b"wait"), _page("b")])
+
+    assert names == ["a", "b"]
 
 
 @pytest.mark.asyncio(loop_scope="session")

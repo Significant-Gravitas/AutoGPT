@@ -56,7 +56,6 @@ from backend.blocks.mcp.protocol import (
 )
 from backend.blocks.mcp.tool_pages import ReplyBytes, collect_tool_pages
 from backend.util.request import (
-    DEFAULT_MAX_RESPONSE_BYTES,
     HTTPClientError,
     Requests,
     Response,
@@ -293,9 +292,9 @@ class MCPClient:
         that serves only that form, as nginx does a ``location /mcp/``,
         redirects there, where a GET is not the call that was made.
 
-        The reply counts toward *reply_bytes*, and within its limit.
+        The reply counts toward *reply_bytes*, and within its limit, as does
+        each one that was answered by a retry.
         """
-        left = reply_bytes.left if reply_bytes else None
         requests = Requests(
             raise_for_status=False,
             retry_max_attempts=(
@@ -303,18 +302,11 @@ class MCPClient:
             ),
             extra_headers=headers,
             keep_post_on_same_origin_redirect=True,
-            max_response_bytes=(
-                DEFAULT_MAX_RESPONSE_BYTES
-                if left is None
-                else min(left, DEFAULT_MAX_RESPONSE_BYTES)
-            ),
+            reply_bytes=reply_bytes,
         )
-        response = await requests.post(
+        return await requests.post(
             self.server_url, json=payload, allow_redirects=self.follow_redirects
         )
-        if reply_bytes:
-            reply_bytes.read += len(response.content)
-        return response
 
     def _decode_reply(self, response: Response, *, strict: bool) -> _Reply:
         """Decode a reply body as JSON or SSE.

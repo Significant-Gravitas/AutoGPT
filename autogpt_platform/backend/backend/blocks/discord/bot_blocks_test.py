@@ -428,6 +428,18 @@ async def test_an_attachment_over_the_size_limit_is_not_sent(mocker, file: str):
 
 
 @pytest.mark.asyncio
+async def test_a_data_uri_over_the_size_limit_is_refused_before_it_is_decoded(mocker):
+    mocker.patch("backend.blocks.discord.bot_blocks.MAX_FILE_SIZE_BYTES", 100)
+    decode = mocker.patch("backend.util.file.unquote_to_bytes")
+
+    result, _, send = await _attach(mocker, "data:text/plain," + "x" * 1_000)
+
+    assert "File too large" in result["status"]
+    decode.assert_not_called()
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "link",
     [
