@@ -821,6 +821,21 @@
     }
   },
   {
+    "name": "mcp_dial",
+    "display_name": "Dial",
+    "description": "Send and read SMS, iMessage and WhatsApp messages, place AI voice calls and read their transcripts, and manage phone numbers, group chats and webhooks.",
+    "mcp_server": {
+      "server_url": "https://getdial.ai/mcp",
+      "documentation_url": "https://docs.getdial.ai/integrations/tools/mcp",
+      "setup_instructions": "Sign in to Dial with your email and approve access, or create an account from the same page. You need a Dial number to send messages or place calls. Numbers, messages and calls are paid from your Dial credit, and texting US numbers by SMS needs carrier (10DLC) registration, which has a fee. Messages and calls reach real people.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "dial"
+    }
+  },
+  {
     "name": "mcp_drata",
     "display_name": "Drata",
     "description": "Review compliance controls, evidence, monitoring tests, policies and personnel, and manage risks, evidence and vendor records.",

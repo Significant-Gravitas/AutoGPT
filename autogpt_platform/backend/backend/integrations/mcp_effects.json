@@ -2871,6 +2871,55 @@
       "timeoff_request_delete"
     ]
   },
+  "mcp_dial": {
+    "source": "https://getdial.ai/mcp",
+    "read": [
+      "get_account_status",
+      "get_call",
+      "get_location",
+      "get_policy",
+      "get_webhook",
+      "list_calls",
+      "list_contacts",
+      "list_group_participants",
+      "list_groups",
+      "list_locations",
+      "list_messages",
+      "list_numbers",
+      "list_policies",
+      "list_webhooks",
+      "lookup_number",
+      "wait_for_event"
+    ],
+    "external": [
+      "add_policy_entries",
+      "create_policy",
+      "demote_group_participants",
+      "get_webhook_secret",
+      "ping_webhook",
+      "promote_group_participants",
+      "remove_policy_entries",
+      "set_number_properties",
+      "start_typing",
+      "stop_typing",
+      "update_policy"
+    ],
+    "irreversible": [
+      "add_group_participants",
+      "create_group",
+      "create_webhook",
+      "delete_policy",
+      "delete_webhook",
+      "place_call",
+      "purchase_number",
+      "reply_to_message",
+      "request_location",
+      "send_message",
+      "stop_call",
+      "update_message",
+      "update_webhook"
+    ]
+  },
   "mcp_drata": {
     "source": "https://claude.com/connectors/drata",
     "read": [
