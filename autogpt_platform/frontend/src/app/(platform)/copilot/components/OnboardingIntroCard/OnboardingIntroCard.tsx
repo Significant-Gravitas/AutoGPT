@@ -120,8 +120,13 @@ export function OnboardingIntroCard({
         >
           <AutopilotAvatar size={40} transparent className="size-full" />
         </motion.span>
-        <motion.div {...reveal(HEADING_START)}>
-          <Text variant="large" weight="medium" tone="primary">
+        <motion.div className="min-w-0" {...reveal(HEADING_START)}>
+          <Text
+            variant="large"
+            weight="medium"
+            tone="primary"
+            className="break-words"
+          >
             Hey
             {name ? (
               <>

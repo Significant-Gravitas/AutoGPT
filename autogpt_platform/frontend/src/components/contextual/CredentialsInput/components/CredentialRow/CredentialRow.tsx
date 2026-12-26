@@ -122,7 +122,7 @@ export function CredentialRow({
           </Text>
           {isRealCredentialType && (
             <span className="shrink-0 rounded bg-surface-hover px-1.5 py-0.5 text-tiny leading-tight font-medium text-foreground-tertiary">
-              {getCredentialTypeLabel(credType)}
+              {getCredentialTypeLabel(credType, provider)}
             </span>
           )}
         </div>

@@ -166,7 +166,9 @@ async def test_with_both_turned_off_a_computer_offers_files_alone(
 ) -> None:
     offered = await _offered(_config(tmp_path, enable_shell=False, enable_computer_use=False))
 
-    assert offered == {"files"}
+    # token_refresh is how the connection keeps its sign-in, not something a person
+    # can turn off or that lets Otto do anything on this computer.
+    assert offered - {"token_refresh"} == {"files"}
 
 
 @pytest.mark.parametrize(("setting", "_capability", "option"), BOTH)

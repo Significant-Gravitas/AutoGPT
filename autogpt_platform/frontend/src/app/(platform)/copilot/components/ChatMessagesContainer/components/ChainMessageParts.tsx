@@ -15,12 +15,15 @@ import type {
   CompactionPhase,
   CompactionStats,
 } from "../../CompactionCard/helpers";
-import type { FeedbackCardTarget } from "../../../tools/FeedbackPrompts/helpers";
+import type { FeedbackCardTarget } from "../../FeedbackPrompts/helpers";
 import { InterviewLookupRow } from "./InterviewLookupRow";
 import { MessagePartRenderer } from "./MessagePartRenderer";
 
 interface Props {
   parts: MessagePart[];
+  /** Prefixes the keys of the parts. In the transcript it is the row's key
+   *  (`TranscriptRow.renderKey`), which can still be the streamed message's
+   *  id after the saved copy replaced it, so use it for keys only. */
   messageID: string;
   isCurrentlyStreaming: boolean;
   canActOnCards?: boolean;
@@ -58,13 +61,17 @@ export function ChainMessageParts({
   // its own row derivation stays memoised. A manual memo even with the
   // compiler on, which would rebuild this with the rows below whenever any
   // prop or the outcomes context changes.
-  const segments = useMemo(
-    () =>
-      isInterview
-        ? interviewSegments(parts)
-        : buildChainSegments(parts, isChainableToolPart),
-    [parts, isInterview],
-  );
+  const segments = useMemo(() => {
+    // Segments are keyed by where they sit among the parts the saved copy of
+    // the turn also has (`leftOutOfSavedCopy`). Counting the others would
+    // move the keys, and remount the cards, when the saved copy replaces the
+    // streamed one. A place stays put while the turn streams, since parts
+    // only ever come after it.
+    const drawn = parts.filter((part) => !leftOutOfSavedCopy(part));
+    return isInterview
+      ? interviewSegments(drawn)
+      : buildChainSegments(drawn, isChainableToolPart);
+  }, [parts, isInterview]);
   const lastChainSegmentIndex = segments.findLastIndex(
     (segment) => segment.kind === "chain",
   );
@@ -125,6 +132,17 @@ export function ChainMessageParts({
       />
     );
   });
+}
+
+/** A part that draws nothing and that the saved copy of a turn does not
+ *  have: the `step-start` a stream opens every step with, and text or
+ *  reasoning that is only whitespace, for which
+ *  `convertChatSessionToUiMessages` builds no part. */
+function leftOutOfSavedCopy(part: MessagePart): boolean {
+  if (part.type === "step-start") return true;
+  return (
+    (part.type === "text" || part.type === "reasoning") && !part.text.trim()
+  );
 }
 
 type InterviewSegment =

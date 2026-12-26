@@ -11,7 +11,9 @@ from backend.data.execution import ExecutionContext
 from backend.data.workspace_scope import WorkspaceAccessDeniedError, WorkspaceScope
 from backend.util import file as file_module
 from backend.util.file import (
+    decode_data_uri,
     get_exec_file_path,
+    get_mime_type,
     is_media_file_ref,
     parse_data_uri,
     resolve_media_content,
@@ -376,6 +378,77 @@ class TestParseDataUri:
         assert result[1] == ""
 
 
+class TestDecodeDataUri:
+    def test_plain_percent_encoded_and_default_mime(self):
+        assert decode_data_uri("data:,Hello%20World%21") == (
+            "text/plain",
+            b"Hello World!",
+        )
+        assert decode_data_uri("data:text/csv,a%2Cb%0A1%2C2") == (
+            "text/csv",
+            b"a,b\n1,2",
+        )
+
+    def test_base64_with_parameters_and_missing_mime(self):
+        assert decode_data_uri("data:text/plain;charset=utf-8;base64,SGVsbG8=") == (
+            "text/plain",
+            b"Hello",
+        )
+        assert decode_data_uri("data:;base64,SGVsbG8=") == ("text/plain", b"Hello")
+
+    def test_invalid_returns_none(self):
+        assert decode_data_uri("https://example.com") is None
+        assert decode_data_uri("data:text/plain") is None
+
+    @pytest.mark.parametrize(
+        "text", ["data:\n  names: a,b", "data: one, two", "data: a/b, c", "data:x;y,z"]
+    )
+    def test_other_text_that_starts_with_data_is_not_a_uri(self, text: str):
+        assert decode_data_uri(text) is None
+        assert get_mime_type(text) == "application/octet-stream"
+
+    @pytest.mark.parametrize(
+        "uri, mime_type",
+        [
+            ("data:Image/PNG;base64,AA==", "image/png"),
+            ("data:text/csv,a", "text/csv"),
+            ("data:,a", "text/plain"),
+        ],
+    )
+    def test_the_media_type_is_read_without_the_data(self, uri: str, mime_type: str):
+        assert get_mime_type(uri) == mime_type
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "uri, stored, extension",
+        [
+            ("data:text/csv,a%2Cb", b"a,b", ".csv"),
+            ("data:text/plain;charset=utf-8;base64,SGVsbG8=", b"Hello", ".txt"),
+            ("data:;base64,SGVsbG8=", b"Hello", ".txt"),
+        ],
+    )
+    async def test_each_form_is_scanned_and_stored(
+        self, exec_files: Path, uri: str, stored: bytes, extension: str
+    ):
+        handler = MagicMock(is_cloud_path=MagicMock(return_value=False))
+        with (
+            patch(
+                "backend.util.file.get_cloud_storage_handler",
+                AsyncMock(return_value=handler),
+            ),
+            patch("backend.util.file.scan_content_safe", AsyncMock()) as scan,
+        ):
+            result = await store_media_file(
+                MediaFileType(uri),
+                ExecutionContext(user_id="user-1", graph_exec_id="exec-1"),
+                return_format="for_local_processing",
+            )
+
+        assert scan.await_args.args == (stored,)
+        path = Path(get_exec_file_path("exec-1", result))
+        assert (path.suffix, path.read_bytes()) == (extension, stored)
+
+
 # ---------------------------------------------------------------------------
 # resolve_media_content
 # ---------------------------------------------------------------------------
@@ -507,7 +580,14 @@ class TestStoreMediaFileExpertScope:
 
         db.resolve_expert_workspace_scope.assert_awaited_once_with("user-1", "expert-a")
         manager_cls.assert_called_once_with(
-            "user-1", "ws-1", "sess-1", scope=scope.with_session("sess-1")
+            "user-1",
+            "ws-1",
+            "sess-1",
+            organization_id=None,
+            team_id=None,
+            execution_id=None,
+            access="execute",
+            scope=scope.with_session("sess-1"),
         )
 
     @pytest.mark.asyncio
@@ -540,7 +620,16 @@ class TestStoreMediaFileExpertScope:
             )
 
         workspace_db.assert_not_called()
-        manager_cls.assert_called_once_with("user-1", "ws-1", None, scope=None)
+        manager_cls.assert_called_once_with(
+            "user-1",
+            "ws-1",
+            None,
+            organization_id=None,
+            team_id=None,
+            execution_id="exec-1",
+            access="execute",
+            scope=None,
+        )
 
     @pytest.mark.asyncio
     async def test_owner_run_keeps_the_full_workspace(self):
@@ -570,4 +659,13 @@ class TestStoreMediaFileExpertScope:
             )
 
         workspace_db.assert_not_called()
-        manager_cls.assert_called_once_with("user-1", "ws-1", "sess-1", scope=None)
+        manager_cls.assert_called_once_with(
+            "user-1",
+            "ws-1",
+            "sess-1",
+            organization_id=None,
+            team_id=None,
+            execution_id=None,
+            access="execute",
+            scope=None,
+        )

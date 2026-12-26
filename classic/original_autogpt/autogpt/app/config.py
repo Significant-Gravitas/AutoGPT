@@ -31,9 +31,9 @@ logger = logging.getLogger(__name__)
 
 AZURE_CONFIG_FILE = Path("azure.yaml")
 
-GPT_4_MODEL = OpenAIModelName.GPT4_O
+GPT_4_MODEL = OpenAIModelName.GPT6_2_SOL
 GPT_3_MODEL = (
-    OpenAIModelName.GPT4_O_MINI
+    OpenAIModelName.GPT6_LUNA
 )  # Fallback model for when configured model is unavailable
 
 
@@ -63,11 +63,11 @@ class AppConfig(BaseConfig):
     ##########################
     # Model configuration
     fast_llm: ModelName = UserConfigurable(
-        default=OpenAIModelName.GPT3,
+        default=OpenAIModelName.GPT6_LUNA,
         from_env="FAST_LLM",
     )
     smart_llm: ModelName = UserConfigurable(
-        default=OpenAIModelName.GPT4_TURBO,
+        default=OpenAIModelName.GPT6_2_SOL,
         from_env="SMART_LLM",
     )
     temperature: float = UserConfigurable(default=0, from_env="TEMPERATURE")
@@ -77,11 +77,14 @@ class AppConfig(BaseConfig):
     thinking_budget_tokens: Optional[int] = UserConfigurable(
         default=None, from_env="THINKING_BUDGET_TOKENS"
     )
-    """Token budget for extended thinking (Anthropic Claude models). Minimum 1024."""
+    """
+    Token budget for extended thinking (Anthropic Claude 4 models). Minimum 1024.
+    Claude 5 models don't take a budget; they follow the reasoning effort below.
+    """
     reasoning_effort: Optional[Literal["low", "medium", "high"]] = UserConfigurable(
         default=None, from_env="REASONING_EFFORT"
     )
-    """Reasoning effort level for OpenAI o-series and GPT-5 models."""
+    """Reasoning effort level for OpenAI o-series, GPT-5 and GPT-6 models."""
 
     # Run loop configuration
     continuous_mode: bool = True
@@ -167,7 +170,8 @@ async def assert_config_has_required_llm_api_keys(config: AppConfig) -> None:
         try:
             credentials = AnthropicCredentials.from_env()
         except ValidationError as e:
-            if "api_key" in str(e):
+            # "missing": neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set.
+            if any(error["type"] == "missing" for error in e.errors()):
                 logger.error(
                     "Set your Anthropic API key in .env or as an environment variable"
                 )
@@ -179,9 +183,11 @@ async def assert_config_has_required_llm_api_keys(config: AppConfig) -> None:
             raise ValueError("Anthropic is unavailable: can't load credentials") from e
 
         key_pattern = r"^sk-ant-api03-[\w\-]{95}"
+        api_key = credentials.api_key.get_secret_value() if credentials.api_key else ""
 
-        # If key is set, but it looks invalid
-        if not re.search(key_pattern, credentials.api_key.get_secret_value()):
+        # If a key is set, but it looks invalid. A token (ANTHROPIC_AUTH_TOKEN, which
+        # CI uses) has no fixed shape to check.
+        if api_key and not re.search(key_pattern, api_key):
             logger.warning(
                 "Possibly invalid Anthropic API key! "
                 f"Configured Anthropic API key does not match pattern '{key_pattern}'. "

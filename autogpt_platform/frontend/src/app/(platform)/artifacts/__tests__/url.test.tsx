@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
+  act,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@/tests/integrations/test-utils";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { http, HttpResponse } from "msw";
 import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { getGetWorkspaceStorageUsageMockHandler } from "@/app/api/__generated__/endpoints/workspace/workspace.msw";
@@ -273,6 +275,52 @@ describe("ArtifactsPage - folder in the URL", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "Reports" }));
 
     await waitFor(() => expect(currentFolderParam()).toBe("fld-1"));
+  });
+});
+
+// The page renders before the workspace has loaded; its queries wait for it.
+describe("ArtifactsPage - folder in the URL before the workspace loads", () => {
+  beforeEach(() => {
+    resetNavigation();
+    useOrgTeamStore.setState({ isLoaded: false });
+  });
+
+  function workspaceLoads() {
+    act(() => useOrgTeamStore.setState({ isLoaded: true }));
+  }
+
+  test("keeps the folder named by the URL, showing no empty folder, until the workspace loads", async () => {
+    resetNavigation("folder=fld-1");
+    useBaseHandlers();
+
+    render(<ArtifactsPage />);
+    await screen.findByTestId("folder-breadcrumb");
+
+    expect(currentFolderParam()).toBe("fld-1");
+    expect(routerMock.replace).not.toHaveBeenCalled();
+    expect(screen.queryByText("This folder is empty")).toBeNull();
+
+    workspaceLoads();
+
+    expect(await screen.findByText("inside.txt")).toBeDefined();
+    expect(currentFolderParam()).toBe("fld-1");
+    expect(routerMock.replace).not.toHaveBeenCalled();
+  });
+
+  test("drops a folder that no longer exists only once the workspace has loaded", async () => {
+    resetNavigation("folder=deleted-folder");
+    useBaseHandlers();
+
+    render(<ArtifactsPage />);
+    await screen.findByTestId("folder-breadcrumb");
+
+    expect(currentFolderParam()).toBe("deleted-folder");
+    expect(screen.queryByText("No files yet")).toBeNull();
+
+    workspaceLoads();
+
+    expect(await screen.findByText("root.txt")).toBeDefined();
+    await waitFor(() => expect(currentFolderParam()).toBeNull());
   });
 });
 

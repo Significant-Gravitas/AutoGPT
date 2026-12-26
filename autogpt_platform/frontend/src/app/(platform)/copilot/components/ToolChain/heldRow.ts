@@ -59,7 +59,7 @@ export function applyHeldOutcome(
   }
   if (!outcome) {
     return {
-      ...row,
+      ...withoutFullText(row),
       text: ask,
       requiresAction: true,
       held: { state: "waiting", reviewId, read },
@@ -73,11 +73,14 @@ export function applyHeldOutcome(
     return settle(row, didnt, outcome.outcome, reviewId, read, outcome.card);
   }
   const result = asObject(outcome.output);
-  const done = getCatalogLabel(tool, row.input, "done")?.text ?? ask;
+  const label = getCatalogLabel(tool, row.input, "done");
+  const done = label?.text ?? ask;
+  const doneInFull = label?.fullText && { fullText: label.fullText };
   // It ran and failed: the normal error row, still marked as approved.
   if (result?.type === "error") {
     return {
       ...settle(row, done, "approved", reviewId, read, outcome.card),
+      ...doneInFull,
       state: "error",
       detail: str(result, "message", "error") ?? undefined,
       output: outcome.output,
@@ -85,6 +88,7 @@ export function applyHeldOutcome(
   }
   return {
     ...settle(row, done, "approved", reviewId, read, outcome.card),
+    ...doneInFull,
     output: outcome.output,
   };
 }
@@ -121,11 +125,18 @@ function settle(
   card?: HeldCard,
 ): ChainRow {
   return {
-    ...row,
+    ...withoutFullText(row),
     text,
     requiresAction: false,
     held: { state, reviewId, read, card: read ? undefined : card },
   };
+}
+
+// The row's own line says the call ran and shows its raw input, so the hover
+// must not keep it once the row says something else.
+function withoutFullText(row: ChainRow): ChainRow {
+  const { fullText: _dropped, ...rest } = row;
+  return rest;
 }
 
 export function isHeldReadId(reviewId: string | null) {

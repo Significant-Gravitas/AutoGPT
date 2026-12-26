@@ -61,12 +61,9 @@ export async function sendMarked(
   }
 }
 
-export function toastHireFailed(names: string[]) {
+export function toastHireFailed(names: string[], hireFailed: string) {
   toast({
-    title:
-      names.length > 0
-        ? `Couldn't hire ${joinNames(names)}`
-        : "Couldn't hire your team",
+    title: names.length > 0 ? `Couldn't hire ${joinNames(names)}` : hireFailed,
     description:
       "Otto takes on their tasks for now. You can hire experts any time.",
     variant: "destructive",

@@ -43,8 +43,8 @@ export function RecentChats() {
     cancelRename,
     exportingIds,
     exportChat,
-    sharingSessionId,
-    setSharingSessionId,
+    sharingSession,
+    setSharingSession,
     excludeFromLearning,
     sessionToDelete,
     isDeleting,
@@ -113,7 +113,7 @@ export function RecentChats() {
         onPin={togglePin}
         onRename={startRename}
         onExport={exportChat}
-        onShare={setSharingSessionId}
+        onShare={setSharingSession}
         isLearningEnabled={isLearningEnabled}
         onExcludeFromLearning={excludeFromLearning}
         onDelete={requestDelete}
@@ -185,12 +185,14 @@ export function RecentChats() {
         onCancel={cancelDelete}
       />
 
-      {sharingSessionId && (
+      {sharingSession && (
         <ShareChatDialog
-          sessionId={sharingSessionId}
+          sessionId={sharingSession.id}
+          organizationId={sharingSession.organization_id ?? null}
+          teamId={sharingSession.team_id ?? null}
           open={true}
           onOpenChange={(next) => {
-            if (!next) setSharingSessionId(null);
+            if (!next) setSharingSession(null);
           }}
         />
       )}

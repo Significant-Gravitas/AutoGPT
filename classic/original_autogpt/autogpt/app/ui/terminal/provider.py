@@ -298,7 +298,7 @@ class TerminalUIProvider(UIProvider):
 
     def _remove_ansi_escape(self, s: str) -> str:
         """Remove ANSI escape sequences from a string."""
-        return s.replace("\x1B", "")
+        return s.replace("\x1b", "")
 
     async def prompt_finish_continuation(
         self,

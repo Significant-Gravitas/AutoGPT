@@ -124,6 +124,22 @@ async function openHoverPreview() {
   fireEvent.focus(await screen.findByTestId("artifacts-card-open"));
 }
 
+// Image previews are fetched in the file's scope and shown as a blob, so the
+// URL each one asked for is read off the requests.
+function usePreviewRequests() {
+  const requested: string[] = [];
+  server.use(
+    http.get("/api/proxy/api/workspace/files/:id/preview", ({ request }) => {
+      const url = new URL(request.url);
+      requested.push(`${url.pathname}${url.search}`);
+      return new HttpResponse(new Blob(["png"], { type: "image/png" }), {
+        headers: { "Content-Type": "image/png" },
+      });
+    }),
+  );
+  return requested;
+}
+
 describe("ArtifactsPage - basic rendering", () => {
   test("renders the page intro and leaves the title to the inset header", async () => {
     useStorageHandler();
@@ -371,7 +387,10 @@ describe("ArtifactsPage - new menu", () => {
     });
 
     await waitFor(() =>
-      expect(uploadFileDirectMock).toHaveBeenCalledWith(file),
+      expect(uploadFileDirectMock).toHaveBeenCalledWith(file, undefined, {
+        organizationId: null,
+        teamId: null,
+      }),
     );
     await waitFor(() => expect(listCalls).toBeGreaterThan(1));
   });
@@ -471,6 +490,7 @@ describe("ArtifactsPage - previews", () => {
     useFilesHandler([
       makeFile({ id: "img1", name: "pic.png", mime_type: "image/png" }),
     ]);
+    const requested = usePreviewRequests();
 
     render(<ArtifactsPage />);
 
@@ -479,13 +499,15 @@ describe("ArtifactsPage - previews", () => {
       .getByTestId("artifacts-thumbnail")
       .querySelector("img");
     expect(thumbnail?.getAttribute("src")).toContain(
-      "/api/proxy/api/workspace/files/img1/preview?w=96",
+      "/api/workspace/files/img1/preview?w=96",
     );
 
     await openHoverPreview();
 
-    const preview = (await screen.findByAltText("pic.png")) as HTMLImageElement;
-    expect(preview.getAttribute("src")).toContain("/preview?w=800");
+    expect(await screen.findByAltText("pic.png")).toBeDefined();
+    expect(requested).toContain(
+      "/api/proxy/api/workspace/files/img1/preview?w=800",
+    );
     expect(screen.getByTestId("artifacts-preview-card")).toBeDefined();
   });
 
@@ -498,13 +520,16 @@ describe("ArtifactsPage - previews", () => {
         mime_type: "application/pdf",
       }),
     ]);
+    const requested = usePreviewRequests();
 
     render(<ArtifactsPage />);
 
     await openHoverPreview();
 
-    const img = (await screen.findByAltText("report.pdf")) as HTMLImageElement;
-    expect(img.getAttribute("src")).toContain("/preview?w=800");
+    expect(await screen.findByAltText("report.pdf")).toBeDefined();
+    expect(requested).toContain(
+      "/api/proxy/api/workspace/files/pdf1/preview?w=800",
+    );
   });
 
   test("text rows fall back to a type icon instead of a thumbnail", async () => {
@@ -650,13 +675,14 @@ describe("ArtifactsPage - previews", () => {
     useFilesHandler([
       makeFile({ id: "img1", name: "pic.png", mime_type: "image/png" }),
     ]);
+    const requested = usePreviewRequests();
 
     render(<ArtifactsPage />);
 
     fireEvent.click(await screen.findByTestId("artifacts-view-grid"));
 
-    const img = (await screen.findByAltText("pic.png")) as HTMLImageElement;
-    expect(img.getAttribute("src")).toContain(
+    expect(await screen.findByAltText("pic.png")).toBeDefined();
+    expect(requested).toContain(
       "/api/proxy/api/workspace/files/img1/preview?w=400",
     );
   });

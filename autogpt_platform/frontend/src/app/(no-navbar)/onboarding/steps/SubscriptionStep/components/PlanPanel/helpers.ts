@@ -7,6 +7,7 @@ import type { PlanProgress } from "@/app/api/__generated__/models/planProgress";
 import type { PlanResponse } from "@/app/api/__generated__/models/planResponse";
 import type { RecommendedExpert } from "@/app/api/__generated__/models/recommendedExpert";
 import type { SuggestedTask } from "@/app/api/__generated__/models/suggestedTask";
+import type { ExpertsLabels } from "@/services/experts/experts-label";
 import type { ChecklistState } from "../../../../components/ChecklistMark";
 
 export const PLAN_POLL_MS = 1_000;
@@ -64,11 +65,13 @@ export function roleHeard({
   const copy = ROLE_COPY[role];
   if (skippedDump && usesTools) {
     if (!copy) {
-      return `You skipped the brain dump, so this plan is built from the tools you already use. ${SHARPEN_WORK}`;
+      return `You skipped the questions about your work, so this plan is built from the tools you already use. ${SHARPEN_WORK}`;
     }
-    return `${copy.label}. You skipped the brain dump, so this plan is built from your role and the tools you already use. ${SHARPEN_BUSINESS}`;
+    return `${copy.label}. You skipped the questions about your work, so this plan is built from your role and the tools you already use. ${SHARPEN_BUSINESS}`;
   }
-  const skipped = skippedDump ? "You skipped the brain dump, so this" : "This";
+  const skipped = skippedDump
+    ? "You skipped the questions about your work, so this"
+    : "This";
   if (!copy) return `${skipped} is a first plan to get going. ${SHARPEN_WORK}`;
   const plan = `${skipped} is a first plan for ${withArticle(copy.noun)}.`;
   return `${copy.label}. ${plan} ${SHARPEN_BUSINESS}`;
@@ -83,11 +86,15 @@ export function joinNames(names: string[]) {
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
-export function consentLine(names: string[], moment: ConsentMoment) {
+export function consentLine(
+  names: string[],
+  moment: ConsentMoment,
+  joins: ExpertsLabels["joins"],
+) {
   if (names.length === 0)
     return `Otto takes these on for now. You can hire experts any time. ${NOTHING_RUNS}`;
-  const verb = names.length === 1 ? "joins" : "join";
-  return `${joinNames(names)} ${verb} your team ${JOIN_MOMENT[moment]}. ${NOTHING_RUNS}`;
+  const joinsWhat = names.length === 1 ? joins.one : joins.many;
+  return `${joinNames(names)} ${joinsWhat} ${JOIN_MOMENT[moment]}. ${NOTHING_RUNS}`;
 }
 
 export function getTaskOwner(
@@ -153,7 +160,7 @@ export function selectTaskTools(
 // What the server is doing while the step waits: the tasks and the team are
 // worked out side by side, then each task gets its owner.
 const PROGRESS_STEPS = [
-  "Turning your brain dump into tasks",
+  "Turning what you told us into tasks",
   "Finding experts who fit your work",
   "Choosing who takes each task",
 ] as const;

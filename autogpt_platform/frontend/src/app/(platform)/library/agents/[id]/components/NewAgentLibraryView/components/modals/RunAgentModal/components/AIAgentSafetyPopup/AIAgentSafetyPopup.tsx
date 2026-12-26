@@ -6,7 +6,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { SecurityCheckIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
-import { getSafetyChecks, markSafetyPopupSeen } from "./helpers";
+import { markSafetyPopupSeen } from "./helpers";
 
 interface Props {
   agent: LibraryAgent;
@@ -21,8 +21,6 @@ export function AIAgentSafetyPopup({ agent, onAcknowledge, isOpen }: Props) {
   }
 
   if (!isOpen) return null;
-
-  const checks = getSafetyChecks(agent);
 
   return (
     <Dialog
@@ -45,18 +43,10 @@ export function AIAgentSafetyPopup({ agent, onAcknowledge, isOpen }: Props) {
             external systems.
           </Text>
 
-          {checks.sensitiveActions ? (
-            <Text variant="body" tone="body" className="mb-8">
-              AutoGPT includes safety checks so you&apos;ll always have the
-              opportunity to review and approve sensitive actions before they
-              happen.
-            </Text>
-          ) : (
-            <Text variant="body" tone="body" className="mb-8">
-              This workflow will pause at its human-in-the-loop blocks and wait
-              for your review before continuing.
-            </Text>
-          )}
+          <Text variant="body" tone="body" className="mb-8">
+            This workflow will pause at its human-in-the-loop blocks and wait
+            for your review before continuing.
+          </Text>
 
           <Button
             variant="primary"

@@ -6,6 +6,7 @@ request may touch, what a run's status has to be, or when execution resumes.
 
 import asyncio
 import logging
+from datetime import timedelta
 from typing import Any, Optional, Sequence
 
 from fastapi import HTTPException, status
@@ -28,24 +29,41 @@ from backend.copilot.gate.workflow import (
 from backend.data.execution import (
     ExecutionContext,
     ExecutionStatus,
+    get_graph_execution,
     get_graph_execution_meta,
     get_node_ids_by_node_exec_id,
+    update_graph_execution_stats,
 )
 from backend.data.graph import get_graph_settings
 from backend.data.human_review import (
+    AnsweredRun,
+    ProcessedReviews,
     create_auto_approval_record,
+    get_answered_runs_not_resumed,
     get_reviews_by_node_exec_ids,
     has_pending_reviews_for_graph_exec,
     process_all_reviews_for_execution,
 )
-from backend.data.model import USER_TIMEZONE_NOT_SET
 from backend.data.user import get_user_by_id
 from backend.data.workspace import get_or_create_workspace
 from backend.executor.utils import add_graph_execution
+from backend.util.clients import get_async_execution_event_bus
+from backend.util.exceptions import (
+    ExpertNotFoundError,
+    ExpertRunPausedError,
+    UserBannedError,
+    UserPaywalledError,
+)
 
 from .model import ReviewItem
 
 logger = logging.getLogger(__name__)
+
+# An answer queues its run at once, which takes seconds. After a week, the check no
+# longer acts on it.
+PICK_UP_AFTER = timedelta(minutes=2)
+PICK_UP_WITHIN = timedelta(days=7)
+PICK_UPS_AT_ONCE = 50
 
 
 class ReviewOutcome(BaseModel):
@@ -173,6 +191,7 @@ async def process_reviews(
                     run.graph_exec_id,
                     run.graph_id,
                     run.graph_version,
+                    run_scope=(meta.organization_id, meta.team_id),
                     organization_id=organization_id,
                     team_id=team_id,
                 )
@@ -336,12 +355,15 @@ async def _resolve_node_ids(
 async def _resume_if_nothing_pending(
     user_id: str,
     graph_exec_id: str,
-    updated_reviews: dict[str, Any],
+    updated_reviews: ProcessedReviews,
     *,
     organization_id: Optional[str],
     team_id: Optional[str],
 ) -> None:
-    if await has_pending_reviews_for_graph_exec(graph_exec_id):
+    # Decided in the transaction that answered the reviews: of two requests
+    # answering a run's last reviews only one resumes it, and a replayed
+    # answer resumes nothing.
+    if not updated_reviews.should_resume:
         return
 
     first_review = next(iter(updated_reviews.values()))
@@ -350,6 +372,7 @@ async def _resume_if_nothing_pending(
         graph_exec_id,
         first_review.graph_id,
         first_review.graph_version,
+        run_scope=(first_review.organization_id, first_review.team_id),
         organization_id=organization_id,
         team_id=team_id,
     )
@@ -361,18 +384,29 @@ async def _resume(
     graph_id: Optional[str],
     graph_version: Optional[int],
     *,
+    run_scope: tuple[Optional[str], Optional[str]],
     organization_id: Optional[str],
     team_id: Optional[str],
 ) -> None:
     """Re-queue a run whose reviews are all answered; its paused steps re-run
-    and find their answers."""
+    and find their answers.
+
+    `run_scope` is the organization and team the run is stored in, whose
+    library entry holds its settings; `organization_id`/`team_id` are the
+    caller's, which the resume checks against the run's.
+    """
+    run_organization_id, run_team_id = run_scope
     try:
         assert graph_id and graph_version is not None
         # The workspace may be created, so it waits until both reads succeed.
         user, settings = await asyncio.gather(
             get_user_by_id(user_id),
             get_graph_settings(
-                user_id=user_id, graph_id=graph_id, graph_version=graph_version
+                user_id=user_id,
+                graph_id=graph_id,
+                graph_version=graph_version,
+                organization_id=run_organization_id,
+                team_id=run_team_id,
             ),
         )
         workspace = await get_or_create_workspace(user_id)
@@ -382,18 +416,88 @@ async def _resume(
             graph_exec_id=graph_exec_id,
             execution_context=ExecutionContext(
                 human_in_the_loop_safe_mode=settings.human_in_the_loop_safe_mode,
-                sensitive_action_safe_mode=settings.sensitive_action_safe_mode,
-                user_timezone=(
-                    user.timezone if user.timezone != USER_TIMEZONE_NOT_SET else "UTC"
-                ),
+                user_timezone=user.timezone,
                 workspace_id=workspace.id,
+                organization_id=run_organization_id,
+                team_id=run_team_id,
             ),
             organization_id=organization_id,
             team_id=team_id,
         )
         logger.info(f"Resumed execution {graph_exec_id}")
+    except (
+        ExpertNotFoundError,
+        ExpertRunPausedError,
+        UserBannedError,
+        UserPaywalledError,
+    ) as e:
+        logger.info(f"Execution {graph_exec_id} can't be resumed now: {e}")
     except Exception as e:
         logger.error(f"Failed to resume execution {graph_exec_id}: {e}")
+
+
+async def resume_answered_runs() -> None:
+    """Pick up the runs whose last answer was saved but which weren't queued again,
+    whatever failed in between. The scheduler starts this every few minutes.
+
+    Each is queued as its answer would have, which happens once however many try: the
+    status leaves REVIEW in one write. A run that can't go on now, while its expert
+    is paused for instance, is tried again the next time."""
+    picked = await get_answered_runs_not_resumed(
+        answered_for=PICK_UP_AFTER,
+        answered_within=PICK_UP_WITHIN,
+        limit=PICK_UPS_AT_ONCE,
+    )
+    for run_id in [run.id for run in picked]:
+        try:
+            await _pick_up(run_id)
+        except Exception as e:
+            logger.error(f"Failed to pick up execution {run_id}: {e}")
+
+
+async def _pick_up(run_id: str) -> None:
+    # Asked again: while the ones before it had their turn, somebody may have stopped
+    # it, or it went on and asks something new.
+    for run in await get_answered_runs_not_resumed(
+        answered_for=PICK_UP_AFTER,
+        answered_within=PICK_UP_WITHIN,
+        limit=1,
+        run_id=run_id,
+    ):
+        logger.info(f"Execution {run.id} was answered but not resumed")
+        if not run.has_step_left:
+            await _end_unfinished(run)
+            continue
+        await _resume(
+            run.user_id,
+            run.id,
+            run.graph_id,
+            run.graph_version,
+            run_scope=(run.organization_id, run.team_id),
+            organization_id=run.organization_id,
+            team_id=run.team_id,
+        )
+
+
+async def _end_unfinished(run: AnsweredRun) -> None:
+    """End a run whose steps were ended, but not the run itself. Queued again, it
+    would finish without its answered step."""
+    stored = await get_graph_execution(
+        user_id=run.user_id, execution_id=run.id, include_node_executions=False
+    )
+    if stored is None:
+        return
+    stats = stored.stats_to_write()
+    stats.error = stats.error or "This run couldn't go on after its last answer."
+    ended = await update_graph_execution_stats(
+        graph_exec_id=run.id,
+        status=ExecutionStatus.TERMINATED,
+        stats=stats,
+        # Never one that has just gone on.
+        only_from=ExecutionStatus.REVIEW,
+    )
+    if ended is not None:
+        await get_async_execution_event_bus().publish(ended)
 
 
 async def _running(user_id: str, graph_exec_id: str) -> bool:

@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
+from urllib.parse import quote
 
 from typing_extensions import TypedDict
 
@@ -104,7 +105,7 @@ class GithubListTagsBlock(Block):
         tags: list[GithubListTagsBlock.Output.TagItem] = [
             {
                 "name": tag["name"],
-                "url": f"https://github.com/{repo_path}/tree/{tag['name']}",
+                "url": f"https://github.com/{repo_path}/tree/{quote(tag['name'], safe='/')}",
             }
             for tag in data
         ]

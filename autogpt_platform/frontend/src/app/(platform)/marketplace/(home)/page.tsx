@@ -5,6 +5,10 @@ import {
 import { SHELF_PREVIEW_SIZE } from "../components/Shelf/helpers";
 import { getQueryClient } from "@/lib/react-query/queryClient";
 import { buildPageMetadata } from "@/lib/metadata";
+import {
+  AUTOGPT_ORGANIZATION,
+  serializeStructuredData,
+} from "@/lib/structured-data";
 import { dehydrate, HydrationBoundary } from "@tanstack/react-query";
 import { Metadata } from "next";
 import { Suspense } from "react";
@@ -79,10 +83,18 @@ export default async function MarketplacePage(): Promise<React.ReactElement> {
   ]);
 
   return (
-    <HydrationBoundary state={dehydrate(queryClient)}>
-      <Suspense fallback={<MainMarketplacePageLoading />}>
-        <MainMarkeplacePage />
-      </Suspense>
-    </HydrationBoundary>
+    <>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: serializeStructuredData(AUTOGPT_ORGANIZATION),
+        }}
+      />
+      <HydrationBoundary state={dehydrate(queryClient)}>
+        <Suspense fallback={<MainMarketplacePageLoading />}>
+          <MainMarkeplacePage />
+        </Suspense>
+      </HydrationBoundary>
+    </>
   );
 }

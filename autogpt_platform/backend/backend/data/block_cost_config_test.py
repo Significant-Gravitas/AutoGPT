@@ -4,6 +4,7 @@ import pytest
 from pydantic import SecretStr
 
 from backend.blocks._base import BlockCostType
+from backend.blocks.atomcode import AtomCodeBlock
 from backend.blocks.ayrshare.post_to_bluesky import PostToBlueskyBlock
 from backend.blocks.ayrshare.post_to_facebook import PostToFacebookBlock
 from backend.blocks.ayrshare.post_to_gmb import PostToGMBBlock
@@ -17,7 +18,6 @@ from backend.blocks.ayrshare.post_to_threads import PostToThreadsBlock
 from backend.blocks.ayrshare.post_to_tiktok import PostToTikTokBlock
 from backend.blocks.ayrshare.post_to_x import PostToXBlock
 from backend.blocks.ayrshare.post_to_youtube import PostToYouTubeBlock
-from backend.blocks.atomcode import AtomCodeBlock
 from backend.blocks.bannerbear._config import bannerbear
 from backend.blocks.bannerbear.text_overlay import BannerbearTextOverlayBlock
 from backend.blocks.code_executor import (
@@ -28,6 +28,7 @@ from backend.blocks.code_executor import (
 from backend.blocks.fal.ai_video_generator import AIVideoGeneratorBlock
 from backend.blocks.jina.chunking import JinaChunkingBlock
 from backend.blocks.llm import AITextGeneratorBlock, LLMModel
+from backend.blocks.search import GetWeatherInformationBlock
 from backend.blocks.youtube import TranscribeYoutubeVideoBlock
 from backend.data.block_cost_config import BLOCK_COSTS
 from backend.data.model import APIKeyCredentials, NodeExecutionStats
@@ -38,6 +39,7 @@ from backend.integrations.credentials_store import (
     fal_credentials,
     jina_credentials,
     open_router_credentials,
+    openweathermap_credentials,
     webshare_proxy_credentials,
 )
 from backend.sdk.cost_integration import register_provider_costs_for_block
@@ -193,15 +195,13 @@ def test_atomcode_block_bills_the_platform_e2b_sandbox():
     assert cost == 3, f"AtomCodeBlock @ 25s must be 3 credits, got {cost}"
 
     # A user-owned E2B key does not match the platform credential filter.
-    own_creds = {
-        "e2b_credentials": {"id": "own", "provider": "e2b", "type": "api_key"}
-    }
+    own_creds = {"e2b_credentials": {"id": "own", "provider": "e2b", "type": "api_key"}}
     cost, _ = block_usage_cost(AtomCodeBlock(), own_creds, stats=stats)
     assert cost == 0, f"user-owned E2B key must not be billed, got {cost}"
 
 
-def test_fal_video_generator_bills_per_walltime_second():
-    """FAL AIVideoGeneratorBlock uses SECOND with cost_amount=15 (15 credits/s)."""
+def test_fal_video_generator_bills_fals_clip_price_at_150_credits_per_dollar():
+    """FAL AIVideoGeneratorBlock uses COST_USD at 150 credits per dollar."""
     from backend.data.model import NodeExecutionStats
 
     creds = {
@@ -211,14 +211,20 @@ def test_fal_video_generator_bills_per_walltime_second():
             "type": fal_credentials.type,
         }
     }
-    # Pre-flight: unknown walltime ⇒ 0 credits.
+    # Pre-flight: no clip price yet ⇒ 0 credits.
     cost, _ = block_usage_cost(AIVideoGeneratorBlock(), creds)
     assert cost == 0
-    # Post-flight: 5s clip ⇒ 15 * 5 = 75 credits.
+    # Run time alone bills nothing; a $0.78 clip bills 0.78 * 150 = 117 credits.
     cost, _ = block_usage_cost(
         AIVideoGeneratorBlock(), creds, stats=NodeExecutionStats(walltime=5.0)
     )
-    assert cost == 75
+    assert cost == 0
+    cost, _ = block_usage_cost(
+        AIVideoGeneratorBlock(),
+        creds,
+        stats=NodeExecutionStats(provider_cost=0.78, provider_cost_type="cost_usd"),
+    )
+    assert cost == 117
 
 
 def test_transcribe_youtube_has_one_credit_tooling_floor():
@@ -233,6 +239,31 @@ def test_transcribe_youtube_has_one_credit_tooling_floor():
         },
     )
     assert cost == 1
+
+
+def test_weather_costs_one_credit_on_the_platform_key_only():
+    block = GetWeatherInformationBlock()
+    platform, _ = block_usage_cost(
+        block,
+        {
+            "credentials": {
+                "id": openweathermap_credentials.id,
+                "provider": openweathermap_credentials.provider,
+                "type": openweathermap_credentials.type,
+            }
+        },
+    )
+    own_key, _ = block_usage_cost(
+        block,
+        {
+            "credentials": {
+                "id": "user-own-key",
+                "provider": openweathermap_credentials.provider,
+                "type": openweathermap_credentials.type,
+            }
+        },
+    )
+    assert (platform, own_key) == (1, 0)
 
 
 # -------- SECRT-2701: OpenRouter display rates are not billing rates --------

@@ -262,6 +262,29 @@ def test_a_hubspot_lookup_runs_and_a_change_asks(tool, verdict, says_unknown):
     assert subject.irreversible is (tool == "manage_social_posts")
 
 
+@pytest.mark.parametrize(
+    "changed, held_with, covers_chat",
+    [
+        ({}, {}, True),
+        ({"schedules": True}, {}, True),
+        ({"approve_covers_chat": False}, {}, False),
+        # No "allow" to set for the chat, so an Approve is for the one call.
+        ({}, {"offer_rules": False}, False),
+        ({}, {"reason_kind": "content"}, False),
+        ({}, {"spend": {"estimate": 1, "spent": 2, "ceiling": 3, "unit": 4}}, False),
+        ({"effect": Effect.READ}, {}, False),
+    ],
+)
+def test_an_approve_covers_the_chat_only_where_the_card_offers_that_rule(
+    changed, held_with, covers_chat
+):
+    subject = Subject(
+        key="pc:use", name="It", effect=Effect.EXTERNAL, approve_covers_chat=True
+    ).model_copy(update=changed)
+    payload = review_payload("local_pc_computer", {}, subject, **held_with)
+    assert payload["approve_covers_chat"] is covers_chat
+
+
 def test_a_schedule_card_offers_no_judge_rule():
     """The gate ignores a judge rule on a schedule, so its card must not offer one."""
     schedule = Subject(
@@ -269,6 +292,12 @@ def test_a_schedule_card_offers_no_judge_rule():
     )
     payload = review_payload("run_agent", {}, schedule, reason_kind="subject")
     assert payload["chat_rules_allowed"] == ["allow"]
+
+
+def test_a_shell_command_held_by_a_rule_nobody_can_read_offers_a_new_one():
+    """An old one in a shared chat may be anybody's, and only a new rule ends it."""
+    payload = review_payload("bash_exec", {}, reason_kind="rule")
+    assert payload["chat_rules_allowed"] == ["allow", "judge"]
 
 
 def test_a_held_read_offers_no_rule():
@@ -303,7 +332,7 @@ async def test_an_approval_nobody_came_back_for_expires(status, age, expected):
     assert db.delete_review_as_read.await_count == (expected is None)
 
 
-def test_a_block_subject_names_the_card_marks_it_and_labels_its_fields():
+def test_a_block_subject_names_the_card_and_labels_its_fields():
     block = GmailSendBlock()
     payload = review_payload(
         "run_capability",
@@ -317,7 +346,8 @@ def test_a_block_subject_names_the_card_marks_it_and_labels_its_fields():
         "key": f"block:{block.id}",
         "name": "Gmail Send",
         "effect": "external",
-        "irreversible": True,
+        # No block is marked as one that can't be undone any more.
+        "irreversible": False,
         "block_id": block.id,
     }
     assert payload["headline"]["ask"] == "Run"

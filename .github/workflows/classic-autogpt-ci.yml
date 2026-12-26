@@ -6,21 +6,25 @@ on:
     paths:
       - '.github/workflows/classic-autogpt-ci.yml'
       - '.github/actions/start-minio/**'
+      - '.github/actions/classic-ci-claude-token/**'
       - 'classic/original_autogpt/**'
       - 'classic/direct_benchmark/**'
       - 'classic/forge/**'
       - 'classic/pyproject.toml'
       - 'classic/poetry.lock'
+      - '!**/*.md'
   pull_request:
     branches: [ master, dev, release-* ]
     paths:
       - '.github/workflows/classic-autogpt-ci.yml'
       - '.github/actions/start-minio/**'
+      - '.github/actions/classic-ci-claude-token/**'
       - 'classic/original_autogpt/**'
       - 'classic/direct_benchmark/**'
       - 'classic/forge/**'
       - 'classic/pyproject.toml'
       - 'classic/poetry.lock'
+      - '!**/*.md'
 
 concurrency:
   group: ${{ format('classic-autogpt-ci-{0}', github.head_ref && format('{0}-{1}', github.event_name, github.event.pull_request.number) || github.sha) }}
@@ -35,6 +39,7 @@ jobs:
   test:
     permissions:
       contents: read
+      id-token: write # exchanged for a short-lived Claude API token
     timeout-minutes: 30
     runs-on: ubuntu-latest
 
@@ -75,6 +80,23 @@ jobs:
       - name: Install Python dependencies
         run: poetry install
 
+      # For the tests that call Claude, which skip without it. The federation
+      # rule gives a token only to pull requests from this repository's branches
+      # and to dev and master; fork pull requests get no OIDC token, and
+      # Dependabot's shouldn't spend.
+      - name: Get a Claude API token
+        id: claude
+        if: >-
+          (github.event_name == 'pull_request'
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && github.event.pull_request.user.login != 'dependabot[bot]')
+          || (github.event_name != 'pull_request'
+          && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master'))
+        # A failed exchange mustn't stop the unit tests: the tests that call
+        # Claude skip without a token, and the benchmark job still fails on it.
+        continue-on-error: true
+        uses: $/.github/actions/classic-ci-claude-token
+
       - name: Run pytest with coverage
         run: |
           poetry run pytest -vv \
@@ -86,7 +108,8 @@ jobs:
           CI: true
           PLAIN_OUTPUT: True
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Empty when the step above skipped; the tests that need it skip too.
+          ANTHROPIC_AUTH_TOKEN: ${{ steps.claude.outputs.token }}
           S3_ENDPOINT_URL: http://127.0.0.1:9000
           AWS_ACCESS_KEY_ID: minioadmin
           AWS_SECRET_ACCESS_KEY: minioadmin

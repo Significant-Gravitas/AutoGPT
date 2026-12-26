@@ -25,6 +25,8 @@ export interface UserSegment {
   sequence: number | null;
   /** `sent` is the turn's own prompt; `chip` a promoted follow-up. */
   origin: "sent" | "chip";
+  /** Number of drained user rows visible before this follow-up was queued. */
+  drainedBefore?: number;
   rawId: string | null;
   createdAt: string | null;
   /** The id of the row the backend writes for a send: null for a chip, a
@@ -307,10 +309,9 @@ export function gapBeforePrompt(
 ): RowsSegment | null {
   const prompt = segments[index];
   if (prompt?.kind !== "user" || prompt.sequence === null) return null;
-  const before = segments.slice(0, index);
   const end =
-    before.length > 0
-      ? tailEndSequence(before)
+    index > 0
+      ? tailEndSequence(segments, index)
       : ownedFrom === null
         ? null
         : ownedFrom - 1;
@@ -339,8 +340,81 @@ export function gapBeforeTurn(
   return rowsBetween(first - 1, start, rows);
 }
 
-export function tailEndSequence(segments: readonly Segment[]) {
-  const last = segments[segments.length - 1];
+/** The chips a turn already renders, one per matching user row. */
+export function drainedChips(segments: readonly Segment[]) {
+  const drained = new Set<UserSegment>();
+  const chips = new Map<string, UserSegment[]>();
+  // Pop the earliest chip first when several have the same text.
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const seg = segments[i];
+    if (seg.kind !== "user" || seg.origin !== "chip") continue;
+    const text = textOf(seg.message);
+    const group = chips.get(text) ?? [];
+    group.push(seg);
+    chips.set(text, group);
+  }
+  if (!chips.size) return drained;
+
+  function take(text: string, rowIndex: number) {
+    const group = chips.get(text);
+    if (!group?.length) return false;
+    const chip = group[group.length - 1];
+    if ((chip.drainedBefore ?? 0) > rowIndex) return false;
+    group.pop();
+    drained.add(chip);
+    return true;
+  }
+
+  // Count the same user rows as drainedRowCount. A row already on screen
+  // when a chip was queued cannot stand in for that chip.
+  let count = 0;
+  for (const seg of segments) {
+    if (seg.kind !== "turn") continue;
+    for (const row of seg.log.rows) {
+      if (row.role !== "user") continue;
+      const index = count++;
+      if (take(row.content, index)) continue;
+      // A message can itself contain page or file markers. Prefer the
+      // longest queued text followed by a suffix from pending_message_text.
+      const text = row.content;
+      for (
+        let end = text.lastIndexOf("\n\n[");
+        end > 0;
+        end = text.lastIndexOf("\n\n[", end - 1)
+      ) {
+        if (
+          /^(?:Page URL: [^\n]+\](?=$|\n\n\[)|Page content\]\n|Attached files\]\n- file_id=)/.test(
+            text.slice(end + 3),
+          ) &&
+          take(text.slice(0, end), index)
+        )
+          break;
+      }
+    }
+  }
+  return drained;
+}
+
+function textOf(message: UIMessage) {
+  return message.parts
+    .map((part) => (part.type === "text" ? part.text : ""))
+    .join("");
+}
+
+export function tailEndSequence(
+  segments: readonly Segment[],
+  before = segments.length,
+) {
+  let index = before - 1;
+  let last = segments[index];
+  // Even a turn after the prompt can take an earlier chip. Match against
+  // the whole snapshot, but look for the boundary only before the prompt.
+  if (last?.kind === "user" && last.origin === "chip") {
+    const drained = drainedChips(segments);
+    while (last?.kind === "user" && drained.has(last)) {
+      last = segments[--index];
+    }
+  }
   if (!last) return null;
   if (last.kind === "rows")
     return last.rows[last.rows.length - 1]?.sequence ?? null;
@@ -449,9 +523,7 @@ export function locatePrompt(
 ) {
   if (seg.persistedId)
     return rows.find((r) => r.id === seg.persistedId) ?? null;
-  const text = seg.message.parts
-    .map((p) => (p.type === "text" ? p.text : ""))
-    .join("");
+  const text = textOf(seg.message);
   const row = rows.find(
     (r) =>
       r.role === "user" &&
