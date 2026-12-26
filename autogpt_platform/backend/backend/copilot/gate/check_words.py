@@ -150,42 +150,46 @@ def card_words(
 ) -> CardWords:
     """``answered``: the judge gave an answer. Then it read each of ``files``, which the
     call runs, whose text there is."""
+    files = files or RunFiles()
     note = _one_line(note.translate(_PLAIN_QUOTES), _NOTE_CHARS)
-    details = [
-        *([f"The check's note: “{note}”"] if note else []),
-        *_about(files or RunFiles(), read=answered),
-    ]
+    quoted = [f"The check's note: “{note}”"] if note else []
     return CardWords(
-        reason=_ON_CARD[asks],
+        # Not every reader of a card shows more than its reason.
+        reason=" ".join([_ON_CARD[asks], *map(_plain, _not_read(files))]),
         note=note,
-        details=[_one_line(_without_links(line), _LINE_CHARS) for line in details],
+        details=[_plain(line) for line in [*quoted, *_shown(files, read=answered)]],
     )
 
 
-def _about(files: RunFiles, *, read: bool) -> list[str]:
-    """The files the call runs, and whether anyone has looked at them."""
-    lines = []
-    if shown := [path for path, text in files.shown.items() if text is not None]:
-        checked = (
-            "which the check read."
-            if read
-            else "which nobody has checked. Look at it before you approve."
-        )
-        lines.append(f"It runs code from {_named(shown)}, {checked}")
-    if unread := files.unreadable:
-        lines.append(f"This couldn't be read: {_named(unread)}.")
-    if unclear := files.unclear:
-        lines.append(f"It isn't clear what this runs: {_named(unclear)}.")
-    return lines
+def _shown(files: RunFiles, *, read: bool) -> list[str]:
+    """The files the call runs whose text there is, and whether anyone has looked at it."""
+    names = [path for path, text in files.shown.items() if text is not None]
+    if not names:
+        return []
+    checked = (
+        "which the check read."
+        if read
+        else "which nobody has checked. Look at it before you approve."
+    )
+    return [f"It runs code from {_named(names)}, {checked}"]
+
+
+def _not_read(files: RunFiles) -> list[str]:
+    """What else the call runs."""
+    unread, unclear = _named(files.unreadable), _named(files.unclear)
+    return [
+        *([f"The check couldn't read {unread}."] if unread else []),
+        *([f"It isn't clear what this runs: {unclear}."] if unclear else []),
+    ]
 
 
 def _named(names: list[str]) -> str:
     return ", ".join(shortened(names))
 
 
-def _without_links(line: str) -> str:
-    """A linked channel would show "[words](address)" as the words alone."""
-    return line.replace("](", "] (")
+def _plain(line: str) -> str:
+    """With no link: a linked channel would show "[words](address)" as the words alone."""
+    return _one_line(line.replace("](", "] ("), _LINE_CHARS)
 
 
 def _one_line(text: str, most: int) -> str:

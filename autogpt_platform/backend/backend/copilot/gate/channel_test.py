@@ -60,5 +60,6 @@ def test_the_longest_card_still_fits_one_message():
     shown = card_for(_card(words, {"command": "x" * 100_000}))
 
     assert CUT_SHORT in shown.text
-    assert len(shown.text.splitlines()) == 7
+    # The headline, the reason, the note, the files and that.
+    assert len(shown.text.splitlines()) == 5
     assert len(shown.text) <= discord_config.MAX_MESSAGE_LENGTH

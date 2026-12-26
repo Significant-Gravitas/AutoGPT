@@ -250,6 +250,8 @@ async def test_without_an_answer_a_card_says_that_nobody_checked(break_it):
 
 
 async def test_a_card_names_the_files_the_command_runs():
+    """Those that nobody could read in its reason, the one line that every reader of a
+    card shows."""
     chat = TunedChat()
     chat.says("own_recoverable", "own_idea")
     chat.shell.files = RunFiles(
@@ -259,10 +261,12 @@ async def test_a_card_names_the_files_the_command_runs():
     with playing(chat):
         await chat.tell()
 
+    assert chat.card()["reason"] == (
+        "You didn't ask for this, so Otto is asking first. The check couldn't read "
+        "gone.sh. It isn't clear what this runs: bash $NEXT."
+    )
     assert chat.card()["details"][1:] == [
-        "It runs code from /home/user/ship.sh, which the check read.",
-        "This couldn't be read: gone.sh.",
-        "It isn't clear what this runs: bash $NEXT.",
+        "It runs code from /home/user/ship.sh, which the check read."
     ]
 
 
@@ -293,9 +297,11 @@ async def test_what_a_command_runs_cannot_hide_a_link_on_a_card():
     with playing(chat):
         await chat.tell()
 
+    assert chat.card()["reason"].endswith(
+        "It isn't clear what this runs: [the docs] (https://x.example)."
+    )
     assert chat.card()["details"][1:] == [
-        "It runs code from /home/user/[id].sh, which the check read.",
-        "It isn't clear what this runs: [the docs] (https://x.example).",
+        "It runs code from /home/user/[id].sh, which the check read."
     ]
 
 

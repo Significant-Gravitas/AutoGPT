@@ -56,13 +56,17 @@ test("says why a check asks as the server wrote it, with its note and the files"
       ...email,
       reason: "You didn't ask for this, so Otto is asking first.",
       reason_kind: "subject",
-      details: ["The check's note: “Sends an email.”", 7, "This couldn't be read: x.sh."],
+      details: [
+        "The check's note: “Sends an email.”",
+        7,
+        "It runs code from x.sh, which the check read.",
+      ],
     }),
   );
   expect(reasonLine(item)).toBe("You didn't ask for this, so Otto is asking first.");
   expect(item.details).toEqual([
     "The check's note: “Sends an email.”",
-    "This couldn't be read: x.sh.",
+    "It runs code from x.sh, which the check read.",
   ]);
   expect(toApprovalItem(review("a", email)).details).toEqual([]);
 });
