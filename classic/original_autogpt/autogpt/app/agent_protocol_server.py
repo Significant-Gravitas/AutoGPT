@@ -334,13 +334,8 @@ class AgentProtocolServer:
             )
             return step
 
-        # Get thoughts summary or string representation
-        thoughts = assistant_response.thoughts
-        if isinstance(thoughts, str):
-            thoughts_output = thoughts
-        else:
-            thoughts_output = thoughts.summary()
-        output += f"{thoughts_output}\n\n"
+        if assistant_response.explanation:
+            output += f"{assistant_response.explanation}\n\n"
         output += _describe_next_step(assistant_response.get_tools())
 
         additional_output.update(assistant_response.model_dump())

@@ -42,6 +42,8 @@ class FakeAPI:
 
     def __init__(self) -> None:
         self.replies: list[list[dict[str, Any]]] = [[text("Hi")]]
+        self.cut_off = 0
+        """How many replies are cut off at the end"""
         self.declines: str | None = None
         """Text it declines to answer to"""
         self.stop_details: dict[str, str] | None = None
@@ -50,6 +52,7 @@ class FakeAPI:
     def answer(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(json.loads(request.content))
         declined = self.declines and self.declines in request.content.decode()
+        self.cut_off -= 1
         return httpx.Response(
             200,
             json={
@@ -58,7 +61,11 @@ class FakeAPI:
                 "role": "assistant",
                 "model": self.requests[-1]["model"],
                 "content": [] if declined else self.replies.pop(0),
-                "stop_reason": "refusal" if declined else "end_turn",
+                "stop_reason": (
+                    "refusal"
+                    if declined
+                    else "max_tokens" if self.cut_off >= 0 else "end_turn"
+                ),
                 "stop_sequence": None,
                 "stop_details": self.stop_details,
                 "usage": {"input_tokens": 1_000_000, "output_tokens": 100_000},
@@ -126,7 +133,8 @@ async def test_claude_5_gets_only_settings_it_accepts(
                     },
                 }
             ],
-            "max_tokens": 12_500,
+            "max_tokens": 16_500,
+            "thinking": {"type": "adaptive", "display": "summarized"},
             "output_config": {"effort": "high"},
         }
     ]
@@ -219,6 +227,48 @@ async def test_thinking_is_left_out_when_an_answer_needs_correcting(
     assert question == {"role": "user", "content": "Hello"}
     assert [b["text"] for a in answers for b in a["content"]] == sent_back
     assert "ValueError: Try again" in correction["content"][0]["text"]
+
+
+async def test_the_last_thought_before_the_answer_is_kept_for_the_user(
+    provider: AnthropicProvider, api: FakeAPI
+) -> None:
+    thoughts = ["The user wants a file.", "I'll read it first.", " "]
+    api.replies = [[{**THINKING, "thinking": t} for t in thoughts] + [TOOL_USE]]
+
+    result = await provider.create_chat_completion([ChatMessage.user("Hello")], SONNET)
+
+    assert result.response.thinking == "I'll read it first."
+    # It counts neither as an answer, nor as a part of the prompt
+    assert result.response.content == ""
+    assert "I'll read it" not in str(result.response)
+
+
+async def test_a_reply_that_was_cut_off_is_not_used(
+    provider: AnthropicProvider, api: FakeAPI
+) -> None:
+    api.replies = [[text("I'll finish"), TOOL_USE], [text("Done"), TOOL_USE]]
+    api.cut_off = 1
+
+    result = await provider.create_chat_completion(
+        [ChatMessage.user("Hello")], SONNET, functions=[FINISH]
+    )
+
+    assert result.response.content == "Done"
+    correction = api.requests[1]["messages"][-1]["content"]
+    assert correction[0]["tool_use_id"] == "toolu_1"
+    assert "Your reply was too long and got cut off" in correction[1]["text"]
+
+
+async def test_text_that_was_cut_off_is_better_than_none(
+    provider: AnthropicProvider, api: FakeAPI
+) -> None:
+    api.replies = [[THINKING], [THINKING, text("A summary that")]]
+    api.cut_off = 2
+
+    result = await provider.create_chat_completion([ChatMessage.user("Hello")], SONNET)
+
+    assert result.response.content == "A summary that"
+    assert len(api.requests) == 2
 
 
 @pytest.mark.parametrize(
