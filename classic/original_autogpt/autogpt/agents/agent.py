@@ -88,7 +88,12 @@ from .prompt_strategies.reflexion import (
     ReflexionActionProposal,
     ReflexionPromptStrategy,
 )
-from .prompt_strategies.rewoo import ReWOOActionProposal, ReWOOPromptStrategy
+from .prompt_strategies.rewoo import (
+    ReWOOActionProposal,
+    ReWOOPhase,
+    ReWOOPromptStrategy,
+    UseCachedActionException,
+)
 from .prompt_strategies.tree_of_thoughts import (
     ToTActionProposal,
     TreeOfThoughtsPromptStrategy,
@@ -109,11 +114,6 @@ if TYPE_CHECKING:
     from autogpt.app.config import AppConfig
 
 logger = logging.getLogger(__name__)
-
-EXPLAIN_BRIEFLY = (
-    'Fields such as "thoughts" and "reasoning" are a short explanation of your action '
-    "for the user. Do not write out your internal reasoning in them."
-)
 
 
 class AgentConfiguration(BaseAgentConfiguration):
@@ -289,27 +289,20 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         directives.resources += resources
         directives.constraints += constraints
         directives.best_practices += best_practices
-        if self.llm.keeps_reasoning_private:
-            directives.constraints.append(EXPLAIN_BRIEFLY)
 
         # Get commands
         self.commands = await self.run_pipeline(CommandProvider.get_commands)
         self._remove_disabled_commands()
 
-        # Prepare messages (lazy compression) - skip if strategy will use cached actions
-        # ReWOO EXECUTING phase doesn't need messages, so skip compression
-        skip_message_prep = False
+        # ReWOO EXECUTING phase uses cached actions, so it doesn't need messages. Don't
+        # compress the history for it, and leave user feedback for the next prompt.
+        # (`is`, because phases of other strategies with the same name are equal to it)
+        messages: list[ChatMessage] = []
         current_phase = getattr(self.prompt_strategy, "current_phase", None)
-        if current_phase is not None:
-            from .prompt_strategies.rewoo import ReWOOPhase
-
-            skip_message_prep = current_phase == ReWOOPhase.EXECUTING
-
-        if not skip_message_prep and hasattr(self, "history"):
-            await self.history.prepare_messages()
-
-        # Get messages
-        messages = await self.run_pipeline(MessageProvider.get_messages)
+        if current_phase is not ReWOOPhase.EXECUTING:
+            if hasattr(self, "history"):
+                await self.history.prepare_messages()  # lazy compression
+            messages = await self.run_pipeline(MessageProvider.get_messages)
 
         include_os_info = (
             self.code_executor.config.execute_local_commands
@@ -317,55 +310,58 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
             else False
         )
 
-        # Try to build prompt - some strategies (like ReWOO in EXECUTING phase)
-        # may raise UseCachedActionException to skip LLM calls
-        try:
-            prompt: ChatPrompt = self.prompt_strategy.build_prompt(
-                messages=messages,
-                task=self.state.task,
-                ai_profile=self.state.ai_profile,
-                ai_directives=directives,
-                commands=function_specs_from_commands(self.commands),
-                include_os_info=include_os_info,
-            )
-        except Exception as e:
-            # Check if this is a UseCachedActionException from ReWOO
-            # We use string comparison to avoid import cycles
-            if type(e).__name__ == "UseCachedActionException":
+        self.prompt_strategy.config.asks_for_thoughts = (
+            not self.llm.keeps_reasoning_private
+        )
+
+        output: Optional[AnyActionProposal] = None
+        # Replies can be for the strategy, like a plan, and not have an action yet
+        while output is None:
+            # Try to build prompt - some strategies (like ReWOO in EXECUTING phase)
+            # may raise UseCachedActionException to skip LLM calls
+            try:
+                prompt: ChatPrompt = self.prompt_strategy.build_prompt(
+                    messages=messages,
+                    task=self.state.task,
+                    ai_profile=self.state.ai_profile,
+                    ai_directives=directives,
+                    commands=function_specs_from_commands(self.commands),
+                    include_os_info=include_os_info,
+                )
+            except UseCachedActionException as e:
                 # ReWOO EXECUTING phase - use pre-planned action, skip LLM call
                 logger.debug("Using cached action from ReWOO plan (no LLM call)")
-                output = e.action_proposal  # type: ignore
+                output = e.action_proposal
                 # Register the action with history (same as complete_and_parse does)
                 # This is required so execute() can later register the result
                 await self.run_pipeline(AfterParse.after_parse, output)
-                self.config.cycle_count += 1
-                return output
-            # Re-raise other exceptions
-            raise
+            else:
+                logger.debug(f"Executing prompt:\n{dump_prompt(prompt)}")
+                output = await self.complete_and_parse(prompt)
 
-        logger.debug(f"Executing prompt:\n{dump_prompt(prompt)}")
-        output = await self.complete_and_parse(prompt)
         self.config.cycle_count += 1
-
         return output
 
     async def complete_and_parse(
         self, prompt: ChatPrompt, exception: Optional[Exception] = None
-    ) -> AnyActionProposal:
+    ) -> Optional[AnyActionProposal]:
         if exception:
             prompt.messages.append(ChatMessage.user(f"Error: {exception}"))
 
         # Build thinking/reasoning kwargs from app config
         thinking_kwargs: dict[str, Any] = {}
         if hasattr(self, "app_config") and self.app_config:
-            if self.app_config.thinking_budget_tokens:
+            if (
+                self.app_config.thinking_budget_tokens
+                and self.llm.supports_extended_thinking
+            ):
                 thinking_kwargs["thinking_budget_tokens"] = (
                     self.app_config.thinking_budget_tokens
                 )
             if self.app_config.reasoning_effort:
                 thinking_kwargs["reasoning_effort"] = self.app_config.reasoning_effort
 
-        response: ChatModelResponse[AnyActionProposal] = (
+        response: ChatModelResponse[Optional[AnyActionProposal]] = (
             await self.llm_provider.create_chat_completion(
                 prompt.messages,
                 model_name=self.llm.name,
@@ -377,7 +373,8 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         )
         result = response.parsed_result
 
-        await self.run_pipeline(AfterParse.after_parse, result)
+        if result is not None:
+            await self.run_pipeline(AfterParse.after_parse, result)
 
         return result
 
@@ -611,11 +608,6 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
             return ReflexionPromptStrategy(ref_config, logger)
 
         elif strategy_name == "tree_of_thoughts":
-            if self.llm.keeps_reasoning_private:
-                logger.warning(
-                    f"{self.llm.name} refuses the prompts of tree_of_thoughts, because "
-                    "they ask for its reasoning. Use another strategy."
-                )
             tot_config = TreeOfThoughtsPromptStrategy.default_configuration.model_copy(
                 deep=True
             )

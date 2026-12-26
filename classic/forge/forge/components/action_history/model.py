@@ -31,7 +31,8 @@ class Episode(BaseModel, Generic[AnyProposal]):
             if isinstance(_r := self.action.thoughts, ModelWithSummary)
             else _r
         )
-        step += f'- **Reasoning:** "{reasoning}"\n'
+        if reasoning:
+            step += f'- **Explanation:** "{reasoning}"\n'
         step += (
             "- **Status:** "
             f"`{self.result.status if self.result else 'did_not_finish'}`\n"

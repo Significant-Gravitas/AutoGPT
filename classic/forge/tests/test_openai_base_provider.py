@@ -27,6 +27,7 @@ from forge.llm.providers.schema import (
 )
 from forge.llm.providers.utils import InvalidFunctionCallError
 from forge.models.json_schema import JSONSchema
+from forge.utils.exceptions import InvalidAgentResponseError
 
 
 # ---------------------------------------------------------------------------
@@ -644,7 +645,7 @@ class TestCreateChatCompletion:
         def always_fail(msg: AssistantChatMessage):
             raise ValueError("Always fails")
 
-        with pytest.raises(ValueError, match="Always fails"):
+        with pytest.raises(InvalidAgentResponseError, match="2 attempts: Always fails"):
             await provider.create_chat_completion(
                 model_prompt=[ChatMessage.user("test")],
                 model_name=TEST_MODEL,

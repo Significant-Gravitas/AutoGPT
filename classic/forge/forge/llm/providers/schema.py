@@ -115,6 +115,8 @@ class AssistantChatMessage(ChatMessage):
     role: Literal[ChatMessage.Role.ASSISTANT] = ChatMessage.Role.ASSISTANT  # type: ignore # noqa
     content: str = ""
     tool_calls: Optional[list[AssistantToolCall]] = None
+    thinking: str = Field(default="", repr=False)
+    """What the model says about its thinking. To show to the user, not to send back."""
 
 
 class ToolResultMessage(ChatMessage):

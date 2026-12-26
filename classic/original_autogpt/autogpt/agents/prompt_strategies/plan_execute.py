@@ -19,7 +19,6 @@ Pattern:
 
 from __future__ import annotations
 
-import json
 import re
 from enum import Enum
 from logging import Logger
@@ -37,14 +36,21 @@ from forge.llm.providers.schema import (
 )
 from forge.models.action import ActionProposal, ActionResult
 from forge.models.config import UserConfigurable
-from forge.models.json_schema import JSONSchema
 from forge.models.utils import ModelWithSummary
+from forge.utils.exceptions import InvalidAgentResponseError
 
 from .base import (
+    FREE_FORMAT_INSTRUCTION,
     BaseMultiStepPromptStrategy,
     BasePromptStrategyConfiguration,
     PlannedStep,
-    get_called_tools,
+    get_response_format,
+    read_numbered_list,
+    read_reply,
+)
+
+STEP_COMMAND = re.compile(
+    r"[^\w\n]*\b(?:Command|Tool|Action)\W*:\W*(\w+)", re.IGNORECASE
 )
 
 
@@ -233,7 +239,7 @@ class ExecutionPlan(ModelWithSummary):
 
     def get_progress_summary(self) -> str:
         """Get a summary of progress so far."""
-        lines = [f"Goal: {self.goal}", "", "Progress:"]
+        lines = [f"Goal: {self.goal}", "", "Progress:"] if self.goal else []
         for i, summary in enumerate(self.completed_steps):
             lines.append(f"  ✓ {summary}")
         current = self.get_current_step()
@@ -267,23 +273,22 @@ class PlanExecutePromptConfiguration(BasePromptStrategyConfiguration):
         "1. [Description] - Command: [command_name]\n"
         "2. [Description] - Command: [command_name]\n"
         "...\n\n"
-        "After the plan, provide your response in the required JSON format "
-        "and invoke the command for the FIRST step only."
+        "Reply with only the plan, and don't invoke any command yet. "
+        "You will carry out the plan step by step after that."
     )
 
     DEFAULT_EXECUTOR_INSTRUCTION: str = (
         "You are executing step {step_num} of your plan.\n\n"
         "Plan Progress:\n{progress}\n\n"
         "Current Step: {current_step}\n\n"
-        "Execute this step by invoking the appropriate command. "
-        "Provide your reasoning in the required JSON format."
+        "Execute this step by invoking the appropriate command."
     )
 
     DEFAULT_PLAN_EXECUTED_INSTRUCTION: str = (
         "You have executed all steps of your plan.\n\n"
         "Plan Progress:\n{progress}\n\n"
         "If the task is complete, finish. Otherwise, invoke the command that is "
-        "needed to complete it. Provide your reasoning in the required JSON format."
+        "needed to complete it."
     )
 
     DEFAULT_REPLANNER_INSTRUCTION: str = (
@@ -314,7 +319,7 @@ class PlanExecutePromptConfiguration(BasePromptStrategyConfiguration):
         "- [name]: [value] [unit] - [description]\n"
         "- [name]: [value] [unit] - [description]\n"
         "...\n\n"
-        "This will help structure the solution approach."
+        "Reply with only this list, and don't invoke any command yet."
     )
 
     # PS+ Calculation Verification Instruction
@@ -374,9 +379,6 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
 
         self.replan_count: int = 0
         self._commands: set[str] = set()
-        self._response_schema = JSONSchema.from_dict(
-            PlanExecuteActionProposal.model_json_schema()
-        )
 
         # PS+ context for variable extraction and calculation verification
         self.ps_plus_context: Optional[PSPlusContext] = None
@@ -601,7 +603,12 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
         include_os_info: bool,
     ) -> tuple[str, str]:
         """Build the system prompt."""
-        response_fmt_instruction, response_prefill = self._response_format_instruction()
+        if self.current_phase == PlanExecutePhase.EXECUTING:
+            response_fmt_instruction, response_prefill = get_response_format(
+                PlanExecuteActionProposal, self.config.asks_for_thoughts
+            )
+        else:
+            response_fmt_instruction, response_prefill = FREE_FORMAT_INSTRUCTION, ""
 
         phase_instruction = {
             PlanExecutePhase.VARIABLE_EXTRACTION: (
@@ -642,78 +649,48 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
             response_prefill,
         )
 
-    def _response_format_instruction(self) -> tuple[str, str]:
-        """Generate response format instruction."""
-        schema = self._response_schema.model_copy(deep=True)
-
-        assert schema.properties
-        if "use_tool" in schema.properties:
-            del schema.properties["use_tool"]
-
-        response_format = re.sub(
-            r"\n\s+",
-            "\n",
-            schema.to_typescript_object_interface("AssistantResponse"),
-        )
-        response_prefill = f'{{\n    "{list(schema.properties.keys())[0]}":'
-
-        return (
-            (
-                f"YOU MUST ALWAYS RESPOND WITH A JSON OBJECT OF THE FOLLOWING TYPE:\n"
-                f"{response_format}"
-                "\n\nYOU MUST ALSO INVOKE A TOOL!"
-            ),
-            response_prefill,
-        )
-
     def parse_response_content(
         self,
         response: AssistantChatMessage,
-    ) -> PlanExecuteActionProposal:
-        """Parse the LLM response."""
-        self.logger.debug(
-            "LLM response content:"
-            + (
-                f"\n{response.content}"
-                if "\n" in response.content
-                else f" '{response.content}'"
-            )
-        )
+    ) -> Optional[PlanExecuteActionProposal]:
+        """Parse the LLM response. Replies with a plan usually don't have an action."""
+        self.logger.debug(f"LLM response content:\n{response.content}")
 
-        assistant_reply_dict = self.read_reply(response, PlanExecuteThoughts)
-        self.logger.debug(
-            "Parsing object extracted from LLM response:\n"
-            f"{json.dumps(assistant_reply_dict, indent=4)}"
-        )
-
-        assistant_reply_dict.update(get_called_tools(response))
-
-        # Handle variable extraction phase (PS+)
         if self.current_phase == PlanExecutePhase.VARIABLE_EXTRACTION:
             self._process_variable_extraction(response.content)
             # After extraction, move to planning phase
             self.current_phase = PlanExecutePhase.PLANNING
-        # Extract plan from response if in planning phase
-        elif self.current_phase == PlanExecutePhase.PLANNING:
+            if not response.tool_calls:
+                return None
+        elif self.current_phase != PlanExecutePhase.EXECUTING:
             plan = self._extract_plan_from_response(response.content)
             if plan:
-                self.current_plan = plan
-                self.current_phase = PlanExecutePhase.EXECUTING
-        elif self.current_phase == PlanExecutePhase.REPLANNING:
-            plan = self._extract_plan_from_response(response.content)
-            if plan:
-                # Preserve completed steps from old plan
-                if self.current_plan:
-                    plan.completed_steps = self.current_plan.completed_steps
-                self.current_plan = plan
-                self.current_phase = PlanExecutePhase.EXECUTING
-                self.replan_count += 1
+                self._start_plan(plan)
+            if not response.tool_calls:
+                if not plan:
+                    raise InvalidAgentResponseError(
+                        "The reply has no plan. Write it as a numbered list."
+                    )
+                return None
 
         # Plan and phase are stored in strategy state, not in the proposal
-        parsed_response = PlanExecuteActionProposal.model_validate(assistant_reply_dict)
+        parsed_response = PlanExecuteActionProposal.model_validate(
+            read_reply(response, PlanExecuteThoughts)
+        )
         parsed_response.raw_message = response.model_copy()
 
         return parsed_response
+
+    def _start_plan(self, plan: ExecutionPlan) -> None:
+        if self.current_phase == PlanExecutePhase.REPLANNING:
+            # Preserve completed steps from old plan
+            if self.current_plan:
+                plan.completed_steps = self.current_plan.completed_steps
+            self.replan_count += 1
+        self.current_plan = plan
+        self.current_phase = PlanExecutePhase.EXECUTING
+        steps = "\n".join(f"{i}. {s.thought}" for i, s in enumerate(plan.steps, 1))
+        self.logger.info(f"The plan is:\n{steps}")
 
     def _extract_plan_from_response(self, content: str) -> Optional[ExecutionPlan]:
         """Extract a plan from the LLM response.
@@ -731,36 +708,15 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
         if goal_match:
             plan.goal = goal_match.group(1).strip()
 
-        # Pattern for numbered steps
-        # Matches: "1. Description - Command: tool_name"
-        step_regex = (
-            r"(\d+)\.\s+(.+?)"
-            r"(?:\s*[-–—]\s*(?:Command|Tool|Action):\s*(\w+))?"
-            r"(?=\n\d+\.|\n*$)"
-        )
-        step_pattern = re.compile(step_regex, re.MULTILINE | re.DOTALL)
-
-        matches = step_pattern.findall(content)
-
-        for match in matches:
-            _num, description, tool_name = match
-            step = PlannedStep(
-                thought=description.strip(),
-                tool_name=tool_name.strip() if tool_name else "",
-                tool_arguments={},
-            )
-            plan.steps.append(step)
-
-        # If no structured plan found, try simpler numbered list
-        if not plan.steps:
-            simple_pattern = re.compile(r"^\s*(\d+)\.\s+(.+)$", re.MULTILINE)
-            for match in simple_pattern.finditer(content):
-                step = PlannedStep(
-                    thought=match.group(2).strip(),
-                    tool_name="",
-                    tool_arguments={},
+        for step in read_numbered_list(content):
+            command = STEP_COMMAND.search(step)
+            description = step[: command.start()] if command else step
+            plan.steps.append(
+                PlannedStep(
+                    thought=description.split("\n")[0].strip(" *"),
+                    tool_name=command[1] if command else "",
                 )
-                plan.steps.append(step)
+            )
 
         return plan if plan.steps else None
 

@@ -28,6 +28,13 @@ class ActionProposal(BaseModel):
     The message from which the action proposal was parsed. To be set by the parser.
     """
 
+    @property
+    def explanation(self) -> str:
+        """What the model says about this action. This is only meant for the user."""
+        thoughts = self.thoughts
+        text = thoughts if isinstance(thoughts, str) else thoughts.summary()
+        return text or (self.raw_message.thinking if self.raw_message else "")
+
     def get_tools(self) -> list[AssistantFunctionCall]:
         """Get all tools to execute. Returns use_tools if set, otherwise [use_tool]."""
         if self.use_tools:
