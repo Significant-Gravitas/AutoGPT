@@ -475,7 +475,18 @@ what is then on the computer to the build in two steps:
   in the build already (cua-driver's) is not among them, and is still the
   `.zip`'s byte for byte.
 
-It reads and answers the first start's dialog, and has five looks for an
+It reads the first start's window as a screen reader reads it (through
+UI Automation, which is what Narrator reads: `scripts/windows_desktop.py`)
+and answers it, with the keyboard and through the screen reader. It shows
+the window again for each thing it can have to say, at 100%, 150% and
+200% scaling of the display and with apps set to light and to dark, and
+keeps a picture of each with the run
+(`local-executor-app-pictures-windows-x86_64`). A build machine runs
+every program as an administrator, so the app the check starts as it is
+runs as one: its first window must warn of that, and is a picture at each
+scaling too. For the window's cases the check starts the app as a person
+starts one who is no administrator at that moment, and that window must
+warn of nothing. Each window must be clear of the taskbar. It has five looks for an
 update fail quietly. It then updates the app from folders laid out as
 releases are:
 
@@ -518,9 +529,11 @@ address AutoGPT is asked at to end a sign-in.
 It leaves the account as it found it: a log of Velopack's that was there
 before is put back, a Start menu entry of the app's name that was there
 before is put back byte for byte, and what a Setup that stopped part way
-left in the list of installed apps and in the Start menu is taken away. Whether
-Setup's own window, the dialog and the icon look right is for a person at
-a Windows desktop to see.
+left in the list of installed apps and in the Start menu is taken away. The
+display's size and scaling and the account's light or dark, which the
+check changes for its pictures, are put back too. How the first start's
+window looks is in those pictures; whether Setup's own window and the icon
+by the clock look right is for a person at a Windows desktop to see.
 
 To try an update by hand, from a pull request's run: its artifacts hold
 `local-executor-standalone-windows-x86_64-setup` (Setup) and
