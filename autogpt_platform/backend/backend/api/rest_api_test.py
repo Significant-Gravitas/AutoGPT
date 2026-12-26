@@ -2,12 +2,18 @@ import ast
 import asyncio
 import inspect
 import logging
+import os
 import re
+import sys
 import textwrap
+import threading
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+import uvicorn
 from starlette.routing import BaseRoute, Match, Mount, Route, WebSocketRoute
+from starlette.types import ASGIApp
 
 from backend.api import rest_api
 from backend.api.external.fastapi_app import external_api
@@ -15,6 +21,7 @@ from backend.api.external.v1.app import v1_app
 from backend.api.external.v2.app import v2_app
 from backend.api.session_auth import require_active_auth_session
 from backend.api.test_helpers import override_config
+from backend.util.settings import AppEnvironment
 
 
 @pytest.mark.parametrize("application", [rest_api.app, external_api, v1_app, v2_app])
@@ -27,8 +34,6 @@ def test_metrics_get_a_listener_of_their_own_only_when_enabled(
     enabled: bool, mocker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("ENABLE_METRICS", "true" if enabled else "false")
-    # run() turns asyncio debug on under a local app_env; restored afterwards.
-    monkeypatch.setenv("PYTHONASYNCIODEBUG", "")
     serve_api = mocker.patch("backend.api.rest_api.uvicorn.run")
     serve_metrics = mocker.patch("backend.monitoring.instrumentation.start_http_server")
 
@@ -64,13 +69,64 @@ def test_uvicorn_trusts_x_forwarded_for_from_trusted_proxies(
     mocker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("ENABLE_METRICS", "false")
-    monkeypatch.setenv("PYTHONASYNCIODEBUG", "")
     serve_api = mocker.patch("backend.api.rest_api.uvicorn.run")
 
     with override_config(rest_api.settings, "trusted_proxies", "172.18.0.0/16"):
         rest_api.AgentServer().run()
 
     assert serve_api.call_args.kwargs["forwarded_allow_ips"] == "172.18.0.0/16"
+
+
+# uvicorn runs its loop through asyncio.Runner(debug=False) on Python 3.11,
+# which turns debug mode off again; from 3.12 on, the loop keeps the debug mode
+# it read from the environment when it was made.
+_ENVIRONMENT_REACHES_UVICORNS_LOOP = sys.version_info >= (3, 12)
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_a_local_server_runs_asyncio_debug_mode_only_when_asked(
+    asked: bool, mocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Debug mode costs every request more CPU, so a local server, CI's
+    included, runs without it unless PYTHONASYNCIODEBUG asks for it."""
+    monkeypatch.setenv("ENABLE_METRICS", "false")
+    if asked:
+        monkeypatch.setenv("PYTHONASYNCIODEBUG", "1")
+    else:
+        monkeypatch.delenv("PYTHONASYNCIODEBUG", raising=False)
+    loop_debug: list[bool | None] = []
+
+    def serve(app: ASGIApp, **options: Any) -> None:
+        loop_debug.append(_debug_mode_of_the_loop_uvicorn_runs(app, options))
+
+    mocker.patch("backend.api.rest_api.uvicorn.run", side_effect=serve)
+
+    with override_config(rest_api.settings, "app_env", AppEnvironment.LOCAL):
+        rest_api.AgentServer().run()
+
+    assert os.environ.get("PYTHONASYNCIODEBUG") == ("1" if asked else None)
+    assert loop_debug == [asked and _ENVIRONMENT_REACHES_UVICORNS_LOOP]
+
+
+def _debug_mode_of_the_loop_uvicorn_runs(
+    app: ASGIApp, options: dict[str, Any]
+) -> bool | None:
+    """Start what ``uvicorn.run(app, **options)`` starts, in a thread of its
+    own, and return its loop's debug mode. It stops before it serves."""
+    probe = _LoopProbe(uvicorn.Config(app, **options))
+    runner = threading.Thread(target=probe.run, daemon=True)
+    runner.start()
+    runner.join(timeout=60)
+    assert not runner.is_alive(), "uvicorn's server did not stop within 60 s"
+    return probe.loop_debug
+
+
+class _LoopProbe(uvicorn.Server):
+    loop_debug: bool | None = None
+
+    async def startup(self, sockets: object = None) -> None:
+        self.loop_debug = asyncio.get_running_loop().get_debug()
+        self.should_exit = True
 
 
 def test_no_internal_route_takes_a_versioned_api_path() -> None:

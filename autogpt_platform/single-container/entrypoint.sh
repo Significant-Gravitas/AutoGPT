@@ -178,13 +178,13 @@ configure_environment() {
   export COPILOT_CHAT_BRIDGE_PORT="${AUTOGPT_COPILOT_CHAT_BRIDGE_PORT}"
   export BATCH_EXECUTOR_PORT="${AUTOGPT_BATCH_EXECUTOR_PORT}"
   export SWAP_CREDENTIAL_SERVICE_PORT="${AUTOGPT_SWAP_CREDENTIAL_SERVICE_PORT}"
-  # Keep self-hosted product behavior without enabling LOCAL-only API docs and
-  # asyncio debug mode on the public REST process.
+  # Keep self-hosted product behavior without enabling LOCAL-only API docs on
+  # the public REST process.
   # BEHAVE_AS defaults to local (self-hosted product behavior) but stays
   # overridable: entitlement policies with allow_local=True grant every user
   # access under `local`, so gating cannot be exercised without injecting
-  # `cloud`. APP_ENV stays dev to keep LOCAL-only API docs and asyncio debug
-  # mode off the public REST process.
+  # `cloud`. APP_ENV stays dev to keep LOCAL-only API docs off the public REST
+  # process.
   #
   # ⚠️ OPERATORS: `local` disables entitlement gating for EVERY user — the
   # allow_local carve-out grants plan-gated features (e.g. the ChatGPT/Codex

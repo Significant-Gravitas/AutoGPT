@@ -1155,6 +1155,18 @@ poetry run app
 make run-backend
 ```
 
+#### Asyncio debug mode
+
+[Asyncio debug mode](https://docs.python.org/3/library/asyncio-dev.html#debug-mode) helps you find async code that blocks the event loop or forgets an `await`. With it on, the backend logs a warning for each step of an async task that holds the event loop for more than 100 ms, which is how a blocking call shows up. The warning for a coroutine that was never awaited also says where that coroutine was created.
+
+It is off unless you turn it on. Add this line to `autogpt_platform/backend/.env`, or export it in your shell before `poetry run app`:
+```sh
+PYTHONASYNCIODEBUG=1
+```
+If the backend runs in Docker, run `docker compose up -d` again from `autogpt_platform` so its containers pick up the change. The API and WebSocket servers pick it up only on Python 3.12 or later, which the Docker images use; on Python 3.11 they run without it.
+
+Debug mode makes every request and every database query take more CPU, so response times measured with it on aren't representative. Remove the line when you're done: the backend tests read the same `.env` file, and run slower with it.
+
 #### Formatting & Linting
 
 Auto formatter and linter are set up in the project. To run them:

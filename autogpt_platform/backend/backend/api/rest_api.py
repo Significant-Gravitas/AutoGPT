@@ -914,13 +914,6 @@ class AgentServer(backend.util.service.AppProcess):
             expose_headers=["X-Error-Code"],
         )
 
-        # Only add debug in local environment (not supported in all uvicorn versions)
-        if settings.config.app_env == backend.util.settings.AppEnvironment.LOCAL:
-            import os
-
-            # Enable asyncio debug mode via environment variable
-            os.environ["PYTHONASYNCIODEBUG"] = "1"
-
         # This process's metrics, the mounted external API's included.
         start_metrics_server(settings.config.agent_api_metrics_port)
 
