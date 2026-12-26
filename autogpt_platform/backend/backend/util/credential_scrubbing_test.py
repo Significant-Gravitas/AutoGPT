@@ -350,10 +350,10 @@ async def test_sentry_gets_nothing_of_an_integrations_record_that_isnt_valid(
     async def read_record() -> None:
         read_integrations_record("user-1", record)
 
-    AppService._register_exception_handlers(app)
+    add_exception_handlers(app)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
-        base_url="http://service",
+        base_url="http://rest",
     ) as client:
         response = await client.post("/read_record")
     assert response.status_code == 500

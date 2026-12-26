@@ -131,6 +131,9 @@ class SharedCredentialsStore(IntegrationCredentialsStore):
     ) -> None:
         _refuse_change()
 
+    async def get_user_integrations(self, user_id: str) -> UserIntegrations:
+        return await self._get_user_integrations(user_id)
+
     async def _get_user_integrations(self, user_id: str) -> UserIntegrations:
         # Behind the integrations record's readers and writers, the sign-in
         # state tokens included.

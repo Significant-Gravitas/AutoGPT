@@ -556,6 +556,11 @@ class AppService(BaseAppService, ABC):
         app.add_exception_handler(
             exceptions.ConflictError, cls._handle_internal_http_error(409)
         )
+        # An answer the store expects: a sign-in goes on without the record.
+        app.add_exception_handler(
+            exceptions.UnreadableIntegrationsError,
+            cls._handle_internal_http_error(409, log_error=False),
+        )
         app.add_exception_handler(DataError, cls._handle_internal_http_error(400))
         for passing in ASKED_AGAIN_ERRORS:
             app.add_exception_handler(

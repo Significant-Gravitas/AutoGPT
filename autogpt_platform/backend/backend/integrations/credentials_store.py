@@ -724,7 +724,7 @@ class IntegrationCredentialsStore:
                     raise _too_many_pending()
                 user_integrations.oauth_states = [*pending, state]
         except UnreadableIntegrationsError as e:
-            logger.error(f"{e}, so a sign-in started without it")
+            logger.warning(f"{e}, so a sign-in started without it")
             kept = await (await get_redis_async()).eval(
                 _KEEP_STATE_SCRIPT,
                 2,
@@ -815,7 +815,9 @@ class IntegrationCredentialsStore:
             try:
                 user_integrations = await self._get_user_integrations(user_id)
             except UnreadableIntegrationsError:
-                user_integrations = UserIntegrations()
+                return await self._state_kept_in_redis(
+                    user_id, token, provider, take=True
+                )
             state = _pending_state(user_integrations.oauth_states, token, provider)
             if state:
                 user_integrations.oauth_states.remove(state)
@@ -866,13 +868,13 @@ class IntegrationCredentialsStore:
         channels) should reach for this method instead of the private
         ``_get_user_integrations`` or the edit-as-read trick, which would
         otherwise trigger a spurious DB write + Redis lock round-trip.
+
+        Empty in an organization, without reading it: what it holds is the
+        person's own.
         """
-        integrations = await self._get_user_integrations(user_id)
         if not await self.is_personal_scope(user_id):
-            integrations = integrations.model_copy(deep=True)
-            integrations.credentials = []
-            integrations.managed_credentials.ayrshare_profile_key = None
-        return integrations
+            return UserIntegrations()
+        return await self._get_user_integrations(user_id)
 
     async def is_personal_scope(self, user_id: str) -> bool:
         if self.organization_id is None:

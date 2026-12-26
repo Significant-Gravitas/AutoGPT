@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 import pytest_asyncio
+from autogpt_libs.utils.synchronize import AsyncRedisKeyedMutex
 from cryptography.fernet import Fernet
 from prisma.models import IntegrationCredential, User
 from pydantic import SecretStr, ValidationError
@@ -30,6 +31,9 @@ from backend.data.model import (
 from backend.data.redis_client import get_redis_async
 from backend.integrations import credentials_store
 from backend.integrations.credentials_store import IntegrationCredentialsStore
+from backend.integrations.managed_credentials import ensure_managed_credential
+from backend.integrations.managed_providers.ayrshare import AyrshareManagedProvider
+from backend.util import service as service_module
 from backend.util import service_auth
 from backend.util.encryption import JSONCryptor
 from backend.util.exceptions import UnreadableIntegrationsError
@@ -129,7 +133,9 @@ async def database_service(
     inner: Any = client
     app = DatabaseManager().build_fastapi_app()
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+        # Raises what only the catch-all handles, which logs an error for Sentry and
+        # drops the connection.
+        transport=httpx.ASGITransport(app=app),
         base_url="http://database",
         headers=service_auth.internal_auth_headers(),
     ) as http:
@@ -139,7 +145,9 @@ async def database_service(
 
 
 async def test_a_sign_in_works_through_the_database_service_too(
-    person: Account, database_service: DatabaseManagerAsyncClient
+    person: Account,
+    database_service: DatabaseManagerAsyncClient,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     before = await _record(person)
     with pytest.raises(UnreadableIntegrationsError):
@@ -153,6 +161,8 @@ async def test_a_sign_in_works_through_the_database_service_too(
     assert await store.verify_state_token(*here) is not None
     assert await store.verify_state_token(*here) is None
     assert await _record(person) == before
+    errors = {r.name for r in caplog.records if r.levelno >= logging.ERROR}
+    assert not errors & {service_module.__name__, credentials_store.__name__}
 
 
 async def test_a_kept_sign_in_that_isnt_valid_any_more_reads_as_none(
@@ -260,6 +270,14 @@ async def test_a_sign_in_ends_at_its_own_time_and_not_when_redis_forgets_it(
     assert await store.verify_state_token(*here) is None
 
 
+async def _done(value: Any) -> Any:
+    return value
+
+
+def _locks_of(redis: Any) -> Any:
+    return lambda _store: _done(AsyncRedisKeyedMutex(redis))
+
+
 async def test_an_account_starts_no_more_sign_ins_at_once_than_it_may(
     api: httpx.AsyncClient, person: Account, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -280,7 +298,20 @@ async def test_an_account_starts_no_more_sign_ins_at_once_than_it_may(
         person.user_id, "github", ["repo"], expires_in_seconds=1
     )
     await asyncio.sleep(1.1)
-    answers = await asyncio.gather(*(start() for _ in range(8)))
+    # All eight have got as far as asking for a place before any of them is counted.
+    redis = await get_redis_async()
+    all_have_come = asyncio.Barrier(8)
+
+    async def keep(*args: Any) -> Any:
+        await all_have_come.wait()
+        return await redis.eval(*args)
+
+    together = MagicMock(wraps=redis, eval=keep)
+    with monkeypatch.context() as at_once:
+        at_once.setattr(credentials_store, "get_redis_async", lambda: _done(together))
+        at_once.setattr(IntegrationCredentialsStore, "locks", _locks_of(redis))
+        async with asyncio.timeout(20):
+            answers = await asyncio.gather(*(start() for _ in range(8)))
 
     started = [answer for answer in answers if answer.status_code == 200]
     assert len(started) == 2
@@ -295,6 +326,43 @@ async def test_an_account_starts_no_more_sign_ins_at_once_than_it_may(
     )
     assert done.status_code == 200, done.text
     assert [(await start()).status_code for _ in range(2)] == [200, 400]
+
+
+@pytest.fixture
+def ayrshare(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    client = MagicMock(
+        create_profile=AsyncMock(return_value=MagicMock(profileKey="new-profile"))
+    )
+    monkeypatch.setattr(
+        "backend.integrations.managed_providers.ayrshare.AyrshareClient",
+        MagicMock(return_value=client),
+    )
+    return client
+
+
+async def test_setting_up_ayrshare_fails_and_makes_no_second_profile(
+    person: Account, ayrshare: MagicMock
+) -> None:
+    """The key of the one the person has may be in the record."""
+    store, setup = IntegrationCredentialsStore(), AyrshareManagedProvider()
+
+    with pytest.raises(UnreadableIntegrationsError):
+        await setup.provision(person.user_id, store)
+
+    assert not await ensure_managed_credential(person.user_id, store, setup)
+    ayrshare.create_profile.assert_not_awaited()
+
+
+async def test_an_organizations_ayrshare_doesnt_need_the_persons_record(
+    person: Account, accounts: Accounts, ayrshare: MagicMock
+) -> None:
+    org_id, _ = await accounts.team_org(person)
+    store = IntegrationCredentialsStore().scoped(org_id)
+
+    made = await AyrshareManagedProvider().provision(person.user_id, store)
+
+    assert isinstance(made, APIKeyCredentials)
+    assert made.api_key.get_secret_value() == "new-profile"
 
 
 async def test_no_edit_and_no_migration_writes_over_the_record(
