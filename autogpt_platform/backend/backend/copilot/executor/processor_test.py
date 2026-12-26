@@ -842,6 +842,77 @@ class TestExecuteAsyncAclose:
         }
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("save_before_completion", [True, False])
+    async def test_a_stopped_turn_refreshes_once_its_completion_is_written(
+        self, save_before_completion: bool
+    ) -> None:
+        """The save's notifier can find the turn still running. A completion
+        that carries ``turn_saved`` needs no refresh; one that read the flag
+        before the save gets the refresh once it has marked the turn failed."""
+        order: list[str] = []
+        meta = {"turn_id": "turn-1", "user_id": "user-1", "status": "running"}
+
+        async def save() -> None:
+            order.append("saved")
+
+        async def save_and_notify() -> None:
+            await write_then_notify(save(), engine.call_args.kwargs["on_turn_saved"])
+            await asyncio.gather(*spawned)
+
+        async def deliver_refresh(event, channel, *, raise_on_error) -> None:
+            order.append(f"refresh:{meta['status']}")
+
+        class SavingStream(_TrackedStream):
+            async def aclose(self) -> None:
+                if save_before_completion:
+                    await save_and_notify()
+                await super().aclose()
+
+        async def complete(*_args, **_kwargs) -> bool:
+            if not save_before_completion:
+                # Lands after the completion read the flag.
+                await save_and_notify()
+            meta["status"] = "failed"
+            order.append("completed")
+            return True
+
+        cancel = threading.Event()
+        cancel.set()
+        patches = self._patches(SavingStream(events=[MagicMock()]))
+        with (
+            patches[0],
+            patches[1] as engine,
+            patches[2],
+            patches[3] as mark,
+            patches[4],
+            self._captured_notifiers() as spawned,
+            patch.object(
+                stream_registry,
+                "get_redis_async",
+                return_value=self._stopped_turn_meta(meta),
+            ),
+            patch.object(stream_registry, "publish_chunk"),
+            patch.object(
+                stream_registry._notification_bus,
+                "publish_event",
+                side_effect=deliver_refresh,
+            ) as deliver,
+        ):
+            mark.side_effect = complete
+            await CoPilotProcessor()._execute_async(
+                _make_entry(), cancel, MagicMock(), _make_log()
+            )
+
+        assert len(spawned) == 1 and spawned[0].done()
+        assert mark.await_args.kwargs["turn_saved"] is save_before_completion
+        if save_before_completion:
+            deliver.assert_not_awaited()
+            assert order == ["saved", "completed"]
+        else:
+            deliver.assert_awaited_once()
+            assert order == ["saved", "completed", "refresh:failed"]
+
+    @pytest.mark.asyncio
     async def test_a_cancelled_turn_stops_sharing_its_trial_read(self) -> None:
         """Cancelled before the model's first output, the turn still ends its
         shared block, so nothing it started goes on reusing the turn's read."""

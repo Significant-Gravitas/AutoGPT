@@ -35,6 +35,41 @@ class TurnSaveTracker:
             await self._notify()
 
 
+class StoppedTurnRefresh:
+    """Tell readers once that a stopped turn's rows are saved, when its
+    completion could not say so itself.
+
+    The completion carries ``turn_saved`` when the save landed first. A save
+    that lands after the completion read the flag sends a refresh instead,
+    and the refresh only goes out once the turn is marked failed, so the
+    processor asks again after it writes the completion.
+    """
+
+    def __init__(self, publish: Callable[[], Awaitable[bool]]) -> None:
+        self._publish = publish
+        self._reported = False
+        self._sent = False
+
+    def report(self, saved: bool) -> bool:
+        """Record what the completion says, as it reads the flag."""
+        self._reported = saved
+        return saved
+
+    async def on_saved(self) -> None:
+        if not self._reported:
+            await self._send()
+
+    async def after_completion(self, saved: bool) -> None:
+        # The save may have landed while the turn still read as running.
+        if saved and not self._reported:
+            await self._send()
+
+    async def _send(self) -> None:
+        # A duplicate is a harmless read hint; this only skips the obvious one.
+        if not self._sent:
+            self._sent = await self._publish()
+
+
 async def write_then_notify(
     write: Awaitable[object],
     on_saved: TurnSaveTracker | None,

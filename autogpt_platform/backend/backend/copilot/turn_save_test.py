@@ -5,7 +5,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from backend.copilot.turn_save import TurnSaveTracker, write_then_notify
+from backend.copilot.turn_save import (
+    StoppedTurnRefresh,
+    TurnSaveTracker,
+    write_then_notify,
+)
 from backend.util.exceptions import RedisError
 
 
@@ -156,3 +160,48 @@ async def test_commit_is_visible_before_the_notification_task_runs():
     await write_then_notify(AsyncMock()(), saved)
     assert saved.saved
     await asyncio.wait_for(delivered.wait(), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_a_completion_that_reports_the_save_needs_no_refresh():
+    publish = AsyncMock(return_value=True)
+    refresh = StoppedTurnRefresh(publish)
+    assert refresh.report(True) is True
+    # The save's notifier can still run after the completion went out.
+    await refresh.on_saved()
+    await refresh.after_completion(True)
+    publish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_save_that_finds_the_turn_running_refreshes_after_completion():
+    # Still marked running: the registry declines to publish.
+    publish = AsyncMock(side_effect=[False, True])
+    refresh = StoppedTurnRefresh(publish)
+    refresh.report(False)
+    await refresh.on_saved()
+    await refresh.after_completion(True)
+    assert publish.await_count == 2
+    # Sent once; nothing asks again.
+    await refresh.on_saved()
+    await refresh.after_completion(True)
+    assert publish.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_refresh_already_sent_is_not_repeated_after_completion():
+    publish = AsyncMock(return_value=True)
+    refresh = StoppedTurnRefresh(publish)
+    await refresh.on_saved()
+    refresh.report(False)
+    await refresh.after_completion(True)
+    publish.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_an_unsaved_stopped_turn_sends_no_refresh_after_completion():
+    publish = AsyncMock(return_value=True)
+    refresh = StoppedTurnRefresh(publish)
+    refresh.report(False)
+    await refresh.after_completion(False)
+    publish.assert_not_awaited()

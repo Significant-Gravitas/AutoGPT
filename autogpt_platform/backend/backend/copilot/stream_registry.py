@@ -1381,8 +1381,12 @@ async def mark_session_completed(
     return True
 
 
-async def notify_stopped_turn_saved(session_id: str, turn_id: str) -> None:
-    """Wake readers after a Stop that closed the turn before its last save."""
+async def notify_stopped_turn_saved(session_id: str, turn_id: str) -> bool:
+    """Wake readers after a Stop that closed the turn before its last save.
+
+    Returns whether the refresh went out. It does not while the turn is still
+    marked running, so the caller asks again once completion has written it.
+    """
     # The notification is a read hint, so a duplicate is harmless. Recheck
     # ownership on every attempt in case the next turn has already started.
     for attempt in range(3):
@@ -1394,7 +1398,7 @@ async def notify_stopped_turn_saved(session_id: str, turn_id: str) -> None:
                 or session.turn_id != turn_id
                 or session.status != "failed"
             ):
-                return
+                return False
 
             # WebSocket only. Completion already released the locks, dispatched the
             # queue and notified the owner. Another push would duplicate that work.
@@ -1411,11 +1415,12 @@ async def notify_stopped_turn_saved(session_id: str, turn_id: str) -> None:
                 session.user_id,
                 raise_on_error=True,
             )
-            return
+            return True
         except (RedisError, OSError):
             if attempt == 2:
                 raise
             await asyncio.sleep(0.2 * (2**attempt))
+    return False
 
 
 async def _trim_to_last_checkpoint(
