@@ -1,6 +1,7 @@
 """Tests for prompting helpers."""
 
 import importlib
+import re
 
 import pytest
 
@@ -453,6 +454,49 @@ class TestReplyStyle:
         start = prompting.SHARED_TOOL_NOTES.index("### Reply style")
         end = prompting.SHARED_TOOL_NOTES.index("### Math")
         section = prompting.SHARED_TOOL_NOTES[start:end]
+        assert "—" not in section and "–" not in section
+
+
+class TestIdentityLine:
+    # The Claude Agent SDK's CLI opens every system prompt with "You are a
+    # Claude agent, built on Anthropic's Claude Agent SDK." (or "You are Claude
+    # Code, ..." on the preset path) and no option removes it (SECRT-2678). The
+    # answer rides SHARED_TOOL_NOTES, not the base prompt, because production
+    # replaces the base prompt with its PostHog copy.
+    @staticmethod
+    def _section(text: str) -> str:
+        start = text.index("### Who you are")
+        return text[start : text.index("### Reply style", start)]
+
+    @pytest.mark.parametrize("use_e2b", [False, True])
+    def test_sdk_supplement_carries_the_identity_rule(self, use_e2b):
+        result = prompting.get_sdk_supplement(use_e2b=use_e2b, expert_session=True)
+        assert "### Who you are" in result
+
+    def test_local_pc_and_baseline_get_the_same_rule(self):
+        assert "### Who you are" in prompting.get_local_pc_sdk_supplement()
+        assert "### Who you are" in prompting.SHARED_TOOL_NOTES
+
+    def test_it_names_the_sdk_line_and_who_answers_instead(self):
+        section = self._section(prompting.SHARED_TOOL_NOTES)
+        assert "Claude agent built on Anthropic's Claude Agent SDK" in section
+        assert "Claude Code" in section
+        assert "you are Otto, or the expert named at the end" in section
+        assert "Never introduce yourself as a Claude agent or as Claude Code" in section
+
+    def test_the_model_answer_is_true_on_every_route(self):
+        # OpenRouter can route a turn to a non-Claude model, and the prompt is
+        # the same for every user, so it must not name a model or a maker.
+        section = self._section(prompting.SHARED_TOOL_NOTES)
+        assert "AutoGPT picks the model for each task" in section
+        for named in ("Sonnet", "Opus", "Haiku", "GPT", "Gemini", "Kimi"):
+            assert not re.search(rf"\b{named}\b", section), named
+
+    def test_it_comes_first_and_models_no_dashes(self):
+        assert prompting.SHARED_TOOL_NOTES.index(
+            "### Who you are"
+        ) < prompting.SHARED_TOOL_NOTES.index("### Reply style")
+        section = self._section(prompting.SHARED_TOOL_NOTES)
         assert "—" not in section and "–" not in section
 
 
