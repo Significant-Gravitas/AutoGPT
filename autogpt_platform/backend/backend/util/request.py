@@ -1,5 +1,6 @@
 import asyncio
 import codecs
+import io
 import ipaddress
 import logging
 import random
@@ -1337,9 +1338,10 @@ def _carries_a_body(response: ClientResponse) -> bool:
 
 
 async def _read_up_to(response: ClientResponse, size: int) -> bytes:
-    body = bytearray()
+    # Its getvalue() hands over what it holds, so a large body is in memory once
+    body = io.BytesIO()
     async for chunk in response.content.iter_chunked(RESPONSE_READ_CHUNK_SIZE):
-        body.extend(chunk[: size - len(body)])
-        if len(body) >= size:
+        body.write(chunk[: size - body.tell()])
+        if body.tell() >= size:
             break
-    return bytes(body)
+    return body.getvalue()
