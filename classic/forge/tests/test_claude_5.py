@@ -29,6 +29,7 @@ SONNET_4_6 = AnthropicModelName.CLAUDE4_6_SONNET_v1
 HAIKU_4_5 = AnthropicModelName.CLAUDE4_5_HAIKU_v1
 FINISH = CompletionModelFunction(name="finish", description="Finish", parameters={})
 
+CACHED = {"cache_control": {"type": "ephemeral"}}
 THINKING = {"type": "thinking", "thinking": "", "signature": "c2lnbmF0dXJl"}
 TOOL_USE = {"type": "tool_use", "id": "toolu_1", "name": "finish", "input": {}}
 
@@ -42,14 +43,18 @@ class FakeAPI:
 
     def __init__(self) -> None:
         self.replies: list[list[dict[str, Any]]] = [[text("Hi")]]
+        self.cut_off = 0
+        """How many replies are cut off at the end"""
         self.declines: str | None = None
         """Text it declines to answer to"""
         self.stop_details: dict[str, str] | None = None
+        self.usage = {"input_tokens": 1_000_000, "output_tokens": 100_000}
         self.requests: list[dict[str, Any]] = []
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(json.loads(request.content))
         declined = self.declines and self.declines in request.content.decode()
+        self.cut_off -= 1
         return httpx.Response(
             200,
             json={
@@ -58,10 +63,14 @@ class FakeAPI:
                 "role": "assistant",
                 "model": self.requests[-1]["model"],
                 "content": [] if declined else self.replies.pop(0),
-                "stop_reason": "refusal" if declined else "end_turn",
+                "stop_reason": (
+                    "refusal"
+                    if declined
+                    else "max_tokens" if self.cut_off >= 0 else "end_turn"
+                ),
                 "stop_sequence": None,
                 "stop_details": self.stop_details,
-                "usage": {"input_tokens": 1_000_000, "output_tokens": 100_000},
+                "usage": self.usage,
             },
         )
 
@@ -113,7 +122,7 @@ async def test_claude_5_gets_only_settings_it_accepts(
     assert api.requests == [
         {
             "model": "claude-sonnet-5-6",
-            "system": "Be brief.",
+            "system": [{"type": "text", "text": "Be brief.", **CACHED}],
             "messages": [{"role": "user", "content": "Hello"}],
             "tools": [
                 {
@@ -124,9 +133,11 @@ async def test_claude_5_gets_only_settings_it_accepts(
                         "properties": {},
                         "required": [],
                     },
+                    **CACHED,
                 }
             ],
-            "max_tokens": 12_500,
+            "max_tokens": 16_500,
+            "thinking": {"type": "adaptive", "display": "summarized"},
             "output_config": {"effort": "high"},
         }
     ]
@@ -135,6 +146,72 @@ async def test_claude_5_gets_only_settings_it_accepts(
     assert result.response.tool_calls[0].function.name == "finish"
     # $2 for 1M tokens of input and $1 for 100K of output
     assert provider.get_incurred_cost() == pytest.approx(3)
+
+
+async def test_only_what_stays_the_same_between_steps_is_cached(
+    provider: AnthropicProvider, api: FakeAPI
+) -> None:
+    read = FINISH.model_copy(update={"name": "read"})
+
+    await provider.create_chat_completion(
+        [
+            ChatMessage.system("You are an agent."),
+            ChatMessage.user("Hello"),
+            ChatMessage.system("It is 9 o'clock."),
+            ChatMessage.system(""),
+        ],
+        SONNET,
+        functions=[read, FINISH],
+    )
+
+    (request,) = api.requests
+    # The API caches everything up to a mark. The tools come before the system prompt.
+    assert ["cache_control" in tool for tool in request["tools"]] == [False, True]
+    assert request["system"] == [
+        {"type": "text", "text": "You are an agent.", **CACHED},
+        {"type": "text", "text": "It is 9 o'clock."},
+    ]
+
+
+async def test_a_blank_system_prompt_is_not_cached(
+    provider: AnthropicProvider, api: FakeAPI
+) -> None:
+    """The API rejects blank blocks."""
+    messages = [ChatMessage.system(" "), ChatMessage.system("It is 9 o'clock.")]
+
+    await provider.create_chat_completion(
+        [*messages, ChatMessage.user("Hello")], SONNET, functions=[FINISH]
+    )
+
+    (request,) = api.requests
+    assert request["system"].strip() == "It is 9 o'clock."
+
+
+@pytest.mark.parametrize(
+    "model, cost",
+    [
+        # $ per 1M tokens: input + stored + reused + output
+        (AnthropicModelName.CLAUDE5_5_HAIKU_v1, 0.1 + 0.125 + 0.01 + 0.5),
+        (AnthropicModelName.CLAUDE5_6_SONNET_v1, 2 + 2.5 + 0.1 + 10),
+        (AnthropicModelName.CLAUDE5_6_OPUS_v1, 4 + 5 + 0.2 + 20),
+        (AnthropicModelName.CLAUDE5_2_FABLE_v1, 8 + 10 + 0.2 + 40),
+        (AnthropicModelName.CLAUDE4_6_SONNET_v1, 3 + 3.75 + 0.3 + 15),
+    ],
+)
+async def test_the_cost_depends_on_the_cache(
+    provider: AnthropicProvider, api: FakeAPI, model: AnthropicModelName, cost: float
+) -> None:
+    api.usage = {
+        "input_tokens": 1_000_000,
+        "cache_creation_input_tokens": 1_000_000,
+        "cache_read_input_tokens": 1_000_000,
+        "output_tokens": 1_000_000,
+    }
+
+    result = await provider.create_chat_completion([ChatMessage.user("Hello")], model)
+
+    assert result.prompt_tokens_used == 3_000_000
+    assert provider.get_incurred_cost() == pytest.approx(cost)
 
 
 async def test_older_models_keep_their_settings(
@@ -219,6 +296,48 @@ async def test_thinking_is_left_out_when_an_answer_needs_correcting(
     assert question == {"role": "user", "content": "Hello"}
     assert [b["text"] for a in answers for b in a["content"]] == sent_back
     assert "ValueError: Try again" in correction["content"][0]["text"]
+
+
+async def test_the_last_thought_before_the_answer_is_kept_for_the_user(
+    provider: AnthropicProvider, api: FakeAPI
+) -> None:
+    thoughts = ["The user wants a file.", "I'll read it first.", " "]
+    api.replies = [[{**THINKING, "thinking": t} for t in thoughts] + [TOOL_USE]]
+
+    result = await provider.create_chat_completion([ChatMessage.user("Hello")], SONNET)
+
+    assert result.response.thinking == "I'll read it first."
+    # It counts neither as an answer, nor as a part of the prompt
+    assert result.response.content == ""
+    assert "I'll read it" not in str(result.response)
+
+
+async def test_a_reply_that_was_cut_off_is_not_used(
+    provider: AnthropicProvider, api: FakeAPI
+) -> None:
+    api.replies = [[text("I'll finish"), TOOL_USE], [text("Done"), TOOL_USE]]
+    api.cut_off = 1
+
+    result = await provider.create_chat_completion(
+        [ChatMessage.user("Hello")], SONNET, functions=[FINISH]
+    )
+
+    assert result.response.content == "Done"
+    correction = api.requests[1]["messages"][-1]["content"]
+    assert correction[0]["tool_use_id"] == "toolu_1"
+    assert "Your reply was too long and got cut off" in correction[1]["text"]
+
+
+async def test_text_that_was_cut_off_is_better_than_none(
+    provider: AnthropicProvider, api: FakeAPI
+) -> None:
+    api.replies = [[THINKING], [THINKING, text("A summary that")]]
+    api.cut_off = 2
+
+    result = await provider.create_chat_completion([ChatMessage.user("Hello")], SONNET)
+
+    assert result.response.content == "A summary that"
+    assert len(api.requests) == 2
 
 
 @pytest.mark.parametrize(

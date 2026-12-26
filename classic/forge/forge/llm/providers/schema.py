@@ -115,6 +115,8 @@ class AssistantChatMessage(ChatMessage):
     role: Literal[ChatMessage.Role.ASSISTANT] = ChatMessage.Role.ASSISTANT  # type: ignore # noqa
     content: str = ""
     tool_calls: Optional[list[AssistantToolCall]] = None
+    thinking: str = Field(default="", repr=False)
+    """What the model says about its thinking. To show to the user, not to send back."""
 
 
 class ToolResultMessage(ChatMessage):
@@ -251,16 +253,23 @@ class ModelProviderBudget(ProviderBudget[ModelProviderUsage]):
         model_info: ModelInfo,
         input_tokens_used: int,
         output_tokens_used: int = 0,
+        billed_input_tokens: Optional[float] = None,
     ) -> float:
         """Update the usage and cost of the provider.
+
+        Args:
+            billed_input_tokens: What the input counts for in the bill, if that is not
+                the same as `input_tokens_used`. A prompt cache makes a difference.
 
         Returns:
             float: The (calculated) cost of the given model response.
         """
         self.usage.update_usage(model_info.name, input_tokens_used, output_tokens_used)
+        if billed_input_tokens is None:
+            billed_input_tokens = input_tokens_used
         incurred_cost = (
             output_tokens_used * model_info.completion_token_cost
-            + input_tokens_used * model_info.prompt_token_cost
+            + billed_input_tokens * model_info.prompt_token_cost
         )
         self.total_cost += incurred_cost
         self.remaining_budget -= incurred_cost
@@ -394,6 +403,8 @@ class ChatModelInfo(ModelInfo[_ModelName]):
     """Whether the model accepts a reasoning effort level, such as low or high."""
     keeps_reasoning_private: bool = False
     """Whether the model refuses prompts that ask it to write out its reasoning."""
+    cached_token_rate: float = 0.1
+    """What a token from Anthropic's cache costs, relative to `prompt_token_cost`."""
 
 
 class ChatModelResponse(ModelResponse, Generic[_T]):

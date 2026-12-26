@@ -32,13 +32,16 @@ from forge.llm.providers.schema import (
     ChatMessage,
     CompletionModelFunction,
 )
-from forge.models.action import ActionProposal
+from forge.models.action import ActionProposal, ActionResult
 from forge.models.config import UserConfigurable
-from forge.models.json_schema import JSONSchema
 from forge.models.utils import ModelWithSummary
-from forge.utils.exceptions import InvalidAgentResponseError
 
-from .base import BaseMultiStepPromptStrategy, BasePromptStrategyConfiguration
+from .base import (
+    BaseMultiStepPromptStrategy,
+    BasePromptStrategyConfiguration,
+    get_response_format,
+    read_reply,
+)
 
 
 class DebatePhase(str, Enum):
@@ -93,7 +96,7 @@ class DebateThoughts(ModelWithSummary):
     confidence: float = Field(default=0.5, description="Confidence in decision (0-1)")
 
     def summary(self) -> str:
-        return self.debate_summary
+        return self.debate_summary or self.reasoning
 
 
 class DebateActionProposal(ActionProposal):
@@ -178,9 +181,6 @@ class MultiAgentDebateStrategy(BaseMultiStepPromptStrategy):
     ):
         super().__init__(configuration, logger)
         self.config: MultiAgentDebateConfiguration = configuration
-        self.response_schema = JSONSchema.from_dict(
-            DebateActionProposal.model_json_schema()
-        )
 
         # Debate state
         self.debate_state = DebateState()
@@ -207,21 +207,26 @@ class MultiAgentDebateStrategy(BaseMultiStepPromptStrategy):
         # Store commands for sub-agents
         self._commands_str = ", ".join(cmd.name for cmd in commands)
 
-        system_prompt = self._build_system_prompt(
-            ai_profile, ai_directives, commands, include_os_info
+        response_format, response_prefill = get_response_format(
+            DebateActionProposal, self.config.asks_for_thoughts
         )
-
-        debate_context = self._build_debate_context()
+        system_prompt = self._build_system_prompt(
+            ai_profile, ai_directives, commands, include_os_info, response_format
+        )
 
         return ChatPrompt(
             messages=[
                 ChatMessage.system(system_prompt),
                 ChatMessage.user(f'Task: """{task}"""'),
                 *messages,
-                ChatMessage.user(debate_context),
+                *(
+                    [ChatMessage.user(self._build_debate_context())]
+                    if self.debate_state.proposals
+                    else []
+                ),
                 ChatMessage.user(self._get_phase_instruction(task)),
             ],
-            prefill_response='{\n    "thoughts":',
+            prefill_response=response_prefill if self.config.use_prefill else "",
             functions=commands,
         )
 
@@ -231,6 +236,7 @@ class MultiAgentDebateStrategy(BaseMultiStepPromptStrategy):
         ai_directives: AIDirectives,
         commands: list[CompletionModelFunction],
         include_os_info: bool,
+        response_format: str,
     ) -> str:
         """Build the system prompt."""
         intro = self.generate_intro_prompt(ai_profile)
@@ -238,17 +244,17 @@ class MultiAgentDebateStrategy(BaseMultiStepPromptStrategy):
 
         debate_intro = (
             "\n\n## Multi-Agent Debate Strategy\n"
-            "You are the coordinator of a multi-agent debate.\n"
-            "Multiple agents will propose and critique solutions.\n"
-            "Your role is to:\n"
-            "1. Orchestrate the debate process\n"
-            "2. Synthesize insights from all agents\n"
-            "3. Select the best action based on consensus\n"
+            "You decide on each action like a panel of experts in a debate:\n"
+            "1. Consider what different experts would propose\n"
+            "2. Consider what the others would criticize about each proposal\n"
+            "3. Select the action that holds up best\n"
         )
 
-        response_format = self._build_response_format()
-
-        parts = intro + [body, debate_intro, response_format]
+        parts = intro + [
+            body,
+            debate_intro,
+            f"## Response Format\n{response_format}",
+        ]
         if include_os_info:
             parts.extend(self.generate_os_info())
 
@@ -294,9 +300,9 @@ class MultiAgentDebateStrategy(BaseMultiStepPromptStrategy):
         if self.phase == DebatePhase.PROPOSAL:
             if not self.debate_state.proposals:
                 return (
-                    "The debate is starting. Sub-agents will now generate proposals. "
-                    "Invoke 'finish' with reason 'Starting debate' to begin, "
-                    "or take a direct action if you're confident."
+                    f"Consider the proposals of {self.config.num_debaters} experts for "
+                    "the next action, and carry out the one that holds up best. "
+                    "If the task is complete, finish."
                 )
             return "Review the proposals and proceed to critique phase."
 
@@ -323,18 +329,6 @@ class MultiAgentDebateStrategy(BaseMultiStepPromptStrategy):
                 f"  Score: {score:.2f}"
             )
         return "\n\n".join(lines)
-
-    def _build_response_format(self) -> str:
-        """Build response format instruction."""
-        response_schema = self.response_schema.model_copy(deep=True)
-        if response_schema.properties and "use_tool" in response_schema.properties:
-            del response_schema.properties["use_tool"]
-
-        return (
-            "## Response Format\n"
-            "Respond with a JSON object and invoke a tool.\n"
-            f"{response_schema.to_typescript_object_interface('DebateResponse')}"
-        )
 
     async def run_proposal_phase(self, task: str) -> list[AgentProposal]:
         """Run the proposal phase with sub-agents."""
@@ -545,21 +539,14 @@ class MultiAgentDebateStrategy(BaseMultiStepPromptStrategy):
         """Parse the LLM response into a debate action proposal."""
         self.logger.debug(f"LLM response content:\n{response.content[:500]}")
 
-        assistant_reply_dict = self.read_reply(response, DebateThoughts)
-
-        if not response.tool_calls:
-            raise InvalidAgentResponseError("Assistant did not use a tool")
-
-        assistant_reply_dict["use_tool"] = response.tool_calls[0].function
-
-        parsed_response = DebateActionProposal.model_validate(assistant_reply_dict)
+        parsed_response = DebateActionProposal.model_validate(
+            read_reply(response, DebateThoughts)
+        )
         parsed_response.raw_message = response.model_copy()
 
         return parsed_response
 
-    def record_execution_result(
-        self, variable_name: str, result: str, error: Optional[str] = None
-    ) -> None:
+    def record_execution(self, proposal: ActionProposal, result: ActionResult) -> None:
         """Record execution result."""
         # Reset for next decision if needed
         if self.phase == DebatePhase.EXECUTION:

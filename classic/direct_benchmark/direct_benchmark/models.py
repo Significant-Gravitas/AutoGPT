@@ -95,6 +95,12 @@ MODEL_PRESETS: dict[str, ModelConfig] = {
         smart_llm="gpt-6.3-astra",
         fast_llm="gpt-6.2-sol",
     ),
+    # Groq configuration
+    "groq": ModelConfig(
+        name="groq",
+        smart_llm="openai/gpt-oss-120b",
+        fast_llm="openai/gpt-oss-20b",
+    ),
     # Claude effort configurations
     "claude-low": ModelConfig(
         name="claude-low",
@@ -240,6 +246,19 @@ class ChallengeResult(BaseModel):
     timed_out: bool = False
     error_message: Optional[str] = None
     output_files: dict[str, str] = Field(default_factory=dict)
+
+    @property
+    def finish_reason(self) -> str:
+        """What the agent said when it finished, if it did."""
+        # Not always in the last step: the agent can call other commands along with it
+        return next(
+            (
+                step.tool_args.get("reason", "").strip()
+                for step in self.steps
+                if step.tool_name == "finish" and not step.is_error
+            ),
+            "",
+        )
 
 
 class ExecutionProgress(BaseModel):

@@ -1,0 +1,54 @@
+name: classic-zz-live
+
+# Temporary, never merged: runs Classic's strategies on the real API.
+on:
+  pull_request:
+    branches: [dev]
+    paths:
+      - 'classic/zz_live_claude.py'
+      - '.github/workflows/classic-zz-live.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: classic-zz-live-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [old, new]
+    defaults:
+      run:
+        shell: bash
+        working-directory: classic
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/pypoetry
+          key: poetry-${{ runner.os }}-${{ hashFiles('classic/poetry.lock') }}
+      - run: curl -sSL https://install.python-poetry.org | python3 -
+      - run: poetry install
+      - name: Use the old prompt
+        if: matrix.variant == 'old'
+        run: |
+          git fetch -q --depth 1 origin 399609cc935ac1df07c6cd206b966bdd33c74c62
+          git checkout 399609cc935ac1df07c6cd206b966bdd33c74c62 -- original_autogpt/autogpt/agents/prompt_strategies/plan_execute.py
+      - name: Run the strategies
+        run: poetry run python zz_live_claude.py gpt-6-luna --tasks choose --strategies plan_execute --repeat 8 --workers 8
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
