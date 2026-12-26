@@ -24,7 +24,7 @@ from ._config import (
     shipstation_credentials_field,
 )
 from ._dates import local_time, plain_day
-from ._labels import LabelsPage
+from ._labels import LabelsPage, is_test_label
 from ._records import Address, Moment, Record, newest_first
 
 UTC = ZoneInfo("UTC")
@@ -219,7 +219,9 @@ class ShipStationTrackPackageBlock(Block):
         yield "tracking_url", found.tracking_url
         yield "events", found.events
         yield "label_id", found.label_id
-        yield "is_test", ShipStationAPI(credentials).is_test
+        yield "is_test", is_test_label(
+            found.label_id, ShipStationAPI(credentials).is_test
+        )
 
 
 async def _label_with(api: ShipStationAPI, tracking_number: str) -> str:

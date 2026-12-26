@@ -16,6 +16,10 @@ UTC = ZoneInfo("UTC")
 _TEST_LABEL_PREFIX = "se-test-"
 
 
+def is_test_label(label_id: str, test_key: bool) -> bool:
+    return test_key or label_id.startswith(_TEST_LABEL_PREFIX)
+
+
 class ShipStationLabel(BaseModel):
     label_id: str = Field(description="For Track Package and Void Label")
     status: str = Field(description="processing, completed, error or voided")
@@ -88,7 +92,7 @@ class LabelRecord(DatedRecord):
         return ShipStationLabel(
             label_id=self.label_id,
             status="voided" if self.is_void else self.status,
-            is_test=test_key or self.label_id.startswith(_TEST_LABEL_PREFIX),
+            is_test=is_test_label(self.label_id, test_key),
             shipment_id=self.shipment_id,
             recipient=self.ship_to.recipient,
             destination=self.ship_to.place,

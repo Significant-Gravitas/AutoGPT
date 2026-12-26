@@ -1,5 +1,8 @@
+import asyncio
+
 import pytest
 
+from backend.blocks.shipstation._claim import HOLD_SECONDS, SETTLE_SECONDS
 from backend.blocks.shipstation._fake_shipstation_test import (
     SANDBOX_KEY,
     fake_shipstation,
@@ -12,7 +15,7 @@ from backend.blocks.shipstation._fake_shipstation_test import (
 from backend.blocks.shipstation._labels import TEST_LABEL_REPLY
 from backend.blocks.shipstation.buy_label import ShipStationBuyLabelBlock
 from backend.blocks.shipstation.rates_test import rate, rates_reply
-from backend.util.exceptions import BlockExecutionError
+from backend.util.exceptions import BlockExecutionError, BlockUnknownError
 
 SHIPMENT = "GET /shipments/se-9"
 LABELS = "GET /labels"
@@ -102,6 +105,54 @@ async def test_a_repeated_run_does_not_buy_a_second_label(fake, status):
         await buy()
     assert fake.sent(LABELS)[0]["params"]["shipment_id"] == "se-9"
     assert BUY not in fake.routes
+
+
+async def test_two_runs_at_once_buy_one_label(fake):
+    """Both would find no label yet, so only the first may look and buy."""
+    results = await asyncio.gather(buy(), buy(), return_exceptions=True)
+    refused = [result for result in results if isinstance(result, Exception)]
+    assert len(refused) == 1 and "Another run is buying" in str(refused[0])
+    assert fake.routes.count(BUY) == 1
+
+
+async def test_other_shipments_and_accounts_are_not_held_up(fake):
+    await buy()
+    fake.on("GET /shipments/se-10", {"shipment_id": "se-10"})
+    await buy(shipment_id="se-10")
+    await buy(key=SANDBOX_KEY)
+    assert fake.routes.count(BUY) == 3
+
+
+@pytest.mark.parametrize(
+    "route, answer", [(SHIPMENT, reply({}, 503)), (BUY, refusal("insufficient_funds"))]
+)
+async def test_a_run_that_bought_nothing_can_be_repeated(fake, route, answer):
+    fake.on(route, answer)
+    with pytest.raises(Exception):
+        await buy()
+    assert fake.redis.seconds_left == {}
+
+
+async def test_a_purchase_without_a_clear_answer_is_not_repeated_blind(fake):
+    fake.on(BUY, TimeoutError())
+    with pytest.raises(Exception, match="may have been bought"):
+        await buy()
+    with pytest.raises(BlockExecutionError, match="tried to a short while ago"):
+        await buy()
+    assert list(fake.redis.seconds_left.values()) == [HOLD_SECONDS]
+    assert fake.routes.count(BUY) == 1
+
+
+async def test_a_bought_label_frees_the_shipment_once_it_can_be_listed(fake):
+    await buy()
+    assert list(fake.redis.seconds_left.values()) == [SETTLE_SECONDS]
+
+
+async def test_nothing_is_bought_when_the_claim_cannot_be_made(fake):
+    fake.redis.down = True
+    with pytest.raises(BlockUnknownError, match="nothing was bought"):
+        await buy()
+    assert fake.routes == []
 
 
 @pytest.mark.parametrize(

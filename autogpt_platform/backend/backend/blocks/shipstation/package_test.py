@@ -82,6 +82,13 @@ async def test_a_package_is_named_one_way(inputs):
     assert fake.calls == []
 
 
+async def test_a_sandbox_label_is_marked_whatever_the_key():
+    with fake_shipstation() as fake:
+        fake.on("GET /labels/se-test-2128728/track", {"status_code": "IT"})
+        out = await run(ShipStationTrackPackageBlock(), label_id="se-test-2128728")
+    assert out["is_test"] is True
+
+
 async def test_a_sandbox_package_is_marked_and_a_new_status_is_unknown():
     with fake_shipstation() as fake:
         fake.on("GET /labels/se-1/track", {**TRACKING, "status_code": "ZZ"})

@@ -18,7 +18,8 @@ from backend.sdk import (
     SchemaField,
 )
 
-from ._api import ShipStationAPI, path_id
+from ._api import ShipStationAPI, ShipStationError, path_id
+from ._claim import claim_purchase
 from ._config import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
@@ -39,7 +40,8 @@ class Purchase(BaseModel):
 class ShipStationBuyLabelBlock(Block):
     """Checks the price, then buys the label once."""
 
-    person_use = PersonUse.CANT_TELL
+    # Reaches Redis, for a claim on the shipment that names nobody.
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     class Input(BlockSchemaInput):
         credentials: CredentialsMetaInput = shipstation_credentials_field()
@@ -149,31 +151,46 @@ class ShipStationBuyLabelBlock(Block):
         api = ShipStationAPI(credentials)
         shipment_id = path_id(data.shipment_id, "shipment")
         carrier_id = path_id(data.carrier_id, "carrier")
-        await refuse_a_second_label(api, shipment_id)
-        rate = await current_price(
-            api,
-            shipment_id,
-            carrier_id,
-            data.service_code.strip(),
-            data.package_type.strip(),
+        claim = await claim_purchase(
+            credentials.api_key.get_secret_value(), shipment_id
         )
-        if objection := data.objection_to(rate.most_it_can_charge):
-            raise ValueError(f"{objection} Nothing was bought.")
-        # The rate keeps the price that was just checked.
-        label = await api.write(
-            LabelRecord,
-            "POST",
-            f"/v2/labels/rates/{path_id(rate.rate_id, 'rate')}",
-            {
-                "label_format": "pdf",
-                "label_layout": data.label_size,
-                "label_download_type": "url",
-            },
-            if_unknown=(
-                "The label may have been bought. Look for it with List ShipStation "
-                f"Labels and shipment_id {shipment_id} before trying again."
-            ),
-        )
+        try:
+            await refuse_a_second_label(api, shipment_id)
+            rate = await current_price(
+                api,
+                shipment_id,
+                carrier_id,
+                data.service_code.strip(),
+                data.package_type.strip(),
+            )
+            if objection := data.objection_to(rate.most_it_can_charge):
+                raise ValueError(f"{objection} Nothing was bought.")
+            rate_id = path_id(rate.rate_id, "rate")
+        except BaseException:
+            await claim.release()
+            raise
+        try:
+            # The rate keeps the price that was just checked.
+            label = await api.write(
+                LabelRecord,
+                "POST",
+                f"/v2/labels/rates/{rate_id}",
+                {
+                    "label_format": "pdf",
+                    "label_layout": data.label_size,
+                    "label_download_type": "url",
+                },
+                if_unknown=(
+                    "The label may have been bought. Look for it with List "
+                    f"ShipStation Labels and shipment_id {shipment_id} before "
+                    "trying again."
+                ),
+            )
+        except ShipStationError:
+            # A plain refusal. Without a clear answer, the claim stays.
+            await claim.release()
+            raise
+        await claim.settle()
         if label.status == "error":
             raise ValueError(
                 f"ShipStation made label {label.label_id}, but reports an error with "

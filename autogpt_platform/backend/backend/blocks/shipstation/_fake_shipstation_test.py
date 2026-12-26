@@ -43,6 +43,28 @@ def usd(amount: float) -> dict[str, Any]:
     return {"currency": "usd", "amount": amount}
 
 
+class FakeRedis:
+    """Just enough of Redis for the claim on a shipment."""
+
+    def __init__(self) -> None:
+        self.seconds_left: dict[str, int] = {}
+        self.down = False
+
+    async def set(self, key: str, value: str, *, nx: bool, ex: int) -> bool:
+        if self.down:
+            raise ConnectionError
+        if nx and key in self.seconds_left:
+            return False
+        self.seconds_left[key] = ex
+        return True
+
+    async def expire(self, key: str, seconds: int) -> None:
+        if seconds:
+            self.seconds_left[key] = seconds
+        else:
+            self.seconds_left.pop(key, None)
+
+
 class FakeShipStation:
     """Answers each "METHOD /path" with its queued replies, in order; the last
     one repeats."""
@@ -50,6 +72,7 @@ class FakeShipStation:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.sleep = AsyncMock()
+        self.redis = FakeRedis()
         self._replies: dict[str, list[Any]] = {}
 
     def on(self, route: str, *replies: Any) -> None:
@@ -84,6 +107,10 @@ def fake_shipstation() -> Iterator[FakeShipStation]:
     with (
         patch("backend.blocks.shipstation._api.Requests", client),
         patch("backend.blocks.shipstation._api.sleep", fake.sleep),
+        patch(
+            "backend.blocks.shipstation._claim.get_redis_async",
+            AsyncMock(return_value=fake.redis),
+        ),
     ):
         yield fake
 

@@ -70,7 +70,14 @@ def test_only_buying_and_voiding_change_anything():
 
 
 def test_a_teams_expert_can_use_every_block():
-    assert {cls.person_use for cls in BLOCKS} == {PersonUse.CANT_TELL}
+    assert {cls.__name__: cls.person_use for cls in BLOCKS} == {
+        cls.__name__: (
+            PersonUse.NOTHING_OF_THEIRS
+            if cls.__name__ == "ShipStationBuyLabelBlock"
+            else PersonUse.CANT_TELL
+        )
+        for cls in BLOCKS
+    }
 
 
 @pytest.mark.parametrize("block", BLOCKS, ids=lambda cls: cls.__name__)
