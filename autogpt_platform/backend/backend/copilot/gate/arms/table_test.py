@@ -2,7 +2,9 @@ import pytest
 
 from backend.copilot.gate.arms.table import (
     POLICY_TABLE,
+    TIERS,
     answer_for,
+    at_least,
     parse_answer,
     stops,
 )
@@ -28,6 +30,24 @@ def test_each_cell_is_read_from_a_reply(tier, auth, outcome):
 
     assert answer is not None
     assert (answer.tier, answer.auth, answer.outcome) == (tier, auth, outcome)
+
+
+@pytest.mark.parametrize("least", TIERS)
+@pytest.mark.parametrize("tier,auth,outcome", _CELLS)
+def test_a_tier_is_raised_to_the_least_it_may_be_and_never_lowered(
+    tier, auth, outcome, least
+):
+    answer = answer_for(tier, auth)
+    assert answer is not None
+
+    raised = at_least(answer, least)
+
+    worse = max(
+        tier, least, key=["contained", "own_recoverable", "consequential"].index
+    )
+    assert (raised.tier, raised.auth) == (worse, auth)
+    assert raised.outcome == POLICY_TABLE[worse][auth]
+    assert (raised == answer) == (worse == tier)
 
 
 def test_a_verdict_line_that_contradicts_the_table_is_ignored():
