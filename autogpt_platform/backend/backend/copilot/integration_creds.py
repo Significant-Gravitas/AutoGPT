@@ -221,6 +221,30 @@ def _cached_profile(key: tuple[str, bytes]) -> dict[str, str] | None:
     return _gh_identity_cache.get(key) or _direct_profiles.get(key)
 
 
+def _github_profile_caches() -> tuple[_LockedTTLCache, ...]:
+    """Every cache of GitHub authors and their links, each keyed by user first."""
+    return (
+        _direct_profiles,
+        _gh_identity_accounts,
+        _grant_profiles,
+        _gh_identity_cache,
+        _gh_identity_null_cache,
+    )
+
+
+def _drop_github_profiles(user_id: str | None = None) -> None:
+    """Drop *user_id*'s cached GitHub authors and links, or everyone's.
+
+    Not under ``_identity_lock``: run after the epoch is replaced, so no
+    in-flight lookup can publish into these caches again for the old state.
+    """
+    for cache in _github_profile_caches():
+        if user_id is None:
+            cache.clear()
+        else:
+            cache.pop_prefix((user_id,))
+
+
 def invalidate_user_provider_cache(user_id: str, provider: str) -> None:
     """Remove the cached entry for *user_id*/*provider* from both caches.
 
@@ -234,18 +258,17 @@ def invalidate_user_provider_cache(user_id: str, provider: str) -> None:
     """
     # Change events pass the provider as stored; cache keys use the canonical one.
     provider = canonical_provider(provider)
-    # Every scope-specific entry for this pair is stale too.
+    # Every scope-specific entry for this pair is stale too.  Only the epoch and
+    # the token entries are dropped under the lock every token read takes; once
+    # the epoch is gone no in-flight lookup can publish a profile, so the longer
+    # profile scans run without blocking those reads.
     with _identity_lock:
         _identity_epochs.pop((user_id, provider), None)
         _token_cache.pop_prefix((user_id, provider))
         _null_cache.pop_prefix((user_id, provider))
         _credential_id_cache.pop_prefix((user_id, provider))
-        if provider == "github":
-            _direct_profiles.pop_prefix((user_id,))
-            _gh_identity_accounts.pop_prefix((user_id,))
-            _grant_profiles.pop_prefix((user_id,))
-            _gh_identity_cache.pop_prefix((user_id,))
-            _gh_identity_null_cache.pop_prefix((user_id,))
+    if provider == "github":
+        _drop_github_profiles(user_id)
 
 
 # Same-process writes (a token refresh performed by this process) invalidate
@@ -559,13 +582,9 @@ def _invalidate_all_provider_caches() -> None:
             _null_cache,
             _credential_id_cache,
             _identity_epochs,
-            _direct_profiles,
-            _gh_identity_accounts,
-            _grant_profiles,
-            _gh_identity_cache,
-            _gh_identity_null_cache,
         ):
             cache.clear()
+    _drop_github_profiles()
 
 
 _listener_start_lock = threading.Lock()
