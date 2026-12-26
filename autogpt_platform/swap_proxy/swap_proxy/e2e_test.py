@@ -312,6 +312,93 @@ async def test_a_placeholder_becomes_the_owners_token_and_the_echo_is_scrubbed(s
     assert body_of(raw)["headers"]["authorization"] == "Bearer hsurr:github"
 
 
+class Backend:
+    """The backend's own answers over HTTP, as its swap service sends them
+    (``backend/backend/copilot/swap_service_test.py`` has the format)."""
+
+    def __init__(self, values: dict[str, str], scrub_only: dict[str, str]):
+        self.values, self.scrub_only = values, scrub_only
+        self.incomplete = False
+
+    def take_away(self, name: str) -> None:
+        self.scrub_only[name] = self.values.pop(name)
+
+    def source(self) -> BackendCredentialSource:
+        """What a proxy that has just started knows: nothing yet."""
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/get_swap_bindings":
+                return httpx.Response(200, json={"github": [UPSTREAM_HOST]})
+            return httpx.Response(
+                200,
+                json={
+                    "name": "github",
+                    "values": self.values,
+                    "allowed_hosts": [UPSTREAM_HOST],
+                    "scrub_only": self.scrub_only,
+                    "incomplete": self.incomplete,
+                },
+            )
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        return BackendCredentialSource("http://backend", client)
+
+
+@pytest.mark.parametrize("since", ["the same proxy", "another proxy"])
+@pytest.mark.parametrize("other", [{}, {"b": TOKEN_B}], ids=["alone", "with another"])
+async def test_a_login_taken_away_between_two_requests_is_removed_and_not_sent(
+    tmp_path, monkeypatch, since, other
+):
+    """The provider answers the second request with the login's key, whatever the
+    proxy still knows of the first."""
+    monkeypatch.setattr(source_module, "_CREDENTIAL_TTL", 0.0)
+    redis, upstream = FakeRedis(), Upstream()
+    redis.add_box(*BOX_A, "user-a", "session:s-a")
+    await upstream.start()
+    backend = Backend({"a": TOKEN_A, **other}, {})
+
+    async def ask(proxy: Proxy, name: str) -> dict:
+        raw = await socks5_request(
+            proxy.port,
+            *BOX_A,
+            UPSTREAM_HOST,
+            upstream.port,
+            http_get(headers={"Authorization": f"Bearer hsurr:github:{name}"}),
+        )
+        assert TOKEN_A.encode() not in (raw or b"")
+        assert TOKEN_B.encode() not in (raw or b"")
+        return body_of(raw)
+
+    proxies = [
+        Proxy(redis, backend.source(), allow=["127.0.0.0/8", "::1"]) for _ in range(2)
+    ]
+    for number, proxy in enumerate(proxies):
+        (tmp_path / str(number)).mkdir()
+        await proxy.start(tmp_path / str(number))
+    try:
+        await ask(proxies[0], "a")
+        assert upstream.seen[-1]["headers"]["authorization"] == f"Bearer {TOKEN_A}"
+
+        backend.take_away("a")
+        upstream.stored = f"{TOKEN_A} {TOKEN_B}" if other else TOKEN_A
+        proxy = proxies[0 if since == "the same proxy" else 1]
+        answered = await ask(proxy, "a")
+        # It leaves as the box wrote it, and what comes back is cleaned.
+        sent = upstream.seen[-1]["headers"]["authorization"]
+        assert sent == "Bearer hsurr:github:a"
+        assert answered["stored"].split()[0] == "hsurr:github:a"
+
+        if other:
+            answered = await ask(proxy, "b")
+            sent = upstream.seen[-1]["headers"]["authorization"]
+            assert sent == f"Bearer {TOKEN_B}"
+            assert answered["stored"] == "hsurr:github:a hsurr:github:b"
+    finally:
+        for proxy in proxies:
+            await proxy.stop()
+        await upstream.stop()
+
+
 async def test_each_box_gets_its_own_users_token(stack):
     proxy, upstream, source = stack
     for box in (BOX_A, BOX_B):

@@ -104,8 +104,7 @@ class Credential:
     binding table (SECRT-2616), and nothing sets it yet.
 
     *scrub_only* are values that never go into a request and are still removed
-    from responses: of a connection that no longer yields a token, but that an
-    earlier request may have carried.  *incomplete*: there may be more of those
+    from responses: of the other connections the box was given.  *incomplete*: there may be more of those
     that the backend can't read now, so no response can be vouched for.
     """
 

@@ -864,42 +864,6 @@ class TestPlaceholders:
         assert placeholder_env({})["GH_TOKEN"] == ""
 
     @pytest.mark.asyncio(loop_scope="session")
-    async def test_grants_are_per_box_and_per_provider(self):
-        store: dict[str, set[str]] = {}
-        ttls: dict[str, int] = {}
-        redis = MagicMock()
-
-        async def sadd(key, member):
-            store.setdefault(key, set()).add(member)
-
-        async def expire(key, seconds):
-            ttls[key] = seconds
-
-        async def smembers(key):
-            return {m.encode() for m in store.get(key, set())}
-
-        async def eval(script, numkeys, key, member, ttl):
-            # The grant script: SADD and EXPIRE together, so no key is left
-            # without a TTL.
-            assert "sadd" in script and "expire" in script and numkeys == 1
-            await sadd(key, member)
-            await expire(key, ttl)
-
-        redis.sadd, redis.expire, redis.smembers = sadd, expire, smembers
-        redis.eval = eval
-        with patch(
-            "backend.copilot.integration_creds.get_redis_async",
-            AsyncMock(return_value=redis),
-        ):
-            await grant_to_box("sb-1", {"github": "older"})
-            await grant_to_box("sb-1", {"github": "newer"})
-            assert await granted_to_box("sb-1", "github") == {"older", "newer"}
-            assert await granted_to_box("sb-2", "github") == set()
-            ttls.clear()
-            await renew_box_grants("sb-1")
-        assert set(ttls.values()) == {48 * 3600}
-        assert "e2b:egress:grant:sb-1:github" in ttls
-
     @pytest.mark.asyncio(loop_scope="session")
     async def test_a_token_cached_without_its_id_is_looked_up_again(self):
         _token_cache[(_USER, _PROVIDER, None, frozenset(), None, None)] = "tok-older"

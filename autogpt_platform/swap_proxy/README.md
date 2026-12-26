@@ -62,9 +62,8 @@ users at once.
    and so is the exact base64 of an HTTP Basic pair the proxy built, which a
    server echoing the header would send back. The values scrubbed are the
    user's current ones for that host plus any swapped into that very request,
-   and the last saved one of a connection that yields no token any more, because
-   it expired or can't be refreshed (`scrub_only`): nothing is sent with it, but an
-   earlier request may have been. The host is the one the request and the
+   and the last saved one of every other connection the box was given
+   (`scrub_only`): nothing is sent with it any more. The host is the one the request and the
    connection name, proven or not: over plain http too, since removing a value
    never sends one. If the backend cannot say what the user's
    values are, or says its answer is `incomplete`, a text response with a body is refused (`refused-response` /
@@ -172,6 +171,16 @@ that gets swaps, by its own record of the box, and only with the credentials
 granted to it: another of the user's accounts, or an id typed by hand,
 resolves to nothing. A grant lasts as long as a paused box can, so a process a
 command left running keeps working.
+
+What is put in and what is removed are asked apart. The backend also keeps, per box
+and provider, the ids of every connection the box was given (ids only, for 30 days
+after the box was last used). For those that give no token now, because they were
+disconnected, given to a team, taken from the expert or can't be refreshed, it sends
+the last saved value as `scrub_only`: the proxy removes it from what comes back and
+never puts it in. One whose saved value can't be read is logged and left out. A token
+that a refresh or a new sign-in replaced isn't stored any more, so a provider joins
+the proxy only if its old token stops working then: GitHub ends it at a refresh, and
+the backend revokes it at a new sign-in (`REVOKES_ONE_TOKEN`).
 
 Without the proxy (`E2B_EGRESS_PROXY_ADDRESS` empty) commands get the real
 tokens as before, and the box's own environment gets nothing. Emptying the

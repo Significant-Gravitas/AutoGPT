@@ -84,9 +84,10 @@ def _token(tokens, granted=("cred-a",)):
     with (
         patch(f"{_M}.get_provider_token", AsyncMock(side_effect=token)) as lookup,
         patch(f"{_M}.granted_to_box", AsyncMock(side_effect=grants)),
+        patch(f"{_M}.given_to_box", AsyncMock(side_effect=grants)),
         # None is stored any more; ``request_path/swap_answer_test.py`` has those
         # that are and give no token.
-        patch(f"{_M}.stored_tokens", AsyncMock(return_value={})),
+        patch(f"{_M}.last_saved_tokens", AsyncMock(return_value={})),
     ):
         yield lookup
 
@@ -183,7 +184,7 @@ async def test_one_failing_account_does_not_take_down_the_boxs_others():
     with (
         _token("unused", granted=["cred-a", "cred-b"]),
         patch(f"{_M}.get_provider_token", AsyncMock(side_effect=token)),
-        patch(f"{_M}.stored_tokens", AsyncMock(return_value={"cred-a": "gho_a"})),
+        patch(f"{_M}.last_saved_tokens", AsyncMock(return_value={"cred-a": "gho_a"})),
     ):
         credential = await resolve_swap_credential(
             "user-1", "github", "github.com", _BOX
@@ -201,7 +202,7 @@ async def test_an_account_nobody_can_read_makes_the_answer_incomplete(other):
     with (
         _token({"cred-b": other}, granted=["cred-a", "cred-b"]),
         patch(
-            f"{_M}.stored_tokens",
+            f"{_M}.last_saved_tokens",
             AsyncMock(side_effect=ProviderTokenUnavailable("github")),
         ),
         contextlib.nullcontext() if other else pytest.raises(ProviderTokenUnavailable),
@@ -266,6 +267,14 @@ def stored_a_and_b():
         )
         for x in "ab"
     ]
+
+    async def last_saved(user_id, organization_id, provider, credential_ids):
+        return {
+            login.id: login.api_key.get_secret_value()
+            for login in stored
+            if login.id in credential_ids
+        }
+
     manager = MagicMock()
     manager.store.get_creds_by_provider = AsyncMock(return_value=stored)
     experts = MagicMock()
@@ -279,6 +288,8 @@ def stored_a_and_b():
         cache.clear()
     with (
         patch(f"{_M}.granted_to_box", AsyncMock(return_value={"cred-a", "cred-b"})),
+        patch(f"{_M}.given_to_box", AsyncMock(return_value=set())),
+        patch(f"{_M}.last_saved_tokens", AsyncMock(side_effect=last_saved)),
         patch.object(integration_creds, "_manager", manager),
         patch.object(integration_creds, "_ensure_cache_invalidation_listener"),
         patch.object(integration_creds, "experts_db", return_value=experts),

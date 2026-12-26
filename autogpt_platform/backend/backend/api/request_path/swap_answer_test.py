@@ -1,7 +1,10 @@
 """What the credential swap service answers for a box that was given two of a person's
-logins for one service, when one of them stops giving a token. End to end through the
-service's own app, Postgres and Redis; only the refresh at the provider is faked."""
+logins for one service, when one of them stops giving a token or is taken away: what may
+go into the box's requests, and what is only removed from what comes back. End to end
+through the web app's routes, the service's own app, Postgres and Redis; only the
+provider is faked."""
 
+import logging
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -13,11 +16,14 @@ import pytest
 import pytest_asyncio
 from pydantic import BaseModel, SecretStr
 
-from backend.api.request_path.conftest import Accounts
+from backend.api.features.integrations import router
+from backend.api.request_path.conftest import Account, Accounts
 from backend.copilot import integration_creds
 from backend.copilot.swap_service import SwapCredentialService
-from backend.data import user as user_db
+from backend.data import last_saved_tokens
+from backend.data.db import prisma
 from backend.data.model import APIKeyCredentials, OAuth2Credentials
+from backend.data.redis_client import get_redis_async
 from backend.integrations import creds_manager
 from backend.integrations.credential_scope import credential_scope
 from backend.util import e2b_network, service_auth
@@ -29,19 +35,36 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 class Box(BaseModel):
     """One of the person's boxes: their sign-in and their key were given to it."""
 
-    user_id: str
+    person: Account
     org_id: str
+    team_id: str
+    sandbox_id: str
     name: str
     sign_in: str
     key: str
 
+    @property
+    def user_id(self) -> str:
+        return self.person.user_id
+
+    def headers(self) -> dict[str, str]:
+        return self.person.headers(self.org_id, self.team_id)
+
 
 class Provider(BaseModel):
-    """GitHub, as far as a refresh goes."""
+    """GitHub, as far as signing in, refreshing and revoking go."""
 
     model_config = {"arbitrary_types_allowed": True}
 
     refresh: AsyncMock
+    exchange: AsyncMock
+    revoke: AsyncMock
+
+    def revoked(self) -> list[str]:
+        return [
+            call.args[0].access_token.get_secret_value()
+            for call in self.revoke.await_args_list
+        ]
 
 
 @pytest.fixture
@@ -51,19 +74,36 @@ def provider(monkeypatch: pytest.MonkeyPatch) -> Provider:
         ROTATES_REFRESH_TOKEN=False,
         needs_refresh=lambda login: login.access_token_expires_at < time.time(),
         refresh_tokens=refresh,
+        get_login_url=MagicMock(return_value="https://github.com/login"),
+        handle_default_scopes=lambda scopes: scopes,
+        exchange_code_for_tokens=AsyncMock(),
+        revoke_tokens=AsyncMock(return_value=True),
     )
     monkeypatch.setattr(
         creds_manager, "_get_provider_oauth_handler", AsyncMock(return_value=handler)
     )
-    return Provider(refresh=refresh)
+    monkeypatch.setattr(
+        router, "_get_provider_oauth_handler", MagicMock(return_value=handler)
+    )
+    return Provider(
+        refresh=refresh,
+        exchange=handler.exchange_code_for_tokens,
+        revoke=handler.revoke_tokens,
+    )
 
 
 @pytest_asyncio.fixture(loop_scope="session")
-async def box(accounts: Accounts, provider: Provider) -> Box:
+async def box(
+    accounts: Accounts, provider: Provider, monkeypatch: pytest.MonkeyPatch
+) -> Box:
+    """In an organization the person owns, with a team in it."""
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
     person = await accounts.personal()
+    org_id, team_id = await accounts.team_org(person)
     sign_in = OAuth2Credentials(
         provider="github",
         title="Signed in",
+        username="octocat",
         access_token=SecretStr("SECRET-SIGN-IN"),
         refresh_token=SecretStr("SECRET-REFRESH"),
         access_token_expires_at=int(time.time()) + 3600,
@@ -77,7 +117,7 @@ async def box(accounts: Accounts, provider: Provider) -> Box:
     owner = e2b_network.EgressOwner(
         kind="session", id=str(uuid.uuid4()), user_id=person.user_id
     )
-    with credential_scope(person.org_id):
+    with credential_scope(org_id):
         for login in (sign_in, key):
             await creds_manager.IntegrationCredentialsManager().create(
                 person.user_id, login
@@ -85,8 +125,10 @@ async def box(accounts: Accounts, provider: Provider) -> Box:
             await integration_creds.grant_to_box(sandbox_id, {"github": login.id})
         await e2b_network._remember(credential, owner, sandbox_id=sandbox_id)
     return Box(
-        user_id=person.user_id,
-        org_id=person.org_id,
+        person=person,
+        org_id=org_id,
+        team_id=team_id,
+        sandbox_id=sandbox_id,
         name=credential.username,
         sign_in=sign_in.id,
         key=key.id,
@@ -166,7 +208,9 @@ async def test_the_answer_says_when_it_doesnt_know_every_login(
     await _answer(service, box)
     with monkeypatch.context() as no_database:
         no_database.setattr(
-            user_db, "get_user_credentials", AsyncMock(side_effect=ConnectionError())
+            prisma.integrationcredential,
+            "find_many",
+            AsyncMock(side_effect=ConnectionError()),
         )
         answer = await _answer(service, box)
         assert answer["values"] == {box.key: "SECRET-KEY"}
@@ -175,6 +219,178 @@ async def test_the_answer_says_when_it_doesnt_know_every_login(
     answer = await _answer(service, box)
     assert answer["scrub_only"] == {box.sign_in: "SECRET-SIGN-IN"}
     assert answer["incomplete"] is False
+
+
+@pytest.mark.parametrize("which", ["key", "sign_in"])
+async def test_a_disconnected_login_is_removed_and_not_put_in(
+    api: httpx.AsyncClient,
+    service: httpx.AsyncClient,
+    box: Box,
+    provider: Provider,
+    which: str,
+) -> None:
+    before = await _answer(service, box)
+    gone = {"key": box.key, "sign_in": box.sign_in}[which]
+
+    answer = await api.delete(
+        f"/api/integrations/github/credentials/{gone}", headers=box.headers()
+    )
+    assert answer.status_code == 200, answer.text
+
+    since = await _answer(service, box)
+    assert since["values"] == {
+        id: value for id, value in before["values"].items() if id != gone
+    }
+    assert since["scrub_only"] == {gone: before["values"][gone]}
+    assert since["incomplete"] is False
+    assert provider.revoked() == ([] if which == "key" else ["SECRET-SIGN-IN"])
+
+
+async def test_with_every_login_disconnected_all_are_removed_and_none_put_in(
+    api: httpx.AsyncClient, service: httpx.AsyncClient, box: Box
+) -> None:
+    for login in (box.key, box.sign_in):
+        await api.delete(
+            f"/api/integrations/github/credentials/{login}", headers=box.headers()
+        )
+
+    answer = await _answer(service, box)
+
+    assert answer["values"] == {}
+    assert answer["scrub_only"] == {
+        box.sign_in: "SECRET-SIGN-IN",
+        box.key: "SECRET-KEY",
+    }
+
+
+async def test_a_login_given_to_a_team_is_removed_from_the_persons_box(
+    api: httpx.AsyncClient, service: httpx.AsyncClient, box: Box
+) -> None:
+    given = await api.post(
+        f"/api/integrations/credentials/{box.key}/give",
+        json={"team_id": box.team_id},
+        headers=box.headers(),
+    )
+    assert given.status_code == 200, given.text
+
+    answer = await _answer(service, box)
+
+    assert answer["values"] == {box.sign_in: "SECRET-SIGN-IN"}
+    assert answer["scrub_only"] == {box.key: "SECRET-KEY"}
+
+
+@pytest.mark.parametrize("given_before_the_list", [False, True])
+async def test_a_box_that_was_paused_for_days_still_has_it_removed(
+    api: httpx.AsyncClient,
+    service: httpx.AsyncClient,
+    box: Box,
+    given_before_the_list: bool,
+) -> None:
+    """Its grants ran out meanwhile, so nothing goes in until it's given one again."""
+    redis = await get_redis_async()
+    granted = integration_creds._grant_key(box.sandbox_id, "github")
+    given = integration_creds._given_key(box.sandbox_id, "github")
+    if given_before_the_list:
+        # Any box from before there was one, at its next reconnect.
+        await redis.delete(given)
+        await integration_creds.renew_box_grants(box.sandbox_id)
+    assert 29 * 86400 < await redis.ttl(given) <= 30 * 86400
+    assert 47 * 3600 < await redis.ttl(granted) <= 48 * 3600
+
+    await redis.delete(granted)
+    await redis.expire(given, 27 * 86400)
+    await api.delete(
+        f"/api/integrations/github/credentials/{box.key}", headers=box.headers()
+    )
+    await integration_creds.renew_box_grants(box.sandbox_id)
+    assert await redis.ttl(given) > 29 * 86400
+    answer = await _answer(service, box)
+    assert answer["values"] == {}
+    assert answer["scrub_only"] == {
+        box.sign_in: "SECRET-SIGN-IN",
+        box.key: "SECRET-KEY",
+    }
+
+    await integration_creds.grant_to_box(box.sandbox_id, {"github": box.sign_in})
+    answer = await _answer(service, box)
+    assert answer["values"] == {box.sign_in: "SECRET-SIGN-IN"}
+    assert answer["scrub_only"] == {box.key: "SECRET-KEY"}
+
+
+async def test_nothing_of_another_organization_or_service_is_named(
+    service: httpx.AsyncClient, box: Box
+) -> None:
+    """Whatever ended up on the box's list."""
+    elsewhere = APIKeyCredentials(
+        provider="github", title="Elsewhere", api_key=SecretStr("SECRET-ELSEWHERE")
+    )
+    other_service = APIKeyCredentials(
+        provider="linear", title="Linear", api_key=SecretStr("SECRET-LINEAR")
+    )
+    manager = creds_manager.IntegrationCredentialsManager()
+    for org_id, login in (
+        (box.person.org_id, elsewhere),
+        (box.org_id, other_service),
+    ):
+        with credential_scope(org_id):
+            await manager.create(box.user_id, login)
+        await integration_creds.grant_to_box(box.sandbox_id, {"github": login.id})
+
+    answer = await _answer(service, box)
+
+    assert answer["values"].keys() == {box.sign_in, box.key}
+    assert (answer["scrub_only"], answer["incomplete"]) == ({}, False)
+
+
+@pytest.mark.parametrize("saved", ["damaged", ""])
+async def test_a_login_nobody_can_read_doesnt_stop_the_other(
+    service: httpx.AsyncClient,
+    box: Box,
+    caplog: pytest.LogCaptureFixture,
+    saved: str,
+) -> None:
+    """A damaged one is reported. One that was emptied has nothing left to remove."""
+    await prisma.integrationcredential.update(
+        where={"id": box.key}, data={"encryptedPayload": saved}
+    )
+
+    with caplog.at_level(logging.ERROR, logger=last_saved_tokens.__name__):
+        answer = await _answer(service, box)
+
+    assert answer["values"] == {box.sign_in: "SECRET-SIGN-IN"}
+    assert (answer["scrub_only"], answer["incomplete"]) == ({}, False)
+    reported = [r for r in caplog.records if r.name == last_saved_tokens.__name__]
+    assert len(reported) == (1 if saved else 0)
+
+
+async def test_signing_in_again_ends_the_token_it_replaces(
+    api: httpx.AsyncClient, service: httpx.AsyncClient, box: Box, provider: Provider
+) -> None:
+    provider.exchange.return_value = OAuth2Credentials(
+        provider="github",
+        username="octocat",
+        access_token=SecretStr("SECRET-NEW"),
+        refresh_token=SecretStr("SECRET-NEW-REFRESH"),
+        access_token_expires_at=int(time.time()) + 3600,
+        scopes=["repo"],
+    )
+    started = await api.get(
+        "/api/integrations/github/login",
+        params={"scopes": "repo"},
+        headers=box.headers(),
+    )
+    assert started.status_code == 200, started.text
+    done = await api.post(
+        "/api/integrations/github/callback",
+        json={"code": "code", "state_token": started.json()["state_token"]},
+        headers=box.headers(),
+    )
+    assert done.status_code == 200, done.text
+    assert done.json()["id"] == box.sign_in
+
+    assert provider.revoked() == ["SECRET-SIGN-IN"]
+    answer = await _answer(service, box)
+    assert answer["values"] == {box.sign_in: "SECRET-NEW", box.key: "SECRET-KEY"}
 
 
 async def _answer(service: httpx.AsyncClient, box: Box) -> dict[str, Any]:

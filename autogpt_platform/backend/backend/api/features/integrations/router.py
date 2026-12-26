@@ -1505,6 +1505,8 @@ class CredentialsDeletionResponse(BaseModel):
 # What the provider gets to remove a login's webhooks, as most of its calls have no
 # limit of their own.
 WEBHOOK_REMOVAL_SECONDS = 15.0
+# What it gets to end the token a new sign-in replaced, while the person waits.
+REVOKE_REPLACED_SECONDS = 10.0
 
 
 class Disconnected(BaseModel):
@@ -2495,7 +2497,30 @@ async def _upgrade_existing_credential(
     if not merged.username and existing.username:
         merged.username = existing.username
     await creds_manager.update(user_id, merged)
+    await _revoke_replaced_token(existing, merged)
     return merged
+
+
+async def _revoke_replaced_token(
+    replaced: OAuth2Credentials, current: OAuth2Credentials
+) -> None:
+    """Ask the provider to end the access token a new sign-in replaced: nothing uses
+    or stores it any more. Only where that leaves the new one alone, and the sign-in
+    counts whether or not it works."""
+    if replaced.access_token == current.access_token:
+        return
+    provider = canonical_provider(replaced.provider)
+    handler = HANDLERS_BY_NAME.get(provider)
+    if handler is None or not handler.REVOKES_ONE_TOKEN:
+        return
+    try:
+        async with asyncio.timeout(REVOKE_REPLACED_SECONDS):
+            await revoke_provider_tokens(ProviderName(provider), replaced)
+    except Exception as error:
+        logger.warning(
+            f"Could not revoke the {provider} token that a new sign-in replaced for "
+            f"credential #{current.id}: {type(error).__name__}"
+        )
 
 
 def _same_account(existing: OAuth2Credentials, new: OAuth2Credentials) -> bool:

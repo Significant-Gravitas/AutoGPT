@@ -65,11 +65,24 @@ PROVIDER_ENV_VARS: dict[str, list[str]] = {
 _GRANT_KEY_PREFIX = "e2b:egress:grant:"
 # As long as a paused box can keep a placeholder (E2B's paused-sandbox life).
 _GRANT_TTL = 48 * 3600
-# Add a grant and arm its expiry in one script: a member added without its
-# EXPIRE would leave the key with no TTL.
+# How long a box's list of everything it was given lasts after the box was last used:
+# as long as the record of its egress pin (``e2b_network._PINNED_TTL``).
+_GIVEN_TTL = 30 * 24 * 3600
+# Add a grant, note it in the list of what the box was given, and arm both expiries
+# in one script: a member added without its EXPIRE would leave the key with no TTL.
 _GRANT_SCRIPT = (
     'redis.call("sadd", KEYS[1], ARGV[1]) '
     'redis.call("expire", KEYS[1], ARGV[2]) '
+    'redis.call("sadd", KEYS[2], ARGV[1]) '
+    'redis.call("expire", KEYS[2], ARGV[3]) '
+    "return 1"
+)
+# Restart both clocks. The grants go into the list first, for a box given them before
+# the list existed.
+_RENEW_SCRIPT = (
+    'redis.call("sunionstore", KEYS[2], KEYS[2], KEYS[1]) '
+    'redis.call("expire", KEYS[1], ARGV[1]) '
+    'redis.call("expire", KEYS[2], ARGV[2]) '
     "return 1"
 )
 
@@ -335,34 +348,6 @@ async def get_provider_token(
     elif cached:
         _null_cache[cache_key] = True
     return found.token if found else None
-
-
-async def stored_tokens(
-    user_id: str, provider: str, credential_ids: Collection[str]
-) -> dict[str, str]:
-    """Credential id to token as last saved, for those of *credential_ids* still
-    stored: also one that is expired, or that can't be refreshed. To recognise a
-    token where it shows up, never to hand it out as one to use
-    (``get_provider_token``).
-
-    Raises:
-        ProviderTokenUnavailable: they can't be read.
-    """
-    try:
-        stored = await turn_connections(_manager).store.get_creds_by_provider(
-            user_id, provider
-        )
-    except Exception as e:
-        raise ProviderTokenUnavailable(provider) from e
-    tokens: dict[str, str] = {}
-    for creds in stored:
-        if creds.id not in credential_ids:
-            continue
-        if creds.type == "oauth2":
-            tokens[creds.id] = creds.access_token.get_secret_value()
-        elif creds.type == "api_key":
-            tokens[creds.id] = creds.api_key.get_secret_value()
-    return tokens
 
 
 class _FoundToken(NamedTuple):
@@ -659,6 +644,11 @@ def _grant_key(sandbox_id: str, provider: str) -> str:
     return f"{_GRANT_KEY_PREFIX}{sandbox_id}:{provider}"
 
 
+def _given_key(sandbox_id: str, provider: str) -> str:
+    # The braces put it in its grant key's slot, as one script writes both.
+    return f"{{{_grant_key(sandbox_id, provider)}}}:given"
+
+
 async def grant_to_box(sandbox_id: str, grants: Mapping[str, str]) -> None:
     """Record that *sandbox_id* was handed these credentials' placeholders.
 
@@ -669,6 +659,12 @@ async def grant_to_box(sandbox_id: str, grants: Mapping[str, str]) -> None:
     process it started may still hold the placeholder) and lasts as long as a
     paused box can; every reconnect that runs work renews it
     (``renew_box_grants``), so a box paused longer keeps its own.
+
+    The grant says what may go into the box's requests.  Beside it, the id goes on
+    the list of everything the box was given (``given_to_box``), which says what is
+    removed from the answers it gets.  Neither is cleared when a connection is
+    disconnected or taken away: the lookup gives no token for it then, and the list
+    is how its last one is still recognised.
     """
     if not grants:
         return
@@ -676,25 +672,47 @@ async def grant_to_box(sandbox_id: str, grants: Mapping[str, str]) -> None:
     for provider, credential_id in grants.items():
         await redis.eval(
             _GRANT_SCRIPT,
-            1,
+            2,
             _grant_key(sandbox_id, provider),
+            _given_key(sandbox_id, provider),
             credential_id,
             _GRANT_TTL,
+            _GIVEN_TTL,
         )
 
 
 async def renew_box_grants(sandbox_id: str) -> None:
-    """Restart the clock on everything granted to *sandbox_id* (see
-    ``grant_to_box``): for a box reconnected after a long pause."""
+    """Restart the clock on everything granted to *sandbox_id*, and on the list of
+    what it was given (see ``grant_to_box``): for a box reconnected after a long
+    pause."""
     redis = await get_redis_async()
     for provider in PROVIDER_ENV_VARS:
-        await redis.expire(_grant_key(sandbox_id, provider), _GRANT_TTL)
+        await redis.eval(
+            _RENEW_SCRIPT,
+            2,
+            _grant_key(sandbox_id, provider),
+            _given_key(sandbox_id, provider),
+            _GRANT_TTL,
+            _GIVEN_TTL,
+        )
 
 
 async def granted_to_box(sandbox_id: str, provider: str) -> set[str]:
-    """The credential ids of *provider* granted to *sandbox_id*."""
+    """The credential ids of *provider* granted to *sandbox_id*: what may go into
+    its requests."""
+    return await _members(_grant_key(sandbox_id, provider))
+
+
+async def given_to_box(sandbox_id: str, provider: str) -> set[str]:
+    """Every credential id of *provider* *sandbox_id* was given in the last 30 days it
+    was used, still granted or not: what is removed from the answers it gets, never
+    a reason to put one into a request."""
+    return await _members(_given_key(sandbox_id, provider))
+
+
+async def _members(key: str) -> set[str]:
     redis = await get_redis_async()
-    members = await redis.smembers(_grant_key(sandbox_id, provider))
+    members = await redis.smembers(key)
     return {m.decode() if isinstance(m, bytes) else m for m in members}
 
 

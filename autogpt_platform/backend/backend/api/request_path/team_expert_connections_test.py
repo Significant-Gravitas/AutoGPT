@@ -1340,13 +1340,12 @@ async def test_a_swap_asks_as_often_for_two_connections_as_for_one(
     assert await swapped() == {both[1]}
 
 
-async def test_a_teams_login_that_cant_be_refreshed_is_named_beside_its_key(
-    scene: Scene, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("how", ["taken from the expert", "removed from the team"])
+async def test_a_login_the_expert_no_longer_has_is_removed_and_not_put_in(
+    scene: Scene, opened: Opened, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
-    """The box may have used it before; no person's own is named with it."""
-    login = await _teams_login(scene)
-    await _grant(scene, login.id, scene.github)
-    own = await _own_ids(scene.member, scene.org_id)
+    """The other one it has goes on working, in the same answer."""
+    await _grant(scene, scene.github, scene.org_github)
     record = {
         "owner": f"expert:{scene.expert_id}",
         "user_id": scene.member.user_id,
@@ -1354,7 +1353,50 @@ async def test_a_teams_login_that_cant_be_refreshed_is_named_beside_its_key(
         "swaps": True,
         "sandbox_id": "sb-1",
     }
-    given = {login.id, scene.github, *own}
+    given = {scene.github, scene.org_github}
+    for name, answer in (("credential_record", record), ("granted_to_box", given)):
+        monkeypatch.setattr(swap_credentials, name, AsyncMock(return_value=answer))
+
+    async def swapped() -> swap_credentials.SwapCredential:
+        found = await swap_credentials.resolve_swap_credential(
+            scene.member.user_id, "github", "api.github.com", BOX
+        )
+        assert found is not None
+        return found
+
+    before = await swapped()
+    assert before.values.keys() == given
+    assert before.scrub_only == {}
+    opened_before = opened.times
+
+    if how == "taken from the expert":
+        await prisma.expertcredential.delete_many(where={"credentialId": scene.github})
+    else:
+        await shared_credential_access.remove_shared_credential(
+            scene.github, user_id=scene.lead.user_id, organization_id=scene.org_id
+        )
+
+    since = await swapped()
+    assert since.values == {scene.org_github: before.values[scene.org_github]}
+    assert since.scrub_only == {scene.github: "SECRET-TEAM"}
+    assert not since.incomplete
+    assert opened.times == opened_before
+
+
+async def test_a_teams_login_that_cant_be_refreshed_is_named_beside_its_key(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The box may have used it before."""
+    login = await _teams_login(scene)
+    await _grant(scene, login.id, scene.github)
+    record = {
+        "owner": f"expert:{scene.expert_id}",
+        "user_id": scene.member.user_id,
+        "organization_id": scene.org_id,
+        "swaps": True,
+        "sandbox_id": "sb-1",
+    }
+    given = {login.id, scene.github}
     for name, answer in (("credential_record", record), ("granted_to_box", given)):
         monkeypatch.setattr(swap_credentials, name, AsyncMock(return_value=answer))
     due = MagicMock(
