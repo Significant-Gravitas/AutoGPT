@@ -334,15 +334,25 @@ async def test_someone_out_of_the_team_neither_opens_nor_runs_it(
     ],
 )
 async def test_it_only_runs_now(
-    scene: Scene, asked: dict[str, Any], queue: Queue
+    scene: Scene,
+    asked: dict[str, Any],
+    queue: Queue,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """And nobody is asked about what is refused either way."""
+    acts = Resolved(BlockEffect.EXTERNAL, GetCurrentTimeBlock())
+    monkeypatch.setattr(subject, "graph_effect", lambda _: acts)
+    await db.expert.update(
+        where={"id": scene.expert_id}, data={"autopilotMode": "ask_first"}
+    )
     chat = await _chat(scene, scene.member)
     if "preset_id" in asked:
         answer = await _tool(chat, "run_agent", **asked)
     else:
         answer = await _run(scene, chat, **asked)
-    assert answer["error"] == "not_for_team_experts"
+    assert answer.get("error") == "not_for_team_experts", answer
     assert not queue.entries
+    assert not await db.pendinghumanreview.count(where={"organizationId": scene.org_id})
 
 
 async def test_a_workflow_the_team_didnt_give_it_isnt_run(
@@ -575,23 +585,29 @@ async def test_a_save_changes_the_experts_entry_only_for_who_manages_it(
     assert await _asks(entries) == [False, False]
 
 
-async def test_the_teams_live_entry_says_how_its_expert_runs(scene: Scene) -> None:
-    """As the page shows it, also for a version whose own entry is archived."""
+async def test_only_an_entry_the_expert_has_says_how_it_runs(
+    api: httpx.AsyncClient, scene: Scene, queue: Queue
+) -> None:
+    """Its own is archived, and a member may change the team's live one."""
     experts, newer = await _experts_and_newer(scene)
-    asks_not = SafeJson({"human_in_the_loop_safe_mode": False})
-    await db.libraryagent.update(where={"id": newer}, data={"settings": asks_not})
-
-    async def asks() -> bool:
-        settings = await graph_db.get_team_graph_settings(
-            scene.graph_id, 1, scene.org_id, scene.squad
-        )
-        return settings.human_in_the_loop_safe_mode
-
-    assert await asks() is True
     await db.libraryagent.update(where={"id": experts}, data={"isArchived": True})
-    assert await asks() is False
-    await db.libraryagent.update(where={"id": newer}, data={"isArchived": True})
-    assert await asks() is True
+    asks_not = {"human_in_the_loop_safe_mode": False}
+    changed = await api.patch(
+        f"/api/library/agents/{newer}",
+        json={"settings": asks_not},
+        headers=scene.headers(scene.member),
+    )
+    assert changed.status_code == 200, changed.text
+    assert await _asks([experts, newer]) == [True, False]
+
+    await _start_run(scene, scene.member)
+    await db.expertworkflow.create(
+        data={"expertId": scene.expert_id, "libraryAgentId": newer}
+    )
+    await _start_run(scene, scene.member)
+
+    asks = [e.execution_context.human_in_the_loop_safe_mode for e in queue.entries]
+    assert asks == [True, False]
 
 
 async def _experts_and_newer(scene: Scene) -> list[str]:
@@ -655,7 +671,7 @@ async def test_an_answer_isnt_used_up_while_the_expert_is_paused(
     refused = await _answer(api, scene, review)
     assert refused.status_code == 409, refused.text
     assert "paused" in refused.json()["detail"]
-    assert "give it again then" in refused.json()["detail"]
+    assert "you can give it again later" in refused.json()["detail"]
     kept = await db.pendinghumanreview.find_unique_or_raise(
         where={"nodeExecId": review}
     )
@@ -668,7 +684,39 @@ async def test_an_answer_isnt_used_up_while_the_expert_is_paused(
     assert (await _only_run(scene)).executionStatus == AgentExecutionStatus.QUEUED
 
 
-@pytest.mark.parametrize("meanwhile", ["paused", "archived"])
+async def test_an_answer_isnt_used_up_while_these_chats_are_off(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    queue: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chat = await _chat(scene, scene.member)
+    await _run(scene, chat)
+    review = await _waits_for_an_answer(scene)
+
+    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
+    refused = await _answer(api, scene, review)
+    assert refused.status_code == 409, refused.text
+    assert "isn't available to you right now" in refused.json()["detail"]
+    kept = await db.pendinghumanreview.find_unique_or_raise(
+        where={"nodeExecId": review}
+    )
+    assert kept.status == ReviewStatus.WAITING
+    # Nor does whatever else resumes the run.
+    run = await _only_run(scene)
+    with pytest.raises(ExpertRunPausedError, match="right now"):
+        await execution_utils.add_graph_execution(
+            graph_id=scene.graph_id, user_id=run.userId, graph_exec_id=run.id
+        )
+    assert len(queue.entries) == 1
+    assert (await _only_run(scene)).executionStatus == AgentExecutionStatus.REVIEW
+
+    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "true")
+    assert (await _answer(api, scene, review)).status_code == 200
+    assert len(queue.entries) == 2
+
+
+@pytest.mark.parametrize("meanwhile", ["paused", "archived", "switched off"])
 async def test_a_run_refused_after_its_answer_ends_and_says_why(
     api: httpx.AsyncClient,
     scene: Scene,
@@ -681,8 +729,14 @@ async def test_a_run_refused_after_its_answer_ends_and_says_why(
     review = await _waits_for_an_answer(scene)
     save_answer = review_service.process_all_reviews_for_execution
 
+    events = MagicMock(publish=AsyncMock())
+    monkeypatch.setattr(review_service, "get_async_execution_event_bus", lambda: events)
+
     async def then_stopped(**answer: Any) -> Any:
         saved = await save_answer(**answer)
+        if meanwhile == "switched off":
+            monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
+            return saved
         stopped = {"isArchived": True}
         if meanwhile == "paused":
             stopped = {"schedulesPausedAt": MID_WINDOW}
@@ -700,6 +754,8 @@ async def test_a_run_refused_after_its_answer_ends_and_says_why(
     assert "This run couldn't go on" in said
     assert ("is paused" if meanwhile == "paused" else "isn't available") in said
     assert len(queue.entries) == 1
+    [told] = [call.args[0] for call in events.publish.await_args_list]
+    assert (told.id, told.status) == (run.id, AgentExecutionStatus.TERMINATED)
 
 
 async def test_a_version_a_member_saves_is_checked_as_the_one_before(
@@ -1119,6 +1175,42 @@ async def test_a_workflow_inside_the_workflow_keeps_the_expert(
     actor = await team_expert_actor(scene.member.user_id, scene.expert_id)
     with acting_as(actor), pytest.raises(ExpertNotFoundError):
         await nested(around.model_copy(update={"expert_id": None}))
+
+
+@pytest.mark.parametrize("now", [True, False])
+async def test_a_resumed_inner_workflow_asks_as_the_outermost_says(
+    scene: Scene, queue: Queue, now: bool
+) -> None:
+    """The team has no entry for the ones inside, which came with it."""
+    [entry] = await db.libraryagent.find_many(
+        where={"agentGraphId": scene.graph_id, "teamId": scene.squad}
+    )
+
+    async def managers_say(asks: bool) -> None:
+        await library_db.save_graph_settings(
+            entry.id,
+            scene.admin.user_id,
+            GraphSettings(human_in_the_loop_safe_mode=asks),
+        )
+
+    await managers_say(False)
+    await _run(scene, await _chat(scene, scene.member))
+    for around in range(2):
+        inner, _ = await _published(scene.publisher)
+        await _nested(scene, queue.entries[around], inner)
+    run = await db.agentgraphexecution.find_first_or_raise(
+        where={"agentGraphId": inner}
+    )
+    await db.agentgraphexecution.update(
+        where={"id": run.id}, data={"executionStatus": AgentExecutionStatus.REVIEW}
+    )
+
+    await managers_say(now)
+    await execution_utils.add_graph_execution(
+        graph_id=inner, user_id=run.userId, graph_exec_id=run.id
+    )
+    asks = [e.execution_context.human_in_the_loop_safe_mode for e in queue.entries]
+    assert asks == [False, False, False, now]
 
 
 async def test_a_run_opens_the_files_of_its_chat_and_no_others(

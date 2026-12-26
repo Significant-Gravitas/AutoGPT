@@ -49,6 +49,7 @@ from backend.data.team_expert_connections import is_team_expert
 from backend.data.user import get_user_by_id
 from backend.data.workspace import get_or_create_workspace
 from backend.executor.utils import add_graph_execution
+from backend.util.clients import get_async_execution_event_bus
 from backend.util.exceptions import ExpertNotFoundError, ExpertRunPausedError
 
 from .model import ReviewItem
@@ -282,7 +283,8 @@ async def _assert_awaiting_review(user_id: str, graph_exec_id: str) -> None:
 
 async def _refuse_while_stopped(user_id: str, run: GraphExecutionMeta) -> None:
     """Keep the answer from being used up while the team's expert the run is for is
-    paused: the run would be refused, and nothing would resume it later."""
+    paused or switched off: the run would be refused, and nothing would resume it
+    later."""
     if run.expert_id is None:
         return
     try:
@@ -290,7 +292,7 @@ async def _refuse_while_stopped(user_id: str, run: GraphExecutionMeta) -> None:
     except ExpertRunPausedError as error:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"{error} Your answer wasn't saved: give it again then.",
+            detail=f"{error} Your answer wasn't saved, so you can give it again later.",
         ) from error
 
 
@@ -447,8 +449,8 @@ async def _end_refused_run(
     graph_exec_id: str,
     refusal: ExpertRunPausedError | ExpertNotFoundError,
 ) -> None:
-    """End a run whose team's expert was paused or archived while the answer was
-    being saved: it would wait for good, saying nothing."""
+    """End a run whose team's expert was paused, archived or switched off while the
+    answer was being saved: it would wait for good, saying nothing."""
     run = await get_graph_execution(
         user_id=user_id, execution_id=graph_exec_id, include_node_executions=True
     )
@@ -464,6 +466,13 @@ async def _end_refused_run(
     )
     stats = run.stats.to_db() if run.stats else GraphExecutionStats()
     stats.error = f"This run couldn't go on. {why}"
-    await update_graph_execution_stats(
+    ended = await update_graph_execution_stats(
         graph_exec_id=graph_exec_id, status=ExecutionStatus.TERMINATED, stats=stats
     )
+    if ended is None:
+        return
+    try:
+        await get_async_execution_event_bus().publish(ended)
+    except Exception:
+        # The run has ended either way: an open list only learns of it later.
+        logger.warning(f"Could not tell that run {graph_exec_id} ended", exc_info=True)

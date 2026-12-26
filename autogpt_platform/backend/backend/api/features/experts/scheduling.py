@@ -23,6 +23,7 @@ from backend.api.features.experts.errors import (
     ExpertScheduleCleanupError,
 )
 from backend.api.features.experts.models import ExpertDetachPreview
+from backend.api.features.orgs.rollout import team_expert_chats_enabled
 from backend.copilot import db as chat_db
 from backend.copilot.dream.registry import sync_expert_scope
 from backend.data.db import transaction
@@ -691,7 +692,11 @@ async def _enforce_weekly_budget(user_id: str, expert: prisma.models.Expert) -> 
 async def refuse_while_team_expert_is_stopped(user_id: str, expert_id: str) -> None:
     """Raise what a run of the team's expert that is resumed now would be refused
     with, for whoever is about to use up the one signal that resumes it. Nothing
-    for an expert of the person's own, or one they can't work with any more."""
+    for an expert of the person's own, or one they can't work with any more.
+
+    Raises:
+        ExpertRunPausedError: it is paused, or switched off for *user_id*.
+    """
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
@@ -700,7 +705,22 @@ async def refuse_while_team_expert_is_stopped(user_id: str, expert_id: str) -> N
         }
     )
     if expert is not None:
+        await refuse_while_team_experts_are_off(user_id, expert_id)
         await _enforce_team_budget(expert, short_windows=False)
+
+
+async def refuse_while_team_experts_are_off(user_id: str, expert_id: str) -> None:
+    """A run of a team's expert that waited goes on only where a chat with one would
+    (`team_expert_chats_enabled`).
+
+    Raises:
+        ExpertRunPausedError: they are switched off for *user_id*, or whether they
+            are can't be read.
+    """
+    if not await team_expert_chats_enabled(user_id):
+        raise ExpertRunPausedError(
+            "The team's expert isn't available to you right now.", expert_id
+        )
 
 
 async def _enforce_team_budget(

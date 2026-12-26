@@ -2181,6 +2181,7 @@ async def _add_graph_execution(
     is_new_execution = graph_exec_id is None
     files_session_id = _files_chat(execution_context, trigger, trigger_ref)
     nesting: list[GraphExecutionMeta | None] = []
+    started: GraphExecutionMeta | None = None
     started_safe_mode: bool | None = None
     context_expert_id = execution_context.expert_id if execution_context else None
     if expert_id is not None and context_expert_id not in (None, expert_id):
@@ -2284,6 +2285,11 @@ async def _add_graph_execution(
         # daily or 5-hour limit stops only new runs, so it doesn't hold up this
         # one: an answered review must still start or end the run it waits on.
         if expert_id:
+            if acting_team_expert() is not None:
+                # Switched off while the run waited. One that runs may finish.
+                await experts_scheduling.refuse_while_team_experts_are_off(
+                    user_id, expert_id
+                )
             try:
                 organization_id, team_id = await _resolve_expert_execution_tenancy(
                     user_id, expert_id
@@ -2636,8 +2642,12 @@ async def _add_graph_execution(
     )
 
     if not is_new_execution and acting_team_expert() is not None:
-        # Whoever resumes the run read the member's own settings.
-        settings = await _run_settings(gdb, user_id, graph_exec)
+        # Whoever resumes the run read the member's own settings. The workflows
+        # inside a workflow start as it does, so that one says for them here too,
+        # and one that is gone asks.
+        settings = (
+            await _run_settings(gdb, user_id, started) if started else GraphSettings()
+        )
         execution_context = execution_context.model_copy(
             update={"human_in_the_loop_safe_mode": settings.human_in_the_loop_safe_mode}
         )
@@ -2649,9 +2659,10 @@ async def _add_graph_execution(
         )
 
     if nesting:
-        execution_context = await _keep_nesting_safe_modes(
-            execution_context, nesting, user_id, gdb
-        )
+        if acting_team_expert() is None:
+            execution_context = await _keep_nesting_safe_modes(
+                execution_context, nesting, user_id, gdb
+            )
         # A resumed sub-graph run keeps its place in its chain, by which the
         # executor admits it and refuses a run of a workflow already in it.
         execution_context = execution_context.model_copy(
@@ -2836,11 +2847,10 @@ async def _run_settings(gdb, user_id: str, run: GraphExecutionMeta) -> GraphSett
     """The settings the run's workflow has where the run is: for a team's expert,
     those whoever manages the team's experts gave it, never the member's own."""
     if (actor := acting_team_expert()) is not None:
-        return await gdb.get_team_graph_settings(
+        return await gdb.get_team_expert_graph_settings(
+            expert_id=actor.expert_id,
             graph_id=run.graph_id,
             graph_version=run.graph_version,
-            organization_id=actor.organization_id,
-            team_id=actor.team_id,
         )
     return await gdb.get_graph_settings(
         user_id=user_id,

@@ -236,7 +236,7 @@ class RunAgentTool(BaseTool):
             params = RunAgentInput(**args)
         except ValidationError:
             return NO_OP
-        if params.dry_run or session.dry_run:
+        if params.dry_run or session.dry_run or _not_for_team_experts(params):
             return NO_OP
         try:
             if params.preset_id:
@@ -412,12 +412,7 @@ class RunAgentTool(BaseTool):
         if session.dry_run:
             params.dry_run = True
         session_id = session.session_id
-        if acting_team_expert() is not None and (
-            params.schedule_name
-            or params.cron
-            or params.preset_id
-            or params.save_as_preset
-        ):
+        if _not_for_team_experts(params):
             return ErrorResponse(
                 message=(
                     "An expert a team owns can run a workflow now, but can't "
@@ -1872,6 +1867,14 @@ def _call_key(
         session.session_id,
         session.organization_id,
         session.team_id,
+    )
+
+
+def _not_for_team_experts(params: RunAgentInput) -> bool:
+    """Whether a team's expert asks for more than a run now, which `_execute`
+    refuses."""
+    return acting_team_expert() is not None and bool(
+        params.schedule_name or params.cron or params.preset_id or params.save_as_preset
     )
 
 

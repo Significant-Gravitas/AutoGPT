@@ -3433,20 +3433,20 @@ async def get_graph_settings(
     return _entry_settings(nearest_entry(entries, user_id, graph_version))
 
 
-async def get_team_graph_settings(
-    graph_id: str, graph_version: int, organization_id: str, team_id: str
+async def get_team_expert_graph_settings(
+    expert_id: str, graph_id: str, graph_version: int
 ) -> GraphSettings:
-    """Settings of the team's own library entry for the version being run, or for
-    its newest one when that version has none, a live one first; the defaults without
-    any. A member's entry for the same workflow never counts."""
+    """Settings of the entry the team gave its expert for the version being run, or
+    for the newest one it gave when that version has none, a live one first; the
+    defaults without any. Another entry of the team's never counts: whoever may
+    change that one needn't be who manages the team's experts."""
     entries = await LibraryAgent.prisma().find_many(
         where={
             "userId": None,
             "ownerType": OwnerType.TEAM,
             "agentGraphId": graph_id,
             "isDeleted": False,
-            "organizationId": organization_id,
-            "teamId": team_id,
+            "ExpertWorkflows": {"some": {"expertId": expert_id}},
         },
         order=OLDEST_ENTRY_FIRST,
     )

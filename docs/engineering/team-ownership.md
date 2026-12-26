@@ -336,8 +336,10 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     not be the one to approve; whoever manages the
     team's experts approves for all (`team_expert_spending.py`), resets a limit
     or resumes it, each with an audit row.
-  - It runs with the settings of the team's entry. A member's answer to a step that
-    waits is refused while the expert is paused, so it can be given again later.
+  - It runs with the settings of the entry the expert has, never another of the
+    team's, and the workflows inside it with the same. A member's answer to a step
+    that waits is refused while the expert is paused, or these chats are switched
+    off for the member, so it can be given again later.
 - **What it can't do yet.** Remember, learn a skill or run a routine. Those work
   on a person's memory, skills and schedules.
 - **Leaving and erasure.** Nothing happens to it when its hirer leaves. Erasing
