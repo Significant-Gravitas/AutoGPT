@@ -20,6 +20,7 @@ from backend.util.request import (
     HTTPClientError,
     HTTPServerError,
     Response,
+    UnresolvableHostError,
 )
 
 API_URL = "https://api.housecallpro.com"
@@ -28,6 +29,7 @@ MAX_ATTEMPTS = 3
 # The longest a throttled read waits for the limit to reset before giving up.
 MAX_RESET_WAIT_SECONDS = 30
 _DETAIL_LIMIT = 200
+_UNANSWERED = (ClientError, TimeoutError, UnresolvableHostError)
 
 Model = TypeVar("Model", bound=BaseModel)
 Params = dict[str, str | list[str]]
@@ -60,7 +62,7 @@ class HousecallProAPI:
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
                 response = await self._send("GET", path, params=params)
-            except (ClientError, TimeoutError):
+            except _UNANSWERED:
                 response = None
             else:
                 if response.status not in THROTTLE_RETRY_STATUS_CODES:
@@ -91,7 +93,7 @@ class HousecallProAPI:
         repeating a call whose reply was lost could make the change twice."""
         try:
             response = await self._send(method, path, body=body)
-        except (ClientError, TimeoutError):
+        except _UNANSWERED:
             raise HousecallProUnavailableError(
                 f"Housecall Pro did not answer. {CHECK_BEFORE_RETRY}"
             ) from None

@@ -233,6 +233,18 @@ async def test_a_new_address_is_added_to_the_customer(different: dict[str, str])
     assert fake.changes() == [ADD_ADDRESS]
 
 
+@pytest.mark.parametrize(
+    "on_file, same", [("OK", True), ("Oklahoma", True), ("MA", False)]
+)
+async def test_without_a_zip_code_the_state_tells_two_towns_apart(on_file, same):
+    place = {**ADDRESS, "zip": None, "state": on_file}
+    with fake_housecall_pro() as fake:
+        fake.on(CUSTOMERS, listing("customers", {**CUSTOMER, "addresses": [place]}))
+        fake.on(ADD_ADDRESS, {**ADDRESS, "id": "adr_2"})
+        saved = await run(CREATE, **SAM, **HOME)
+    assert (saved["address_id"] == "adr_1") is same
+
+
 async def test_a_billing_address_is_not_taken_for_the_service_address():
     billed = {**CUSTOMER, "addresses": [{**ADDRESS, "type": "billing"}]}
     with fake_housecall_pro() as fake:

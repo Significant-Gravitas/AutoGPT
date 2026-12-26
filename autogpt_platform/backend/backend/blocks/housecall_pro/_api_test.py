@@ -20,7 +20,7 @@ from backend.blocks.housecall_pro._fake_housecall_test import (
 )
 from backend.blocks.housecall_pro._records import Company, CustomerRecord
 from backend.sdk import APIKeyCredentials
-from backend.util.request import HTTPServerError
+from backend.util.request import HTTPServerError, UnresolvableHostError
 
 KEY = TEST_CREDENTIALS.api_key.get_secret_value()
 NOW = 1_774_300_000
@@ -115,6 +115,16 @@ async def test_a_change_with_an_unknown_outcome_goes_out_once(
         with pytest.raises(error, match="Check Housecall Pro to see whether"):
             await add()
     assert len(fake.sent(ADD_CUSTOMER)) == 1
+
+
+async def test_a_lookup_goes_on_after_a_failed_name_resolution():
+    with fake_housecall_pro() as fake:
+        fake.on(COMPANY, UnresolvableHostError("no address"), {"id": "1"})
+        await read()
+        assert len(fake.sent(COMPANY)) == 2
+        fake.on(COMPANY, UnresolvableHostError("no address"))
+        with pytest.raises(HousecallProUnavailableError, match="did not answer"):
+            await read()
 
 
 async def test_a_throttled_change_is_not_repeated():

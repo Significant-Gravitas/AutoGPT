@@ -68,9 +68,11 @@ class AddressRecord(BaseModel):
             country=self.country,
         )
 
-    def same_place(self, street: str, unit: str, city: str, zip_code: str) -> bool:
+    def same_place(
+        self, street: str, unit: str, city: str, state: str, zip_code: str
+    ) -> bool:
         """Whether this is the address given, by street, unit and ZIP code (or
-        city, when none is on file), ignoring case, punctuation and the usual
+        city and state, when none is on file), ignoring case, punctuation and the usual
         abbreviations.
 
         A unit on only one side is a different place: a second address is easy
@@ -81,6 +83,10 @@ class AddressRecord(BaseModel):
             return False
         if self.zip:
             return _norm_zip(self.zip) == _norm_zip(zip_code)
+        codes = {self.state.strip().upper(), state.strip().upper()}
+        if len(codes) == 2 and all(len(code) == 2 for code in codes):
+            # A state written out can't be compared with a code.
+            return False
         return _norm(self.city) == _norm(city)
 
 

@@ -60,6 +60,8 @@ def on_clock(moment: datetime, zone: ZoneInfo) -> datetime:
     """The moment a person means: as the clock in `zone` reads, unless they
     gave a UTC offset themselves."""
     check_year(moment)
+    # Housecall Pro is sent whole seconds.
+    moment = moment.replace(microsecond=0)
     if moment.tzinfo:
         return moment.astimezone(zone)
     local = moment.replace(tzinfo=zone)

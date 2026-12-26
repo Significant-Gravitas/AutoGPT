@@ -429,6 +429,7 @@ def _find_place(
             address["street"],
             address.get("street_line_2", ""),
             address["city"],
+            address["state"],
             address["zip"],
         )
     )

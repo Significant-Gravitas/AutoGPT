@@ -330,6 +330,21 @@ async def test_a_job_in_the_repeated_hour_is_left_alone_too(offset: str):
     assert fake.changes() == []
 
 
+async def test_a_job_shorter_than_a_second_is_refused():
+    """Only whole seconds are sent, so it would start and end at once."""
+    with fake_housecall_pro() as fake:
+        fake.on(JOB, job())
+        fake.on(VISITS, {"appointments": [appointment()]})
+        with pytest.raises(BlockExecutionError, match="after the start"):
+            await run(
+                RESCHEDULE,
+                job_id="job_1",
+                start="2026-03-24T09:00:00.100",
+                end="2026-03-24T09:00:00.900",
+            )
+    assert fake.changes() == []
+
+
 async def test_an_anytime_visit_needs_an_end():
     with fake_housecall_pro() as fake:
         fake.on(JOB, job())
