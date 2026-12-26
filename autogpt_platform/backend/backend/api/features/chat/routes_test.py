@@ -4311,6 +4311,7 @@ def _mock_stream_queue_internals(
     if session_exists:
         mock_session = mocker.MagicMock()
         mock_session.metadata.team_expert = False
+        mock_session.is_on_someone_elses_computer.return_value = False
         mock_session.id = "sess-1"
         mock_session.expert_id = None
         # A chat in the user's personal organization.
