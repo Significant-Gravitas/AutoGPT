@@ -54,7 +54,7 @@ from backend.util import tracing
 from backend.util.exceptions import ExpertNotFoundError
 from backend.util.truncate import truncate
 
-from .capability_gates import gate_denied, gate_denied_error
+from .capability_gates import call_denied, gate_denied_error
 from .external_links import caller_strings
 from .models import (
     ApprovalRequiredResponse,
@@ -482,6 +482,17 @@ class BaseTool:
         """
         return ()
 
+    def answers_to(self, args: dict[str, Any] | None) -> tuple[frozenset[str], ...]:
+        """The tools a turn has to be allowed for it to make a call with *args*.
+        Any one of these sets is enough.
+
+        For a tool whose arguments decide what it does: a call that only does
+        what other tools are for may run wherever those may. Without *args* it
+        answers for any call at all, which is for showing the tool and never
+        for letting a call through.
+        """
+        return (frozenset({self.name}),)
+
     @property
     def resource_access(self) -> ResourceAccess:
         return "execute"
@@ -778,7 +789,10 @@ class BaseTool:
             )
         carry_own_team_only(session)
         envelope = get_current_envelope()
-        if envelope is not None and not envelope.permits(self.name):
+        allowed_by = self.answers_to(kwargs)
+        if envelope is not None and not any(
+            all(map(envelope.permits, names)) for names in allowed_by
+        ):
             logger.warning(
                 "Refusing tool outside turn envelope: tool=%s session=%s depth=%s",
                 self.name,
@@ -805,7 +819,7 @@ class BaseTool:
         # A deferred tool arrives here resolved out of a ``run_capability``
         # dispatch, so gating it by name has to happen on the way in or it
         # does not happen at all.
-        if gate_denied(self.name):
+        if call_denied(allowed_by):
             denial = gate_denied_error(self.name, session.session_id)
             mark_tool_failed(denial.failure_reason())
             return StreamToolOutputAvailable(
