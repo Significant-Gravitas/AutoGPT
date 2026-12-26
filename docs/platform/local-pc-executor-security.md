@@ -36,7 +36,7 @@ operation can execute.
 | Chat binding | A selected root grant binds machine, session, revision, canonical folder, and filesystem fingerprint. Reconnection cannot select a different execution target. |
 | Files | Each file operation validates its complete canonical path, including missing destinations. Content operations check opened descriptors and reject non-regular or multi-linked files before reading/truncating. Moves never fall back to copying across filesystems. |
 | Optional capabilities | Shell, computer use, clipboard, and hardware require companion configuration. Platform flags or model output cannot enable them remotely. Local models and recording remain disabled previews. |
-| Computer use | An authenticated UI decision is scoped to the user, session, machine, and advertised capabilities. Tool registration and invocation check the relevant capability. |
+| Computer use | The user decides in the authenticated UI. Where approvals are on, the chat's approval card asks: a yes counts on one computer, in the organization it was given in, for the rest of that chat or for as long as the rule the user picks. The clipboard, and each call that reaches the disk, ask on cards of their own. Elsewhere a consent dialog asks, its decision is scoped to the user, session, machine, and advertised capabilities, and calls that reach the disk are refused. Tool registration and invocation check the relevant capability. |
 | Transport | Credential-bearing platform connections require HTTPS/WSS; plain HTTP/WS is reserved for explicit loopback development. |
 | Cleanup | Deletion removes the persisted chat before best-effort connection cleanup. Cleanup does not create a new executor connection. |
 
