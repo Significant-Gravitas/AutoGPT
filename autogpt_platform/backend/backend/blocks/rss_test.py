@@ -6,7 +6,9 @@ import feedparser
 import pytest
 from aiohttp import web
 
-from backend.blocks.rss import ReadRSSFeedBlock, RSSEntry
+from backend.blocks.rss import MAX_FEED_SIZE, ReadRSSFeedBlock, RSSEntry
+from backend.data.execution import ExecutionContext
+from backend.util.exceptions import BlockExecutionError
 from backend.util.request_test_helpers import serve, trust_endpoints
 
 RSS_WITH_MISSING_FIELDS = """<?xml version="1.0"?>
@@ -19,6 +21,9 @@ RSS_WITH_MISSING_FIELDS = """<?xml version="1.0"?>
 <item><title>No link</title>
 <pubDate>Sun, 25 Jun 2023 12:30:00 GMT</pubDate></item>
 </channel></rss>"""
+
+RSS_WITHOUT_ENTRIES = """<?xml version="1.0"?>
+<rss version="2.0"><channel><title>Feed</title></channel></rss>"""
 
 ATOM_UPDATED_ONLY = """<?xml version="1.0"?>
 <feed xmlns="http://www.w3.org/2005/Atom"><title>Feed</title>
@@ -56,7 +61,7 @@ async def test_run_once_does_not_sleep(monkeypatch, has_entries, polling_rate):
     )
     sleep = AsyncMock()
     monkeypatch.setattr(block, "parse_feed", parse_feed)
-    monkeypatch.setattr("backend.blocks.rss.asyncio.sleep", sleep)
+    monkeypatch.setattr("backend.blocks.rss.sleep", sleep)
 
     input_data = ReadRSSFeedBlock.Input(
         rss_url="https://example.com/rss",
@@ -88,7 +93,7 @@ async def test_continuous_mode_sleeps_between_polls(monkeypatch):
     parse_feed = AsyncMock(side_effect=[{"entries": []}, {"entries": []}])
     sleep = AsyncMock(side_effect=[None, asyncio.CancelledError])
     monkeypatch.setattr(block, "parse_feed", parse_feed)
-    monkeypatch.setattr("backend.blocks.rss.asyncio.sleep", sleep)
+    monkeypatch.setattr("backend.blocks.rss.sleep", sleep)
 
     input_data = ReadRSSFeedBlock.Input(
         rss_url="https://example.com/rss",
@@ -144,6 +149,68 @@ async def test_category_without_term_is_ignored():
     assert outputs["entries"][0].categories == ["news"]
 
 
+@pytest.mark.parametrize(
+    ("status", "body", "why"),
+    [
+        (404, b"Not here", "its server answered with HTTP 404"),
+        (503, b"Not now", "its server answered with HTTP 503"),
+        (200, b"<rss>" + b" " * MAX_FEED_SIZE, "it is larger than 10 MB"),
+        (200, b"<html></html>", "it does not look like an RSS or Atom feed"),
+        (200, b"", "it does not look like an RSS or Atom feed"),
+        (200, b" " * 5000 + b"<rss/>", "it does not look like an RSS or Atom feed"),
+    ],
+    ids=["gone", "down", "too large", "a web page", "empty", "starts too late"],
+)
+async def test_a_feed_that_cannot_be_read_fails_with_the_reason(
+    monkeypatch, status, body, why
+):
+    """It never outputs an empty list, which would say there is nothing new."""
+    outputs, error, _ = await read_polls(monkeypatch, [(status, body)])
+
+    assert outputs == []
+    assert str(error) == f"Could not read the feed: {why}"
+
+
+async def test_a_server_that_is_not_there_fails_the_read(monkeypatch):
+    runner, base = await serve_feed(status=200, body=b"")
+    await runner.cleanup()
+    trust_endpoints(monkeypatch, "127.0.0.1")
+
+    with pytest.raises(ValueError, match="^Could not read the feed: the request"):
+        await ReadRSSFeedBlock.parse_feed(f"{base}/feed.xml")
+
+
+async def test_a_feed_without_entries_has_nothing_new(monkeypatch):
+    outputs, error, _ = await read_polls(
+        monkeypatch, [(200, RSS_WITHOUT_ENTRIES.encode())]
+    )
+
+    assert outputs == [("entries", [])]
+    assert error is None
+
+
+async def test_a_continuous_read_goes_on_past_two_failed_polls_in_a_row(monkeypatch):
+    """A failed poll outputs nothing, and the third in a row ends the read."""
+    up, down = (200, RSS_WITHOUT_ENTRIES.encode()), (503, b"Not now")
+    outputs, error, sleep = await read_polls(
+        monkeypatch, [up, down, down, up, down, down, down, up], continuously=True
+    )
+
+    assert outputs == [("entries", []), ("entries", [])]
+    assert str(error) == "Could not read the feed: its server answered with HTTP 503"
+    assert sleep.await_args_list == [call(420)] * 6
+
+
+async def test_a_continuous_read_of_a_feed_that_never_worked_ends_at_once(monkeypatch):
+    outputs, error, sleep = await read_polls(
+        monkeypatch, [(404, b"Not here")] * 3, continuously=True
+    )
+
+    assert outputs == []
+    assert str(error) == "Could not read the feed: its server answered with HTTP 404"
+    sleep.assert_not_awaited()
+
+
 async def test_an_error_response_is_held_to_the_feed_limit(monkeypatch, caplog):
     """A failing feed server fills the body it sends; the client stops reading
     at the feed limit, so none of it reaches the log."""
@@ -152,12 +219,11 @@ async def test_an_error_response_is_held_to_the_feed_limit(monkeypatch, caplog):
     monkeypatch.setattr("backend.blocks.rss.MAX_FEED_SIZE", 1024)
 
     try:
-        with caplog.at_level("WARNING"):
-            feed = await ReadRSSFeedBlock.parse_feed(f"{base}/feed.xml")
+        with caplog.at_level("WARNING"), pytest.raises(ValueError):
+            await ReadRSSFeedBlock.parse_feed(f"{base}/feed.xml")
     finally:
         await runner.cleanup()
 
-    assert feed == {"entries": []}
     (record,) = caplog.records
     assert "NOTINLOG" not in record.getMessage()
     assert "larger than 1024 bytes" in record.getMessage()
@@ -165,24 +231,22 @@ async def test_an_error_response_is_held_to_the_feed_limit(monkeypatch, caplog):
 
 async def test_a_failed_feed_read_logs_one_line(monkeypatch, caplog):
     """A line break in the URL or in the body the message quotes stays inside
-    the line."""
+    the line. The body stays out of the reason the block gives."""
     runner, base = await serve_feed(
         status=404, body=b"refused\nand a second line\n" * 9
     )
     trust_endpoints(monkeypatch, "127.0.0.1")
 
     try:
-        with caplog.at_level("WARNING"):
-            feed = await ReadRSSFeedBlock.parse_feed(
-                f"{base}/feed.xml?q=\nand a second line"
-            )
+        with caplog.at_level("WARNING"), pytest.raises(ValueError) as failure:
+            await ReadRSSFeedBlock.parse_feed(f"{base}/feed.xml?q=\nand a second line")
     finally:
         await runner.cleanup()
 
-    assert feed == {"entries": []}
     (record,) = caplog.records
     assert "refused" in record.getMessage()
     assert "\n" not in record.getMessage()
+    assert "refused" not in str(failure.value)
 
 
 async def serve_feed(status: int, body: bytes) -> tuple[web.AppRunner, str]:
@@ -192,6 +256,44 @@ async def serve_feed(status: int, body: bytes) -> tuple[web.AppRunner, str]:
     app = web.Application()
     app.router.add_get("/feed.xml", answer)
     return await serve(app)
+
+
+async def read_polls(
+    monkeypatch: pytest.MonkeyPatch,
+    answers: list[tuple[int, bytes]],
+    continuously: bool = False,
+) -> tuple[list, BlockExecutionError | None, AsyncMock]:
+    """Runs the block as the executor does, against a server that gives each poll
+    the next of *answers*: its outputs, the error that ended it, and its waits."""
+    polls = iter(answers)
+
+    async def answer(_: web.Request) -> web.Response:
+        status, body = next(polls)
+        return web.Response(status=status, body=body)
+
+    app = web.Application()
+    app.router.add_get("/feed.xml", answer)
+    runner, base = await serve(app)
+    trust_endpoints(monkeypatch, "127.0.0.1")
+    # Runs out, so a read that should have ended fails instead of going on
+    sleep = AsyncMock(side_effect=[None] * len(answers))
+    monkeypatch.setattr("backend.blocks.rss.sleep", sleep)
+    given = {
+        "rss_url": f"{base}/feed.xml",
+        "polling_rate": 420,
+        "run_continuously": continuously,
+    }
+    outputs, error = [], None
+    try:
+        async for output in ReadRSSFeedBlock().execute(
+            given, execution_context=ExecutionContext()
+        ):
+            outputs.append(output)
+    except BlockExecutionError as e:
+        error = e
+    finally:
+        await runner.cleanup()
+    return outputs, error, sleep
 
 
 async def run_block(feed_xml: str) -> dict:
