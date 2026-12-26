@@ -39,18 +39,14 @@ from backend.copilot.sdk.computer_use_approval import (
     computer_subject,
     subject_key,
     tool_spec,
-    use_key,
     used_approval_arguments,
 )
 from backend.copilot.sdk.computer_use_asking import (
     answer_unasked,
     computer_of,
-    could_not_be_checked,
     how_it_asks,
     not_what_was_approved,
-    note_what_is_asked,
     place_of,
-    was_asked_as,
 )
 from backend.copilot.sdk.computer_use_policy import (
     LOCAL_PC_COMPUTER_TOOL,
@@ -118,7 +114,7 @@ async def _h_computer(args: dict[str, Any]) -> dict[str, Any]:
     try:
         spec = tool_spec(await computer.tools(_guard=guard), call.tool)
         used = used_approval_arguments(spec, call.arguments)
-        refusal = await _unapproved(call, used, args)
+        refusal = _unapproved(call, used)
         if refusal is not None:
             return refusal
         result = await computer.call(
@@ -137,11 +133,7 @@ async def computer_use_subject(args: dict[str, Any]) -> Subject | None:
     """What a ``local_pc_computer`` call acts on, for the gate. A call that
     cannot run is answered before the gate asks anyone about it, one the
     computer's tool list cannot be read for included: only that list says what
-    the call acts on, and the handler needs it too.
-
-    It also keeps what the call was asked about as, which the handler goes by
-    (:func:`_unapproved`): a clipboard or disk call that did not come through
-    here does not run."""
+    the call acts on, and the handler needs it too."""
     call = await _call_of(args)
     if isinstance(call, dict):
         await answer_unasked(call)
@@ -160,17 +152,14 @@ async def computer_use_subject(args: dict[str, Any]) -> Subject | None:
         await answer_unasked(_too_long(call))
         return None
     computer = await computer_of(use.shim, use.guard, use.session)
-    subject = computer_subject(call.tool, call.arguments, spec, computer)
-    own = None if subject.key == use_key(computer.place) else subject.key
-    await note_what_is_asked(use.user_id, use.session, args, own)
-    return subject
+    return computer_subject(call.tool, call.arguments, spec, computer)
 
 
-async def _unapproved(
-    call: _Call, used: list[str], args: dict[str, Any]
-) -> dict[str, Any] | None:
+def _unapproved(call: _Call, used: list[str]) -> dict[str, Any] | None:
     """The MCP error for a call that nothing approved as what it is now, by the
-    computer's tool list as it reads now; None for one that may run."""
+    computer's tool list as it reads now; None for one that may run. That list
+    can change while a card waits, as when the app there is updated: a call asked
+    about as computer use could come to reach the disk."""
     use = call.use
     place = place_of(use.guard, use.session)
     key = subject_key(call.tool, used, place)
@@ -187,16 +176,9 @@ async def _unapproved(
             "user what you wanted to do, or do the task without it.",
             details,
         )
-    refusal = not_what_was_approved(call.tool)
     if approved_for(key):
-        if key == use_key(place):
-            return None
-        asked = await was_asked_as(use.user_id, use.session, args, key)
-        if asked:
-            return None
-        if asked is None:
-            refusal = could_not_be_checked(call.tool)
-    return err("APPROVAL_REQUIRED", refusal, details)
+        return None
+    return err("APPROVAL_REQUIRED", not_what_was_approved(call.tool), details)
 
 
 def _too_long(call: _Call) -> dict[str, Any]:

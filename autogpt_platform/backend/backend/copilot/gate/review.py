@@ -224,6 +224,14 @@ def is_spend_card(review: PendingHumanReviewModel) -> bool:
     return isinstance(review.payload, dict) and review.payload.get(_SPEND) is not None
 
 
+def subject_key(review: PendingHumanReviewModel) -> str | None:
+    """What the card said its call acts on, as it was when the card opened."""
+    payload = review.payload if isinstance(review.payload, dict) else {}
+    subject = payload.get("subject")
+    key = subject.get("key") if isinstance(subject, dict) else None
+    return key if isinstance(key, str) else None
+
+
 def approve_covers_chat(review: PendingHumanReviewModel) -> bool:
     """The card's main button is the user's yes for the rest of the chat."""
     return (

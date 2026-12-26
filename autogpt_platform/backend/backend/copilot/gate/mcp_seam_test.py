@@ -104,10 +104,33 @@ async def test_the_verdict_names_the_subject_the_gate_decided_on():
             False,
         ),
         (Verdict(decision=Decision(allowed=True, decided=True)), False),
-        # The user approved exactly this call on its card.
+        # The user approved exactly this call on a card that named it.
+        (
+            Verdict(
+                decision=Decision(
+                    allowed=True,
+                    approved=True,
+                    decided=True,
+                    approved_subject="disk:a",
+                )
+            ),
+            True,
+        ),
+        # The card named something else, or nothing.
+        (
+            Verdict(
+                decision=Decision(
+                    allowed=True,
+                    approved=True,
+                    decided=True,
+                    approved_subject="disk:b",
+                )
+            ),
+            False,
+        ),
         (
             Verdict(decision=Decision(allowed=True, approved=True, decided=True)),
-            True,
+            False,
         ),
     ],
 )

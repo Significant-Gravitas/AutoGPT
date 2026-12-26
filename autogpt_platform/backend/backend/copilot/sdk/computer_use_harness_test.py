@@ -369,7 +369,6 @@ class Scene:
                 f"{_REVIEWS}.process_all_reviews_for_execution": self.cards.answer,
                 f"{_REVIEWS}.get_chat_session_metadata": AsyncMock(return_value=None),
                 f"{_REVIEWS}.wake_for_held_calls": AsyncMock(return_value=True),
-                f"{_ASKING}.get_redis_async": redis,
                 f"{_ASKING}.team_org_snapshot": self._team,
                 f"{_ASKING}.org_plan_db": lambda: MagicMock(query_org_name=self._team),
                 "backend.api.features.local_executor.consent.get_redis_async": redis,
