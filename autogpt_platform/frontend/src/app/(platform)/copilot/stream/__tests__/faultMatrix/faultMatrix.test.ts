@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { StoppedTurnRecovery } from "../../../helpers";
 import { CANCELLED_MARKER } from "../../../useCopilotStop";
 import { createTailRenderer } from "../../renderTail";
 import {
@@ -25,6 +26,7 @@ const P3 = "Then compare the two.";
 const ANSWER = "assistant: Let me fetch that page.It says Example Domain.";
 const FIRST_BLOCK = "assistant: Let me fetch that page.";
 const STOPPED = `${FIRST_BLOCK}${CANCELLED_MARKER}`;
+const STOPPED_TURN_ID = "stopped-turn";
 const SIGN_IN_AGAIN = "Authentication failed — please sign in again.";
 const UNCONFIRMED =
   "The connection stalled before the server confirmed your message.";
@@ -1991,18 +1993,50 @@ describe("two tabs on one chat", () => {
 
   cell(
     "V1i",
-    "an idle tab told a turn stopped elsewhere ended, before its last rows are saved, shows those rows once they are",
+    "an idle tab told a turn stopped elsewhere ended, before its last rows are saved, shows those rows once the server says they are",
     async () => {
       const idle = openTab();
-      await stopFirstTurnMidAnswer();
-      idle.runtime.rereadIfIdle();
-      await advance(1_000);
-      expect(idle.screen().chat).toEqual([`user: ${P1}`]);
-      saveStoppedTurnRows();
-      // The executor sends copilot_refresh after the delayed save.
-      idle.runtime.rereadIfIdle();
-      await advance(1_000);
-      expect(idle.screen().chat).toEqual([`user: ${P1}`, STOPPED]);
+      const recovery = new StoppedTurnRecovery(idle.runtime);
+      try {
+        await stopFirstTurnMidAnswer();
+        recovery.onNotification(stoppedTurnEnded());
+        await advance(1_000);
+        expect(idle.screen().chat).toEqual([`user: ${P1}`]);
+        saveStoppedTurnRows();
+        // Well before the first timed read: only the save notice reads now.
+        recovery.onNotification(stoppedTurnSaved());
+        await advance(1_000);
+        expect(idle.screen().chat).toEqual([`user: ${P1}`, STOPPED]);
+      } finally {
+        recovery.dispose();
+      }
+    },
+  );
+
+  cell(
+    "V1j",
+    "an idle tab told a stopped turn's rows are saved while a read is on the wire reads them once more",
+    async () => {
+      const idle = openTab();
+      idle.viewAnswerDelayMs = 2_000;
+      const recovery = new StoppedTurnRecovery(idle.runtime);
+      try {
+        await stopFirstTurnMidAnswer();
+        recovery.onNotification(stoppedTurnEnded());
+        await advance(500);
+        // The read on the wire took its view before the save.
+        saveStoppedTurnRows();
+        const covered = idle.runtime.trackSessionRead();
+        recovery.onNotification(stoppedTurnSaved());
+        await advance(1_600);
+        expect(covered()).toBe(false);
+        expect(recovery.active).toBe(true);
+        await advance(3_000);
+        expect(covered()).toBe(true);
+        expect(idle.screen().chat).toEqual([`user: ${P1}`, STOPPED]);
+      } finally {
+        recovery.dispose();
+      }
     },
   );
 
@@ -2414,6 +2448,29 @@ async function stopFirstTurnMidAnswer() {
   tab.runtime.stop();
   server.stopWithoutFinish();
   await advance(100);
+}
+
+/** The server says the stopped turn ended before its last save. */
+function stoppedTurnEnded() {
+  return {
+    type: "copilot_completion",
+    event: "session_completed",
+    session_id: SESSION,
+    status: "failed",
+    cancelled: true,
+    turn_saved: false,
+    turn_id: STOPPED_TURN_ID,
+  };
+}
+
+/** The server says the stopped turn's last rows are saved. */
+function stoppedTurnSaved() {
+  return {
+    type: "copilot_refresh",
+    event: "stopped_turn_saved",
+    session_id: SESSION,
+    turn_id: STOPPED_TURN_ID,
+  };
 }
 
 /** The engine saves a stopped turn's last rows: its partial answer and the
