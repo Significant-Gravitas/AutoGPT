@@ -26,6 +26,7 @@ from backend.data.db_accessors import experts_db
 from backend.util.exceptions import RoutineNotFoundError, RoutineUnansweredAsksError
 
 from .base import BaseTool
+from .capability_gates import SWITCHES_ROUTINES_OFF
 from .expert_scope import RoutineOwner, resolve_routine_owner
 from .models import (
     ErrorResponse,
@@ -238,14 +239,13 @@ class ScheduleRoutineTool(BaseTool):
             "required": ["enabled"],
         }
 
-    def answers_to(self, args: dict[str, Any] | None) -> tuple[str, ...]:
-        """Switching a routine off stops work, as pausing its schedule does, so
-        it may run wherever ``pause_schedule`` may. A routine's own run may
-        start none (``ROUTINE_SELF_ESCALATION_TOOLS``), and this is how one
-        whose work is done ends itself instead of asking its owner to."""
+    def answers_to(self, args: dict[str, Any] | None) -> tuple[frozenset[str], ...]:
+        """A routine's own run may start none (``ROUTINE_SELF_ESCALATION_TOOLS``).
+        Switching one off is how a run whose work is done ends itself."""
+        own = super().answers_to(args)
         if args is None or _only_switches_off(args):
-            return (self.name, "pause_schedule")
-        return (self.name,)
+            return (*own, SWITCHES_ROUTINES_OFF)
+        return own
 
     def activity_event(
         self,

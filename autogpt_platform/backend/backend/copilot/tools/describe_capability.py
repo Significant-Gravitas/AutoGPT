@@ -17,7 +17,7 @@ from backend.copilot.model import ChatSession
 from backend.copilot.permissions import BLOCK_GATE, MCP_GATE
 
 from .base import BaseTool
-from .capability_gates import gate_denied, gate_denied_error
+from .capability_gates import call_denied, gate_denied, gate_denied_error
 from .mcp_discovery import MCPToolLookup
 from .models import (
     BlockDetailsResponse,
@@ -263,7 +263,7 @@ def _describe_tool(
     tool = configured_tool(name)
     if tool is None:
         return ErrorResponse(message=UNKNOWN_ID_HINT, session_id=session_id)
-    if gate_denied(*tool.answers_to(None)):
+    if call_denied(tool.answers_to(None)):
         return gate_denied_error(name, session_id, describing=True)
     parameters = tool.model_parameters
     parameters = parameters if expand else collapse_large_enums(parameters)
