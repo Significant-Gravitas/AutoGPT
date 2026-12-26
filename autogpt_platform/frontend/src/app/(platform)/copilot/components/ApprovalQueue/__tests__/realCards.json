@@ -1678,7 +1678,7 @@
           "irreversible": false,
           "block_id": null
         },
-        "reason": "You didn't ask for this, and it changes something of yours, so Otto is asking first.",
+        "reason": "You didn't ask for this, so Otto is asking first.",
         "reason_kind": "check",
         "decided_by": "llm",
         "judge": "tuned",

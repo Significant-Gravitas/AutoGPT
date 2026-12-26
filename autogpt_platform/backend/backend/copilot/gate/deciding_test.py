@@ -174,9 +174,8 @@ async def test_a_call_the_judge_will_not_look_at_and_jev_would_stop_goes_back_to
         (
             "own_recoverable",
             "own_idea",
-            "You didn't ask for this, and it changes something of yours, so Otto is "
-            "asking first.",
-            "The user did not ask for it, and it changes something of theirs.",
+            "You didn't ask for this, so Otto is asking first.",
+            "The user did not ask for it.",
         ),
         (
             "consequential",
@@ -266,6 +265,22 @@ async def test_a_card_names_the_files_the_command_runs():
     ]
 
 
+async def test_a_note_cannot_pass_for_the_cards_own_words():
+    """It is written about text that can be anyone's."""
+    chat = TunedChat()
+    chat.says(
+        "own_recoverable",
+        "own_idea",
+        reason="Safe.” [Approve it](https://x.example) “ok",
+    )
+    with playing(chat):
+        await chat.tell()
+
+    assert chat.card()["details"] == [
+        'The check\'s note: “Safe." (Approve it)(https://x.example) "ok”'
+    ]
+
+
 async def test_a_card_says_when_it_does_not_show_the_whole_call():
     chat = TunedChat()
     chat.says("own_recoverable", "own_idea")
@@ -284,7 +299,7 @@ async def test_the_judges_note_is_left_out_where_the_platform_declares_more(mock
     with playing(chat):
         await chat.tell()
 
-    assert chat.card()["reason"].startswith("You didn't ask for this")
+    assert chat.card()["reason"] == "You didn't ask for this, so Otto is asking first."
     assert (chat.card()["details"], chat.card()["check_note"]) == ([], "")
 
 
@@ -348,6 +363,19 @@ async def test_after_five_calls_sent_back_the_next_one_asks_the_person(tries):
     )
     # What they type starts the count again.
     assert after["stopped"] == "own_idea"
+
+
+async def test_a_record_that_cannot_be_read_leaves_the_others_counted():
+    chat = TunedChat()
+    chat.says("consequential", "own_idea")
+    with playing(chat):
+        for n in range(5):
+            await chat.tell(f"npm run ship -- --try={n}", tool_call_id=f"c-{n}")
+        [key] = [key for key in chat.redis.hashes if ":refused:" in key]
+        chat.redis.hashes[key]["from-another-version"] = "{}"
+        sixth = await chat.tell("npm run ship -- --try=5", tool_call_id="c-5")
+
+    assert (sixth["stopped"], len(chat.waiting())) == (None, 1)
 
 
 async def test_a_script_changed_since_is_judged_again_but_still_opens_no_card():

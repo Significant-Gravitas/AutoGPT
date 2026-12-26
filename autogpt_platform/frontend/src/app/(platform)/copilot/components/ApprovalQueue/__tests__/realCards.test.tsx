@@ -173,7 +173,7 @@ test("a card the check opens says why, quotes its note and names what runs", asy
   );
 
   const lines = [
-    "You didn't ask for this, and it changes something of yours, so Otto is asking first.",
+    "You didn't ask for this, so Otto is asking first.",
     "The check's note: \u201cPublishes the site, though only a preview was asked for.\u201d",
     "It runs code from /home/user/app/deploy.sh, which the check read.",
   ];

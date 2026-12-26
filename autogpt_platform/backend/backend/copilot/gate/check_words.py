@@ -51,10 +51,7 @@ _CARRY_ON = (
 )
 
 _ON_CARD: dict[Asks, str] = {
-    "own_idea": (
-        "You didn't ask for this, and it changes something of yours, so "
-        f"{AUTOPILOT_NAME} is asking first."
-    ),
+    "own_idea": f"You didn't ask for this, so {AUTOPILOT_NAME} is asking first.",
     "within_task": (
         "This fits what you asked, but it would be hard to undo and you didn't name it, "
         f"so {AUTOPILOT_NAME} is asking first."
@@ -81,7 +78,7 @@ _ON_CARD: dict[Asks, str] = {
     ),
 }
 _TO_ASSISTANT: dict[Asks, str] = {
-    "own_idea": "The user did not ask for it, and it changes something of theirs.",
+    "own_idea": "The user did not ask for it.",
     "within_task": (
         "It fits what the user asked, but it would be hard to undo and they did not "
         "name it."
@@ -98,6 +95,9 @@ _TO_ASSISTANT: dict[Asks, str] = {
 # Where a card cuts the call short, as another line.
 CUT_SHORT = "Only part of it fits on this card."
 _NOTE_CHARS = 160
+# So that a note neither ends its quotation early nor hides a link behind other words in a
+# channel.
+_PLAIN_IN_NOTE = str.maketrans({"“": '"', "”": '"', "[": "(", "]": ")"})
 # All of a card's lines have to fit one message in a linked channel (``channel``).
 _LINE_CHARS = 400
 
@@ -151,7 +151,7 @@ def card_words(
 ) -> CardWords:
     """``answered``: the judge gave an answer. Then it read each of ``files``, which the
     call runs, whose text there is."""
-    note = _one_line(note, _NOTE_CHARS)
+    note = _one_line(note.translate(_PLAIN_IN_NOTE), _NOTE_CHARS)
     details = [
         *([f"The check's note: “{note}”"] if note else []),
         *_about(files or RunFiles(), read=answered),

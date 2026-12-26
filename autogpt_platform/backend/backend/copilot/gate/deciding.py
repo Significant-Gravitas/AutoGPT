@@ -171,6 +171,7 @@ async def _in_time(call: ArmCall, deadline_s: float) -> Judged:
         logger.warning(f"The tuned judge gave no answer within {deadline_s} s")
         answer = Judged(verdict=ArmVerdict(verdict="error", reason_code="timeout"))
     except Exception:
+        # A fault of ours, which says nothing of how long an answer takes (``_pace``).
         logger.warning(f"The tuned judge failed on {call.tool_name}", exc_info=True)
         return Judged(verdict=ArmVerdict(verdict="error", reason_code="judge_failed"))
     _pace.note(answer.verdict, deadline_s)

@@ -22,6 +22,7 @@ from backend.util.posthog_events import PostHogEvent
 _GATE = "backend.copilot.gate"
 _STAGES = f"{_GATE}.arms.stages"
 SHIP = "npm run ship"
+LONG_S = 120.0
 
 
 class Clock:
@@ -57,6 +58,8 @@ class TunedChat(Chat):
         return super().stand_ins() | {
             f"{_GATE}.deciding.get_flag_variant": self.flag,
             f"{_GATE}.deciding._pace": deciding._Pace(self.clock_of_waits),
+            # Far longer than a stalled runner takes: only a test of the wait shortens it.
+            f"{_GATE}.deciding.DEADLINE_S": LONG_S,
             f"{_GATE}.refused.get_redis_async": AsyncMock(return_value=self.redis),
             f"{_GATE}.decision_events.posthog_client.capture": self.capture,
             f"{_STAGES}.call_jev": self.jev_says,

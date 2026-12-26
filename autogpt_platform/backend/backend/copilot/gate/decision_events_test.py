@@ -21,7 +21,7 @@ from backend.copilot.gate import channel, chat_rules, check_action, held
 from backend.copilot.gate.action_shadow import RUBRIC_VERSION
 from backend.copilot.gate.arms.tuned import ROUTE_VERSION
 from backend.copilot.gate.arms.verdict import ArmVerdict
-from backend.copilot.gate.deciding_harness_test import SHIP, TunedChat
+from backend.copilot.gate.deciding_harness_test import LONG_S, SHIP, TunedChat
 from backend.copilot.gate.decision_events import record_answer
 from backend.copilot.gate.declined_harness_test import WHY, playing
 from backend.copilot.gate.executed_files import RunFiles
@@ -67,7 +67,7 @@ async def test_a_call_the_tuned_judge_decides_is_recorded_with_its_whole_verdict
         "session-1",
         "auto",
     )
-    assert _said(event, "effect", "deadline_s", "stopped") == ("shell", 10.0, None)
+    assert _said(event, "effect", "deadline_s", "stopped") == ("shell", LONG_S, None)
     assert _said(event, "refused_before", "after_reply") == (0, False)
     assert set(ArmVerdict.model_fields) <= set(event)
     assert ROUTE_VERSION == 2

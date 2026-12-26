@@ -608,7 +608,7 @@ function refused(output: Record<string, unknown>): MessagePart {
 test.each([
   ["against_word", "it goes against what you asked for"],
   ["own_idea", "you didn't ask for it and it would be hard to undo"],
-  ["check_refused", "you'll be asked to approve it"],
+  ["check_refused", "wouldn't pass this. Nothing ran. If you do want it"],
   ["refused_again", "had already stopped this. Nothing ran. If you do want it"],
   ["a code from a newer server", "The automatic check stopped this, so"],
   ["__proto__", "The automatic check stopped this, so"],
