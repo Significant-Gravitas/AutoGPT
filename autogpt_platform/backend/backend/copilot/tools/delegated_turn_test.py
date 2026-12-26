@@ -10,6 +10,11 @@ from backend.copilot.background_task import (
 from backend.copilot.gate.held import _WAKE_KEY, HeldCall, _result_row
 from backend.copilot.markers import append_error_marker
 from backend.copilot.model import ChatMessage, ChatSession
+from backend.copilot.pending_messages import (
+    PendingMessage,
+    PendingReport,
+    report_block,
+)
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
 from backend.copilot.tree import HELD_IN_TREES_KEY, TREE_KEY, root_envelope
 from backend.copilot.turn_queue import _refusal
@@ -83,6 +88,18 @@ def _launched(task_id: str) -> str:
     ).model_dump_json()
 
 
+def _sent_to(chat_id: str) -> str:
+    """What ``delegate_to_expert`` gives back while the expert works on."""
+    return SubSessionStatusResponse(
+        message="Ada is still running.", status="running", sub_session_id=chat_id
+    ).model_dump_json()
+
+
+def _delegating(chat_id: str) -> list[ChatMessage]:
+    call, result = _starting("", "delegate_to_expert")
+    return [call, result.model_copy(update={"content": _sent_to(chat_id)})]
+
+
 def _late(
     review_id: str,
     tree: str | None = _T,
@@ -118,6 +135,15 @@ def _notice(task_id: str) -> ChatMessage:
     """What is left for a subtask that gets no follow-up."""
     metadata = {BACKGROUND_NOTICE_KEY: task_id}
     return ChatMessage(role="assistant", content="It couldn't run", metadata=metadata)
+
+
+def _report(chat_id: str = "child") -> ChatMessage:
+    """What the end of a turn in another chat leaves in the one that asked for it."""
+    report = PendingReport(
+        from_session_id=chat_id, from_name="Ada", title="Ada finished"
+    )
+    pending = PendingMessage(content=report_block("Ada finished."), report=report)
+    return _user(pending.content, pending.row_metadata())
 
 
 _ASKED = _user("a", {**_TASK, TREE_KEY: _T})
@@ -231,10 +257,46 @@ _PRIVATE = _said("private")
             ],
             id="its background work could not come back",
         ),
+        pytest.param(
+            [
+                _ASKED,
+                *_delegating("child"),
+                _calling(),
+                _report("child"),
+                _said("c"),
+            ],
+            id="a chat it handed work to reported back",
+        ),
+        pytest.param(
+            [
+                _ASKED,
+                _held("r1"),
+                _WAITING,
+                _woken(_T),
+                _late("r1", output=_sent_to("child"), tool="delegate_to_expert"),
+                _report("child"),
+                _said("c"),
+            ],
+            id="one it was allowed to hand work to did",
+        ),
     ],
 )
 def test_the_whole_thread_is_the_tasks(rows):
     assert delegated_turn(_loaded_from(0, rows), "delegator") is None
+
+
+@pytest.mark.parametrize("sender", ["child", "else"])
+def test_a_report_that_waited_does_not_cut_the_next_task(sender):
+    """The turn of a task saves what waited for the chat right after the task."""
+    first = [_ASKED, *_delegating("child"), _said("Asked Ada")]
+    second = [_user("a2", {**_TASK, TREE_KEY: _M}), _report(sender), _said("b2")]
+
+    turn = delegated_turn(_loaded_from(0, [*first, *second]), "delegator")
+
+    assert turn is None or turn.went_on is None
+    assert turn is None or [row.content for row in turn.messages] == [
+        row.content for row in second
+    ]
 
 
 # Rows from before the task: a card and background work of the user's.
@@ -285,6 +347,11 @@ _BEFORE = [_user("mine"), _held("r0"), *_starting("t0"), _WAITING]
     "own, ended",
     [
         pytest.param([_ASKED, _said("b")], True, id="answered"),
+        pytest.param(
+            [_ASKED, *_delegating("child"), _said("b"), _report("child")],
+            True,
+            id="answered before a chat it handed work to reported back",
+        ),
         pytest.param(
             [_ASKED, _held("r1"), _WAITING, _woken(_T), _late("r1"), _said("b")],
             True,

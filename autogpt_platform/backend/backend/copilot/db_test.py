@@ -20,6 +20,7 @@ from backend.copilot.db import (
     chat_message_has_assistant_reply,
     get_chat_messages_paginated,
     get_chat_session_sources,
+    get_latest_user_message_in_session,
     get_user_chat_sessions,
     set_turn_duration,
     update_chat_message_tool_calls,
@@ -718,6 +719,30 @@ async def test_a_message_batch_that_fails_writes_no_session_fields(
         )
 
     assert await _saved_fields(session.session_id) == before
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_latest_user_message_is_one_the_user_wrote(
+    setup_test_user, test_user_id
+):
+    """A report another chat left is a user-role row the user never typed."""
+    session = await _session_with_one_message(test_user_id)
+    await add_chat_messages_batch(
+        session_id=session.session_id,
+        messages=[
+            {"role": "assistant", "content": "On it."},
+            {
+                "role": "user",
+                "content": "Bit finished.",
+                "metadata": {"report": {"from_session_id": "b", "from_name": "Bit"}},
+            },
+        ],
+        start_sequence=1,
+    )
+
+    latest = await get_latest_user_message_in_session(session.session_id)
+
+    assert latest is not None and latest.content == "first"
 
 
 # ---------- update_message_content_by_sequence ----------

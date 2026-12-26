@@ -180,6 +180,21 @@ describe("getAnsweredQuestions", () => {
     expect(answers.get("answered")?.get("region")).toBe("Europe");
   });
 
+  it("finds the answers behind a report another chat left first", () => {
+    const report: Message = {
+      ...reply("Bit finished: the PR is open.", "r1"),
+      metadata: { report: { from_name: "Bit", title: "Bit finished" } },
+    };
+
+    const answers = getAnsweredQuestions([
+      assistant([ask("call-1", [region])]),
+      report,
+      reply(buildAnswersMessage([region], { region: "Europe" })),
+    ]);
+
+    expect(answers.get("call-1")?.get("region")).toBe("Europe");
+  });
+
   it("ignores unanswered calls, unrelated tools and unstructured replies", () => {
     expect(getAnsweredQuestions([]).size).toBe(0);
     expect(

@@ -372,7 +372,7 @@ async def open_review_row(
 
 
 def turn_of(session: ChatSession) -> int:
-    return sum(1 for m in session.messages if m.role == "user")
+    return sum(1 for m in session.messages if m.is_typed_by_user())
 
 
 def payload_headline(payload: dict[str, Any]) -> str:

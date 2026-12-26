@@ -36,6 +36,7 @@ from backend.copilot.executor.utils import (
 )
 from backend.copilot.limit_tracking import BlockedSurface, track_turn_cap
 from backend.copilot.llm_attribution import is_turn_impersonated
+from backend.copilot.markers import closing_text, this_turn
 from backend.copilot.model import (
     CHAT_STATUS_QUEUED,
     _get_session_lock,
@@ -47,8 +48,10 @@ from backend.copilot.pending_message_helpers import (
 )
 from backend.copilot.pending_messages import PENDING_BUFFER_FULL_REFUSAL
 from backend.copilot.response_model import StreamError, StreamFinish
+from backend.copilot.result_waiters import awaiting_result
 from backend.copilot.tree import SpawnRequest, TreeRefusal
-from backend.copilot.turn_pause import TurnPause
+from backend.copilot.turn_ending import has_no_answer, how_it_ended
+from backend.copilot.turn_pause import TurnPause, pause_of
 from backend.copilot.turn_queue import queued_turn_refusal
 from backend.data.db_accessors import chat_db, credit_db
 from backend.data.redis_helpers import RedisListCapacityExceeded
@@ -135,64 +138,105 @@ async def wait_for_session_result(
     result). Cleans up the subscriber listener on every exit path so
     long-running polls don't leak listeners (sentry r3105348640).
     """
-    queue = await stream_registry.subscribe_to_session(
-        session_id=session_id,
-        user_id=user_id,
-        include_suppressed_errors=True,
-    )
-    result = SessionResult()
-    if queue is None:
-        # Session meta not in Redis yet, or the caller doesn't own it.
-        # ``subscribe_to_session`` already retried with backoff before
-        # returning None.
-        return "running", result
-
-    acc = EventAccumulator()
-    outcome: SessionOutcome = "running"
-    try:
-        loop = asyncio.get_event_loop()
-        deadline = loop.time() + max(timeout, 0)
-        while True:
-            remaining = deadline - loop.time()
-            if remaining <= 0:
-                break
-            _, event = await asyncio.wait_for(queue.get(), timeout=remaining)
-            process_event(event, acc)
-            if isinstance(event, StreamFinish):
-                outcome = "completed"
-                break
-            if isinstance(event, StreamError):
-                outcome = "failed"
-                break
-    except asyncio.TimeoutError:
-        pass
-    finally:
-        await stream_registry.unsubscribe_from_session(
+    # Before subscribing, so a turn ending in between still sees the waiter.
+    async with awaiting_result(session_id, timeout):
+        queue = await stream_registry.subscribe_to_session(
             session_id=session_id,
-            subscriber_queue=queue,
+            user_id=user_id,
+            include_suppressed_errors=True,
         )
+        result = SessionResult()
+        if queue is None:
+            # Session meta not in Redis yet, or the caller doesn't own it.
+            # ``subscribe_to_session`` already retried with backoff before
+            # returning None.
+            return "running", result
 
-    result.response_text = "".join(acc.response_parts)
-    result.tool_calls = list(acc.tool_calls)
-    result.prompt_tokens = acc.prompt_tokens
-    result.completion_tokens = acc.completion_tokens
-    result.total_tokens = acc.total_tokens
-    result.pause = pause = acc.pause
-    if (
-        outcome == "completed"
-        and pause is not None
-        and not pause.started
-        and not result.response_text
-        and not result.tool_calls
-    ):
-        # Only the executor's not-started pause: the turn never ran, and
-        # reported as done the caller would take the empty answer for the
-        # task's result. A turn that ran and then couldn't continue into
-        # queued messages ends with the same pause after its own output,
-        # and did complete.
-        outcome = "refused"
-        result.refusal = _budget_refusal(pause)
-    return outcome, result
+        acc = EventAccumulator()
+        outcome: SessionOutcome = "running"
+        try:
+            loop = asyncio.get_event_loop()
+            deadline = loop.time() + max(timeout, 0)
+            while True:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    break
+                _, event = await asyncio.wait_for(queue.get(), timeout=remaining)
+                process_event(event, acc)
+                if isinstance(event, StreamFinish):
+                    outcome = "completed"
+                    break
+                if isinstance(event, StreamError):
+                    outcome = "failed"
+                    break
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            await stream_registry.unsubscribe_from_session(
+                session_id=session_id,
+                subscriber_queue=queue,
+            )
+        settled_by_status = False
+        if outcome == "running":
+            outcome, settled_by_status = await _outcome_at_deadline(
+                session_id, queue, acc
+            )
+
+        result.response_text = "".join(acc.response_parts)
+        result.tool_calls = list(acc.tool_calls)
+        result.prompt_tokens = acc.prompt_tokens
+        result.completion_tokens = acc.completion_tokens
+        result.total_tokens = acc.total_tokens
+        pause = acc.pause
+        if settled_by_status and outcome == "completed" and user_id:
+            # Its last events missed the listener; the stored reply is whole.
+            sub = await get_chat_session(session_id, user_id)
+            turn = this_turn(sub) if sub is not None else []
+            if turn and has_no_answer(how_it_ended(turn[::-1])):
+                outcome, result.response_text = "failed", ""
+            else:
+                result.response_text = closing_text(turn) or result.response_text
+            pause = pause or next(filter(None, map(pause_of, turn)), None)
+        result.pause = pause
+        if (
+            outcome == "completed"
+            and pause is not None
+            and not pause.started
+            and not result.response_text
+            and not result.tool_calls
+        ):
+            # Only the executor's not-started pause: the turn never ran, and
+            # reported as done the caller would take the empty answer for the
+            # task's result. A turn that ran and then couldn't continue into
+            # queued messages ends with the same pause after its own output,
+            # and did complete.
+            outcome = "refused"
+            result.refusal = _budget_refusal(pause)
+        return outcome, result
+
+
+async def _outcome_at_deadline(
+    session_id: str,
+    queue: asyncio.Queue[stream_registry.StreamEntry],
+    acc: EventAccumulator,
+) -> tuple[SessionOutcome, bool]:
+    """A turn ends in the registry before its finish reaches this listener,
+    and the end reports to the delegator only when nobody waits, so a wait
+    that ran out reads what has arrived and the turn's status. The flag says
+    only the status settled it, with the turn's last events unseen."""
+    while not queue.empty():
+        _, event = queue.get_nowait()
+        process_event(event, acc)
+        if isinstance(event, StreamFinish):
+            return "completed", False
+        if isinstance(event, StreamError):
+            return "failed", False
+    status = await stream_registry.get_session_status(session_id)
+    if status == "completed":
+        return "completed", True
+    if status == "failed":
+        return "failed", True
+    return "running", False
 
 
 def _budget_refusal(pause: TurnPause) -> str:

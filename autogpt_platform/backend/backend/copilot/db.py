@@ -2340,15 +2340,20 @@ async def has_message_from_session(session_id: str, from_session_id: str) -> boo
 async def get_latest_user_message_in_session(
     session_id: str,
 ) -> ChatMessage | None:
-    """Return the most recent ``role='user'`` ChatMessage in the given
-    session, or ``None`` if there are none.  Used by the queue dispatcher
+    """Return the most recent ``role='user'`` ChatMessage the user wrote in
+    the given session (a report another chat left is passed over), or
+    ``None`` if there are none.  Used by the queue dispatcher
     to recover the submit-time payload from ``metadata`` when promoting
     a queued session."""
-    row = await PrismaChatMessage.prisma().find_first(
-        where={"sessionId": session_id, "role": "user"},
-        order={"sequence": "desc"},
+    # Raw, since the client's JSON filter can only compare a whole value.
+    rows = await db.query_raw_with_schema(
+        """SELECT * FROM {schema_prefix}"ChatMessage"
+        WHERE "sessionId" = $1 AND role = 'user' AND metadata->'report' IS NULL
+        ORDER BY sequence DESC LIMIT 1""",
+        session_id,
+        model=PrismaChatMessage,
     )
-    return ChatMessage.from_db(row) if row else None
+    return ChatMessage.from_db(rows[0]) if rows else None
 
 
 # On every row ``turn_queue.enqueue_turn`` writes, and on no other assistant's.

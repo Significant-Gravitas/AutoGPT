@@ -1,4 +1,5 @@
 import type { ToolUIPart, UIDataTypes, UIMessage, UITools } from "ai";
+import { isTypedByUser } from "../../chatReport";
 import {
   type ClarifyingQuestion,
   extractClarifyingQuestions,
@@ -111,7 +112,7 @@ export function getAnsweredQuestions(messages: Message[]): AnsweredQuestions {
   let nextReply: Message | null = null;
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (message.role === "user") {
+    if (isTypedByUser(message)) {
       nextReply = message;
     } else if (message.role === "assistant" && nextReply) {
       for (const [callId, answers] of answersForMessage(message, nextReply)) {

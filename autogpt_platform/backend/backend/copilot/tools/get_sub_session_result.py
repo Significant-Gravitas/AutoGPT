@@ -325,7 +325,7 @@ class GetSubSessionResultTool(BaseTool):
             named is None
             and asked is not None
             and queued
-            and sub.messages[-1].role != "user"
+            and not sub.messages[-1].is_typed_by_user()
         )
         if asked is not None:
             sub, queued = asked.thread_then(sub), False

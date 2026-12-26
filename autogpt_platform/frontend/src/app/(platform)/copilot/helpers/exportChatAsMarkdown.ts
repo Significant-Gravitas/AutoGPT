@@ -1,7 +1,10 @@
+import { getChatReport } from "../chatReport";
+
 interface SessionChatMessage {
   role: string;
   content: string | null;
   tool_calls: unknown[] | null;
+  metadata?: unknown;
 }
 
 interface ToolCall {
@@ -55,7 +58,8 @@ export function exportChatAsMarkdown(
     if (msg.role === "tool") continue;
 
     if (msg.role === "user") {
-      lines.push("## User", "");
+      const report = getChatReport(msg.metadata);
+      lines.push(report ? `## Report from ${report.fromName}` : "## User", "");
       if (msg.content) lines.push(msg.content, "");
     } else if (msg.role === "assistant") {
       lines.push("## Assistant", "");

@@ -123,7 +123,7 @@ def is_card_retry(session: ChatSession, expert_name: str) -> bool:
     in step.
     """
     for message in reversed(session.messages):
-        if message.role == "user":
+        if message.is_typed_by_user():
             pattern = rf"Try handing .+ to {re.escape(expert_name)} again\."
             return re.fullmatch(pattern, (message.content or "").strip()) is not None
     return False

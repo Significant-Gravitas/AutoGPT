@@ -20,7 +20,7 @@ import time
 from collections.abc import AsyncGenerator, Coroutine, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import orjson
 from pydantic import BaseModel, ValidationError
@@ -29,6 +29,7 @@ from redis.exceptions import RedisError, ResponseError
 from backend.api.model import CopilotCompletionPayload
 from backend.copilot import after_turn
 from backend.copilot.active_turns import release_turn_slot
+from backend.copilot.result_waiters import is_result_awaited
 from backend.copilot.stream_terminal import (
     TurnTerminal,
     recover_terminal_error,
@@ -139,6 +140,8 @@ _local_sessions: dict[str, asyncio.Task] = {}
 # Track listener tasks per subscriber queue for cleanup
 # Maps queue id() to (session_id, asyncio.Task) for proper cleanup on unsubscribe
 _listener_sessions: dict[int, tuple[str, asyncio.Task]] = {}
+# Strong references, so a report send nobody awaits is not collected mid-run.
+_report_sends: set[asyncio.Task] = set()
 
 # Timeout for putting chunks into subscriber queues (seconds)
 # If the queue is full and doesn't drain within this time, send an overflow error
@@ -1202,6 +1205,9 @@ async def mark_session_completed(
     if not turn_id:
         turn_id = _parse_session_meta(meta, session_id).turn_id if meta else session_id
 
+    # Read before the swap: a waiter's listener lets go once the status flips.
+    result_awaited = await is_result_awaited(session_id)
+
     # Atomic compare-and-swap: only update if status is "running". A turn's end
     # can wake the next one, so its late safety-net call must not close that.
     terminal_error = error_message if error_message and not skip_error_publish else ""
@@ -1281,6 +1287,17 @@ async def mark_session_completed(
                 session_id,
                 exc,
             )
+
+    # Only the call that ended the turn reports it, so the executor's safety-net
+    # call after a delivered result or a Stop cannot report an error.
+    report = None
+    if user_id and error_message != CANCELLED_MESSAGE and not result_awaited:
+        # Deferred like the gate below: the report reaches back through the tools.
+        from backend.copilot.delegation_report import draft_report
+
+        report = await draft_report(
+            user_id, session_id, turn_id, failed=bool(error_message)
+        )
 
     # A card answered while this turn ran has nobody to start its turn but us,
     # an error included; only the user's own Stop leaves it for their next turn.
@@ -1374,7 +1391,24 @@ async def mark_session_completed(
                     f"for session {session_id}: {e}"
                 )
 
+    # Its judge can take seconds, so the report goes after the chat has its end,
+    # on a task of its own: awaited, it would hold the session's executor slot.
+    if report is not None:
+        from backend.copilot.delegation_report import send_report
+
+        send = asyncio.create_task(send_report(user_id, report))
+        _report_sends.add(send)
+        send.add_done_callback(_report_sends.discard)
+
     return True
+
+
+async def reports_sent() -> None:
+    """Until the reports of the turns this loop ended are sent. A loop that closes
+    after a turn's end has to wait: the report is claimed and won't be sent again."""
+    loop = asyncio.get_running_loop()
+    if sends := [send for send in _report_sends.copy() if send.get_loop() is loop]:
+        await asyncio.wait(sends)
 
 
 async def _trim_to_last_checkpoint(
@@ -1430,6 +1464,13 @@ async def get_session(session_id: str) -> ActiveSession | None:
         return None
 
     return _parse_session_meta(meta, session_id)
+
+
+async def get_session_status(session_id: str) -> str:
+    """The status the session's meta holds now, empty when it has no meta."""
+    redis = await get_redis_async()
+    status = await cast("Any", redis.hget(_get_session_meta_key(session_id), "status"))
+    return status or ""
 
 
 async def get_active_session(

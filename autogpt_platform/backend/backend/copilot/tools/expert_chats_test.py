@@ -23,6 +23,7 @@ import pytest
 
 from backend.copilot.db import PaginatedMessages
 from backend.copilot.model import ChatMessage, ChatSessionInfo, ChatSessionMetadata
+from backend.copilot.pending_messages import PendingReport, report_block
 from backend.copilot.tools import (
     TOOL_GROUPS,
     execute_tool,
@@ -360,6 +361,29 @@ class TestReadRendering:
         result = await _read(db)
         assert isinstance(result, ExpertChatTranscriptResponse)
         assert [m.sequence for m in result.messages] == [2]
+
+    @pytest.mark.asyncio
+    async def test_a_report_reads_as_a_report_from_its_sender_not_the_user(
+        self,
+    ) -> None:
+        report = PendingReport(
+            from_session_id="chat-bit", from_name="Bit", title="Bit finished"
+        )
+        db = _FakeChatDB(
+            messages=[
+                _msg(
+                    1,
+                    "user",
+                    report_block("Bit finished."),
+                    metadata={"report": report.model_dump()},
+                ),
+            ]
+        )
+        result = await _read(db)
+        assert isinstance(result, ExpertChatTranscriptResponse)
+        (row,) = result.messages
+        assert (row.role, row.from_name) == ("report", "Bit")
+        assert row.content == report_block("Bit finished.")
 
     @pytest.mark.asyncio
     async def test_tool_output_is_available_on_request(self) -> None:

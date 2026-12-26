@@ -67,7 +67,7 @@ def stopped_response(
 
 def _written_since_the_last_message(sub: ChatSession) -> str:
     asked_at = max(
-        (index for index, row in enumerate(sub.messages) if row.role == "user"),
+        (index for index, row in enumerate(sub.messages) if row.is_typed_by_user()),
         default=-1,
     )
     return "\n\n".join(

@@ -16,6 +16,7 @@ import type { ToolUIPart } from "ai";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { getAnimationText, getToolCategory } from "../GenericTool/helpers";
+import { isTypedByUser } from "../../chatReport";
 import { useExpertMap } from "../../useExpertMap";
 import { extractToolOutputsFromRaw } from "../../helpers/convertChatSessionToUiMessages";
 import type { ChainRow } from "./helpers";
@@ -217,7 +218,7 @@ function LiveSteps({ rows }: { rows: ChainRow[] }) {
  *  history would replay the previous delegation's final answer here. */
 function collectCurrentTurn(session: SessionDetailResponse) {
   const allMessages = Array.isArray(session.messages) ? session.messages : [];
-  const lastUserIndex = allMessages.findLastIndex((m) => m.role === "user");
+  const lastUserIndex = allMessages.findLastIndex(isTypedByUser);
   const messages =
     lastUserIndex === -1 ? allMessages : allMessages.slice(lastUserIndex + 1);
   const steps: LiveStep[] = [];

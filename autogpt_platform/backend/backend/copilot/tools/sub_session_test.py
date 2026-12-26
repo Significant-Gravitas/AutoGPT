@@ -1284,6 +1284,8 @@ class TestGetSubSessionResult:
                     role="assistant", content="Looking", tool_calls=[{"id": "a"}]
                 ),
                 ChatMessage(role="tool", content="{}", tool_call_id="a"),
+                # Another chat's report starts no turn, so it cuts nothing off.
+                ChatMessage(role="user", content="r", metadata={"report": {}}),
                 ChatMessage(role="assistant", content="Found one so far"),
             ],
         )

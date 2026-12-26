@@ -20,6 +20,7 @@ import { MessageFootersContext } from "../../MessageFootersContext";
 import { ChainMessageParts } from "../ChainMessageParts";
 import { MessageAttachments } from "../MessageAttachments";
 import { MessagePartRenderer } from "../MessagePartRenderer";
+import { ReportRow } from "../ReportRow";
 import { SentFromBadge } from "../SentFromBadge";
 import { UserMessageClamp } from "../UserMessageClamp";
 import { AssistantRowActions } from "./components/AssistantRowActions";
@@ -90,6 +91,8 @@ interface Props {
   onRetry?: () => void;
   /** Whose name a work check on this row carries; set on the last row only. */
   expert?: ExpertIdentity | null;
+  /** Whose chat a report row was sent to. */
+  reportRecipient?: string | null;
   /** Who sent this user message, when it is someone else in a multiplayer
    *  chat. */
   authorLabel?: string | null;
@@ -123,12 +126,15 @@ export const MessageRow = memo(function MessageRow({
   teamId,
   onRetry,
   expert,
+  reportRecipient = null,
   authorLabel,
 }: Props) {
   const {
     runMetadata,
     runPreview,
     notice,
+    report,
+    reportText,
     renderableParts,
     textParts,
     copyText,
@@ -174,6 +180,21 @@ export const MessageRow = memo(function MessageRow({
         <MessageContent className="group-[.is-assistant]:bg-transparent">
           <ScheduledChatNoticeCard notice={notice} sessionID={sessionID} />
         </MessageContent>
+      </Message>
+    );
+  }
+
+  // A report another chat left for Otto is never the user's words, so it
+  // never takes their bubble.
+  if (report) {
+    return (
+      <Message from="assistant" data-message-id={message.id} entrance="rise">
+        <ReportRow
+          report={report}
+          content={reportText}
+          readOnly={readOnly}
+          recipient={reportRecipient}
+        />
       </Message>
     );
   }

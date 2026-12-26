@@ -57,6 +57,7 @@ import {
 } from "./components/PendingUploadMessage";
 import { ThinkingIndicator } from "./components/ThinkingIndicator";
 import { getThinkerHex } from "./thinkerColor";
+import { isTypedByUser } from "../../chatReport";
 import { isSessionOpeningMessage, type SentFrom } from "../../sentFrom";
 import type { PendingUploadSend } from "../../copilotStreamStore";
 import { Clock01Icon } from "@hugeicons/core-free-icons";
@@ -130,6 +131,9 @@ interface Props {
   /** The roster is still loading for an expert-scoped session, so the
    *  header must not yet claim the thread is Otto's. */
   isResolvingExpertIdentity?: boolean;
+  /** Whose chat this is, as a report another chat left in it names its
+   *  reader. Left out where the surface doesn't know, or doesn't know yet. */
+  reportRecipient?: string | null;
   /** Where this thread's opening task came from (session-level delegation
    *  metadata). Shown on the row that opened the thread (DB sequence 0) when
    *  that row carries no provenance of its own. */
@@ -315,6 +319,7 @@ export function ChatMessagesContainer({
   fileUrlBuilder,
   expertIdentity,
   isResolvingExpertIdentity = false,
+  reportRecipient = null,
   sessionSentFrom = null,
   floatingControls,
   variant = "default",
@@ -384,7 +389,7 @@ export function ChatMessagesContainer({
   // While a send is still uploading, the placeholder is the last user row.
   const lastUserMessageID = showPendingSend
     ? PENDING_UPLOAD_MESSAGE_ID
-    : (renderRows.findLast((row) => row.role === "user")?.id ?? null);
+    : (renderRows.findLast(isTypedByUser)?.id ?? null);
   const reviewTargets = extractReviewTargets(messages);
 
   // The backend appends a persisted error marker to ``session.messages`` AND
@@ -568,6 +573,7 @@ export function ChatMessagesContainer({
         teamId={teamId}
         onRetry={isLastAssistant ? onRetry : undefined}
         expert={isLastAssistant ? expertIdentity : undefined}
+        reportRecipient={reportRecipient}
         authorLabel={
           message.role === "user"
             ? getAuthorLabel(turnStat?.authorUserId, authors)

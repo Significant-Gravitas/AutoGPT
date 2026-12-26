@@ -911,9 +911,12 @@ class ExpertChatMessage(BaseModel):
     """One transcript row returned by ``read_expert_chat``."""
 
     sequence: int
+    # "report" for a report another chat left, never "user".
     role: str
     content: str
     created_at: datetime | None = None
+    # Who sent a report row.
+    from_name: str | None = None
 
 
 class ExpertChatTranscriptResponse(ToolResponseBase):

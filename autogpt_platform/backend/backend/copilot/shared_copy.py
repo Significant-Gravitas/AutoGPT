@@ -8,6 +8,7 @@ sharing chooses: all of it, from one of the user messages on, or none.
 Copied user messages lose the context the server put in front of them (the
 creator's profile, memory and working directory): that was written for the
 creator, and in the new chat it would read as if it described whoever asks.
+Reports from the creator's other chats are left out for the same reason.
 """
 
 from collections import Counter
@@ -22,6 +23,7 @@ from backend.copilot import db as chat_db
 from backend.copilot import participants_db
 from backend.copilot.db import MAX_LOADED_CHAT_MESSAGES
 from backend.copilot.model import ChatMessage, ChatSessionInfo
+from backend.copilot.pending_messages import is_report_row
 from backend.copilot.service import strip_injected_context_for_display
 
 History = Literal["all", "from_message", "none"]
@@ -97,7 +99,7 @@ async def _history(
         start = await PrismaChatMessage.prisma().find_first(
             where={"sessionId": session_id, "sequence": from_sequence, "role": "user"}
         )
-        if from_sequence is None or start is None:
+        if from_sequence is None or start is None or _is_report(start):
             raise HistoryChoiceError("Start from one of the messages people sent.")
         where["sequence"] = {"gte": from_sequence}
     rows = await PrismaChatMessage.prisma().find_many(
@@ -107,7 +109,11 @@ async def _history(
         raise HistoryChoiceError(
             "That is too much history to share. Start from a later message."
         )
-    return rows
+    return [row for row in rows if not _is_report(row)]
+
+
+def _is_report(row: PrismaChatMessage) -> bool:
+    return isinstance(row.metadata, dict) and is_report_row(row.metadata)
 
 
 def _copied(message: ChatMessage, creator_id: str) -> dict[str, Any]:

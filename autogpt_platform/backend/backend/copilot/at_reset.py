@@ -316,7 +316,7 @@ async def _picked_up_since(chat: PaginatedMessages, since: datetime | None) -> b
 
 
 def _picks_up(row: ChatMessage) -> bool:
-    return row.role == "user" or row.content in _PICKUP_NOTES
+    return row.is_typed_by_user() or row.content in _PICKUP_NOTES
 
 
 def _written_after(row: ChatMessage, since: datetime) -> bool:

@@ -160,7 +160,7 @@ def extract_turn_signals(
         ):
             refs.append(EvidenceRef(kind="assistant", ref=ref, label="assistant reply"))
             continue
-        if message.role != "user":
+        if not message.is_typed_by_user():
             continue
         text = message.content or ""
         refs.append(EvidenceRef(kind="user", ref=ref, label="user message"))

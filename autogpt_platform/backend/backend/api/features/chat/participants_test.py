@@ -18,6 +18,7 @@ from backend.api.features.chat import routes as chat_routes
 from backend.api.features.orgs.db import create_org
 from backend.copilot import db as chat_db
 from backend.copilot.model import ChatMessage, append_and_save_message
+from backend.copilot.pending_messages import report_block
 from backend.data.db import prisma
 from backend.util.exceptions import NotFoundError
 
@@ -221,6 +222,12 @@ async def test_sharing_a_copy_starts_a_new_chat_with_the_chosen_history(chat: Ch
         ),
         ChatMessage(role="assistant", content="first answer"),
         ChatMessage(role="user", content="second question"),
+        # Left by another chat of Alice's, which Bob can't open.
+        ChatMessage(
+            role="user",
+            content=report_block("Bit finished: Alice's private work."),
+            metadata={"report": {"from_session_id": "s", "from_name": "Bit"}},
+        ),
     ):
         await append_and_save_message(chat.session_id, message)
     copies = f"/sessions/{chat.session_id}/shared-copies"
@@ -229,14 +236,16 @@ async def test_sharing_a_copy_starts_a_new_chat_with_the_chosen_history(chat: Ch
         "GET", f"{copies}/preview?history=from_message&from_sequence=2", chat.alice
     )
     assert preview.json() == {"message_count": 1, "tools_used": {}}
-    assert (
+    not_what_people_sent = [
         await _call(
             "POST",
             copies,
             chat.alice,
-            {"user_ids": [chat.bob], "history": "from_message", "from_sequence": 1},
+            {"user_ids": [chat.bob], "history": "from_message", "from_sequence": start},
         )
-    ).status_code == 422
+        for start in (1, 3)
+    ]
+    assert [answer.status_code for answer in not_what_people_sent] == [422, 422]
 
     shared = await _call(
         "POST", copies, chat.alice, {"user_ids": [chat.bob], "history": "all"}

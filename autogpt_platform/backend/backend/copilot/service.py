@@ -23,6 +23,7 @@ from pydantic import BaseModel
 
 from backend.copilot.chat_platform_header import strip_chat_platform_header
 from backend.copilot.onboarding_interview import INTERVIEW_STATE_TAG
+from backend.copilot.pending_messages import REPORT_TAG
 from backend.copilot.prompting import VOICE_TURN_TAG
 from backend.copilot.sandbox_status import SANDBOX_STATUS_TAG
 from backend.data.acting_for import acting_for, closing_out
@@ -367,6 +368,7 @@ SERVER_INJECTED_BLOCK_TAGS: tuple[str, ...] = (
     VOICE_TURN_TAG,
     SANDBOX_STATUS_TAG,
     INTERVIEW_STATE_TAG,
+    REPORT_TAG,
     *_EXPERT_BLOCK_TAGS,
 )
 
@@ -994,7 +996,7 @@ async def persist_current_user_message(
     # Scan in reverse so we target the current turn's user message, not
     # an older one that may exist when pending messages have been drained.
     for session_msg in reversed(session_messages):
-        if session_msg.role == "user":
+        if session_msg.is_typed_by_user():
             # Only touch the DB / in-memory state when the content actually
             # needs to change — avoids an unnecessary write on the common
             # "no attacker tag, no understanding" path.

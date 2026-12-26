@@ -31,7 +31,11 @@ from pydantic import BaseModel, ConfigDict
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.constants import AUTOPILOT_NAME, COPILOT_NODE_PREFIX
 from backend.copilot.context import get_current_envelope
-from backend.copilot.model import ONBOARDING_INTERVIEW_KIND, ChatSession
+from backend.copilot.model import (
+    ONBOARDING_INTERVIEW_KIND,
+    ChatSession,
+    ChatSessionInfo,
+)
 from backend.copilot.tool_image import parse_held_image
 from backend.copilot.tools.models import ApprovalRequiredResponse, ResponseType
 from backend.copilot.trial_cost_context import capture_cost_context
@@ -333,7 +337,7 @@ async def screen_read(
         return _stub(tool_name, source, _UNRECORDABLE, session)
 
 
-async def screen_mode(user_id: str | None, session: ChatSession) -> ScreenMode:
+async def screen_mode(user_id: str | None, session: ChatSessionInfo) -> ScreenMode:
     """``copilot-read-screen``: true or "enforce" holds a flagged read, "shadow"
     judges and records without holding, anything else is off. It runs only
     where a signed-in user can answer the card, as the action gate does."""

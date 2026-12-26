@@ -42,7 +42,7 @@ async def reconcile_pending_rows(
             id=message.id,
             role="user",
             content=content_of(message),
-            metadata=message.metadata or None,
+            metadata=message.row_metadata(),
         )
         for message in unique.values()
     ]

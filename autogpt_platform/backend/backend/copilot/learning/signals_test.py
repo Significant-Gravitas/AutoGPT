@@ -14,6 +14,7 @@ import time
 import pytest
 
 from backend.copilot.model import ChatMessage
+from backend.copilot.pending_messages import PendingReport, report_block
 
 from .contract import VERIFYING_SIGNAL_KINDS
 from .signals import extract_turn_signals, is_learn_request, user_signals
@@ -120,6 +121,22 @@ def test_only_typed_checkable_tool_outcomes_become_signals() -> None:
         "msg:7": "tool_error",
         "msg:8": "tool_error",
     }
+
+
+def test_a_report_from_another_chat_is_not_the_user_confirming() -> None:
+    report = PendingReport(
+        from_session_id="chat-b", from_name="Bit", title="Bit finished"
+    )
+    message = ChatMessage(
+        role="user",
+        content=report_block("Bit finished: Done. That worked, the import succeeded."),
+        metadata={"report": report.model_dump()},
+    )
+
+    refs, signals = extract_turn_signals([message])
+
+    assert refs == []
+    assert signals == []
 
 
 def test_question_only_and_plan_only_turns_yield_no_verifying_signal() -> None:

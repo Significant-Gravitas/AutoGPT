@@ -4,6 +4,7 @@ import json
 
 from backend.copilot.hidden_rows import visible_to_model
 from backend.copilot.model import ChatMessage
+from backend.copilot.pending_messages import is_report_row
 from backend.data.skill_learning import MAX_OUTCOME_SIGNALS
 
 from .contract import (
@@ -99,7 +100,10 @@ def _bounded_spans(
         full_texts[ref] = text
         spans.append(
             EvidenceSpan(
-                ref=ref, role=message.role, text=body, outcome=outcomes.get(ref)
+                ref=ref,
+                role="report" if is_report_row(message.metadata) else message.role,
+                text=body,
+                outcome=outcomes.get(ref),
             )
         )
     return _restore_clipped(spans, full_texts, clipped, max_chars - used)

@@ -311,6 +311,35 @@ describe("getSendSuppressionReason", () => {
     },
   );
 
+  // A report another chat left is a user-role row the user never typed.
+  it.each([
+    ["streaming", "duplicate"],
+    ["ready", null],
+  ] as const)(
+    "judges a resend by the user's own message when a report is newest (%s)",
+    (status, reason) => {
+      const report: UIMessage = {
+        id: "report-1",
+        role: "user",
+        parts: [{ type: "text", text: "Bit finished." }],
+        metadata: { report: { from_name: "Bit", title: "Bit finished" } },
+      };
+      expect(
+        getSendSuppressionReason({
+          text: "hello",
+          isReconnectScheduled: false,
+          lastSubmittedText: "hello",
+          messages: [
+            makeMsg("user", "hello"),
+            makeMsg("assistant", "On it."),
+            report,
+          ],
+          status,
+        }),
+      ).toBe(reason);
+    },
+  );
+
   it("allows resending after an SDK error without a persisted marker", () => {
     expect(
       getSendSuppressionReason({

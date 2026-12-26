@@ -1809,6 +1809,67 @@ describe("ChatMessagesContainer — mid-turn follow-up", () => {
 });
 
 describe("ChatMessagesContainer — held call rows", () => {
+  it.each([
+    [
+      "Otto's chat",
+      { reportRecipient: "Otto" },
+      "Report to Otto",
+      "What Otto received:",
+    ],
+    [
+      "an Expert's chat",
+      { reportRecipient: "Bit" },
+      "Report to Bit",
+      "What Bit received:",
+    ],
+    [
+      "a chat that doesn't say whose it is",
+      {},
+      "Report",
+      "What this chat received:",
+    ],
+  ])(
+    "shows a report in %s as its own row that opens to what it received",
+    async (_chat, chatProps, trigger, label) => {
+      const received =
+        "<report_from_another_chat>\nAnother chat sent this report.\n\nBit finished: the PR is open.\n</report_from_another_chat>";
+      const messages: Message[] = [
+        {
+          id: "sess-123-seq-7",
+          role: "user" as const,
+          parts: [{ type: "text" as const, text: received }],
+          metadata: {
+            report: {
+              from_session_id: "11111111-1111-4111-8111-111111111111",
+              from_name: "Bit",
+              title: "Bit finished",
+              held: false,
+            },
+          },
+        },
+      ];
+
+      render(
+        <ChatMessagesContainer
+          {...baseProps}
+          {...chatProps}
+          messages={messages}
+        />,
+      );
+
+      const row = screen.getByTestId("report-row");
+      expect(screen.queryByTestId("message-user")).toBeNull();
+      expect(screen.getByText("Bit finished")).toBeDefined();
+      expect(screen.getByText(trigger, { exact: true })).toBeDefined();
+      expect(screen.queryByText(/the PR is open/)).toBeNull();
+      fireEvent.click(row.querySelector("button") as HTMLButtonElement);
+      expect((await screen.findByText(/the PR is open/)).textContent).toBe(
+        received,
+      );
+      expect(screen.getByText(label, { exact: true })).toBeDefined();
+    },
+  );
+
   it("never shows the server's wake row or a late result as the user's words", () => {
     const messages: Message[] = [
       {

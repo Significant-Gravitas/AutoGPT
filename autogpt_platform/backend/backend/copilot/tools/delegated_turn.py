@@ -21,6 +21,7 @@ from backend.copilot.gate.held import (
     late_output,
 )
 from backend.copilot.model import CHAT_STATUS_IDLE, ChatMessage, ChatSession
+from backend.copilot.pending_messages import is_report_row
 from backend.copilot.tree import HELD_IN_TREES_KEY, TREE_KEY
 from backend.copilot.turn_ending import has_no_answer, how_it_ended, last_said
 from backend.copilot.turn_queue import is_refusal_note
@@ -124,6 +125,9 @@ class _Task(BaseModel):
         if row.role == "tool":
             launches = row.tool_call_id in self.launches
             self._note_opened(row.content or "", launches=launches)
+            return True
+        if is_report_row(metadata):
+            # It starts no turn: the turn that takes it up saves it after its own row.
             return True
         if is_refusal_note(row):
             # The gate can't name the tree of a card whose envelope was lost.

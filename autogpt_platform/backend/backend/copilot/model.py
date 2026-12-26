@@ -36,6 +36,7 @@ from prisma.models import ChatSession as PrismaChatSession
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from backend.api.features.orgs.rollout import team_expert_chats_enabled
+from backend.copilot.pending_messages import is_report_row
 from backend.data import ownership
 from backend.data.db_accessors import (
     LiveResourceAccessRevoked,
@@ -561,6 +562,10 @@ class ChatMessage(BaseModel):
     # Who wrote this user message in a multiplayer chat. None means the
     # chat's creator, and it is always None on Otto's and tool rows.
     author_user_id: str | None = None
+
+    def is_typed_by_user(self) -> bool:
+        """A user-role row the user wrote, not a report another chat left."""
+        return self.role == "user" and not is_report_row(self.metadata)
 
     @staticmethod
     def from_db(prisma_message: PrismaChatMessage) -> "ChatMessage":

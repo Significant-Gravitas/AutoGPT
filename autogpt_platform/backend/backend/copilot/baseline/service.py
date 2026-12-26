@@ -126,6 +126,7 @@ from backend.copilot.pending_message_recovery import (
 from backend.copilot.pending_messages import (
     PendingMessage,
     drain_pending_messages,
+    drain_pending_reports,
     format_pending_as_user_message,
     pending_message_text,
 )
@@ -2680,13 +2681,16 @@ async def stream_chat_completion_baseline(
                     user_message_for_transcript,
                     request_arrival_at=request_arrival_at,
                 )
+                # Memory and skill learning take ``message`` as the user's own
+                # words, which a report from another chat is not.
+                users_words = [pm for pm in drained_at_start_pending if not pm.report]
                 message = combine_pending_with_current(
-                    drained_at_start_pending,
+                    users_words,
                     message,
                     request_arrival_at=request_arrival_at,
                 )
                 turn_text = combine_pending_with_current(
-                    drained_at_start_pending,
+                    users_words,
                     turn_text,
                     request_arrival_at=request_arrival_at,
                 )
@@ -3179,7 +3183,8 @@ async def stream_chat_completion_baseline(
 
     async def _drain_pending_mid_loop() -> list[PendingMessage]:
         try:
-            return await drain_pending_messages(session_id)
+            pending = await drain_pending_messages(session_id)
+            return pending + await drain_pending_reports(session_id)
         except Exception:
             logger.warning(
                 "[Baseline] mid-loop drain_pending_messages failed for session %s",

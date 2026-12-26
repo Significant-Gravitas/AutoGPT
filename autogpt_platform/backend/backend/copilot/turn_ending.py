@@ -12,6 +12,7 @@ from typing import Literal
 from backend.copilot.hidden_rows import is_hidden_from_model
 from backend.copilot.markers import is_failure_marker, is_stopped_marker
 from backend.copilot.model import ChatMessage
+from backend.copilot.pending_messages import is_report_row
 from backend.copilot.turn_queue import is_refusal_note
 
 _BROKE_OFF_KEY = "broke_off"
@@ -41,8 +42,8 @@ def has_no_answer(ending: TurnEnding) -> bool:
 
 
 def last_said(rows: list[ChatMessage]) -> ChatMessage:
-    """The last of *rows* that says or does something. What a model thought and what
-    the platform tells the user are rows for the page only, and can come after it."""
+    """The last of *rows* that says or does something. What a model thought, what the
+    platform tells the user and another chat's report can come after it."""
     return next(reversed(_said(rows)), rows[-1])
 
 
@@ -65,6 +66,7 @@ def _said(rows: list[ChatMessage]) -> list[ChatMessage]:
         for row in rows
         if row.role != "reasoning"
         and not is_hidden_from_model(row.metadata)
+        and not is_report_row(row.metadata)
         and (row.content or row.tool_calls)
     ]
 

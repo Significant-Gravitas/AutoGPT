@@ -8,9 +8,11 @@ from contextlib import asynccontextmanager
 from backend.copilot.pending_messages import (
     _NOTIFY_PAYLOAD,
     _PENDING_TTL_SECONDS,
+    REPORT_TTL_SECONDS,
     PendingMessage,
     _buffer_key,
     _notify_channel,
+    _reports_key,
     finish_despite_cancellation,
 )
 from backend.data.redis_client import get_redis_async
@@ -41,10 +43,22 @@ async def recover_pending_on_failure(
 async def restore_pending_messages(
     session_id: str, messages: list[PendingMessage]
 ) -> None:
-    """Put accepted messages ahead of newer arrivals without evicting either."""
+    """Put accepted messages ahead of newer arrivals without evicting either,
+    each back in the list it came from."""
     if not messages:
         return
+    reports = [message for message in messages if message.report is not None]
+    messages = [message for message in messages if message.report is None]
     redis = await get_redis_async()
+    if reports:
+        await prepend_json_items_by_id(
+            redis,
+            _reports_key(session_id),
+            [report.model_dump_json() for report in reports],
+            ttl_seconds=REPORT_TTL_SECONDS,
+        )
+    if not messages:
+        return
     await prepend_json_items_by_id(
         redis,
         _buffer_key(session_id),

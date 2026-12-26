@@ -1,5 +1,6 @@
 import type { UIDataTypes, UIMessage, UITools } from "ai";
 
+import { getChatReport } from "../../chatReport";
 import {
   isBookkeepingPart,
   PENDING_DRAINED_PART_TYPE,
@@ -55,6 +56,8 @@ interface DrainedMessage {
   /** Backend-assigned id of the pending message; null on a malformed hint. */
   id: string | null;
   content: string;
+  /** The row's metadata, as the stored row carries it. */
+  metadata: Record<string, unknown> | null;
 }
 
 /**
@@ -189,8 +192,14 @@ function splitAssistantMessage(message: ChatMessage): ChatMessage[] {
     }
     // Nothing drawn yet means this is the turn-start drain, whose text the
     // opening prompt already contains — splitting there would cut an empty
-    // segment off the top and double the bubble.
-    if (!hasVisibleAbove) continue;
+    // segment off the top and double the bubble. A report is not in it.
+    if (!hasVisibleAbove) {
+      for (const entry of drained.filter(isReport)) {
+        rows.push(makeFollowUpRow(entry, `${message.id}-${followUpIndex}`));
+        followUpIndex++;
+      }
+      continue;
+    }
 
     // Only cut a row when the open segment actually drew something:
     // consecutive hints must not emit empty assistant rows between bubbles.
@@ -206,12 +215,7 @@ function splitAssistantMessage(message: ChatMessage): ChatMessage[] {
     for (const entry of drained) {
       // Counter runs over the turn, not the segment: consecutive hints share
       // a segment index, so that alone would not keep fallback ids unique.
-      rows.push(
-        makeFollowUpRow(
-          entry.id ?? `${message.id}-${followUpIndex}`,
-          entry.content,
-        ),
-      );
+      rows.push(makeFollowUpRow(entry, `${message.id}-${followUpIndex}`));
       followUpIndex++;
     }
   }
@@ -234,12 +238,20 @@ export function isMidTurnFollowUpRow(message: ChatMessage): boolean {
   );
 }
 
-function makeFollowUpRow(id: string, content: string): ChatMessage {
+function makeFollowUpRow(
+  entry: DrainedMessage,
+  fallbackID: string,
+): ChatMessage {
   return {
-    id: `${FOLLOW_UP_ROW_ID_PREFIX}${id}`,
+    id: `${FOLLOW_UP_ROW_ID_PREFIX}${entry.id ?? fallbackID}`,
     role: "user",
-    parts: [{ type: "text", text: content, state: "done" }],
+    parts: [{ type: "text", text: entry.content, state: "done" }],
+    ...(entry.metadata ? { metadata: entry.metadata } : {}),
   };
+}
+
+function isReport(entry: DrainedMessage): boolean {
+  return getChatReport(entry.metadata) !== null;
 }
 
 /**
@@ -253,8 +265,9 @@ function hasSplittableDrainHint(message: ChatMessage): boolean {
   if (message.role !== "assistant") return false;
   let hasVisiblePartAbove = false;
   for (const part of message.parts) {
-    if (readDrainedMessages(part).length > 0) {
-      if (hasVisiblePartAbove) return true;
+    const drained = readDrainedMessages(part);
+    if (drained.length > 0) {
+      if (hasVisiblePartAbove || drained.some(isReport)) return true;
       continue;
     }
     if (isVisiblePart(part)) hasVisiblePartAbove = true;
@@ -274,11 +287,19 @@ function readDrainedMessages(part: MessagePart): DrainedMessage[] {
   const drained: DrainedMessage[] = [];
   for (const entry of data.messages) {
     if (typeof entry !== "object" || entry === null) continue;
-    const { id, content } = entry as { id?: unknown; content?: unknown };
+    const { id, content, metadata } = entry as {
+      id?: unknown;
+      content?: unknown;
+      metadata?: unknown;
+    };
     if (typeof content !== "string" || content.length === 0) continue;
     drained.push({
       id: typeof id === "string" && id.length > 0 ? id : null,
       content,
+      metadata:
+        metadata && typeof metadata === "object"
+          ? (metadata as Record<string, unknown>)
+          : null,
     });
   }
   return drained;

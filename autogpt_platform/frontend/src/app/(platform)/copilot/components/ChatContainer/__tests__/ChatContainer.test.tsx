@@ -704,6 +704,41 @@ describe("ChatContainer", () => {
     );
   });
 
+  it("retries the user's own message, not a report another chat left after it", () => {
+    const onSend = vi.fn();
+    render(
+      <ChatContainer
+        {...baseProps}
+        onSend={onSend}
+        messages={[
+          {
+            id: "ask",
+            role: "user",
+            parts: [{ type: "text", text: "summarise the brief" }],
+          },
+          {
+            id: "report",
+            role: "user",
+            parts: [
+              {
+                type: "text",
+                text: "<report_from_another_chat>\nBit finished.\n</report_from_another_chat>",
+              },
+            ],
+            metadata: {
+              report: { from_name: "Bit", title: "Bit finished", held: false },
+            },
+          },
+        ]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry message" }));
+
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend.mock.calls[0][0]).toBe("summarise the brief");
+  });
+
   it("resumes a failed turn an answered card started instead of re-sending a request", () => {
     const onSend = vi.fn();
     render(

@@ -12,6 +12,7 @@ Choosing between them is a claim about whether trying again can work, so it
 is made from the typed failure rather than assumed.
 """
 
+from itertools import takewhile
 from typing import Any
 
 from backend.copilot.constants import (
@@ -118,3 +119,31 @@ def provider_failure_of(message: ChatMessage) -> dict[str, Any] | None:
         return None
     failure = message.metadata.get(PROVIDER_FAILURE_KEY)
     return failure if isinstance(failure, dict) else None
+
+
+def this_turn(session: ChatSession) -> list[ChatMessage]:
+    """The rows after the message that started the last turn, newest first."""
+    return list(takewhile(lambda m: not starts_a_turn(m), reversed(session.messages)))
+
+
+def starts_a_turn(message: ChatMessage) -> bool:
+    # "Keep going" and the resume at a budget reset run as a turn whose
+    # message is a note rather than the user's; a report starts none.
+    return message.is_typed_by_user() or (
+        message.role == "assistant" and message.content in KICKOFF_NOTES
+    )
+
+
+def closing_text(turn: list[ChatMessage]) -> str:
+    """The last words of *turn*, given newest first, and none of our own markers."""
+    return next(
+        (
+            m.content
+            for m in turn
+            if m.role == "assistant"
+            and m.content
+            and m.content.strip()
+            and not m.content.startswith(COPILOT_SYSTEM_PREFIX)
+        ),
+        "",
+    )

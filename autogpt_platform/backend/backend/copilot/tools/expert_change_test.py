@@ -690,12 +690,25 @@ class TestConfirmNeedsAHumanTurn:
     without a watermark the same assistant turn can preview and confirm and
     the seam the user is supposed to approve at never happens."""
 
+    # A report another chat left mid-turn is a user-role row the user never typed.
+    @pytest.mark.parametrize("between", [None, "report"])
     @pytest.mark.asyncio(loop_scope="session")
-    async def test_confirm_in_the_same_turn_as_the_preview_is_refused(self):
+    async def test_confirm_in_the_same_turn_as_the_preview_is_refused(self, between):
         with _env() as db:
             session = _approve(make_session(_USER))
             preview = await _hire(session, template_id="tpl-scout")
             assert isinstance(preview, ExpertChangeProposedResponse)
+            if between == "report":
+                session.messages.append(
+                    ChatMessage(
+                        role="user",
+                        content="Bit finished: the brief is ready.",
+                        metadata={
+                            "report": {"from_session_id": "b", "from_name": "Bit"}
+                        },
+                        sequence=len(session.messages),
+                    )
+                )
             resp = await _confirm(session, confirmation_id=preview.confirmation_id)
         assert isinstance(resp, ErrorResponse)
         assert "not answered" in resp.message

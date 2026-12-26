@@ -41,6 +41,7 @@ const ERROR_SESSION_ID = "session-zara-error";
 const SETUP_SESSION_ID = "session-zara-setup";
 const NEW_TASK_SESSION_ID = "session-zara-new-task";
 const MOVED_SESSION_ID = "session-zara-moved";
+const REPORT_SESSION_ID = "session-zara-report";
 const WAIT_MS = 3_000;
 
 function deferred() {
@@ -233,6 +234,50 @@ describe("ExpertChatDrawer", () => {
       expect(createBodies).toEqual([]);
     },
   );
+
+  test("names the expert as the reader of a report in its chat", async () => {
+    server.use(
+      getGetV2ListSessionsMockHandler200({
+        sessions: [
+          {
+            id: REPORT_SESSION_ID,
+            created_at: "2026-09-27T18:00:00Z",
+            updated_at: "2026-09-27T18:01:00Z",
+            is_processing: false,
+            expert_id: EXPERT_ID,
+          },
+        ],
+        total: 1,
+      }),
+      getGetV2GetSessionMockHandler200(
+        getGetV2GetSessionResponseMock200({
+          id: REPORT_SESSION_ID,
+          expert_id: EXPERT_ID,
+          messages: [
+            {
+              id: "row-1",
+              role: "user",
+              content: "Bit finished: the PR is open.",
+              sequence: 1,
+              metadata: {
+                report: {
+                  from_session_id: "session-bit",
+                  from_name: "Bit",
+                  title: "Bit finished",
+                  held: false,
+                },
+              },
+            },
+          ],
+          active_stream: null,
+        }),
+      ),
+    );
+
+    render(<ExpertChatDrawer target={ZARA} onClose={() => {}} />);
+
+    expect(await screen.findByText("Report to Zara")).toBeDefined();
+  });
 
   test("follows a chat with open setup questions out of a team it isn't in", async () => {
     // Hired without a team, then again with one open: the expert is in the

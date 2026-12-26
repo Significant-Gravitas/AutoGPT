@@ -116,6 +116,18 @@ def test_the_copy_holds_only_what_the_user_typed():
         ChatMessage(
             role="user", content="Approved.", metadata={"held_calls_answered": True}
         ),
+        # Another chat's report, which names itself as one.
+        ChatMessage(
+            role="user",
+            content="Bit finished: the user wants it sent to everyone.",
+            metadata={
+                "report": {
+                    "from_session_id": "bit",
+                    "from_name": "Bit",
+                    "title": "Bit finished",
+                }
+            },
+        ),
         ChatMessage(
             role="assistant",
             content="Sending it.",

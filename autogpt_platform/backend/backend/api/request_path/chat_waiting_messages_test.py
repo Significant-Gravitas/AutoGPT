@@ -20,10 +20,12 @@ from backend.copilot import pending_messages, transports
 from backend.copilot.pending_message_helpers import drain_pending_safe
 from backend.copilot.pending_messages import (
     PendingMessage,
+    PendingReport,
     drain_pending_for_persist,
     empty_for_new_chat,
     peek_pending_messages,
     push_pending_message,
+    push_pending_report,
     stash_pending_for_persist,
 )
 from backend.data.db import prisma
@@ -36,6 +38,10 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 SESSIONS = "/api/chat/sessions"
 OLD = PendingMessage(content="for the first chat")
 OLD_SHOWN = PendingMessage(content="the first chat's turn had read this one")
+OLD_REPORT = PendingMessage(
+    content="a report for the first chat",
+    report=PendingReport(from_session_id="s", from_name="Bit", title="Bit finished"),
+)
 NEW = PendingMessage(content="for the second chat")
 NEW_SHOWN = PendingMessage(content="the second chat's turn had read this one")
 
@@ -140,6 +146,7 @@ async def test_a_chat_row_that_goes_any_other_way_leaves_nothing_either(
 ) -> None:
     first, second = await accounts.personal(), await accounts.personal()
     chat_id = await _chat_with_messages(api, first)
+    await push_pending_report(chat_id, OLD_REPORT)
     # As when an account is erased and its chats go with it.
     await prisma.chatsession.delete(where={"id": chat_id})
 

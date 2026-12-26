@@ -234,6 +234,65 @@ describe("SharedChatPage", () => {
     expect(await screen.findByText("Use docker compose.")).toBeDefined();
   });
 
+  test("shows a report from another chat as a report row, never the owner's message", async () => {
+    server.use(
+      getGetV2GetSharedChatMockHandler200(deployChat()),
+      getGetV2GetSharedChatMessagesMockHandler200(
+        (): SharedChatMessagesPage => ({
+          messages: [
+            {
+              id: "m1",
+              role: "user",
+              content: "Ask Bit to open the PR.",
+              name: null,
+              tool_call_id: null,
+              tool_calls: null,
+              function_call: null,
+              sequence: 0,
+              created_at: new Date("2026-05-12T00:00:01Z"),
+            },
+            {
+              id: "m2",
+              role: "user",
+              content:
+                "<report_from_another_chat>\nBit finished: the PR is open.\n</report_from_another_chat>",
+              name: null,
+              tool_call_id: null,
+              tool_calls: null,
+              function_call: null,
+              sequence: 1,
+              created_at: new Date("2026-05-12T00:00:02Z"),
+              metadata: {
+                report: {
+                  from_name: "Bit",
+                  title: "Bit finished",
+                  held: false,
+                },
+              },
+            },
+          ],
+          has_more: false,
+          oldest_sequence: 0,
+        }),
+      ),
+    );
+
+    render(<SharedChatPage />);
+
+    const row = await screen.findByTestId("report-row");
+    expect(row.textContent).toContain("Bit finished");
+    // The page isn't told whose chat it shows.
+    expect(row.textContent).not.toContain("Otto");
+    expect(screen.queryByText(/Bit finished: the PR is open/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Bit finished/ }));
+    expect(
+      (await screen.findByText(/Bit finished: the PR is open/)).closest(
+        "[data-testid='report-row']",
+      ),
+    ).not.toBeNull();
+    expect(screen.queryByRole("link", { name: "Open Bit's chat" })).toBeNull();
+  });
+
   test.each([
     ["https://pictures.example/ada.svg", "expert-general-01"],
     ["/autogpt-characters/v2.1/expert-jules/neutral/128.webp", "expert-jules"],

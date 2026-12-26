@@ -373,6 +373,42 @@ describe("SubSessionLive", () => {
     expect(screen.queryByText("Done. Discord clone is built.")).toBeNull();
   });
 
+  it("keeps the current turn whole when a report another chat left lands in it", async () => {
+    server.use(
+      subSession([
+        { role: "user", content: "Now add dark mode", tool_calls: null },
+        {
+          role: "assistant",
+          content: "Starting on dark mode.",
+          tool_calls: [
+            { id: "t2", function: { name: "find_agent", arguments: "{}" } },
+          ],
+        },
+        {
+          role: "user",
+          content: "Bit finished.",
+          tool_calls: null,
+          metadata: { report: { from_name: "Bit", title: "Bit finished" } },
+        },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            { id: "t3", function: { name: "find_agent", arguments: "{}" } },
+          ],
+        },
+      ]),
+    );
+
+    render(
+      <SubSessionCard
+        output={{ status: "running", sub_session_id: "sub-1" }}
+      />,
+    );
+
+    expect(await screen.findByText("Starting on dark mode.")).toBeDefined();
+  });
+
   it("shows who is on it — and nothing else — before a blocking delegate returns", () => {
     render(
       <ToolResult
