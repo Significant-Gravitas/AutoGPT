@@ -9,14 +9,18 @@ list or the new one, never a mix.
 
 import asyncio
 import uuid
+from typing import Literal
 
 import pytest
+from cryptography.fernet import Fernet
 from prisma.actions import IntegrationCredentialActions
+from prisma.models import IntegrationCredential
 from pydantic import SecretStr
 
 from backend.data.model import APIKeyCredentials
 from backend.data.user import get_or_create_user
 from backend.integrations.credentials_store import IntegrationCredentialsStore
+from backend.util.encryption import JSONCryptor
 from backend.util.test import SpinTestServer
 
 _STALL = 5.0
@@ -134,3 +138,58 @@ async def test_a_replace_that_fails_partway_leaves_the_old_list(
         await store.add_managed_credential(user_id, replacement)
 
     assert await _persisted_ids(store, user_id, ours) == {unrelated.id, superseded.id}
+
+
+Save = Literal["add", "update", "remove", "replace a provider's", "add a managed one"]
+
+
+async def _save(
+    store: IntegrationCredentialsStore,
+    user_id: str,
+    how: Save,
+    login: APIKeyCredentials,
+) -> None:
+    if how == "add":
+        await store.add_creds(user_id, _api_key("notion"))
+    elif how == "update":
+        await store.update_creds(user_id, login.model_copy(update={"title": "New"}))
+    elif how == "remove":
+        await store.delete_creds_by_id(user_id, login.id)
+    elif how == "replace a provider's":
+        await store.upsert_single_provider_creds(user_id, _api_key("notion"))
+    else:
+        await store.add_managed_credential(user_id, _api_key("notion", managed=True))
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "how", ["add", "update", "remove", "replace a provider's", "add a managed one"]
+)
+async def test_a_login_that_cant_be_read_is_there_again_after_a_save(
+    server: SpinTestServer, how: Save
+):
+    """Saved under another encryption key, as after a mix-up of the keys. Once it can
+    be read again, it's still the person's."""
+    store = IntegrationCredentialsStore()
+    user_id = await _user()
+    unread, saved = _api_key("github"), _api_key("openai")
+    await store.add_creds(user_id, unread)
+    await store.add_creds(user_id, saved)
+    rows = IntegrationCredential.prisma()
+    row = await rows.find_unique_or_raise(where={"id": unread.id})
+    other_key = JSONCryptor(Fernet.generate_key().decode())
+    await rows.update(
+        where={"id": unread.id},
+        data={"encryptedPayload": other_key.encrypt(unread.model_dump())},
+    )
+    ours = {unread.id, saved.id}
+    assert await _persisted_ids(store, user_id, ours) == {saved.id}
+
+    await _save(store, user_id, how, saved)
+
+    left = set() if how == "remove" else {saved.id}
+    assert await _persisted_ids(store, user_id, ours) == left
+    await rows.update(
+        where={"id": unread.id}, data={"encryptedPayload": row.encryptedPayload}
+    )
+    assert await _persisted_ids(store, user_id, ours) == {unread.id, *left}

@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from prisma import Prisma
 from prisma.enums import BriefingFrequency, CredentialOwnerType, SubscriptionTier
 from prisma.errors import RecordNotFoundError, UniqueViolationError
-from prisma.models import AuthAccount, AuthUser
+from prisma.models import AuthAccount, AuthUser, IntegrationCredential
 from prisma.models import User as PrismaUser
 from prisma.types import (
     IntegrationCredentialCreateInput,
@@ -646,20 +646,24 @@ async def get_user_credentials(
         order={"createdAt": "asc"},
     )
     cryptor = JSONCryptor()
-    credentials: list[Credentials] = []
-    for row in rows:
-        try:
-            credentials.append(
-                CREDENTIALS_ADAPTER.validate_python(
-                    cryptor.decrypt(row.encryptedPayload)
-                )
-            )
-        except Exception:
-            logger.error(
-                f"Corrupt credential row {row.id} for user {user_id}; skipping",
-                exc_info=True,
-            )
-    return credentials
+    return [c for row in rows if (c := _saved_credentials(row, cryptor)) is not None]
+
+
+def _saved_credentials(
+    row: IntegrationCredential, cryptor: JSONCryptor
+) -> Credentials | None:
+    """None, logged, when the row can't be read."""
+    try:
+        return CREDENTIALS_ADAPTER.validate_python(
+            cryptor.decrypt(row.encryptedPayload)
+        )
+    except Exception as e:
+        # The error's text can quote what it was given.
+        logger.error(
+            f"Corrupt credential row {row.id} for user {row.ownerId}; skipping: "
+            f"{type(e).__name__}"
+        )
+        return None
 
 
 async def get_near_expiry_oauth_credentials(
@@ -720,6 +724,10 @@ async def set_user_credentials(
     new ids are created, existing ids get their payload refreshed
     (OAuth token rotation runs through here constantly).
 
+    A missing row that can't be read is kept: the caller's list comes from
+    ``get_user_credentials``, which leaves such a row out, so its absence doesn't
+    say that anybody removed it.
+
     Runs as one transaction. Credential reads take no lock, so a reader must
     see the old list or the new one: committed row by row, it could see a
     replacement next to the credential it supersedes, and offer or pick the
@@ -765,7 +773,9 @@ async def set_user_credentials(
             await tx.integrationcredential.create(data=create_data)
 
         for row in existing_rows:
-            if row.id not in incoming_ids and row.status == "active":
+            if row.id in incoming_ids or row.status != "active":
+                continue
+            if _saved_credentials(row, cryptor) is not None:
                 await tx.integrationcredential.update(
                     where={"id": row.id},
                     data={"status": "revoked"},
