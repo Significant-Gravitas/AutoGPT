@@ -1679,7 +1679,7 @@
           "block_id": null
         },
         "reason": "You didn't ask for this, so Otto is asking first.",
-        "reason_kind": "check",
+        "reason_kind": "subject",
         "decided_by": "llm",
         "judge": "tuned",
         "reason_code": "table",

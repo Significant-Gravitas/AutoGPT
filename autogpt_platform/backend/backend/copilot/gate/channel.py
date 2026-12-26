@@ -178,10 +178,8 @@ def _reason_line(payload: dict[str, Any]) -> str | None:
         return None
     if kind == "supervisor":
         return f"Not sure this is safe: {reason}"
-    if kind == "check":
-        return "\n".join([reason, *(payload.get("details") or [])])
     if kind in ("subject", "rule"):
-        return reason
+        return "\n".join([reason, *(payload.get("details") or [])])
     if kind == "spend":
         # The web card draws these numbers as a block; here they are the sentence.
         return f"{reason[:1].upper()}{reason[1:]}."

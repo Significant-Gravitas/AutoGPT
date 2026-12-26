@@ -598,7 +598,7 @@ def test_a_held_call_reads_as_its_card_on_home() -> None:
     "kind, expected",
     [
         ("supervisor", "Not sure this is safe: it deletes data"),
-        ("check", "it deletes data"),
+        ("subject", "it deletes data"),
         ("rule", "it deletes data"),
         ("mode", f"{AUTOPILOT_NAME} is waiting for your approval."),
     ],

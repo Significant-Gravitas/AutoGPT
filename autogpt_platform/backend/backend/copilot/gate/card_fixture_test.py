@@ -292,7 +292,7 @@ def _checked_command_card() -> dict[str, Any]:
         tuned=TunedAnswer(card=card, deadline_s=10.0),
     )
     args = {"command": "cd app && bash deploy.sh", "timeout": 60}
-    row = _row("bash_exec", args, None, judgement.reason, "check", judgement)
+    row = _row("bash_exec", args, None, judgement.reason, "subject", judgement)
     return {"story": "Checked Command", "review": row, "schema": None}
 
 

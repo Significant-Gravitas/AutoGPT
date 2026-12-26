@@ -299,7 +299,7 @@ async def test_an_answered_card_is_recorded_with_the_judge_that_asked(
         "tool_call_id": "call-1",
         "answer": answer,
         "rule_chosen": rule,
-        "reason_kind": "check",
+        "reason_kind": "subject",
         "judge": "tuned",
         "reason_code": "table",
         "mode": "auto",
@@ -398,7 +398,7 @@ async def _answer_in_a_channel(card) -> None:
 @pytest.mark.parametrize("answer", [_answer_in_the_app, _answer_in_a_channel])
 @pytest.mark.parametrize("sent_before", [False, True], ids=["first", "sent again"])
 async def test_an_answer_counts_once_wherever_it_is_given(mocker, answer, sent_before):
-    card = _held_card(review_payload("bash_exec", {}, reason_kind="check"))
+    card = _held_card(review_payload("bash_exec", {}, reason_kind="supervisor"))
     answered = card.model_copy(update={"status": ReviewStatus.APPROVED})
     before = answered if sent_before else card
     store = ProcessedReviews({card.node_exec_id: answered}, should_resume=False)

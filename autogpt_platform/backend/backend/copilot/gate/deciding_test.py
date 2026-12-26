@@ -196,7 +196,8 @@ async def test_a_card_asks_the_person_in_words_of_its_own(
         told = await chat.tell()
 
     card = chat.card()
-    assert (card["reason_kind"], card["reason"]) == ("check", reason)
+    # Every reader of a card prints this kind as written, older ones included.
+    assert (card["reason_kind"], card["reason"]) == ("subject", reason)
     assert card["details"] == [
         "The check's note: “Uploads the build to the team's bucket.”"
     ]

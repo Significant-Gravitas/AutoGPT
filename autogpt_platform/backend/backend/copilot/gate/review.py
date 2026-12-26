@@ -53,11 +53,10 @@ HELD_GENERATION = "held_generation"
 # (``declined.Repeat``).
 REPEAT = "repeat"
 
-# ``supervisor`` is the gate's own judge and ``check`` the tuned one, whose reasons are
-# whole sentences to the person.
-ReasonKind = Literal[
-    "mode", "subject", "supervisor", "check", "rule", "spend", "content"
-]
+# ``subject`` is a sentence to the person about the call, which every reader prints as
+# written: what the call acts on, or why the tuned judge asks. ``supervisor`` is the gate's
+# own judge, whose words follow a "Not sure this is safe".
+ReasonKind = Literal["mode", "subject", "supervisor", "rule", "spend", "content"]
 
 
 class Subject(BaseModel):
@@ -203,7 +202,7 @@ def review_payload(
         check_note=words.note,
         details=[
             *words.details,
-            *([CUT_SHORT] if clipped and reason_kind == "check" else []),
+            *([CUT_SHORT] if clipped and judgement and judgement.tuned else []),
         ],
         chat_rules_allowed=(
             _rules_offered(tool_name, subject, spend, reason_kind)

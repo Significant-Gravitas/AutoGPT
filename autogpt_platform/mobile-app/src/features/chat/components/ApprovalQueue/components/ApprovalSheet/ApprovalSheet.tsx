@@ -46,6 +46,11 @@ export function ApprovalSheet({ item, status, failed, who, onAnswer, onClose }: 
           </Text>
           {open.subject.irreversible ? <IrreversibleBadge /> : null}
           {reason ? <Text style={styles.reason}>{reason}</Text> : null}
+          {open.details.map((line) => (
+            <Text key={line} style={styles.reason}>
+              {line}
+            </Text>
+          ))}
         </View>
         <RequestDetails item={open} />
         {failed ? (

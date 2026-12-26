@@ -507,7 +507,7 @@ async def rule_on(
     return Ruling(
         run=False,
         reason=judgement.reason,
-        reason_kind="check" if judgement.tuned else "supervisor",
+        reason_kind="subject" if judgement.tuned else "supervisor",
         by="supervisor",
         judgement=judgement,
     )

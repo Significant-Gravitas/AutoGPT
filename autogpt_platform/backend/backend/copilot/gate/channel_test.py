@@ -18,7 +18,7 @@ def _card(words: CardWords, args: dict[str, Any]) -> Any:
     )
     return SimpleNamespace(
         payload=review_payload(
-            "bash_exec", args, reason_kind="check", judgement=judgement
+            "bash_exec", args, reason_kind="subject", judgement=judgement
         )
     )
 

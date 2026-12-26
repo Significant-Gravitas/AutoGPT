@@ -53,6 +53,7 @@ _OUTAGE_AFTER = 3
 _FULL_EVERY_S = 60.0
 # So many calls are sent back between two messages of the person's. The next that would
 # not pass asks them, so that they hear of it while the assistant tries one after another.
+# A soft bound: calls judged at the same moment can go past it.
 _MOST_TRIES = 5
 _ASKS_WITHOUT_AN_ANSWER: dict[str, Asks] = {
     "too_long": "too_long",
