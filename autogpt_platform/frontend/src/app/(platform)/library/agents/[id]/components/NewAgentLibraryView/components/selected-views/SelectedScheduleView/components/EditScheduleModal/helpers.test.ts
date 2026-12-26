@@ -34,20 +34,21 @@ describe("formFromSchedule", () => {
 });
 
 describe("cronToSave", () => {
-  test("an unchanged timing is not sent, so a rename keeps the stored one", () => {
+  test("a timing the user didn't touch is not sent, so a rename keeps the stored one", () => {
     const opened = formFor("0 8 * * 1-5");
-    expect(cronToSave({ ...opened, name: "Renamed" }, opened)).toBeUndefined();
+    expect(cronToSave({ ...opened, name: "Renamed" }, false)).toBeUndefined();
   });
 
-  test("a changed timing is sent", () => {
+  test("a timing the user set is sent, even when it matches the opened one", () => {
     const opened = formFor("0 8 * * 1-5");
-    expect(cronToSave({ ...opened, time: "09:30" }, opened)).toBe(
+    expect(cronToSave({ ...opened, time: "09:30" }, true)).toBe(
       "30 9 * * 1,2,3,4,5",
     );
+    expect(cronToSave(opened, true)).toBe("0 8 * * 1,2,3,4,5");
   });
 
   test("a timing the form can't express is never sent", () => {
     const opened = formFor("*/45 * * * *");
-    expect(cronToSave(opened, opened)).toBeUndefined();
+    expect(cronToSave(opened, true)).toBeUndefined();
   });
 });

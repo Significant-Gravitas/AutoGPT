@@ -50,17 +50,17 @@ export function buildCron(form: EditScheduleForm): string {
   return `${minute} ${hour} * * ${days}`;
 }
 
-// The cron a save sends: none when the timing can't be edited, or when it is
-// unchanged since the form opened. A rename then never rewrites a timing
-// changed elsewhere meanwhile, such as in another tab.
+// The cron a save sends: none when the timing can't be edited, or when the
+// user didn't touch it since the dialog opened. A rename then never rewrites
+// a timing changed elsewhere meanwhile, such as in another tab, while a
+// timing the user set is sent even when it matches the one the dialog opened
+// with.
 export function cronToSave(
   form: EditScheduleForm,
-  opened: EditScheduleForm,
+  timingEdited: boolean,
 ): string | undefined {
-  if (!form.canEditTiming) return undefined;
-  const cron = buildCron(form);
-  if (opened.canEditTiming && cron === buildCron(opened)) return undefined;
-  return cron;
+  if (!form.canEditTiming || !timingEdited) return undefined;
+  return buildCron(form);
 }
 
 function parseEditableCron(cron: string) {
