@@ -324,6 +324,7 @@ async def test_no_request_counts_are_written_once_the_session_disconnects(
     mocker.patch.object(api_activity, "_FLUSH_INTERVAL_SECONDS", 0.01)
     connected = True
     written_connected: list[bool] = []
+    stopped_at_disconnect: list[bool] = []
     first_write = asyncio.Event()
 
     async def write(counts: dict) -> None:
@@ -333,6 +334,8 @@ async def test_no_request_counts_are_written_once_the_session_disconnects(
     def disconnect() -> None:
         nonlocal connected
         connected = False
+        flusher = api_activity._tally._flusher
+        stopped_at_disconnect.append(flusher is None or flusher.done())
         # A request the disconnect waited for is counted too.
         api_activity._tally._counts["api_requests:internal:day", "user"] += 1
 
@@ -350,6 +353,7 @@ async def test_no_request_counts_are_written_once_the_session_disconnects(
             api_activity._tally.add("api_requests:internal:day", "user")
             flusher = api_activity._tally._flusher
 
+        assert stopped_at_disconnect == [True]
         # One still running may write yet, whatever it has written so far.
         assert flusher is not None and flusher.done()
         assert all(written_connected)
@@ -365,13 +369,9 @@ async def test_a_counter_task_that_drops_its_cancel_is_still_stopped(
     mocker.patch.object(api_activity, "_FLUSH_INTERVAL_SECONDS", 0.01)
     mocker.patch("backend.util.test._STOP_WRITING_SECONDS", 0.05)
     dropped = DroppedCancel()
-
-    async def write(counts: dict) -> None:
-        await dropped.call()
-        # Left alone, the task would now wait far longer than the test may.
-        mocker.patch.object(api_activity, "_FLUSH_INTERVAL_SECONDS", 3600)
-
-    mocker.patch.object(api_activity, "_write", write)
+    # The call the task awaits itself: inside it, wait_for passes a cancel on
+    # that the write drops. Left alone, the task then goes on for ever.
+    mocker.patch.object(api_activity._tally, "flush", dropped.call)
     flusher: asyncio.Task[None] | None = None
     try:
         async with asyncio.timeout(HANG_SECONDS), SpinTestServer():
