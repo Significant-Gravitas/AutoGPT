@@ -14,12 +14,14 @@ from e2b import SandboxState
 from pydantic import SecretStr
 
 from backend.blocks._base import (
+    DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
     Block,
     BlockCategory,
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.data.block import BlockInput
 from backend.data.model import (
     APIKeyCredentials,
@@ -28,6 +30,7 @@ from backend.data.model import (
     NodeExecutionStats,
     SchemaField,
 )
+from backend.integrations.credential_scope import acting_team_expert_id
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.providers import ProviderName
 from backend.util.e2b_network import (
@@ -154,6 +157,11 @@ class AtomCodeBlock(Block):
     task can install packages and run commands without touching the caller's
     machine.
     """
+
+    # Goes back to a box only when it was made for the same expert.
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 
     DEFAULT_TEMPLATE = "base"
 
@@ -341,7 +349,10 @@ class AtomCodeBlock(Block):
                     existing_sandbox_id, api_key=e2b_api_key
                 )
                 if not owned_by_user(
-                    info.metadata, execution_context.user_id, kind="atomcode"
+                    info.metadata,
+                    execution_context.user_id,
+                    kind="atomcode",
+                    teams_expert=acting_team_expert_id(),
                 ):
                     raise PermissionError(
                         f"Sandbox {existing_sandbox_id} does not belong to this "

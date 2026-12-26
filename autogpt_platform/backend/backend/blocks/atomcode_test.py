@@ -13,6 +13,7 @@ from backend.blocks.atomcode import (
     AtomCodeExecutionError,
 )
 from backend.data.execution import ExecutionContext
+from backend.integrations.credential_scope import TeamExpertActor, acting_as
 
 M = "backend.blocks.atomcode"
 
@@ -127,10 +128,17 @@ async def test_the_model_key_reaches_the_sandbox_as_an_env_var(sandbox_stubs):
     assert "--model smart-speed" in task_call.args[0]
 
 
-async def test_resuming_another_users_sandbox_is_refused(sandbox_stubs):
+@pytest.mark.parametrize("whose", ["another user's", "the user's own"])
+async def test_resuming_another_users_sandbox_is_refused(sandbox_stubs, whose):
+    """The user's own too, for an expert their team owns."""
+    own = whose == "the user's own"
+    actor = TeamExpertActor(
+        expert_id="ada", organization_id="org", team_id="team", user_id="user-b"
+    )
     block = AtomCodeBlock()
     theirs = AsyncMock()
     with (
+        acting_as(actor if own else None),
         patch(f"{M}.BaseAsyncSandbox") as cls,
         patch(f"{M}.hold_sandbox", AsyncMock()) as hold,
         patch("backend.util.e2b_network.AsyncSandbox") as by_id,
@@ -143,7 +151,7 @@ async def test_resuming_another_users_sandbox_is_refused(sandbox_stubs):
                     "autogpt_kind": "atomcode",
                     "autogpt_source": "block",
                     "autogpt_env": "dev",
-                    "autogpt_user": "user-a",
+                    "autogpt_user": "user-b" if own else "user-a",
                 }
             )
         )

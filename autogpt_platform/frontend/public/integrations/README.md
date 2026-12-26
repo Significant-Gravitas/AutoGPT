@@ -10,6 +10,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `albi.png` | [Albi app icon](https://is1-ssl.mzstatic.com/image/thumb/Purple211/v4/c7/76/46/c776462d-7ca2-c9d3-9e74-2a85f61e41df/AppIcon-0-0-1x_U007emarketing-0-11-0-85-220.png/512x512bb.png), from the [App Store](https://apps.apple.com/us/app/albi-mobile-2-0/id6740372491); resized to 128x128 and rounded to match the other logos |
 | `allquiet.png`    | [All Quiet favicon](https://dtwty4t4iqzp9.cloudfront.net/img/favicon-v4/favicon-96x96.png), linked from [allquiet.app](https://allquiet.app)                                     |
 | `asana.png`       | [Asana organization logo](https://assets.asana.biz/m/5f083bc48e06e1e2/original/asana-logo-1200x1200.png), linked from [asana.com](https://asana.com); resized to 256x256         |
+| `atomcode.png` | Rendered from the SVG logo on the [AtomCode site](https://atomcode.atomgit.com/) |
 | `ayrshare.png`    | [Ayrshare favicon](https://www.ayrshare.com/favicon-196x196.png)                                                                                                                 |
 | `billy.png` | [Billy site icon](https://billyforinsurance.com/wp-content/uploads/2021/12/cropped-billy-icon-180x180.png), linked from [billyforinsurance.com](https://billyforinsurance.com); resized to 128x128 to match the other logos |
 | `buffer.png` | [Buffer site icon](https://buffer.com/icons/apple-touch-icon.png), linked from [buffer.com](https://buffer.com); resized to 128x128 and rounded to match the other logos |
