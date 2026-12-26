@@ -53,7 +53,7 @@ from pydantic.fields import Field
 from backend.blocks import get_block, get_io_block_ids, get_webhook_block_ids
 from backend.blocks._base import BlockType
 from backend.data.alerts import resolve_alert_conditions_for_source_execution
-from backend.data.expert_access import owner_access_where
+from backend.data.expert_access import owner_access_where, team_expert_at_work_where
 from backend.data.expert_run_output import reconstruct_run_outputs
 from backend.data.expert_spend import SpendReceipt
 from backend.data.keyed_writes import created_once, inserted_once
@@ -160,6 +160,9 @@ class ExecutionContext(BaseModel):
     # Expert attribution: carried at runtime so billing can meter per-expert
     # spend and the executor can post run results into the expert's thread.
     expert_id: Optional[str] = None
+    # The chat whose files a team's expert may open and add to in the run. It
+    # opens no others: they are the files of the person the run is for.
+    files_session_id: Optional[str] = None
 
 
 # -------------------------- Models -------------------------- #
@@ -1410,8 +1413,17 @@ async def _create_graph_execution_locked(
         expert = await Expert.prisma().find_first(
             where={
                 "id": expert_id,
-                **owner_access_where(user_id),
                 "isArchived": False,
+                # Their own, or one of a team they are in, whose run is in that
+                # team.
+                "OR": [
+                    owner_access_where(user_id),
+                    {
+                        **team_expert_at_work_where(user_id),
+                        "organizationId": organization_id,
+                        "teamId": team_id,
+                    },
+                ],
             }
         )
         if expert is None:

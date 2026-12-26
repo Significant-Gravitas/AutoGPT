@@ -2387,8 +2387,21 @@ async def update_library_agent(
             is_favorite not in (None, current.isFavorite)
             or is_archived not in (None, current.isArchived)
             or is_hidden not in (None, current.isHidden)
+            or auto_update_version not in (None, current.useGraphIsActiveVersion)
+            or graph_version not in (None, current.agentGraphVersion)
+            or _changes_settings(current, settings)
         ):
-            await shared_entries.require_may_show_or_hide(current, user_id)
+            await shared_entries.require_may_change(current, user_id)
+        elif ownership.is_shared(current.ownerType):
+            # Nothing to change, so nobody was asked whether they may, and
+            # nothing is written: it could undo what somebody else is changing
+            # right now.
+            return await get_library_agent(
+                id=library_agent_id,
+                user_id=user_id,
+                organization_id=current.organizationId,
+                team_id_restriction=current.teamId,
+            )
         return await _update_library_agent_locked(
             library_agent_id=library_agent_id,
             user_id=user_id,
@@ -2475,7 +2488,8 @@ async def save_graph_settings(
     Raises:
         NotFoundError: there is no such entry, or it is a teammate's own.
         NotAuthorizedError: it is a team's or an organization's, and the user's role
-            there refuses the change.
+            there refuses the change, or one of the team's experts has an entry it
+            would change and they don't manage the team's experts.
     """
     async with _entry_to_change(library_agent_id, user_id) as entry:
         alikes: prisma.types.LibraryAgentWhereInput = {
@@ -2488,6 +2502,10 @@ async def save_graph_settings(
         async with transaction() as tx:
             saved: dict[str, GraphSettings] = {}
             for alike in await graph_db.lock_library_entries(tx, alikes):
+                saved[alike.id] = library_model.parse_settings(alike.settings)
+                if not _changes_settings(alike, settings):
+                    continue
+                await shared_entries.require_may_change(alike, user_id, tx)
                 stored = SafeJson(_with_sent(alike, settings).model_dump())
                 await prisma.models.LibraryAgent.prisma(tx).update(
                     where={"id": alike.id}, data={"settings": stored}
@@ -2496,6 +2514,13 @@ async def save_graph_settings(
             if library_agent_id not in saved:
                 raise NotFoundError(f"Workflow #{library_agent_id} not found")
     return saved[library_agent_id]
+
+
+def _changes_settings(
+    entry: prisma.models.LibraryAgent, settings: GraphSettings | None
+) -> bool:
+    kept = library_model.parse_settings(entry.settings)
+    return settings is not None and _with_sent(entry, settings) != kept
 
 
 async def _settings_to_write(

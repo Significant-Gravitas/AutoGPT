@@ -611,14 +611,19 @@ async def test_nobody_reaches_a_teams_expert_as_their_own(
 ):
     """Not its team's admin or a member, the organization's admin or anyone
     outside, though the row and its workflow are the team's to see. Those who
-    may work with it are told what the team gave it, which is nothing here."""
+    may work with it are told what the team gave it, which is nothing here, and
+    are held to its limits when they run its workflows."""
     scene = await world.team_scene(standing)
 
     refused = case.otherwise.get("foreign", case.refused)
     works_with_it = standing in ("team admin", "team member")
     asks_its_grants = case.name == "expert_allowed_credential_ids"
+    asks_its_limits = case.name in (
+        "enforce_expert_run_budget",
+        "spend_approval_required",
+    )
     assert await _answer(case, scene) == (
-        FOUND if works_with_it and asks_its_grants else refused
+        FOUND if works_with_it and (asks_its_grants or asks_its_limits) else refused
     )
     if works_with_it and asks_its_grants:
         assert not await credentials.expert_allowed_credential_ids(

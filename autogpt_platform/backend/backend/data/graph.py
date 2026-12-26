@@ -18,7 +18,12 @@ from typing import (
 
 from autogpt_libs.auth.permissions import TeamAccess
 from prisma import Prisma
-from prisma.enums import GrantCapability, OwnerType, SubmissionStatus
+from prisma.enums import (
+    GrantCapability,
+    OrgMemberStatus,
+    OwnerType,
+    SubmissionStatus,
+)
 from prisma.errors import ForeignKeyViolationError
 from prisma.models import (
     AgentGraph,
@@ -2085,6 +2090,10 @@ def graph_in_library_filter(
 ) -> LibraryAgentWhereInput:
     """Non-owner read access: version in the user's library AND submitted.
 
+    Theirs is also the entry a team of theirs keeps for a marketplace workflow
+    its experts have. Their membership is part of the query: a caller that names
+    a team hasn't always checked it.
+
     With no ``organization_id``, the entry must be in one of
     ``personal_organization_ids``: every entry carries an organization, and a
     caller naming none reaches the person's personal one, where their entries
@@ -2095,7 +2104,7 @@ def graph_in_library_filter(
     on different versions when `version is None`.
     """
     where: LibraryAgentWhereInput = {
-        "userId": user_id,
+        "OR": [{"userId": user_id}, _entry_of_a_team_of_theirs(user_id)],
         "agentGraphId": graph_id,
         # Archiving hides an agent, it does not revoke it; isDeleted is the
         # membership signal.
@@ -2131,6 +2140,32 @@ def graph_in_library_filter(
     else:
         where["organizationId"] = {"in": personal_organization_ids or []}
     return where
+
+
+def _entry_of_a_team_of_theirs(user_id: str) -> LibraryAgentWhereInput:
+    return {
+        "userId": None,
+        "ownerType": OwnerType.TEAM,
+        "Team": {
+            "is": {
+                "archivedAt": None,
+                "Members": {
+                    "some": {"userId": user_id, "status": OrgMemberStatus.ACTIVE}
+                },
+                "Org": {
+                    "is": {
+                        "deletedAt": None,
+                        "Members": {
+                            "some": {
+                                "userId": user_id,
+                                "status": OrgMemberStatus.ACTIVE,
+                            }
+                        },
+                    }
+                },
+            }
+        },
+    }
 
 
 async def get_store_listed_graphs(graph_ids: list[str]) -> dict[str, GraphModel]:
@@ -3333,11 +3368,13 @@ async def lock_library_entries(
 
 
 def nearest_entry(
-    entries: list[LibraryAgent], user_id: str, graph_version: int | None = None
+    entries: list[LibraryAgent],
+    user_id: str | None,
+    graph_version: int | None = None,
 ) -> LibraryAgent | None:
     """Which of several library entries for one workflow in one place is meant
     (`nearest_entry_first`), of *entries* read `OLDEST_ENTRY_FIRST`. Whatever shows,
-    changes or runs by an entry asks here."""
+    changes or runs by an entry asks here, without a user where all are the team's."""
     return min(
         entries,
         key=lambda entry: nearest_entry_first(entry, user_id, graph_version),
@@ -3346,7 +3383,7 @@ def nearest_entry(
 
 
 def nearest_entry_first(
-    entry: LibraryAgent, user_id: str, graph_version: int | None = None
+    entry: LibraryAgent, user_id: str | None, graph_version: int | None = None
 ) -> tuple[bool, bool, bool, bool, int]:
     """Sorts them: a teammate's last, which the user may only see and copy. Of the
     others a live one before an archived one, whoever has it, as pages leave archived
@@ -3393,17 +3430,36 @@ async def get_graph_settings(
         },
         order=OLDEST_ENTRY_FIRST,
     )
-    lib = nearest_entry(entries, user_id, graph_version)
-    if not lib or not lib.settings:
-        return GraphSettings()
+    return _entry_settings(nearest_entry(entries, user_id, graph_version))
 
+
+async def get_team_graph_settings(
+    graph_id: str, graph_version: int, organization_id: str, team_id: str
+) -> GraphSettings:
+    """Settings of the team's own library entry for the version being run, or for
+    its newest one when that version has none, a live one first; the defaults without
+    any. A member's entry for the same workflow never counts."""
+    entries = await LibraryAgent.prisma().find_many(
+        where={
+            "userId": None,
+            "ownerType": OwnerType.TEAM,
+            "agentGraphId": graph_id,
+            "isDeleted": False,
+            "organizationId": organization_id,
+            "teamId": team_id,
+        },
+        order=OLDEST_ENTRY_FIRST,
+    )
+    return _entry_settings(nearest_entry(entries, None, graph_version))
+
+
+def _entry_settings(entry: LibraryAgent | None) -> GraphSettings:
+    if entry is None or not entry.settings:
+        return GraphSettings()
     try:
-        return GraphSettings.model_validate(lib.settings)
+        return GraphSettings.model_validate(entry.settings)
     except Exception:
-        logger.warning(
-            f"Malformed settings for LibraryAgent user={user_id} graph={graph_id} "
-            f"version={graph_version} organization={organization_id} team={team_id}"
-        )
+        logger.warning(f"Malformed settings for LibraryAgent #{entry.id}")
         return GraphSettings()
 
 

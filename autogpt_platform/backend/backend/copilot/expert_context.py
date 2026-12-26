@@ -33,7 +33,7 @@ from backend.blocks.desktop._api import DISPLAY, SHARED_PATH, WORKSPACE_PATH
 from backend.copilot.config import ChatConfig
 from backend.copilot.context_blocks import ContextBlock
 from backend.copilot.expert_check import checked_expert
-from backend.data.db_accessors import experts_db
+from backend.data.db_accessors import experts_db, team_expert_chats_db
 from backend.integrations.credential_scope import acting_team_expert
 from backend.util.exceptions import ExpertNotFoundError
 
@@ -138,7 +138,7 @@ def render_team_expert_identity_suffix(expert: Expert) -> str:
     """The same for an expert a team owns, which has less to work with in a chat:
     no routines, no teammates to hand work to and nothing it remembers."""
     name = escape_prompt_xml_tags(expert.name)
-    return f"\n\n<expert_identity>\nFor this session you are {name} — {escape_prompt_xml_tags(expert.role)}, an expert that belongs to the user's team, not to the user.\n{_render_soul(expert)}\n<how_you_work_here>\nThis chat is between you and this one member of the team. You remember nothing from other chats, theirs or anyone's, and can't look them up. The connected accounts you can use are the ones your team gave you: never ask the user to connect one of their own. You can't run workflows, set up routines, hand work to a teammate or change your own profile here. If the user needs one of those, say so plainly.\n</how_you_work_here>\nThe base instructions describe Otto, the default assistant. Use only the tools you are given here, and always speak and act as {_name_and_voice(name)}\n</expert_identity>"
+    return f"\n\n<expert_identity>\nFor this session you are {name} — {escape_prompt_xml_tags(expert.role)}, an expert that belongs to the user's team, not to the user.\n{_render_soul(expert)}\n<how_you_work_here>\nThis chat is between you and this one member of the team. You remember nothing from other chats, theirs or anyone's, and can't look them up. The connected accounts you can use are the ones your team gave you: never ask the user to connect one of their own. The workflows you can run are the ones your team gave you. You can't schedule them, set up routines, hand work to a teammate or change your own profile here. If the user needs one of those, say so plainly.\n</how_you_work_here>\nThe base instructions describe Otto, the default assistant. Use only the tools you are given here, and always speak and act as {_name_and_voice(name)}\n</expert_identity>"
 
 
 def _name_and_voice(name: str) -> str:
@@ -224,8 +224,8 @@ async def build_expert_context(
     """
     if not user_id or organization_id is None:
         return []
-    if acting_team_expert() is not None:
-        return _present(render_team_expert_computer_block())
+    if expert_id and acting_team_expert() is not None:
+        return await _team_expert_session_context(user_id, expert_id)
     try:
         if expert_id:
             return await _expert_session_context(
@@ -250,6 +250,22 @@ async def build_expert_context(
     except Exception as e:
         logger.warning(f"Failed to build expert context: {e}")
         return _present(render_expert_computer_block()) if expert_id else []
+
+
+async def _team_expert_session_context(
+    user_id: str, expert_id: str
+) -> list[ContextBlock]:
+    try:
+        expert = await team_expert_chats_db().team_expert_with_workflows(
+            user_id, expert_id
+        )
+    except Exception:
+        logger.warning("Failed to build a team expert's context", exc_info=True)
+        expert = None
+    return _present(
+        render_team_expert_workflows_block(expert) if expert else None,
+        render_team_expert_computer_block(),
+    )
 
 
 async def _expert_session_context(
@@ -387,11 +403,26 @@ def _routine_line(routine: ExpertRoutineModel) -> str:
     return f"- {title} (id: {routine.id}) — ON, {when}, {reach}"
 
 
-def render_expert_workflows_block(expert: Expert) -> ContextBlock:
-    workflows = tuple(
+def render_team_expert_workflows_block(expert: Expert) -> ContextBlock:
+    workflows = _workflow_lines(expert)
+    given = "Workflows your team gave you. Run one with `run_agent` and the ids below; `tool:view_agent_output` shows what a run made. Each run is private to the user, uses your team's connections and counts toward your spending limits, which the whole team shares. You can't run, change, schedule or add any other: someone who manages the team's experts adds them on your page."
+    return ContextBlock(
+        tag="expert_workflows",
+        head=given if workflows else f"{given}\n- No workflows yet.",
+        items=workflows,
+        tail="Never report a workflow as run, or a step as completed, when it was blocked or failed.",
+    )
+
+
+def _workflow_lines(expert: Expert) -> tuple[str, ...]:
+    return tuple(
         f"- {escape_prompt_xml_tags(w.name or 'Unnamed workflow')} (library_agent_id: {w.library_agent_id}, graph_id: {w.graph_id}): {escape_prompt_xml_tags(w.description or 'No description')}"
         for w in expert.workflows
     )
+
+
+def render_expert_workflows_block(expert: Expert) -> ContextBlock:
+    workflows = _workflow_lines(expert)
     installed = "Workflows installed on this expert. Only these can be run, edited or scheduled (`run_agent` with the ids below). To use another workflow, install it with `tool:install_expert_workflow` from the marketplace or the owner's library (`find_library_agent` lists the library); workflows you build here are installed for you:"
     return ContextBlock(
         tag="expert_workflows",

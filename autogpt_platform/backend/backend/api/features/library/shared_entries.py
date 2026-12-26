@@ -38,7 +38,8 @@ logger = logging.getLogger(__name__)
 
 EXPERT_HAS_IT = (
     "One of the team's experts has this workflow. Only someone who manages "
-    "the team's experts can hide it, archive it or make it a favorite."
+    "the team's experts can hide it, archive it, make it a favorite or change "
+    "its version or settings."
 )
 SHARED_ENTRY_IN_FOLDER = (
     "A workflow your team or organization owns can't go in a personal folder"
@@ -238,11 +239,15 @@ async def team_entry(
     )
 
 
-async def require_may_show_or_hide(entry: LibraryAgent, user_id: str) -> None:
+async def require_may_change(
+    entry: LibraryAgent, user_id: str, tx: prisma.Prisma | None = None
+) -> None:
     """An entry that one of a team's experts has is hidden, archived or
-    favourited, for the whole team, only by who manages the team's experts.
+    favourited, for the whole team, only by who manages the team's experts. So
+    are its version and settings changed, since the expert runs it with them.
     Asked under the shared tenancy locks the caller holds until its write is
-    done, so a role taken away meanwhile is seen here or waits.
+    done, so a role taken away meanwhile is seen here or waits. In *tx*, when the
+    caller writes in one: a save then takes no further connection.
 
     Raises:
         NotAuthorizedError: *user_id* doesn't.
@@ -251,7 +256,7 @@ async def require_may_show_or_hide(entry: LibraryAgent, user_id: str) -> None:
         entry.ownerType != OwnerType.TEAM
         or entry.organizationId is None
         or entry.teamId is None
-        or not await ExpertWorkflow.prisma().count(
+        or not await ExpertWorkflow.prisma(tx).count(
             where={
                 "libraryAgentId": entry.id,
                 "Expert": {"is": {"ownerType": OwnerType.TEAM, "isArchived": False}},
@@ -259,7 +264,9 @@ async def require_may_show_or_hide(entry: LibraryAgent, user_id: str) -> None:
         )
     ):
         return
-    standing = await team_expert_standing(user_id, entry.organizationId, entry.teamId)
+    standing = await team_expert_standing(
+        user_id, entry.organizationId, entry.teamId, tx
+    )
     if standing is None or not standing.may_manage:
         raise NotAuthorizedError(EXPERT_HAS_IT)
 
@@ -273,9 +280,9 @@ async def keep_listing_for_team(
 ) -> LibraryAgent:
     """The team's own entry for a marketplace workflow one of its experts has,
     brought back or created: it names no person, so it stays when whoever
-    added it leaves. Either way it's hidden from the library, as members can't
-    open or run it yet. The caller holds the team's expert lock, so two calls
-    can't both create it."""
+    added it leaves. The team's members see, open and run it
+    (`graph.graph_in_library_filter`). The caller holds the team's expert lock,
+    so two calls can't both create it."""
     scope_key = library_scope_key(organization_id, team_id)
     existing = await LibraryAgent.prisma(tx).find_first(
         where={
@@ -290,7 +297,7 @@ async def keep_listing_for_team(
     if existing is not None:
         revived = await LibraryAgent.prisma(tx).update(
             where={"id": existing.id},
-            data={"isDeleted": False, "isArchived": False, "isHidden": True},
+            data={"isDeleted": False, "isArchived": False, "isHidden": False},
         )
         if revived is None:
             raise NotFoundError(f"Library agent #{existing.id} not found")
@@ -302,7 +309,6 @@ async def keep_listing_for_team(
     return await LibraryAgent.prisma(tx).create(
         data={
             "ownerType": OwnerType.TEAM,
-            "isHidden": True,
             "scopeKey": scope_key,
             "organizationId": organization_id,
             "Team": {"connect": {"id": team_id}},

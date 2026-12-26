@@ -1,8 +1,9 @@
 """The experts a team owns. Mounted under ``/api/orgs/{org_id}/workspaces``.
 
-Hiring, raising, adding a workflow, giving a connection and resuming need the
-organization's plan. Reading, changing, pausing, archiving and removing don't, so a
-team whose plan has ended can still see and stop what it has.
+Hiring, raising, adding a workflow, giving a connection, resuming, resetting a
+limit and approving more spending need the organization's plan. Reading, changing,
+pausing, archiving and removing don't, so a team whose plan has ended can still
+see and stop what it has.
 
 Each route checks the caller's own role in the team its path names
 (`team_expert_writes.changing_team_experts`, or `team_expert_standing` for a
@@ -10,6 +11,8 @@ read), whatever team the request's headers name. Someone who may not see the
 team gets 404.
 """
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated
 
 from autogpt_libs.auth import get_request_context
@@ -19,15 +22,18 @@ from fastapi import APIRouter, Depends, HTTPException, Security
 from backend.api.features.experts import (
     team_expert_grants,
     team_expert_hiring,
+    team_expert_spending,
     team_expert_workflows,
     team_experts,
 )
 from backend.api.features.experts.errors import (
+    BudgetResetFailedError,
     ExpertLimitExceededError,
     ExpertTemplateNotFoundError,
     RaisedExpertLifetimeLimitExceededError,
 )
 from backend.api.features.experts.models import (
+    ExpertBudgetReset,
     ExpertBudgetUpdate,
     ExpertModeUpdate,
     ExpertSoulUpdate,
@@ -322,8 +328,61 @@ async def pause_team_expert(
 async def resume_team_expert(
     org_id: str, ws_id: str, expert_id: str, user_id: Caller
 ) -> TeamExpertDetail:
-    await team_experts.resume(user_id, org_id, ws_id, expert_id)
+    """Its limits count from zero again, as for one's own expert."""
+    async with _spend_counters():
+        await team_expert_spending.resume(user_id, org_id, ws_id, expert_id)
     return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
+
+
+@router.post(
+    "/{expert_id}/budget/reset",
+    summary="Reset one of a team expert's spending limits",
+    operation_id="reset_team_expert_budget_window",
+    dependencies=[Depends(enforce_payment_paywall)],
+    responses={503: {"description": "Could not reach the spend counter"}},
+)
+async def reset_team_expert_budget_window(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    request: ExpertBudgetReset,
+    user_id: Caller,
+) -> TeamExpertDetail:
+    """The limit counts from zero again, and the weekly one also ends the pause
+    it caused. Billing is unaffected."""
+    async with _spend_counters():
+        await team_expert_spending.restart_window(
+            user_id, org_id, ws_id, expert_id, request.window
+        )
+    return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
+
+
+@router.post(
+    "/{expert_id}/spending/approve",
+    summary="Let a team's expert spend past the approval threshold",
+    operation_id="approve_team_expert_spending",
+    dependencies=[Depends(enforce_payment_paywall)],
+    responses={503: {"description": "Could not reach the spend counter"}},
+)
+async def approve_team_expert_spending(
+    org_id: str, ws_id: str, expert_id: str, user_id: Caller
+) -> TeamExpertDetail:
+    """For every member's work with it, until the week or day the threshold
+    counts ends. Its limits still hold."""
+    async with _spend_counters():
+        await team_expert_spending.approve_more(user_id, org_id, ws_id, expert_id)
+    return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
+
+
+@asynccontextmanager
+async def _spend_counters() -> AsyncIterator[None]:
+    try:
+        yield
+    except BudgetResetFailedError as e:
+        raise HTTPException(503, detail=_TRY_AGAIN) from e
+
+
+_TRY_AGAIN = "Could not reach the expert's spend counter. Try again."
 
 
 @router.delete(

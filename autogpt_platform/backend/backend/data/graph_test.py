@@ -2064,6 +2064,14 @@ def _library_row_matches(row: _LibraryRow, where: dict[str, Any]) -> bool:
         elif expected is None or isinstance(expected, (str, int, bool)):
             if getattr(row, key) != expected:
                 return False
+        elif key == "OR" and [set(way) for way in expected] == [
+            {"userId"},
+            {"userId", "ownerType", "Team"},
+        ]:
+            # Every row here names a person, so none is a team's entry
+            # (`team_expert_runs_test.py` asks the database about those).
+            if row.userId != expected[0]["userId"]:
+                return False
         elif key == "organizationId" and set(expected) == {"in"}:
             # With no org context, the person's personal org's rows count.
             if getattr(row, key) not in expected["in"]:
@@ -2196,7 +2204,7 @@ async def test_get_graph_in_library_but_never_submitted_denied() -> None:
     assert result is None, "Library membership without a submission must be denied"
 
     lib_where = lib_prisma.return_value.find_first.await_args.kwargs["where"]
-    assert lib_where["userId"] == requester_id
+    assert lib_where["OR"][0] == {"userId": requester_id}
     assert lib_where["agentGraphId"] == graph_id
     assert lib_where["agentGraphVersion"] == 1
     assert lib_where["isDeleted"] is False
@@ -2281,7 +2289,7 @@ async def test_get_graph_library_member_can_access_submitted_agent() -> None:
     lib_call.assert_awaited_once()
     assert lib_call.await_args is not None
     lib_where = lib_call.await_args.kwargs["where"]
-    assert lib_where["userId"] == requester_id
+    assert lib_where["OR"][0] == {"userId": requester_id}
     assert lib_where["agentGraphId"] == graph_id
     assert lib_where["isDeleted"] is False
     assert "isArchived" not in lib_where

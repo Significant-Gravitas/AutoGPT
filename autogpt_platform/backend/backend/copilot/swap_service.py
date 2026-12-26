@@ -12,6 +12,7 @@ from backend.copilot.swap_credentials import (
     resolve_swap_credential,
 )
 from backend.data import db
+from backend.util.feature_flag import shutdown_feature_flags
 from backend.util.service import AppService, UnhealthyServiceError, expose
 from backend.util.settings import Config
 
@@ -22,7 +23,8 @@ logger = logging.getLogger(__name__)
 
 
 class SwapCredentialService(AppService):
-    # Nothing on the swap path reads a flag; no second flag client.
+    # No flag client at the start: only a swap for a team's expert reads a flag, and
+    # the first one builds the client.
     reads_feature_flags = False
 
     @classmethod
@@ -36,6 +38,10 @@ class SwapCredentialService(AppService):
             logger.info(f"[{self.service_name}] ✅ Ready")
             yield
             await db.disconnect()
+
+    def cleanup(self):
+        shutdown_feature_flags()
+        super().cleanup()
 
     async def health_check(self) -> str:
         if not db.is_connected():

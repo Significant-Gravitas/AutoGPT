@@ -468,6 +468,97 @@ async def test_a_persons_standing_answer_never_makes_it_ask_less(
         assert await rule_elsewhere is None
 
 
+async def test_a_persons_no_there_doesnt_count_in_their_own_chats(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(review_service, "wake_for_held_calls", AsyncMock())
+    person = scene.member.user_id
+    headers = scene.member.headers(scene.org_id, scene.squad)
+    tool, call = "an_outward_tool", {"text": "one"}
+    # As "always allow" on a card, for all their experts, sets it.
+    await chat_rules.set_scoped_rule("team", person, None, tool, "allow")
+
+    async def says_no(chat: ChatSession) -> None:
+        held = await gate.check_action(tool, call, person, chat, "one")
+        assert held.review_id is not None
+        item = {"node_exec_id": held.review_id, "approved": False}
+        answered = await api.post(
+            "/api/review/action", json={"reviews": [item]}, headers=headers
+        )
+        assert answered.status_code == 200, answered.text
+        # The same call again is what picks the answer up.
+        again = await gate.check_action(tool, call, person, chat, "two")
+        assert not again.allowed and "declined" in again.reason
+
+    async def rule_in(chat: ChatSession, *, teams: bool) -> str | None:
+        hit = await chat_rules.rule_for(
+            chat.session_id, tool, person, chat.expert_id, this_chat_only=teams
+        )
+        return hit and hit.rule
+
+    async def own_chat() -> ChatSession:
+        return await create_chat_session(
+            person,
+            dry_run=False,
+            organization_id=scene.org_id,
+            team_id=scene.squad,
+            autopilot_mode="ask_first",
+        )
+
+    chat, own = await _chat(api, scene), await own_chat()
+    await says_no(chat)
+    assert await rule_in(chat, teams=True) == "ask"
+    assert await rule_in(own, teams=False) == "allow"
+    assert (await gate.check_action(tool, call, person, own, "one")).allowed
+
+    # Said in a chat of their own, it takes the wider answer back.
+    await chat_rules.set_rule(own.session_id, person, tool, "ask")
+    await says_no(own)
+    assert await rule_in(await own_chat(), teams=False) == "ask"
+
+
+async def test_a_command_rejected_there_asks_again_there_and_nowhere_else(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In the shell a no is about the one command. It asks again there whatever the
+    managers allow since, and the person's own chats go on as they were."""
+    monkeypatch.setattr(review_service, "wake_for_held_calls", AsyncMock())
+    person = scene.member.user_id
+    command = {"command": "npm run ship"}
+    await chat_rules.set_scoped_rule("team", person, None, "bash_exec", "allow")
+    chat = await _chat(api, scene)
+    own = await create_chat_session(
+        person,
+        dry_run=False,
+        organization_id=scene.org_id,
+        team_id=scene.squad,
+        autopilot_mode="ask_first",
+    )
+
+    async def ruled(session: ChatSession) -> gate.Decision:
+        return await gate.check_action("bash_exec", command, person, session, "call")
+
+    held = await ruled(chat)
+    assert held.review_id is not None
+    answered = await api.post(
+        "/api/review/action",
+        json={"reviews": [{"node_exec_id": held.review_id, "approved": False}]},
+        headers=scene.member.headers(scene.org_id, scene.squad),
+    )
+    assert answered.status_code == 200, answered.text
+    assert not (await ruled(chat)).allowed
+
+    chat.metadata.autopilot_mode = "unsupervised"
+    again = await ruled(chat)
+    assert not again.allowed and again.review_id is not None
+    assert "You declined this command earlier" in again.reason
+    assert (await ruled(own)).allowed
+    wider = await chat_rules.rule_for(
+        own.session_id, "bash_exec", person, None, this_chat_only=False
+    )
+    assert wider and wider.rule == "allow"
+
+
 async def test_what_a_person_says_of_all_their_experts_isnt_about_the_teams(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
@@ -655,7 +746,13 @@ async def test_who_only_sees_the_team_is_told_to_join_and_nobody_else_finds_it(
 
 @pytest.mark.parametrize(
     "now",
-    ["organizations off", "approvals off", "approvals in shadow", "approvals unread"],
+    [
+        "organizations off",
+        "approvals off",
+        "approvals in shadow",
+        "approvals unread",
+        "approvals read without the account",
+    ],
 )
 async def test_nobody_starts_one_or_goes_on_with_one_while_it_is_off(
     api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch, now: str
@@ -680,7 +777,11 @@ async def test_nobody_starts_one_or_goes_on_with_one_while_it_is_off(
         monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
     else:
         monkeypatch.delenv("FORCE_FLAG_COPILOT_AUTO_MODE")
-        answer = ("shadow", True) if "shadow" in now else (False, False)
+        answer = {
+            "approvals in shadow": ("shadow", True),
+            "approvals unread": (False, False),
+            "approvals read without the account": (True, False),
+        }[now]
         monkeypatch.setattr(
             feature_flag, "_evaluate_flag_value", AsyncMock(return_value=answer)
         )
@@ -736,6 +837,8 @@ async def test_nothing_of_the_persons_own_runs_it(
     monkeypatch.setattr(start, "enforce_codex_access_http", _allowed)
     refused = await _start(api, scene, scene.member, **asked)
     assert refused.status_code == 409, refused.text
+    if "expert_kickoff" in asked:
+        assert "has no setup chat" in refused.json()["detail"]
     assert not await prisma.chatsession.count(where={"expertId": scene.expert_id})
 
 
@@ -912,6 +1015,11 @@ async def test_a_chat_whose_expert_is_gone_isnt_the_persons_own_instead(
     assert left is not None and left.metadata.team_expert and left.expert_id is None
 
     assert (await _go_on(api, scene, left)).status_code == 404
+    # Nor is a mode chosen for it as if its managers had set none.
+    with pytest.raises(ExpertNotFoundError):
+        await team_expert_chats.team_expert_autopilot_mode(
+            scene.member.user_id, str(uuid.uuid4())
+        )
     with pytest.raises(ExpertSessionUnavailableError):
         await processor._normalize_private_expert_session_tenancy(left)
     with pytest.raises(ExpertNotFoundError):
@@ -1053,7 +1161,6 @@ async def test_only_the_tools_on_its_list_run_however_they_are_called(
         "memory_store",
         "message_session",
         "read_skill",
-        "run_agent",
         "store_skill",
     ):
         assert ran[name] is False
@@ -1134,9 +1241,9 @@ async def test_the_model_is_told_only_what_is_true_in_this_chat(
 
     assert "you are Ada — Analyst, an expert that belongs to the user's team" in who
     assert "You are Ada." in who
-    assert [block.tag for block in context] == ["expert_computer"]
+    assert [block.tag for block in context] == ["expert_workflows", "expert_computer"]
     assert skills is None
-    told = who + context[0].head
+    told = who + "".join(block.head for block in context)
     for promise in ("list_routines", "delegate_to_expert", "stays", "shared folder"):
         assert promise not in told
 

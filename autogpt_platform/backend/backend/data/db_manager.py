@@ -208,6 +208,7 @@ from backend.data.graph import (
     get_node,
     get_owned_graph_scopes,
     get_store_listed_graphs,
+    get_team_graph_settings,
     is_graph_version_owner,
     reads_as_owner,
     validate_graph_execution_permissions,
@@ -610,6 +611,7 @@ class DatabaseManager(AppService):
     get_copied_graph_ids = _(get_copied_graph_ids)
     get_graph_metadata = _(get_graph_metadata)
     get_graph_settings = _(get_graph_settings)
+    get_team_graph_settings = _(get_team_graph_settings)
     get_owned_graph_scopes = _(get_owned_graph_scopes)
     get_store_listed_graphs = _(get_store_listed_graphs)
     is_graph_version_owner = _(is_graph_version_owner)
@@ -673,6 +675,8 @@ class DatabaseManager(AppService):
     # (backend.api.features.experts.team_expert_chats).
     check_team_expert = _(team_expert_chats.check_team_expert)
     team_expert_autopilot_mode = _(team_expert_chats.team_expert_autopilot_mode)
+    team_expert_with_workflows = _(team_expert_chats.team_expert_with_workflows)
+    versions_given_to_team_expert = _(team_expert_chats.versions_given_to_team_expert)
     list_team_expert_connections = _(
         team_expert_connections.list_team_expert_connections
     )
@@ -1361,6 +1365,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_copied_graph_ids = d.get_copied_graph_ids
     get_graph_metadata = d.get_graph_metadata
     get_graph_settings = d.get_graph_settings
+    get_team_graph_settings = d.get_team_graph_settings
     get_owned_graph_scopes = d.get_owned_graph_scopes
     is_graph_version_owner = d.is_graph_version_owner
     reads_as_owner = d.reads_as_owner
@@ -1401,6 +1406,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     team_expert_connection_ids = d.team_expert_connection_ids
     check_team_expert = d.check_team_expert
     team_expert_autopilot_mode = d.team_expert_autopilot_mode
+    team_expert_with_workflows = d.team_expert_with_workflows
+    versions_given_to_team_expert = d.versions_given_to_team_expert
     list_team_expert_connections = d.list_team_expert_connections
     get_team_expert_connection = d.get_team_expert_connection
 

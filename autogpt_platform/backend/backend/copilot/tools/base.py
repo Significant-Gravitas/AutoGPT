@@ -763,8 +763,8 @@ class BaseTool:
             return self._refused(
                 session, tool_call_id, "expert_unavailable", _EXPERT_GONE
             )
-        # Hiding a tool from the schema is presentation; this is the boundary.
-        # A spawned turn's envelope can only ever be narrower than its spawner's.
+        # Hiding a tool from the schema is presentation. This check and the next are
+        # the boundary.
         if (
             acting_team_expert() is not None
             and self.name not in TEAM_EXPERT_ALLOWED_TOOLS
@@ -777,6 +777,7 @@ class BaseTool:
                 "don't try another way.",
             )
         carry_own_team_only(session)
+        # A spawned turn's envelope can only ever be narrower than its spawner's.
         envelope = get_current_envelope()
         if envelope is not None and not envelope.permits(self.name):
             logger.warning(

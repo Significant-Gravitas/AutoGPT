@@ -8,8 +8,12 @@ the rule, as for the expert's connections.
 
 from prisma.models import Expert as ExpertRow
 
-from backend.api.features.experts.experts_db import autopilot_mode_of, to_model
-from backend.api.features.experts.models import CheckedExpert
+from backend.api.features.experts.experts_db import (
+    WORKFLOW_INCLUDE,
+    autopilot_mode_of,
+    to_model,
+)
+from backend.api.features.experts.models import CheckedExpert, Expert
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.data.db import prisma
 from backend.data.expert_access import team_expert_at_work_where
@@ -32,13 +36,48 @@ async def check_team_expert(user_id: str, expert_id: str) -> CheckedExpert:
     )
 
 
+async def team_expert_with_workflows(user_id: str, expert_id: str) -> Expert | None:
+    """The team's expert with the workflows its team gave it, which are the ones
+    *user_id* may run with it; None when they may not work with it."""
+    row = await prisma.expert.find_first(
+        where={"id": expert_id, **team_expert_at_work_where(user_id)},
+        include=WORKFLOW_INCLUDE,
+    )
+    return to_model(row) if row else None
+
+
+async def versions_given_to_team_expert(
+    user_id: str, expert_id: str, graph_id: str
+) -> list[int]:
+    """The versions of the workflow the team's expert runs: those of the entries its
+    team gave it. None when it has no such workflow, or *user_id* may not work with
+    the expert."""
+    rows = await prisma.expertworkflow.find_many(
+        where={
+            "expertId": expert_id,
+            "Expert": {"is": team_expert_at_work_where(user_id)},
+            "LibraryAgent": {"is": {"agentGraphId": graph_id, "isDeleted": False}},
+        },
+        include={"LibraryAgent": True},
+    )
+    return sorted(
+        {row.LibraryAgent.agentGraphVersion for row in rows if row.LibraryAgent}
+    )
+
+
 async def team_expert_autopilot_mode(
     user_id: str, expert_id: str
 ) -> AutopilotMode | None:
     """The approval mode whoever manages the team's experts gave it: new chats
-    start on it, and none is looser. None is the platform's default."""
+    start on it, and none is looser. None is the platform's default.
+
+    Raises:
+        ExpertNotFoundError: *user_id* may not work with it, or it's gone.
+    """
     row = await _expert_at_work(user_id, expert_id)
-    return autopilot_mode_of(row) if row else None
+    if row is None:
+        raise ExpertNotFoundError(expert_id)
+    return autopilot_mode_of(row)
 
 
 async def _expert_at_work(user_id: str, expert_id: str) -> ExpertRow | None:

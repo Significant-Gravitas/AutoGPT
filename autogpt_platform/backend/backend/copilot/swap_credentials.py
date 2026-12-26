@@ -19,11 +19,14 @@ names only the ``swap_hosts`` as the hosts it may be sent to, so the proxy's
 own host check refuses to swap it into a request to a content host.
 """
 
+import asyncio
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 from pydantic import BaseModel
 
+from backend.api.features.orgs.rollout import team_expert_chats_enabled
 from backend.copilot.integration_creds import (
     ProviderTokenUnavailable,
     expert_allowed_ids,
@@ -41,10 +44,19 @@ from backend.integrations.expert_connections import (
     one_look,
     team_expert_actor,
 )
+from backend.util.cache import cached
 from backend.util.e2b_network import credential_record
 from backend.util.exceptions import NotFoundError
+from backend.util.feature_flag.posthog import get_flag_client
 
 logger = logging.getLogger(__name__)
+
+# How long an answer about these chats is kept, and how long it may take.
+_CHATS_ON_CACHE_SECONDS = 30
+_CHATS_ON_TIMEOUT_SECONDS = 5
+# The first question builds the flag client. On a thread of its own, so one that
+# hangs holds up neither the event loop nor the threads everybody's swaps use.
+_flag_client_builder = ThreadPoolExecutor(max_workers=1, thread_name_prefix="flags")
 
 
 class SwapCredential(BaseModel):
@@ -119,6 +131,28 @@ async def _box_record(box: str, user_id: str) -> dict:
     return record
 
 
+@cached(maxsize=10_000, ttl_seconds=_CHATS_ON_CACHE_SECONDS)
+async def _team_expert_chats_on(user_id: str) -> bool:
+    """Whether chats with a team's expert are on for *user_id*. No when that can't
+    be read in time."""
+    try:
+        async with asyncio.timeout(_CHATS_ON_TIMEOUT_SECONDS):
+            await asyncio.get_running_loop().run_in_executor(
+                _flag_client_builder, get_flag_client
+            )
+            return await team_expert_chats_enabled(user_id)
+    except TimeoutError:
+        # One that hangs keeps its thread, so the next ones wait for it too.
+        logger.error(
+            f"Whether team expert chats are on took over {_CHATS_ON_TIMEOUT_SECONDS} s "
+            "to read; the credential swap refuses their computers until it answers"
+        )
+        return False
+    except Exception:
+        logger.warning("Could not read whether team expert chats are on", exc_info=True)
+        return False
+
+
 async def resolve_swap_credential(
     user_id: str, name: str, host: str, box: str
 ) -> Optional[SwapCredential]:
@@ -141,10 +175,11 @@ async def resolve_swap_credential(
     ``None`` for an unknown name, an unbound host, or a box that was given nothing
     of it: in each case the placeholder goes out as it is.  :class:`NoLiveBox` if
     *box* is not a live box of *user_id*'s that gets swaps (a revoked or rotated
-    credential, a block's box).  A failure to read the box's or the expert's grants
-    raises too rather than answering ``None``: the proxy scrubs responses against this
-    answer, so a failure has to reach it as an outage (it refuses what it cannot
-    scrub), not as "nothing to scrub".
+    credential, a block's box), or if a team's expert works on it and such chats are
+    switched off.  A failure to read the box's or the expert's grants raises too
+    rather than answering ``None``: the proxy scrubs responses against this answer, so
+    a failure has to reach it as an outage (it refuses what it cannot scrub), not as
+    "nothing to scrub".
 
     What may go in and what is removed are two questions.  The grant answers the
     first.  The second is everything the box was given in the last 30 days it was
@@ -178,14 +213,21 @@ async def resolve_swap_credential(
     expert_id = owner_id if kind == "expert" else None
     if kind == "session":
         # A chat with a team's expert has a box of its own, which acts as it.
-        actor = await chat_actor(user_id, owner_id, box=sandbox_id)
-        expert_id = actor.expert_id if actor else None
+        # One made for a team's expert is asked about anew each time: a kept answer
+        # would outlive its chat.
         made_for = record.get("teams_expert")
+        actor = await chat_actor(
+            user_id, owner_id, box=None if made_for else sandbox_id
+        )
+        expert_id = actor.expert_id if actor else None
         if made_for is not None and made_for != expert_id:
             # Its chat is gone, or another one has the id by now.
             raise NoLiveBox("the chat this box was made for is gone")
     else:
         actor = await team_expert_actor(user_id, expert_id)
+    # Asked for a team's expert only: nobody else's swap waits for the answer.
+    if actor is not None and not await _team_expert_chats_on(user_id):
+        raise NoLiveBox("chats with a team's expert are switched off")
     organization_id = record.get("organization_id") or None
     with credential_scope(organization_id), acting_only_as(actor), one_look():
         allowed_ids = await expert_allowed_ids(user_id, expert_id)

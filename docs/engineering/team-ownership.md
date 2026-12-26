@@ -211,10 +211,12 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   (`Expert_teamId_sourceTemplateId_team_owned_key`), and hires take a lock per
   team. The caps are a person's numbers, counted per team: 20 active, 100
   raised.
-- **Workflows.** Those of a team's expert are library entries the team owns. An
-  entry made or brought back for a marketplace workflow is hidden from the
-  library, because members can't open or run it yet. Only who manages the team's
-  experts may hide, archive or favorite an entry one of them has.
+- **Workflows.** Those of a team's expert are library entries the team owns, in
+  the library of every member. Members open and run them; an entry a team owns
+  lets its members read the workflow it names, and nobody else. Only who manages
+  the team's experts may hide, archive or favorite an entry one of them has, or
+  change its version or settings. Whoever may edit the team's own workflow still
+  saves and activates its versions, and its experts run the active one.
 - **Connections.** It uses the ones it was given (`ExpertCredential`), one at a
   time, by whoever manages the team's experts, who may give it a connection its
   team or its organization owns (`team_expert_grants.py`). Giving needs a plan.
@@ -316,9 +318,28 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     database manager, the copilot and graph executors and the credential swap
     service all run this release. With either
     switched off, no new chat, no new message and no waiting turn starts; a turn
-    that runs finishes, without what an approval could have been asked for.
-- **What it can't do yet.** Remember, learn a skill, run a routine or run a
-  workflow. Those work on a person's memory, skills and schedules.
+    that is running may finish, without what an approval could have been asked for,
+    but its shell loses the team's connections, within a minute or two.
+- **Runs.** In a chat with it, a member has it run the workflows its team gave
+  it, now and never on a schedule, from a trigger or as a preset.
+  - The run is the member's: private to them, in the expert's organization and
+    team, with the expert's name on it. The company pays.
+  - The expert is at work in every step, the workflows inside it included
+    (`executor/utils.py`). One that would lose its name is refused, because it
+    would be the member's own run, with all that is theirs. A run that is
+    resumed asks again whether the member may work with the expert.
+  - It opens the files of the chat it was started from and no others
+    (`ExecutionContext.files_session_id`), and its result is posted there.
+  - Its limits count the work of all members together. The weekly one pauses it
+    for everybody. Past the approval threshold its work is refused rather than
+    held, also for a workflow inside one that runs already, because the member may
+    not be the one to approve; whoever manages the
+    team's experts approves for all (`team_expert_spending.py`), resets a limit
+    or resumes it, each with an audit row.
+  - It runs with the settings of the team's entry. A member's answer to a step that
+    waits is refused while the expert is paused, so it can be given again later.
+- **What it can't do yet.** Remember, learn a skill or run a routine. Those work
+  on a person's memory, skills and schedules.
 - **Leaving and erasure.** Nothing happens to it when its hirer leaves. Erasing
   someone who is the only member of an org deletes the experts its teams own.
 - **Deleting a team** archives its experts in the same write, each with an audit
