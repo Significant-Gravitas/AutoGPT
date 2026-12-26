@@ -6,16 +6,36 @@ import fastapi
 import httpx
 import pytest
 import pytest_asyncio
-from autogpt_libs.auth import get_user_id
+from autogpt_libs.auth import get_request_context
+from autogpt_libs.auth.models import RequestContext
 
+from backend.api.credential_scope import credential_user_id
 from backend.api.features.mcp.routes import NO_OAUTH_CODE, router
 from backend.data.model import OAuth2Credentials
 from backend.integrations.creds_manager import create_mcp_oauth_handler
 from backend.util.request import HTTPClientError
 
+
+def _request_context(user_id: str) -> RequestContext:
+    """The caller's request context, as the router's paywall reads it."""
+    return RequestContext(
+        user_id=user_id,
+        org_id="test-org",
+        team_id=None,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+
+
 app = fastapi.FastAPI()
 app.include_router(router)
-app.dependency_overrides[get_user_id] = lambda: "test-user-id"
+app.dependency_overrides[credential_user_id] = lambda: "test-user-id"
+# The router's paywall dependency reads the request context.
+app.dependency_overrides[get_request_context] = lambda: _request_context("test-user-id")
 
 
 @pytest_asyncio.fixture(scope="module")
@@ -107,7 +127,7 @@ async def test_registered_method_survives_token_lifecycle(
         "" if registered == "none" else "<test secret>"
     )
     assert "client_secret" not in response.text
-    state = MagicMock()
+    state = MagicMock(organization_id=None)
     state.state_metadata = state_metadata
     state.scopes = ["read"]
     state.code_verifier = "pkce-verifier"
@@ -507,7 +527,7 @@ async def test_reconnect_replaces_credentials_under_either_url(client, oauth_moc
     manager.store.get_creds_by_provider = AsyncMock(return_value=[stale, legacy])
     manager.store.delete_creds_by_id = AsyncMock()
 
-    state = MagicMock()
+    state = MagicMock(organization_id=None)
     state.state_metadata = {
         "server_url": sign_in_url,
         "client_id": "client:id",

@@ -41,9 +41,11 @@ test("first run: a new user is walked through the real UI and can replay it", as
     timeout: 30000,
   });
   await expect(page.getByTestId("first-run-tour")).toHaveCount(0);
-  await expect(
-    page.getByRole("textbox", { name: "Chat message input" }),
-  ).toBeFocused();
+  // The page is in the server's HTML, the menu included, before the workspace
+  // loads; the composer stays disabled until it has, then takes the focus.
+  const composer = page.getByRole("textbox", { name: "Chat message input" });
+  await expect(composer).toBeEnabled({ timeout: 30000 });
+  await expect(composer).toBeFocused();
 
   await page.getByTestId("profile-popout-menu-trigger").click();
   await page.getByRole("button", { name: "Show me around" }).click();

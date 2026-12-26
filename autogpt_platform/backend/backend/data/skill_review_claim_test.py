@@ -69,9 +69,9 @@ async def test_replaced_worker_cannot_publish_after_newer_reservation(
             == before
         )
         assert (
-            await versions.get_head(user, "personal", "claim-check")
+            await versions.get_head(user, head.owner_key, "claim-check")
         ).current_version_id is None
-        assert await versions.list_versions(user, "personal", "claim-check") == []
+        assert await versions.list_versions(user, head.owner_key, "claim-check") == []
     finally:
         await _cleanup(user)
 

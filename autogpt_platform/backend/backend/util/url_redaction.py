@@ -33,17 +33,19 @@ _request_credentials: ContextVar[tuple[str, ...]] = ContextVar(
 )
 
 # The segment after each of these prefixes is a credential, even on a route
-# that doesn't exist. /api/invitations/pending is the one static route among
-# them, so it alone is kept, and so is a route's template, such as
-# {share_token}, which names a credential without being one; /chats is matched
-# possessively, so a template after it doesn't make "chats" the credential.
-# Telegram's segment is "bot" and the token, under its host in any case and
-# with or without its default port. The match is zero-width so that
-# overlapping prefixes, which a crafted path or Host header can stack, are all
-# found.
+# that doesn't exist. Two invitation routes have a fixed word there instead,
+# /api/invitations/pending and /api/invitations/by-id/{invitation_id}/..., so
+# those two words are kept, as is the id after by-id, which grants nothing
+# without the account's proven email. A route's template, such as
+# {share_token}, is kept too, since it names a credential without being one;
+# /chats is matched possessively, so a template after it doesn't make "chats"
+# the credential. Telegram's segment is "bot" and the token, under its host in
+# any case and with or without its default port. The match is zero-width so
+# that overlapping prefixes, which a crafted path or Host header can stack, are
+# all found.
 _CREDENTIAL_PATH_SEGMENT = re.compile(
     r"(?=(?:/api/(?:integrations/(?:[^/?\s]+/)?webhooks|platform-linking/(?:user-)?tokens"
-    r"|public/shared(?:/chats)?+|invitations(?!/pending(?:[/?\s\"']|$)))/"
+    r"|public/shared(?:/chats)?+|invitations(?!/(?:pending|by-id)(?:[/?\s\"']|$)))/"
     r"|(?i:api\.telegram\.org)(?::443)?/(?:file/)?bot)"
     r"(?!\{\w+\}(?:[/?\s\"']|$))([^/?\s]+))"
 )

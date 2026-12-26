@@ -31,9 +31,9 @@ logger = logging.getLogger(__name__)
 
 AZURE_CONFIG_FILE = Path("azure.yaml")
 
-GPT_4_MODEL = OpenAIModelName.GPT4_O
+GPT_4_MODEL = OpenAIModelName.GPT6_2_SOL
 GPT_3_MODEL = (
-    OpenAIModelName.GPT4_O_MINI
+    OpenAIModelName.GPT6_LUNA
 )  # Fallback model for when configured model is unavailable
 
 
@@ -63,11 +63,11 @@ class AppConfig(BaseConfig):
     ##########################
     # Model configuration
     fast_llm: ModelName = UserConfigurable(
-        default=OpenAIModelName.GPT3,
+        default=OpenAIModelName.GPT6_LUNA,
         from_env="FAST_LLM",
     )
     smart_llm: ModelName = UserConfigurable(
-        default=OpenAIModelName.GPT4_TURBO,
+        default=OpenAIModelName.GPT6_2_SOL,
         from_env="SMART_LLM",
     )
     temperature: float = UserConfigurable(default=0, from_env="TEMPERATURE")
@@ -77,11 +77,14 @@ class AppConfig(BaseConfig):
     thinking_budget_tokens: Optional[int] = UserConfigurable(
         default=None, from_env="THINKING_BUDGET_TOKENS"
     )
-    """Token budget for extended thinking (Anthropic Claude models). Minimum 1024."""
+    """
+    Token budget for extended thinking (Anthropic Claude 4 models). Minimum 1024.
+    Claude 5 models don't take a budget; they follow the reasoning effort below.
+    """
     reasoning_effort: Optional[Literal["low", "medium", "high"]] = UserConfigurable(
         default=None, from_env="REASONING_EFFORT"
     )
-    """Reasoning effort level for OpenAI o-series and GPT-5 models."""
+    """Reasoning effort level for OpenAI o-series, GPT-5 and GPT-6 models."""
 
     # Run loop configuration
     continuous_mode: bool = True

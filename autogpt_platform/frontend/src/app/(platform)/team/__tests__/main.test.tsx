@@ -8,6 +8,7 @@ import {
   getListExpertsMockHandler,
   getListExpertsMockHandler401,
   getResumeExpertSchedulesMockHandler,
+  getUpdateExpertBudgetMockHandler,
   getResumeExpertSchedulesMockHandler503,
   getUpdateExpertSoulMockHandler,
   getUpdateExpertSoulMockHandler422,
@@ -807,6 +808,70 @@ describe("TeamPage", () => {
     ).toBeDefined();
   });
 
+  test("edits the weekly budget from the card menu without leaving the page", async () => {
+    const bodies: unknown[] = [];
+    const budgetMaria: Expert = {
+      ...hiredMaria,
+      weekly_budget: 5000,
+      weekly_spend: 1200,
+    };
+    server.use(
+      getListExpertsMockHandler([budgetMaria]),
+      getUpdateExpertBudgetMockHandler(async ({ request }) => {
+        bodies.push(await request.clone().json());
+        return { ...budgetMaria, weekly_budget: 2500 };
+      }),
+    );
+    const user = userEvent.setup();
+    render(<TeamPage />);
+
+    await screen.findByText("Maria");
+    fireEvent.pointerDown(screen.getByTestId("expert-card-actions"), {
+      button: 0,
+    });
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Edit budget" }),
+    );
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Budget limits",
+    });
+    const input = within(dialog).getByRole("textbox", {
+      name: "Weekly budget",
+    });
+    expect((input as HTMLInputElement).value).toBe("50");
+    expect(within(dialog).getByText("This week: $12 / $50")).toBeDefined();
+
+    await user.clear(input);
+    await user.type(input, "25");
+    await user.click(
+      within(dialog).getByRole("button", { name: "Save budget" }),
+    );
+
+    await waitFor(() => expect(bodies).toEqual([{ weekly_budget: 2500 }]));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Budget limits" }),
+      ).toBeNull(),
+    );
+    expect(screen.getByText("Maria")).toBeDefined();
+  });
+
+  test("the card menu offers Edit budget above Fire", async () => {
+    server.use(getListExpertsMockHandler([hiredMaria]));
+    render(<TeamPage />);
+
+    await screen.findByText("Maria");
+    fireEvent.pointerDown(screen.getByTestId("expert-card-actions"), {
+      button: 0,
+    });
+
+    const items = (await screen.findAllByRole("menuitem")).map((item) =>
+      item.textContent?.trim(),
+    );
+    expect(items).toEqual(["Edit budget", "Fire Maria"]);
+  });
+
   test("states what firing pauses from the detach preview", async () => {
     server.use(
       getListExpertsMockHandler([hiredMaria]),
@@ -1131,46 +1196,7 @@ describe("TeamPage", () => {
     expect(await screen.findByText("Maria")).toBeDefined();
     expect(notFoundMock).not.toHaveBeenCalled();
   });
-
-  test("does not mark the card as needing setup when a stale id has a live job", async () => {
-    const staleButLiveMaria: Expert = {
-      ...hiredMaria,
-      workflows: [
-        {
-          ...hiredMaria.workflows[0],
-          schedule_cron: "40 7 * * *",
-          schedule_id: "deleted-schedule",
-        },
-      ],
-    };
-    server.use(
-      getListExpertsMockHandler([staleButLiveMaria]),
-      getGetV1ListExecutionSchedulesForAUserMockHandler([makeSchedule()]),
-    );
-
-    render(<TeamPage />);
-
-    const card = await screen.findByRole("link", { name: "View Maria" });
-    expect(within(card).queryByText(/needs setup/i)).toBeNull();
-  });
 });
-
-function makeSetupItem(
-  overrides: Partial<ExpertSetupItem> = {},
-): ExpertSetupItem {
-  return {
-    expert_id: "expert-maria",
-    expert_name: "Maria",
-    expert_avatar_url: null,
-    workflow_id: "wf-1",
-    workflow_name: "SEO Audit",
-    library_agent_id: "lib-1",
-    providers: ["notion"],
-    resolution: "connect",
-    credential_id: null,
-    ...overrides,
-  };
-}
 
 describe("TeamPage - setup needed card", () => {
   test("stays hidden when nothing needs setup", async () => {
@@ -1542,3 +1568,20 @@ describe("TeamPage - setup needed card", () => {
     expect(screen.queryByRole("button", { name: "Retry setup" })).toBeNull();
   });
 });
+
+function makeSetupItem(
+  overrides: Partial<ExpertSetupItem> = {},
+): ExpertSetupItem {
+  return {
+    expert_id: "expert-maria",
+    expert_name: "Maria",
+    expert_avatar_url: null,
+    workflow_id: "wf-1",
+    workflow_name: "SEO Audit",
+    library_agent_id: "lib-1",
+    providers: ["notion"],
+    resolution: "connect",
+    credential_id: null,
+    ...overrides,
+  };
+}

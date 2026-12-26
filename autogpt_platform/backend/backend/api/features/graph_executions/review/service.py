@@ -33,12 +33,12 @@ from backend.data.execution import (
 )
 from backend.data.graph import get_graph_settings
 from backend.data.human_review import (
+    ProcessedReviews,
     create_auto_approval_record,
     get_reviews_by_node_exec_ids,
     has_pending_reviews_for_graph_exec,
     process_all_reviews_for_execution,
 )
-from backend.data.model import USER_TIMEZONE_NOT_SET
 from backend.data.user import get_user_by_id
 from backend.data.workspace import get_or_create_workspace
 from backend.executor.utils import add_graph_execution
@@ -173,6 +173,7 @@ async def process_reviews(
                     run.graph_exec_id,
                     run.graph_id,
                     run.graph_version,
+                    run_scope=(meta.organization_id, meta.team_id),
                     organization_id=organization_id,
                     team_id=team_id,
                 )
@@ -336,12 +337,15 @@ async def _resolve_node_ids(
 async def _resume_if_nothing_pending(
     user_id: str,
     graph_exec_id: str,
-    updated_reviews: dict[str, Any],
+    updated_reviews: ProcessedReviews,
     *,
     organization_id: Optional[str],
     team_id: Optional[str],
 ) -> None:
-    if await has_pending_reviews_for_graph_exec(graph_exec_id):
+    # Decided in the transaction that answered the reviews: of two requests
+    # answering a run's last reviews only one resumes it, and a replayed
+    # answer resumes nothing.
+    if not updated_reviews.should_resume:
         return
 
     first_review = next(iter(updated_reviews.values()))
@@ -350,6 +354,7 @@ async def _resume_if_nothing_pending(
         graph_exec_id,
         first_review.graph_id,
         first_review.graph_version,
+        run_scope=(first_review.organization_id, first_review.team_id),
         organization_id=organization_id,
         team_id=team_id,
     )
@@ -361,18 +366,29 @@ async def _resume(
     graph_id: Optional[str],
     graph_version: Optional[int],
     *,
+    run_scope: tuple[Optional[str], Optional[str]],
     organization_id: Optional[str],
     team_id: Optional[str],
 ) -> None:
     """Re-queue a run whose reviews are all answered; its paused steps re-run
-    and find their answers."""
+    and find their answers.
+
+    `run_scope` is the organization and team the run is stored in, whose
+    library entry holds its settings; `organization_id`/`team_id` are the
+    caller's, which the resume checks against the run's.
+    """
+    run_organization_id, run_team_id = run_scope
     try:
         assert graph_id and graph_version is not None
         # The workspace may be created, so it waits until both reads succeed.
         user, settings = await asyncio.gather(
             get_user_by_id(user_id),
             get_graph_settings(
-                user_id=user_id, graph_id=graph_id, graph_version=graph_version
+                user_id=user_id,
+                graph_id=graph_id,
+                graph_version=graph_version,
+                organization_id=run_organization_id,
+                team_id=run_team_id,
             ),
         )
         workspace = await get_or_create_workspace(user_id)
@@ -382,10 +398,10 @@ async def _resume(
             graph_exec_id=graph_exec_id,
             execution_context=ExecutionContext(
                 human_in_the_loop_safe_mode=settings.human_in_the_loop_safe_mode,
-                user_timezone=(
-                    user.timezone if user.timezone != USER_TIMEZONE_NOT_SET else "UTC"
-                ),
+                user_timezone=user.timezone,
                 workspace_id=workspace.id,
+                organization_id=run_organization_id,
+                team_id=run_team_id,
             ),
             organization_id=organization_id,
             team_id=team_id,

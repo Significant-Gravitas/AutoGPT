@@ -62,10 +62,7 @@ from backend.api.external.v2.mcp_tenancy import (
     strip_tenanted_ids,
 )
 from backend.api.external.v2.mcp_tool_hints import tool_hints
-from backend.api.external.v2.tenancy import (
-    RESOURCE_PERMISSIONS,
-    resolve_credential_tenancy,
-)
+from backend.api.external.v2.tenancy import resolve_credential_tenancy
 from backend.api.features.oauth_metadata import oauth_issuer
 from backend.copilot.context import set_execution_context, set_turn_unattended
 from backend.copilot.model import ChatSession
@@ -81,7 +78,6 @@ from backend.data.auth.oauth import (
     is_access_token,
     validate_access_token,
 )
-from backend.data.tenancy import resource_role_refusal
 from backend.util.exceptions import NotAuthorizedError
 from backend.util.settings import Settings
 
@@ -447,14 +443,14 @@ class TenantedAccessToken(AccessToken):
     """An MCP access token carrying the tenant its credentials act in.
 
     MCP has no per-request dependency chain, so the tenant is resolved here,
-    once per token verification, instead of by `v2.tenancy`. So is the
-    caller's role there: `role_refusal` says why it doesn't cover the
-    tenant's workflows, runs, library and schedules, when it doesn't.
+    once per token verification, instead of by `v2.tenancy`.
     """
 
     organization_id: str
     team_id: str | None = None
-    role_refusal: str | None = None
+    # The team the credential is held to (`v2.tenancy.reaches`): None but
+    # for a key restricted to a team of a company organization.
+    team_id_restriction: str | None = None
 
 
 class ExternalAPITokenVerifier(TokenVerifier):
@@ -488,7 +484,7 @@ class ExternalAPITokenVerifier(TokenVerifier):
             logger.warning(f"Rejecting MCP token for banned user {auth.user_id}")
             return None
         try:
-            organization_id, team_id = await resolve_credential_tenancy(auth)
+            tenancy = await resolve_credential_tenancy(auth)
         except NotAuthorizedError as e:
             logger.warning(f"Rejecting MCP token for {auth.user_id}: {e}")
             return None
@@ -496,11 +492,9 @@ class ExternalAPITokenVerifier(TokenVerifier):
             token=token,
             client_id=auth.user_id,
             scopes=[s.value for s in auth.scopes],
-            organization_id=organization_id,
-            team_id=team_id,
-            role_refusal=await resource_role_refusal(
-                auth.user_id, organization_id, team_id
-            ),
+            organization_id=tenancy.organization_id,
+            team_id=tenancy.team_id,
+            team_id_restriction=tenancy.team_id_restriction,
         )
 
 
@@ -517,12 +511,10 @@ def _create_tool_handler(
 
     Before the tool runs, the call is held to the caller's credential: its
     arguments to the advertised schema, its scopes to ``required_scopes`` plus
-    whatever the arguments add, the caller's role for a tool that reaches the
-    organization's workflows, runs, library or schedules, the ids it names to
-    the credential's organization, its retry key, the caller to an active plan,
-    and a tool that spends platform money to the caller's allowance.
+    whatever the arguments add, the ids it names to the credential's
+    organization, its retry key, the caller to an active plan, and a tool that
+    spends platform money to the caller's allowance.
     """
-    reaches_resources = acts_on_resources(required_scopes)
 
     async def handler(ctx: Context, **kwargs: Any) -> str | CallToolResult:
         # Raised, not returned: a rejection returned as content is reported to
@@ -542,12 +534,14 @@ def _create_tool_handler(
             tool, required_scopes, kwargs, access_token.scopes
         ):
             raise ToolError(f"Missing required permission(s): {', '.join(missing)}")
-        if reaches_resources and access_token.role_refusal:
-            raise ToolError(access_token.role_refusal)
         strip_tenanted_ids(tool.name, kwargs)
         try:
             await check_ids_in_tenant(
-                tool.name, kwargs, access_token.client_id, access_token.organization_id
+                tool.name,
+                kwargs,
+                access_token.client_id,
+                access_token.organization_id,
+                access_token.team_id_restriction,
             )
         except NotInTenant as e:
             with answering_external_caller(True):
@@ -577,11 +571,13 @@ def _create_tool_handler(
 
 def _sent_arguments(ctx: Context) -> dict[str, Any]:
     """The call's arguments as the client sent them, before any wrapper
-    between the request and the tool dropped one; none outside a request."""
-    try:
-        params = ctx.request_context.params
-    except ValueError:  # Called directly, with no request behind it.
+    between the request and the tool dropped one; none outside a request,
+    as when the tool is called directly."""
+    # Every request has negotiated its protocol version; outside one, the
+    # context has none.
+    if ctx.protocol_version is None:
         return {}
+    params = ctx.request_context.params
     return dict((params or {}).get("arguments") or {})
 
 
@@ -591,9 +587,9 @@ async def _run_tool(
     """The caller's limits and plan, then the tool, in a session of its own."""
     user_id = access_token.client_id
     await check_tool_limits(tool, kwargs, user_id, access_token.organization_id)
-    await check_plan(user_id)
+    await check_plan(user_id, access_token.organization_id)
     if tool.spends_platform_money:
-        await check_spend_allowance(user_id)
+        await check_spend_allowance(user_id, access_token.organization_id)
 
     # An automation session: nobody is watching to answer an approval
     # card, so the credential's scopes are the authorization, as in REST.
@@ -605,6 +601,7 @@ async def _run_tool(
         team_id=access_token.team_id,
     )
     session.external_caller = True
+    session.external_team_id_restriction = access_token.team_id_restriction
     session.external_permissions = frozenset(
         APIKeyPermission(scope) for scope in access_token.scopes
     )
@@ -628,12 +625,6 @@ async def _run_tool(
         if block.get("type") == "text"
     )
     return ToolReply(text=text, is_error=bool(result.get("isError")))
-
-
-def acts_on_resources(required_scopes: Sequence[str]) -> bool:
-    """Whether a tool needing these scopes reaches the organization's
-    workflows, runs, library or schedules."""
-    return any(APIKeyPermission(s) in RESOURCE_PERMISSIONS for s in required_scopes)
 
 
 def _mcp_tool(tool: BaseTool, required_perms: Sequence[APIKeyPermission]) -> MCPTool:

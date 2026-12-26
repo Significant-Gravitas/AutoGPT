@@ -23,6 +23,7 @@ from redis.exceptions import RedisClusterException, RedisError
 
 from backend.data.redis_client import get_redis_async
 from backend.executor.cluster_lock import AsyncClusterLock
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 
 LEASE_KEY_PREFIX = "account_erasure:lease:"
 LEASE_TTL_SECONDS = 5 * 60
@@ -83,7 +84,10 @@ async def renew_in_background(lock: AsyncClusterLock) -> AsyncIterator[None]:
 
 
 async def _beat(lock: AsyncClusterLock) -> None:
+    """Ends only when it is cancelled, even by a cancel a renewal dropped:
+    `renew_in_background` waits for it to end."""
     while True:
+        raise_a_dropped_cancel()
         await asyncio.sleep(HEARTBEAT_SECONDS)
         try:
             renewed = await lock.refresh()

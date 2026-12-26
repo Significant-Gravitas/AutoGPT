@@ -421,21 +421,37 @@ async def test_find_capability_by_name_kind_lookup_gets_no_hint(full_index):
 async def test_find_capability_kind_emptied_list_never_suggests_an_mcp_server(
     full_index,
 ):
-    """Prod Sep 30: kind="mcp_server" for "slack" came back empty and the
-    no-results reply sent the model to an off-catalog MCP server."""
-    result = await _find(full_index, SLACK_STATE, query="slack", kind="mcp_server")
+    """Prod Sep 30: kind="mcp_server" for a service with blocks and no catalog
+    server came back empty, and the no-results reply sent the model to an
+    off-catalog MCP server."""
+    result = await _find(full_index, GOOGLE_STATE, query="gmail", kind="mcp_server")
     assert isinstance(result, CapabilityListResponse)
     assert result.capabilities == [] and result.count == 0
-    slack = [c for c in result.other_kinds if "Slack" in c["name"]]
-    assert slack and all(c["connected"] is True for c in slack)
+    gmail = [c for c in result.other_kinds if c["name"].startswith("Gmail")]
+    assert gmail and all(c["connected"] is True for c in gmail)
     assert "search again without kind" in result.message
     assert "Call describe_capability" not in result.message
     assert "MCP server" not in result.message
 
-    nothing = await _find(full_index, SLACK_STATE, query="zzqx", kind="mcp_server")
+    nothing = await _find(full_index, GOOGLE_STATE, query="zzqx", kind="mcp_server")
     assert isinstance(nothing, NoResultsResponse)
     assert not any("MCP server" in s for s in nothing.suggestions)
     assert any("without kind" in s for s in nothing.suggestions)
+
+
+async def test_find_capability_offers_slacks_catalog_server_beside_connected_blocks(
+    full_index,
+):
+    asked_for_server = await _find(
+        full_index, SLACK_STATE, query="slack", kind="mcp_server"
+    )
+    assert isinstance(asked_for_server, CapabilityListResponse)
+    assert [c["id"] for c in asked_for_server.capabilities] == ["mcp:mcp.slack.com"]
+
+    asked_for_slack = await _find(full_index, SLACK_STATE, query="slack")
+    assert isinstance(asked_for_slack, CapabilityListResponse)
+    connected = [c["name"] for c in asked_for_slack.capabilities if c["connected"]]
+    assert "SendSlackMessageBlock" in connected
 
 
 def test_find_capability_kind_description_says_usually_omit():
@@ -458,8 +474,10 @@ async def test_find_capability_returns_the_session_owner_s_skill(skills):
     assert result.capabilities[0]["id"] == "skill:triage-and-prioritize"
     assert result.capabilities[0]["kind"] == "skill"
     assert "kind=skill" in result.message
-    # The owner's folder, never another expert's.
-    skills.assert_awaited_with(USER, "expert-1")
+    # The owner's folder in the chat's organization, never another expert's.
+    skills.assert_awaited_with(
+        USER, "expert-1", organization_id=session.organization_id
+    )
 
 
 async def test_the_layered_index_is_reused_while_the_skills_are_the_same(skills):

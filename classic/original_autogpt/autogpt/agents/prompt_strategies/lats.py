@@ -25,7 +25,6 @@ from pydantic import BaseModel, Field
 
 from forge.config.ai_directives import AIDirectives
 from forge.config.ai_profile import AIProfile
-from forge.json.parsing import extract_dict_from_json
 from forge.llm.prompting import ChatPrompt, LanguageModelClassification
 from forge.llm.providers.schema import (
     AssistantChatMessage,
@@ -460,12 +459,9 @@ class LATSPromptStrategy(BaseMultiStepPromptStrategy):
         response: AssistantChatMessage,
     ) -> LATSActionProposal:
         """Parse the LLM response into a LATS action proposal."""
-        if not response.content:
-            raise InvalidAgentResponseError("Assistant response has no text content")
-
         self.logger.debug(f"LLM response content:\n{response.content[:500]}")
 
-        assistant_reply_dict = extract_dict_from_json(response.content)
+        assistant_reply_dict = self.read_reply(response, LATSThoughts)
 
         if not response.tool_calls:
             raise InvalidAgentResponseError("Assistant did not use a tool")

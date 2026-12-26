@@ -23,7 +23,33 @@ CHAT = "backend.platform_linking.chat"
 EXPERTS = "backend.platform_linking.chat_experts"
 
 
+async def _while_still_linked(*args):
+    """The work, as if its platform link stays its owner's throughout."""
+    return await args[-1]
+
+
+@pytest.fixture(autouse=True)
+def _live_tenant_access():
+    """The owner still has the org/team access and the platform link these
+    turns run under, and the rollout lets them start; those checks are
+    covered in chat_test.py."""
+    with (
+        patch(
+            f"{CHAT}.credit_db",
+            return_value=MagicMock(
+                has_live_resource_access=AsyncMock(return_value=True)
+            ),
+        ),
+        patch(f"{CHAT}._while_linked", new=_while_still_linked),
+        patch(f"{CHAT}.background_start_refusal", new=AsyncMock(return_value=None)),
+    ):
+        yield
+
+
 def _session(session_id: str = "s1", expert_id: str | None = None, **kw) -> MagicMock:
+    # A plain session is in the owner's default team (see ``_turn_patches``).
+    kw.setdefault("organization_id", "org")
+    kw.setdefault("team_id", "team")
     session = MagicMock(session_id=session_id, expert_id=expert_id, **kw)
     session.metadata.llm_auth_provider = "platform"
     return session

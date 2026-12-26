@@ -48,6 +48,10 @@ class TestPermissionDenialFeedback:
         perm_result.allowed = False
         perm_result.feedback = None  # No user feedback — the common case
         mock_agent.permission_manager.check_command.return_value = perm_result
+        mock_agent.permission_manager.get_allowed_commands.return_value = [
+            "read_file",
+            "write_file",
+        ]
 
         # Create a mock proposal with a tool
         proposal = MagicMock()
@@ -65,6 +69,7 @@ class TestPermissionDenialFeedback:
         assert call_args[0][0] is proposal
         assert "Permission denied" in call_args[0][1]
         assert "different approach" in call_args[0][1]
+        assert "allow list: read_file, write_file." in call_args[0][1]
 
         # Result should be ActionInterruptedByHuman, not ActionErrorResult
         assert isinstance(result, ActionInterruptedByHuman)

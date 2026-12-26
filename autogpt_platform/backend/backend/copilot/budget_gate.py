@@ -125,7 +125,7 @@ async def gate_auto_continue(
     try:
         if not await peek_pending_count(session.session_id):
             return AutoContinueGate(proceed=True)
-        pause = await refusal_for(user_id, None)
+        pause = await refusal_for(user_id, session.organization_id)
     except Exception:
         logger.warning(
             f"Queued messages in session {session.session_id[:12]} wait for "

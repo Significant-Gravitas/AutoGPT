@@ -1,3 +1,4 @@
+import gc
 import inspect
 import logging
 import os
@@ -19,7 +20,7 @@ from dotenv import load_dotenv
 from sentry_sdk.envelope import Envelope
 from sentry_sdk.transport import Transport
 
-from backend.data import redis_client, versioned_cache
+from backend.data import redis_client, request_slots, versioned_cache
 from backend.data.subscription_lookup_cache import ACTIVE_SUBSCRIPTIONS
 from backend.data.subscription_lookup_unconfirmed import UnconfirmedInvalidations
 from backend.data.subscription_pending_cache import PENDING_CHANGES
@@ -53,6 +54,10 @@ os.environ["DATABASE_URL"] = _with_query_param(
     "application_name",
     f"autogpt-tests-{uuid4().hex[:8]}",
 )
+# The server fixture's service processes refuse a task that asks for a request
+# slot while its request holds one, as this process does (see
+# nested_request_slot_waits_fail).
+os.environ["FAIL_NESTED_REQUEST_SLOT_WAITS"] = "true"
 
 #  NOTE: You can run tests like with the --log-cli-level=INFO to see the logs
 # Set up logging
@@ -79,6 +84,17 @@ def pytest_itemcollected(item: pytest.Function) -> None:
     set_forkserver_preload(["scripts.server_preload"])
     Thread(target=_warm_test_forkserver, daemon=True).start()
     _preload_started = True
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """Keep what importing the tests left behind, over two million objects in
+    the big CI shards, out of the garbage collections made while tests run. Each
+    full one stopped the whole process for one to two seconds there, and failed
+    whichever test it fell in if that one had a shorter time limit. A test that
+    calls ``gc.unfreeze()`` brings that back for every test after it."""
+    # First, or garbage would be kept as well.
+    gc.collect()
+    gc.freeze()
 
 
 def _warm_test_forkserver() -> None:
@@ -310,6 +326,14 @@ def no_given_up_alerts(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture(autouse=True)
+def nested_request_slot_waits_fail(monkeypatch: pytest.MonkeyPatch):
+    """A task that asks for a request slot while its request holds one fails
+    its test (`backend.data.request_slots.nested_slot_wait`), where
+    production only counts it."""
+    monkeypatch.setattr(request_slots, "FAIL_NESTED_SLOT_WAITS", True)
+
+
+@pytest.fixture(autouse=True)
 def no_sandbox_limits(monkeypatch: pytest.MonkeyPatch):
     """The running-box limits list E2B and write Redis on every box start, so a
     test that fakes a create would reach both; ``sandbox_limits_test`` sets them."""
@@ -351,6 +375,26 @@ def isolated_versioned_caches(monkeypatch: pytest.MonkeyPatch):
             "_unconfirmed",
             UnconfirmedInvalidations(lifetime=cache.ttl_seconds + 1),
         )
+
+
+@pytest.fixture
+def round_trips(monkeypatch: pytest.MonkeyPatch):
+    """Count a block's database round trips, as ``with round_trips() as
+    counted:`` (`backend.data.round_trip_count`). Imported here, not at the
+    top, to keep Prisma out of unit-only runs."""
+    from prisma.engine._http import AsyncHTTPEngine
+
+    from backend.data import round_trip_count
+
+    # The counter reads each call's body from its `content` keyword; a
+    # client that renamed it would leave every call unnamed.
+    assert "content" in inspect.signature(AsyncHTTPEngine.request).parameters
+    monkeypatch.setattr(
+        AsyncHTTPEngine,
+        "request",
+        round_trip_count.counting_engine_request(AsyncHTTPEngine.request),
+    )
+    return round_trip_count.count_round_trips
 
 
 @pytest.fixture
@@ -436,23 +480,16 @@ def sentry_transactions() -> Iterator[list[dict]]:
 async def _create_user_with_loop_retry(user_data: dict) -> None:
     """Create a user, retrying once on a transient ``Event loop is closed``.
 
-    Fire-and-forget background tasks elsewhere can leave the Prisma pool
-    bound to a now-closed test function loop. The first session-loop DB
-    call after that surfaces as ``RuntimeError: Event loop is closed``;
-    the pool re-establishes itself on the retry.
+    See ``retry_once_on_closed_loop`` for why this guard exists and when it
+    can be removed.
 
     Uncached on purpose: the cached lookup is shared through Redis for five
     minutes, so on a fresh database it can return a user without writing the row.
     """
     from backend.data.user import get_or_create_user_with_status
-    from backend.util.exceptions import DatabaseError
+    from backend.util.test import retry_once_on_closed_loop
 
-    try:
-        await get_or_create_user_with_status(user_data)
-    except DatabaseError as e:
-        if "Event loop is closed" not in str(e):
-            raise
-        await get_or_create_user_with_status(user_data)
+    await retry_once_on_closed_loop(lambda: get_or_create_user_with_status(user_data))
 
 
 @pytest.fixture

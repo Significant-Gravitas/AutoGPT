@@ -13,9 +13,10 @@ USER_ID = "user-1"
 
 
 @pytest.mark.asyncio
-async def test_a_resumed_run_reads_its_user_and_settings_side_by_side_then_its_workspace() -> (
-    None
-):
+@pytest.mark.parametrize("user_timezone", ["Europe/Paris", "not-set"])
+async def test_a_resumed_run_reads_its_user_and_settings_side_by_side_then_its_workspace(
+    user_timezone: str,
+) -> None:
     meeting = Rendezvous(2)
     answered: list[str] = []
     answered_before_the_workspace: list[str] = []
@@ -23,7 +24,7 @@ async def test_a_resumed_run_reads_its_user_and_settings_side_by_side_then_its_w
     async def read_user(*_args: object, **_kwargs: object) -> SimpleNamespace:
         await meeting.arrive()
         answered.append("user")
-        return SimpleNamespace(timezone="Europe/Paris")
+        return SimpleNamespace(timezone=user_timezone)
 
     async def read_settings(*_args: object, **_kwargs: object) -> SimpleNamespace:
         await meeting.arrive()
@@ -44,14 +45,21 @@ async def test_a_resumed_run_reads_its_user_and_settings_side_by_side_then_its_w
         patch.object(review_service, "add_graph_execution", add_execution),
     ):
         await review_service._resume(
-            USER_ID, "x1", "g1", 3, organization_id="org-1", team_id="team-1"
+            USER_ID,
+            "x1",
+            "g1",
+            3,
+            run_scope=("org-1", "team-1"),
+            organization_id="org-1",
+            team_id="team-1",
         )
 
     assert sorted(answered_before_the_workspace) == ["settings", "user"]
     context = add_execution.await_args.kwargs["execution_context"]
-    assert context.user_timezone == "Europe/Paris"
+    assert context.user_timezone == user_timezone
     assert context.workspace_id == "workspace-1"
     assert context.human_in_the_loop_safe_mode is False
+    assert (context.organization_id, context.team_id) == ("org-1", "team-1")
     assert add_execution.await_args.kwargs["graph_exec_id"] == "x1"
 
 
@@ -76,7 +84,13 @@ async def test_a_resume_whose_settings_read_fails_gets_no_workspace_and_restarts
         patch.object(review_service, "add_graph_execution", add_execution),
     ):
         await review_service._resume(
-            USER_ID, "x1", "g1", 3, organization_id=None, team_id=None
+            USER_ID,
+            "x1",
+            "g1",
+            3,
+            run_scope=(None, None),
+            organization_id=None,
+            team_id=None,
         )
 
     workspace.assert_not_awaited()

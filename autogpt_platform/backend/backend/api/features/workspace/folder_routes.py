@@ -7,13 +7,16 @@ sibling workspace file routes) and are included into the workspace router, which
 the app mounts under ``/api/workspace`` — giving ``/api/workspace/folders``.
 """
 
-from typing import Annotated
+from typing import Annotated, Awaitable, Callable, TypeVar
 
 import fastapi
-from autogpt_libs.auth.dependencies import get_user_id, requires_user
+from autogpt_libs.auth.dependencies import get_request_context, requires_user
+from autogpt_libs.auth.models import RequestContext
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+from backend.data.db_accessors import LiveResourceAccessRevoked, credit_db
+from backend.data.tenancy import ResourceAccess
 from backend.data.workspace import WorkspaceFile, get_or_create_workspace
 from backend.data.workspace_folder import (
     UNCHANGED,
@@ -29,6 +32,24 @@ from backend.util.text_limits import MAX_ID_LENGTH, MAX_NAME_LENGTH, IDText
 router = fastapi.APIRouter(
     dependencies=[fastapi.Security(requires_user)],
 )
+T = TypeVar("T")
+
+
+async def _run_scoped(
+    ctx: RequestContext,
+    access: ResourceAccess,
+    action: Callable[[], Awaitable[T]],
+) -> T:
+    """*action*, once a check says the caller may still take it in their
+    workspace. A refusal, then or from the action, is a 404."""
+    try:
+        if not await credit_db().has_live_resource_access(
+            ctx.user_id, ctx.org_id, ctx.team_id, access
+        ):
+            raise LiveResourceAccessRevoked("workspace_access_revoked")
+        return await action()
+    except LiveResourceAccessRevoked as exc:
+        raise fastapi.HTTPException(status_code=404, detail="Folder not found") from exc
 
 
 class WorkspaceFolderCreateRequest(BaseModel):
@@ -65,14 +86,14 @@ class WorkspaceFolderListResponse(BaseModel):
     operation_id="listWorkspaceFolders",
 )
 async def list_workspace_folders_route(
-    user_id: Annotated[str, fastapi.Security(get_user_id)],
+    ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
 ) -> WorkspaceFolderListResponse:
-    """Every folder in the workspace, flat; nesting is read off ``parent_id``.
-
-    ``file_count`` counts the files directly in each folder, not its subtree.
-    """
-    workspace = await get_or_create_workspace(user_id)
-    folders = await list_workspace_folders(workspace.id)
+    workspace = await get_or_create_workspace(ctx.user_id)
+    folders = await _run_scoped(
+        ctx,
+        "view",
+        lambda: list_workspace_folders(workspace.id, ctx.org_id, ctx.team_id),
+    )
     return WorkspaceFolderListResponse(folders=folders)
 
 
@@ -87,15 +108,21 @@ async def list_workspace_folders_route(
     },
 )
 async def create_workspace_folder(
-    user_id: Annotated[str, fastapi.Security(get_user_id)],
+    ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
     payload: WorkspaceFolderCreateRequest,
 ) -> WorkspaceFolder:
-    workspace = await get_or_create_workspace(user_id)
-    return await create_folder(
-        workspace_id=workspace.id,
-        name=payload.name,
-        icon=payload.icon,
-        parent_id=payload.parent_id,
+    workspace = await get_or_create_workspace(ctx.user_id)
+    return await _run_scoped(
+        ctx,
+        "create",
+        lambda: create_folder(
+            workspace_id=workspace.id,
+            name=payload.name,
+            icon=payload.icon,
+            parent_id=payload.parent_id,
+            organization_id=ctx.org_id,
+            team_id=ctx.team_id,
+        ),
     )
 
 
@@ -110,26 +137,27 @@ async def create_workspace_folder(
     },
 )
 async def update_workspace_folder(
-    user_id: Annotated[str, fastapi.Security(get_user_id)],
+    ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
     folder_id: str,
     payload: WorkspaceFolderUpdateRequest,
 ) -> WorkspaceFolder:
-    """Rename a folder, change its icon, and/or move it.
-
-    Sending ``parent_id: null`` moves the folder to the workspace root;
-    leaving the field out keeps it where it is. Move and rename are applied
-    together or not at all, and the new name is checked for a clash against
-    the destination.
-    """
-    workspace = await get_or_create_workspace(user_id)
-    return await apply_folder_update(
-        folder_id=folder_id,
-        workspace_id=workspace.id,
-        parent_id=(
-            payload.parent_id if "parent_id" in payload.model_fields_set else UNCHANGED
+    workspace = await get_or_create_workspace(ctx.user_id)
+    return await _run_scoped(
+        ctx,
+        "create",
+        lambda: apply_folder_update(
+            folder_id=folder_id,
+            workspace_id=workspace.id,
+            name=payload.name,
+            icon=payload.icon,
+            parent_id=(
+                payload.parent_id
+                if "parent_id" in payload.model_fields_set
+                else UNCHANGED
+            ),
+            organization_id=ctx.org_id,
+            team_id=ctx.team_id,
         ),
-        name=payload.name,
-        icon=payload.icon,
     )
 
 
@@ -141,12 +169,20 @@ async def update_workspace_folder(
     responses={404: {"description": "Folder not found"}},
 )
 async def delete_workspace_folder(
-    user_id: Annotated[str, fastapi.Security(get_user_id)],
+    ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
     folder_id: str,
 ) -> Response:
-    """Delete a folder and its subfolders; their files return to the root."""
-    workspace = await get_or_create_workspace(user_id)
-    await delete_folder(folder_id=folder_id, workspace_id=workspace.id)
+    workspace = await get_or_create_workspace(ctx.user_id)
+    await _run_scoped(
+        ctx,
+        "create",
+        lambda: delete_folder(
+            folder_id=folder_id,
+            workspace_id=workspace.id,
+            organization_id=ctx.org_id,
+            team_id=ctx.team_id,
+        ),
+    )
     return Response(status_code=fastapi.status.HTTP_204_NO_CONTENT)
 
 
@@ -156,12 +192,18 @@ async def delete_workspace_folder(
     operation_id="bulkMoveWorkspaceFiles",
 )
 async def bulk_move_workspace_files(
-    user_id: Annotated[str, fastapi.Security(get_user_id)],
+    ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
     payload: BulkMoveFilesRequest,
 ) -> list[WorkspaceFile]:
-    workspace = await get_or_create_workspace(user_id)
-    return await bulk_move_files_to_folder(
-        workspace_id=workspace.id,
-        file_ids=payload.file_ids,
-        folder_id=payload.folder_id,
+    workspace = await get_or_create_workspace(ctx.user_id)
+    return await _run_scoped(
+        ctx,
+        "create",
+        lambda: bulk_move_files_to_folder(
+            workspace_id=workspace.id,
+            file_ids=payload.file_ids,
+            folder_id=payload.folder_id,
+            organization_id=ctx.org_id,
+            team_id=ctx.team_id,
+        ),
     )

@@ -592,7 +592,10 @@ describe("after the hire and hand-off", () => {
     ]);
 
     const link = await screen.findByRole("link", { name: "Open James's chat" });
-    expect(link.getAttribute("href")).toBe("/copilot?sessionId=thread-2");
+    // Found in this chat's scope, so it opens there.
+    expect(link.getAttribute("href")).toBe(
+      "/copilot?sessionId=thread-2&organizationId=__personal__&teamId=__org_home__",
+    );
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 

@@ -253,12 +253,14 @@ def test_webhook_ingress_takes_the_largest_provider_payload():
 
 
 def test_every_uvicorn_server_the_backend_starts_is_accounted_for():
-    """A new uvicorn server would take bodies without the platform API's limit."""
+    """A new uvicorn server would take bodies without the platform API's limit.
+    Servers the tests start, in test files and `conftest.py`, don't count."""
     backend = Path(__file__).parents[2]
     starts = {
         path.relative_to(backend.parent).as_posix()
         for path in backend.rglob("*.py")
         if not path.name.endswith("_test.py")
+        and path.name != "conftest.py"
         and re.search(r"\buvicorn\.(run|Server)\(", path.read_text())
     }
 

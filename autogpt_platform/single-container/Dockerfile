@@ -16,6 +16,8 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm \
 
 COPY autogpt_platform/frontend/ ./
 
+ARG NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS=""
+
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     NEXT_PUBLIC_AGPT_SERVER_URL=/_agpt/api \
@@ -23,6 +25,7 @@ ENV NODE_ENV=production \
     NEXT_PUBLIC_FRONTEND_BASE_URL="" \
     NEXT_PUBLIC_APP_ENV=local \
     NEXT_PUBLIC_BEHAVE_AS=LOCAL \
+    NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS=${NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS} \
     NEXT_PUBLIC_SOURCEMAPS=false \
     NEXT_PUBLIC_TURNSTILE=disabled \
     NEXT_PUBLIC_VAPID_PUBLIC_KEY="" \
@@ -237,6 +240,9 @@ RUN POETRY_VIRTUALENVS_CREATE=true POETRY_VIRTUALENVS_IN_PROJECT=true \
     && rm -f /app/autogpt_platform/backend/config.json \
     && ln -s /data/config/backend.json /app/autogpt_platform/backend/config.json
 
+# Declared after the last layer-producing step, like the build arguments
+# below, so choosing a flag does not invalidate the cached layers.
+ARG NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS=""
 ENV PATH="/opt/rabbitmq/sbin:/opt/erlang/bin:/opt/openssl/bin:/usr/lib/postgresql/15/bin:/app/autogpt_platform/backend/.venv/bin:${PATH}" \
     ERLANG_INSTALL_PATH_PREFIX=/opt/erlang \
     OPENSSL_INSTALL_PATH_PREFIX=/opt/openssl \
@@ -255,6 +261,7 @@ ENV PATH="/opt/rabbitmq/sbin:/opt/erlang/bin:/opt/openssl/bin:/usr/lib/postgresq
     PRISMA_QUERY_ENGINE_BINARY=/opt/prisma-python/query-engine \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    FORCE_FLAG_SHOW_ORG_SETTINGS=${NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS} \
     AUTOGPT_PUBLIC_URL=http://localhost:3000
 
 # These build arguments change on every build, so they are declared only after

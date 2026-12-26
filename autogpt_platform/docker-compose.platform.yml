@@ -41,6 +41,9 @@ x-backend-env:
   # of the shared volumes; to keep them elsewhere on the host, change the
   # volumes, not this path.
   WORKSPACE_STORAGE_DIR: /app/autogpt_platform/backend/workspaces
+  # Private uploads (organization avatars) when no bucket is set: a volume of
+  # their own, which the public Marketplace media route doesn't serve.
+  MEDIA_STORAGE_DIR: /app/autogpt_platform/backend/media
 
 # Common env_file configuration for backend services
 x-backend-env-files: &backend-env-files
@@ -54,6 +57,7 @@ x-backend-env-files: &backend-env-files
 # the same path; a service without it works on files no other service sees.
 x-workspace-volume: &workspace-volume workspace-data:/app/autogpt_platform/backend/workspaces
 x-store-media-volume: &store-media-volume store-media-data:/app/autogpt_platform/backend/store-media
+x-media-volume: &media-volume media-data:/app/autogpt_platform/backend/media
 
 x-codex-tmpfs: &codex-tmpfs
   - /run/autogpt-codex:rw,nosuid,nodev,noexec,mode=0700,size=128m
@@ -338,6 +342,7 @@ services:
     volumes:
       - *workspace-volume
       - *store-media-volume
+      - *media-volume
     networks:
       - app-network
     logging:
@@ -411,7 +416,16 @@ services:
         condition: service_completed_successfully
       database_manager:
         condition: service_started
-    <<: *backend-env-files
+    # glibc keeps memory freed in each heap it gives a thread, so loading
+    # long chats on many threads holds on to far more than is in use. The
+    # copilot defaults file caps the heaps at 2. It sits between the base
+    # defaults and backend/.env, so MALLOC_ARENA_MAX in backend/.env still
+    # wins; 0 is glibc's own default.
+    env_file:
+      - backend/.env.default
+      - backend/.env.copilot-executor
+      - path: backend/.env
+        required: false
     environment:
       <<: *backend-env
       CODEX_TEMP_ROOT: /run/autogpt-codex
@@ -495,6 +509,7 @@ services:
     volumes:
       - *workspace-volume
       - *store-media-volume
+      - *media-volume
     networks:
       - app-network
     logging:
@@ -667,6 +682,7 @@ services:
 volumes:
   workspace-data:
   store-media-data:
+  media-data:
   falkordb_data:
 
 networks:

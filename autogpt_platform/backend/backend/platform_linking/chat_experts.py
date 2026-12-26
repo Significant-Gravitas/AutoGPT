@@ -80,7 +80,11 @@ async def resolve_turn_model(
     if session.metadata.llm_auth_provider == "microsoft_365_copilot":
         return model, None
     try:
-        entitled = await advanced_tier_entitled(owner_user_id)
+        entitled = await advanced_tier_entitled(
+            owner_user_id,
+            session.organization_id,
+            session.metadata.llm_auth_provider,
+        )
     except EntitlementUnavailable:
         logger.warning(
             "Advanced entitlement lookup failed for ...%s", owner_user_id[-8:]

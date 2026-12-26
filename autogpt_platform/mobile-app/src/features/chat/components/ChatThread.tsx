@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Text, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -12,6 +13,8 @@ import { tapSend, tapStop } from "@/lib/haptics";
 import { createStyles, spacing, type } from "@/lib/theme";
 
 import { composerPlaceholder } from "../composerPlaceholder";
+import { readDraft, saveDraft } from "../drafts";
+import { appendQuote } from "../quote";
 import { groupTurns } from "../turns";
 import { useAttachments } from "../useAttachments";
 import { useChatThread } from "../useChatThread";
@@ -20,6 +23,7 @@ import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
 import { ApprovalQueue } from "./ApprovalQueue/ApprovalQueue";
 import { ScrollToEndButton } from "./ScrollToEndButton";
+import { SelectTextSheet } from "./SelectTextSheet";
 
 interface Props {
   sessionID: string;
@@ -28,8 +32,8 @@ interface Props {
   isCached: boolean;
   /** Who the chat is with; null until their name has loaded. */
   recipientName: string | null;
-  /** Text to start the composer with, put there from the chat's panel. */
-  draft?: { text: string; key: number } | null;
+  /** The chat's panel saved a draft: a new key starts the composer afresh with it. */
+  draft?: { key: number; focus: boolean } | null;
   onDraftSent?: () => void;
 }
 
@@ -67,6 +71,10 @@ export function ChatThread({
   const list = useMessageList(topInset);
   const styles = useStyles();
   const line = files.message ?? errorMessage;
+  // The message open to select a part of, and a key bumped by each quote so
+  // the composer starts afresh from the draft holding it.
+  const [selecting, setSelecting] = useState<string | null>(null);
+  const [quoteCount, setQuoteCount] = useState(0);
 
   function sendAndAnchor(text: string, withFiles: boolean) {
     const turnCount = groupTurns(messages).length;
@@ -78,7 +86,7 @@ export function ChatThread({
   function handleSend(text: string) {
     const isSent = sendAndAnchor(text, true);
     if (isSent) files.clear();
-    if (isSent && draft?.text) onDraftSent?.();
+    if (isSent && draft?.focus) onDraftSent?.();
     return isSent;
   }
 
@@ -106,6 +114,20 @@ export function ChatThread({
     void stop();
   }
 
+  function handleSelectText(text: string) {
+    setSelecting(text);
+  }
+
+  function handleCloseSelect() {
+    setSelecting(null);
+  }
+
+  function handleAddQuote(selection: string) {
+    saveDraft(sessionID, appendQuote(readDraft(sessionID), selection));
+    setSelecting(null);
+    setQuoteCount((count) => count + 1);
+  }
+
   function handleLoadEarlier() {
     void loadEarlier().catch(() => undefined);
   }
@@ -122,6 +144,7 @@ export function ChatThread({
         onLoadEarlier={handleLoadEarlier}
         onSend={handleAnswer}
         onToast={showToast}
+        onSelectText={handleSelectText}
         topInset={topInset}
         listRef={list.listRef}
         blankSpace={list.blankSpace}
@@ -150,8 +173,9 @@ export function ChatThread({
           />
           {line ? <Text style={styles.error}>{line}</Text> : null}
           <Composer
-            key={draft?.key}
-            initialText={draft?.text}
+            key={`${draft?.key ?? 0}:${quoteCount}`}
+            draftID={sessionID}
+            autoFocus={quoteCount > 0 || !!draft?.focus}
             placeholder={composerPlaceholder(recipientName)}
             onSend={handleSend}
             onStop={handleStop}
@@ -163,6 +187,13 @@ export function ChatThread({
           />
         </View>
       </KeyboardStickyView>
+      {selecting !== null ? (
+        <SelectTextSheet
+          text={selecting}
+          onClose={handleCloseSelect}
+          onAddToChat={handleAddQuote}
+        />
+      ) : null}
       {toast ? <Toast toast={toast} /> : null}
       <PushPrimer isVisible={primer.isVisible} onDone={primer.close} />
     </View>

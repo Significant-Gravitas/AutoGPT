@@ -35,7 +35,9 @@ def _a_stop_that_reads_the_run_as(
     failing_cancel: int | None = None,
     cancel_error: BaseException | None = None,
 ) -> tuple[list[str], AsyncMock]:
-    """Set up a stop of RUN_ID that reads it back as each of ``reads`` in turn.
+    """Set up a stop of RUN_ID that reads its status as each of ``reads`` in turn.
+    Its first read, which refuses a run its user can't see before any cancel
+    goes out, finds the run.
 
     Returns what the stop will do, in order ("cancel" for a cancel it
     publishes, "terminated" for its write of the run, "published" for the

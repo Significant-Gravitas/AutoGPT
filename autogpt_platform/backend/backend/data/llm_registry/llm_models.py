@@ -197,9 +197,11 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
     CLAUDE_4_8_OPUS = "claude-opus-4-8"
     CLAUDE_5_OPUS = "claude-opus-5"
     CLAUDE_5_5_OPUS = "claude-opus-5-5"
+    CLAUDE_5_6_OPUS = "claude-opus-5-6"
     CLAUDE_4_6_SONNET = "claude-sonnet-4-6"
     CLAUDE_5_SONNET = "claude-sonnet-5"
     CLAUDE_5_5_SONNET = "claude-sonnet-5-5"
+    CLAUDE_5_6_SONNET = "claude-sonnet-5-6"
     CLAUDE_5_5_HAIKU = "claude-haiku-5-5"
     CLAUDE_5_1_FABLE = "claude-fable-5-1"
     CLAUDE_5_2_FABLE = "claude-fable-5-2"
@@ -276,6 +278,8 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
     META_MUSE_SPARK_OPEN = "meta/muse-spark-open"
     META_MUSE_WONDER = "meta/muse-wonder"
     META_MUSE_EMBER = "meta/muse-ember"
+    META_MUSE_EMBER_1_1 = "meta/muse-ember-1.1"
+    META_MUSE_GLIMMER_1_5 = "meta/muse-glimmer-1.5"
     GROK_3 = "x-ai/grok-3"
     GROK_4 = "x-ai/grok-4"
     GROK_4_FAST = "x-ai/grok-4-fast"
@@ -316,6 +320,7 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
     # Tencent models
     TENCENT_HY4_PREVIEW = "tencent/hy4-preview"
     TENCENT_HY4 = "tencent/hy4"
+    TENCENT_HY4_1_FLASH = "tencent/hy4.1-flash"
     # Unbiased models
     UNBIASED_PARETO = "unbiased/pareto"
     # Llama API models
@@ -405,6 +410,8 @@ _OPENROUTER_ALIASES: Mapping[str, LLMModel] = {
     "anthropic/claude-opus-4-5": LLMModel.CLAUDE_4_5_OPUS,
     "anthropic/claude-sonnet-4-5": LLMModel.CLAUDE_4_5_SONNET,
     "anthropic/claude-sonnet-5.5": LLMModel.CLAUDE_5_5_SONNET,
+    "anthropic/claude-sonnet-5.6": LLMModel.CLAUDE_5_6_SONNET,
+    "anthropic/claude-opus-5.6": LLMModel.CLAUDE_5_6_OPUS,
     "anthropic/claude-haiku-5.5": LLMModel.CLAUDE_5_5_HAIKU,
     "openai/gpt-5.4": LLMModel.GPT5_4,
     "openai/gpt-5.4-mini": LLMModel.GPT5_4_MINI,

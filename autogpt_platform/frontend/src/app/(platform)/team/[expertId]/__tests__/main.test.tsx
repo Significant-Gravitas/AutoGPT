@@ -16,6 +16,7 @@ import {
   getUpdateExpertBudgetMockHandler,
   getResetExpertBudgetWindowMockHandler,
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
+import { getGetV2GetLibraryAgentsByIdsQueryKey } from "@/app/api/__generated__/endpoints/library/library";
 import {
   getGetV2GetLibraryAgentsByIdsMockHandler200,
   getGetV2ListLibraryAgentsMockHandler200,
@@ -56,6 +57,7 @@ import {
 } from "@/app/api/__generated__/endpoints/store/store.msw";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   act,
   fireEvent,
@@ -64,6 +66,7 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { QueryClient } from "@tanstack/react-query";
 import { format, subDays } from "date-fns";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { heldRead } from "@/app/(platform)/copilot/components/ApprovalQueue/__tests__/fixtures";
@@ -274,6 +277,27 @@ async function openTab(name: string) {
 }
 
 describe("ExpertDetailPage", () => {
+  // The page renders before the workspace has loaded; the expert waits for it.
+  test("waits for the workspace without calling the expert missing", async () => {
+    let schedulesAnswered = false;
+    server.use(
+      getGetV1ListExecutionSchedulesForAUserMockHandler(() => {
+        schedulesAnswered = true;
+        return [mariaSchedule];
+      }),
+    );
+    useOrgTeamStore.setState({ isLoaded: false });
+
+    render(<ExpertDetailPage />);
+    await waitFor(() => expect(schedulesAnswered).toBe(true));
+
+    expect(screen.queryByText("We could not load this expert.")).toBeNull();
+
+    act(() => useOrgTeamStore.setState({ isLoaded: true }));
+
+    expect(await screen.findByRole("heading", { name: "Maria" })).toBeDefined();
+  });
+
   test("renders the expert profile with workflows and schedule state", async () => {
     render(<ExpertDetailPage />);
 
@@ -460,6 +484,88 @@ describe("ExpertDetailPage", () => {
     );
 
     expect(await screen.findByRole("dialog")).toBeDefined();
+  });
+
+  test("says why a workflow the library didn't give has no Run button", async () => {
+    const user = userEvent.setup();
+    const reason = /couldn't load this workflow from your library/;
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    server.use(
+      getGetV2GetLibraryAgentsByIdsMockHandler200(async () => {
+        await held;
+        return [{ ...ownLibraryAgent, id: "lib-1" } as LibraryAgent];
+      }),
+    );
+    render(<ExpertDetailPage />);
+
+    try {
+      await openTab("Workflows");
+      expect(screen.getAllByTestId("expert-workflow-row")).toHaveLength(2);
+      expect(screen.queryByText(reason)).toBeNull();
+    } finally {
+      answer();
+    }
+
+    for (const view of ["List view", "Grid view"]) {
+      await user.click(screen.getByRole("button", { name: view }));
+      expect(await screen.findAllByText(reason)).toHaveLength(1);
+      const [calendar, audit] = screen.getAllByTestId("expert-workflow-row");
+      within(calendar).getByRole("button", { name: "Run" });
+      expect(within(calendar).queryByText(reason)).toBeNull();
+      expect(within(audit).queryByRole("button", { name: "Run" })).toBeNull();
+      within(audit).getByText(reason);
+    }
+  });
+
+  test("gives no reason for a workflow that has no library entry yet", async () => {
+    const user = userEvent.setup();
+    server.use(
+      getGetExpertMockHandler(() => ({
+        ...maria,
+        workflows: maria.workflows.map((workflow) => ({
+          ...workflow,
+          library_agent_id: null,
+        })),
+      })),
+    );
+    render(<ExpertDetailPage />);
+
+    await openTab("Workflows");
+    for (const view of ["Grid view", "List view"]) {
+      await user.click(screen.getByRole("button", { name: view }));
+      expect(screen.getAllByTestId("expert-workflow-row")).toHaveLength(2);
+      expect(screen.queryByText(/couldn't load this workflow/)).toBeNull();
+    }
+  });
+
+  test("gives no reason when the library couldn't be read", async () => {
+    const user = userEvent.setup();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const key = getGetV2GetLibraryAgentsByIdsQueryKey({
+      ids: ["lib-1", "lib-2"],
+    });
+    server.use(
+      http.get(
+        "*/api/library/agents/batch",
+        () => new HttpResponse(null, { status: 403 }),
+      ),
+    );
+    render(<ExpertDetailPage />, { queryClient });
+
+    await openTab("Workflows");
+    await waitFor(() =>
+      expect(queryClient.getQueryState(key)?.status).toBe("error"),
+    );
+    for (const view of ["Grid view", "List view"]) {
+      await user.click(screen.getByRole("button", { name: view }));
+      expect(screen.getAllByTestId("expert-workflow-row")).toHaveLength(2);
+      expect(screen.queryByText(/couldn't load this workflow/)).toBeNull();
+    }
   });
 
   test("removes a workflow from the expert after confirming", async () => {

@@ -14,6 +14,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.data.block import BlockInput
 from backend.data.model import (
     APIKeyCredentials,
@@ -149,6 +150,9 @@ def CodexCredentialsField() -> CodexCredentials:
 
 class CodeGenerationBlock(Block):
     """Block that talks to Codex through an API key or ChatGPT connection."""
+
+    # Its ChatGPT sign-in is a connection.
+    person_use = PersonUse.NOTHING_OF_THEIRS
 
     direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
 

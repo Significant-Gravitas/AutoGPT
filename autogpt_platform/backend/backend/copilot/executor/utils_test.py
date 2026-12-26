@@ -742,6 +742,8 @@ async def test_queue_spawned_turn_stores_impersonation_with_the_queued_row() -> 
             message="hi",
             tool_call_id="sub:parent",
             tool_name="run_sub_session",
+            organization_id="org-1",
+            team_id="team-1",
             llm_auth_provider="platform",
             llm_credential_id=None,
             permissions=None,
@@ -751,6 +753,12 @@ async def test_queue_spawned_turn_stores_impersonation_with_the_queued_row() -> 
         )
 
     assert enqueue.await_args.kwargs["impersonated"] is True
+    # A subtask never asks for Advanced, so the queue never has to send one
+    # back with words meant for a person (``turn_queue.TEAM_LACKS_ADVANCED``).
+    assert "model" not in enqueue.await_args.kwargs
+    # The queued turn runs in the spawned chat's own scope.
+    assert enqueue.await_args.kwargs["organization_id"] == "org-1"
+    assert enqueue.await_args.kwargs["team_id"] == "team-1"
 
 
 usage_snapshot = usage_activation_fixtures.usage_snapshot

@@ -1,7 +1,7 @@
-import asyncio
 import io
 import logging
 import re
+from asyncio import sleep
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -21,12 +21,20 @@ from backend.blocks._base import (
     BlockSchemaOutput,
 )
 from backend.data.model import SchemaField
-from backend.util.request import Requests
+from backend.util.request import (
+    HTTPClientError,
+    HTTPServerError,
+    Requests,
+    ResponseTooLargeError,
+)
 
 MAX_FEED_SIZE = 10 * 1024 * 1024
 # feedparser scans the text before the first element with patterns that slow
 # down sharply as it grows; real feeds keep it to a declaration and a doctype.
 MAX_FEED_PREAMBLE_BYTES = 4096
+# A site can be down for a moment, so a continuous read goes on past this many
+# failed polls in a row. The next one ends it.
+MAX_SKIPPED_POLLS = 2
 
 
 class RSSEntry(pydantic.BaseModel):
@@ -122,37 +130,54 @@ class ReadRSSFeedBlock(Block):
 
     @staticmethod
     async def parse_feed(url: str) -> dict[str, Any]:
+        """The parsed feed. One that can't be read raises a ``ValueError`` with the
+        reason: a feed without entries would mean there is nothing new."""
         try:
             # The client holds the download to the feed limit while it reads,
             # error responses included, so nothing over it is kept or logged.
             response = await Requests(
                 raise_for_status=True, max_response_bytes=MAX_FEED_SIZE
             ).get(url)
+        except Exception as e:
+            raise _unreadable(url, e, _why_not_loaded(e)) from e
+
+        try:
             # Converted up front so the preamble is measured on the text the
             # parser scans; no headers, as feedparser itself uses for a stream.
             utf8 = convert_to_utf8({}, response.content, {})
             if not _preamble_is_short(utf8):
                 raise ValueError(
-                    f"Feed has more than {MAX_FEED_PREAMBLE_BYTES} bytes "
-                    "before its first element"
+                    f"No element in its first {MAX_FEED_PREAMBLE_BYTES} bytes"
                 )
             # A stream, because feedparser opens a bytes or str value as a file
-            return feedparser.parse(io.BytesIO(utf8))
+            feed = feedparser.parse(io.BytesIO(utf8))
+            # A web page parses as well, into a feed of no known version
+            if not feed.version and not feed.entries:
+                raise ValueError("Not a feed of a known version")
+            return feed
         except Exception as e:
-            # Both are the feed server's to fill, so they go in as reprs:
-            # plain-text logs take a line break in either as a new line.
-            logging.warning(f"Failed to parse RSS feed from {url!r}: {e!r}")
-            return {"entries": []}
+            raise _unreadable(url, e, "it is not a valid RSS or Atom feed") from e
 
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:
         keep_going = True
         start_time = datetime.now(timezone.utc) - timedelta(
             minutes=input_data.time_period
         )
+        # No skips until the feed has been read once: an address that never worked
+        # is wrong, not down.
+        skips_left = 0
         while keep_going:
             keep_going = input_data.run_continuously
 
-            feed = await self.parse_feed(input_data.rss_url)
+            try:
+                feed = await self.parse_feed(input_data.rss_url)
+            except ValueError:
+                if not skips_left:
+                    raise
+                skips_left -= 1
+                await sleep(input_data.polling_rate)
+                continue
+            skips_left = MAX_SKIPPED_POLLS
             all_entries = []
             undated_count = 0
 
@@ -188,9 +213,32 @@ class ReadRSSFeedBlock(Block):
 
             yield "entries", all_entries
             if input_data.run_continuously:
-                await asyncio.sleep(input_data.polling_rate)
+                await sleep(input_data.polling_rate)
 
 
 def _preamble_is_short(utf8: bytes) -> bool:
     # An element starting at MAX_FEED_PREAMBLE_BYTES still fits: "<" and one more
     return re.search(rb"<\w", utf8[: MAX_FEED_PREAMBLE_BYTES + 2]) is not None
+
+
+def _unreadable(url: str, e: Exception, why: str) -> ValueError:
+    """The error to raise for a feed that can't be read, once *e* is logged."""
+    # Both are the feed server's to fill, so they go in as reprs:
+    # plain-text logs take a line break in either as a new line.
+    logging.warning(f"Failed to parse RSS feed from {url!r}: {e!r}")
+    return ValueError(f"Could not read the feed: {why}")
+
+
+def _why_not_loaded(e: Exception) -> str:
+    """The reason for the user and for Otto. It leaves out what only the log may
+    say: the response body an HTTP error quotes, which the feed's server wrote,
+    and whether a host was refused or never found, which can be internal."""
+    match e:
+        case ResponseTooLargeError():
+            return f"it is larger than {MAX_FEED_SIZE // 1024**2} MB"
+        case HTTPClientError() | HTTPServerError():
+            return f"its server answered with HTTP {e.status_code}"
+        case ValueError():
+            return "its address could not be found or is not allowed"
+        case _:
+            return "its server could not be reached"

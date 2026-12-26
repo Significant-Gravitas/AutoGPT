@@ -20,7 +20,9 @@ from backend.data.execution import (
     GraphExecutionMeta,
     GraphExecutionWithNodes,
 )
+from backend.data.tenancy import ResourceAccess
 from backend.util.exceptions import NotFoundError
+from backend.util.tenancy_urls import library_agent_path
 
 from .base import BaseTool, parameters_without
 from .execution_utils import (
@@ -30,7 +32,7 @@ from .execution_utils import (
     summarize_node_failures,
     wait_for_execution,
 )
-from .external_scope import external_tenant, in_tenant
+from .external_scope import external_tenant, in_external_reach, in_tenant
 from .models import (
     AgentOutputResponse,
     ErrorResponse,
@@ -90,7 +92,6 @@ async def _finished_runs(
     held: list[GraphExecutionMeta],
     user_id: str,
     session: ChatSession,
-    tenant: str | None,
 ) -> list[GraphExecutionMeta]:
     """The workflow's recent finished runs, for timing an MCP client's next
     look at a run still going, when none came with it: a run read by its id
@@ -110,9 +111,13 @@ async def _finished_runs(
         expert_id=session.expert_id,
     )
     # Filtered here, not in the query, because an untagged run counts in every
-    # organization. Another organization's runs can fill the ten, which leaves
+    # organization. Runs the call doesn't reach can fill the ten, which leaves
     # the default and only makes the client look sooner.
-    return [run for run in runs if in_tenant(run.organization_id, tenant)]
+    return [
+        run
+        for run in runs
+        if in_external_reach(session, run.organization_id, run.team_id)
+    ]
 
 
 class Miss(BaseModel):
@@ -211,6 +216,15 @@ def _run_visible(
     )
 
 
+def _in_exact_scope(
+    row: LibraryAgent | GraphExecutionMeta,
+    organization_id: str | None,
+    team_id: str | None,
+) -> bool:
+    """Whether a workflow or run belongs to exactly the chat's org and team."""
+    return (row.organization_id, row.team_id) == (organization_id, team_id)
+
+
 class AgentOutputTool(BaseTool):
     """Tool for retrieving execution outputs from user's library agents."""
 
@@ -286,12 +300,18 @@ class AgentOutputTool(BaseTool):
     def requires_auth(self) -> bool:
         return True
 
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "view"
+
     async def _resolve_agent(
         self,
         user_id: str,
         agent_name: str | None,
         library_agent_id: str | None,
         store_slug: str | None,
+        organization_id: str | None = None,
+        team_id: str | None = None,
         tenant: str | None = None,
         external_caller: bool = False,
     ) -> tuple[LibraryAgent | None, Miss | None]:
@@ -299,7 +319,8 @@ class AgentOutputTool(BaseTool):
         Resolve agent from provided identifiers.
         Returns (library_agent, why none was found).
 
-        Agents outside ``tenant`` count as not found.
+        Agents outside the exact ``organization_id`` / ``team_id`` scope or
+        outside ``tenant`` count as not found.
         """
         lib_db = library_db()
 
@@ -308,10 +329,19 @@ class AgentOutputTool(BaseTool):
             # Only a miss is a miss: a read that fails for another reason goes
             # to the tool's failure handling, not out as agent_not_found.
             try:
-                agent = await lib_db.get_library_agent(library_agent_id, user_id)
+                agent = await lib_db.get_library_agent(
+                    library_agent_id,
+                    user_id,
+                    organization_id=organization_id,
+                    team_id_restriction=team_id,
+                )
             except NotFoundError:
                 agent = None
-            if agent is None or not in_tenant(agent.organization_id, tenant):
+            if (
+                agent is None
+                or not in_tenant(agent.organization_id, tenant)
+                or not _in_exact_scope(agent, organization_id, team_id)
+            ):
                 return None, Miss(
                     message=f"Library workflow '{library_agent_id}' not found",
                     error="agent_not_found",
@@ -333,8 +363,18 @@ class AgentOutputTool(BaseTool):
                 )
 
             # Find in user's library by graph_id
-            agent = await lib_db.get_library_agent_by_graph_id(user_id, graph.id)
-            if not agent or not in_tenant(agent.organization_id, tenant):
+            agent = await lib_db.get_library_agent_by_graph_id(
+                user_id,
+                graph.id,
+                organization_id=organization_id,
+                team_id_restriction=team_id,
+                exact_scope=True,
+            )
+            if (
+                not agent
+                or not in_tenant(agent.organization_id, tenant)
+                or not _in_exact_scope(agent, organization_id, team_id)
+            ):
                 return None, Miss(
                     message=f"Workflow '{store_slug}' is not in your library. "
                     "Add it first to see outputs.",
@@ -349,9 +389,16 @@ class AgentOutputTool(BaseTool):
                     user_id=user_id,
                     search_term=agent_name,
                     page_size=5,
-                    organization_id=tenant,
+                    organization_id=organization_id,
+                    team_id_restriction=team_id,
                 )
-                if not response.agents:
+                agents = [
+                    agent
+                    for agent in response.agents
+                    if in_tenant(agent.organization_id, tenant)
+                    and _in_exact_scope(agent, organization_id, team_id)
+                ]
+                if not agents:
                     return None, Miss(
                         message=f"No workflows matching '{agent_name}' found "
                         "in your library",
@@ -359,7 +406,7 @@ class AgentOutputTool(BaseTool):
                     )
 
                 # Return best match (first result from search)
-                return response.agents[0], None
+                return agents[0], None
             except Exception as e:
                 logger.error(f"Error searching library agents: {e}")
                 # AutoPilot's model reads the text to recover; an External
@@ -384,6 +431,8 @@ class AgentOutputTool(BaseTool):
         time_end: datetime | None,
         include_running: bool = False,
         include_node_executions: bool = False,
+        organization_id: str | None = None,
+        team_id: str | None = None,
         expert_id: str | None = None,
         tenant: str | None = None,
     ) -> tuple[
@@ -409,8 +458,14 @@ class AgentOutputTool(BaseTool):
                 user_id=user_id,
                 execution_id=execution_id,
                 include_node_executions=include_node_executions,
+                organization_id=organization_id,
+                team_id_restriction=team_id,
             )
-            if not execution or not _run_visible(execution, expert_id, tenant):
+            if (
+                not execution
+                or not _run_visible(execution, expert_id, tenant)
+                or not _in_exact_scope(execution, organization_id, team_id)
+            ):
                 return (
                     None,
                     [],
@@ -443,9 +498,16 @@ class AgentOutputTool(BaseTool):
             created_time_gte=time_start,
             created_time_lte=time_end,
             limit=_RECENT_RUNS_LIMIT,
+            organization_id=organization_id,
+            team_id=team_id,
             expert_id=expert_id,
         )
-        executions = [e for e in executions if in_tenant(e.organization_id, tenant)]
+        executions = [
+            execution
+            for execution in executions
+            if in_tenant(execution.organization_id, tenant)
+            and _in_exact_scope(execution, organization_id, team_id)
+        ]
 
         if not executions:
             return None, [], None  # No error, just no executions
@@ -456,6 +518,8 @@ class AgentOutputTool(BaseTool):
                 user_id=user_id,
                 execution_id=executions[0].id,
                 include_node_executions=include_node_executions,
+                organization_id=organization_id,
+                team_id_restriction=team_id,
             )
             return full_execution, [], None
 
@@ -464,6 +528,8 @@ class AgentOutputTool(BaseTool):
             user_id=user_id,
             execution_id=executions[0].id,
             include_node_executions=include_node_executions,
+            organization_id=organization_id,
+            team_id_restriction=team_id,
         )
         return full_execution, executions, None
 
@@ -483,7 +549,11 @@ class AgentOutputTool(BaseTool):
         whose approval card a parked run waits on. An external caller can't
         wait in the call, so a run still going tells it when to look again,
         timed by the runs listed and ``finished_runs``."""
-        library_agent_link = f"/library/agents/{agent.id}"
+        library_agent_link = library_agent_path(
+            agent.id,
+            agent.organization_id,
+            agent.team_id,
+        )
 
         if not execution:
             return AgentOutputResponse(
@@ -669,12 +739,21 @@ class AgentOutputTool(BaseTool):
             and not input_data.store_slug
         ):
             # Fetch execution directly to get graph_id
+            # The exact-scope check below holds it to the chat's org and team.
             execution = await execution_db().get_graph_execution(
                 user_id=user_id,
                 execution_id=input_data.execution_id,
                 include_node_executions=input_data.show_execution_details,
+                organization_id=session.organization_id,
+                team_id_restriction=session.team_id,
             )
-            if not execution or not _run_visible(execution, session.expert_id, tenant):
+            if (
+                not execution
+                or not _run_visible(execution, session.expert_id, tenant)
+                or not _in_exact_scope(
+                    execution, session.organization_id, session.team_id
+                )
+            ):
                 return ErrorResponse(
                     message=f"Execution '{input_data.execution_id}' not found",
                     error="execution_not_found",
@@ -683,9 +762,18 @@ class AgentOutputTool(BaseTool):
 
             # Find library agent by graph_id
             agent = await library_db().get_library_agent_by_graph_id(
-                user_id, execution.graph_id
+                user_id,
+                execution.graph_id,
+                execution.graph_version,
+                organization_id=session.organization_id,
+                team_id_restriction=session.team_id,
+                exact_scope=True,
             )
-            if not agent or not in_tenant(agent.organization_id, tenant):
+            if (
+                not agent
+                or not in_tenant(agent.organization_id, tenant)
+                or not _in_exact_scope(agent, session.organization_id, session.team_id)
+            ):
                 return ErrorResponse(
                     message=(
                         f"Execution found but workflow not in your library. "
@@ -706,9 +794,7 @@ class AgentOutputTool(BaseTool):
                     input_data.show_execution_details and not session.external_caller
                 ),
                 external_caller=session.external_caller,
-                finished_runs=await _finished_runs(
-                    execution, [], user_id, session, tenant
-                ),
+                finished_runs=await _finished_runs(execution, [], user_id, session),
             )
 
         # Resolve agent from identifiers
@@ -717,6 +803,8 @@ class AgentOutputTool(BaseTool):
             agent_name=input_data.agent_name or None,
             library_agent_id=input_data.library_agent_id or None,
             store_slug=input_data.store_slug or None,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
             tenant=tenant,
             external_caller=session.external_caller,
         )
@@ -753,6 +841,8 @@ class AgentOutputTool(BaseTool):
             time_end=time_end,
             include_running=wait_timeout > 0,
             include_node_executions=input_data.show_execution_details,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
         )
 
         if exec_miss:
@@ -773,6 +863,8 @@ class AgentOutputTool(BaseTool):
                 graph_id=agent.graph_id,
                 execution_id=execution.id,
                 timeout_seconds=wait_timeout,
+                organization_id=session.organization_id,
+                team_id=session.team_id,
             )
 
         return self._build_response(
@@ -786,7 +878,7 @@ class AgentOutputTool(BaseTool):
             ),
             external_caller=session.external_caller,
             finished_runs=await _finished_runs(
-                execution, available_executions, user_id, session, tenant
+                execution, available_executions, user_id, session
             ),
         )
 
