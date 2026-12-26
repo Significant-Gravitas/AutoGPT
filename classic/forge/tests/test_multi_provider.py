@@ -45,12 +45,12 @@ class TestChatModelsRegistry:
         warning = f"{retired} is no longer supported. Using {replacement.value} instead"
         assert warning in caplog.text
 
-    def test_groq_client_can_be_created(self):
+    async def test_groq_client_can_be_created(self):
         from forge.llm.providers.groq import GroqCredentials, GroqProvider
 
         settings = GroqProvider.default_settings.model_copy(deep=True)
         settings.credentials = GroqCredentials(api_key=SecretStr("gsk_test"))
-        assert GroqProvider(settings=settings)
+        await GroqProvider(settings=settings)._client.close()
 
     def test_gpt5_models_registered(self):
         assert OpenAIModelName.GPT5 in CHAT_MODELS

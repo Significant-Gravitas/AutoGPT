@@ -251,7 +251,14 @@ def test_settings_recognize_every_model(model: str) -> None:
     assert validate_model_name(model) == (True, "")
 
 
-def test_settings_warn_about_an_unknown_model() -> None:
-    valid, message = validate_model_name("gpt-4-typo")
-    assert valid
-    assert "not a recognized model name" in message
+@pytest.mark.parametrize(
+    "model, warning",
+    [
+        ("gpt-4-typo", "'gpt-4-typo' is not a recognized model name"),
+        ("gemma-7b-it", "'gemma-7b-it' is replaced by 'openai/gpt-oss-20b'"),
+    ],
+)
+def test_settings_warn_about_unknown_and_retired_models(
+    model: str, warning: str
+) -> None:
+    assert validate_model_name(model) == (True, f"Note: {warning}")

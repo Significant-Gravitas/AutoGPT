@@ -5,7 +5,9 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
-from forge.llm.providers import CHAT_MODELS
+from pydantic import TypeAdapter, ValidationError
+
+from forge.llm.providers import CHAT_MODELS, ModelName
 
 
 def validate_api_key_format(key_name: str, value: str) -> tuple[bool, str]:
@@ -67,7 +69,11 @@ def validate_model_name(model_name: str) -> tuple[bool, str]:
         return True, ""
 
     # Just warn, don't block
-    return True, f"Note: '{model_name}' is not a recognized model name"
+    try:
+        replacement = TypeAdapter(ModelName).validate_python(model_name)
+    except ValidationError:
+        return True, f"Note: '{model_name}' is not a recognized model name"
+    return True, f"Note: '{model_name}' is replaced by '{replacement.value}'"
 
 
 def validate_port(port: int | str) -> tuple[bool, str]:

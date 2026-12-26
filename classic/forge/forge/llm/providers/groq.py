@@ -121,5 +121,5 @@ class GroqProvider(BaseOpenAIChatProvider[GroqModelName, GroqSettings]):
         )
 
     def get_tokenizer(self, model_name: GroqModelName) -> ModelTokenizer[Any]:
-        # The models that Groq offers were made by OpenAI
+        # What OpenAI's GPT-OSS models use
         return tiktoken.get_encoding("o200k_base")
