@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from copy import deepcopy
 from enum import Enum
 from threading import Lock
-from typing import TYPE_CHECKING, Any, Type, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Type, TypeAlias, TypeVar, overload
 
 import jsonschema
 import jsonschema.exceptions
@@ -215,22 +215,29 @@ _LONG_DIGIT_RUN = re.compile(r"\d{19}")
 _JSON_TOKEN = re.compile(
     r'"[^"\\]*(?:\\.[^"\\]*)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}\[\],:]|true|false|null'
 )
-_Found = tuple[int, list[str | int]]
+# A path from a frame down to a number, as nested pairs: putting a step in
+# front shares the rest instead of copying it.
+_Path: TypeAlias = "tuple[str | int, _Path] | None"
+# Where a number starts in the text, and its path.
+_Found = tuple[int, _Path]
 
 
 class _Frame:
-    """An open container met while scanning: where the scan is in it, and
-    the out-of-range numbers found in it so far, by key or index."""
+    """An open container met while scanning: its current key or index, and
+    the earliest out-of-range number under each of its slots so far."""
 
-    __slots__ = ("at", "found")
+    __slots__ = ("at", "found", "in_dict")
 
     def __init__(self, in_dict: bool):
-        # A dict's current key, still as its raw token; a list's index.
+        self.in_dict = in_dict
         self.at: str | int = "" if in_dict else 0
-        self.found: dict[str | int, list[_Found]] = {}
+        self.found: dict[str | int, _Found] = {}
 
-    def slot(self) -> str | int:
-        return json.loads(self.at) if isinstance(self.at, str) else self.at
+    def record(self, start: int, below: _Path) -> None:
+        # Nothing replaces a list item, so a list keeps only its first; a
+        # dict keeps one per key, since a later duplicate key drops it.
+        if self.in_dict or not self.found:
+            self.found[self.at] = (start, (self.at, below))
 
 
 def whole_number_past_64_bits(text: str, parsed: Any) -> str | None:
@@ -243,9 +250,10 @@ def whole_number_past_64_bits(text: str, parsed: Any) -> str | None:
     if not _LONG_DIGIT_RUN.search(text) or not _holds_a_float(parsed):
         return None
     # Scan the tokens rather than reparse: the stdlib parser gives up on
-    # nesting orjson accepts. One frame per open container, so memory
-    # follows the depth, not the width. A number stays pending under its
-    # key until the document ends, since a later duplicate key replaces it.
+    # nesting orjson accepts. One frame per open container, each holding at
+    # most one number per slot, so memory follows the text, not the count
+    # of numbers times the depth. A number stays pending under its key until
+    # the document ends, since a later duplicate key replaces it.
     frames: list[_Frame] = []
     expecting_key = False
     for match in _JSON_TOKEN.finditer(text):
@@ -257,12 +265,12 @@ def whole_number_past_64_bits(text: str, parsed: Any) -> str | None:
         elif first in "}]":
             expecting_key = False
             closed = frames.pop()
-            found = [f for entries in closed.found.values() for f in entries]
-            if not found:
+            if not closed.found:
                 continue
+            start, below = min(closed.found.values())
             if not frames:
-                return _format_error_path(min(found)[1])
-            frames[-1].found.setdefault(frames[-1].slot(), []).extend(found)
+                return _format_error_path(_steps(below))
+            frames[-1].record(start, below)
         elif first == ",":
             frame = frames[-1]
             if isinstance(frame.at, int):
@@ -272,9 +280,8 @@ def whole_number_past_64_bits(text: str, parsed: Any) -> str | None:
         elif first == '"':
             if expecting_key:
                 frame = frames[-1]
-                frame.at = token
-                if frame.found:
-                    frame.found.pop(frame.slot(), None)
+                frame.at = json.loads(token) if "\\" in token else token[1:-1]
+                frame.found.pop(frame.at, None)
                 expecting_key = False
         elif len(token) >= 19 and token.lstrip("-").isdigit():
             # orjson refuses numbers past a double's range (~309 digits),
@@ -283,9 +290,16 @@ def whole_number_past_64_bits(text: str, parsed: Any) -> str | None:
                 continue
             if not frames:
                 return ""
-            path = [frame.slot() for frame in frames]
-            frames[-1].found.setdefault(path[-1], []).append((match.start(), path))
+            frames[-1].record(match.start(), None)
     return None
+
+
+def _steps(path: _Path) -> list[str | int]:
+    steps: list[str | int] = []
+    while path is not None:
+        step, path = path
+        steps.append(step)
+    return steps
 
 
 def _holds_a_float(data: Any) -> bool:

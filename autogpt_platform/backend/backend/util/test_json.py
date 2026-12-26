@@ -8,6 +8,7 @@ import pathlib
 import re
 import threading
 import time
+import tracemalloc
 import urllib.request
 import uuid
 from collections import OrderedDict, deque
@@ -1714,3 +1715,46 @@ def test_whole_number_scan_stays_linear_on_an_unclosed_string():
     whole_number_past_64_bits(text, [1.5])
 
     assert time.thread_time() - started < 1
+
+
+_TOO_LARGE = "12345678901234567890123"
+_LONG_KEY = "k" * 100_000
+
+
+def _peak_scan_bytes(text: str) -> tuple[str | None, int]:
+    parsed = json_util.loads(text)
+    tracemalloc.start()
+    try:
+        found = whole_number_past_64_bits(text, parsed)
+        return found, tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        pytest.param(
+            # Every number sits under one long key, which a later duplicate
+            # replaces: each number kept its own decoded copy of the key.
+            '{"%s":[%s],"%s":0,"x":0.5}'
+            % (_LONG_KEY, ",".join([_TOO_LARGE] * 2000), _LONG_KEY),
+            None,
+            id="many numbers under a long replaced key",
+        ),
+        pytest.param(
+            # Every number kept a path as long as the nesting.
+            "[0.5," + "[" * 1000 + ",".join([_TOO_LARGE] * 2000) + "]" * 1000 + "]",
+            "[1]" + "[0]" * 1000,
+            id="many numbers deep down",
+        ),
+    ],
+)
+def test_whole_number_scan_memory_follows_the_text_not_numbers_times_depth(
+    text, expected
+):
+    found, peak = _peak_scan_bytes(text)
+
+    assert found == expected
+    # The scan used to hold 201 MB and 18 MB here; a few times the text is plenty.
+    assert peak < 4 * len(text) + 2_000_000
