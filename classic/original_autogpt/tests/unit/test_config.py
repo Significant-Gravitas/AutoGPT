@@ -17,10 +17,12 @@ from autogpt.app.config import (
     assert_config_has_required_llm_api_keys,
 )
 from autogpt.app.configurator import apply_overrides_to_config
+from autogpt.app.settings.validators import validate_model_name
 from openai.pagination import AsyncPage
 from openai.types import Model
 from pydantic import SecretStr
 
+from forge.llm.providers import CHAT_MODELS
 from forge.llm.providers.anthropic import AnthropicModelName
 
 
@@ -173,3 +175,14 @@ def test_azure_config(config_with_azure: AppConfig) -> None:
         credentials.get_model_access_kwargs(config_with_azure.smart_llm)["model"]
         == "FAST-LLM_ID"
     )
+
+
+@pytest.mark.parametrize("model", CHAT_MODELS)
+def test_settings_recognize_every_model(model: str) -> None:
+    assert validate_model_name(model) == (True, "")
+
+
+def test_settings_warn_about_an_unknown_model() -> None:
+    valid, message = validate_model_name("gpt-4-typo")
+    assert valid
+    assert "not a recognized model name" in message

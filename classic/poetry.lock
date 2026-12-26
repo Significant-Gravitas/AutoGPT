@@ -1188,7 +1188,7 @@ description = "A pure-python library for creating and extracting cab files"
 optional = false
 python-versions = "*"
 groups = ["build"]
-markers = "sys_platform == \"win32\" and python_version <= \"3.15\""
+markers = "sys_platform == \"win32\" and python_version < \"3.16\""
 files = [
     {file = "cabarchive-0.2.5-py3-none-any.whl", hash = "sha256:6d95d83145625898143d732dc0aa0443e53b4262fe9f282f3db5cdedfaf31e01"},
     {file = "cabarchive-0.2.5.tar.gz", hash = "sha256:b508b1cad890857e55f3f7a2027ca7bedb9dc05de5eff07f8289f9546200a7aa"},
@@ -1645,7 +1645,7 @@ description = "Create standalone executables from Python scripts"
 optional = false
 python-versions = "<3.16,>=3.11"
 groups = ["build"]
-markers = "python_version <= \"3.15\""
+markers = "python_version < \"3.16\""
 files = [
     {file = "cx_freeze-8.8.0-py3-none-any.whl", hash = "sha256:dadbac388fa60fafd512f3380e6b445d9144af322af58704eb22993e6ddc7b38"},
     {file = "cx_freeze-8.8.0.tar.gz", hash = "sha256:cb378ad71b78801923ee844836092f4cb814896563b8a4842e491e471eac9f37"},
@@ -1936,7 +1936,7 @@ description = "macOS command line utility to build disk images"
 optional = false
 python-versions = ">=3.10"
 groups = ["build"]
-markers = "sys_platform == \"darwin\" and python_version <= \"3.15\""
+markers = "sys_platform == \"darwin\" and python_version < \"3.16\""
 files = [
     {file = "dmgbuild-1.6.7-py3-none-any.whl", hash = "sha256:37ee5771c377beb3203d9164aae8046ffed8531c06edf9227f5788b3c599b1bf"},
     {file = "dmgbuild-1.6.7.tar.gz", hash = "sha256:676b17acd448899f6d4a83b2184e0657480444ecb6ac9c4922889efad9e5dbfb"},
@@ -1979,7 +1979,7 @@ description = "Manipulate Finder .DS_Store files from Python"
 optional = false
 python-versions = ">=3.10"
 groups = ["build"]
-markers = "sys_platform == \"darwin\" and python_version <= \"3.15\""
+markers = "sys_platform == \"darwin\" and python_version < \"3.16\""
 files = [
     {file = "ds_store-1.3.2-py3-none-any.whl", hash = "sha256:3b37332d9f8c18ff04c385d2933b66a1d84950071364f94bfc5f5a3ab1fb361e"},
     {file = "ds_store-1.3.2.tar.gz", hash = "sha256:e4da49df901123481a85b9250945f2aac054a0f0c29352cd2cc858c536cdd364"},
@@ -2068,7 +2068,7 @@ files = [
     {file = "filelock-4.6.0-py3-none-any.whl", hash = "sha256:3ace890db0e3a1ac9491681fc86467f5f48cef4c90ffb82a2692aedd52f6fb15"},
     {file = "filelock-4.6.0.tar.gz", hash = "sha256:2551a23c23cc31420d022ffcbba97c6fc6999a1abb40a2ddeda38a72b91028c5"},
 ]
-markers = {build = "python_version <= \"3.15\""}
+markers = {build = "python_version < \"3.16\""}
 
 [[package]]
 name = "flake8"
@@ -2094,7 +2094,7 @@ description = "Core dependency for cx_Freeze"
 optional = false
 python-versions = ">=3.11"
 groups = ["build"]
-markers = "python_version <= \"3.15\""
+markers = "python_version < \"3.16\""
 files = [
     {file = "freeze_core-0.8.2-cp311-cp311-macosx_10_9_universal2.whl", hash = "sha256:76579635500601f2b34b621dbee14b035d052b27719f813b47db871cdcd1f578"},
     {file = "freeze_core-0.8.2-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:f8ceff5066e42bec8fda09e37be78adea9545d55a74803a473abeff9b88f20c5"},
@@ -2753,14 +2753,14 @@ test = ["objgraph", "psutil", "setuptools"]
 
 [[package]]
 name = "groq"
-version = "0.8.0"
+version = "1.7.0"
 description = "The official Python library for the groq API"
 optional = false
-python-versions = ">=3.7"
+python-versions = ">=3.10"
 groups = ["main"]
 files = [
-    {file = "groq-0.8.0-py3-none-any.whl", hash = "sha256:f5e4e892d45001241a930db451e633ca1f0007e3f749deaa5d7360062fcd61e3"},
-    {file = "groq-0.8.0.tar.gz", hash = "sha256:37ceb2f706bd516d0bfcac8e89048a24b375172987a0d6bd9efb521c54f6deff"},
+    {file = "groq-1.7.0-py3-none-any.whl", hash = "sha256:cb1518f823423d4e52445859eb7d2918a927794cec12f8d5e50d9161e3690fc8"},
+    {file = "groq-1.7.0.tar.gz", hash = "sha256:d582dbb3f071b92ca339baba83af9f57ba6f46a51c34b04565d7cb9badb2785b"},
 ]
 
 [package.dependencies]
@@ -2769,7 +2769,10 @@ distro = ">=1.7.0,<2"
 httpx = ">=0.23.0,<1"
 pydantic = ">=1.9.0,<3"
 sniffio = "*"
-typing-extensions = ">=4.7,<5"
+typing-extensions = ">=4.14,<5"
+
+[package.extras]
+aiohttp = ["aiohttp", "httpx-aiohttp (>=0.1.9)"]
 
 [[package]]
 name = "grpc-google-iam-v1"
@@ -2937,7 +2940,7 @@ description = "Fast transfer of large files with the Hugging Face Hub."
 optional = false
 python-versions = ">=3.8"
 groups = ["benchmarks"]
-markers = "sys_platform == \"linux\" and python_version < \"3.15\" and (platform_machine == \"x86_64\" or platform_machine == \"aarch64\" or platform_machine == \"amd64\" or platform_machine == \"AMD64\" or platform_machine == \"arm64\") or platform_machine == \"x86_64\" or platform_machine == \"amd64\" or platform_machine == \"AMD64\" or platform_machine == \"arm64\" or platform_machine == \"aarch64\""
+markers = "platform_machine == \"x86_64\" or platform_machine == \"amd64\" or platform_machine == \"AMD64\" or platform_machine == \"arm64\" or platform_machine == \"aarch64\""
 files = [
     {file = "hf_xet-1.8.2-cp314-cp314t-macosx_10_12_x86_64.whl", hash = "sha256:6c21cb1d65d8c00460641139ed2ede11f2730ff4f58a79d597d04284eb71e239"},
     {file = "hf_xet-1.8.2-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:a4dd2959e8a33dc5a32222ce6977aa85b57a7b667ca1e627d2f35ffd37c1b892"},
@@ -3464,7 +3467,7 @@ description = "Library to instrument executable formats"
 optional = false
 python-versions = ">=3.9"
 groups = ["build"]
-markers = "sys_platform == \"win32\" and python_version <= \"3.15\""
+markers = "sys_platform == \"win32\" and python_version < \"3.16\""
 files = [
     {file = "lief-1.0.0-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:cd211a2f11afba7330bc7a51e494a658e8695711912ea00e54efad5cf1cf5afe"},
     {file = "lief-1.0.0-cp310-cp310-macosx_11_0_x86_64.whl", hash = "sha256:e317252e743d7f0020598b9120ecc81ba1c569c68d30d50d99dbd1992036d7a4"},
@@ -3750,7 +3753,7 @@ description = "Generate/parse macOS Alias records from Python"
 optional = false
 python-versions = ">=3.10"
 groups = ["build"]
-markers = "sys_platform == \"darwin\" and python_version <= \"3.15\""
+markers = "sys_platform == \"darwin\" and python_version < \"3.16\""
 files = [
     {file = "mac_alias-2.2.3-py3-none-any.whl", hash = "sha256:7362b521d2132ef92f606a37abfed5fcd849ceb2f28b6f9743e014b02af92f0d"},
     {file = "mac_alias-2.2.3.tar.gz", hash = "sha256:1c7fa367687d66979f2ce4d1a8b2716cf1c9fb811741cab3cf3ca356555c2beb"},
@@ -4458,7 +4461,7 @@ files = [
     {file = "packaging-26.4-py3-none-any.whl", hash = "sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"},
     {file = "packaging-26.4.tar.gz", hash = "sha256:c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a"},
 ]
-markers = {build = "python_version <= \"3.15\""}
+markers = {build = "python_version < \"3.16\""}
 
 [[package]]
 name = "pandas"
@@ -4563,7 +4566,7 @@ description = "A small utility to modify the dynamic linker and RPATH of ELF exe
 optional = false
 python-versions = ">=3.7"
 groups = ["build"]
-markers = "sys_platform == \"linux\" and (platform_machine == \"x86_64\" or platform_machine == \"i686\" or platform_machine == \"aarch64\" or platform_machine == \"armv7l\" or platform_machine == \"ppc64le\" or platform_machine == \"s390x\") and python_version <= \"3.15\""
+markers = "sys_platform == \"linux\" and (platform_machine == \"x86_64\" or platform_machine == \"i686\" or platform_machine == \"aarch64\" or platform_machine == \"armv7l\" or platform_machine == \"ppc64le\" or platform_machine == \"s390x\") and python_version < \"3.16\""
 files = [
     {file = "patchelf-0.17.2.4-py3-none-macosx_10_9_universal2.whl", hash = "sha256:343bb1b94e959f9070ca9607453b04390e36bbaa33c88640b989cefad0aa049e"},
     {file = "patchelf-0.17.2.4-py3-none-manylinux1_i686.manylinux_2_5_i686.musllinux_1_1_i686.whl", hash = "sha256:09fd848d625a165fc7b7e07745508c24077129b019c4415a882938781d43adf8"},
@@ -5228,7 +5231,7 @@ description = "C parser in Python"
 optional = false
 python-versions = ">=3.8"
 groups = ["main"]
-markers = "implementation_name != \"PyPy\" and platform_python_implementation != \"CPython\""
+markers = "platform_python_implementation != \"CPython\" and implementation_name != \"PyPy\""
 files = [
     {file = "pycparser-2.23-py3-none-any.whl", hash = "sha256:e5c6e8d3fbad53479cab09ac03729e0a9faf2bee3db8208a550daf5af81a5934"},
     {file = "pycparser-2.23.tar.gz", hash = "sha256:78816d4f24add8f10a06d6f05b4d424ad9e96cfebf68a4ddc99c65c0720d00c2"},
@@ -5709,7 +5712,7 @@ description = "Read and write Microsoft Installer files"
 optional = false
 python-versions = ">=3.13"
 groups = ["build"]
-markers = "sys_platform == \"win32\" and python_version >= \"3.13\" and python_version <= \"3.15\""
+markers = "sys_platform == \"win32\" and python_version < \"3.16\" and python_version >= \"3.13\""
 files = [
     {file = "python_msilib-0.7.4-cp313-cp313-win32.whl", hash = "sha256:297794788bfa452801a9841704879b09cada680457c9aeda58ed8d5b787b48ff"},
     {file = "python_msilib-0.7.4-cp313-cp313-win_amd64.whl", hash = "sha256:eb603137f94c4b367f05363afb512785ddaee6d32e8f8dfcca4bbab4d103672f"},
@@ -6338,7 +6341,7 @@ files = [
     {file = "setuptools-84.2.1-py3-none-any.whl", hash = "sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2"},
     {file = "setuptools-84.2.1.tar.gz", hash = "sha256:3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc"},
 ]
-markers = {build = "python_version <= \"3.15\""}
+markers = {build = "python_version < \"3.16\""}
 
 [package.extras]
 check = ["pytest-checkdocs (>=2.14)", "pytest-ruff (>=0.2.1) ; sys_platform != \"cygwin\"", "ruff (>=0.13.0) ; sys_platform != \"cygwin\""]
@@ -6879,7 +6882,7 @@ description = "A simple library to convert rtf to text"
 optional = false
 python-versions = ">=3.8"
 groups = ["build"]
-markers = "sys_platform == \"win32\" and python_version <= \"3.15\""
+markers = "sys_platform == \"win32\" and python_version < \"3.16\""
 files = [
     {file = "striprtf-0.0.35-py3-none-any.whl", hash = "sha256:2c8e207f47c9de355374d604167b17c99a06eb4d238e07cfba772f8669db60e4"},
     {file = "striprtf-0.0.35.tar.gz", hash = "sha256:a21e8c4f73a791c3f23561df96701488c691ab1749a92487cc9e5fee6ea08455"},
@@ -7488,7 +7491,7 @@ description = "Fast implementation of asyncio event loop on top of libuv"
 optional = false
 python-versions = ">=3.8.1"
 groups = ["main"]
-markers = "platform_python_implementation != \"PyPy\" and sys_platform != \"win32\" and sys_platform != \"cygwin\""
+markers = "sys_platform != \"win32\" and sys_platform != \"cygwin\" and platform_python_implementation != \"PyPy\""
 files = [
     {file = "uvloop-0.22.1-cp310-cp310-macosx_10_9_universal2.whl", hash = "sha256:ef6f0d4cc8a9fa1f6a910230cd53545d9a14479311e87e3cb225495952eb672c"},
     {file = "uvloop-0.22.1-cp310-cp310-macosx_10_9_x86_64.whl", hash = "sha256:7cd375a12b71d33d46af85a3343b35d98e8116134ba404bd657b3b1d15988792"},
@@ -8312,4 +8315,4 @@ propcache = ">=0.2.1"
 [metadata]
 lock-version = "2.1"
 python-versions = "^3.12"
-content-hash = "b800ff12e498784e90809c184398cb6db05693d71108eaba3d21905c1b46cbca"
+content-hash = "35579787bae8c864b8ead5fe96c107fd347416208b0fce2ad16e1c274c951b7d"
