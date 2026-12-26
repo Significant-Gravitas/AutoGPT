@@ -245,14 +245,9 @@ class ExecutionPlan(ModelWithSummary):
     def get_progress_summary(self) -> str:
         """Get a summary of progress so far."""
         lines = [f"Goal: {self.goal}", "", "Progress:"] if self.goal else []
-        for i, summary in enumerate(self.completed_steps):
-            lines.append(f"  ✓ {summary}")
-        current = self.get_current_step()
-        if current:
-            lines.append(f"  → Current: {current.thought}")
-        remaining = len(self.steps) - self.current_step_index - 1
-        if remaining > 0:
-            lines.append(f"  ... {remaining} more steps remaining")
+        lines += [f"  ✓ {summary}" for summary in self.completed_steps]
+        for i, step in enumerate(self.get_remaining_steps()):
+            lines.append(f"  {'- Later' if i else '→ Current'}: {step.thought}")
         return "\n".join(lines)
 
 
@@ -286,7 +281,8 @@ class PlanExecutePromptConfiguration(BasePromptStrategyConfiguration):
         "You are executing step {step_num} of your plan.\n\n"
         "Plan Progress:\n{progress}\n\n"
         "Current Step: {current_step}\n\n"
-        "Execute this step by invoking the appropriate command."
+        "Execute this step by invoking the appropriate command. If it is already "
+        "done, go on with the next step. If the whole task is complete, finish."
     )
 
     DEFAULT_PLAN_EXECUTED_INSTRUCTION: str = (

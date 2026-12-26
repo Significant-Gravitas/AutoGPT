@@ -729,7 +729,9 @@ async def test_plan_execute_moves_on_for_every_step_that_was_done(
 
     _, first_step, after_the_plan = (prompt[-1].content for prompt in prompts)
     assert "Current Step: Read the source file" in first_step
+    assert "- Later: Write its content to the target" in first_step
     assert "You have executed all steps of your plan" in after_the_plan
+    assert "✓ Step 2: Write its content to the target" in after_the_plan
 
 
 @pytest.mark.parametrize(
