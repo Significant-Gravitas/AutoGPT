@@ -258,7 +258,7 @@ describe("the PowerShell line that points the Windows app at a deployment", () =
     ).windowsSettingsCommand;
 
     expect(command).toBe(
-      String.raw`& { $ErrorActionPreference = 'Stop'; $folder = "$env:APPDATA\autogpt-local-executor"; $file = "$folder\config.toml"; $rest = @(if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllLines($file) | Where-Object { $_ -notmatch '^\s*platform_(ws_|oauth_)?url\s*=' } }); New-Item -ItemType Directory -Force $folder | Out-Null; [IO.File]::WriteAllLines($file, [string[]](@('platform_url = "https://api.autogpt.example.com"', 'platform_oauth_url = "https://autogpt.example.com/auth"') + $rest)) }`,
+      String.raw`& { $ErrorActionPreference = 'Stop'; $folder = "$env:APPDATA\autogpt-local-executor"; $file = "$folder\config.toml"; $rest = @(if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllLines($file) | Where-Object { $_ -notmatch '^\s*["\x27]?platform_(ws_|oauth_)?url["\x27]?\s*=' } }); New-Item -ItemType Directory -Force $folder | Out-Null; [IO.File]::WriteAllLines("$file.new", [string[]](@('platform_url = "https://api.autogpt.example.com"', 'platform_oauth_url = "https://autogpt.example.com/auth"') + $rest)); Move-Item -Force -LiteralPath "$file.new" -Destination $file }`,
     );
     // Run for real on Windows, in both of its PowerShells, by
     // local_executor/tests/test_windows_settings_line.py, which reads the

@@ -5,6 +5,7 @@ const LOCAL_PC_RELEASES =
   "https://github.com/Significant-Gravitas/AutoGPT/releases";
 
 const WINDOWS_APP_FILE = "AutoGPTLocalPC-win-x64-Setup.exe";
+const CHECKSUMS_FILE = "autogpt-shim-SHA256SUMS";
 
 // GitHub sends this address on to the newest release's own file.
 export const WINDOWS_APP_NEWEST = `${LOCAL_PC_RELEASES}/latest/download/${WINDOWS_APP_FILE}`;
@@ -46,6 +47,13 @@ export function windowsAppOfARelease(address: unknown) {
   return typeof address === "string" && WINDOWS_APP_OF_A_RELEASE.test(address)
     ? address
     : null;
+}
+
+// A release's list of checksums is attached last, and taken off again where a
+// build is at fault, so without it the release's downloads are not to be
+// offered. The install scripts go by it too.
+export function checksumsBeside(windowsApp: string) {
+  return new URL(CHECKSUMS_FILE, windowsApp).toString();
 }
 
 export function windowsAppFrom(body: unknown): WindowsApp {

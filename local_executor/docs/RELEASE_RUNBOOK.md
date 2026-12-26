@@ -207,7 +207,8 @@ makes its own releases changes one line in each script (`SHIM_RELEASES`,
 From the moment a platform release is published until its run has
 attached `autogpt-shim-SHA256SUMS`, GitHub's `latest` names a release
 that has no downloads yet. A person who runs the setup card's command
-then is told so, and nothing is installed or changed:
+then is told so, and nothing is installed or changed. The card's Windows
+tab goes by the same list, and says that there is no Windows app yet:
 
 ```text
 AutoGPT install failed: the newest AutoGPT release has no download for this installer yet, so nothing was installed. A release's downloads arrive a few minutes after it is published: run the command again shortly. If it goes on saying this, that release was made before releases came with one: install with pipx instead (https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#with-pipx).
@@ -325,11 +326,11 @@ platform's own deploy is another workflow and is not held up.
   stay the ones the release has
   ([A second run for a release](#a-second-run-for-a-release)).
 - **`install from the release` fails:** the downloads are on the release
-  by then, and the setup card's command installs them. Read the job's
-  log. If the build is at fault, take the list off the release, which
-  puts the release back to "no downloads yet" for the setup card's
-  command, and attach again from a fixed branch (the default branch,
-  once a signing variable is set):
+  by then, and the setup card offers them. Read the job's log. If the
+  build is at fault, take the list off the release, which puts the
+  release back to "no downloads yet" for the setup card, its command and
+  its Windows tab alike (within a minute), and attach again from a fixed
+  branch (the default branch, once a signing variable is set):
 
   ```bash
   gh release delete-asset autogpt-platform-beta-v<version> autogpt-shim-SHA256SUMS --repo Significant-Gravitas/AutoGPT

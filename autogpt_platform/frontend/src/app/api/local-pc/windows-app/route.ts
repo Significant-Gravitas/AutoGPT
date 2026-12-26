@@ -5,6 +5,7 @@ import {
   WINDOWS_APP_LOOK_TIMEOUT_MS,
   WINDOWS_APP_NEWEST,
   WINDOWS_APP_NOT_KEPT,
+  checksumsBeside,
   windowsAppOfARelease,
   type WindowsApp,
 } from "./helpers";
@@ -14,11 +15,11 @@ export const dynamic = "force-dynamic";
 
 // GitHub's last answer, and the look that is under way. A deployment may have
 // no cache in front of it, and every card that opened would then ask GitHub
-// twice: GitHub limits how often one address may ask, and past that limit
+// each time: GitHub limits how often one address may ask, and past that limit
 // every card is told "unknown". They are this module's own, not Next's fetch
 // cache: that keeps one fetch at a time and only an answer of 200, where this
-// is a pair of looks that end in a 302 or a 404, and a failed pair must not
-// be kept.
+// is a few looks that end in a 302 or a 404, and a failed one must not be
+// kept.
 let kept: { answer: WindowsApp; until: number } | null = null;
 let looking: Promise<WindowsApp> | null = null;
 
@@ -36,8 +37,8 @@ export async function GET() {
   });
 }
 
-// One pair of looks for everyone who asks within the minute, and for
-// everyone who asks while GitHub is being asked.
+// GitHub is asked once for everyone who asks within the minute, and for
+// everyone who asks while it is being asked.
 async function windowsApp() {
   if (kept && Date.now() < kept.until) return kept.answer;
   looking ??= newestWindowsApp()
@@ -62,12 +63,12 @@ async function newestWindowsApp(): Promise<WindowsApp> {
 
     // GitHub redirects a file that is there to its storage, and answers 404
     // for one that is not.
-    const there = await look(file);
-    if (there.status === 404) return { state: "not-yet" };
-    if (there.status === 302 || there.status === 200) {
-      return { state: "available", url: file };
+    for (const part of [checksumsBeside(file), file]) {
+      const { status } = await look(part);
+      if (status === 404) return { state: "not-yet" };
+      if (status !== 302 && status !== 200) return { state: "unknown" };
     }
-    return { state: "unknown" };
+    return { state: "available", url: file };
   } catch {
     return { state: "unknown" };
   }

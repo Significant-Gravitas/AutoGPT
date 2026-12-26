@@ -53,17 +53,19 @@ function powerShellText(value: string) {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
-// The lines of the app's settings file that say which AutoGPT it connects to.
-// The line below takes those out and puts this deployment's in; every other
-// line of the file is the person's own and is kept.
-const ADDRESS_LINES = "^\\s*platform_(ws_|oauth_)?url\\s*=";
+// The lines of the app's settings file that say which AutoGPT it connects to,
+// the name in quotes or not, as TOML has it. The line below takes those out and
+// puts this deployment's in; every other line of the file is the person's own
+// and is kept.
+const ADDRESS_LINES = '^\\s*["\\x27]?platform_(ws_|oauth_)?url["\\x27]?\\s*=';
 
 // The addresses go first: TOML reads a key as a table's once a table has
 // begun. The file is read and written through .NET, as UTF-8 with no
 // byte-order mark, which is what the app reads: Windows PowerShell's own
 // Get-Content and Set-Content go by the PC's legacy code page. In a block of
 // its own that stops at the first error, so a file that can't be read is
-// never written over without its other lines.
+// never written over without its other lines, and one that can't be written
+// in full never takes the old one's place.
 function windowsSettingsCommand(lines: string[]) {
   return `& { ${[
     "$ErrorActionPreference = 'Stop'",
@@ -71,7 +73,8 @@ function windowsSettingsCommand(lines: string[]) {
     `$file = "$folder\\config.toml"`,
     `$rest = @(if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllLines($file) | Where-Object { $_ -notmatch ${powerShellText(ADDRESS_LINES)} } })`,
     "New-Item -ItemType Directory -Force $folder | Out-Null",
-    `[IO.File]::WriteAllLines($file, [string[]](@(${lines.map(powerShellText).join(", ")}) + $rest))`,
+    `[IO.File]::WriteAllLines("$file.new", [string[]](@(${lines.map(powerShellText).join(", ")}) + $rest))`,
+    `Move-Item -Force -LiteralPath "$file.new" -Destination $file`,
   ].join("; ")} }`;
 }
 

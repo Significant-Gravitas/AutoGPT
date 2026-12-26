@@ -10,6 +10,7 @@ const RELEASES = "https://github.com/Significant-Gravitas/AutoGPT/releases";
 const FILE = "AutoGPTLocalPC-win-x64-Setup.exe";
 const NEWEST = `${RELEASES}/latest/download/${FILE}`;
 const OF_THE_RELEASE = `${RELEASES}/download/autogpt-platform-beta-v0.12.3/${FILE}`;
+const CHECKSUMS = `${RELEASES}/download/autogpt-platform-beta-v0.12.3/autogpt-shim-SHA256SUMS`;
 
 // An upstream that never answers, only giving up when the request is aborted.
 const STALL = Symbol("stall");
@@ -27,10 +28,13 @@ const IN_STORAGE =
   "https://release-assets.githubusercontent.com/github-production-release-asset/1";
 const HAS_THE_APP: Answers = {
   [NEWEST]: answer(302, OF_THE_RELEASE),
+  [CHECKSUMS]: answer(302, IN_STORAGE),
   [OF_THE_RELEASE]: answer(302, IN_STORAGE),
 };
+// Before its downloads are all there, and after they are taken back.
+const HAS_NO_CHECKSUMS: Answers = { ...HAS_THE_APP, [CHECKSUMS]: answer(404) };
 const HAS_NO_APP_YET: Answers = {
-  [NEWEST]: answer(302, OF_THE_RELEASE),
+  ...HAS_THE_APP,
   [OF_THE_RELEASE]: answer(404),
 };
 
@@ -70,10 +74,7 @@ describe("GET /api/local-pc/windows-app", () => {
   ])(
     "gives the release's own address when GitHub %s",
     async (_case, theFile) => {
-      serve({
-        [NEWEST]: answer(302, OF_THE_RELEASE),
-        [OF_THE_RELEASE]: theFile,
-      });
+      serve({ ...HAS_THE_APP, [OF_THE_RELEASE]: theFile });
 
       const response = await GET();
 
@@ -89,25 +90,23 @@ describe("GET /api/local-pc/windows-app", () => {
     expect((await import("../route")).dynamic).toBe("force-dynamic");
   });
 
-  it("says not yet when the newest release has no Windows app", async () => {
-    serve({
-      [NEWEST]: answer(302, OF_THE_RELEASE),
-      [OF_THE_RELEASE]: answer(404),
-    });
+  it.each([
+    ["no Windows app", HAS_NO_APP_YET],
+    ["the app and no list of checksums", HAS_NO_CHECKSUMS],
+  ])("says not yet when the newest release has %s", async (_case, release) => {
+    serve(release);
 
     expect(await (await GET()).json()).toEqual({ state: "not-yet" });
   });
 
   it("asks with HEAD and follows no redirect, so the file is never fetched", async () => {
-    const fetchSpy = serve({
-      [NEWEST]: answer(302, OF_THE_RELEASE),
-      [OF_THE_RELEASE]: answer(302, "https://storage.example.com/the-file"),
-    });
+    const fetchSpy = serve(HAS_THE_APP);
 
     await GET();
 
     expect(fetchSpy.mock.calls.map(([address]) => address)).toEqual([
       NEWEST,
+      CHECKSUMS,
       OF_THE_RELEASE,
     ]);
     for (const [, init] of fetchSpy.mock.calls) {
@@ -116,10 +115,7 @@ describe("GET /api/local-pc/windows-app", () => {
   });
 
   it("lets an answer be kept for a minute, by a browser and by a shared cache", async () => {
-    serve({
-      [NEWEST]: answer(302, OF_THE_RELEASE),
-      [OF_THE_RELEASE]: answer(404),
-    });
+    serve(HAS_NO_APP_YET);
 
     const response = await GET();
 
@@ -185,30 +181,27 @@ describe("GET /api/local-pc/windows-app", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    ["a server error", answer(503)],
-    ["a refusal", answer(403)],
-    ["too many requests", answer(429)],
-  ])(
-    "says unknown, not that the app is missing, when the second look gets %s",
-    async (_case, reply) => {
-      serve({
-        [NEWEST]: answer(302, OF_THE_RELEASE),
-        [OF_THE_RELEASE]: reply,
-      });
+  describe.each([
+    ["the list of checksums", CHECKSUMS],
+    ["the app", OF_THE_RELEASE],
+  ])("when GitHub is asked for %s", (_what, part) => {
+    it.each([
+      ["a server error", answer(503)],
+      ["a refusal", answer(403)],
+      ["too many requests", answer(429)],
+    ])("says unknown, not that it is missing, to %s", async (_case, reply) => {
+      serve({ ...HAS_THE_APP, [part]: reply });
 
       expect(await (await GET()).json()).toEqual({ state: "unknown" });
-    },
-  );
+    });
+  });
 
   it.each<[string, Answers]>([
     ["the first look", { [NEWEST]: new Error("network") }],
+    ["the second look", { ...HAS_THE_APP, [CHECKSUMS]: new Error("network") }],
     [
-      "the second look",
-      {
-        [NEWEST]: answer(302, OF_THE_RELEASE),
-        [OF_THE_RELEASE]: new Error("network"),
-      },
+      "the third look",
+      { ...HAS_THE_APP, [OF_THE_RELEASE]: new Error("network") },
     ],
   ])("says unknown when %s can't reach GitHub", async (_case, addresses) => {
     serve(addresses);
@@ -239,10 +232,8 @@ describe("GET /api/local-pc/windows-app", () => {
 
     it.each<[string, Answers]>([
       ["the first look", { [NEWEST]: STALL }],
-      [
-        "the second look",
-        { [NEWEST]: answer(302, OF_THE_RELEASE), [OF_THE_RELEASE]: STALL },
-      ],
+      ["the second look", { ...HAS_THE_APP, [CHECKSUMS]: STALL }],
+      ["the third look", { ...HAS_THE_APP, [OF_THE_RELEASE]: STALL }],
     ])("gives up on %s and says unknown", async (_case, addresses) => {
       serve(addresses);
 
@@ -271,18 +262,20 @@ describe("GET /api/local-pc/windows-app", () => {
         const fetchSpy = serve(addresses);
 
         expect(await (await GET()).json()).toEqual(said);
-        expect(fetchSpy).toHaveBeenCalledTimes(2);
+        expect(fetchSpy).toHaveBeenCalledTimes(3);
 
         vi.advanceTimersByTime(WINDOWS_APP_KEPT_FOR_MS - 1);
         expect(await (await GET()).json()).toEqual(said);
-        expect(fetchSpy).toHaveBeenCalledTimes(2);
+        expect(fetchSpy).toHaveBeenCalledTimes(3);
 
         vi.advanceTimersByTime(1);
         expect(await (await GET()).json()).toEqual(said);
         expect(fetchSpy.mock.calls.map(([address]) => address)).toEqual([
           NEWEST,
+          CHECKSUMS,
           OF_THE_RELEASE,
           NEWEST,
+          CHECKSUMS,
           OF_THE_RELEASE,
         ]);
       },
@@ -297,7 +290,7 @@ describe("GET /api/local-pc/windows-app", () => {
       const fetchSpy = vi
         .spyOn(global, "fetch")
         .mockImplementation(async (input) => {
-          if (String(input) === OF_THE_RELEASE) return answer(302, IN_STORAGE);
+          if (String(input) !== NEWEST) return answer(302, IN_STORAGE);
           return new Promise<Response>((resolve) => {
             answerTheFirstLook = resolve;
           });
@@ -316,6 +309,7 @@ describe("GET /api/local-pc/windows-app", () => {
       }
       expect(fetchSpy.mock.calls.map(([address]) => address)).toEqual([
         NEWEST,
+        CHECKSUMS,
         OF_THE_RELEASE,
       ]);
     });
@@ -323,11 +317,8 @@ describe("GET /api/local-pc/windows-app", () => {
     it.each<[string, Answers]>([
       ["GitHub is failing", { [NEWEST]: answer(503) }],
       [
-        "the second look is refused",
-        {
-          [NEWEST]: answer(302, OF_THE_RELEASE),
-          [OF_THE_RELEASE]: answer(429),
-        },
+        "the last look is refused",
+        { ...HAS_THE_APP, [OF_THE_RELEASE]: answer(429) },
       ],
       ["GitHub can't be reached", { [NEWEST]: new Error("network") }],
     ])(
@@ -342,7 +333,7 @@ describe("GET /api/local-pc/windows-app", () => {
           state: "available",
           url: OF_THE_RELEASE,
         });
-        expect(fetchSpy).toHaveBeenCalledTimes(2);
+        expect(fetchSpy).toHaveBeenCalledTimes(3);
       },
     );
 
@@ -364,7 +355,7 @@ describe("GET /api/local-pc/windows-app", () => {
       const fetchSpy = serve(HAS_NO_APP_YET);
 
       expect(await (await GET()).json()).toEqual({ state: "not-yet" });
-      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
     });
   });
 });

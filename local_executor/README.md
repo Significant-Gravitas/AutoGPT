@@ -471,8 +471,9 @@ to the hosted AutoGPT. For any other, its settings file
 addresses, `platform_url` and `platform_oauth_url`
 ([Which platform](#which-platform)). The setup card of an AutoGPT that is
 not the hosted one gives a PowerShell line to run before the app is first
-opened: it puts the two addresses at the top of that file and keeps every
-other line of it. The app reads the file when it starts. The hosted
+opened: it puts the two addresses at the top of that file, takes out
+`platform_ws_url` if it is there, and keeps every other line. The app reads
+the file when it starts. The hosted
 AutoGPT's card gives the same line with its own two addresses, under
 "Connected this PC to another AutoGPT before?", which points a PC back at
 the hosted one. Taking those two lines out of the file (and

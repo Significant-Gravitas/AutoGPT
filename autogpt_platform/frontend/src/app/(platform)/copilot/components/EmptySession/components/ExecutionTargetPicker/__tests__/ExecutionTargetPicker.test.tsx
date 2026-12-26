@@ -1633,7 +1633,7 @@ function inASuccessColour(root: HTMLElement) {
 // The line that points the Windows app at a deployment, as the card gives
 // it: the same for every deployment but for its two addresses.
 function windowsSettingsLine(backend: string, signInPages: string) {
-  return String.raw`& { $ErrorActionPreference = 'Stop'; $folder = "$env:APPDATA\autogpt-local-executor"; $file = "$folder\config.toml"; $rest = @(if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllLines($file) | Where-Object { $_ -notmatch '^\s*platform_(ws_|oauth_)?url\s*=' } }); New-Item -ItemType Directory -Force $folder | Out-Null; [IO.File]::WriteAllLines($file, [string[]](@('platform_url = "${backend}"', 'platform_oauth_url = "${signInPages}"') + $rest)) }`;
+  return String.raw`& { $ErrorActionPreference = 'Stop'; $folder = "$env:APPDATA\autogpt-local-executor"; $file = "$folder\config.toml"; $rest = @(if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllLines($file) | Where-Object { $_ -notmatch '^\s*["\x27]?platform_(ws_|oauth_)?url["\x27]?\s*=' } }); New-Item -ItemType Directory -Force $folder | Out-Null; [IO.File]::WriteAllLines("$file.new", [string[]](@('platform_url = "${backend}"', 'platform_oauth_url = "${signInPages}"') + $rest)); Move-Item -Force -LiteralPath "$file.new" -Destination $file }`;
 }
 
 function readOn(userAgent: string) {

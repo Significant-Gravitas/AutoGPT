@@ -114,10 +114,14 @@ def test_the_stored_line_is_for_the_file_the_app_reads_and_takes_out_its_address
     # which AutoGPT the app connects to, and no other setting of the app's.
     taken_out = re.search(r"-notmatch '([^']+)'", line)
     assert taken_out is not None
-    addresses = {
-        name for name in ShimConfig.model_fields if re.search(taken_out.group(1), f"{name} = ")
-    }
-    assert addresses == {"platform_url", "platform_ws_url", "platform_oauth_url"}
+    # TOML takes a name in quotes for the same setting.
+    for quote in ("", '"', "'"):
+        addresses = {
+            name
+            for name in ShimConfig.model_fields
+            if re.search(taken_out.group(1), f"{quote}{name}{quote} = ")
+        }
+        assert addresses == {"platform_url", "platform_ws_url", "platform_oauth_url"}
 
 
 @windows_only
@@ -156,9 +160,9 @@ def test_it_keeps_a_persons_own_settings_and_takes_the_place_of_the_addresses(
         "\n".join(
             [
                 *their_own[:2],
-                'platform_url = "https://old.example"',
+                '"platform_url" = "https://old.example"',
                 '  platform_oauth_url="https://old.example/auth"',
-                'platform_ws_url = "wss://old.example/ws"',
+                "'platform_ws_url' = \"wss://old.example/ws\"",
                 *their_own[2:],
                 "",
             ]
@@ -168,6 +172,7 @@ def test_it_keeps_a_persons_own_settings_and_takes_the_place_of_the_addresses(
     run = _run(shell, tmp_path)
 
     assert run.returncode == 0, run.stderr.decode(errors="replace")
+    assert [left.name for left in file.parent.iterdir()] == ["config.toml"]
     # The addresses first, then each line of theirs, in their order. The old
     # addresses are gone, the socket's among them: it was the old AutoGPT's.
     assert _lines(file) == [*THE_TWO_ADDRESSES, *their_own]
@@ -215,6 +220,22 @@ def test_run_a_second_time_it_changes_nothing(tmp_path: Path, shell: str) -> Non
     assert again.returncode == 0, again.stderr.decode(errors="replace")
     assert file.read_bytes() == once
     assert _lines(file) == [*THE_TWO_ADDRESSES, 'machine_id = "my-pc"']
+
+
+@windows_only
+@in_each_powershell
+def test_settings_it_cannot_write_in_full_leave_the_old_ones(tmp_path: Path, shell: str) -> None:
+    """A full disk, say (here, a folder where the new file would go). A file
+    cut short could have lost the line that turns commands off."""
+    file = _settings_file(tmp_path)
+    file.parent.mkdir(parents=True)
+    file.write_bytes(b"enable_shell = false\n")
+    (file.parent / "config.toml.new").mkdir()
+
+    run = _run(shell, tmp_path)
+
+    assert run.returncode != 0
+    assert file.read_bytes() == b"enable_shell = false\n"
 
 
 @windows_only
