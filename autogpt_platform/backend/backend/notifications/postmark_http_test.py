@@ -13,8 +13,10 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -23,6 +25,7 @@ from postmarker.exceptions import ClientError
 from prisma.enums import NotificationType
 
 from backend.notifications import email as delivery
+from backend.notifications import notifications as consumer
 from backend.notifications.renderer import RenderedEmail, build_urls
 from backend.util.settings import AppEnvironment, BehaveAs
 
@@ -138,6 +141,53 @@ async def test_a_notification_follows_no_redirect(
     assert followed == []
 
 
+@pytest.mark.parametrize(
+    ("answer", "requests_made"),
+    [
+        pytest.param({"ErrorCode": 406}, 1, id="inactive-recipient"),
+        # Not permanent, so the consumer logs the error's own text.
+        pytest.param(
+            {"ErrorCode": 10}, consumer.MAX_CONSUMER_RETRY_ATTEMPTS, id="bad-token"
+        ),
+        pytest.param({}, consumer.MAX_CONSUMER_RETRY_ATTEMPTS, id="no-error-code"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_notification_postmark_refuses_for_good_is_tried_once(
+    answer: dict[str, int],
+    requests_made: int,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    """The refusal reaches the consumer with Postmark's error code, so it is
+    dead-lettered at once, and without the address Postmark's message names."""
+    monkeypatch.setattr(consumer, "CONSUMER_RETRY_BACKOFF_SECONDS", 0)
+    body = json.dumps({**answer, "Message": "sam@example.com is inactive."}).encode()
+    message = MagicMock(body=b"{}", ack=AsyncMock(), reject=AsyncMock())
+    manager = consumer.NotificationManager.__new__(consumer.NotificationManager)
+
+    with _refusing_postmark(body) as (root, received):
+        sender = _self_hosted_sender(root, monkeypatch)
+
+        async def deliver(_body: str) -> bool:
+            await sender._deliver(
+                NotificationType.VERDICT,
+                "sam@example.com",
+                _notification("Your listing is live"),
+                build_urls("https://example.org/unsubscribe?token=abc"),
+            )
+            return True
+
+        try:
+            await manager._process_message_with_retry(message, deliver, "q")
+        finally:
+            await _close(sender)
+
+    assert received == ["/email"] * requests_made
+    message.reject.assert_awaited_once_with(requeue=False)
+    assert "sam@example.com" not in caplog.text
+
+
 def _notification(subject: str) -> RenderedEmail:
     return RenderedEmail(
         subject=subject, preheader=subject, html=f"<p>{subject}</p>", text=subject
@@ -197,11 +247,41 @@ def redirecting_relay() -> Iterator[tuple[str, list[str]]]:
         def log_message(self, format: str, *args: object) -> None:
             pass
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Relay)
+    with _serving(Relay) as root:
+        yield root, followed
+
+
+@contextmanager
+def _refusing_postmark(body: bytes) -> Iterator[tuple[str, list[str]]]:
+    """A Postmark that answers every send with a 422 and *body*, at the root
+    this yields with the paths it received."""
+    received: list[str] = []
+
+    class Refusing(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            received.append(self.path)
+            self.send_response(422)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    with _serving(Refusing) as root:
+        yield root, received
+
+
+@contextmanager
+def _serving(
+    handler: Callable[..., http.server.BaseHTTPRequestHandler],
+) -> Iterator[str]:
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_port}/", followed
+        yield f"http://127.0.0.1:{server.server_port}/"
     finally:
         server.shutdown()
         server.server_close()

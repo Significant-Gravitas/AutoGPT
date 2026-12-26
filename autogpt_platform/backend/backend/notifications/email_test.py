@@ -31,7 +31,7 @@ def _sender(response: MagicMock) -> tuple[EmailSender, AsyncMock]:
 
 
 def _response(error_code: int = 0) -> MagicMock:
-    response = MagicMock()
+    response = MagicMock(is_client_error=False)
     response.raise_for_status.return_value = None
     response.json.return_value = {"ErrorCode": error_code, "MessageID": "message-1"}
     return response

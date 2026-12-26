@@ -44,7 +44,11 @@ from backend.data.user import (
 from backend.notifications import briefing_runner, mailerlite, owner_email
 from backend.notifications.consent import log_kept_out_skip
 from backend.notifications.dedupe import claim_daily_send, release_daily_send
-from backend.notifications.email import AUTH_EMAIL_TAG, EmailSender
+from backend.notifications.email import (
+    AUTH_EMAIL_TAG,
+    EmailSender,
+    is_permanent_refusal,
+)
 from backend.notifications.owner_email_body import BodyFormat, InlineImage
 from backend.notifications.preferences import SERVICE_MESSAGES, wants_notification
 from backend.notifications.queue import (
@@ -133,10 +137,6 @@ def _is_channel_loss(error: BaseException) -> bool:
     return rest is None
 
 
-def _is_permanent_delivery_failure(error: ClientError) -> bool:
-    return error.error_code in PERMANENT_POSTMARK_ERROR_CODES
-
-
 MAX_CONSUMER_RETRY_ATTEMPTS = 3
 CONSUMER_RETRY_BACKOFF_SECONDS = 2
 # Messages a consumer works on at once, and the broker prefetch to match. The
@@ -169,10 +169,6 @@ MESSAGE_PROCESSING_TIMEOUT_SECONDS = 300
 # three past a typical termination grace, trading a rare redelivered email for
 # a reliable hard kill mid-send.
 HANDLER_SHUTDOWN_GRACE_SECONDS = 5
-# Postmark error codes that will never succeed on retry: 300 is a malformed
-# request (bad address), 406 an inactive recipient (hard bounce, spam
-# complaint or suppression). Retrying only delays the dead-letter by seconds.
-PERMANENT_POSTMARK_ERROR_CODES = frozenset({300, 406})
 # Only 406 is about the recipient alone; a 300 also covers a missing body or a
 # header limit, which an auth email must fail loudly on rather than skip.
 INACTIVE_RECIPIENT_ERROR_CODE = 406
@@ -790,13 +786,17 @@ class NotificationManager(AppService):
                     f"processing exceeded {MESSAGE_PROCESSING_TIMEOUT_SECONDS}s"
                 )
             except ClientError as e:
-                if not _is_permanent_delivery_failure(e):
+                if not is_permanent_refusal(e):
                     last_error = e
                 else:
                     # A suppressed or malformed address does not become
                     # deliverable by waiting six seconds; retrying only puts
                     # the dead-letter off and logs three warnings for one.
-                    logger.warning(
+                    # Any code but 406 can be our own malformed email, so it
+                    # is logged at ERROR, which reaches Sentry.
+                    inactive = e.error_code == INACTIVE_RECIPIENT_ERROR_CODE
+                    log = logger.warning if inactive else logger.error
+                    log(
                         f"Permanent delivery failure in {queue_name} "
                         f"(Postmark {e.error_code}), sending to DLQ"
                     )
