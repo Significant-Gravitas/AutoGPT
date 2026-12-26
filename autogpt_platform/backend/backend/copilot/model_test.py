@@ -130,11 +130,16 @@ async def test_final_save_refreshes_after_rows_commit_even_if_cache_fails(
         new=mocker.AsyncMock(return_value=session),
     )
     mocker.patch.object(chat_model, "cache_chat_session", new=fail_cache)
+    invalidate = mocker.patch.object(
+        chat_model, "invalidate_session_cache", new=mocker.AsyncMock()
+    )
     with pytest.raises(RedisError, match="cache failed"):
         await upsert_chat_session(session, on_db_saved=TurnSaveTracker(refresh))
     await asyncio.wait_for(refreshed.wait(), timeout=5)
     assert events[0] == "committed"
     assert sorted(events[1:]) == ["cache", "refresh"]
+    # The copy cached before this save must not be read back under the lock.
+    invalidate.assert_awaited_once_with(session.session_id)
 
 
 def test_legacy_session_metadata_defaults_to_cloud_execution() -> None:

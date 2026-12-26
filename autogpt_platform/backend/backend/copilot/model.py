@@ -1568,6 +1568,9 @@ async def upsert_chat_session(
         except Exception as e:
             # If DB succeeded but cache failed, raise cache error
             if db_error is None:
+                # The cached copy predates this save; a later read under the
+                # lock must not write it back over the rows just saved.
+                await invalidate_session_cache(session.session_id)
                 raise RedisError(
                     f"Failed to persist chat session {session.session_id} to Redis: {e}"
                 ) from e
