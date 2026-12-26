@@ -232,6 +232,63 @@ async def test_graph_stats_failure_after_checkpoint_does_not_block_sampling(
     assert (await dispatch(run, 2))["sampled_data"] == [{"id": 1}, {"id": 2}]
 
 
+@pytest.mark.parametrize("persistent", [False, True])
+async def test_dispatcher_retries_the_output_before_the_next_batch(
+    dispatch, client, mocker, persistent
+):
+    run = _processor()
+    run.node_execution_loop = run.node_evaluation_loop = asyncio.get_running_loop()
+    route = mocker.patch.object(run, "_process_node_output")
+    mocker.patch.object(run, "_cleanup_graph_execution")
+    node = client.get_node.return_value
+    db = mocker.patch.object(manager, "get_db_client").return_value
+    db.get_node.return_value = node
+    db.get_credits.return_value = 100
+    db.has_pending_reviews_for_graph_exec.return_value = False
+    rows = []
+    for i in (4, 3, 2, 1):
+        row = MagicMock(status=ExecutionStatus.QUEUED, queue_time=None)
+        row.to_node_execution_entry.return_value = _entry(node, i)
+        rows.append(row)
+    db.get_node_executions.return_value = rows
+    mocker.patch.object(manager, "increment_execution_count", return_value=1)
+    mocker.patch.object(manager.billing, "charge_usage", return_value=(0, 100, 0))
+    mocker.patch.object(manager.billing, "handle_low_balance")
+    mocker.patch.object(manager, "_moderate_execution_inputs", new=AsyncMock())
+    mocker.patch.object(manager, "_moderate_execution_outputs", new=AsyncMock())
+    writes = []
+
+    async def write(*, node_exec_id, output_name, output_id, **kwargs):
+        if node_exec_id == "2" and output_name == "sample_indices":
+            writes.append(output_id)
+            if persistent or len(writes) == 1:
+                raise ConnectionError("output write interrupted")
+
+    client.upsert_execution_output.side_effect = write
+    _, status = await asyncio.to_thread(
+        run._on_graph_execution,
+        execution.GraphExecutionEntry(
+            user_id="user", graph_exec_id="run", graph_id="graph", graph_version=1
+        ),
+        threading.Event(),
+        MagicMock(),
+        GraphExecutionStats(),
+        MagicMock(),
+    )
+    assert len(writes) == 2 and writes[0] == writes[1]
+    samples = [
+        call.kwargs["output"].data[1]
+        for call in route.await_args_list
+        if call.kwargs["output"].data[0] == "sampled_data"
+    ]
+    if persistent:
+        assert status == ExecutionStatus.FAILED
+        assert samples == []
+    else:
+        assert status == ExecutionStatus.COMPLETED
+        assert samples == [[{"id": 1}, {"id": 2}], [{"id": 3}, {"id": 4}]]
+
+
 @pytest.mark.parametrize("interrupt_at", ["sampled_data", "sample_indices"])
 @pytest.mark.parametrize(
     "failure", [asyncio.CancelledError, ConnectionError, TimeoutError]
@@ -245,10 +302,8 @@ async def test_interruption_during_output_write_replays_one_sample(
     attempts = []
 
     async def write(*, output_id, output_name, output_data, **kwargs):
-        nonlocal interrupt_at
         attempts.append((output_id, output_name, output_data))
         if output_name == interrupt_at:
-            interrupt_at = None
             raise failure
         saved.setdefault(output_id, (output_name, output_data))
 
@@ -259,13 +314,16 @@ async def test_interruption_during_output_write_replays_one_sample(
         await dispatch(run, 2, progress=progress, **inputs)
     assert not progress.output
     before = attempts.copy()
+    attempts.clear()
     client.upsert_execution_output.side_effect = None
     with pytest.raises(RuntimeError, match="checkpoint"):
         await dispatch(run, 5)
+    interrupt_at = None
     client.upsert_execution_output.side_effect = write
     resumed = _processor()
     outputs = await dispatch(resumed, 2, progress=progress, **inputs)
-    assert attempts[len(before) : 2 * len(before)] == before
+    assert len(attempts) == 2
+    assert before and all(attempt in attempts for attempt in before)
     assert len(saved) == 2
     assert dict(saved.values()) == outputs
     assert [entry.data for entry in progress.output["2"]] == list(outputs.items())

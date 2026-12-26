@@ -1836,8 +1836,6 @@ class ExecutionProcessor:
         )
 
         async def persist_output(output_name: str, output_data: Any) -> None:
-            nonlocal outputs
-            outputs += 1
             # An interrupted batch resends its outputs in the same order.
             output_id = (
                 uuid.uuid5(
@@ -1874,6 +1872,7 @@ class ExecutionProcessor:
                 node_exec_progress.add_output(output)
 
         async def _drive_execution() -> None:
+            nonlocal outputs
             # The local copies the block makes of its input files go when
             # it's done; the run's folder goes when the run is.
             with remove_staged_copies_on_exit():
@@ -1887,7 +1886,14 @@ class ExecutionProcessor:
                 )
                 async with aclosing(stream):
                     async for output_name, output_data in stream:
-                        await persist_output(output_name, output_data)
+                        outputs += 1
+                        try:
+                            await persist_output(output_name, output_data)
+                        except (ConnectionError, TimeoutError):
+                            if batch_outputs is None:
+                                raise
+                            # Retry with the same output ID under the node's lock.
+                            await persist_output(output_name, output_data)
                 # Downstream steps must not see a partial batch that can replay.
                 if batch_outputs:
                     for output in batch_outputs:
@@ -1972,6 +1978,7 @@ class ExecutionProcessor:
                 status = ExecutionStatus.TERMINATED
             if status == ExecutionStatus.FAILED and stats.error is not None:
                 try:
+                    outputs += 1
                     await _finish_despite_cancel(
                         persist_output(
                             "error", str(stats.error) or type(stats.error).__name__
@@ -2613,6 +2620,9 @@ class ExecutionProcessor:
                 # graph stats via `_propagate_node_failure`. Before this, a
                 # paywalled run reported COMPLETED with error=null while the
                 # node inside carried the real denial.
+                execution_status = ExecutionStatus.FAILED
+            elif any(buffer.blocked for buffer in self.input_buffers.values()):
+                error = RuntimeError("A step could not finish saving its batch.")
                 execution_status = ExecutionStatus.FAILED
             else:
                 if db_client.has_pending_reviews_for_graph_exec(
