@@ -12,6 +12,7 @@ import { ReceiptLine } from "./components/ReceiptLine";
 import {
   type ApprovalItem,
   approvalCardId,
+  approveAllLabel,
   canApproveAll,
   isBare,
   modeLine,
@@ -98,7 +99,7 @@ export function ApprovalQueue({
         approveAll={
           approvable
             ? {
-                count: approvable.length,
+                label: approveAllLabel(approvable),
                 busy: anyBusy,
                 onClick: () => queue.answer(approvable, true),
               }
