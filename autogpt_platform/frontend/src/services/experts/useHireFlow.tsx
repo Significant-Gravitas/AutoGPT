@@ -13,6 +13,7 @@ import {
 } from "@/components/organisms/VoicePicker/helpers";
 import { trackExperts } from "@/services/experts/experts-analytics";
 import { invalidateExpertRosterQueries } from "@/services/experts/invalidate-experts";
+import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
@@ -81,7 +82,11 @@ export function useHireFlow(expert: Expert | null) {
         data: { template_id: expert.id, surface: "expert_page" },
       });
       const result = response.data as HireResult;
-      await invalidateExpertRosterQueries(queryClient);
+      // Re-hiring restores some schedules and leaves others paused.
+      await Promise.all([
+        invalidateExpertRosterQueries(queryClient),
+        invalidateAllScheduleQueries(queryClient),
+      ]);
       pendingCelebrationRef.current = result;
       setHireResult(result);
       if ((expert.voice_samples ?? []).length > 0) {

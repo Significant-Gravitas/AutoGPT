@@ -156,6 +156,7 @@ from backend.data.expert_spend import (
     spend_now,
     window_end,
 )
+from backend.data.expert_workflow_lock import workflow_trigger_lock
 from backend.data.onboarding import complete_onboarding_step
 from backend.data.onboarding_steps import OnboardingStep
 from backend.data.tenancy import (
@@ -2861,24 +2862,65 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
     if expert is None:
         raise ExpertNotFoundError(expert_id)
 
-    row = await prisma.models.ExpertWorkflow.prisma().find_first(
-        where={"id": workflow_id, "expertId": expert_id},
-        include={"LibraryAgent": True},
-    )
-    if row is None:
-        raise NotFoundError(f"Workflow #{workflow_id} not found on expert")
-
-    if row.scheduleId:
-        await scheduling.delete_workflow_schedule(row.scheduleId, user_id, expert_id)
-    stopped: list[str] = []
-    if row.LibraryAgent is not None:
-        stopped = await scheduling.suspend_workflow_triggers(
-            user_id,
-            expert_id,
-            row.LibraryAgent.agentGraphId,
-            except_schedule_id=row.scheduleId,
+    async with workflow_trigger_lock(user_id, expert_id) as lock:
+        # A delayed request must see the installation under the lease,
+        # before it can pause jobs belonging to a later installation.
+        row = await prisma.models.ExpertWorkflow.prisma().find_first(
+            where={"id": workflow_id, "expertId": expert_id},
+            include={"LibraryAgent": True},
         )
-    await prisma.models.ExpertWorkflow.prisma().delete(where={"id": row.id})
+        if row is None:
+            raise NotFoundError(f"Workflow #{workflow_id} not found on expert")
+
+        if not await lock.refresh():
+            raise ConflictError("Workflow removal lost its lock. Please retry.")
+        # Lock the installation before listing its schedules. A resume or
+        # create holds a shared lock through the job write, even if the Redis
+        # lease expires. It either precedes this sweep or sees the unlink.
+        # Allow a scheduler RPC for the sweep, two deletion attempts and
+        # database work. A timeout rolls back the unlink for a safe retry.
+        timeout = timedelta(seconds=930 if row.scheduleId else 330)
+        async with transaction(timeout=timeout) as tx:
+            current = await query_raw_with_schema(
+                'SELECT id FROM {schema_prefix}"ExpertWorkflow" '
+                'WHERE id = $1 AND "expertId" = $2 '
+                'AND "scheduleId" IS NOT DISTINCT FROM $3::text FOR UPDATE',
+                row.id,
+                expert_id,
+                row.scheduleId,
+                client=tx,
+            )
+            if not current or not await lock.refresh():
+                raise ConflictError("Workflow changed during removal. Please retry.")
+            stopped: list[str] = []
+            if row.LibraryAgent is not None:
+                stopped = await scheduling.suspend_workflow_triggers(
+                    user_id,
+                    expert_id,
+                    row.LibraryAgent.agentGraphId,
+                    except_schedule_id=row.scheduleId,
+                    lock=lock,
+                )
+            if not await lock.refresh():
+                raise ConflictError("Workflow removal lost its lock. Please retry.")
+            # Commit webhook changes and the unlink together. A failed
+            # scheduler operation must leave the webhooks available.
+            if row.LibraryAgent is not None:
+                disabled = await query_raw_with_schema(
+                    'UPDATE {schema_prefix}"AgentPreset" SET "isActive" = FALSE, "updatedAt" = NOW() '
+                    'WHERE "expertId" = $1 AND "userId" = $2 AND "agentGraphId" = $3 '
+                    'AND NOT "isDeleted" AND "isActive" RETURNING name',
+                    expert_id,
+                    user_id,
+                    row.LibraryAgent.agentGraphId,
+                    client=tx,
+                )
+                stopped[:0] = [preset["name"] for preset in disabled]
+            if row.scheduleId:
+                await scheduling.delete_workflow_schedule(
+                    row.scheduleId, user_id, expert_id
+                )
+            await tx.expertworkflow.delete(where={"id": row.id})
     return stopped
 
 

@@ -20,7 +20,7 @@ from backend.api.features.experts.errors import (
     BudgetResetFailedError,
     ExpertScheduleCleanupError,
 )
-from backend.api.features.experts.models import ExpertDetachPreview
+from backend.api.features.experts.models import Expert, ExpertDetachPreview
 from backend.copilot import db as chat_db
 from backend.copilot.dream.registry import sync_expert_scope
 from backend.data.db_accessors import experts_db as expert_data
@@ -38,8 +38,10 @@ from backend.data.expert_spend import (
 from backend.data.model import CredentialsMetaInput
 from backend.data.tenancy import agent_graph_attachment_barrier
 from backend.data.user import get_user_by_id
+from backend.executor.scheduler_models import GraphExecutionJobInfo
 from backend.util.clients import get_scheduler_client
 from backend.util.exceptions import (
+    ConflictError,
     ExpertRunPausedError,
     NotFoundError,
     ScheduleCreatorAccessRevoked,
@@ -49,6 +51,7 @@ from backend.util.timezone_utils import get_user_timezone_or_utc
 
 if TYPE_CHECKING:
     from backend.data.graph import GraphModel
+    from backend.executor.cluster_lock import AsyncClusterLock
 
 logger = logging.getLogger(__name__)
 settings = Settings()
@@ -399,9 +402,13 @@ async def suspend_workflow_triggers(
     expert_id: str,
     graph_id: str,
     *,
+    lock: "AsyncClusterLock",
     except_schedule_id: str | None = None,
 ) -> list[str]:
-    """Stop the expert's remaining triggers for *graph_id*, and name them.
+    """Pause the remaining schedules for *graph_id* and name them.
+
+    Deactivate webhooks in the unlink transaction so a failed scheduler
+    sweep cannot leave a still-installed workflow without its webhooks.
 
     ``ExpertWorkflow.scheduleId`` records only the install-time schedule. A cron
     the expert made through ``run_agent`` and a webhook preset it set up are
@@ -411,53 +418,26 @@ async def suspend_workflow_triggers(
     to keep.
     """
     stopped: list[str] = []
-    presets = await prisma.models.AgentPreset.prisma().find_many(
-        where={
-            "expertId": expert_id,
-            "userId": user_id,
-            "agentGraphId": graph_id,
-            "isDeleted": False,
-            "isActive": True,
-        }
-    )
-    if presets:
-        await prisma.models.AgentPreset.prisma().update_many(
-            where={
-                "expertId": expert_id,
-                "userId": user_id,
-                "agentGraphId": graph_id,
-                "isDeleted": False,
-                "isActive": True,
-            },
-            data={"isActive": False},
-        )
-        stopped.extend(p.name for p in presets)
-
     try:
         scheduler = get_scheduler_client()
         schedules = await _get_expert_schedules(user_id, expert_id)
-    except Exception as e:
-        # Best-effort: an unreachable scheduler must not fail the uninstall
-        # itself. The survivors stay expert-attributed, so the detach preview
-        # and the archive sweep still find them.
-        logger.warning(
-            f"Could not list schedules while removing graph #{graph_id} from "
-            f"expert #{expert_id}: {type(e).__name__}: {e}"
-        )
-        return stopped
-    for schedule in schedules:
-        if schedule.graph_id != graph_id or schedule.id == except_schedule_id:
-            continue
-        try:
-            await scheduler.pause_schedule(schedule.id, user_id=user_id)
+        for schedule in schedules:
+            if schedule.graph_id != graph_id or schedule.id == except_schedule_id:
+                continue
+            if not await lock.refresh():
+                raise ConflictError("Workflow removal lost its lock. Please retry.")
+            try:
+                await scheduler.pause_schedule(schedule.id, user_id=user_id)
+            except NotFoundError:
+                # Concurrent deletion already stopped this trigger.
+                continue
             stopped.append(schedule.name or schedule.cron or schedule.id)
-        except Exception as e:
-            # Unlike detach, no run-time gate catches a survivor: the expert
-            # stays active and execution never checks membership (#14607).
-            logger.warning(
-                f"Failed to pause schedule #{schedule.id} while removing graph "
-                f"#{graph_id} from expert #{expert_id}: {type(e).__name__}: {e}"
-            )
+    except ConflictError:
+        raise
+    except Exception as exc:
+        raise ExpertScheduleCleanupError(
+            "Some schedules may already be paused. Retry removal to stop all triggers."
+        ) from exc
     return stopped
 
 
@@ -508,6 +488,27 @@ async def reattach_expert_triggers(user_id: str, expert_id: str) -> None:
                 f"Failed to resume schedule #{schedule.id} while reviving "
                 f"expert #{expert_id}: {type(e).__name__}: {e}"
             )
+
+
+async def resume_expert_workflow_schedule(
+    user_id: str, expert: Expert, workflow_id: str, schedule: GraphExecutionJobInfo
+) -> None:
+    """Only the selected installation and the configuration the owner saw."""
+    if (
+        not schedule.cron
+        or schedule.expert_id != expert.id
+        or not any(
+            w.id == workflow_id and w.graph_id == schedule.graph_id
+            for w in expert.workflows
+        )
+    ):
+        raise NotFoundError("Schedule not found")
+
+    # Pass the selection as a precondition only. The scheduler always reads
+    # and authorizes its own stored job, and never writes client-supplied data.
+    await get_scheduler_client().resume_expert_schedule(
+        user_id=user_id, workflow_id=workflow_id, expected_graph=schedule
+    )
 
 
 async def pause_expert_schedules(user_id: str, expert_id: str, reason: str) -> bool:

@@ -10794,6 +10794,59 @@
         }
       }
     },
+    "/api/experts/{expert_id}/schedules/{schedule_id}/resume": {
+      "post": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Resume Expert Workflow Schedule",
+        "description": "Resume one paused workflow without resetting the expert's budget.",
+        "operationId": "resume_expert_workflow_schedule",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "schedule_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Schedule Id" }
+          },
+          {
+            "name": "workflow_id",
+            "in": "query",
+            "required": true,
+            "schema": { "type": "string", "title": "Workflow Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/GraphExecutionJobInfo" }
+            }
+          }
+        },
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert or schedule not found" },
+          "409": { "description": "The expert's schedules are paused" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/experts/{expert_id}/skills": {
       "put": {
         "tags": ["v2", "experts", "experts", "private"],
@@ -34485,6 +34538,10 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Expert Id"
           },
+          "generation": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Generation"
+          },
           "paused_by_expert_archive": {
             "type": "boolean",
             "title": "Paused By Expert Archive",
@@ -34504,6 +34561,10 @@
               { "$ref": "#/components/schemas/SkippedRunsView" },
               { "type": "null" }
             ]
+          },
+          "input_revision": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Input Revision"
           }
         },
         "type": "object",

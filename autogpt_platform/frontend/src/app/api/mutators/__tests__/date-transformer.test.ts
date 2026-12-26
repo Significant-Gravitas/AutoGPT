@@ -35,6 +35,33 @@ describe("transformDates", () => {
     expect(item.created_at).toBeInstanceOf(Date);
   });
 
+  it("preserves timestamp-shaped schedule and workflow names for display and resume", () => {
+    const name = "2025-03-10T09:30:00Z";
+    const [schedule] = transformDates([
+      { name, agent_name: name, next_run_time: name },
+    ]);
+    expect(schedule.name).toBe(name);
+    expect(schedule.agent_name).toBe(name);
+    expect(schedule.next_run_time).toBeInstanceOf(Date);
+    expect(JSON.parse(JSON.stringify(schedule)).name).toBe(name);
+  });
+
+  it("keeps a timestamp-shaped credential title intact for resume", () => {
+    const title = "2024-03-10T09:30:00Z";
+    const schedule = {
+      next_run_time: title,
+      input_credentials: {
+        creds: { id: "c-1", provider: "github", type: "api_key", title },
+      },
+    };
+    const out = transformDates(schedule);
+    expect(out.next_run_time).toBeInstanceOf(Date);
+    expect(out.input_credentials.creds.title).toBe(title);
+    expect(JSON.stringify(out.input_credentials)).toBe(
+      JSON.stringify(schedule.input_credentials),
+    );
+  });
+
   it("does not touch user graph inputs/outputs", () => {
     const payload = {
       id: "exec-1",
