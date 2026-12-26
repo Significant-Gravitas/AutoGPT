@@ -275,7 +275,10 @@ class CodeExecutorComponent(
                 if result.returncode == 0:
                     return result.stdout
                 else:
-                    raise CodeExecutionError(result.stderr)
+                    raise CodeExecutionError(
+                        "\n".join(filter(None, [result.stdout, result.stderr]))
+                        or f"Exit code: {result.returncode}"
+                    )
 
         logger.debug("App is not running in a Docker container")
         return self._run_python_code_in_docker(file_path, args, timeout, env_vars)
@@ -405,6 +408,8 @@ class CodeExecutorComponent(
             raise CodeTimeoutError(f"Shell command timed out after {timeout} seconds")
 
         output = f"STDOUT:\n{result.stdout.decode()}\nSTDERR:\n{result.stderr.decode()}"
+        if result.returncode != 0:
+            output += f"\nEXIT CODE: {result.returncode}"
         return output
 
     @command(

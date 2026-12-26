@@ -1,14 +1,20 @@
 import platform
 import random
 import string
+import sys
 import tempfile
 from pathlib import Path
 
 import pytest
 
 from forge.file_storage.base import FileStorage
-from forge.utils.exceptions import InvalidArgumentError, OperationNotAllowedError
+from forge.utils.exceptions import (
+    CommandExecutionError,
+    InvalidArgumentError,
+    OperationNotAllowedError,
+)
 
+from . import code_executor
 from .code_executor import (
     CodeExecutorComponent,
     is_docker_available,
@@ -120,6 +126,52 @@ def test_execute_shell(
     code_executor_component.config.shell_allowlist = [allowed]
     result = code_executor_component.execute_shell(command)
     assert f"Hello {random_string}!" in result
+
+
+@pytest.mark.parametrize(
+    "code, exit_code", [("print(1)", None), ("print(1); exit(3)", 3)]
+)
+def test_execute_shell_reports_a_failure(
+    code_executor_component: CodeExecutorComponent,
+    monkeypatch: pytest.MonkeyPatch,
+    code: str,
+    exit_code: int | None,
+):
+    code_executor_component.config.shell_command_control = "allowlist"
+    code_executor_component.config.shell_allowlist = ["python"]
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent))
+
+    result = code_executor_component.execute_shell(f'python -c "{code}"')
+
+    assert result.startswith("STDOUT:\n1\n")
+    if exit_code:
+        assert result.endswith(f"\nEXIT CODE: {exit_code}")
+    else:
+        assert "EXIT CODE" not in result
+
+
+@pytest.mark.parametrize(
+    "code, reason",
+    [
+        ("print('1 test failed'); exit(1)", "1 test failed"),
+        ("print('Testing'); raise ValueError('Oops')", "Testing.*ValueError: Oops"),
+        ("exit(3)", "Exit code: 3"),
+    ],
+)
+async def test_execute_python_code_reports_why_it_failed(
+    code_executor_component: CodeExecutorComponent,
+    monkeypatch: pytest.MonkeyPatch,
+    code: str,
+    reason: str,
+):
+    # In a container, scripts run directly instead of in a new container
+    monkeypatch.setattr(
+        code_executor, "we_are_running_in_a_docker_container", lambda: True
+    )
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent))
+
+    with pytest.raises(CommandExecutionError, match=f"(?s){reason}"):
+        await code_executor_component.execute_python_code(code)
 
 
 def test_execute_shell_local_commands_not_allowed(
