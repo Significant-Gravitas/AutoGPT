@@ -1018,7 +1018,7 @@ class GraphModel(Graph, GraphMeta):
         # Combine credential field info (this will merge discriminator_values automatically)
         combined = CredentialsFieldInfo.combine(*node_credential_data)
 
-        # A required input must not make another field on the same node required.
+        # A field is required when at least one of its receiving inputs requires a credential.
         return {
             key: (
                 field_info,
