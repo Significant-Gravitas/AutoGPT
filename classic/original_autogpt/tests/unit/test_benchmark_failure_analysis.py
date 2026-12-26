@@ -123,3 +123,25 @@ def test_parse_legacy_additional_output_steps(tmp_path):
     assert failed.steps[0].tool_name == "write_file"
     assert failed.steps[0].tool_args == {"path": "b.txt"}
     assert failed.steps[0].cumulative_cost == 0.5
+
+
+def test_interactive_mode_finds_tests_by_name(tmp_path, monkeypatch, capsys):
+    result = {"success": False, "n_steps": 1, "cost": 0.1}
+    result["steps"] = [{"step_num": 1, "tool_name": "read_file", "result": "data"}]
+    results = [{**result, "attempt": attempt} for attempt in (1, 2)]
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps({"tests": {"ReadFile": {"results": results}}}))
+    analyzer = FailureAnalyzer(tmp_path, use_llm=False)
+    analyzer.strategies["one_shot"] = analyzer.parse_report("one_shot", path)
+    commands = iter(
+        ["STRATEGY one_shot", "test ReadFile", "step one_shot ReadFile 1", "Quit"]
+    )
+    monkeypatch.setattr("analyze_failures.Prompt.ask", lambda _: next(commands))
+
+    analyzer.interactive_mode()
+
+    output = capsys.readouterr().out
+    assert "ReadFile (attempt 1)" in output and "ReadFile (attempt 2)" in output
+    assert "Comparing: ReadFile" in output
+    assert "Step 1 Details" in output
+    assert "not found" not in output and "Unknown" not in output

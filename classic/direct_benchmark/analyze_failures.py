@@ -104,6 +104,13 @@ class TestResult:
     run_time: str
     tool_distribution: Counter = field(default_factory=Counter)
     patterns_detected: list[FailurePattern] = field(default_factory=list)
+    attempt: Optional[int] = None  # if there were several
+
+    @property
+    def title(self) -> str:
+        if self.attempt is None:
+            return self.test_name
+        return f"{self.test_name} (attempt {self.attempt})"
 
 
 @dataclass
@@ -276,6 +283,7 @@ class FailureAnalyzer:
             total_cost=result.get("cost", 0),
             run_time=result.get("run_time", ""),
             tool_distribution=tool_distribution,
+            attempt=result.get("attempt") if len(test_data["results"]) > 1 else None,
         )
 
         # Detect patterns
@@ -500,7 +508,7 @@ class FailureAnalyzer:
     def _print_test_failure(self, test: TestResult) -> None:
         """Print a single test failure."""
         if RICH_AVAILABLE:
-            tree = Tree(f"[red]{test.test_name}[/red]")
+            tree = Tree(f"[red]{test.title}[/red]")
             tree.add(f"[dim]Task:[/dim] {test.task[:80]}...")
             tree.add(f"[dim]Steps:[/dim] {test.n_steps}")
             tree.add(f"[dim]Cost:[/dim] ${test.total_cost:.4f}")
@@ -517,7 +525,7 @@ class FailureAnalyzer:
 
             self.console.print(tree)
         else:
-            print(f"\n  {test.test_name}")
+            print(f"\n  {test.title}")
             print(f"    Task: {test.task[:80]}...")
             print(f"    Steps: {test.n_steps}, Cost: ${test.total_cost:.4f}")
             print(f"    Patterns: {', '.join(p.value for p in test.patterns_detected)}")
@@ -576,7 +584,8 @@ class FailureAnalyzer:
             self.console.print("  [cyan]list strategies[/cyan] - List strategies")
             self.console.print("  [cyan]quit[/cyan] - Exit")
 
-            cmd = Prompt.ask("\n[bold]>>[/bold]").strip().lower()
+            line = Prompt.ask("\n[bold]>>[/bold]").strip()
+            cmd = line.lower()  # but names of tests have uppercase letters
 
             if cmd == "quit" or cmd == "q":
                 break
@@ -585,17 +594,17 @@ class FailureAnalyzer:
             elif cmd == "patterns":
                 self.print_pattern_analysis()
             elif cmd.startswith("strategy "):
-                strategy = cmd.split(" ", 1)[1]
+                strategy = line.split(" ", 1)[1]
                 if strategy in self.strategies:
                     self.print_failed_tests(strategy)
                 else:
                     self.console.print(f"[red]Unknown strategy: {strategy}[/red]")
             elif cmd.startswith("test "):
-                test_name = cmd.split(" ", 1)[1]
+                test_name = line.split(" ", 1)[1]
                 self.compare_test(test_name)
             elif cmd.startswith("step "):
-                parts = cmd.split()
-                if len(parts) >= 4:
+                parts = line.split()
+                if len(parts) >= 4 and parts[3].isdigit():
                     strategy = parts[1]
                     test_name = parts[2]
                     step_num = int(parts[3])
