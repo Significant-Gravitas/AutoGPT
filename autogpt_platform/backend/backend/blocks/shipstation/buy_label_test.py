@@ -181,6 +181,14 @@ async def test_a_voided_or_return_label_does_not_block_a_new_one(fake, changes):
     assert BUY in fake.routes
 
 
+async def test_more_labels_than_were_read_may_hold_one_in_use(fake):
+    voided = {**TEST_LABEL_REPLY, "voided": True}
+    fake.on(LABELS, page("labels", [voided] * 100, pages=2))
+    with pytest.raises(BlockExecutionError, match="may still be in use"):
+        await buy()
+    assert BUY not in fake.routes
+
+
 @pytest.mark.parametrize("status", ["cancelled", "processing", "label_purchased"])
 async def test_a_shipment_that_needs_no_label_gets_none(fake, status):
     fake.on(SHIPMENT, {"shipment_id": "se-9", "shipment_status": status})

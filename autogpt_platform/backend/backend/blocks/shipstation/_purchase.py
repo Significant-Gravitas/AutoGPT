@@ -28,6 +28,12 @@ async def refuse_a_second_label(api: ShipStationAPI, shipment_id: str) -> None:
             f"{live.tracking_number or 'not known yet'}. Nothing was bought. Void "
             "that label first to buy another."
         )
+    if bought.pages > 1:
+        raise ValueError(
+            "This shipment has more labels than can be checked at once, and one of "
+            "them may still be in use. Nothing was bought. Check the shipment in "
+            "ShipStation."
+        )
     if shipment.shipment_status == "label_purchased" and not bought.labels:
         raise ValueError(
             "ShipStation says this shipment already has a label. Nothing was bought. "
