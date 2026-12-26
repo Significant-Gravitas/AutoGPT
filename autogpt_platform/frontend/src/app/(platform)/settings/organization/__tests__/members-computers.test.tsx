@@ -170,7 +170,9 @@ describe("Members' computers in the organization settings", () => {
     const user = await openSettings();
 
     await user.click(computersSwitch());
-    await waitFor(() => expect(isOn(computersSwitch())).toBe(false));
+    await waitFor(() =>
+      expect(switches()).toEqual({ computers: false, screens: false }),
+    );
     refuse();
 
     expect(

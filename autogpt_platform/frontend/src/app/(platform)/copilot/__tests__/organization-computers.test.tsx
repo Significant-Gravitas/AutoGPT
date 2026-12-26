@@ -13,6 +13,7 @@ import {
   streamSseResponse,
 } from "@/tests/integrations/copilot-sse";
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -275,18 +276,20 @@ beforeEach(() => {
       `${TEST_BACKEND_BASE_URL}/api/chat/sessions/${TEST_SESSION_ID}/stream`,
       ({ request }) => {
         const abortSignal = request.signal;
-        const isOff =
-          started.at(-1) !== "cloud" && isRefused(ruleOf(chatOrganization));
-        if (!isOff) {
+        const rule = ruleOf(chatOrganization);
+        if (started.at(-1) === "cloud" || !isRefused(rule)) {
           return streamSseResponse(assistantTextChunks("On it."), {
             abortSignal,
           });
         }
-        const code = "local_pc_off_in_organization";
+        const errorText =
+          rule === "can't be read"
+            ? `[code:local_pc_organization_unchecked] ${UNCHECKED}`
+            : `[code:local_pc_off_in_organization] ${CHAT_NOT_IN_ACME}`;
         return streamSseResponse(
           [
             { type: "start", messageId: "message-1" },
-            { type: "error", errorText: `[code:${code}] ${CHAT_NOT_IN_ACME}` },
+            { type: "error", errorText },
           ],
           { abortSignal },
         );
@@ -342,6 +345,22 @@ describe("choosing where a new chat runs", () => {
     expect(within(menu).queryAllByRole("menuitem")).toEqual([]);
   });
 
+  test("what one organization says is not said in another", async () => {
+    acme = "no computers";
+    const user = openTheNewChat();
+    await openTheMenu(user);
+    await screen.findByText(NOT_IN_ACME);
+    await user.keyboard("{Escape}");
+
+    act(() => useOrgTeamStore.setState({ activeOrgID: GLOBEX }));
+    await openTheMenu(user);
+
+    expect(screen.queryByText(NOT_IN_ACME)).toBeNull();
+    expect(
+      await screen.findByRole("menuitemradio", { name: "Workstation, Linux" }),
+    ).toBeDefined();
+  });
+
   test("where that can't be checked it says so, and nothing about it being off", async () => {
     acme = "can't be read";
     const user = openTheNewChat();
@@ -394,6 +413,28 @@ describe("choosing where a new chat runs", () => {
     await waitFor(() => expect(runsOn()).toBe("Run on: Cloud"));
     expect(screen.queryByRole("button", { name: /^Folder:/ })).toBeNull();
     expect(screen.getByRole("alert").textContent).toBe(NOT_IN_ACME);
+  });
+
+  test("a folder opened just after it went off says so as well", async () => {
+    const user = openTheNewChat();
+    await openTheMenu(user);
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "Workstation, Linux" }),
+    );
+    const dialog = await folderDialog();
+    const folder = await within(dialog).findByRole("button", {
+      name: "projects",
+    });
+    // The list of computers is still the one from before.
+    server.use(
+      http.post(`${EXECUTORS}/${MACHINE.machine_id}/directories`, () =>
+        refused("no computers"),
+      ),
+    );
+
+    await user.click(folder);
+
+    expect(await within(dialog).findByText(NOT_IN_ACME)).toBeDefined();
   });
 
   test("the steps to connect another give way to why when it goes off meanwhile", async () => {
@@ -465,6 +506,19 @@ describe("a chat that already runs on a computer", () => {
     ).toBeDefined();
     expect(screen.getAllByText(CHAT_NOT_IN_ACME)).not.toEqual([]);
     expect(screen.queryByText(/not connected/)).toBeNull();
+  });
+
+  test("answers a message with that it couldn't be checked, where it couldn't", async () => {
+    const user = await openTheChatAndDeclineThePopup();
+    acme = "can't be read";
+
+    await send(user, "Sort my invoices");
+
+    expect(
+      await screen.findByText("Couldn't check your organization's settings"),
+    ).toBeDefined();
+    expect(screen.getAllByText(UNCHECKED)).not.toEqual([]);
+    expect(screen.queryByText(/doesn't allow/)).toBeNull();
   });
 
   test("with only the screens off, works in its folder and never opens the pop-up", async () => {
