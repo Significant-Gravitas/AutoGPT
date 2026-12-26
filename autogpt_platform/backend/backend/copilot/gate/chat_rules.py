@@ -1,7 +1,8 @@
 """Chat rules: the user's own word on a subject from now on.
 
-A rejection sets ``ask``; a card answered with a rule sets ``allow`` or
-``judge``. A rule holds in its chat, or wider when the user picks a scope: every
+A rejection sets ``ask``, but for a shell command, which is kept by itself
+(``declined``); a card answered with a rule sets ``allow`` or ``judge``. A rule
+holds in its chat, or wider when the user picks a scope: every
 chat with that Expert (or with Otto), or every Expert on their team. The
 narrowest rule on record decides, and the latest answer replaces a rule.
 
@@ -75,15 +76,19 @@ async def set_ask(
     expert_id: str | None,
     *,
     expert_known: bool = True,
+    this_chat_only: bool = False,
 ) -> None:
     """Only the user's answer on a card replaces an ask, so re-proposing the
     call with a space added to its arguments cannot buy a fresh verdict.
 
     A rejection also revokes every wider rule that would have run the call.
     Without *expert_known* the Expert's is left alone: no *expert_id* means
-    Otto, and the chat may not be with Otto.
+    Otto, and the chat may not be with Otto. None would have run it in a chat
+    with an expert a team owns (``this_chat_only``).
     """
     await set_rule(session_id, user_id, rule_key, "ask")
+    if this_chat_only:
+        return
     for scope in _WIDER:
         if scope == "expert" and not expert_known:
             continue
@@ -99,6 +104,24 @@ async def set_ask(
             continue
         if held:
             await _set_scoped(key, "ask")
+
+
+async def take_back_allow(
+    session_id: str,
+    rule_key: str,
+    user_id: str,
+    expert_id: str | None,
+    *,
+    this_chat_only: bool = False,
+) -> None:
+    """After a rejection that sets no ``ask``: a rule that would have run the call no
+    longer runs others in this chat unseen. They go to the supervisor. A wider rule
+    stands in the other chats, where nothing was rejected."""
+    hit = await rule_for(
+        session_id, rule_key, user_id, expert_id, this_chat_only=this_chat_only
+    )
+    if hit is not None and hit.rule in ("allow", "unreadable"):
+        await set_rule(session_id, user_id, rule_key, "judge")
 
 
 async def set_rule(
@@ -137,6 +160,9 @@ async def set_answer_rules(
 
     ``subject_keys`` come from the held calls the gate stored, so a click can
     only ever rule on a subject the server put on a card.
+
+    Only for this chat where it is with an expert a team owns (`rule_on` says
+    what that is worth): a wider one would hold in the person's own chats.
     """
     scopes = scopes or {}
     chat: ChatSessionInfo | None = None
@@ -150,32 +176,41 @@ async def set_answer_rules(
             continue
         await set_rule(session_id, user_id, key, rule)
         scope = scopes.get(review_id, "chat")
-        if scope == "team":
-            await set_scoped_rule("team", user_id, None, key, rule)
-        elif scope == "expert":
-            try:
-                if not looked_up:
-                    looked_up = True
-                    chat = await get_chat_session_metadata(
-                        session_id, user_id, participants=True
-                    )
-            except Exception:
-                # The answers are already given: this costs only the wider rule.
-                logger.warning(
-                    f"Gate could not read whose chat {session_id} is; its rules "
-                    "hold in that chat only",
-                    exc_info=True,
+        if scope == "chat":
+            continue
+        try:
+            if not looked_up:
+                looked_up = True
+                chat = await get_chat_session_metadata(
+                    session_id, user_id, participants=True
                 )
-            # An unknown chat must not rule for Otto's chats instead.
-            if chat is not None:
-                await set_scoped_rule("expert", user_id, chat.expert_id, key, rule)
+        except Exception:
+            # The answers are already given: this costs only the wider rule.
+            logger.warning(
+                f"Gate could not read whose chat {session_id} is; its rules "
+                "hold in that chat only",
+                exc_info=True,
+            )
+        # An unknown chat must not rule for others: it may be with an expert a
+        # team owns, whose chats take none.
+        if chat is None or chat.metadata.team_expert:
+            continue
+        expert_id = chat.expert_id if scope == "expert" else None
+        await set_scoped_rule(scope, user_id, expert_id, key, rule)
 
 
 async def rule_for(
-    session_id: str, rule_key: str, user_id: str, expert_id: str | None
+    session_id: str,
+    rule_key: str,
+    user_id: str,
+    expert_id: str | None,
+    *,
+    this_chat_only: bool = False,
 ) -> RuleHit | None:
     """The narrowest rule on record: this chat's, then the Expert's, then the
-    team's. ``unreadable`` asks like ``ask`` but must not claim the user said no."""
+    team's. ``unreadable`` asks like ``ask`` but must not claim the user said no.
+    ``this_chat_only`` for a chat with an expert a team owns: the wider ones are
+    the person's word on their own Experts."""
     try:
         redis = await get_redis_async()
         # The keys sit in different cluster slots, so a plain MGET is refused.
@@ -193,6 +228,8 @@ async def rule_for(
             hit = await _unnamed_rule(session_id, rule_key, user_id, _text(unnamed))
             if hit is not None:
                 return hit
+        if this_chat_only:
+            return None
         for scope, raw in zip(_WIDER, wider):
             if raw is not None:
                 rule, _, since = _text(raw).partition(" ")

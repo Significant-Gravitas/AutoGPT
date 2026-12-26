@@ -27,6 +27,7 @@ from backend.copilot.google_data_redaction import (
 )
 from backend.copilot.model import ChatSession
 from backend.copilot.response_model import StreamToolOutputAvailable
+from backend.copilot.session_permissions import TEAM_EXPERT_ALLOWED_TOOLS
 from backend.copilot.tool_call_context import tool_call_context
 from backend.copilot.tool_image import HeldImage, parse_held_image
 from backend.copilot.tools.team_expert_answers import answer_for_team_expert
@@ -43,7 +44,11 @@ from backend.data.db_accessors import (
 )
 from backend.data.tenancy import ResourceAccess
 from backend.data.workspace_internal import TOOL_OUTPUT_PURPOSE
-from backend.integrations.credential_scope import acting_as, credential_scope
+from backend.integrations.credential_scope import (
+    acting_as,
+    acting_team_expert,
+    credential_scope,
+)
 from backend.integrations.expert_connections import team_expert_actor
 from backend.util import tracing
 from backend.util.exceptions import ExpertNotFoundError
@@ -62,10 +67,17 @@ from .models import (
 
 if TYPE_CHECKING:
     from backend.copilot.gate import Decision
+    from backend.copilot.gate.executed_files import RunFiles
     from backend.copilot.gate.headline import Headline
     from backend.copilot.gate.subject import Subject
 
 logger = logging.getLogger(__name__)
+
+# What a tool answers in a chat whose expert, a team's, can't be worked with now.
+_EXPERT_GONE = (
+    "This expert isn't available any more, so nothing was done. Ask the user to "
+    "start a new chat."
+)
 
 # Outputs that stop a call to wait on the user (an approval card, a sign-in),
 # which is not the tool failing.  The chat mounts the card from the output's
@@ -578,9 +590,9 @@ class BaseTool:
         approval binds what runs and a changed file asks again."""
         return args
 
-    async def gate_context(self, args: dict[str, Any]) -> dict[str, str | None] | None:
-        """The content of files this call runs, by path, for the supervisor; None
-        for one that could not be read, which holds the call."""
+    async def gate_context(self, args: dict[str, Any]) -> "RunFiles | None":
+        """The files this call runs, for the supervisor. One that could not be read,
+        or told from the call, holds it."""
         return None
 
     def as_openai_tool(self) -> ChatCompletionToolParam:
@@ -653,30 +665,35 @@ class BaseTool:
         when it can't be said whose connections the call may use."""
         try:
             actor = await team_expert_actor(user_id, session.expert_id)
-        except Exception as e:
+        except ExpertNotFoundError as e:
             mark_tool_raised(e)
-            if isinstance(e, ExpertNotFoundError):
-                message = (
-                    "This expert can't work here any more: its team archived it, or "
-                    "the user is no longer in that team. Nothing ran. Tell the user "
-                    "and stop."
-                )
-            else:
-                logger.warning("Whose expert calls %s?", self.name, exc_info=True)
-                message = (
-                    "Which connections this expert may use could not be checked, so "
-                    "nothing ran. Try again in a moment."
-                )
-            return StreamToolOutputAvailable(
-                toolCallId=tool_call_id,
-                toolName=self.name,
-                output=ErrorResponse(
-                    message=message, session_id=session.session_id
-                ).model_dump_json(),
-                success=False,
+            return self._refused(
+                session, tool_call_id, "expert_unavailable", _EXPERT_GONE
+            )
+        except Exception as e:
+            logger.warning("Whose expert calls %s?", self.name, exc_info=True)
+            mark_tool_raised(e)
+            return self._refused(
+                session,
+                tool_call_id,
+                "expert_unanswered",
+                "Which connections this expert may use could not be checked, so "
+                "nothing ran. Try again in a moment.",
             )
         with acting_as(actor):
             return await self._execute_checked(user_id, session, tool_call_id, **kwargs)
+
+    def _refused(
+        self, session: ChatSession, tool_call_id: str, error: str, message: str
+    ) -> StreamToolOutputAvailable:
+        return StreamToolOutputAvailable(
+            toolCallId=tool_call_id,
+            toolName=self.name,
+            output=ErrorResponse(
+                message=message, error=error, session_id=session.session_id
+            ).model_dump_json(),
+            success=False,
+        )
 
     async def _execute_checked(
         self,
@@ -741,8 +758,24 @@ class BaseTool:
                 success=False,
             )
 
+        if session.metadata.team_expert and acting_team_expert() is None:
+            # Its expert is gone, and the chat isn't the person's own instead.
+            return self._refused(
+                session, tool_call_id, "expert_unavailable", _EXPERT_GONE
+            )
         # Hiding a tool from the schema is presentation; this is the boundary.
         # A spawned turn's envelope can only ever be narrower than its spawner's.
+        if (
+            acting_team_expert() is not None
+            and self.name not in TEAM_EXPERT_ALLOWED_TOOLS
+        ):
+            return self._refused(
+                session,
+                tool_call_id,
+                "not_for_team_experts",
+                "An expert a team owns can't do this in a chat. Say so plainly, and "
+                "don't try another way.",
+            )
         carry_own_team_only(session)
         envelope = get_current_envelope()
         if envelope is not None and not envelope.permits(self.name):

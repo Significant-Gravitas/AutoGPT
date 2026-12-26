@@ -121,7 +121,8 @@
           "origin": "interactive",
           "pending_question": null,
           "purpose": null,
-          "source_platform": null
+          "source_platform": null,
+          "team_expert": false
         },
         "oldest_sequence": 0,
         "organization_id": "<you's organization>",

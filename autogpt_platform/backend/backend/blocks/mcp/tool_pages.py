@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from backend.util.request import ReplyBytes
 
@@ -21,6 +21,16 @@ MAX_PAGES_WITH_NOTHING_NEW = 3
 # time limit doesn't come first and lose it all. The first page may take longer.
 MAX_PAGING_SECONDS = 10
 
+_FIELD_TYPES = {"description": str, "inputSchema": dict}
+
+
+class ToolPages(NamedTuple):
+    """The raw tool entries read, and whether the list stopped before its
+    last page."""
+
+    tools: list[dict[str, Any]]
+    cut_short: bool
+
 
 class SendPage(Protocol):
     async def __call__(
@@ -28,8 +38,9 @@ class SendPage(Protocol):
     ) -> Any: ...
 
 
-async def collect_tool_pages(send: SendPage, server: str) -> list[dict[str, Any]]:
-    """Return the raw tool entries from every ``tools/list`` page.
+async def collect_tool_pages(send: SendPage, server: str) -> ToolPages:
+    """Return the raw tool entries from every ``tools/list`` page, and whether
+    the list was cut short.
 
     The cursor is passed back as-is; an empty string is still a cursor and only
     a missing ``nextCursor`` ends the list (MCP pagination spec). An error on
@@ -45,11 +56,11 @@ async def collect_tool_pages(send: SendPage, server: str) -> list[dict[str, Any]
     started = asyncio.get_running_loop().time()
     result = await send("tools/list", None, reply_bytes=reply_bytes)
     if not result or "tools" not in result:
-        return []
+        return ToolPages([], cut_short=False)
     listed = _Listed()
     listed.add(result["tools"])
     if result.get("nextCursor") is None:
-        return listed.tools
+        return ToolPages(listed.tools, cut_short=False)
     reply_bytes.limit = MAX_PAGED_BYTES
     try:
         async with asyncio.timeout_at(started + MAX_PAGING_SECONDS):
@@ -58,7 +69,7 @@ async def collect_tool_pages(send: SendPage, server: str) -> list[dict[str, Any]
         stopped = f"a later page failed ({type(e).__name__})"
     if stopped:
         logger.warning(f"MCP tool list of {server} cut short: {stopped}")
-    return listed.tools
+    return ToolPages(listed.tools, cut_short=bool(stopped))
 
 
 async def _follow(
@@ -99,7 +110,7 @@ class _Listed:
 
     A name is what a call identifies a tool by, so a second tool of that name
     can't be called: the first is kept. A server that ignores the cursor sends
-    its first page again. An entry that can't be a tool is left out.
+    its first page again. An entry without a name is left out.
     """
 
     def __init__(self) -> None:
@@ -109,17 +120,21 @@ class _Listed:
     def add(self, page: list[Any]) -> bool:
         """Take in *page*'s tools; whether any was new."""
         before = len(self.tools)
-        for tool in page:
-            if _is_tool(tool) and tool["name"] not in self._names:
+        for entry in page:
+            tool = _as_tool(entry)
+            if tool is not None and tool["name"] not in self._names:
                 self._names.add(tool["name"])
                 self.tools.append(tool)
         return len(self.tools) > before
 
 
-def _is_tool(entry: Any) -> bool:
-    return (
-        isinstance(entry, dict)
-        and isinstance(entry.get("name"), str)
-        and isinstance(entry.get("inputSchema", {}), dict)
-        and isinstance(entry.get("description") or "", str)
-    )
+def _as_tool(entry: Any) -> dict[str, Any] | None:
+    """*entry* as a tool, or None without a name to call it by. A description
+    or schema we can't read counts as not sent: the tool can still be called."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+        return None
+    return {
+        field: value
+        for field, value in entry.items()
+        if isinstance(value, _FIELD_TYPES.get(field, object))
+    }

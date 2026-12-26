@@ -4,10 +4,20 @@ from __future__ import annotations
 
 import re
 from enum import Enum
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Callable
 
 from forge.config.workspace_settings import AgentPermissions, WorkspaceSettings
+from forge.utils.const import FINISH_COMMAND
+
+FILE_COMMANDS = (
+    "read_file",
+    "write_file",
+    "write_to_file",
+    "create_file",
+    "list_folder",
+)
+"""Commands whose patterns are about the path of a file or folder."""
 
 
 class ApprovalScope(str, Enum):
@@ -188,19 +198,19 @@ class CommandPermissionManager:
             Formatted arguments string.
         """
         # For file operations, use the resolved file path for symlink handling
-        if command_name in (
-            "read_file",
-            "write_file",
-            "write_to_file",
-            "create_file",
-            "list_folder",
-        ):
-            path = arguments.get("filename") or arguments.get("path") or ""
+        if command_name in FILE_COMMANDS:
+            path = (
+                arguments.get("filename")
+                or arguments.get("folder")
+                or arguments.get("path")
+                # No folder means the workspace itself
+                or ("." if command_name == "list_folder" else "")
+            )
             if path:
                 p = Path(path)
                 if not p.is_absolute():
                     p = self.workspace / p
-                return str(p.resolve())
+                return p.resolve().as_posix()
             return ""
 
         # For shell commands, format as "executable:args" (first word is executable)
@@ -264,21 +274,35 @@ class CommandPermissionManager:
         if pattern_cmd != cmd:
             return False
 
+        # The reason to finish is prose, in which a slash doesn't mean anything
+        if cmd == FINISH_COMMAND and args_pattern == "*":
+            return True
+
         # Expand {workspace} placeholder
         args_pattern = args_pattern.replace("{workspace}", str(self.workspace))
+        if cmd in FILE_COMMANDS and isinstance(self.workspace, PureWindowsPath):
+            # Compare with forward slashes, like the wildcards
+            args_pattern = args_pattern.replace("\\", "/")
 
         # Convert glob pattern to regex
-        # ** matches any path (including /)
+        # ** matches anything (including / and line breaks)
         # * matches any characters except /
+        # [*] matches a star
         regex_pattern = args_pattern
         regex_pattern = re.escape(regex_pattern)
         # Restore glob patterns
+        regex_pattern = regex_pattern.replace(r"\[\*\]", "[*]")
         regex_pattern = regex_pattern.replace(r"\*\*", ".*")
         regex_pattern = regex_pattern.replace(r"\*", "[^/]*")
         regex_pattern = f"^{regex_pattern}$"
 
+        # `folder/**` covers the folder itself, and `https://site/**` its home page
+        candidates = [args]
+        if cmd in ("list_folder", "read_webpage"):
+            candidates.append(f"{args}/")
+
         try:
-            return bool(re.match(regex_pattern, args))
+            return any(re.match(regex_pattern, c, re.DOTALL) for c in candidates)
         except re.error:
             return False
 
@@ -292,16 +316,22 @@ class CommandPermissionManager:
         Returns:
             Generalized permission pattern.
         """
-        # For file paths, generalize to parent directory
-        if command_name in ("read_file", "write_to_file", "list_folder"):
+        # A star in a name is not a wildcard
+        args_str = args_str.replace("*", "[*]")
+
+        if command_name in FILE_COMMANDS:
             path = Path(args_str)
             # If within workspace, use {workspace} placeholder
-            try:
-                rel = path.resolve().relative_to(self.workspace)
-                return f"{command_name}({{workspace}}/{rel.parent}/*)"
-            except ValueError:
-                # Outside workspace, use exact path
-                return f"{command_name}({path})"
+            in_workspace = path.is_relative_to(self.workspace)
+            if in_workspace:
+                path = "{workspace}" / path.relative_to(self.workspace)
+            if command_name == "list_folder":
+                # Listing is recursive, so this shows nothing that wasn't approved
+                path = path / "**"
+            elif in_workspace:
+                # Generalize to the files next to it
+                path = path.parent / "*"
+            return f"{command_name}({path.as_posix()})"
 
         # For shell commands, use executable:** pattern
         if command_name in ("execute_shell", "execute_python"):
@@ -315,12 +345,12 @@ class CommandPermissionManager:
         if command_name == "web_search":
             return "web_search(**)"
         if command_name == "read_webpage":
-            # Extract domain
-            match = re.match(r"https?://([^/]+)", args_str)
+            # Generalize to the pages of the same site
+            match = re.match(r"https?://[^/]+", args_str)
             if match:
-                domain = match.group(1)
-                return f"read_webpage(*{domain}*)"
-            return "read_webpage(**)"
+                return f"read_webpage({match.group()}/**)"
+            # Without http(s) there is no site to generalize to
+            return f"read_webpage({args_str})"
 
         # Generic: use ** wildcard to match any arguments including those with /
         return f"{command_name}(**)"

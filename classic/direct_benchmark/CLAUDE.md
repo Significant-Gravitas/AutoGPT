@@ -85,7 +85,7 @@ poetry run direct-benchmark state clear
 
 # Reset specific strategy/model/challenge
 poetry run direct-benchmark state reset --strategy reflexion
-poetry run direct-benchmark state reset --model claude-thinking-25k
+poetry run direct-benchmark state reset --model claude-high
 poetry run direct-benchmark state reset --challenge ThreeSum
 ```
 
@@ -95,23 +95,20 @@ poetry run direct-benchmark state reset --challenge ThreeSum
 - `rewoo` - Reasoning with observations
 - `plan_execute` - Plan then execute
 - `reflexion` - Self-reflection loop
-- `tree_of_thoughts` - Multiple reasoning paths
+- `tree_of_thoughts` - Multiple reasoning paths (Claude 5 refuses to write these out)
 
 ## Available Model Presets
 
 ### Claude
-- `claude` - sonnet-4 smart, haiku fast
-- `claude-smart` - sonnet-4 for both
-- `claude-fast` - haiku for both
-- `claude-opus` - opus smart, sonnet fast
-- `claude-opus-only` - opus for both
+- `claude` - sonnet-5-6 smart, haiku-5-5 fast
+- `claude-smart` - sonnet-5-6 for both
+- `claude-fast` - haiku-5-5 for both
+- `claude-opus` - opus-5-6 smart, sonnet-5-6 fast
+- `claude-opus-only` - opus-5-6 for both
 
-### Claude with Extended Thinking
-- `claude-thinking-10k` - 10k thinking tokens
-- `claude-thinking-25k` - 25k thinking tokens
-- `claude-thinking-50k` - 50k thinking tokens
-- `claude-opus-thinking` - opus with 25k thinking
-- `claude-opus-thinking-50k` - opus with 50k thinking
+### Claude with an Effort Level
+- `claude-low`, `claude-medium`, `claude-high` - sonnet-5-6 with reasoning effort
+- `claude-opus-high` - opus-5-6 with high reasoning effort
 
 ### OpenAI
 - `openai` - gpt-6.2-sol smart, gpt-6-luna fast
@@ -272,9 +269,9 @@ poetry run direct-benchmark run \
 
 # Reset specific model and re-run
 poetry run direct-benchmark run \
-    --reset-model claude-thinking-25k \
+    --reset-model claude-high \
     --strategies one_shot \
-    --models claude,claude-thinking-25k
+    --models claude,claude-high
 
 # Retry only the failures from the last run
 poetry run direct-benchmark run --retry-failures \

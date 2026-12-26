@@ -543,6 +543,17 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         ge=5 * 60,
         description="Interval in seconds between account erasure sweeps.",
     )
+    copilot_session_file_sweep: Literal["off", "dry_run", "on"] = Field(
+        default="off",
+        description=(
+            "The daily job that deletes Otto session files (workspaces/cli-"
+            "sessions/ in the private bucket) whose chat no longer exists: off, "
+            "dry_run (log counts only) or on. Only where no other database's "
+            "chats are stored in that bucket: their files would look like a "
+            "deleted chat's. Never runs in a pr-<n> preview "
+            "(docs/engineering/account-deletion.md)."
+        ),
+    )
     account_erasure_stall_check_interval_secs: int = Field(
         default=60 * 60,
         ge=60,
@@ -645,6 +656,16 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
             "LiteLLM proxy, Ollama with an embedding model pulled, Azure "
             "OpenAI, ...) can swap models without code changes. Model MUST "
             "emit 1536-dim vectors to match the hardcoded pgvector column."
+        ),
+    )
+    store_embedding_base_url: str = Field(
+        default="",
+        description=(
+            "OpenAI-compatible /v1 endpoint for the unified content embeddings "
+            "service. Empty (default) keeps today's routing: the chat endpoint "
+            "under CHAT_USE_LOCAL=true, otherwise OpenAI or OpenRouter. Set it "
+            "to send embeddings to their own server on any transport, e.g. when "
+            "the chat server cannot serve /v1/embeddings."
         ),
     )
     # Documented in docs/platform/rate-limits.md: update it with any change here.
@@ -2137,6 +2158,11 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
     openai_api_key: str = Field(default="", description="OpenAI API key")
     openai_internal_api_key: str = Field(
         default="", description="OpenAI Internal API key"
+    )
+    store_embedding_api_key: str = Field(
+        default="",
+        description="API key for STORE_EMBEDDING_BASE_URL (any placeholder works "
+        "for servers that do not check it)",
     )
     aiml_api_key: str = Field(default="", description="'AI/ML API' key")
     anthropic_api_key: str = Field(default="", description="Anthropic API key")

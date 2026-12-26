@@ -1201,6 +1201,35 @@ platform sees a new computer, and each chat that was bound to the old one
 asks for its computer and folder again. See
 [CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md#machine-id).
 
+### Limiting how much runs at once
+
+Each computer decides how many commands it runs at the same time, and how
+busy its processor may be before it starts another. Set them in the config
+file or the environment; with none set, the computer behaves as it always
+did.
+
+| Setting | Environment | What it does |
+|---|---|---|
+| `max_concurrent_commands` | `AUTOGPT_SHIM_MAX_CONCURRENT_COMMANDS` | At most this many commands run at once (10 by default). |
+| `max_cpu_percent` | `AUTOGPT_SHIM_MAX_CPU_PERCENT` | New commands wait while the processor's load, smoothed over a few seconds, is above this many percent (1 to 100; off by default). |
+| `command_wait_seconds` | `AUTOGPT_SHIM_COMMAND_WAIT_SECONDS` | How long a command that can't start yet waits, in the order it came, before it is turned away (0 to 300; 0 turns it away at once, as before). The wait counts against the command's timeout, and a command is turned away rather than started with less than a second left to run. |
+
+Both limits apply together: a new command needs a free place and a load under
+the ceiling. While the processor has room, commands start as they come. Once
+its load is within the last quarter below the ceiling, those that can wait
+start about a second apart, so that each start shows in the load before the
+next. A command that waits too long is turned away with a message that
+says which limit held it (`SHIM_OVERLOADED`, `details.reason` is
+`command_commands_limit` or `command_load_limit`), so the chat can try again.
+Work that is already running is never stopped when a limit changes or the load
+rises. Several chats on one computer share the same limits.
+
+`autogpt-shim status` shows how many commands are running and waiting, and the
+processor's load next to its ceiling when one is set. Where the load can't be
+read, a ceiling holds nothing back, and the log says so once. On Linux and
+Windows the load is the processor's busy share; on macOS it is the one-minute
+load average as a share of the processors, which moves more slowly.
+
 ### Recording design preview (disabled)
 
 Recording protocol and macOS capture code exist for design/testing, but the

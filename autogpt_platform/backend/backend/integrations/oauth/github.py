@@ -27,6 +27,8 @@ class GitHubOAuthHandler(BaseOAuthHandler):
     PROVIDER_NAME = ProviderName.GITHUB
     # GitHub App refresh tokens are single-use; OAuth App tokens never refresh.
     ROTATES_REFRESH_TOKEN: ClassVar[bool] = True
+    # Ending the whole grant is another endpoint (``/applications/{id}/grant``).
+    REVOKES_ONE_TOKEN: ClassVar[bool] = True
 
     def __init__(self, client_id: str, client_secret: str, redirect_uri: str):
         self.client_id = client_id

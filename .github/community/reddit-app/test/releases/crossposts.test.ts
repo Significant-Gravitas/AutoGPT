@@ -207,6 +207,156 @@ describe("a crosspost", () => {
     expect(world.reddit.count("approve")).toBe(0);
   });
 
+  test("taken down with r/AutoGPT's post, then removed again by a moderator here, stays down when that post returns", async () => {
+    const world = makeWorld();
+    const original = await homePost(world);
+    await tick(world);
+    const [crosspost] = crossposts(world);
+    original.removed = true;
+    await tick(world);
+    expect(await status(original)).toBe("hidden");
+
+    crosspost.removedBy = "moderator";
+    original.removed = false;
+    await tick(world);
+    expect(crosspost.removed).toBe(true);
+    expect(world.reddit.count("approve")).toBe(0);
+    expect(await status(original)).toBe("removed");
+  });
+
+  test("held by the filters when r/AutoGPT's post returns stays held, and modmail hears", async () => {
+    const world = makeWorld();
+    const original = await homePost(world);
+    await tick(world);
+    const [crosspost] = crossposts(world);
+    original.removed = true;
+    await tick(world);
+    crosspost.removedBy = "reddit";
+    original.removed = false;
+    await tick(world);
+    expect((await readCrossposts()).get(original.id)).toMatchObject({ status: "posted", held: true });
+    expect(subjects(world)).toEqual(["The release post for AutoGPT Platform v0.12.5 is waiting for approval"]);
+
+    // A moderator approves it.
+    Object.assign(crosspost, { removed: false, removedBy: undefined });
+    await tick(world);
+    expect((await readCrossposts()).get(original.id)).toMatchObject({ status: "posted", held: false });
+    expect(world.reddit.count("approve")).toBe(0);
+  });
+
+  test("already here and held by the filters, as after a reinstall, is watched as held, and modmail hears", async () => {
+    const world = makeWorld();
+    const original = await homePost(world);
+    const id = await world.reddit.crosspost("OtherSub", original.id, original.title);
+    Object.assign(world.reddit.post(id), { removed: true, removedBy: "automod_filtered" });
+    await tick(world);
+    expect((await readCrossposts()).get(original.id)).toMatchObject({ crosspost: id, status: "posted", held: true });
+    expect(subjects(world)).toEqual(["The release post for AutoGPT Platform v0.12.5 is waiting for approval"]);
+  });
+
+  test("already here, listed as held but approved by the time it's read, is taken over as up, and modmail hears nothing", async () => {
+    const world = makeWorld();
+    const original = await homePost(world);
+    const id = await world.reddit.crosspost("OtherSub", original.id, original.title);
+    const crosspost = world.reddit.post(id);
+    Object.assign(crosspost, { removed: true, removedBy: "automod_filtered" });
+    world.reddit.afterOwnPosts = () => Object.assign(crosspost, { removed: false, removedBy: undefined });
+    await tick(world);
+    expect((await readCrossposts()).get(original.id)).toMatchObject({ crosspost: id, status: "posted", held: false });
+    expect(world.reddit.notes).toEqual([]);
+  });
+
+  test("held again when it comes back with r/AutoGPT's post, after a moderator approved the first hold, is noted again", async () => {
+    const world = makeWorld();
+    const original = await homePost(world);
+    world.reddit.heldBy = "automod_filtered";
+    await tick(world);
+    world.reddit.heldBy = null;
+    const [crosspost] = crossposts(world);
+    Object.assign(crosspost, { removed: false, removedBy: undefined });
+    await tick(world);
+    original.removed = true;
+    await tick(world);
+    crosspost.removedBy = "reddit";
+    original.removed = false;
+    await tick(world);
+    expect((await readCrossposts()).get(original.id)).toMatchObject({ status: "posted", held: true });
+    expect(subjects(world)).toEqual([
+      "The release post for AutoGPT Platform v0.12.5 is waiting for approval",
+      "The release post for AutoGPT Platform v0.12.5 is waiting for approval",
+    ]);
+  });
+
+  test("approved while r/AutoGPT's post is down, doesn't take the highlight from the last release's crosspost", async ({ mocks }) => {
+    mocks.settings.update({ releasesHighlightDays: 7 });
+    const world = makeWorld();
+    await homePost(world, TAG, 3);
+    await tick(world);
+    const [first] = crossposts(world);
+    expect(world.reddit.highlights.map((item) => item.postId)).toEqual([first.id]);
+
+    const newer = await homePost(world, TAG_2, 1);
+    world.reddit.heldBy = "automod_filtered";
+    await tick(world);
+    world.reddit.heldBy = null;
+    const second = crossposts(world)[1];
+    newer.removed = true;
+    Object.assign(second, { removed: false, removedBy: undefined });
+    await tick(world);
+    expect(world.reddit.highlights.map((item) => item.postId)).toEqual([first.id]);
+    expect(await status(newer)).toBe("hidden");
+  });
+
+  test("approved while r/AutoGPT's post is down, keeps its hold until it's taken down, so a failed hide is tried again", async ({ mocks }) => {
+    mocks.settings.update({ releasesHighlightDays: 7 });
+    const world = makeWorld();
+    const original = await homePost(world);
+    world.reddit.heldBy = "automod_filtered";
+    await tick(world);
+    world.reddit.heldBy = null;
+    const [crosspost] = crossposts(world);
+    original.removed = true;
+    Object.assign(crosspost, { removed: false, removedBy: undefined });
+    world.reddit.failures.add("remove");
+    await tick(world);
+    expect((await readCrossposts()).get(original.id)).toMatchObject({ status: "posted", held: true });
+
+    // r/AutoGPT's post is back before the next try: the crosspost gets its highlight.
+    world.reddit.failures.delete("remove");
+    original.removed = false;
+    await tick(world);
+    expect(world.reddit.highlights.map((item) => item.postId)).toEqual([crosspost.id]);
+    expect((await readCrossposts()).get(original.id)).toMatchObject({ status: "posted", held: false, highlighted: true });
+  });
+
+  test("held, with a note that didn't go out, sends it on a later run, once", async () => {
+    const world = makeWorld();
+    await homePost(world);
+    world.reddit.heldBy = "reddit";
+    world.reddit.failures.add("sendModNote");
+    await tick(world);
+    expect(world.reddit.notes).toEqual([]);
+
+    world.reddit.failures.delete("sendModNote");
+    await tick(world);
+    await tick(world);
+    expect(subjects(world)).toEqual(["The release post for AutoGPT Platform v0.12.5 is waiting for approval"]);
+  });
+
+  test("held, then approved by a moderator, gets its highlight from a sync", async ({ mocks }) => {
+    mocks.settings.update({ releasesHighlightDays: 7 });
+    const world = makeWorld();
+    const original = await homePost(world);
+    world.reddit.heldBy = "automod_filtered";
+    await tick(world);
+    const [crosspost] = crossposts(world);
+    Object.assign(crosspost, { removed: false, removedBy: undefined });
+    await menu(world, ENDPOINTS.syncForm, { tag: TAG });
+    expect(world.reddit.highlights.map((item) => item.postId)).toEqual([crosspost.id]);
+    expect((await readCrossposts()).get(original.id)).toMatchObject({ held: false, highlighted: true });
+    expect(world.reddit.count("approve")).toBe(0);
+  });
+
   test("taken down with r/AutoGPT's post stays down if Reddit removes it meanwhile", async () => {
     const world = makeWorld();
     const original = await homePost(world);

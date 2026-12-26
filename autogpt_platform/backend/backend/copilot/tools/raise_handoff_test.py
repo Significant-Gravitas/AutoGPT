@@ -320,7 +320,7 @@ class TestCreateAndStartInOneApproval:
         assert resp.handoff.retry is False
         assert resp.handoff.sub_session_id == "thread-1"
         assert resp.message.startswith("Nadia is created. ")
-        assert "tool:get_sub_session_result (sub_session_id: thread-1)" in (
+        assert "tool:get_sub_session_result (sub_session_id: thread-1, task_id: " in (
             resp.message
         )
         env.deleted.assert_not_called()

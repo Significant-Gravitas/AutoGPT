@@ -29,6 +29,7 @@ from backend.api.features.experts.errors import (
 )
 from backend.api.features.experts.models import (
     ExpertBudgetUpdate,
+    ExpertModeUpdate,
     ExpertSoulUpdate,
 )
 from backend.api.features.experts.team_expert_models import (
@@ -186,6 +187,25 @@ async def update_team_expert_budget(
     user_id: Caller,
 ) -> TeamExpertDetail:
     await team_experts.update_budget(user_id, org_id, ws_id, expert_id, request)
+    return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
+
+
+@router.patch(
+    "/{expert_id}/mode",
+    summary="Change the approval mode of a team expert's new chats",
+    operation_id="update_team_expert_mode",
+)
+async def update_team_expert_mode(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    request: ExpertModeUpdate,
+    user_id: Caller,
+) -> TeamExpertDetail:
+    """Whoever manages the team's experts sets it, for every member's new chats."""
+    await team_experts.update_mode(
+        user_id, org_id, ws_id, expert_id, request.autopilot_mode
+    )
     return await team_experts.get_team_expert(user_id, org_id, ws_id, expert_id)
 
 

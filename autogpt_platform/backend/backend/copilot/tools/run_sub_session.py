@@ -49,7 +49,10 @@ from backend.copilot.sdk.session_waiter import (
 from backend.copilot.sdk.stream_accumulator import ToolCallEntry
 from backend.copilot.tree import SpawnRequest, TreeRefusal
 from backend.data.tenancy import ResourceAccess
-from backend.data.workspace_internal import is_internal_workspace_file
+from backend.data.workspace_internal import (
+    USER_UPLOAD_METADATA,
+    is_internal_workspace_file,
+)
 from backend.util.tenancy_urls import copilot_path
 
 from .base import BaseTool
@@ -431,6 +434,7 @@ async def list_sub_workspace_files(
     *,
     written_from: datetime | None = None,
     written_until: datetime | None = None,
+    among: set[str] | None = None,
 ) -> list[WorkspaceFileInfoData] | None:
     """Authoritative manifest of the persistent files a sub wrote, read from
     the sub's session workspace. ``written_from`` and ``written_until``
@@ -448,18 +452,24 @@ async def list_sub_workspace_files(
     ``write_workspace_file`` are listed — transient working-directory artefacts
     (e.g. a ``git clone`` the sub inspects but never persists) are not workspace
     files and never appear here, and neither do the sub's own working files
-    (its build scratchpad). When the sub persists more than
+    (its build scratchpad). What a block saves has no such mark: a
+    caller that knows which files are the sub's lists those *among* them, all but
+    the user's uploads. When the sub persists more than
     ``_WORKSPACE_FILE_MANIFEST_LIMIT`` files, the most recently written ones win
     (the listing is ordered ``createdAt`` descending).
 
     Returns ``None`` on lookup failure so callers can fall back to mining the
     tool-call log; an empty list means the sub genuinely wrote nothing.
     """
+    if among is not None and not among:
+        return []
     try:
         manager = await get_workspace_manager(user_id, inner_session_id)
         files = await manager.list_files(
             limit=_WORKSPACE_FILE_MANIFEST_LIMIT,
-            metadata_equals=AGENT_CREATED_METADATA,
+            metadata_equals=AGENT_CREATED_METADATA if among is None else None,
+            metadata_not_equals=None if among is None else USER_UPLOAD_METADATA,
+            file_ids=None if among is None else sorted(among),
             include_internal=False,
             created_after=written_from,
             created_before=written_until,
@@ -584,6 +594,28 @@ async def discard_unused_sub_session(
     return True
 
 
+def running_wake_guidance(wakes_chat: bool) -> str:
+    """What a still-running poll tells the model about being woken."""
+    if wakes_chat:
+        # A background subtask reports back on its own once
+        # this chat is idle, so polling is optional.
+        return (
+            "It runs in the background and this chat is woken "
+            "when it finishes, so you can end your turn; poll "
+            "with tool:get_sub_session_result only if you need "
+            "it sooner."
+        )
+    return (
+        "Nothing wakes this chat when it finishes, so keep "
+        "polling with tool:get_sub_session_result "
+        f"(wait_if_running up to {MAX_SUB_SESSION_WAIT_SECONDS}; "
+        "include_progress=true shows progress). If you have to "
+        "end your turn first, tell the user you'll report the "
+        "result here when they next write, and read it then. "
+        "Never send them to another chat to get it."
+    )
+
+
 def response_from_outcome(
     *,
     outcome: SessionOutcome,
@@ -593,6 +625,7 @@ def response_from_outcome(
     elapsed: float,
     workspace_files: list[WorkspaceFileInfoData] | None = None,
     actor: str = "Subtask",
+    wakes_chat: bool = False,
     organization_id: str | None = None,
     team_id: str | None = None,
 ) -> SubSessionStatusResponse:
@@ -654,8 +687,7 @@ def response_from_outcome(
             message=(
                 f"{actor} is still running after {elapsed:.0f}s."
                 f"{f' Watch live at {link}.' if link else ''} "
-                "Call tool:get_sub_session_result (optionally with "
-                "include_progress=true) to wait, poll, or inspect progress."
+                + running_wake_guidance(wakes_chat)
             ),
             session_id=parent_session_id,
             status="running",

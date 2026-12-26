@@ -604,7 +604,20 @@ class SubSessionStatusResponse(ToolResponseBase):
     """
 
     type: ResponseType = ResponseType.MCP_TOOL_OUTPUT
-    background_task_id: str | None = None
+    background_task_id: str | None = Field(
+        default=None,
+        description=(
+            "Names a subtask started in the background. No tool takes it; it is not a "
+            "``task_id``."
+        ),
+    )
+    task_id: str | None = Field(
+        default=None,
+        description=(
+            "Names a task given to a teammate. Pass it to ``get_sub_session_result`` "
+            "to ask for this one, whatever else was given in the same chat."
+        ),
+    )
     status: Literal[
         "running",
         "completed",
@@ -1404,9 +1417,8 @@ class MCPToolInfo(BaseModel):
     )
     input_schema: dict[str, Any] | None = Field(
         default=None,
-        description="Full input schema. Omitted in discovery responses to "
-        "keep them small; the execution error path returns the failed "
-        "tool's full schema on demand.",
+        description="The tool's input schema; filled only when one tool is "
+        "described.",
     )
 
 
@@ -1416,6 +1428,10 @@ class MCPToolsDiscoveredResponse(ToolResponseBase):
     type: ResponseType = ResponseType.MCP_TOOLS_DISCOVERED
     server_url: str
     tools: list[MCPToolInfo]
+    listing: Literal["all", "names", "search", "tool"] = "all"
+    total_tools: int | None = None
+    tool_names: list[str] | None = None
+    query: str | None = None
 
 
 class MCPToolOutputResponse(ToolResponseBase):

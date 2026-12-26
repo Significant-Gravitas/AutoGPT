@@ -18,6 +18,7 @@ import pytest
 
 from backend.copilot import active_turns, turn_queue
 from backend.copilot.constants import STREAM_ERROR_MARKER, STREAM_INCOMPLETE_MARKER
+from backend.copilot.hidden_rows import HIDDEN_FROM_MODEL_KEY
 from backend.copilot.legacy_first_turn_memory_test_data import (
     legacy_first_message,
     master_warm,
@@ -29,8 +30,10 @@ from backend.copilot.sdk.session_waiter import SessionResult
 from backend.copilot.sdk.stream_accumulator import ToolCallEntry
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
 from backend.copilot.tools import execute_tool
+from backend.copilot.turn_ending import note_broke_off
 from backend.data.workspace import WorkspaceFile
 
+from ._test_data import mock_session
 from .get_sub_session_result import GetSubSessionResultTool, _build_progress_snapshot
 from .models import (
     DelegatedExpertInfo,
@@ -68,6 +71,7 @@ def _session(
     # legacy sub look like one with provenance and fail the creator check.
     sess.metadata.delegated_by_session_id = None
     sess.metadata.handed_off_from_expert_id = None
+    sess.metadata.team_expert = False
     sess.expert_id = expert_id
     sess.is_multiplayer = False
     sess.external_team_id_restriction = None
@@ -825,6 +829,7 @@ class TestGetSubSessionResult:
             messages=[],
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
 
         async def fake_get(_sid):
             return sub
@@ -851,6 +856,65 @@ class TestGetSubSessionResult:
         assert r.status == "running"
         assert r.sub_session_id == "inner-7"
         mock_waiter.result_mock.assert_awaited_once()
+        assert "Nothing wakes this chat" in (r.message or "")
+        assert "wait_if_running" in (r.message or "")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            ({}, 60),
+            ({"wait_if_running": 30}, 30),
+            ({"wait_for_result": 25}, 25),
+            ({"wait_for_result": 25, "wait_if_running": 10}, 10),
+            ({"wait_for_result": 0}, 0),
+            ({"wait_for_result": MAX_SUB_SESSION_WAIT_SECONDS + 999}, None),
+        ],
+    )
+    async def test_wait_argument_and_its_alias(
+        self, monkeypatch, mock_waiter, kwargs, expected
+    ):
+        """wait_for_result (the name run_sub_session and delegate_to_expert
+        use) is honoured instead of silently ignored; wait_if_running wins
+        when both are given; the default stays 60; the cap still applies."""
+        sub = mock_session(
+            user_id="alice",
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            messages=[],
+        )
+        sub.metadata.delegated_by_session_id = None
+        sub.metadata.handed_off_from_expert_id = None
+
+        async def fake_get(_sid):
+            return sub
+
+        async def no_active_session(_sid):
+            return None
+
+        monkeypatch.setattr(
+            "backend.copilot.tools.get_sub_session_result.get_chat_session",
+            fake_get,
+        )
+        monkeypatch.setattr(
+            "backend.copilot.tools.get_sub_session_result.stream_registry.get_session",
+            no_active_session,
+        )
+
+        await GetSubSessionResultTool()._execute(
+            user_id="alice",
+            session=_session("alice"),
+            sub_session_id="inner-7",
+            **kwargs,
+        )
+        if expected == 0:
+            # A zero wait is a pure status check: the waiter is skipped.
+            mock_waiter.result_mock.assert_not_awaited()
+            return
+        mock_waiter.result_mock.assert_awaited_once()
+        want = MAX_SUB_SESSION_WAIT_SECONDS if expected is None else expected
+        assert mock_waiter.result_mock.await_args.kwargs["timeout"] == want
 
     @pytest.mark.parametrize(
         "sub_session_id, alias, expected",
@@ -880,6 +944,7 @@ class TestGetSubSessionResult:
             messages=[],
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
         looked_up: list[str] = []
 
         async def fake_get(sid):
@@ -999,6 +1064,7 @@ class TestGetSubSessionResult:
             messages=[],
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
         looked_up: list[str] = []
 
         async def fake_get(sid):
@@ -1040,6 +1106,56 @@ class TestGetSubSessionResult:
         assert "sub_session_id is required" not in result.output
 
     @pytest.mark.asyncio
+    async def test_a_poll_can_use_both_of_run_sub_sessions_own_names(
+        self, monkeypatch, mock_waiter
+    ):
+        """A model that copies the id and the wait under the names
+        run_sub_session uses reaches that sub, for the time it asked, and hears
+        what it may promise the user."""
+        sub = mock_session(
+            user_id="alice",
+            organization_id=None,
+            team_id=None,
+            expert_id=None,
+            messages=[],
+        )
+        sub.metadata.delegated_by_session_id = None
+        get_sub = AsyncMock(return_value=sub)
+        for name, stub in (
+            ("get_chat_session", get_sub),
+            ("stream_registry.get_session", AsyncMock(return_value=None)),
+        ):
+            monkeypatch.setattr(
+                f"backend.copilot.tools.get_sub_session_result.{name}", stub
+            )
+        # Whether a read is screened first is the gate's own test's subject.
+        monkeypatch.setattr(
+            "backend.copilot.gate.reads.release_held_read", AsyncMock(return_value=None)
+        )
+
+        result = await execute_tool(
+            tool_name="run_capability",
+            parameters={
+                "id": "tool:get_sub_session_result",
+                "input": {"sub_autopilot_session_id": "inner-7", "wait_for_result": 25},
+            },
+            user_id="alice",
+            session=_session("alice"),
+            tool_call_id="call-1",
+            disabled_groups=(),
+            disabled_tools=(),
+        )
+
+        assert result.success is True
+        get_sub.assert_awaited_once_with("inner-7")
+        mock_waiter.result_mock.assert_awaited_once()
+        assert mock_waiter.result_mock.await_args.kwargs["session_id"] == "inner-7"
+        assert mock_waiter.result_mock.await_args.kwargs["timeout"] == 25
+        polled = json.loads(result.output)
+        assert polled["status"] == "running"
+        assert "report the result here when they next write" in polled["message"]
+
+    @pytest.mark.asyncio
     async def test_progress_reads_an_old_sub_without_its_stored_memory_block(
         self, monkeypatch, mock_waiter
     ):
@@ -1059,6 +1175,7 @@ class TestGetSubSessionResult:
             messages=[ChatMessage(role="user", content=first, sequence=0)],
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
 
         async def fake_get(_sid):
             return sub
@@ -1088,6 +1205,7 @@ class TestGetSubSessionResult:
         assert r.progress.last_messages == [
             {"role": "user", "content": "look into Nova"}
         ]
+        assert "Nothing wakes this chat" in (r.message or "")
         assert forgotten not in r.model_dump_json()
         assert "memory_context" not in r.model_dump_json()
         # The stored message is left as it is; the backfill cleans storage.
@@ -1105,6 +1223,7 @@ class TestGetSubSessionResult:
             messages=[],
         )  # not terminal-looking
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
 
         async def fake_get(_sid):
             return sub
@@ -1169,6 +1288,7 @@ class TestGetSubSessionResult:
             ],
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
         ended = sub.messages.copy()
         append_error_marker(MagicMock(messages=ended), ended_with, retryable=False)
 
@@ -1382,6 +1502,7 @@ class TestGetSubSessionResult:
             user_id="alice", organization_id=None, team_id=None, expert_id=None
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
         assistant = MagicMock()
         assistant.metadata = None
         assistant.role = "assistant"
@@ -1443,6 +1564,7 @@ class TestGetSubSessionResult:
             messages=[prior],
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
 
         async def fake_get(_sid):
             return sub
@@ -1491,6 +1613,7 @@ class TestGetSubSessionResult:
             chat_status="idle",
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
         mock_waiter.result_mock.return_value = ("failed", SessionResult())
 
         with (
@@ -1532,6 +1655,7 @@ class TestGetSubSessionResult:
             messages=[],
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
 
         async def fake_get(_sid):
             return sub
@@ -1565,6 +1689,7 @@ class TestGetSubSessionResult:
             user_id="alice", organization_id=None, team_id=None, expert_id=None
         )
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
         assistant = MagicMock()
         assistant.metadata = None
         assistant.role = "assistant"
@@ -1869,6 +1994,35 @@ def test_a_sub_waiting_for_a_slot_is_reported_queued_with_its_handle():
     assert "starts on its own when one frees" in (r.message or "")
 
 
+def _running(**kwargs):
+    return response_from_outcome(
+        outcome="running",
+        result=SessionResult(),
+        inner_session_id="inner-1",
+        parent_session_id="parent-1",
+        elapsed=3.0,
+        **kwargs,
+    )
+
+
+def test_a_running_foreground_sub_says_nothing_wakes_the_chat():
+    message = _running().message or ""
+    assert "Nothing wakes this chat" in message
+    assert "keep polling" in message
+    # What to promise when the turn has to end first: the result comes from
+    # this chat, once the user writes, never from the subtask's own chat.
+    assert "you'll report the result here when they next write" in message
+    assert "Never send them to another chat to get it" in message
+
+
+def test_a_running_background_sub_says_the_chat_is_woken():
+    message = _running(wakes_chat=True).message or ""
+    assert "Nothing wakes this chat" not in message
+    assert "this chat is woken" in message
+    assert "you can end your turn" in message
+    assert "when they next write" not in message
+
+
 class TestActorParameter:
     def test_default_actor_is_sub_autopilot(self):
         r = response_from_outcome(
@@ -2072,6 +2226,7 @@ class TestAThreadNothingReached:
         sub.chat_status = "idle"
         sub.started_at = datetime.now(UTC) - age
         sub.metadata.delegated_by_session_id = None
+        sub.metadata.team_expert = False
 
         async def fake_get(_sid):
             return sub
@@ -2157,3 +2312,160 @@ async def test_the_sub_manifest_can_be_restricted_to_a_window(monkeypatch):
         launch,
         launch + timedelta(minutes=5),
     )
+
+
+@pytest.mark.asyncio
+async def test_no_files_are_looked_up_among_none(monkeypatch):
+    look_up = AsyncMock()
+    monkeypatch.setattr(
+        "backend.copilot.tools.run_sub_session.get_workspace_manager", look_up
+    )
+
+    assert await list_sub_workspace_files("alice", "inner-1", among=set()) == []
+    look_up.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait_if_running", [0, 30])
+@pytest.mark.parametrize("ends_on", ["its text", "a tool's result", "a thought"])
+async def test_a_sub_that_broke_off_without_a_marker_is_not_completed(
+    ends_on, wait_if_running, monkeypatch, mock_waiter
+):
+    written = {
+        "its text": [ChatMessage(role="assistant", content="Half an answer")],
+        "a tool's result": [
+            ChatMessage(role="assistant", content="Looking", tool_calls=[{"id": "a"}]),
+            ChatMessage(role="tool", content="{}", tool_call_id="a"),
+        ],
+        "a thought": [
+            ChatMessage(role="assistant", content="Half an answer"),
+            ChatMessage(role="reasoning", content="hm"),
+        ],
+    }[ends_on]
+    note_broke_off(written)
+
+    told = await _poll_own_sub(monkeypatch, written, wait_if_running)
+
+    assert (told.status, told.response) == ("error", None)
+    mock_waiter.result_mock.assert_not_awaited()
+
+
+_THOUGHT = ChatMessage(role="reasoning", content="hm")
+_NOTICE = ChatMessage(
+    role="assistant",
+    content="A run was skipped",
+    metadata={HIDDEN_FROM_MODEL_KEY: True},
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait_if_running", [0, 30])
+@pytest.mark.parametrize(
+    "registered, after, duration_ms, status",
+    [
+        # The rows say so.
+        (None, [], 5, "completed"),
+        (None, [_THOUGHT, _NOTICE], 5, "completed"),
+        ("failed", [_THOUGHT], 5, "completed"),
+        # They don't, and the registry does.
+        ("completed", [_THOUGHT], None, "completed"),
+        ("failed", [], None, "error"),
+        ("failed", [_THOUGHT], None, "error"),
+        # Nothing does: rows of before the note end on the answer.
+        (None, [], None, "completed"),
+    ],
+)
+async def test_a_sub_that_is_over_is_told_by_how_it_ended(
+    registered, after, duration_ms, status, wait_if_running, monkeypatch, mock_waiter
+):
+    said = ChatMessage(role="assistant", content="Its words", duration_ms=duration_ms)
+
+    told = await _poll_own_sub(
+        monkeypatch, [said, *after], wait_if_running, registered=registered
+    )
+
+    assert told.status == status
+    assert told.response == ("Its words" if status == "completed" else None)
+    mock_waiter.result_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_sub_whose_ending_nothing_tells_is_waited_for(monkeypatch, mock_waiter):
+    mock_waiter.result_mock.return_value = ("failed", SessionResult())
+    said = ChatMessage(role="assistant", content="Half an answer")
+
+    told = await _poll_own_sub(monkeypatch, [said, _THOUGHT], 30)
+
+    assert (told.status, told.response) == ("error", None)
+    mock_waiter.result_mock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_the_loaded_copy_does_not_show_is_told(monkeypatch, mock_waiter):
+    """The registry has the end of the turn, and the marker was saved since."""
+    said = ChatMessage(role="assistant", content="Half an answer")
+    saved = MagicMock(
+        session_id="inner-1", organization_id=None, team_id=None, messages=[said]
+    )
+    append_error_marker(saved, CANCELLED_MESSAGE, retryable=False)
+
+    told = await _poll_own_sub(
+        monkeypatch, [said], 30, registered="failed", saved_since=saved
+    )
+
+    assert told.status == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_runs_is_waited_for_after_one_that_broke_off(
+    monkeypatch, mock_waiter
+):
+    half = [ChatMessage(role="assistant", content="Half an answer")]
+    note_broke_off(half)
+    mock_waiter.result_mock.return_value = (
+        "completed",
+        SessionResult(response_text="The answer"),
+    )
+
+    told = await _poll_own_sub(monkeypatch, half, 30, registered="running")
+
+    assert (told.status, told.response) == ("completed", "The answer")
+
+
+async def _poll_own_sub(
+    monkeypatch: pytest.MonkeyPatch,
+    written: list[ChatMessage],
+    wait_if_running: int,
+    *,
+    registered: str | None = None,
+    saved_since: MagicMock | None = None,
+) -> SubSessionStatusResponse:
+    """Ask for a subtask whose last turn that is over wrote *written*."""
+    sub = MagicMock(
+        session_id="inner-1",
+        user_id="alice",
+        organization_id=None,
+        team_id=None,
+        expert_id=None,
+        messages=[ChatMessage(role="user", content="look into Nova"), *written],
+    )
+    sub.metadata.delegated_by_session_id = None
+    sub.metadata.team_expert = False
+    monkeypatch.setattr(
+        "backend.copilot.tools.stopped_sub_session.get_chat_session",
+        AsyncMock(return_value=saved_since or sub),
+    )
+    poll = "backend.copilot.tools.get_sub_session_result"
+    monkeypatch.setattr(f"{poll}.get_chat_session", AsyncMock(return_value=sub))
+    monkeypatch.setattr(
+        f"{poll}.stream_registry.get_session",
+        AsyncMock(return_value=registered and MagicMock(status=registered)),
+    )
+    told = await GetSubSessionResultTool()._execute(
+        user_id="alice",
+        session=_session("alice"),
+        sub_session_id="inner-1",
+        wait_if_running=wait_if_running,
+    )
+    assert isinstance(told, SubSessionStatusResponse)
+    return told

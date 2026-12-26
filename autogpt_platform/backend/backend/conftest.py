@@ -1,3 +1,4 @@
+import gc
 import inspect
 import logging
 import os
@@ -83,6 +84,17 @@ def pytest_itemcollected(item: pytest.Function) -> None:
     set_forkserver_preload(["scripts.server_preload"])
     Thread(target=_warm_test_forkserver, daemon=True).start()
     _preload_started = True
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """Keep what importing the tests left behind, over two million objects in
+    the big CI shards, out of the garbage collections made while tests run. Each
+    full one stopped the whole process for one to two seconds there, and failed
+    whichever test it fell in if that one had a shorter time limit. A test that
+    calls ``gc.unfreeze()`` brings that back for every test after it."""
+    # First, or garbage would be kept as well.
+    gc.collect()
+    gc.freeze()
 
 
 def _warm_test_forkserver() -> None:

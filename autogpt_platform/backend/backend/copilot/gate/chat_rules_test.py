@@ -95,6 +95,24 @@ async def test_a_later_answer_replaces_the_rule(redis):
     assert await _rule("s", "mcp:h/t") == "judge"
 
 
+@pytest.mark.parametrize(
+    "found, left",
+    [
+        ("allow", "judge"),
+        # It may be an allow.
+        ("unreadable", "judge"),
+        ("judge", None),
+        ("ask", None),
+        (None, None),
+    ],
+)
+async def test_a_rejection_that_sets_no_ask_takes_back_an_allow(redis, found, left):
+    hit = chat_rules.RuleHit(rule=found) if found else None
+    with patch.object(chat_rules, "rule_for", AsyncMock(return_value=hit)):
+        await chat_rules.take_back_allow("s", "bash_exec", "u", None)
+    assert await _rule("s", "bash_exec") == left
+
+
 async def test_a_chat_rule_counts_only_for_who_gave_it(redis):
     await chat_rules.set_rule("s", "u", "mcp:h/t", "allow")
     await chat_rules.set_ask("s", "mcp:h/other", "u", None)

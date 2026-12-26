@@ -192,7 +192,7 @@ class StateManager:
 
         Args:
             strategy: Reset runs with this strategy (e.g., "reflexion").
-            model: Reset runs with this model (e.g., "claude-thinking-25k").
+            model: Reset runs with this model (e.g., "claude-high").
             challenge: Reset runs for this challenge name.
 
         Returns:

@@ -2756,6 +2756,31 @@ def test_stalled_erasure_check_runs_whether_the_erasure_job_is_on_or_not(
     )
 
 
+@pytest.mark.parametrize(
+    "mode, sentry_environment, registered",
+    [("off", "", 0), ("dry_run", "", 1), ("on", "", 1), ("on", "pr-1234", 0)],
+)
+def test_session_file_sweep_is_daily_and_never_in_a_preview(
+    monkeypatch, mode, sentry_environment, registered
+):
+    """An interval, whose stored next run a restart keeps."""
+    for name, value in {
+        "copilot_session_file_sweep": mode,
+        "sentry_environment": sentry_environment,
+        "platform_base_url": "",
+        "frontend_base_url": "",
+        "private_user_data_bucket": "private-bucket",
+    }.items():
+        monkeypatch.setattr(f"{_SCHEDULER_PATH}.config.{name}", value)
+    calls = _registered_jobs(monkeypatch, interval_hours=6).add_job_calls
+
+    jobs = [c for c in calls if c.kwargs.get("id") == "sweep_copilot_session_files"]
+    assert len(jobs) == registered
+    assert all(
+        (j.kwargs["trigger"], j.kwargs["hours"]) == ("interval", 24) for j in jobs
+    )
+
+
 def test_startup_embedding_backfill_defaults_on():
     assert Config.model_fields["scheduler_startup_embedding_backfill"].default is True
 
