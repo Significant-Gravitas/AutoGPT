@@ -1,10 +1,10 @@
 import json
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from datetime import datetime, timezone
 
 from analyze_failures import FailureAnalyzer, FailurePattern
+
+from direct_benchmark.models import ChallengeResult, StepResult
+from direct_benchmark.report import ReportGenerator
 
 
 def _failed_test(tmp_path, steps):
@@ -26,6 +26,42 @@ def _failed_test(tmp_path, steps):
     path.write_text(json.dumps(report))
     analyzer = FailureAnalyzer(tmp_path, use_llm=False)
     return analyzer.parse_report("one_shot", path).failed_tests[0]
+
+
+def test_every_attempt_in_a_report_is_counted(tmp_path):
+    step = StepResult(
+        step_num=1,
+        tool_name="read_file",
+        tool_args={"filename": "a.txt"},
+        result="No such file",
+        is_error=True,
+        cumulative_cost=0.5,
+    )
+    results = [
+        ChallengeResult(
+            challenge_name="ReadFile",
+            config_name="one_shot/claude",
+            attempt=attempt,
+            success=attempt == 1,
+            steps=[step] * attempt,
+            n_steps=attempt,
+            cost=0.5,
+        )
+        for attempt in (1, 2, 3)
+    ]
+    now = datetime.now(timezone.utc)
+    report = ReportGenerator(tmp_path).generate_report(results, "x", now, now)
+
+    analyzer = FailureAnalyzer(tmp_path, use_llm=False)
+    analysis = analyzer.parse_report("one_shot", report)
+
+    assert (analysis.passed, analysis.failed) == (1, 2)
+    assert analysis.total_cost == 1.5
+    second, third = analysis.failed_tests
+    assert second.tool_distribution == {"read_file": 2}
+    assert third.tool_distribution == {"read_file": 3}
+    assert FailurePattern.TOOL_LOOP in third.patterns_detected
+    assert analyzer.test_comparison["ReadFile"]["one_shot"] is second
 
 
 def test_parse_flat_step_fields_from_report_generator(tmp_path):
