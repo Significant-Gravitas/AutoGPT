@@ -1,7 +1,7 @@
 import asyncio
 import socket
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, call, patch
+from unittest.mock import ANY, AsyncMock, call, patch
 
 import feedparser
 import pytest
@@ -88,7 +88,7 @@ async def test_run_once_does_not_sleep(monkeypatch, has_entries, polling_rate):
         if has_entries
         else [("entries", [])]
     )
-    parse_feed.assert_awaited_once_with(input_data.rss_url)
+    parse_feed.assert_awaited_once_with(input_data.rss_url, ANY)
     sleep.assert_not_called()
 
 
@@ -114,7 +114,7 @@ async def test_continuous_mode_sleeps_between_polls(monkeypatch):
             assert sleep.await_count == len(outputs) - 1
 
     assert outputs == [("entries", []), ("entries", [])]
-    assert parse_feed.await_args_list == [call(input_data.rss_url)] * 2
+    assert parse_feed.await_args_list == [call(input_data.rss_url, ANY)] * 2
     assert sleep.await_args_list == [call(42)] * 2
 
 

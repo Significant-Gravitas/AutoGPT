@@ -1,16 +1,9 @@
-import io
 import logging
-import re
-from asyncio import sleep
+from asyncio import sleep, to_thread
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-import feedparser
 import pydantic
-
-# Internal to feedparser, so re-check it on a version bump; the public
-# surface has no equivalent and the raw body is the wrong thing to measure.
-from feedparser.encodings import convert_to_utf8
 
 from backend.blocks._base import (
     Block,
@@ -21,6 +14,7 @@ from backend.blocks._base import (
     BlockSchemaOutput,
 )
 from backend.data.model import SchemaField
+from backend.util.feed.reader import FeedTooLargeError, read_feed
 from backend.util.request import (
     HTTPClientError,
     HTTPServerError,
@@ -29,9 +23,6 @@ from backend.util.request import (
 )
 
 MAX_FEED_SIZE = 10 * 1024 * 1024
-# feedparser scans the text before the first element with patterns that slow
-# down sharply as it grows; real feeds keep it to a declaration and a doctype.
-MAX_FEED_PREAMBLE_BYTES = 4096
 # A site can be down for a moment, so a continuous read goes on past this many
 # failed polls in a row. The next one ends it.
 MAX_SKIPPED_POLLS = 2
@@ -129,9 +120,10 @@ class ReadRSSFeedBlock(Block):
         )
 
     @staticmethod
-    async def parse_feed(url: str) -> dict[str, Any]:
-        """The parsed feed. One that can't be read raises a ``ValueError`` with the
-        reason: a feed without entries would mean there is nothing new."""
+    async def parse_feed(url: str, since: datetime | None = None) -> dict[str, Any]:
+        """The entries of a feed, without the ones dated before *since*. A feed that
+        can't be read raises a ``ValueError`` with the reason: one without entries
+        would mean there is nothing new."""
         try:
             # The client holds the download to the feed limit while it reads,
             # error responses included, so nothing over it is kept or logged.
@@ -142,19 +134,10 @@ class ReadRSSFeedBlock(Block):
             raise _unreadable(url, e, _why_not_loaded(e)) from e
 
         try:
-            # Converted up front so the preamble is measured on the text the
-            # parser scans; no headers, as feedparser itself uses for a stream.
-            utf8 = convert_to_utf8({}, response.content, {})
-            if not _preamble_is_short(utf8):
-                raise ValueError(
-                    f"No element in its first {MAX_FEED_PREAMBLE_BYTES} bytes"
-                )
-            # A stream, because feedparser opens a bytes or str value as a file
-            feed = feedparser.parse(io.BytesIO(utf8))
-            # A web page parses as well, into a feed of no known version
-            if not feed.version and not feed.entries:
-                raise ValueError("Not a feed of a known version")
-            return feed
+            # In a thread: it can take seconds when every entry is wanted
+            return await to_thread(read_feed, response.content, since)
+        except FeedTooLargeError as e:
+            raise _unreadable(url, e, str(e)) from e
         except Exception as e:
             raise _unreadable(url, e, "it is not a valid RSS or Atom feed") from e
 
@@ -170,7 +153,7 @@ class ReadRSSFeedBlock(Block):
             keep_going = input_data.run_continuously
 
             try:
-                feed = await self.parse_feed(input_data.rss_url)
+                feed = await self.parse_feed(input_data.rss_url, start_time)
             except ValueError:
                 if not skips_left:
                     raise
@@ -179,7 +162,7 @@ class ReadRSSFeedBlock(Block):
                 continue
             skips_left = MAX_SKIPPED_POLLS
             all_entries = []
-            undated_count = 0
+            undated_count = feed.get("undated", 0)
 
             for entry in feed["entries"]:
                 parsed_date = entry.get("published_parsed") or entry.get(
@@ -214,11 +197,6 @@ class ReadRSSFeedBlock(Block):
             yield "entries", all_entries
             if input_data.run_continuously:
                 await sleep(input_data.polling_rate)
-
-
-def _preamble_is_short(utf8: bytes) -> bool:
-    # An element starting at MAX_FEED_PREAMBLE_BYTES still fits: "<" and one more
-    return re.search(rb"<\w", utf8[: MAX_FEED_PREAMBLE_BYTES + 2]) is not None
 
 
 def _unreadable(url: str, e: Exception, why: str) -> ValueError:
