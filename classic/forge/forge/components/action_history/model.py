@@ -44,14 +44,15 @@ class Episode(BaseModel, Generic[AnyProposal]):
             errors = outputs.get("_errors", [])
             results: list[ActionSuccessResult | ActionErrorResult] = []
             for tool in tools:
-                if tool.name in outputs:
-                    results.append(ActionSuccessResult(outputs=outputs[tool.name]))
-                else:
-                    reason = next(
-                        (e for e in errors if e.startswith(f"{tool.name}:")),
-                        "No result returned",
-                    )
+                failed = [e for e in errors if e.startswith(f"{tool.name}:")]
+                if tool.name not in outputs:
+                    reason = "; ".join(failed) or "No result returned"
                     results.append(ActionErrorResult(reason=reason))
+                    continue
+                output = outputs[tool.name]
+                if failed:  # There is no telling which of its calls failed
+                    output = "\n\n".join([str(output), *failed])
+                results.append(ActionSuccessResult(outputs=output))
             self.result = combine_results(tools, results)
         return self
 

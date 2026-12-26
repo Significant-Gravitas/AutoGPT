@@ -13,8 +13,9 @@ from autogpt.agents.prompt_strategies.reflexion import (
 from autogpt.agents.prompt_strategies.rewoo import ReWOOPlan, ReWOOPromptStrategy
 from autogpt.agents.prompt_strategies.tree_of_thoughts import Approach
 from autogpt.app.config import PromptStrategyName
-from autogpt.app.main import run_interaction_loop
+from autogpt.app.main import _get_finish_reason, run_interaction_loop
 
+from forge.components.action_history import EpisodicActionHistory
 from forge.config.workspace_settings import AgentPermissions, WorkspaceSettings
 from forge.llm.providers.anthropic import AnthropicModelName
 from forge.llm.providers.multi import CHAT_MODELS
@@ -26,7 +27,12 @@ from forge.llm.providers.schema import (
     ChatModelResponse,
     ToolResultMessage,
 )
-from forge.models.action import ActionErrorResult, ActionSuccessResult
+from forge.models.action import (
+    ActionErrorResult,
+    ActionProposal,
+    ActionSuccessResult,
+    combine_results,
+)
 from forge.permissions import ApprovalScope, CommandPermissionManager
 from forge.utils.exceptions import AgentFinished, InvalidAgentResponseError
 
@@ -216,7 +222,8 @@ async def test_no_command_of_a_reply_runs_if_the_user_wants_something_else(
 
     workspace = agent.file_manager.workspace
     assert not any(map(workspace.exists, ("a.txt", "b.txt", "c.txt")))
-    feedback = "Command not executed. User provided feedback: Leave b.txt alone"
+    feedback = "Command not executed. User provided feedback: "
+    feedback += "Write in English\nLeave b.txt alone"
     assert tool_results(prompts[-1]) == [(feedback, True)] * 3
 
 
@@ -252,6 +259,34 @@ async def test_a_reply_can_finish_along_with_other_commands(
     assert agent.event_history.current_episode is None
 
 
+@pytest.mark.parametrize(
+    "others, results, finish_reason",
+    [
+        ([], None, "It says Hello"),
+        ([], [ActionSuccessResult(outputs="")], None),  # has a follow-up assignment
+        (["read_file"], None, None),  # wasn't executed yet
+        (["read_file"], [ActionSuccessResult(outputs="")] * 2, "It says Hello"),
+        (["read_file"], [ActionErrorResult(reason="")] * 2, None),
+    ],
+)
+def test_a_resumed_agent_knows_whether_it_had_finished(
+    others: list[str],
+    results: list[ActionSuccessResult | ActionErrorResult] | None,
+    finish_reason: str | None,
+) -> None:
+    tools = [*map(call, others), call("finish", reason="It says Hello")]
+    history = EpisodicActionHistory[ActionProposal]()
+    assert _get_finish_reason(history) is None
+
+    history.register_action(
+        ActionProposal(thoughts="", use_tool=tools[0], use_tools=tools)
+    )
+    if results:
+        history.register_result(combine_results(tools, results))
+
+    assert _get_finish_reason(history) == finish_reason
+
+
 async def test_results_from_the_last_reply_are_shown(
     agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -278,11 +313,15 @@ async def test_a_reply_can_finish_although_there_is_too_much_output(
     agent.config.send_token_limit = 300
     await agent.file_manager.workspace.write_file("long.txt", "word " * 101)
     read = call("read_file", filename="long.txt")
-    done = call("finish", reason="It has many words")
+    done = call("finish", reason="Many words: " + "word " * 102)
     script_replies(agent, monkeypatch, tool_calls(read, done))
 
-    with pytest.raises(AgentFinished, match="It has many words"):
+    with pytest.raises(AgentFinished, match="Many words"):
         await agent.execute(await agent.propose_action())
+
+    result = agent.event_history[-1].result
+    assert isinstance(result, ActionSuccessResult) and result.calls
+    assert [call_result.status for call_result in result.calls] == ["error", "success"]
 
 
 async def test_only_the_longest_output_is_left_out_if_there_is_too_much(
@@ -333,8 +372,8 @@ async def test_lats_hears_which_action_failed(
     await agent.execute(await agent.propose_action())
     await agent.propose_action()
 
-    search_state = prompts[-1][-2].content
-    assert "Previous reflection: Action failed: '[Errno 2] No such" in search_state
+    reflection = "Previous reflection: Action failed: '[Errno 2] No such"
+    assert any(reflection in message.content for message in prompts[-1])
 
 
 @pytest.mark.parametrize(
@@ -659,6 +698,58 @@ async def test_plan_execute_moves_on_for_every_step_that_was_done(
     _, first_step, after_the_plan = (prompt[-1].content for prompt in prompts)
     assert "Current Step: Read the source file" in first_step
     assert "You have executed all steps of your plan" in after_the_plan
+
+
+@pytest.mark.parametrize(
+    "files, current_step",
+    [
+        (["missing.txt", "source.txt"], "Read the first file"),
+        (["source.txt", "missing.txt"], "Read the second file"),
+        (["source.txt", "source.txt"], "Compare them"),
+    ],
+)
+async def test_plan_execute_tells_steps_with_the_same_command_apart(
+    files: list[str],
+    current_step: str,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+) -> None:
+    agent = agent_using("plan_execute", monkeypatch, request)
+    await give_default_permissions(agent, tmp_path)
+    plan = tool_calls(*(call("read_file", filename=name) for name in files))
+    plan.content = """1. Read the first file - Command: read_file
+2. Read the second file - Command: read_file
+3. Compare them - Command: execute_python_code
+
+{"thoughts": {"observations": "", "reasoning": "", "self_criticism": ""}}"""
+    done = tool_calls(call("finish", reason="done"))
+    prompts = script_replies(agent, monkeypatch, plan, done)
+
+    await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    assert f"Current Step: {current_step}" in prompts[-1][-1].content
+
+
+async def test_plan_execute_does_not_mistake_another_call_for_a_step_that_failed(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    agent = agent_using("plan_execute", monkeypatch, request)
+    await give_default_permissions(agent, tmp_path)
+    plan = tool_calls(
+        call("write_file", filename="log.txt", contents="Copying"),
+        call("read_file", filename="source.txt"),
+        call("write_file", filename="..", contents="Hello World!"),  # fails
+    )
+    plan.content = PLAN_EXECUTE_PLAN
+    done = tool_calls(call("finish", reason="done"))
+    prompts = script_replies(agent, monkeypatch, plan, done)
+
+    await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    assert "Current Step: Write its content to the target" in prompts[-1][-1].content
 
 
 async def test_plan_execute_counts_failures_of_the_step_it_has_moved_on_to(
