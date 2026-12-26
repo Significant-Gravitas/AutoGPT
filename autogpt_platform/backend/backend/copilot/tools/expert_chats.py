@@ -385,7 +385,8 @@ def _render(
     from user rows. The platform's notes to the owner are left out too: this
     goes to a model, and no model reads those back.
     """
-    if message.sequence is None or is_hidden_chat_message(message.metadata):
+    sequence = message.sequence
+    if sequence is None or is_hidden_chat_message(message.metadata):
         return None
     visible = visible_to_model([message])
     if not visible:
@@ -410,7 +411,7 @@ def _render(
         return None
 
     return ExpertChatMessage(
-        sequence=message.sequence,
+        sequence=sequence,
         role=message.role,
         content=truncate(content, _MAX_MESSAGE_CHARS),
         created_at=message.created_at,
