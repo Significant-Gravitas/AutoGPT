@@ -27,6 +27,13 @@ export interface ReleaseRecord {
   // Reddit's filters held the post, and no moderator has approved it yet. The
   // app never approves it itself.
   held: boolean;
+  // Modmail heard that the filters hold the post. A note that didn't go out
+  // is sent again while the post stays held.
+  heldNoted?: boolean;
+  // The release came out while GitHub reads were failing, so it may still post
+  // by itself up to 7 days after it came out. The pause count at the time:
+  // a pause, or posting turned off, since then ends it.
+  catchUp?: number;
   // The cause of the last note sent to modmail about this release.
   note?: string;
 }
@@ -43,6 +50,7 @@ export interface CrosspostRecord {
   highlighted: boolean;
   // As for a release's post.
   held: boolean;
+  heldNoted?: boolean;
   // The cause of the last note sent to modmail about this crosspost.
   note?: string;
 }
@@ -56,6 +64,10 @@ const CROSSPOSTS = "releases:crossposts";
 const LAST_READ = "releases:github:last-read";
 const FAILING_SINCE = "releases:github:failing-since";
 const WAIT_UNTIL = "releases:github:wait-until";
+// How many times a run found the app paused or posting off. A read that
+// started before one of those leaves no mark that would let a release post by
+// itself late.
+const PAUSES = "releases:github:pauses";
 // How many reads GitHub answered and refused since the app was installed.
 const READS = "releases:github:reads";
 const REFUSED = "releases:github:refused";
@@ -91,9 +103,16 @@ export async function countRead(refused: boolean): Promise<{ reads: number; refu
   return { reads, refused: refusedCount };
 }
 
+export async function readPauses(): Promise<number> {
+  return Number((await redis.get(PAUSES)) ?? 0);
+}
+
 // A read that worked ends any run of failed reads. Returns when that run
 // began, or null: a release published since then still posts by itself.
-export async function markGoodRead(now: number): Promise<number | null> {
+// `pauses` is the count when the read started; after a pause since then, the
+// read changes nothing and returns null.
+export async function markGoodRead(now: number, pauses: number): Promise<number | null> {
+  if ((await readPauses()) !== pauses) return null;
   const since = await redis.get(FAILING_SINCE);
   await redis.set(LAST_READ, String(now));
   await redis.del(FAILING_SINCE);
@@ -102,15 +121,19 @@ export async function markGoodRead(now: number): Promise<number | null> {
 }
 
 // The first failed read of a run marks when the run began: at the last read
-// that worked, if nothing stopped the app since, or now.
-export async function markFailedRead(now: number): Promise<void> {
+// that worked, if nothing stopped the app since, or now. Nothing is marked
+// after a pause since the read started.
+export async function markFailedRead(now: number, pauses: number): Promise<void> {
+  if ((await readPauses()) !== pauses) return;
   if (await redis.get(FAILING_SINCE)) return;
   await redis.set(FAILING_SINCE, (await redis.get(LAST_READ)) ?? String(now));
 }
 
 // A pause, or posting turned off. What comes out before the app runs again
-// wasn't held back by GitHub, so it never posts by itself late.
+// wasn't held back by GitHub, so it never posts by itself late. Counting it
+// also ends any release's catch-up, and voids any read already under way.
 export async function forgetReads(): Promise<void> {
+  await redis.incrBy(PAUSES, 1);
   await redis.del(LAST_READ);
   await redis.del(FAILING_SINCE);
 }
