@@ -205,3 +205,43 @@ async def test_an_unsaved_stopped_turn_sends_no_refresh_after_completion():
     refresh.report(False)
     await refresh.after_completion(False)
     publish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_save_while_held_refreshes_only_on_release():
+    # The executor still owes the stopped marker when the engine saves.
+    publish = AsyncMock(return_value=True)
+    refresh = StoppedTurnRefresh(publish)
+    refresh.hold()
+    await refresh.on_saved()
+    publish.assert_not_awaited()
+    await refresh.release()
+    publish.assert_awaited_once()
+    # Sent once; nothing asks again.
+    await refresh.on_saved()
+    refresh.report(False)
+    await refresh.after_completion(True)
+    publish.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_release_without_a_save_sends_nothing():
+    publish = AsyncMock(return_value=True)
+    refresh = StoppedTurnRefresh(publish)
+    refresh.hold()
+    await refresh.release()
+    publish.assert_not_awaited()
+    # A save after the marker step refreshes at once.
+    await refresh.on_saved()
+    publish.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_save_held_past_a_completion_that_reports_it_sends_nothing():
+    publish = AsyncMock(return_value=True)
+    refresh = StoppedTurnRefresh(publish)
+    refresh.hold()
+    await refresh.on_saved()
+    refresh.report(True)
+    await refresh.release()
+    publish.assert_not_awaited()

@@ -1343,6 +1343,8 @@ class CoPilotProcessor:
             )
             if engine in ("sdk", "baseline"):
                 stopped_reply = StoppedReply(session, entry.turn_id)
+                # Its marker write comes after the engine's save.
+                turn_refresh.hold()
             # Surround the driver stream with a silence watchdog so the
             # FE shows escalating ``StreamStatus`` messages during long
             # silent gaps (deep thinking, slow tool execution, inter-tool
@@ -1433,6 +1435,14 @@ class CoPilotProcessor:
             try:
                 if stopped_reply is not None and cancel.is_set():
                     await deferred.finish(stopped_reply.save_marker())
+                if stopped_refresh is not None:
+                    try:
+                        await deferred.finish(stopped_refresh.release())
+                    except Exception as refresh_err:
+                        log.warning(
+                            f"Failed to refresh readers of a stopped turn: "
+                            f"{refresh_err}"
+                        )
                 if credential_lease is not None:
                     try:
                         await deferred.finish(credential_lease.release())

@@ -49,6 +49,23 @@ class StoppedTurnRefresh:
         self._publish = publish
         self._reported = False
         self._sent = False
+        self._held = False
+        self._owed = False
+
+    def hold(self) -> None:
+        """Defer refreshes while another write to the turn is still owed.
+
+        The executor adds its stopped marker after the engine's save. A
+        refresh sent between the two lets a reader take the transcript
+        without the marker, and nothing tells it to read again.
+        """
+        self._held = True
+
+    async def release(self) -> None:
+        """Send the refresh a save asked for while held."""
+        self._held = False
+        if self._owed and not self._reported:
+            await self._send()
 
     def report(self, saved: bool) -> bool:
         """Record what the completion says, as it reads the flag."""
@@ -56,8 +73,12 @@ class StoppedTurnRefresh:
         return saved
 
     async def on_saved(self) -> None:
-        if not self._reported:
-            await self._send()
+        if self._reported:
+            return
+        if self._held:
+            self._owed = True
+            return
+        await self._send()
 
     async def after_completion(self, saved: bool) -> None:
         # The save may have landed while the turn still read as running.
