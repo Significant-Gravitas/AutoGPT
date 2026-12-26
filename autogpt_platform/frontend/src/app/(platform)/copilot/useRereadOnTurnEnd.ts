@@ -1,7 +1,7 @@
 import { useBackendAPI } from "@/lib/autogpt-server-api/context";
 import { useEffect } from "react";
 
-import { StoppedTurnRecovery } from "./helpers";
+import { StoppedTurnRecovery } from "./stoppedTurnRecovery";
 import type { TurnRuntime } from "./stream/turnRuntime";
 
 /**

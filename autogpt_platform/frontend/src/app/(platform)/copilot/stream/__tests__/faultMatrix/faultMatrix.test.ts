@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { StoppedTurnRecovery } from "../../../helpers";
+import { StoppedTurnRecovery } from "../../../stoppedTurnRecovery";
 import { CANCELLED_MARKER } from "../../../useCopilotStop";
 import { createTailRenderer } from "../../renderTail";
 import {

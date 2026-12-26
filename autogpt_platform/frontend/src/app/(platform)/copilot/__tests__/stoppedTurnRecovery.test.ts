@@ -4,11 +4,7 @@ import {
   STOPPED_TURN_FOCUS_READS,
   STOPPED_TURN_RETRY_MS,
   StoppedTurnRecovery,
-} from "../helpers";
-
-vi.mock("@/lib/auth/actions", () => ({
-  getWebSocketToken: vi.fn(),
-}));
+} from "../stoppedTurnRecovery";
 
 const SESSION = "session-1";
 
