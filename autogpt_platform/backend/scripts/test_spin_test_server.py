@@ -16,7 +16,9 @@ from backend.data import api_activity
 from backend.data.db_manager import DatabaseManager
 from backend.executor import Scheduler
 from backend.util.process import AppProcess
+from backend.util.service_e2e_test_support import HANG_SECONDS
 from backend.util.test import SpinTestServer
+from backend.util.testing import cancel_left_running
 
 
 class _HealthCheck:
@@ -340,12 +342,20 @@ async def test_no_request_counts_are_written_once_the_session_disconnects(
         AsyncMock(side_effect=disconnect),
     )
 
-    async with SpinTestServer():
-        api_activity._tally.add("api_requests:internal:day", "user")
-        await first_write.wait()
-        api_activity._tally.add("api_requests:internal:day", "user")
+    flusher: asyncio.Task[None] | None = None
+    try:
+        async with SpinTestServer():
+            api_activity._tally.add("api_requests:internal:day", "user")
+            await asyncio.wait_for(first_write.wait(), HANG_SECONDS)
+            api_activity._tally.add("api_requests:internal:day", "user")
+            flusher = api_activity._tally._flusher
 
-    assert all(written_connected)
+        # One still running may write yet, whatever it has written so far.
+        assert flusher is not None and flusher.done()
+        assert all(written_connected)
+    finally:
+        if flusher is not None:
+            await cancel_left_running(flusher)
 
 
 async def test_an_error_in_the_session_is_not_replaced_by_a_dead_service(
