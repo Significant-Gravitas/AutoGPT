@@ -25,7 +25,7 @@ from prisma.types import (
     UserUpdateInput,
     UserWhereInput,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from backend.data.account_deletion import is_account_closed
 from backend.data.auth.ban import is_ban_active
@@ -62,7 +62,12 @@ from backend.notifications.queue import queue_audience_change
 from backend.notifications.subscriber_fields import audience_event
 from backend.util.cache import cached
 from backend.util.encryption import JSONCryptor
-from backend.util.exceptions import ConflictError, DatabaseError, NotFoundError
+from backend.util.exceptions import (
+    ConflictError,
+    DatabaseError,
+    NotFoundError,
+    UnreadableIntegrationsError,
+)
 from backend.util.json import SafeJson
 from backend.util.product_analytics import track_signup_completed
 from backend.util.settings import Settings
@@ -610,17 +615,44 @@ async def create_default_user() -> Optional[User]:
 
 
 async def get_user_integrations(user_id: str) -> UserIntegrations:
+    """Empty when there is none. Every edit starts from this and writes the whole
+    record back, so one that can't be read is never taken for an empty one.
+
+    Raises:
+        UnreadableIntegrationsError: there is one, and it can't be read.
+    """
     user = await PrismaUser.prisma().find_unique_or_raise(
         where={"id": user_id},
     )
 
-    encrypted_integrations = user.integrations
-    if not encrypted_integrations:
+    if not user.integrations:
         return UserIntegrations()
-    else:
-        return UserIntegrations.model_validate(
-            JSONCryptor().decrypt(encrypted_integrations)
+    return read_integrations_record(user_id, user.integrations)
+
+
+def read_integrations_record(user_id: str, encrypted: str) -> UserIntegrations:
+    """
+    Raises:
+        UnreadableIntegrationsError: it can't be decrypted or validated. The error
+            that says why isn't attached, as its text can quote what it was given.
+    """
+    # Raised out here, where no frame holds the decrypted record: Sentry sends the
+    # variables of each.
+    record = _integrations_record(encrypted)
+    if record is None:
+        raise UnreadableIntegrationsError(
+            f"The integrations record of user {user_id} can't be read"
         )
+    return record
+
+
+def _integrations_record(encrypted: str) -> UserIntegrations | None:
+    # Never empty when it was written: a failed decryption is.
+    data = JSONCryptor().decrypt(encrypted)
+    try:
+        return UserIntegrations.model_validate(data) if data else None
+    except ValidationError:
+        return None
 
 
 async def update_user_integrations(user_id: str, data: UserIntegrations):
@@ -653,17 +685,18 @@ async def get_user_credentials(
 def _readable(
     rows: list[IntegrationCredential],
 ) -> Iterator[tuple[IntegrationCredential, Credentials]]:
-    """Those of *rows* that can be read; the others are logged."""
+    """Those of *rows* that can be read. The others are logged, but for one with
+    nothing saved any more."""
     cryptor = JSONCryptor()
     for row in rows:
         saved, why_not = read_saved_credentials(row, cryptor)
-        if saved is None:
+        if saved is not None:
+            yield row, saved
+        elif why_not:
             logger.error(
                 f"Corrupt credential row {row.id} for user {row.ownerId}; "
                 f"skipping: {why_not}"
             )
-        else:
-            yield row, saved
 
 
 async def get_near_expiry_oauth_credentials(
@@ -796,8 +829,10 @@ async def set_user_credentials(
         for row in existing_rows:
             if row.id in incoming_ids or row.status != "active":
                 continue
-            saved, why_not = read_saved_credentials(row, cryptor)
-            if saved is None and not _meant_to_go(row, removed_id, replaced_provider):
+            # A row with nothing saved in it any more has no reason here, and is
+            # disconnected on purpose: there is nothing left to keep.
+            _, why_not = read_saved_credentials(row, cryptor)
+            if why_not and not _meant_to_go(row, removed_id, replaced_provider):
                 logger.warning(
                     f"Kept credential row {row.id} of user {user_id} while others "
                     f"were saved, as it can't be read: {why_not}"
@@ -879,7 +914,11 @@ async def migrate_and_encrypt_user_integrations():
         metadata = UserMetadata.model_validate(raw_metadata)
 
         # Get existing integrations data
-        integrations = await get_user_integrations(user_id=user.id)
+        try:
+            integrations = await get_user_integrations(user_id=user.id)
+        except UnreadableIntegrationsError as e:
+            logger.error(f"{e}; what its metadata holds stays there")
+            continue
 
         # Copy credentials and oauth states from metadata if they exist
         if metadata.integration_credentials and not integrations.credentials:

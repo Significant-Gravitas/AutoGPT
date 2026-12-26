@@ -556,6 +556,11 @@ class AppService(BaseAppService, ABC):
         app.add_exception_handler(
             exceptions.ConflictError, cls._handle_internal_http_error(409)
         )
+        # An answer the store expects: a sign-in goes on without the record.
+        app.add_exception_handler(
+            exceptions.UnreadableIntegrationsError,
+            cls._handle_internal_http_error(409, log_error=False),
+        )
         app.add_exception_handler(DataError, cls._handle_internal_http_error(400))
         for passing in ASKED_AGAIN_ERRORS:
             app.add_exception_handler(
@@ -1314,10 +1319,19 @@ def get_service_client(
                 try:
                     return expected_return.validate_python(result)
                 except Exception as e:
-                    logger.warning(
-                        f"RPC return type validation failed for {type(e).__name__}: {e}"
+                    # Without the traceback: its frames hold the whole answer, such
+                    # as a person's logins, and Sentry sends their variables. The
+                    # scrubber knows a secret there only by its name or its shape.
+                    failure = ValidationFailure(
+                        describe_validation_error(e)
+                        if isinstance(e, ValidationError)
+                        else type(e).__name__
                     )
-                    _sentry_capture_exception(e)
+                    logger.warning(
+                        f"RPC return type validation failed for {type(e).__name__}: "
+                        f"{failure}"
+                    )
+                    _sentry_capture_exception(failure)
                     return result
             return result
 

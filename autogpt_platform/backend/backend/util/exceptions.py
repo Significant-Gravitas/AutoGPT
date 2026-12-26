@@ -409,6 +409,11 @@ class DatabaseError(Exception):
     pass
 
 
+class UnreadableIntegrationsError(Exception):
+    """A person's integrations record is there but can't be decrypted or validated.
+    It must be left as it is: it may be readable again under the right key."""
+
+
 class RedisError(Exception):
     """Raised when there is an error interacting with Redis"""
 

@@ -267,6 +267,29 @@ async def test_one_that_may_be_managed_by_autogpt_isnt_removed_unread(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_login_with_nothing_saved_is_not_kept_nor_logged(
+    owner: str, caplog: pytest.LogCaptureFixture
+):
+    """There is nothing to wait for, unlike with one that can't be read."""
+    store = IntegrationCredentialsStore()
+    emptied, login = _api_key("github"), _api_key("openai")
+    await store.add_creds(owner, emptied)
+    await store.add_creds(owner, login)
+    await IntegrationCredential.prisma().update(
+        where={"id": emptied.id}, data={"encryptedPayload": ""}
+    )
+    caplog.clear()
+
+    assert await user_db.get_user_credentials(owner) == [login]
+    new = _api_key("notion")
+    await store.add_creds(owner, new)
+
+    assert await user_db.get_user_credentials(owner) == [login, new]
+    assert await _status(emptied) == "revoked"
+    assert emptied.id not in caplog.text
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_removal_reaches_nobody_elses_login_that_cant_be_read(owner: str):
     store = IntegrationCredentialsStore()
     unread = _api_key("github")
