@@ -6,6 +6,7 @@ import { useNotificationSettings } from "@/components/layout/NotificationSetting
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useSyncExternalStore } from "react";
 import { useCopilotUIStore } from "../../store";
+import { isBannerVisible } from "./helpers";
 
 function hiddenOnServer() {
   return "unsupported" as const;
@@ -26,10 +27,10 @@ export function useNotificationBanner() {
     hiddenOnServer,
   );
 
-  // A granted permission with our switch off is a browser that allowed us
-  // before our switch was ever turned on: one click turns it on.
-  const canAsk = permission === "default" || permission === "granted";
-  const isVisible = canAsk && !isDismissed && !isNotificationsEnabled;
+  const isVisible = isBannerVisible(permission, {
+    isNotificationBannerDismissed: isDismissed,
+    isNotificationsEnabled,
+  });
 
   // The banner disappears with the focused button, so say it worked.
   async function handleTurnOn() {

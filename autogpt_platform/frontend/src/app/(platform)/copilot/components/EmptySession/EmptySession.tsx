@@ -12,6 +12,10 @@ import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useCopilotUIStore } from "../../store";
 import { CLEAR_OF_BAND_CLASS } from "../../helpers/floatingControlsBand";
 import type { WorkspaceAttachment } from "../../helpers/workspaceAttachments";
+import {
+  useReportChatLoaded,
+  useReportChatWaiting,
+} from "../ChatFrame/chatFrameHandoff";
 import { ConnectionPicker } from "../ChatInput/components/ConnectionPicker/ConnectionPicker";
 import { RecipientChip } from "../ChatInput/components/RecipientChip";
 import { OnboardingIntroCard } from "../OnboardingIntroCard/OnboardingIntroCard";
@@ -197,6 +201,18 @@ export function EmptySession({
     resetNewChatExecutionTarget();
   }, [resetNewChatExecutionTarget]);
 
+  // The composer is held back until the page knows whether a first greeting
+  // is coming and any such greeting has landed, and disabled until the chat's
+  // team is known; the frame keeps the box meanwhile.
+  useReportChatLoaded(
+    !!isKickoffStarting ||
+      (intro.isResolved &&
+        !intro.isAwaitingGreeting &&
+        !isLoadingRecipient &&
+        isTeamContextReady),
+  );
+  useReportChatWaiting(intro.isAwaitingGreeting);
+
   if (isKickoffStarting) {
     return <ExpertKickoffLoader expertName={expertName} />;
   }
@@ -277,6 +293,7 @@ export function EmptySession({
                   <div className="mb-3 text-left">{usageNotice}</div>
                 )}
                 <ChatInput
+                  takesFrameHandoff
                   inputId={COMPOSER_ID}
                   describedBy={
                     teamChip.organization ? OWNER_LINE_ID : undefined

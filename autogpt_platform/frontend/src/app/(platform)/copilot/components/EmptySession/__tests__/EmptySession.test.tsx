@@ -15,6 +15,7 @@ import {
 import { withNuqsTestingAdapter } from "nuqs/adapters/testing";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ChatFrameHandoffContext } from "../../ChatFrame/chatFrameHandoff";
 import { EmptySession } from "../EmptySession";
 
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
@@ -347,6 +348,116 @@ it.each([
     expect(screen.getByPlaceholderText(placeholder)).toBeDefined();
   },
 );
+
+it("keeps the chat frame's box while the first greeting is still written", async () => {
+  server.use(
+    getGetBrainDumpIntroMockHandler200(introAnswer({ pending: true })),
+  );
+  const handoff = renderReportingHandoff();
+
+  await waitFor(() =>
+    expect(handoff.reportChatWaiting).toHaveBeenLastCalledWith(true),
+  );
+  expect(handoff.reportChatLoaded).toHaveBeenLastCalledWith(false);
+  expect(screen.queryByRole("textbox")).toBeNull();
+});
+
+it("keeps the chat frame's box until it knows whether a greeting is coming", async () => {
+  let answer = () => {};
+  const answered = new Promise<void>((resolve) => (answer = resolve));
+  server.use(
+    getGetBrainDumpIntroMockHandler200(async () => {
+      await answered;
+      return introAnswer({ pending: false });
+    }),
+  );
+  try {
+    const handoff = renderReportingHandoff();
+
+    await waitFor(() =>
+      expect(handoff.reportChatWaiting).toHaveBeenLastCalledWith(true),
+    );
+    expect(handoff.reportChatLoaded).toHaveBeenLastCalledWith(false);
+
+    answer();
+    await waitFor(() =>
+      expect(handoff.reportChatLoaded).toHaveBeenLastCalledWith(true),
+    );
+    await waitFor(() =>
+      expect(handoff.reportChatWaiting).toHaveBeenLastCalledWith(false),
+    );
+  } finally {
+    answer();
+  }
+});
+
+it("keeps the chat frame's box until the new chat's team is known, since its own is disabled", async () => {
+  server.use(
+    getGetBrainDumpIntroMockHandler200(introAnswer({ pending: false })),
+  );
+  const handoff = renderReportingHandoff({ isTeamContextReady: false });
+
+  const box = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+  await waitFor(() =>
+    expect(handoff.reportChatWaiting).toHaveBeenLastCalledWith(false),
+  );
+  expect(box.disabled).toBe(true);
+  expect(handoff.reportChatLoaded).not.toHaveBeenCalledWith(true);
+
+  handoff.setTeamContextReady(true);
+  await waitFor(() =>
+    expect(handoff.reportChatLoaded).toHaveBeenLastCalledWith(true),
+  );
+  expect(box.disabled).toBe(false);
+});
+
+function introAnswer({ pending }: { pending: boolean }) {
+  return {
+    path: "A" as const,
+    greeting: "",
+    prompts: [],
+    greeting_done: !pending,
+    greeting_pending: pending,
+    team: null,
+    team_pending: false,
+  };
+}
+
+function renderReportingHandoff({ isTeamContextReady = true } = {}) {
+  const reportChatLoaded = vi.fn();
+  const reportChatWaiting = vi.fn();
+  const Wrapper = withNuqsTestingAdapter({ searchParams: "", hasMemory: true });
+  function page(isReady: boolean) {
+    return (
+      <Wrapper>
+        <ChatFrameHandoffContext
+          value={{
+            isFrameShown: true,
+            takeSnapshot: () => null,
+            reportChatLoaded,
+            reportChatWaiting,
+          }}
+        >
+          <EmptySession
+            createTeamId={null}
+            onCreateTeamChange={() => {}}
+            isTeamContextReady={isReady}
+            canSelectCreateTeam={false}
+            isCreatingSession={false}
+            onCreateSession={() => {}}
+            onSend={vi.fn()}
+          />
+        </ChatFrameHandoffContext>
+      </Wrapper>
+    );
+  }
+  const { rerender } = render(page(isTeamContextReady));
+  return {
+    reportChatLoaded,
+    reportChatWaiting,
+    setTeamContextReady: (isReady: boolean) => rerender(page(isReady)),
+  };
+}
 
 it("keeps the chosen expert's prompt for an existing account", async () => {
   mockDashboard({
