@@ -531,14 +531,9 @@ class AgentBenchAdapter(BenchmarkAdapter):
                     return content.strip()
 
         # Check if agent used finish command with an answer
-        if result.steps:
-            last_step = result.steps[-1]
-            if last_step.tool_name == "finish":
-                reason = last_step.tool_args.get("reason", "").strip()
-                # Try to extract the actual answer from the finish reason
-                # Often the answer is embedded in the reason
-                if reason:
-                    return reason
+        # Often the answer is embedded in the reason
+        if result.finish_reason:
+            return result.finish_reason
 
         # Look for potential answer in any text file output
         for filename, content in result.output_files.items():
