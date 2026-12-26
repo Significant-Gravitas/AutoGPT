@@ -1,6 +1,122 @@
 import { describe, expect, it } from "vitest";
 
 import { findSavedUserCredentialByProviderAndType } from "../helpers";
+import {
+  getBoundStepChoice,
+  getStepCredentialChoice,
+} from "../node-credentials";
+import type { CredentialsProvidersContextType } from "@/providers/agent-credentials/credentials-provider";
+
+describe("saved keys and shared overrides", () => {
+  const mail = {
+    id: "mail",
+    provider: "google",
+    type: "oauth2",
+    scopes: ["mail"],
+  } as const;
+  const calendar = { ...mail, id: "calendar", scopes: ["calendar"] };
+  const shared = { ...mail, id: "shared", scopes: ["mail", "calendar"] };
+  const field = {
+    credentials_provider: ["google"],
+    credentials_types: ["oauth2"],
+    credentials_scopes: ["mail", "calendar"],
+  };
+  const providers = {
+    google: { savedCredentials: [mail, calendar, shared] },
+  } as unknown as CredentialsProvidersContextType;
+
+  it("rejects swapped grants, even when their combined scopes cover the field", () => {
+    expect(
+      getBoundStepChoice(
+        field,
+        [
+          {
+            required: true,
+            credential: calendar,
+            credentials_scopes: ["mail"],
+          },
+          {
+            required: true,
+            credential: mail,
+            credentials_scopes: ["calendar"],
+          },
+        ],
+        providers,
+      ),
+    ).toBe("incomplete");
+  });
+
+  it("keeps aggregate restrictions on shared overrides and older bindings", () => {
+    expect(getStepCredentialChoice(field, [mail], providers)).toBeUndefined();
+    expect(getStepCredentialChoice(field, [shared], providers)).toEqual(shared);
+    expect(
+      getBoundStepChoice(
+        field,
+        [
+          { required: true, credential: mail },
+          { required: true, credential: calendar },
+        ],
+        providers,
+      ),
+    ).toBe("incomplete");
+  });
+
+  it("allows an explicit empty scope list without weakening other steps", () => {
+    const limited = { ...field, credentials_scopes: ["calendar"] };
+    expect(
+      getBoundStepChoice(
+        limited,
+        [
+          { required: true, credential: mail, credentials_scopes: [] },
+          {
+            required: true,
+            credential: calendar,
+            credentials_scopes: ["calendar"],
+          },
+        ],
+        providers,
+      ),
+    ).toBe("per-step");
+  });
+
+  it("rejects a platform key on the refusing step even when another step accepts it", () => {
+    const platform = {
+      id: "system",
+      provider: "exa",
+      type: "api_key",
+      is_system: true,
+    } as const;
+    const own = { ...platform, id: "own", is_system: false };
+    const exa = {
+      exa: { savedCredentials: [platform, own] },
+    } as unknown as CredentialsProvidersContextType;
+    const restricted = {
+      credentials_provider: ["exa"],
+      refuses_platform_credentials: true,
+    };
+    expect(
+      getBoundStepChoice(
+        restricted,
+        [
+          {
+            required: true,
+            credential: own,
+            refuses_platform_credentials: false,
+          },
+          {
+            required: true,
+            credential: platform,
+            refuses_platform_credentials: true,
+          },
+        ],
+        exa,
+      ),
+    ).toBe("incomplete");
+    expect(
+      getStepCredentialChoice(restricted, [platform], exa),
+    ).toBeUndefined();
+  });
+});
 
 function providersWithHost(host: string) {
   return {

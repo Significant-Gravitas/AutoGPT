@@ -398,6 +398,7 @@ async def execute_preset(
     credential_inputs: dict[str, CredentialsMetaInput] = Body(
         ..., embed=True, default_factory=dict
     ),
+    step_credential_fields: Annotated[list[str] | None, Body(embed=True)] = None,
 ) -> GraphExecutionMeta:
     """
     Execute a preset given graph parameters, returning the execution ID on success.
@@ -407,6 +408,7 @@ async def execute_preset(
         user_id: ID of the authenticated user.
         inputs: Optionally, inputs to override the preset for execution.
         credential_inputs: Optionally, credentials to override the preset for execution.
+        step_credential_fields: Fields expected to use the workflow's per-step keys.
 
     Returns:
         GraphExecutionMeta: Object representing the created execution.
@@ -432,10 +434,6 @@ async def execute_preset(
         )
     refuse_direct_run(preset)
 
-    # Merge input overrides with preset inputs
-    merged_node_input = preset.inputs | inputs
-    merged_credential_inputs = preset.credentials | credential_inputs
-
     # Resource-follows-parent: the execution attributes (visibility + org
     # credit spend) to the preset's own org/team — set from its parent
     # graph at creation — not the caller's active header org. Untagged
@@ -453,6 +451,22 @@ async def execute_preset(
         autogpt_auth_lib.OrgAction.EXECUTE_RESOURCES,
         autogpt_auth_lib.TeamAction.EXECUTE_AGENTS,
     )
+
+    # Check the authorized snapshot that supplies the run's inputs. Another
+    # tab may have added an override for the step keys shown in the form.
+    if step_credential_fields and not preset.credentials.keys().isdisjoint(
+        step_credential_fields
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "preset_credentials_changed",
+                "message": "Template credentials changed. Reload the template before starting.",
+            },
+        )
+
+    merged_node_input = preset.inputs | inputs
+    merged_credential_inputs = preset.credentials | credential_inputs
 
     try:
         return await add_graph_execution(

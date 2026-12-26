@@ -27,6 +27,7 @@ interface Props {
   onStartTask?: () => void;
   isSaving?: boolean;
   isStarting?: boolean;
+  canStart: boolean;
   onSwitchToRunsTab?: () => void;
 }
 
@@ -38,6 +39,7 @@ export function SelectedTemplateActions({
   onStartTask,
   isSaving,
   isStarting,
+  canStart,
   onSwitchToRunsTab,
 }: Props) {
   const { toast } = useToast();
@@ -89,7 +91,9 @@ export function SelectedTemplateActions({
           size="icon"
           aria-label="Save changes"
           onClick={onSaveChanges}
-          disabled={isSaving || isStarting || deleteMutation.isPending}
+          disabled={
+            !onSaveChanges || isSaving || isStarting || deleteMutation.isPending
+          }
         >
           {isSaving ? (
             <LoadingSpinner size="small" />
@@ -103,7 +107,9 @@ export function SelectedTemplateActions({
             size="icon"
             aria-label="Start task from template"
             onClick={onStartTask}
-            disabled={isSaving || isStarting || deleteMutation.isPending}
+            disabled={
+              !canStart || isSaving || isStarting || deleteMutation.isPending
+            }
           >
             {isStarting ? (
               <>

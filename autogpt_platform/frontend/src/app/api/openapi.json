@@ -26906,6 +26906,13 @@
             },
             "type": "object",
             "title": "Credential Inputs"
+          },
+          "step_credential_fields": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Step Credential Fields"
           }
         },
         "type": "object",

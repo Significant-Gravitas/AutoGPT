@@ -8,6 +8,11 @@ import { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutio
 import { useGraphStore } from "@/app/(platform)/build/stores/graphStore";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useState } from "react";
+import {
+  isSaveCancelled,
+  showsSavedGraph,
+  waitForLoadedGraph,
+} from "@/app/(platform)/build/helpers/waitForLoadedGraph";
 import { useSaveGraph } from "@/app/(platform)/build/hooks/useSaveGraph";
 import { getLoadedGraph } from "@/app/(platform)/build/helpers/waitForLoadedGraph";
 import { useNodeStore } from "@/app/(platform)/build/stores/nodeStore";
@@ -31,6 +36,7 @@ export const useRunGraph = ({
   const setIsGraphRunning = useGraphStore(
     useShallow((state) => state.setIsGraphRunning),
   );
+  const [waitingForGraph, setWaitingForGraph] = useState(false);
   const [openRunInputDialog, setOpenRunInputDialog] = useState(false);
   const [runTarget, setRunTarget] = useState<{
     graphID: string;
@@ -169,6 +175,30 @@ export const useRunGraph = ({
     if (!savedGraph) return;
 
     if (!dryRun && (hasInputs() || hasCredentials())) {
+      // Sub-workflow keys come from the loaded graph. The URL update
+      // after saving can still be loading those steps when Run is clicked.
+      if (
+        savedGraph.id &&
+        savedGraph.version != null &&
+        !showsSavedGraph(savedGraph)
+      ) {
+        setWaitingForGraph(true);
+        try {
+          await waitForLoadedGraph(savedGraph.id, savedGraph.version);
+        } catch (error) {
+          if (!isSaveCancelled(error)) {
+            toast({
+              title: "Could not load the saved workflow",
+              description:
+                error instanceof Error ? error.message : "Try again.",
+              variant: "destructive",
+            });
+          }
+          return;
+        } finally {
+          setWaitingForGraph(false);
+        }
+      }
       // Hand the freshly-saved version to the dialog so it runs THIS version,
       // not the stale one still in the URL (setQueryStates updates it async).
       setRunTarget({
@@ -208,7 +238,7 @@ export const useRunGraph = ({
   return {
     handleRunGraph,
     handleStopGraph,
-    isSaving,
+    isSaving: isSaving || waitingForGraph,
     isExecutingGraph,
     isTerminatingGraph,
     openRunInputDialog,

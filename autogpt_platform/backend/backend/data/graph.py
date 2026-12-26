@@ -368,9 +368,9 @@ class _SharedSubGraphMemo(BaseModel):
     """What the graphs that share one sub-graph model derive from its nodes."""
 
     # The sub-graph's entries of `aggregate_credentials_inputs`'s
-    # `node_credential_data` and `node_required_map`.
+    # `node_credential_data` and `required_slots`.
     credentials_inputs: (
-        tuple[list[tuple[CredentialsFieldInfo, tuple[str, str]]], dict[str, bool]]
+        tuple[list[tuple[CredentialsFieldInfo, tuple[str, str]]], set[tuple[str, str]]]
         | None
     ) = None
     # What the walk raised, re-raised for the next graph sharing this sub-graph,
@@ -513,37 +513,32 @@ class BaseGraph(GraphBaseMeta):
 
     def _own_credentials_inputs(
         self,
-    ) -> tuple[list[tuple[CredentialsFieldInfo, tuple[str, str]]], dict[str, bool]]:
+    ) -> tuple[
+        list[tuple[CredentialsFieldInfo, tuple[str, str]]], set[tuple[str, str]]
+    ]:
         """This graph's own nodes' credentials fields, and which of them are
         required. `aggregate_credentials_inputs` walks this once per graph and
         remembers the result, or the error, on a shared sub-graph's memo."""
         credential_data: list[tuple[CredentialsFieldInfo, tuple[str, str]]] = []
-        required_map: dict[str, bool] = {}
+        required_slots: set[tuple[str, str]] = set()
 
         linked_inputs = {
             (link.sink_id, sanitize_pin_name(link.sink_name)) for link in self.links
         }
 
         for node in self.nodes:
-            # Conditional credential fields can have a schema default while
-            # still requiring credentials for the currently selected route.
             block_required = node.block.input_schema.get_required_fields()
-            required_map[node.id] = False
-            # An MCP Tool step's credential is its server's, which often needs
-            # none. The step runs without one and says when its server wants
-            # one, so a run never has to name one.
-            credentials_optional = (
-                node.credentials_optional or node.block.block_type == BlockType.MCP_TOOL
-            )
 
             for (
                 field_name,
                 field_info,
             ) in node.block.input_schema.get_credentials_fields_info().items():
+                if _slot_requires_credentials(
+                    node, field_name, field_info, linked_inputs
+                ):
+                    required_slots.add((node.id, field_name))
                 discriminator = field_info.discriminator
                 if not discriminator:
-                    if not credentials_optional and field_name in block_required:
-                        required_map[node.id] = True
                     credential_data.append((field_info, (node.id, field_name)))
                     continue
 
@@ -579,32 +574,6 @@ class BaseGraph(GraphBaseMeta):
                         node.block.input_schema, field_info
                     )
 
-                required_discriminator_value = discriminator_value
-                if required_discriminator_value is None and not discriminator_is_linked:
-                    required_discriminator_value = (
-                        node.block.input_schema.get_field_schema(discriminator).get(
-                            "default"
-                        )
-                    )
-                if not credentials_optional and (
-                    field_name in block_required
-                    or (
-                        discriminator_is_linked
-                        and bool(field_info.credential_free_discriminator_values)
-                        and any(
-                            field_info.requires_credentials(value)
-                            for value in field_info.discriminator_mapping or {}
-                        )
-                    )
-                    or (
-                        required_discriminator_value is not None
-                        and field_info.requires_credentials(
-                            required_discriminator_value
-                        )
-                    )
-                ):
-                    required_map[node.id] = True
-
                 if discriminator_value is None:
                     credential_data.append((field_info, (node.id, field_name)))
                     continue
@@ -631,7 +600,7 @@ class BaseGraph(GraphBaseMeta):
 
                 credential_data.append((discriminated_info, (node.id, field_name)))
 
-        return credential_data, required_map
+        return credential_data, required_slots
 
 
 class GraphTriggerInfo(BaseModel):
@@ -741,6 +710,71 @@ def _mappable_discriminator_default(
     return default if default in mapping else None
 
 
+def _slot_requires_credentials(
+    node: Node,
+    field_name: str,
+    field: CredentialsFieldInfo,
+    linked_inputs: set[tuple[str, str]],
+) -> bool:
+    """Use the same requirement for an aggregate field and each of its bindings."""
+    # MCP tools ask for credentials only when their server needs them.
+    if node.credentials_optional or node.block.block_type == BlockType.MCP_TOOL:
+        return False
+    schema = node.block.input_schema
+    if field_name in schema.get_required_fields():
+        return True
+    discriminator = field.discriminator
+    if not discriminator:
+        return False
+    # A link can take a route requiring a key even with a null default.
+    if (node.id, sanitize_pin_name(discriminator)) in linked_inputs:
+        return bool(field.credential_free_discriminator_values) and any(
+            field.requires_credentials(option)
+            for option in field.discriminator_mapping or {}
+        )
+    value = node.input_default.get(discriminator)
+    if value is None and field.discriminator_type_mapping:
+        value = _mappable_discriminator_default(schema, field)
+    if value is None:
+        value = schema.get_field_schema(discriminator).get("default")
+    return value is not None and field.requires_credentials(value)
+
+
+def _credential_bindings(
+    nodes: Mapping[str, Node],
+    node_field_pairs: Iterable[tuple[str, str]],
+    linked_inputs: set[tuple[str, str]],
+    aggregate: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Keep the exact input slots, including empty ones, without exposing keys."""
+    bindings = []
+    for node_id, field_name in sorted(node_field_pairs):
+        node = nodes.get(node_id)
+        binding: dict[str, Any] = {
+            "node_id": node_id,
+            "field_name": field_name,
+            "required": True,
+        }
+        if node is not None:
+            field = node.block.input_schema.get_credentials_fields_info().get(
+                field_name
+            )
+            if field:
+                binding["required"] = _slot_requires_credentials(
+                    node, field_name, field, linked_inputs
+                )
+                # A shared override must satisfy every step. Saved keys only
+                # need their own step's requirements, including an empty set.
+                if aggregate.get("credentials_scopes"):
+                    binding["credentials_scopes"] = sorted(field.required_scopes or ())
+            if aggregate.get("refuses_platform_credentials"):
+                binding["refuses_platform_credentials"] = (
+                    node.block.refuses_platform_credentials_for(node.input_default)
+                )
+        bindings.append(binding)
+    return bindings
+
+
 def _refuses_platform_credentials(
     nodes: Mapping[str, Node], node_field_pairs: Iterable[tuple[str, str]]
 ) -> bool:
@@ -803,6 +837,11 @@ class GraphModel(Graph, GraphMeta):
         required_fields = []
         nodes_by_id = {
             node.id: node for graph in (self, *self.sub_graphs) for node in graph.nodes
+        }
+        linked_inputs = {
+            (link.sink_id, sanitize_pin_name(link.sink_name))
+            for graph in (self, *self.sub_graphs)
+            for link in graph.links
         }
 
         for agg_field_key, (
@@ -868,6 +907,14 @@ class GraphModel(Graph, GraphMeta):
             )
             if _refuses_platform_credentials(nodes_by_id, node_field_pairs):
                 field_schema["refuses_platform_credentials"] = True
+            if (
+                is_required
+                and not isinstance(self, GraphModelWithoutNodes)
+                and (len(providers) > 1 or len(node_field_pairs) > 1)
+            ):
+                field_schema["credential_bindings"] = _credential_bindings(
+                    nodes_by_id, node_field_pairs, linked_inputs, field_schema
+                )
 
             # Ensure field schema is well-formed
             CredentialsMetaInput.validate_credentials_field_schema(
@@ -930,47 +977,45 @@ class GraphModel(Graph, GraphMeta):
                     (now includes discriminator_values from matching nodes)
                 set[(node_id, field_name)]: Node credentials fields that are
                     compatible with this aggregated field spec
-                bool: True if the field is required (any node has credentials_optional=False)
+                bool: True if at least one receiving input requires a credential.
             )]
         """
         # First collect all credential field data with input defaults
         # Track (field_info, (node_id, field_name), is_required) for each credential field
         node_credential_data: list[tuple[CredentialsFieldInfo, tuple[str, str]]] = []
-        node_required_map: dict[str, bool] = {}  # node_id -> is_required
+        required_slots: set[tuple[str, str]] = set()
 
         for graph in [self] + self.sub_graphs:
             memo = graph._shared_memo
             if memo is not None and memo.credentials_inputs is not None:
-                credential_data, required_map = memo.credentials_inputs
+                credential_data, graph_required_slots = memo.credentials_inputs
             else:
                 # A graph sharing this sub-graph is told what the walk raised;
                 # the traceback is cleared because each raise appends a frame.
                 if memo is not None and memo.credentials_inputs_error is not None:
                     raise memo.credentials_inputs_error.with_traceback(None)
                 try:
-                    credential_data, required_map = graph._own_credentials_inputs()
+                    credential_data, graph_required_slots = (
+                        graph._own_credentials_inputs()
+                    )
                 except Exception as error:
                     if memo is not None:
                         memo.credentials_inputs_error = error
                     raise
                 if memo is not None:
-                    memo.credentials_inputs = (credential_data, required_map)
+                    memo.credentials_inputs = (credential_data, graph_required_slots)
             node_credential_data.extend(credential_data)
-            node_required_map.update(required_map)
+            required_slots.update(graph_required_slots)
 
         # Combine credential field info (this will merge discriminator_values automatically)
         combined = CredentialsFieldInfo.combine(*node_credential_data)
 
-        # Add is_required flag to each aggregated field
-        # A field is required if ANY node using it has credentials_optional=False
+        # A required input must not make another field on the same node required.
         return {
             key: (
                 field_info,
                 node_field_pairs,
-                any(
-                    node_required_map.get(node_id, True)
-                    for node_id, _ in node_field_pairs
-                ),
+                not required_slots.isdisjoint(node_field_pairs),
             )
             for key, (field_info, node_field_pairs) in combined.items()
         }

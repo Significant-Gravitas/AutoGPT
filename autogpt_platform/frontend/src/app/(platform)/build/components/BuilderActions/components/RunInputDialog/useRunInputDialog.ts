@@ -17,11 +17,13 @@ import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers
 import { useRunCredentials } from "./useRunCredentials";
 
 export const useRunInputDialog = ({
+  isOpen = true,
   setIsOpen,
   graphID,
   graphVersion,
   purpose = "run",
 }: {
+  isOpen?: boolean;
   setIsOpen: (isOpen: boolean) => void;
   graphID?: string;
   graphVersion?: number | null;
@@ -38,12 +40,14 @@ export const useRunInputDialog = ({
   // key, which needs none.
   const {
     nodeCredentials,
+    stepKeyStates,
+    restoreStepKeys,
     credentialValues,
     clearedFields,
     handleCredentialFieldChange,
     handleAutoSelectCredential,
     replaceCredentialValues,
-  } = useRunCredentials({ startsOnStepKeys: purpose === "run" });
+  } = useRunCredentials({ startsOnStepKeys: isOpen && purpose === "run" });
 
   const [openCronSchedulerDialog, setOpenCronSchedulerDialog] = useState(false);
   const [inputValues, setInputValues] = useState<Record<string, any>>({});
@@ -154,7 +158,19 @@ export const useRunInputDialog = ({
     return new Set<string>(credentialsSchema?.required || []);
   }, [credentialsSchema]);
 
+  const canRun = credentialFields.every(([key, field]) => {
+    if (!requiredCredentials.has(key) || stepKeyStates.get(key) === "per-step")
+      return true;
+    const selected = credentialValues[key];
+    return (
+      !!selected?.id &&
+      (!field.credentials_provider?.length ||
+        field.credentials_provider.includes(selected.provider))
+    );
+  });
+
   const handleManualRun = async () => {
+    if (!canRun) return;
     // Filter out incomplete credentials (those without a valid id)
     // RJSF auto-populates const values (provider, type) but not id field
     const validCredentials = Object.fromEntries(
@@ -193,9 +209,12 @@ export const useRunInputDialog = ({
     credentialFields,
     requiredCredentials,
     nodeCredentials,
+    stepKeyStates,
+    restoreStepKeys,
     clearedFields,
     inputValues,
     credentialValues,
+    canRun,
     isExecutingGraph,
     handleInputChange,
     handleCredentialChange,

@@ -8,8 +8,11 @@ import { FormRenderer } from "@/components/renderers/InputRenderer/FormRenderer"
 import { useRunInputDialog } from "./useRunInputDialog";
 import { CronSchedulerDialog } from "../CronSchedulerDialog/CronSchedulerDialog";
 import { useTutorialStore } from "@/app/(platform)/build/stores/tutorialStore";
-import { useEffect } from "react";
-import { CredentialsGroupedView } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/CredentialsGroupedView";
+import { useEffect, useState } from "react";
+import {
+  CredentialsGroupedView,
+  type ProviderChoices,
+} from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/CredentialsGroupedView";
 import { Clock01Icon, PlayIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
@@ -31,12 +34,17 @@ export const RunInputDialog = ({
   const hasCredentials = useGraphStore((state) => state.hasCredentials);
   const inputSchema = useGraphStore((state) => state.inputSchema);
   const tenantScope = useBuilderTenantScope();
+  // Keep a pending provider with the run form when the dialog content unmounts.
+  const providerState = useState<ProviderChoices>({});
 
   const {
     credentialFields,
     requiredCredentials,
     nodeCredentials,
+    stepKeyStates,
+    restoreStepKeys,
     clearedFields,
+    canRun,
     handleManualRun,
     handleInputChange,
     openCronSchedulerDialog,
@@ -46,7 +54,7 @@ export const RunInputDialog = ({
     handleCredentialFieldChange,
     handleAutoSelectCredential,
     isExecutingGraph,
-  } = useRunInputDialog({ setIsOpen, graphID, graphVersion, purpose });
+  } = useRunInputDialog({ isOpen, setIsOpen, graphID, graphVersion, purpose });
 
   // Tutorial integration - track input values for the tutorial
   const setTutorialInputValues = useTutorialStore(
@@ -87,6 +95,7 @@ export const RunInputDialog = ({
                   </div>
                   <div className="px-2" data-id="run-input-credentials-form">
                     <CredentialsGroupedView
+                      providerState={providerState}
                       credentialFields={credentialFields}
                       requiredCredentials={requiredCredentials}
                       inputCredentials={credentialValues}
@@ -94,6 +103,8 @@ export const RunInputDialog = ({
                       onCredentialChange={handleCredentialFieldChange}
                       onAutoSelect={handleAutoSelectCredential}
                       nodeCredentials={nodeCredentials}
+                      stepKeyStates={stepKeyStates}
+                      restoreStepKeys={restoreStepKeys}
                       clearedFields={clearedFields}
                     />
                   </div>
@@ -134,6 +145,7 @@ export const RunInputDialog = ({
                   size="large"
                   className="group h-fit min-w-0 px-10"
                   onClick={handleManualRun}
+                  disabled={!canRun}
                   loading={isExecutingGraph}
                   data-id="run-input-manual-run-button"
                 >
