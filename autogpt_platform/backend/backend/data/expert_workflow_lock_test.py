@@ -80,27 +80,70 @@ async def test_a_resume_waits_for_the_lease(monkeypatch: pytest.MonkeyPatch):
     held.release.assert_awaited_once()
 
 
-@pytest.mark.parametrize("require_unpaused", [True, False])
-def test_only_a_resume_requires_unpaused_schedules(
-    monkeypatch: pytest.MonkeyPatch, require_unpaused: bool
-):
+@pytest.fixture
+def platform(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     connection = MagicMock()
     connection.execute.return_value.scalars.return_value = ["workflow-1"]
     engine = MagicMock()
     engine.begin.return_value.__enter__.return_value = connection
-    monkeypatch.setattr(
-        expert_workflow_lock, "create_engine", MagicMock(return_value=engine)
-    )
+    monkeypatch.setattr(expert_workflow_lock, "_engine", MagicMock(return_value=engine))
+    return connection
 
-    with expert_workflow_lock.active_installation(
+
+def _check(require_unpaused: bool = True, held: bool = True):
+    return expert_workflow_lock.active_installation(
         "postgresql://db",
         "platform",
         "user",
         "expert",
         {"workflow-1"},
         require_unpaused=require_unpaused,
-    ):
+        held=lambda: held,
+    )
+
+
+@pytest.mark.parametrize("require_unpaused", [True, False])
+def test_only_a_resume_requires_unpaused_schedules(
+    platform: MagicMock, require_unpaused: bool
+):
+    with _check(require_unpaused):
         pass
 
-    [statement], _ = connection.execute.call_args
+    [statement], _ = platform.execute.call_args
     assert ('"schedulesPausedAt" IS NULL' in str(statement)) is require_unpaused
+
+
+def test_a_write_whose_lease_expired_does_not_go_ahead(platform: MagicMock):
+    """Removal may already hold the lease and be about to list schedules."""
+    with pytest.raises(ConflictError):
+        with _check(held=False):
+            pytest.fail("the job write must not run")
+
+
+def test_checks_share_one_engine(monkeypatch: pytest.MonkeyPatch):
+    create = MagicMock()
+    monkeypatch.setattr(expert_workflow_lock, "create_engine", create)
+    expert_workflow_lock._engine.cache_clear()
+    try:
+        first = expert_workflow_lock._engine("postgresql://db/one")
+        assert expert_workflow_lock._engine("postgresql://db/one") is first
+        create.assert_called_once()
+    finally:
+        expert_workflow_lock._engine.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "stored, held", [("me", True), (b"me", True), ("removal", False), (None, False)]
+)
+def test_lease_held_reads_the_current_owner(
+    monkeypatch: pytest.MonkeyPatch, stored: str | bytes | None, held: bool
+):
+    redis = MagicMock()
+    redis.get.return_value = stored
+    monkeypatch.setattr(
+        expert_workflow_lock, "get_redis", MagicMock(return_value=redis)
+    )
+    lock = MagicMock(key="expert:workflow-triggers:user:expert", owner_id="me")
+
+    assert expert_workflow_lock.lease_held(lock) is held
+    redis.get.assert_called_once_with(lock.key)

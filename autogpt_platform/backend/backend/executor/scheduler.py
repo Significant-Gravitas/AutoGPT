@@ -139,6 +139,7 @@ from backend.data.entitlement import org_plan_has_ended
 from backend.data.execution import ExecutionTrigger, GraphExecutionWithNodes
 from backend.data.expert_workflow_lock import (
     active_installation,
+    lease_held,
     workflow_creation_lock,
     workflow_trigger_lock,
 )
@@ -3364,6 +3365,10 @@ def _as_json(args: dict[str, Any]) -> str:
     return json.dumps(args, sort_keys=True)
 
 
+# Patched by tests instead of ``asyncio.to_thread`` itself, which is shared.
+_to_thread = asyncio.to_thread
+
+
 async def _installed_workflows(user_id: str, expert_id: str, graph_id: str) -> set[str]:
     expert = await experts_db().get_expert(user_id, expert_id)
     if expert is None:
@@ -4416,12 +4421,13 @@ class Scheduler(AppService):
                 workflow_creation_lock(user_id, expert_id)
                 if expert_id
                 else nullcontext()
-            ):
+            ) as lease:
                 if expert_id and installations != run_async(
                     _installed_workflows(user_id, expert_id, graph_id)
                 ):
                     raise ConflictError("Installed workflows changed. Please retry.")
-                if expert_id and installations:
+                if lease is not None and installations:
+                    owned = lease
                     schema, url = _extract_schema_from_url(os.environ["DIRECT_URL"])
                     guard = active_installation(
                         url,
@@ -4430,6 +4436,7 @@ class Scheduler(AppService):
                         expert_id,
                         installations,
                         require_unpaused=False,
+                        held=lambda: lease_held(owned),
                     )
                 else:
                     guard = nullcontext()
@@ -5013,6 +5020,7 @@ class Scheduler(AppService):
                     expert_id,
                     installations,
                     require_unpaused=True,
+                    held=lambda: lease_held(lock),
                 ):
                     return self._resume_schedule(
                         expected_graph.id, user_id, expected_graph=expected_graph
@@ -5020,7 +5028,7 @@ class Scheduler(AppService):
 
             # Cancelling the RPC cannot interrupt an active worker. Keep the
             # lease and heartbeat until the job write has actually finished.
-            write = asyncio.create_task(asyncio.to_thread(resume_if_active))
+            write = asyncio.create_task(_to_thread(resume_if_active))
             cancelled = False
             while not write.done():
                 try:

@@ -2,12 +2,13 @@
 
 import asyncio
 import contextlib
+import functools
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from uuid import uuid4
 
 from sqlalchemy import column, create_engine, select, table
-from sqlalchemy.pool import NullPool
+from sqlalchemy.engine import Engine
 
 from backend.data.redis_client import get_redis, get_redis_async
 from backend.executor.cluster_lock import AsyncClusterLock, ClusterLock
@@ -60,10 +61,23 @@ async def _acquire_async(lock: AsyncClusterLock, wait: float | None) -> bool:
     return False  # pragma: no cover - the backoff never ends
 
 
+def lease_held(lock: ClusterLock | AsyncClusterLock) -> bool:
+    """Whether *lock* still holds its lease, read without the event loop.
+
+    A writer checks this after taking the installation's shared row lock.
+    Removal only gets the lease once the writer's has expired, and it waits
+    for the row lock before listing schedules, so a writer that passes this
+    check is always seen by the sweep."""
+    value = get_redis().get(lock.key)
+    if isinstance(value, bytes):
+        value = value.decode("utf-8")
+    return value == lock.owner_id
+
+
 @contextlib.contextmanager
 def workflow_creation_lock(
     user_id: str, expert_id: str, wait: float | None = None
-) -> Iterator[None]:
+) -> Iterator[ClusterLock]:
     """Keep a new job from appearing after removal has listed its triggers.
 
     Waits, with backoff, for a create, resume or removal holding the lease."""
@@ -76,7 +90,7 @@ def workflow_creation_lock(
     if not _acquire(lock, wait):
         raise ConflictError("Expert schedules are changing. Please retry.")
     try:
-        yield
+        yield lock
     finally:
         lock.release()
 
@@ -87,9 +101,9 @@ async def workflow_trigger_lock(
 ) -> AsyncIterator[AsyncClusterLock]:
     # An expert can have two installations of one graph. Removal sweeps
     # both, so locking one installation ID would not cover every restart.
-    # Removal holds this lease through its unlink transaction, whose
-    # scheduler sweep can outlast the lease timeout, so a heartbeat renews it
-    # until the holder is done.
+    # Removal holds this lease from its schedule sweep through the unlink
+    # transaction, which can outlast the lease timeout, so a heartbeat renews
+    # it until the holder is done. Re-hire holds it while restoring triggers.
     lock = AsyncClusterLock(
         redis=await get_redis_async(),
         key=_trigger_key(user_id, expert_id),
@@ -126,6 +140,7 @@ def active_installation(
     workflow_ids: set[str],
     *,
     require_unpaused: bool,
+    held: Callable[[], bool],
 ) -> Iterator[None]:
     """Keep the installation (and, with *require_unpaused*, the pause) checks
     valid through the local job write.
@@ -134,9 +149,14 @@ def active_installation(
     not: a job created while they are paused is saved, and the run-time check
     skips its runs until the pause is lifted.
 
-    Use an independent platform connection. The jobstore can be a throwaway
-    SQLite database and its pool must remain available for the actual resume.
-    Pausing and archiving the expert do not require a Redis lease.
+    *held* says whether the caller still holds the expert's lease. It is
+    checked under the shared row lock, which removal waits for before it
+    lists schedules, so a write that goes ahead here is one the sweep sees.
+
+    Use the platform database, not the jobstore's pool: the jobstore can be a
+    throwaway SQLite database and its pool must remain available for the
+    actual write. Pausing and archiving the expert do not require a Redis
+    lease.
     """
     expert = table(
         "Expert",
@@ -168,13 +188,24 @@ def active_installation(
         .order_by(workflow.c.id)
         .with_for_update(read=True)
     )
-    engine = create_engine(
-        url,
-        poolclass=NullPool,
-        connect_args={"connect_timeout": 5, "options": "-c lock_timeout=5000"},
-    )
-    with engine.begin() as connection:
+    with _engine(url).begin() as connection:
         result = connection.execute(statement)
         if set(result.scalars()) != workflow_ids:
             raise ConflictError("This workflow is no longer active on the expert.")
+        if not held():
+            raise ConflictError("Expert schedules are changing. Please retry.")
         yield
+
+
+@functools.cache
+def _engine(url: str) -> Engine:
+    """One small pool per database for the scheduler's installation checks.
+
+    Each check holds a connection only for one job write."""
+    return create_engine(
+        url,
+        pool_size=2,
+        max_overflow=3,
+        pool_pre_ping=True,
+        connect_args={"connect_timeout": 5, "options": "-c lock_timeout=5000"},
+    )

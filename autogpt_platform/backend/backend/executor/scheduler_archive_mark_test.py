@@ -43,6 +43,7 @@ from backend.util.exceptions import ConflictError, NotFoundError
         "reinstalled",
         "paused",
         "expired",
+        "lease_lost_at_write",
         "paused_at_write",
         "sibling_removed_during_write",
         "cancelled",
@@ -58,7 +59,7 @@ async def test_delayed_resume_checks_the_current_installation(
         selected = stored(scheduler)
         # The platform rows are separate from this real SQLite jobstore.
         monkeypatch.setenv("DIRECT_URL", "postgresql://db/platform?schema=tenant")
-        engine = mocker.patch("backend.data.expert_workflow_lock.create_engine")
+        engine = mocker.patch("backend.data.expert_workflow_lock._engine")
         connection = engine.return_value.begin.return_value.__enter__.return_value
         connection.execute.return_value.scalars.return_value = (
             [] if state == "paused_at_write" else ["install"]
@@ -69,6 +70,10 @@ async def test_delayed_resume_checks_the_current_installation(
         )
         mocker.patch(
             "backend.executor.scheduler.workflow_trigger_lock", return_value=guard
+        )
+        held = mocker.patch(
+            "backend.executor.scheduler.lease_held",
+            return_value=state != "lease_lost_at_write",
         )
         workflow = mocker.Mock(
             id="new" if state == "reinstalled" else "install",
@@ -94,7 +99,9 @@ async def test_delayed_resume_checks_the_current_installation(
                 await release.wait()
                 return write()
 
-            mocker.patch("backend.executor.scheduler.asyncio.to_thread", delayed)
+            # The module's own handle: asyncio.to_thread itself is shared by
+            # every test running on this loop.
+            mocker.patch("backend.executor.scheduler._to_thread", delayed)
             task = asyncio.create_task(
                 scheduler._resume_expert_schedule(USER, "install", selected)
             )
@@ -114,6 +121,7 @@ async def test_delayed_resume_checks_the_current_installation(
             assert stored(scheduler).next_run_time
             assert engine.call_args.args[0] == "postgresql://db/platform"
             assert "tenant." in str(connection.execute.call_args.args[0])
+            held.assert_called_once_with(guard.__aenter__.return_value)
         else:
             with pytest.raises(ConflictError):
                 await scheduler._resume_expert_schedule(USER, "install", selected)
@@ -399,7 +407,7 @@ def test_expert_cannot_add_a_job_while_removal_is_sweeping(
             [{"workflow"}, set() if removed == "validation" else {"workflow"}]
         )
         monkeypatch.setenv("DIRECT_URL", "postgresql://db/platform?schema=tenant")
-        engine = mocker.patch("backend.data.expert_workflow_lock.create_engine")
+        engine = mocker.patch("backend.data.expert_workflow_lock._engine")
         connection = engine.return_value.begin.return_value.__enter__.return_value
         connection.execute.return_value.scalars.return_value = []
 

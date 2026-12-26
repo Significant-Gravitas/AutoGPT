@@ -72,9 +72,27 @@ async def test_reattach_rehomes_presets_to_current_personal_tenancy(mocker) -> N
     resume_routines = mocker.patch.object(
         scheduling.routine_jobs, "resume_routines_after_revive", new=AsyncMock()
     )
+    held: list[bool] = []
+
+    @asynccontextmanager
+    async def lease(user_id, expert_id):
+        assert (user_id, expert_id) == ("owner", "expert-1")
+        held.append(True)
+        yield
+        held.append(False)
+
+    def update_many(**kwargs):
+        # Removal holds the same lease from its sweep to its unlink, so a
+        # trigger restored here cannot reappear after removal stopped it.
+        assert held == [True]
+        return 1
+
+    preset_client.update_many.side_effect = update_many
+    mocker.patch.object(scheduling, "workflow_trigger_lock", lease)
 
     await scheduling.reattach_expert_triggers("owner", "expert-1")
 
+    assert held == [True, False]
     resume_routines.assert_awaited_once_with("owner", "expert-1")
     resolve_tenancy.assert_awaited_once_with("owner", "expert-1")
     preset_client.update_many.assert_awaited_once_with(

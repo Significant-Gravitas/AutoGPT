@@ -131,6 +131,9 @@ from backend.copilot.tools.skills import (
     invalidate_skills_index_cache,
     skill_name_key,
 )
+from backend.data.db import (
+    execute_raw_with_schema,
+)
 from backend.data.db import prisma as db_client
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.expert_access import (
@@ -2847,13 +2850,29 @@ async def _install_marketplace_workflow(
     return _to_workflow_ref(row)
 
 
-# Scheduler time allowed for removing a workflow: the sweep of its remaining
-# schedules (one listing plus a pause per schedule), and two attempts to
-# delete its install-time schedule. Each RPC can wait up to 300 seconds.
+# Scheduler time allowed for pausing a workflow's schedules on removal: one
+# listing plus a pause per schedule, in sequence.
 _REMOVAL_SWEEP_BUDGET = timedelta(seconds=300)
-_REMOVAL_DELETE_BUDGET = timedelta(seconds=600)
-# Database work after the scheduler deadline: the webhook update and unlink.
-_REMOVAL_DB_MARGIN = timedelta(seconds=30)
+
+
+async def _lock_installation(
+    tx: prisma.Prisma, row: prisma.models.ExpertWorkflow
+) -> None:
+    """Row-lock the installation, unchanged since removal read it.
+
+    A create or resume writes its job while holding a shared lock on this
+    row, so this also waits for any such write already under way."""
+    current = await query_raw_with_schema(
+        'SELECT id FROM {schema_prefix}"ExpertWorkflow" '
+        'WHERE id = $1 AND "expertId" = $2 '
+        'AND "scheduleId" IS NOT DISTINCT FROM $3::text FOR UPDATE',
+        row.id,
+        row.expertId,
+        row.scheduleId,
+        client=tx,
+    )
+    if not current:
+        raise ConflictError("Workflow changed during removal. Please retry.")
 
 
 async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> list[str]:
@@ -2861,7 +2880,14 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
 
     Returns the names of the triggers that were paused or deactivated, so the
     caller can say what it stopped. The library agent itself is left alone — it
-    is still the user's, and another expert may share it."""
+    is still the user's, and another expert may share it.
+
+    No scheduler call runs inside a database transaction. Under the expert's
+    lease, the workflow's schedules are paused first, then a short transaction
+    deactivates its webhooks and unlinks it. If that does not commit, the
+    pauses are undone and the workflow stays installed and running. Only once
+    it has committed is the install-time schedule, already paused, deleted.
+    """
     expert = await prisma.models.Expert.prisma().find_first(
         where={
             "id": expert_id,
@@ -2881,79 +2907,73 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
         )
         if row is None:
             raise NotFoundError(f"Workflow #{workflow_id} not found on expert")
+        graph_id = row.LibraryAgent.agentGraphId if row.LibraryAgent else None
 
+        # A create or resume whose lease expired mid-write still holds the
+        # installation's shared lock. Wait for it, so its job is listed below.
+        async with transaction() as tx:
+            await _lock_installation(tx, row)
         if not await lock.refresh():
             raise ConflictError("Workflow removal lost its lock. Please retry.")
-        # Lock the installation before listing its schedules. A resume or
-        # create holds a shared lock through the job write, even if the Redis
-        # lease expires. It either precedes this sweep or sees the unlink.
-        # The scheduler work (the listing, one pause per matching schedule
-        # in sequence, then up to two deletion attempts for the install-time
-        # schedule) shares one deadline. The transaction outlives it by a
-        # margin for the database work, so the sweep stops with a retryable
-        # error instead of the transaction expiring mid-sweep. Either way the
-        # unlink rolls back and removal can be retried.
-        scheduler_budget = _REMOVAL_SWEEP_BUDGET + (
-            _REMOVAL_DELETE_BUDGET if row.scheduleId else timedelta()
-        )
-        timeout = scheduler_budget + _REMOVAL_DB_MARGIN
-        async with transaction(timeout=timeout) as tx:
-            deadline = asyncio.get_running_loop().time() + (
-                scheduler_budget.total_seconds()
-            )
-            current = await query_raw_with_schema(
-                'SELECT id FROM {schema_prefix}"ExpertWorkflow" '
-                'WHERE id = $1 AND "expertId" = $2 '
-                'AND "scheduleId" IS NOT DISTINCT FROM $3::text FOR UPDATE',
-                row.id,
-                expert_id,
-                row.scheduleId,
-                client=tx,
-            )
-            if not current or not await lock.refresh():
-                raise ConflictError("Workflow changed during removal. Please retry.")
-            stopped: list[str] = []
-            if row.LibraryAgent is not None:
-                try:
-                    async with asyncio.timeout_at(deadline):
-                        stopped = await scheduling.suspend_workflow_triggers(
-                            user_id,
-                            expert_id,
-                            row.LibraryAgent.agentGraphId,
-                            except_schedule_id=row.scheduleId,
-                            lock=lock,
-                        )
-                except TimeoutError as exc:
-                    raise ExpertScheduleCleanupError(
-                        "Some schedules may already be paused. "
-                        "Retry removal to stop all triggers."
-                    ) from exc
-            if not await lock.refresh():
-                raise ConflictError("Workflow removal lost its lock. Please retry.")
-            # Commit webhook changes and the unlink together. A failed
-            # scheduler operation must leave the webhooks available.
-            if row.LibraryAgent is not None:
-                disabled = await query_raw_with_schema(
-                    'UPDATE {schema_prefix}"AgentPreset" SET "isActive" = FALSE, "updatedAt" = NOW() '
-                    'WHERE "expertId" = $1 AND "userId" = $2 AND "agentGraphId" = $3 '
-                    'AND NOT "isDeleted" AND "isActive" RETURNING name',
-                    expert_id,
-                    user_id,
-                    row.LibraryAgent.agentGraphId,
-                    client=tx,
-                )
-                stopped[:0] = [preset["name"] for preset in disabled]
-            if row.scheduleId:
-                try:
-                    async with asyncio.timeout_at(deadline):
-                        await scheduling.delete_workflow_schedule(
-                            row.scheduleId, user_id, expert_id
-                        )
-                except TimeoutError as exc:
-                    raise ExpertScheduleCleanupError(
-                        f"Could not delete workflow schedule #{row.scheduleId}"
-                    ) from exc
-            await tx.expertworkflow.delete(where={"id": row.id})
+
+        paused: list[str] = []
+        try:
+            try:
+                async with asyncio.timeout(_REMOVAL_SWEEP_BUDGET.total_seconds()):
+                    stopped = await scheduling.suspend_workflow_triggers(
+                        user_id,
+                        expert_id,
+                        graph_id,
+                        lock=lock,
+                        paused=paused,
+                        install_schedule_id=row.scheduleId,
+                    )
+            except TimeoutError as exc:
+                raise ExpertScheduleCleanupError(
+                    "The workflow's schedules could not be paused. Retry removal."
+                ) from exc
+            async with transaction() as tx:
+                await _lock_installation(tx, row)
+                # Holding the lease all along means no create or resume has
+                # written a job since the sweep listed them.
+                if not await lock.refresh():
+                    raise ConflictError("Workflow removal lost its lock. Please retry.")
+                if graph_id is not None:
+                    disabled = await query_raw_with_schema(
+                        'UPDATE {schema_prefix}"AgentPreset" '
+                        'SET "isActive" = FALSE, "updatedAt" = NOW() '
+                        'WHERE "expertId" = $1 AND "userId" = $2 '
+                        'AND "agentGraphId" = $3 AND NOT "isDeleted" AND "isActive" '
+                        "RETURNING name",
+                        expert_id,
+                        user_id,
+                        graph_id,
+                        client=tx,
+                    )
+                    # A re-hire must not turn these back on for a removed
+                    # workflow.
+                    await execute_raw_with_schema(
+                        'UPDATE {schema_prefix}"AgentPreset" '
+                        'SET "deactivatedByExpertArchive" = FALSE, '
+                        '"updatedAt" = NOW() '
+                        'WHERE "expertId" = $1 AND "userId" = $2 '
+                        'AND "agentGraphId" = $3 AND "deactivatedByExpertArchive"',
+                        expert_id,
+                        user_id,
+                        graph_id,
+                        client=tx,
+                    )
+                    stopped[:0] = [preset["name"] for preset in disabled]
+                await tx.expertworkflow.delete(where={"id": row.id})
+        except Exception:
+            await scheduling.resume_paused_triggers(user_id, paused)
+            raise
+
+    # The installation is gone. Its install-time schedule is already paused,
+    # so if this delete fails it lingers paused, attributed to the expert,
+    # and is logged by id.
+    if row.scheduleId:
+        await scheduling.delete_workflow_schedule(row.scheduleId, user_id, expert_id)
     return stopped
 
 
