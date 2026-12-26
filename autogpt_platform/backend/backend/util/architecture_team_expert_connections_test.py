@@ -86,6 +86,8 @@ _PERSONS_ONLY = {
 _READS_ROWS = {
     # A team's and an organization's.
     "api/features/orgs/team_db.py",
+    # What a box was given, whoever has it now, only to remove it from answers.
+    "data/last_saved_tokens.py",
     "data/shared_credential_access.py",
     "data/shared_credentials.py",
     "data/team_expert_connections.py",
@@ -93,6 +95,8 @@ _READS_ROWS = {
     "cli/rotate_key.py",
     "data/org_migration.py",
     "data/user.py",
+    # Asks for none itself: it reads the ones the files here hand it.
+    "data/saved_credentials.py",
 }
 
 

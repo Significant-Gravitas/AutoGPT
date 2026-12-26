@@ -4,6 +4,7 @@ import contextvars
 import hashlib
 import hmac
 import logging
+from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from time import time
@@ -15,7 +16,7 @@ from fastapi import HTTPException
 from prisma import Prisma
 from prisma.enums import BriefingFrequency, CredentialOwnerType, SubscriptionTier
 from prisma.errors import RecordNotFoundError, UniqueViolationError
-from prisma.models import AuthAccount, AuthUser
+from prisma.models import AuthAccount, AuthUser, IntegrationCredential
 from prisma.models import User as PrismaUser
 from prisma.types import (
     IntegrationCredentialCreateInput,
@@ -36,7 +37,6 @@ from backend.data.cookie_consent import (
 from backend.data.db import prisma, query_raw_with_schema, transaction
 from backend.data.db_accessors import user_db
 from backend.data.model import (
-    CREDENTIALS_ADAPTER,
     Credentials,
     OAuth2Credentials,
     User,
@@ -52,8 +52,10 @@ from backend.data.org_migration import ensure_personal_org
 from backend.data.posthog_lifecycle_sync import schedule_posthog_lifecycle_sync
 from backend.data.product_mail_audience import product_mail_audience_where
 from backend.data.profile import ensure_profile
+from backend.data.saved_credentials import read_saved_credentials, saved_tokens
 from backend.data.subscription_trial import get_subscription_trial
 from backend.data.tenancy import has_live_resource_access
+from backend.integrations.providers import MANAGED_PROVIDERS, canonical_provider
 from backend.notifications.audience_enrichment import points_at_excluded_country
 from backend.notifications.posthog_audience import set_account_properties
 from backend.notifications.queue import queue_audience_change
@@ -61,6 +63,7 @@ from backend.notifications.subscriber_fields import audience_event
 from backend.util.cache import cached
 from backend.util.encryption import JSONCryptor
 from backend.util.exceptions import (
+    ConflictError,
     DatabaseError,
     NotFoundError,
     UnreadableIntegrationsError,
@@ -668,21 +671,23 @@ async def get_user_credentials(
         },
         order={"createdAt": "asc"},
     )
+    return [credentials for _, credentials in _readable(rows)]
+
+
+def _readable(
+    rows: list[IntegrationCredential],
+) -> Iterator[tuple[IntegrationCredential, Credentials]]:
+    """Those of *rows* that can be read; the others are logged."""
     cryptor = JSONCryptor()
-    credentials: list[Credentials] = []
     for row in rows:
-        try:
-            credentials.append(
-                CREDENTIALS_ADAPTER.validate_python(
-                    cryptor.decrypt(row.encryptedPayload)
-                )
-            )
-        except Exception:
+        saved, why_not = read_saved_credentials(row, cryptor)
+        if saved is None:
             logger.error(
-                f"Corrupt credential row {row.id} for user {user_id}; skipping",
-                exc_info=True,
+                f"Corrupt credential row {row.id} for user {row.ownerId}; "
+                f"skipping: {why_not}"
             )
-    return credentials
+        else:
+            yield row, saved
 
 
 async def get_near_expiry_oauth_credentials(
@@ -697,20 +702,9 @@ async def get_near_expiry_oauth_credentials(
         where={"ownerType": "USER", "status": "active", "credentialType": "oauth2"}
     )
     now = int(time())
-    cryptor = JSONCryptor()
     candidates: list[tuple[str, str, OAuth2Credentials]] = []
 
-    for row in rows:
-        try:
-            credential = CREDENTIALS_ADAPTER.validate_python(
-                cryptor.decrypt(row.encryptedPayload)
-            )
-        except Exception:
-            logger.error(
-                f"Corrupt credential row {row.id} for user {row.ownerId}; skipping"
-            )
-            continue
-
+    for row, credential in _readable(rows):
         if credential.type != "oauth2":
             continue
         if (
@@ -731,10 +725,35 @@ async def get_near_expiry_oauth_credentials(
     return candidates
 
 
+async def token_in_use(user_id: str, provider: str, token: str) -> bool:
+    """Whether an active connection of *provider* that *user_id* has, or made, holds
+    *token*, or can't be read and so may: in any organization, and also once it was
+    given to a team."""
+    rows = await prisma.integrationcredential.find_many(
+        where={
+            "status": "active",
+            "OR": [
+                {"createdByUserId": user_id},
+                {"ownerType": CredentialOwnerType.USER, "ownerId": user_id},
+            ],
+        }
+    )
+    for id, saved, why_not in saved_tokens(rows, provider):
+        if saved is None:
+            # A cache may still hand out its token.
+            logger.error(f"Corrupt credential row {id}; it may be in use: {why_not}")
+            return True
+        if saved == token:
+            return True
+    return False
+
+
 async def set_user_credentials(
     user_id: str,
     credentials: list[Credentials],
     organization_id: str | None = None,
+    removed_id: str | None = None,
+    replaced_provider: str | None = None,
 ) -> None:
     """Full-list replace of one owner's private connections in one org.
 
@@ -743,10 +762,21 @@ async def set_user_credentials(
     new ids are created, existing ids get their payload refreshed
     (OAuth token rotation runs through here constantly).
 
+    A missing row that can't be read is kept: the caller's list comes from
+    ``get_user_credentials``, which leaves such a row out, so its absence doesn't
+    say that anybody removed it. Two callers do say it: *removed_id* is a row to
+    remove, and *replaced_provider* the service whose every login is replaced.
+    This assumes that the server that read the list and the one that writes it have
+    the same encryption key.
+
     Runs as one transaction. Credential reads take no lock, so a reader must
     see the old list or the new one: committed row by row, it could see a
     replacement next to the credential it supersedes, and offer or pick the
     one about to be revoked.
+
+    Raises:
+        ConflictError: *removed_id* can't be read, and may be a login AutoGPT
+            manages, which nobody may remove. Nothing is changed.
     """
     cryptor = JSONCryptor()
     incoming_ids = {c.id for c in credentials}
@@ -788,11 +818,31 @@ async def set_user_credentials(
             await tx.integrationcredential.create(data=create_data)
 
         for row in existing_rows:
-            if row.id not in incoming_ids and row.status == "active":
-                await tx.integrationcredential.update(
-                    where={"id": row.id},
-                    data={"status": "revoked"},
+            if row.id in incoming_ids or row.status != "active":
+                continue
+            saved, why_not = read_saved_credentials(row, cryptor)
+            if saved is None and not _meant_to_go(row, removed_id, replaced_provider):
+                logger.warning(
+                    f"Kept credential row {row.id} of user {user_id} while others "
+                    f"were saved, as it can't be read: {why_not}"
                 )
+                continue
+            await tx.integrationcredential.update(
+                where={"id": row.id},
+                data={"status": "revoked"},
+            )
+
+
+def _meant_to_go(
+    row: IntegrationCredential, removed_id: str | None, replaced_provider: str | None
+) -> bool:
+    """Whether a save means to disconnect *row*, which can't be read."""
+    provider = canonical_provider(row.provider)
+    if provider in MANAGED_PROVIDERS:
+        if row.id == removed_id:
+            raise ConflictError("This login can't be read right now. Try again later.")
+        return False
+    return row.id == removed_id or provider == replaced_provider
 
 
 async def lock_user_credentials(tx: Prisma, user_id: str) -> None:

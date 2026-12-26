@@ -19,6 +19,7 @@ names only the ``swap_hosts`` as the hosts it may be sent to, so the proxy's
 own host check refuses to swap it into a request to a content host.
 """
 
+import logging
 from typing import Optional
 
 from pydantic import BaseModel
@@ -27,10 +28,11 @@ from backend.copilot.integration_creds import (
     ProviderTokenUnavailable,
     expert_allowed_ids,
     get_provider_token,
+    given_to_box,
     granted_to_box,
-    stored_tokens,
 )
 from backend.copilot.providers import SUPPORTED_PROVIDERS, ProviderEntry
+from backend.data.last_saved_tokens import last_saved_tokens
 from backend.integrations.credential_scope import acting_only_as, credential_scope
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.expert_connections import (
@@ -41,6 +43,8 @@ from backend.integrations.expert_connections import (
 )
 from backend.util.e2b_network import credential_record
 from backend.util.exceptions import NotFoundError
+
+logger = logging.getLogger(__name__)
 
 
 class SwapCredential(BaseModel):
@@ -134,22 +138,25 @@ async def resolve_swap_credential(
     the proxy still scrubs the user's values out of what that provider's
     hosts send back, and swaps nothing.
 
-    ``None`` for an unknown name, an unbound host, or nothing granted that is
-    still stored (disconnected since): in each case the placeholder
-    goes out as it is.  :class:`NoLiveBox` if *box* is not a live box of
-    *user_id*'s that gets swaps (a revoked or rotated credential, a block's
-    box).  A failure to read the box's or the expert's grants, or to look up
-    or refresh every granted token, raises too (``ProviderTokenUnavailable``
-    for the latter) rather than answering ``None``: the proxy scrubs responses
-    against this answer, so a failure has to reach it as an outage (it refuses
-    what it cannot scrub), not as "nothing to scrub".
+    ``None`` for an unknown name, an unbound host, or a box that was given nothing
+    of it: in each case the placeholder goes out as it is.  :class:`NoLiveBox` if
+    *box* is not a live box of *user_id*'s that gets swaps (a revoked or rotated
+    credential, a block's box).  A failure to read the box's or the expert's grants
+    raises too rather than answering ``None``: the proxy scrubs responses against this
+    answer, so a failure has to reach it as an outage (it refuses what it cannot
+    scrub), not as "nothing to scrub".
 
-    One granted credential that fails while another resolves must not take down
-    the box's others, so the answer has theirs.  The one that yields no token (its
-    refresh failed, it expired, the expert no longer has it) is not swapped in, but
-    an earlier request of the box may have carried it: its token as last saved
-    comes along in ``scrub_only``.  If that can't be read, the answer says it is
-    ``incomplete``.
+    What may go in and what is removed are two questions.  The grant answers the
+    first.  The second is everything the box was given in the last 30 days it was
+    used (``integration_creds.given_to_box``): one that yields no token (its refresh
+    failed, it expired or was disconnected, it belongs to a team by now, the expert no
+    longer has it) is not swapped in, and its token as last saved comes along in
+    ``scrub_only`` (``last_saved_tokens``).  If those can't be asked for, the answer has
+    the values that work and says it is ``incomplete``.  It says so too if a single one
+    can't be read and no login works; beside one that works, that one is only logged.
+
+    :class:`ProviderTokenUnavailable` when no login gives a token and either the last
+    saved ones can't be asked for, or one that failed just now has none.
     """
     entry = SUPPORTED_PROVIDERS.get(name)
     if entry is None or not _host_is_bound(host, _bound_hosts(entry)):
@@ -159,9 +166,12 @@ async def resolve_swap_credential(
     permitted = ceiling is None or name in ceiling
     sandbox_id = record.get("sandbox_id")
     granted = await granted_to_box(sandbox_id, name) if sandbox_id else set()
+    # A grant is always something to remove, whether or not it reached the list.
+    given = granted | (await given_to_box(sandbox_id, name) if sandbox_id else set())
     kind, _, owner_id = str(record.get("owner") or "").partition(":")
     values: dict[str, str] = {}
-    failure: ProviderTokenUnavailable | None = None
+    scrub_only: dict[str, str] = {}
+    failed: dict[str, ProviderTokenUnavailable] = {}
     # The organization whose connections the box was created with, from the
     # backend's own record of the box (``e2b_network._remember``), never from
     # the proxy: a grant resolves only within that organization's credentials.
@@ -194,30 +204,39 @@ async def resolve_swap_credential(
                     lock=True,
                 )
             except ProviderTokenUnavailable as exc:
-                failure = exc
+                failed[credential_id] = exc
                 continue
             if token:
                 values[credential_id] = token
-        if failure is not None and not values:
-            raise failure
-        scrub_only: dict[str, str] = {}
-        incomplete = False
-        if without := granted - values.keys():
-            try:
-                scrub_only = await stored_tokens(user_id, name, without)
-            except ProviderTokenUnavailable as exc:
-                failure, incomplete = exc, True
     if actor is not None and values:
         # The first may have gone while a later one waited for its refresh.
         still = await granted_now(actor)
         for id in list(values):
             if id not in still and not is_system_credential(id):
                 scrub_only[id] = values.pop(id)
-    if not values:
-        if failure is not None:
-            raise failure
-        if not scrub_only:
-            return None
+    incomplete = False
+    if without := given - values.keys() - scrub_only.keys():
+        try:
+            saved = await last_saved_tokens(user_id, organization_id, name, without)
+            scrub_only |= {id: token for id, token in saved.items() if token}
+            # One unreadable row doesn't stop a login that works. Without one, there
+            # is nothing to keep working.
+            incomplete = not values and None in saved.values()
+        except Exception as exc:
+            logger.warning(
+                f"Could not read the saved {name} tokens that answers to a box of user "
+                f"{user_id} are cleaned of, so they are refused: {type(exc).__name__}"
+            )
+            if not values:
+                raise ProviderTokenUnavailable(name) from exc
+            incomplete = True
+    if unknown := failed.keys() - scrub_only.keys():
+        # It was there a moment ago, and nobody can say what it was.
+        if not values:
+            raise failed[min(unknown)]
+        incomplete = True
+    if not (values or scrub_only or incomplete):
+        return None
     return SwapCredential(
         name=name,
         values=values,
