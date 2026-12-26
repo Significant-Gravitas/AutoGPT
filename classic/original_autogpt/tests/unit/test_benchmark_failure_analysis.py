@@ -149,6 +149,7 @@ def test_interactive_mode_finds_tests_by_name(tmp_path, monkeypatch, capsys):
     output = capsys.readouterr().out
     assert "ReadFile (attempt 1)" in output and "ReadFile (attempt 2)" in output
     assert "Comparing: ReadFile" in output
-    assert "Step 1 Details" in output
+    assert "Step 1 of ReadFile (attempt 1)" in output
     assert "Usage: step" in output
     assert "not found" not in output and "Unknown" not in output
+    assert "#### ReadFile (attempt 2)" in analyzer.export_markdown()

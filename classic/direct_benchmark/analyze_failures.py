@@ -104,7 +104,7 @@ class TestResult:
     run_time: str
     tool_distribution: Counter = field(default_factory=Counter)
     patterns_detected: list[FailurePattern] = field(default_factory=list)
-    attempt: Optional[int] = None  # if there were several
+    attempt: Optional[int] = None  # only set if the test ran several times
 
     @property
     def title(self) -> str:
@@ -585,7 +585,7 @@ class FailureAnalyzer:
             self.console.print("  [cyan]quit[/cyan] - Exit")
 
             line = Prompt.ask("\n[bold]>>[/bold]").strip()
-            cmd = line.lower()  # but names of tests have uppercase letters
+            cmd = line.lower()  # commands ignore case, but names of tests don't
 
             if cmd == "quit" or cmd == "q":
                 break
@@ -685,7 +685,7 @@ class FailureAnalyzer:
         step = test.steps[step_num - 1]
 
         if RICH_AVAILABLE:
-            self.console.print(Panel(f"[bold]Step {step_num} Details[/bold]"))
+            self.console.print(Panel(f"[bold]Step {step_num} of {test.title}[/bold]"))
             self.console.print(f"[cyan]Tool:[/cyan] {step.tool_name}")
             self.console.print(
                 f"[cyan]Arguments:[/cyan] {json.dumps(step.tool_args, indent=2)}"
@@ -704,7 +704,7 @@ class FailureAnalyzer:
                 f"\n[cyan]Cumulative Cost:[/cyan] ${step.cumulative_cost:.4f}"
             )
         else:
-            print(f"\n=== Step {step_num} Details ===")
+            print(f"\n=== Step {step_num} of {test.title} ===")
             print(f"Tool: {step.tool_name}")
             print(f"Arguments: {json.dumps(step.tool_args, indent=2)}")
             if step.thoughts:
@@ -757,7 +757,7 @@ class FailureAnalyzer:
                 continue
             lines.append(f"\n### {name}\n")
             for test in analysis.failed_tests:
-                lines.append(f"#### {test.test_name}\n")
+                lines.append(f"#### {test.title}\n")
                 lines.append(f"- **Task**: {test.task[:100]}...")
                 lines.append(f"- **Steps**: {test.n_steps}")
                 patterns = ", ".join(p.value for p in test.patterns_detected)
