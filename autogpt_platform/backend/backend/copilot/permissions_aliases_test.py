@@ -2,6 +2,7 @@
 discovery names alias to the registry tools, and ``run_block`` /
 ``run_mcp_tool`` survive as capability gates."""
 
+from backend.copilot.capabilities.sources import TOOL_SETS
 from backend.copilot.permissions import (
     ALL_TOOL_NAMES,
     BLOCK_GATE,
@@ -79,6 +80,31 @@ def test_allowing_a_deferred_tool_grants_the_dispatcher():
             tools=[name], tools_exclude=False
         ).effective_allowed_tools(ALL_TOOL_NAMES)
         assert {name, "run_capability"} <= allowed
+
+
+def test_allowing_a_group_member_grants_its_group_and_the_dispatcher():
+    """The group is how Otto calls the member; ``run_capability`` still reaches
+    it by its ``tool:`` id, which prompts written before the group name."""
+    allowed = CopilotPermissions(
+        tools=["list_presets"], tools_exclude=False
+    ).effective_allowed_tools(ALL_TOOL_NAMES)
+    assert allowed == frozenset({"list_presets", "workflow", "run_capability"})
+
+
+def test_denying_a_group_denies_every_member():
+    """Every gate checks the member's own name, so a list naming the group has
+    to mean its members, or ``run_capability`` still runs them."""
+    allowed = CopilotPermissions(
+        tools=["workflow"], tools_exclude=True
+    ).effective_allowed_tools(ALL_TOOL_NAMES)
+    assert not allowed & {"workflow", *TOOL_SETS["workflow"].values()}
+
+
+def test_allowing_a_group_allows_every_member():
+    allowed = CopilotPermissions(
+        tools=["workflow"], tools_exclude=False
+    ).effective_allowed_tools(ALL_TOOL_NAMES)
+    assert {"workflow", "run_capability", *TOOL_SETS["workflow"].values()} <= allowed
 
 
 def test_allowing_an_eager_tool_does_not_grant_the_dispatcher():

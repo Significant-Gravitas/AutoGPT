@@ -8,6 +8,8 @@ shared tool registry as the SDK path.
 
 import asyncio
 import base64
+import contextlib
+import json
 import logging
 import math
 import os
@@ -205,6 +207,7 @@ from backend.copilot.tools.e2b_sandbox import (
     pause_sandbox_direct,
 )
 from backend.copilot.tools.end_interview import END_INTERVIEW_TOOL
+from backend.copilot.tools.helpers import hidden_build_tools
 from backend.copilot.tools.render_ui import (
     RENDER_UI_TOOL,
     render_ui_disabled_tools,
@@ -235,7 +238,6 @@ from backend.copilot.transcript_builder import TranscriptBuilder
 from backend.copilot.turn_ending import note_broke_off
 from backend.data.db_accessors import detached_context
 from backend.data.entitlement_limits import build_budget_ctx
-from backend.util import json as util_json
 from backend.util.exceptions import NotFoundError
 from backend.util.llm.provider_billing import (
     PROVIDER_UNAVAILABLE_CODE,
@@ -1726,17 +1728,30 @@ def _begin_baseline_tool_round(
             llm_auth_provider=state.llm_auth_provider,
             llm_credential_id=state.llm_credential_id,
             content=response.response_text or "",
-            tool_calls=[
-                {
-                    "id": tc.id,
-                    "type": "function",
-                    "function": {"name": tc.name, "arguments": tc.arguments},
-                }
-                for tc in response.tool_calls
-            ],
+            tool_calls=[_history_tool_call(tc) for tc in response.tool_calls],
         ),
         state.session_messages,
     )
+
+
+def _history_tool_call(tool_call: LLMToolCall) -> dict[str, Any]:
+    """The call as history keeps it. Later turns' gates read the tool that ran
+    out of history, so a dispatch is stored as that tool, as on the SDK engine."""
+    name, arguments = tool_call.name, tool_call.arguments
+    try:
+        args = orjson.loads(arguments or "{}")
+    except orjson.JSONDecodeError:
+        args = None
+    if dispatch := resolve_tool_dispatch(name, args):
+        # Not orjson: ``input`` text decodes integers past its 64-bit limit.
+        # Strict JSON, as history is replayed to the provider every turn.
+        with contextlib.suppress(ValueError):
+            name, arguments = dispatch.name, json.dumps(dispatch.args, allow_nan=False)
+    return {
+        "id": tool_call.id,
+        "type": "function",
+        "function": {"name": name, "arguments": arguments},
+    }
 
 
 async def _compress_session_messages(
@@ -1867,7 +1882,11 @@ def _append_gap_to_builder(
             if msg.tool_calls:
                 for tc in msg.tool_calls:
                     fn = tc.get("function", {}) if isinstance(tc, dict) else {}
-                    input_data = util_json.loads(fn.get("arguments", "{}"), fallback={})
+                    # Not orjson: it reads an integer past 64 bits as a float.
+                    try:
+                        input_data = json.loads(fn.get("arguments") or "{}")
+                    except (ValueError, RecursionError):
+                        input_data = {}
                     content_blocks.append(
                         {
                             "type": "tool_use",
@@ -2930,9 +2949,14 @@ async def stream_chat_completion_baseline(
         else origin_disabled_tools(session.metadata.origin)
         | render_ui_disabled_tools(session)
     ) | interview_disabled_tools(session.metadata.kind)
+    # A group offers only the actions this turn can run. Without the SDK,
+    # start_building opens the build tools mid-turn, after this list is built.
+    hidden_builds = (
+        hidden_build_tools(session) if config.transport.supports_sdk else frozenset()
+    )
     tools = get_available_tools(
         disabled_groups=disabled_tool_groups,
-        disabled_tools=disabled_tools,
+        disabled_tools=disabled_tools | hidden_builds | denied_tool_names(permissions),
         shared_memory=shared_memory,
     )
 

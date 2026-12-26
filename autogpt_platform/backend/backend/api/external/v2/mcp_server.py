@@ -166,6 +166,8 @@ EXTERNAL_USE_EXCLUSIONS: dict[str, str] = {
     "bash_exec": "sandboxed shell on platform infrastructure",
     "start_desktop": "sandboxed desktop on platform infrastructure",
     "desktop_browser": "drives the sandboxed desktop's browser",
+    # Otto's tool groups: an external client calls the member tools themselves
+    "workflow": "groups tools external clients call by their own names",
 }
 
 # Tools exposed without any permission, with the reason. A tool that spends

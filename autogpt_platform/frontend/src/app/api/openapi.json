@@ -42978,6 +42978,7 @@
           "approval_required",
           "capability_list",
           "capability_details",
+          "tool_set_catalogue",
           "schedule_list",
           "schedule_deleted",
           "schedule_toggled",

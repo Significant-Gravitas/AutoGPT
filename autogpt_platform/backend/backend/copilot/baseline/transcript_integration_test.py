@@ -1000,6 +1000,17 @@ class TestAppendGapToBuilder:
         assert "my_tool" in jsonl
         assert "tc-1" in jsonl
 
+    def test_tool_call_input_keeps_an_integer_past_64_bits(self):
+        builder = TranscriptBuilder()
+        tool_call = {
+            "id": "tc-1",
+            "type": "function",
+            "function": {"name": "my_tool", "arguments": '{"n":18446744073709551617}'},
+        }
+        msgs = [ChatMessage(role="assistant", content=None, tool_calls=[tool_call])]
+        _append_gap_to_builder(msgs, builder)
+        assert '"n":18446744073709551617' in builder.to_jsonl()
+
     def test_assistant_invalid_json_args_uses_empty_dict(self):
         """Malformed JSON in tool_call arguments falls back to {}."""
         builder = TranscriptBuilder()

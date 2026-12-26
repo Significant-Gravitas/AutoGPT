@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from backend.copilot.capabilities.sources import as_group_calls, group_call
 from backend.copilot.model import ChatSession
 from backend.copilot.session_permissions import BUILDER_BLOCKED_TOOLS
 from backend.copilot.tools.agent_generator import get_agent_as_json
@@ -28,7 +29,7 @@ _FETCH_FAILED_PREFIX = f"<{BUILDER_CONTEXT_TAG}>\n<status>fetch_failed</status>\
 
 # Embedded in the cacheable suffix so the LLM picks the right run_agent
 # dispatch mode without forcing the user to watch a long-blocking call.
-_BUILDER_RUN_AGENT_GUIDANCE = "You are in the builder panel, which streams any run as soon as you return its execution_id. For real runs use `run_agent(dry_run=False, wait_for_result=0)`: the user watches it in the execution panel and your turn ends. For dry runs use `dry_run=True, wait_for_result=120` so you can check `execution.node_executions` and report the result in the same turn."
+_BUILDER_RUN_AGENT_GUIDANCE = "You are in the builder panel, which streams any run as soon as you return its execution_id. For real runs use `workflow.run` with `dry_run=False, wait_for_result=0`: the user watches it in the execution panel and your turn ends. For dry runs use `dry_run=True, wait_for_result=120` so you can check `execution.node_executions` and report the result in the same turn."
 
 
 # Steers the model toward edit_agent on the bound graph. Empty builder
@@ -39,7 +40,7 @@ _BUILDER_RUN_AGENT_GUIDANCE = "You are in the builder panel, which streams any r
 def _format_blocked_tool_list(tools: tuple[str, ...]) -> str:
     """Render BUILDER_BLOCKED_TOOLS as ``a`, ``b`, and ``c``
     so the prose stays in sync with the tuple."""
-    quoted = [f"`{name}`" for name in tools]
+    quoted = [f"`{group_call(name)}`" for name in tools]
     if len(quoted) <= 1:
         return quoted[0] if quoted else ""
     if len(quoted) == 2:
@@ -47,7 +48,7 @@ def _format_blocked_tool_list(tools: tuple[str, ...]) -> str:
     return f"{', '.join(quoted[:-1])}, and {quoted[-1]}"
 
 
-_BUILDER_TOOL_GUIDANCE = f'This builder panel is bound to the workflow in <builder_context>. Make every change with `tool:edit_agent` on that graph id, including filling an empty workflow (version=1, no nodes); it takes the same node/link payload as `tool:create_agent`. Usual sequence: `find_capability(context="graph")` for block ids and input schemas, then one `tool:edit_agent` call with all nodes and links. There is no permission prompt UI here, so never ask the user to approve or allow a tool. {_format_blocked_tool_list(BUILDER_BLOCKED_TOOLS)} are intentionally unavailable in builder sessions; the building guide is in <building_guide> below.'
+_BUILDER_TOOL_GUIDANCE = f'This builder panel is bound to the workflow in <builder_context>. Make every change with `workflow.edit` on that graph id, including filling an empty workflow (version=1, no nodes); it takes the same node/link payload as `workflow.create`. Usual sequence: `find_capability(context="graph")` for block ids and input schemas, then one `workflow.edit` call with all nodes and links. There is no permission prompt UI here, so never ask the user to approve or allow a tool. {_format_blocked_tool_list(BUILDER_BLOCKED_TOOLS)} are intentionally unavailable in builder sessions; the building guide is in <building_guide> below.'
 
 
 def _sanitize_for_xml(value: Any) -> str:
@@ -148,7 +149,7 @@ async def build_builder_system_prompt_suffix(
         return ""
 
     try:
-        guide = _load_guide()
+        guide = as_group_calls(_load_guide())
     except Exception:
         logger.exception("[builder_context] Failed to load agent-building guide")
         return ""
@@ -166,7 +167,7 @@ async def build_builder_system_prompt_suffix(
     return f"\n\n<{BUILDER_SESSION_TAG}>\n<tool_usage>\n{_BUILDER_TOOL_GUIDANCE}\n</tool_usage>\n<run_agent_dispatch_mode>\n{_BUILDER_RUN_AGENT_GUIDANCE}\n</run_agent_dispatch_mode>\n{guide_block}\n</{BUILDER_SESSION_TAG}>"
 
 
-_BUILDING_GUIDE_PREAMBLE = 'The full agent-building guide is below and stays available for this session. Do not call get_agent_building_guide or read the "agent_building_guide" skill again, even after context compaction.'
+_BUILDING_GUIDE_PREAMBLE = 'The full agent-building guide is below and stays available for this session. Do not read the "agent_building_guide" skill again, even after context compaction.'
 
 
 async def build_builder_context_turn_prefix(

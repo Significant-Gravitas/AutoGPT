@@ -159,8 +159,20 @@ def test_delegate_default_drops_only_account_tools_keeps_its_job() -> None:
     assert "read_workspace_file" in child.tools
     assert ISOLATE_DENIED_TOOLS <= child.tools  # post/schedule/memory_store kept
     assert child.as_permissions() == CopilotPermissions(
-        tools=sorted(child.tools), tools_exclude=False
+        tools=sorted(child.tools - {"workflow"}), tools_exclude=False
     )
+
+
+def test_a_childs_whitelist_regains_no_member_of_a_group_it_keeps() -> None:
+    """A whitelisted group grants all its members, and a follow-up the child
+    schedules saves this whitelist and fires without the envelope."""
+    child = _child(root_envelope("t"))
+    assert child.tools is not None and "workflow" in child.tools
+    perms = child.as_permissions()
+    assert perms is not None
+    allowed = perms.effective_allowed_tools(ALL_TOOL_NAMES)
+    assert allowed.isdisjoint(DESCENT_DENIED_TOOLS)
+    assert {"workflow", "list_presets"} <= allowed
 
 
 def test_isolate_also_drops_outward_and_memory_write_tools() -> None:
@@ -631,10 +643,15 @@ def test_a_non_denied_tool_still_reaches_a_child_by_default() -> None:
     assert not child.permits("delete_preset")
 
 
-def test_an_empty_tool_set_denies_rather_than_reading_as_no_filter() -> None:
+@pytest.mark.parametrize(
+    "tools", [frozenset(), frozenset({"workflow"})], ids=["empty", "group-only"]
+)
+def test_an_empty_tool_set_denies_rather_than_reading_as_no_filter(
+    tools: frozenset[str],
+) -> None:
     """An empty whitelist round-trips through effective_allowed_tools as "no
     filter", which would show a fully-locked child every tool."""
-    locked = TurnEnvelope(tree_id="t", depth=1, tools=frozenset())
+    locked = TurnEnvelope(tree_id="t", depth=1, tools=tools)
     perms = locked.as_permissions()
     assert perms is not None
     assert perms.effective_allowed_tools(ALL_TOOL_NAMES) == frozenset()

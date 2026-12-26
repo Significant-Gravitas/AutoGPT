@@ -82,7 +82,7 @@ export function CopilotPendingReviews(props: Props) {
     const message = runs
       ? `All pending reviews have been processed. ` +
         `The workflow execution${many ? "s" : ""} will resume automatically for approved reviews. ` +
-        `Use view_agent_output with ${decidedRuns.map((id) => `execution_id="${id}"`).join(", ")} to check the result${many ? "s" : ""}.`
+        `Use workflow.view_run with ${decidedRuns.map((id) => `execution_id="${id}"`).join(", ")} to check the result${many ? "s" : ""}.`
       : `All pending reviews have been processed. ` +
         `For any approved reviews, call resume_capability with the corresponding review_id to execute them. ` +
         `For rejected reviews, no further action is needed.`;

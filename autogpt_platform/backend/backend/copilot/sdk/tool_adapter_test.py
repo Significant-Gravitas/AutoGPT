@@ -28,6 +28,7 @@ from backend.copilot.sdk.computer_use_policy import (
     local_pc_tool_names,
 )
 from backend.copilot.tools import DEFERRED_TOOL_NAMES, TOOL_REGISTRY
+from backend.copilot.tools.helpers import BUILD_TOOLS
 from backend.copilot.tools.local_pc_shim import ComputerUseDriver, ShimHello
 from backend.util.truncate import truncate
 
@@ -115,6 +116,19 @@ async def test_mcp_registration_registers_only_the_named_local_pc_tools() -> Non
     names = {tool.name for tool in result.tools}
     assert "local_pc_computer_tools" in names
     assert "local_pc_computer" not in names
+
+
+@pytest.mark.asyncio
+async def test_the_workflow_group_offers_only_the_actions_the_turn_can_run() -> None:
+    async def actions(hidden: frozenset[str]) -> list[str]:
+        server = create_copilot_mcp_server(hidden_tool_names=hidden)
+        async with Client(server["instance"]) as client:
+            result = await client.list_tools()
+        group = next(t for t in result.tools if t.name == "workflow")
+        return group.input_schema["properties"]["action"]["enum"]
+
+    assert {"create", "edit", "validate", "fix"} <= set(await actions(frozenset()))
+    assert not {"create", "edit", "validate", "fix"} & set(await actions(BUILD_TOOLS))
 
 
 # ---------------------------------------------------------------------------
@@ -426,6 +440,7 @@ def _make_mock_tool(
     tool.name = name
     tool.parameters = {"properties": {}, "required": []}
     tool.model_parameters = {"properties": {}, "required": []}
+    tool.for_turn.return_value = tool
     tool.execute = AsyncMock(
         return_value=StreamToolOutputAvailable(
             toolCallId="test-id",
@@ -536,6 +551,34 @@ class TestMcpServerExecutionContext:
         assert call_kwargs["user_id"] == "bound-user"
         assert call_kwargs["session"] is session
         assert pop_pending_tool_output("context_probe", {}) == "bound result"
+
+    @pytest.mark.asyncio
+    async def test_a_group_action_in_empty_sdk_context_uses_bound_chat_session(
+        self, monkeypatch
+    ):
+        session = _make_test_session()
+        set_execution_context(
+            user_id="bound-user",
+            session=session,
+            sandbox=None,
+            sdk_cwd="/tmp/bound-session",
+        )
+        member = _make_mock_tool("find_library_agent", output="bound result")
+        monkeypatch.setitem(TOOL_REGISTRY, "find_library_agent", member)
+        server = create_copilot_mcp_server()
+
+        async def call_from_the_sdk():
+            async with Client(server["instance"]) as client:
+                return await client.call_tool(
+                    "workflow", {"action": "find", "input": {}}
+                )
+
+        result = await asyncio.create_task(call_from_the_sdk(), context=Context())
+
+        assert result.is_error is False
+        member.execute.assert_awaited_once()
+        assert member.execute.await_args.kwargs["user_id"] == "bound-user"
+        assert member.execute.await_args.kwargs["session"] is session
 
 
 class TestToolInlineExecution:
@@ -862,7 +905,7 @@ class TestReadOnlyAnnotations:
             assert hints["bash_exec"] is False
         for name in ("write_workspace_file", "read_workspace_file"):
             assert hints[name] is False, name
-        for name in ("run_capability", "list_workspace_files", "find_library_agent"):
+        for name in ("run_capability", "list_workspace_files", "workflow"):
             assert hints[name] is True, name
 
     @pytest.mark.asyncio
@@ -1602,7 +1645,7 @@ class TestCreateCopilotMcpServerHidden:
             # Narrow by design: the work an automation exists to do stays.
             # ``run_block`` is a permission gate rather than a registered
             # tool now — blocks run through ``run_capability``.
-            assert {"run_agent", "run_capability", "run_sub_session"} <= registered
+            assert {"workflow", "run_capability", "run_sub_session"} <= registered
 
         interactive = await self._registered_tool_names(
             create_copilot_mcp_server(

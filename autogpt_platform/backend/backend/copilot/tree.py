@@ -45,6 +45,7 @@ from typing import Any, cast
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.copilot.active_turns import MAX_TURN_LIFETIME_SECONDS
+from backend.copilot.capabilities.sources.static_tools import TOOL_SETS
 from backend.copilot.config import ChatConfig
 from backend.copilot.context import get_current_envelope
 from backend.copilot.permissions import ALL_TOOL_NAMES, CopilotPermissions
@@ -205,12 +206,19 @@ class TurnEnvelope(BaseModel):
         may not call. Hiding is presentation; ``BaseTool.execute`` enforces."""
         if self.tools is None:
             return None
-        if not self.tools:
+        # A whitelisted group grants all its members, so it is named only when
+        # the envelope holds them all; a member it does hold still reaches it.
+        tools = [
+            name
+            for name in sorted(self.tools)
+            if set(TOOL_SETS.get(name, {}).values()) <= self.tools
+        ]
+        if not tools:
             # An empty whitelist reads back through effective_allowed_tools as
             # "no filter at all", which would show a fully-locked child every
             # tool. Deny-everything is the honest encoding of the same thing.
             return CopilotPermissions(tools=sorted(ALL_TOOL_NAMES), tools_exclude=True)
-        return CopilotPermissions(tools=sorted(self.tools), tools_exclude=False)
+        return CopilotPermissions(tools=tools, tools_exclude=False)
 
 
 class SpawnRequest(BaseModel):

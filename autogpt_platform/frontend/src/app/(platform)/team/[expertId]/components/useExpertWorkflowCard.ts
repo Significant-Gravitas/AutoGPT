@@ -48,7 +48,7 @@ function buildChatPrompt(workflow: ExpertWorkflowRef) {
   if (!libraryID) {
     return `Tell me about the workflow with expert workflow ID ${workflow.id} and how you use it.`;
   }
-  return `Tell me about the workflow with library workflow ID ${libraryID} and how you use it. Use find_library_agent with this exact agent_id to look it up.`;
+  return `Tell me about the workflow with library workflow ID ${libraryID} and how you use it. Use workflow.find with this exact agent_id to look it up.`;
 }
 
 interface Args {
