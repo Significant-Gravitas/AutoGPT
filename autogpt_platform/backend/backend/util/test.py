@@ -45,6 +45,11 @@ async def _stop_writing_request_counts() -> None:
     for _ in range(2):
         flusher.cancel()
         await asyncio.wait({flusher}, timeout=_STOP_WRITING_SECONDS)
+    if not flusher.done():
+        log.warning(
+            "The task writing API request counts did not stop; it may open a "
+            "Redis client after the disconnect and leave it open"
+        )
 
 
 class SpinTestServer:
