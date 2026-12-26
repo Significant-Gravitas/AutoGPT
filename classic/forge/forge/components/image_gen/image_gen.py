@@ -104,7 +104,14 @@ class ImageGeneratorComponent(
         """
         filename = self.workspace.root / f"{str(uuid.uuid4())}.jpg"
 
-        match self._get_provider():
+        provider = self._get_provider()
+        if provider and provider != self.config.image_provider:
+            logger.warning(
+                f"There are no credentials for '{self.config.image_provider}'. "
+                f"Creating the image with '{provider}' instead."
+            )
+
+        match provider:
             case "dalle":
                 return self.generate_image_with_dalle(prompt, filename, size)
             case "huggingface":

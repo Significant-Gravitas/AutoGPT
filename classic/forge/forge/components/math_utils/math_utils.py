@@ -28,7 +28,7 @@ def power(base: float, exponent: float, modulus: Optional[int] = None) -> float:
         and isinstance(exponent, int)
         and not modulus
         and abs(base) > 1
-        and base.bit_length() * exponent > 10_000
+        and exponent * math.log2(abs(base)) > 10_000
     ):
         raise OverflowError
     return pow(base, exponent, modulus)  # type: ignore

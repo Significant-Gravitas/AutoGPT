@@ -75,6 +75,11 @@ def test_repositories_outside_of_the_workspace_are_left_alone(
         with pytest.raises(CommandExecutionError, match="not in a git repository"):
             git_ops_component.git_status(path)
 
+    storage.make_dir("linked")
+    storage.get_path("linked/.git").write_text(f"gitdir: {around.git_dir}")
+    with pytest.raises(CommandExecutionError, match="not in a git repository"):
+        git_ops_component.git_status("linked")
+
     # Unless the user has allowed paths outside of the workspace, and it is one
     assert "No commits yet" in git_ops_component.git_status(str(around.working_dir))
 
@@ -104,6 +109,14 @@ def test_clone_auto_gpt_repository(
         url=f"{scheme}{git_ops_component.config.github_username}:{git_ops_component.config.github_api_key}@{repo}",  # noqa: E501
         to_path=clone_path,
     )
+
+
+def test_clone_to_a_path_in_the_workspace(
+    git_ops_component: GitOperationsComponent, storage: FileStorage, mock_clone_from
+):
+    git_ops_component.clone_repository("https://github.com/owner/repo.git", "repo")
+
+    assert mock_clone_from.call_args.kwargs["to_path"] == storage.root / "repo"
 
 
 def test_clone_repository_error(

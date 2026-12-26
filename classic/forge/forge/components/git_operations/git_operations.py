@@ -49,6 +49,9 @@ class GitOperationsComponent(
         self._enabled = True
 
     def get_commands(self) -> Iterator[Command]:
+        # Git can't work with files in a bucket
+        if not self.workspace.is_local:
+            return
         # Only yield clone if credentials are configured
         if self.config.github_username and self.config.github_api_key:
             yield self.clone_repository
@@ -84,7 +87,10 @@ class GitOperationsComponent(
         if not repo or (
             not self.search_parents
             and path.is_relative_to(root)
-            and not Path(repo.working_dir).is_relative_to(root)
+            and not all(
+                Path(folder).resolve().is_relative_to(root)
+                for folder in (repo.working_dir, repo.git_dir, repo.common_dir)
+            )
         ):
             raise CommandExecutionError(f"'{path}' is not in a git repository")
         return repo
@@ -104,7 +110,7 @@ class GitOperationsComponent(
         },
     )
     @validate_url
-    def clone_repository(self, url: str, clone_path: Path) -> str:
+    def clone_repository(self, url: str, clone_path: str | Path) -> str:
         """Clone a GitHub repository locally.
 
         Args:
