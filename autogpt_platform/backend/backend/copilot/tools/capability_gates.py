@@ -15,6 +15,10 @@ from backend.copilot.permissions import ALL_TOOL_NAMES, ROUTINE_SELF_ESCALATION_
 
 from .models import ErrorResponse
 
+# A turn that sees routines and may pause schedules may switch a routine off,
+# which stops work as pausing does, whether or not it may start one.
+SWITCHES_ROUTINES_OFF = frozenset({"list_routines", "pause_schedule"})
+
 
 def gate_denied(name: str) -> bool:
     """True when this turn may not use *name* (a tool or a kind gate)."""
@@ -27,6 +31,12 @@ def gate_denied(name: str) -> bool:
     return permissions is not None and name not in permissions.effective_allowed_tools(
         ALL_TOOL_NAMES
     )
+
+
+def call_denied(answers_to: tuple[frozenset[str], ...]) -> bool:
+    """True when this turn may use none of these sets of tools as a whole
+    (``BaseTool.answers_to``)."""
+    return all(any(map(gate_denied, names)) for names in answers_to)
 
 
 def gate_denied_error(
@@ -56,7 +66,10 @@ def tool_refused_message(name: str) -> str:
 
     A run nobody is watching is refused anything that schedules more work, so
     it is also told where that work can still be set up: in a chat with the
-    user, where the same tool is available.
+    user, where the same tool is available. Switching a routine off is not
+    refused with the rest (``ScheduleRoutineTool.answers_to``), so it is told
+    the call that does that, whole: a model that named the tool directly would
+    otherwise make the same refused call again.
     """
     message = (
         f"'{name}' is not available in this session, so the call did not run "
@@ -70,4 +83,10 @@ def tool_refused_message(name: str) -> str:
             "more work. Say that it can be set up from a chat with the user, "
             "where it is available."
         )
+        if name == "schedule_routine" and not call_denied((SWITCHES_ROUTINES_OFF,)):
+            message += (
+                " It can still switch one off: "
+                'run_capability(id="tool:schedule_routine", '
+                'input={"routine_id": "...", "enabled": false}).'
+            )
     return message

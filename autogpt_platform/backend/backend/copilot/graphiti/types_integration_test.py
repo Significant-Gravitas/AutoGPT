@@ -29,7 +29,7 @@ from .falkordb_driver import AutoGPTFalkorDriver
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_hyphenated_uuid_group_id_round_trips_through_cypher(
-    falkordb_available: bool,
+    patient_connects: None,
 ) -> None:
     """P-1.6 regression: derive_group_id intentionally preserves hyphens
     (UUIDs contain them), and older Graphiti versions mangled hyphens in
