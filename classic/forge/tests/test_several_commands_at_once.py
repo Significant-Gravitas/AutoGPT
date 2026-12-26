@@ -31,6 +31,8 @@ READ_A, READ_B, READ_C = (
     AssistantFunctionCall(name="read_file", arguments={"filename": f"{name}.txt"})
     for name in "abc"
 )
+LIST = AssistantFunctionCall(name="list_folder", arguments={"folder": "missing"})
+WRITE = AssistantFunctionCall(name="write_file", arguments={"filename": "a.txt"})
 SUCCESS = ActionSuccessResult(outputs="line 1\nline 2")
 FAILURE = ActionErrorResult.from_exception(FileNotFoundError("No such file"))
 
@@ -97,6 +99,47 @@ def test_results_survive_saving_and_loading_the_history():
     result = loaded[0].result
     assert isinstance(result, ActionSuccessResult) and result.calls
     assert [str(call) for call in result.calls] == [str(SUCCESS), str(FAILURE)]
+
+
+NO_FILE, NO_FOLDER = "read_file: No such file", "list_folder: No such folder"
+
+
+@pytest.mark.parametrize(
+    "tools, saved_result, expected",
+    [
+        (
+            [READ_A, LIST, WRITE],
+            ActionSuccessResult(outputs={"read_file": "Hello", "_errors": [NO_FOLDER]}),
+            [("Hello", False), (NO_FOLDER, True), ("No result returned", True)],
+        ),
+        (  # It isn't known which of the files could not be read
+            [READ_A, READ_B],
+            ActionSuccessResult(outputs={"read_file": "Hello", "_errors": [NO_FILE]}),
+            [(f"Hello\n\n{NO_FILE}", False)] * 2,
+        ),
+        (
+            [READ_A, LIST],
+            ActionErrorResult(reason=f"{NO_FILE}; {NO_FOLDER}"),
+            [(f"{NO_FILE}; {NO_FOLDER}", True)] * 2,
+        ),
+    ],
+)
+def test_results_that_older_versions_saved_can_still_be_told_apart(
+    tools: list[AssistantFunctionCall],
+    saved_result: ActionResult,
+    expected: list[tuple[str, bool]],
+):
+    history = EpisodicActionHistory[ActionProposal]()
+    history.register_action(propose(*tools))
+    history.register_result(saved_result)
+
+    loaded = EpisodicActionHistory[ActionProposal].model_validate_json(
+        history.model_dump_json()
+    )
+
+    assert loaded[0].result
+    results = messages_after(loaded[0].action, loaded[0].result)
+    assert [(m.content, getattr(m, "is_error")) for m in results] == expected
 
 
 def test_the_history_shows_every_command():

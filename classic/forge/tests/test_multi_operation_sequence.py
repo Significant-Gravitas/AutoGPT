@@ -404,6 +404,8 @@ def _make_anthropic_response(
     response.usage = MagicMock()
     response.usage.input_tokens = input_tok
     response.usage.output_tokens = output_tok
+    response.usage.cache_creation_input_tokens = 0
+    response.usage.cache_read_input_tokens = 0
     response.model_dump = MagicMock(
         return_value={
             "role": "assistant",

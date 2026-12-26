@@ -32,10 +32,15 @@ from .schema import (
     ModelTokenizer,
     ToolResultMessage,
 )
-from .utils import validate_tool_calls
+from .utils import CUT_OFF_ERROR, validate_tool_calls
 
 if TYPE_CHECKING:
-    from anthropic.types import Message, MessageParam, ToolResultBlockParam
+    from anthropic.types import (
+        CacheControlEphemeralParam,
+        Message,
+        MessageParam,
+        ToolResultBlockParam,
+    )
     from anthropic.types.message_create_params import MessageCreateParams
 
 _T = TypeVar("_T")
@@ -88,6 +93,12 @@ RETIRED_MODELS = {
 
 THINKING_ALLOWANCE = 16_000
 """Tokens to add to an output limit, because thinking counts towards it"""
+
+CACHE: CacheControlEphemeralParam = {"type": "ephemeral"}
+"""Lets the API reuse the prompt up to here, if it gets the same again within 5 minutes.
+Reusing it costs much less, but storing it costs a bit more."""
+CACHE_WRITE_RATE = 1.25
+"""What a token that is stored in the cache costs, relative to other input"""
 
 
 def _always_thinks(model: str) -> bool:
@@ -157,6 +168,7 @@ ANTHROPIC_CHAT_MODELS = {
             has_function_call_api=True,
             supports_reasoning_effort=True,
             keeps_reasoning_private=True,
+            cached_token_rate=0.05,
         ),
         ChatModelInfo(
             name=AnthropicModelName.CLAUDE5_6_OPUS_v1,
@@ -167,6 +179,7 @@ ANTHROPIC_CHAT_MODELS = {
             has_function_call_api=True,
             supports_reasoning_effort=True,
             keeps_reasoning_private=True,
+            cached_token_rate=0.05,
         ),
         ChatModelInfo(
             name=AnthropicModelName.CLAUDE5_2_FABLE_v1,
@@ -177,6 +190,7 @@ ANTHROPIC_CHAT_MODELS = {
             has_function_call_api=True,
             supports_reasoning_effort=True,
             keeps_reasoning_private=True,
+            cached_token_rate=0.025,
         ),
     ]
 }
@@ -406,10 +420,7 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
                 if _assistant_msg.stop_reason == "max_tokens" and (
                     functions or not assistant_msg.content
                 ):
-                    raise InvalidAgentResponseError(
-                        "Your reply was too long and got cut off, so nothing in it was "
-                        "carried out. Do this in smaller steps."
-                    )
+                    raise InvalidAgentResponseError(CUT_OFF_ERROR)
 
                 # Validate tool calls
                 if assistant_msg.tool_calls and functions:
@@ -536,6 +547,8 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
                 }
                 for f in functions
             ]
+            # Every step of an agent has the same tools, and they are most of its prompt
+            kwargs["tools"][-1]["cache_control"] = CACHE
 
         kwargs["max_tokens"] = max_output_tokens or 4096
 
@@ -568,7 +581,16 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
                 f"Prompt has {_n} system messages; Anthropic supports only 1. "
                 "They will be merged, and removed from the rest of the prompt."
             )
-        kwargs["system"] = "\n\n".join(sm.content for sm in system_messages)
+        if functions and system_messages and system_messages[0].content.strip():
+            # Prompts with tools are for the steps of an agent. The first system message
+            # hardly changes between steps, but others can.
+            system_prompt, *others = (sm.content for sm in system_messages)
+            kwargs["system"] = [
+                {"type": "text", "text": system_prompt, "cache_control": CACHE},
+                *({"type": "text", "text": other} for other in others if other.strip()),
+            ]
+        else:
+            kwargs["system"] = "\n\n".join(sm.content for sm in system_messages)
 
         messages: list[MessageParam] = []
         for message in prompt_messages:
@@ -664,12 +686,26 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
 
         response = await _create_chat_completion_with_retry()
 
+        model_info = ANTHROPIC_CHAT_MODELS[model]
+        usage = response.usage
+        stored = usage.cache_creation_input_tokens or 0
+        reused = usage.cache_read_input_tokens or 0
+        input_tokens = usage.input_tokens + stored + reused
         cost = self._budget.update_usage_and_cost(
-            model_info=ANTHROPIC_CHAT_MODELS[model],
-            input_tokens_used=response.usage.input_tokens,
-            output_tokens_used=response.usage.output_tokens,
+            model_info=model_info,
+            input_tokens_used=input_tokens,
+            output_tokens_used=usage.output_tokens,
+            billed_input_tokens=(
+                usage.input_tokens
+                + stored * CACHE_WRITE_RATE
+                + reused * model_info.cached_token_rate
+            ),
         )
-        return response, cost, response.usage.input_tokens, response.usage.output_tokens
+        self._logger.debug(
+            f"{model} completion usage: {input_tokens} input ({reused} from cache, "
+            f"{stored} stored), {usage.output_tokens} output - ${round(cost, 5)}"
+        )
+        return response, cost, input_tokens, usage.output_tokens
 
     def _get_tool_error_message(
         self,

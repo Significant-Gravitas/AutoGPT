@@ -55,7 +55,7 @@ VARIABLE_PATTERN = re.compile(r"#E\d+(?![0-9A-Za-z])")
 """Placeholder for the result of a step. The color code #E1D5C3 is not one."""
 
 STEP_PATTERN = re.compile(
-    r"Plan:\W*(.+?)\n[^\w#]*(#E\d+)\s*=\s*(\w+)\s*([(\[])", re.DOTALL
+    r"Plan:\W*((?:(?!Plan:).)+?)\n[^\w#]*(#E\d+)\s*=\s*(\w+)\s*([(\[])", re.DOTALL
 )
 """The part of a planned step before its arguments"""
 

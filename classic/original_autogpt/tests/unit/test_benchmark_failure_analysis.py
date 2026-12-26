@@ -77,6 +77,29 @@ def test_reading_several_files_at_once_is_not_a_loop(tmp_path):
     assert FailurePattern.TOOL_LOOP in one_by_one.patterns_detected
 
 
+def test_every_command_of_a_step_is_shown(tmp_path, capsys):
+    path = tmp_path / "report.json"
+    steps = [
+        {"step_num": 1, "tool_name": "read_file", "result": "data"},
+        {"step_num": 1, "tool_name": "list_folder", "result": "files"},
+        {"step_num": 2, "tool_name": "finish", "result": "done"},
+    ]
+    results = [{"success": False, "n_steps": 2, "cost": 0.6, "steps": steps}]
+    path.write_text(json.dumps({"tests": {"ReadFile": {"results": results}}}))
+    analyzer = FailureAnalyzer(tmp_path, use_llm=False)
+    analyzer.strategies["one_shot"] = analyzer.parse_report("one_shot", path)
+
+    shown = []
+    for step_num in (1, 2, 3):
+        analyzer._show_step_detail("one_shot", "ReadFile", step_num)
+        shown.append(capsys.readouterr().out)
+
+    first, second, third = shown
+    assert "read_file" in first and "list_folder" in first and "finish" not in first
+    assert "finish" in second and "list_folder" not in second
+    assert "Step 3 out of range (1-2)" in third
+
+
 def test_parse_flat_step_fields_from_report_generator(tmp_path):
     failed = _failed_test(
         tmp_path,
@@ -136,3 +159,33 @@ def test_parse_legacy_additional_output_steps(tmp_path):
     assert failed.steps[0].tool_name == "write_file"
     assert failed.steps[0].tool_args == {"path": "b.txt"}
     assert failed.steps[0].cumulative_cost == 0.5
+
+
+def test_interactive_mode_finds_tests_by_name(tmp_path, monkeypatch, capsys):
+    result = {"success": False, "n_steps": 1, "cost": 0.1}
+    result["steps"] = [{"step_num": 1, "tool_name": "read_file", "result": "data"}]
+    results = [{**result, "attempt": attempt} for attempt in (1, 2)]
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps({"tests": {"ReadFile": {"results": results}}}))
+    analyzer = FailureAnalyzer(tmp_path, use_llm=False)
+    analyzer.strategies["one_shot"] = analyzer.parse_report("one_shot", path)
+    commands = iter(
+        [
+            "STRATEGY One_Shot",
+            "test ReadFile",
+            "step One_Shot ReadFile 1",
+            "step one_shot ReadFile first",
+            "Quit",
+        ]
+    )
+    monkeypatch.setattr("analyze_failures.Prompt.ask", lambda _: next(commands))
+
+    analyzer.interactive_mode()
+
+    output = capsys.readouterr().out
+    assert "ReadFile (attempt 1)" in output and "ReadFile (attempt 2)" in output
+    assert "Comparing: ReadFile" in output
+    assert "Step 1 of ReadFile (attempt 1)" in output
+    assert "Usage: step" in output
+    assert "not found" not in output and "Unknown" not in output
+    assert "#### ReadFile (attempt 2)" in analyzer.export_markdown()

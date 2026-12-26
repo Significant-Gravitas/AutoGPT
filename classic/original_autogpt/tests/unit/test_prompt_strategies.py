@@ -13,7 +13,7 @@ from autogpt.agents.prompt_strategies.reflexion import (
 from autogpt.agents.prompt_strategies.rewoo import ReWOOPlan, ReWOOPromptStrategy
 from autogpt.agents.prompt_strategies.tree_of_thoughts import Approach
 from autogpt.app.config import PromptStrategyName
-from autogpt.app.main import run_interaction_loop
+from autogpt.app.main import _ask_for_follow_up, run_interaction_loop
 
 from forge.config.workspace_settings import AgentPermissions, WorkspaceSettings
 from forge.llm.providers.anthropic import AnthropicModelName
@@ -26,7 +26,12 @@ from forge.llm.providers.schema import (
     ChatModelResponse,
     ToolResultMessage,
 )
-from forge.models.action import ActionErrorResult, ActionSuccessResult
+from forge.models.action import (
+    ActionErrorResult,
+    ActionProposal,
+    ActionSuccessResult,
+    combine_results,
+)
 from forge.permissions import ApprovalScope, CommandPermissionManager
 from forge.utils.exceptions import AgentFinished, InvalidAgentResponseError
 
@@ -216,8 +221,34 @@ async def test_no_command_of_a_reply_runs_if_the_user_wants_something_else(
 
     workspace = agent.file_manager.workspace
     assert not any(map(workspace.exists, ("a.txt", "b.txt", "c.txt")))
-    feedback = "Command not executed. User provided feedback: Leave b.txt alone"
+    feedback = "Command not executed. User provided feedback: "
+    feedback += "Write in English\nLeave b.txt alone"
     assert tool_results(prompts[-1]) == [(feedback, True)] * 3
+
+
+async def test_a_comment_of_the_user_survives_an_unusable_reply(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await give_default_permissions(agent, tmp_path)
+    agent.event_history.append_user_feedback("Write in English")
+    prompts = script_replies(
+        agent,
+        monkeypatch,
+        AssistantChatMessage(content=""),
+        tool_calls(call("read_file", filename="source.txt")),
+        tool_calls(call("finish", reason="done")),
+    )
+
+    with pytest.raises(InvalidAgentResponseError):
+        await agent.propose_action()
+    await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    has_comment = [
+        any("Write in English" in message.content for message in prompt)
+        for prompt in prompts
+    ]
+    assert has_comment == [True, True, False]
 
 
 async def test_a_reply_can_finish_along_with_other_commands(
@@ -252,6 +283,78 @@ async def test_a_reply_can_finish_along_with_other_commands(
     assert agent.event_history.current_episode is None
 
 
+@pytest.mark.parametrize(
+    "others, results, had_finished",
+    [
+        ([], None, True),
+        ([], [ActionSuccessResult(outputs="")], False),  # has a follow-up assignment
+        (["read_file"], None, False),  # wasn't executed yet
+        (["read_file"], [ActionSuccessResult(outputs="")] * 2, True),
+        (["read_file"], [ActionErrorResult(reason="")] * 2, False),
+    ],
+)
+def test_a_resumed_agent_asks_for_a_follow_up_if_it_had_finished(
+    agent: Agent,
+    monkeypatch: pytest.MonkeyPatch,
+    others: list[str],
+    results: list[ActionSuccessResult | ActionErrorResult] | None,
+    had_finished: bool,
+) -> None:
+    ask = Mock(return_value="Now count the words")
+    monkeypatch.setattr("autogpt.app.main.clean_input", ask)
+    tools = [*map(call, others), call("finish", reason="It says Hello")]
+    history = agent.event_history
+    history.register_action(
+        ActionProposal(thoughts="", use_tool=tools[0], use_tools=tools)  # type: ignore
+    )
+    if results:
+        history.register_result(combine_results(tools, results))
+
+    _ask_for_follow_up(agent)
+
+    assert ask.called is had_finished
+    # Every prompt has the task and the results
+    in_prompts = f"{agent.state.task} {history[-1].result}"
+    assert ("Now count the words" in in_prompts) is had_finished
+
+
+async def test_results_from_the_last_reply_are_shown(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Don't leave the loop's Ctrl-C handler behind for the other tests
+    monkeypatch.setattr("autogpt.app.main.signal", Mock())
+    await give_default_permissions(agent, tmp_path)
+    read = call("read_file", filename="source.txt")
+    script_replies(
+        agent, monkeypatch, tool_calls(read, call("finish", reason="It says Hello"))
+    )
+    ui = AsyncMock()
+    ui.show_spinner = lambda _: contextlib.nullcontext()
+
+    await run_interaction_loop(agent, ui)
+
+    shown = [display.args for display in ui.display_result.call_args_list]
+    assert shown == [("read_file: Hello World!",)]
+
+
+async def test_a_reply_can_finish_although_there_is_too_much_output(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await give_default_permissions(agent, tmp_path)
+    agent.config.send_token_limit = 300
+    await agent.file_manager.workspace.write_file("long.txt", "word " * 101)
+    read = call("read_file", filename="long.txt")
+    done = call("finish", reason="Many words: " + "word " * 102)
+    script_replies(agent, monkeypatch, tool_calls(read, done))
+
+    with pytest.raises(AgentFinished, match="Many words"):
+        await agent.execute(await agent.propose_action())
+
+    result = agent.event_history[-1].result
+    assert isinstance(result, ActionSuccessResult) and result.calls
+    assert [call_result.status for call_result in result.calls] == ["error", "success"]
+
+
 async def test_only_the_longest_output_is_left_out_if_there_is_too_much(
     agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -278,23 +381,30 @@ async def test_only_the_longest_output_is_left_out_if_there_is_too_much(
     assert isinstance(long, ActionErrorResult) and "too much output" in long.reason
 
 
+@pytest.mark.parametrize("other_calls", [0, 1])
 async def test_lats_hears_which_action_failed(
-    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+    other_calls: int,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
 ) -> None:
     agent = agent_using("lats", monkeypatch, request)
     await give_default_permissions(agent, tmp_path)
     prompts = script_replies(
         agent,
         monkeypatch,
-        tool_calls(call("read_file", filename="missing.txt")),
+        tool_calls(
+            call("read_file", filename="missing.txt"),
+            *[call("read_file", filename="source.txt")] * other_calls,
+        ),
         tool_calls(call("finish", reason="done")),
     )
 
     await agent.execute(await agent.propose_action())
     await agent.propose_action()
 
-    search_state = prompts[-1][-2].content
-    assert "Previous reflection: Action failed: '[Errno 2] No such" in search_state
+    reflection = "Previous reflection: Action failed: '[Errno 2] No such"
+    assert any(reflection in message.content for message in prompts[-1])
 
 
 @pytest.mark.parametrize(
@@ -586,12 +696,19 @@ async def test_plan_execute_accepts_any_command_for_a_step_that_names_none(
     assert "Current Step: Write its content to the target" in prompts[-1][-1].content
 
 
+@pytest.mark.parametrize("reverse", [False, True])
 async def test_plan_execute_moves_on_for_every_step_that_was_done(
-    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+    reverse: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
 ) -> None:
     agent = agent_using("plan_execute", monkeypatch, request)
     await give_default_permissions(agent, tmp_path)
     write = call("write_file", filename="target.txt", contents="Hello")
+    both_steps = [call("read_file", filename="source.txt"), write]
+    if reverse:
+        both_steps.reverse()
     plan = tool_calls(
         call("read_file", filename="missing.txt"),  # fails
         write,  # is not what the first step needs
@@ -601,7 +718,7 @@ async def test_plan_execute_moves_on_for_every_step_that_was_done(
         agent,
         monkeypatch,
         plan,
-        tool_calls(call("read_file", filename="source.txt"), write),
+        tool_calls(*both_steps),
         tool_calls(call("finish", reason="done")),
     )
 
@@ -612,6 +729,91 @@ async def test_plan_execute_moves_on_for_every_step_that_was_done(
     _, first_step, after_the_plan = (prompt[-1].content for prompt in prompts)
     assert "Current Step: Read the source file" in first_step
     assert "You have executed all steps of your plan" in after_the_plan
+
+
+@pytest.mark.parametrize(
+    "files, current_step",
+    [
+        (["missing.txt", "source.txt"], "Read the first file"),
+        (["source.txt", "missing.txt"], "Read the second file"),
+        (["source.txt", "source.txt"], "Compare them"),
+    ],
+)
+async def test_plan_execute_tells_steps_with_the_same_command_apart(
+    files: list[str],
+    current_step: str,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+) -> None:
+    agent = agent_using("plan_execute", monkeypatch, request)
+    await give_default_permissions(agent, tmp_path)
+    plan = tool_calls(*(call("read_file", filename=name) for name in files))
+    plan.content = """1. Read the first file - Command: read_file
+2. Read the second file - Command: read_file
+3. Compare them - Command: execute_python_code
+
+{"thoughts": {"observations": "", "reasoning": "", "self_criticism": ""}}"""
+    done = tool_calls(call("finish", reason="done"))
+    prompts = script_replies(agent, monkeypatch, plan, done)
+
+    await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    assert f"Current Step: {current_step}" in prompts[-1][-1].content
+
+
+async def test_plan_execute_does_not_mistake_another_call_for_a_step_that_failed(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    agent = agent_using("plan_execute", monkeypatch, request)
+    await give_default_permissions(agent, tmp_path)
+    plan = tool_calls(
+        call("write_file", filename="log.txt", contents="Copying"),
+        call("read_file", filename="source.txt"),
+        call("write_file", filename="..", contents="Hello World!"),  # fails
+    )
+    plan.content = PLAN_EXECUTE_PLAN
+    done = tool_calls(call("finish", reason="done"))
+    prompts = script_replies(agent, monkeypatch, plan, done)
+
+    await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    assert "Current Step: Write its content to the target" in prompts[-1][-1].content
+
+
+async def test_plan_execute_counts_failures_of_the_step_it_has_moved_on_to(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    agent = agent_using("plan_execute", monkeypatch, request)
+    await give_default_permissions(agent, tmp_path)
+    write = call("write_file", filename="..", contents="Hello")  # fails
+    plan = tool_calls(
+        call("list_folder", folder="missing"),  # fails, but isn't in the plan
+        write,
+        call("read_file", filename="source.txt"),
+    )
+    plan.content = PLAN_EXECUTE_PLAN
+    prompts = script_replies(
+        agent,
+        monkeypatch,
+        plan,
+        tool_calls(write),
+        tool_calls(write),
+        tool_calls(call("finish", reason="done")),
+    )
+
+    for _ in range(3):
+        await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    replanning = prompts[-1][-1].content
+    assert "You need to adjust your plan" in replanning
+    assert "Failed Step: Write its content to the target" in replanning
+    strategy = agent.prompt_strategy
+    assert isinstance(strategy, PlanExecutePromptStrategy) and strategy.current_plan
+    assert strategy.current_plan.failed_attempts == 3
 
 
 async def test_plan_execute_completes_one_step_that_names_no_command_at_a_time(
@@ -697,6 +899,9 @@ async def test_plan_execute_stays_on_a_step_until_it_succeeds(
         ('{"thoughts": "Reading it"}', "Reading it"),
         ('{"thoughts": {"reasoning": "Reading it", "plan": "Copy it"}}', "Reading it"),
         ('Sure!\n```json\n{"reasoning": "Reading it"}\n```', "Reading it"),
+        # Not what these fields can have
+        ('{"reasoning": "Reading it", "plan": 1, "confidence": "high"}', "Reading it"),
+        ('{"reasoning": null, "observations": "", "confidence": 90}', ""),
     ],
 )
 def test_an_action_does_not_need_complete_json(
@@ -948,3 +1153,29 @@ def test_tree_of_thoughts_reads_approaches(
     approach = Approach.from_text(text)
 
     assert (approach.score, approach.description) == (score, description)
+
+
+async def test_steps_of_the_default_strategy_share_the_start_of_their_prompt(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Model providers only charge a fraction for the part that they have cached."""
+    await give_default_permissions(agent, tmp_path)
+    settings: list[dict[str, Any]] = []
+    prompts = script_replies(
+        agent,
+        monkeypatch,
+        tool_calls(call("read_file", filename="source.txt")),
+        tool_calls(call("write_file", filename="target.txt", contents="Hello")),
+        tool_calls(call("finish", reason="done")),
+        settings=settings,
+    )
+
+    for _ in range(2):
+        await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    (first, *_), *others = prompts
+    assert first.role == ChatMessage.Role.SYSTEM
+    assert all(prompt[0] == first for prompt in others)
+    functions = [step["functions"] for step in settings]
+    assert functions[0] == functions[1] == functions[2]

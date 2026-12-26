@@ -84,6 +84,9 @@ def _token(tokens, granted=("cred-a",)):
     with (
         patch(f"{_M}.get_provider_token", AsyncMock(side_effect=token)) as lookup,
         patch(f"{_M}.granted_to_box", AsyncMock(side_effect=grants)),
+        # None is stored any more; ``request_path/swap_answer_test.py`` has those
+        # that are and give no token.
+        patch(f"{_M}.stored_tokens", AsyncMock(return_value={})),
     ):
         yield lookup
 
@@ -167,8 +170,8 @@ async def test_a_lookup_that_fails_is_an_error_not_a_user_without_a_token():
 
 @pytest.mark.asyncio
 async def test_one_failing_account_does_not_take_down_the_boxs_others():
-    """A revoked account left granted to the box is never swapped in, so it
-    has no value to scrub: the box's healthy account still resolves."""
+    """The box's healthy account still resolves, and the other one is named: an
+    earlier request may have carried its token."""
 
     async def token(
         user_id, name, credential_id=None, *, allowed_ids, strict=False, lock=False
@@ -180,12 +183,45 @@ async def test_one_failing_account_does_not_take_down_the_boxs_others():
     with (
         _token("unused", granted=["cred-a", "cred-b"]),
         patch(f"{_M}.get_provider_token", AsyncMock(side_effect=token)),
+        patch(f"{_M}.stored_tokens", AsyncMock(return_value={"cred-a": "gho_a"})),
     ):
         credential = await resolve_swap_credential(
             "user-1", "github", "github.com", _BOX
         )
     assert credential is not None
     assert credential.values == {"cred-b": "ghp_b"}
+    assert credential.scrub_only == {"cred-a": "gho_a"}
+    assert not credential.incomplete
+
+
+@pytest.mark.asyncio
+async def test_an_account_nobody_can_read_makes_the_answer_incomplete():
+    with (
+        _token({"cred-b": "ghp_b"}, granted=["cred-a", "cred-b"]),
+        patch(
+            f"{_M}.stored_tokens",
+            AsyncMock(side_effect=ProviderTokenUnavailable("github")),
+        ),
+    ):
+        credential = await resolve_swap_credential(
+            "user-1", "github", "github.com", _BOX
+        )
+    assert credential is not None
+    assert credential.values == {"cred-b": "ghp_b"}
+    assert (credential.scrub_only, credential.incomplete) == ({}, True)
+
+
+@pytest.mark.asyncio
+async def test_with_no_account_that_works_and_none_to_read_there_is_no_answer():
+    with (
+        _token({}, granted=["cred-a", "cred-b"]),
+        patch(
+            f"{_M}.stored_tokens",
+            AsyncMock(side_effect=ProviderTokenUnavailable("github")),
+        ),
+        pytest.raises(ProviderTokenUnavailable),
+    ):
+        await resolve_swap_credential("user-1", "github", "github.com", _BOX)
 
 
 @pytest.mark.asyncio
@@ -264,22 +300,24 @@ def stored_a_and_b():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "owner, values, reads",
+    "owner, values, scrub_only, reads",
     [
-        ("expert:e-1", {"cred-a": "ghp_a"}, 1),
-        ("session:s-1", {"cred-a": "ghp_a", "cred-b": "ghp_b"}, 0),
+        ("expert:e-1", {"cred-a": "ghp_a"}, {"cred-b": "ghp_b"}, 1),
+        ("session:s-1", {"cred-a": "ghp_a", "cred-b": "ghp_b"}, {}, 0),
     ],
     ids=["expert box", "chat box"],
 )
 async def test_an_experts_box_resolves_only_what_the_expert_is_granted(
-    live_box, stored_a_and_b, owner, values, reads
+    live_box, stored_a_and_b, owner, values, scrub_only, reads
 ):
-    """An expert's box resolves only what its expert is granted; a chat's box,
-    everything granted to the box."""
+    """An expert's box resolves only what its expert is granted, and names the rest
+    of what the box was granted for the scrub; a chat's box, everything granted to
+    the box."""
     live_box["owner"] = owner
     credential = await resolve_swap_credential("user-1", "github", "github.com", _BOX)
     assert credential is not None
     assert credential.values == values
+    assert credential.scrub_only == scrub_only
     assert stored_a_and_b.expert_allowed_credential_ids.await_count == reads
     if reads:
         stored_a_and_b.expert_allowed_credential_ids.assert_awaited_with(

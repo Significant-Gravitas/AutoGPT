@@ -16,7 +16,7 @@ from logging import Logger
 from typing import TYPE_CHECKING, Any, Literal, Optional, TypeVar
 
 import distro
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from forge.agent.execution_context import (
     ExecutionContext,
@@ -77,7 +77,7 @@ def get_response_format(
 
 def read_numbered_list(text: str) -> list[str]:
     """Get the items of a numbered list. An item can go on over several lines."""
-    number = r"^\W*(?:(?:Step|Approach) )?\d+[.):]\s+"
+    number = r"^[^\w\n]*(?:(?:Step|Approach) )?\d+[.):]\s+"
     _, *items = re.split(number, text, flags=re.MULTILINE | re.IGNORECASE)
     return [item.strip() for item in items]
 
@@ -118,12 +118,18 @@ def _read_thoughts(content: str, thoughts: type[ModelWithSummary]) -> dict[str, 
         elif isinstance(inner, dict) and inner.keys() & thoughts.model_fields.keys():
             found = inner
 
+    blanks: dict[str, Any] = {}
     for name, field in thoughts.model_fields.items():
-        if field.is_required() and found.get(name) is None:
-            found[name] = "" if field.annotation is str else []
-        elif field.annotation == list[str] and isinstance(found.get(name), str):
+        if field.is_required():
+            blanks[name] = "" if field.annotation is str else []
+        if field.annotation == list[str] and isinstance(found.get(name), str):
             found[name] = [found[name]]
-    return found
+    try:
+        thoughts.model_validate(blanks | found)
+    except ValidationError as e:
+        invalid = {error["loc"][0] for error in e.errors()}
+        found = {name: value for name, value in found.items() if name not in invalid}
+    return blanks | found
 
 
 class PromptStrategyType(str, enum.Enum):

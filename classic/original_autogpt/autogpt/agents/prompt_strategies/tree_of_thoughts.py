@@ -48,7 +48,8 @@ from .base import (
 )
 
 SCORE_PATTERN = re.compile(
-    r"\W*[\[(](?:score\W*)?(\d+(?:\.\d+)?)(?: ?/ ?10)?[\])]\W*", re.IGNORECASE
+    r"[^\w\[(]{0,9}[\[(](?:score\W{0,3})?(\d+(?:\.\d+)?)(?: ?/ ?10)?[\])]\W{0,9}",
+    re.IGNORECASE,
 )
 
 

@@ -20,6 +20,7 @@ Pattern:
 from __future__ import annotations
 
 import re
+from collections import Counter
 from enum import Enum
 from logging import Logger
 from typing import Optional, Union
@@ -50,7 +51,7 @@ from .base import (
 )
 
 STEP_COMMAND = re.compile(
-    r"[^\w\n]*\b(?:Command|Tool|Action)\W*:\W*(\w+)", re.IGNORECASE
+    r"[^\w\n]{0,9}\b(?:Command|Tool|Action)\W*:\W*(\w+)", re.IGNORECASE
 )
 
 
@@ -210,6 +211,10 @@ class ExecutionPlan(ModelWithSummary):
         if self.current_step_index >= len(self.steps):
             return None
         return self.steps[self.current_step_index]
+
+    def get_remaining_steps(self) -> list[PlannedStep]:
+        """Get the current step and the ones after it."""
+        return self.steps[self.current_step_index :]
 
     def advance_step(self, result_summary: str) -> None:
         """Mark current step complete and advance to next."""
@@ -730,25 +735,44 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
             self.record_step_failure(result.feedback)
             return
 
-        completed_step = False
-        errors: list[str] = []
+        worked: Counter[str] = Counter()
+        failures: list[tuple[str, str]] = []
         for command, command_result in proposal.match_results(result):
             if command_result.status == "error":
-                errors.append(command_result.reason)
-                continue
-            step = self.current_plan.get_current_step() if self.current_plan else None
-            if not step:
-                continue
-            if step.tool_name in self._commands:
-                completes_step = step.tool_name == command.name
-            else:
-                # The step names no command, so whatever was done at once completes it
-                completes_step = not completed_step
-            if completes_step:
-                self.record_step_success("Executed")
-                completed_step = True
+                failures.append((command.name, command_result.reason))
+            # If the same command failed before, this call was for a later step
+            elif command.name not in dict(failures):
+                worked[command.name] += 1
 
-        if errors and not completed_step:
+        # The calls that failed were for a step, too. If that leaves fewer steps than
+        # there are calls that worked, some of those had nothing to do with the plan.
+        failed = Counter(name for name, _ in failures)
+        steps = self.current_plan.get_remaining_steps() if self.current_plan else []
+        for name in failed:
+            steps_left = sum(step.tool_name == name for step in steps) - failed[name]
+            worked[name] = max(0, min(worked[name], steps_left))
+
+        completed_step = False
+        while worked.total() and self.current_plan:
+            step = self.current_plan.get_current_step()
+            if step and worked[step.tool_name]:
+                worked[step.tool_name] -= 1
+            elif step and step.tool_name not in self._commands and not completed_step:
+                # The step names no command, so whatever was done at once completes it
+                worked.clear()
+            else:
+                break
+            self.record_step_success("Executed")
+            completed_step = True
+
+        # If the plan moved on, only the command of the step that is next now counts
+        step = self.current_plan.get_current_step() if self.current_plan else None
+        errors = [
+            reason
+            for command_name, reason in failures
+            if not completed_step or (step and command_name == step.tool_name)
+        ]
+        if errors:
             self.record_step_failure("\n".join(errors))
 
     def record_step_success(self, result_summary: str) -> None:
