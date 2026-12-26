@@ -330,19 +330,7 @@ async def run_auto_gpt(
             replace_directives=override_directives,
         )
 
-        finish_reason = _get_finish_reason(agent.event_history)
-        if finish_reason is not None:
-            print(f"Agent previously self-terminated; reason: '{finish_reason}'")
-            new_assignment = clean_input(
-                "Please give a follow-up question or assignment:"
-            )
-            if agent.event_history.current_episode:
-                # Set the result of the `finish` action
-                agent.event_history.register_result(
-                    ActionInterruptedByHuman(feedback=new_assignment)
-                )
-            else:
-                agent.event_history.append_user_feedback(new_assignment)
+        _ask_for_follow_up(agent)
 
         # If any of these are specified as arguments,
         #  assume the user doesn't want to revise them
@@ -589,6 +577,22 @@ def _configure_llm_provider(config: AppConfig) -> MultiProvider:
         # Ensure model providers for configured LLMs are available
         multi_provider.get_model_provider(model)
     return multi_provider
+
+
+def _ask_for_follow_up(agent: "Agent") -> None:
+    """Ask the user how to go on if the agent had finished before it was resumed."""
+    finish_reason = _get_finish_reason(agent.event_history)
+    if finish_reason is None:
+        return
+    print(f"Agent previously self-terminated; reason: '{finish_reason}'")
+    assignment = clean_input("Please give a follow-up question or assignment:")
+    if agent.event_history.current_episode:
+        # Set the result of the `finish` action
+        agent.event_history.register_result(
+            ActionInterruptedByHuman(feedback=assignment)
+        )
+    else:
+        agent.state.task = assignment
 
 
 def _get_finish_reason(history: EpisodicActionHistory) -> Optional[str]:

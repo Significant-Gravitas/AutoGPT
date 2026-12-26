@@ -16,9 +16,8 @@ from autogpt.agents.prompt_strategies.tree_of_thoughts import (
     TreeOfThoughtsPromptStrategy,
 )
 from autogpt.app.config import PromptStrategyName
-from autogpt.app.main import _get_finish_reason, run_interaction_loop
+from autogpt.app.main import _ask_for_follow_up, run_interaction_loop
 
-from forge.components.action_history import EpisodicActionHistory
 from forge.config.workspace_settings import AgentPermissions, WorkspaceSettings
 from forge.llm.providers.multi import CHAT_MODELS
 from forge.llm.providers.schema import (
@@ -248,31 +247,38 @@ async def test_a_reply_can_finish_along_with_other_commands(
 
 
 @pytest.mark.parametrize(
-    "others, results, finish_reason",
+    "others, results, had_finished",
     [
-        ([], None, "It says Hello"),
-        ([], [ActionSuccessResult(outputs="")], None),  # has a follow-up assignment
-        (["read_file"], None, None),  # wasn't executed yet
-        (["read_file"], [ActionSuccessResult(outputs="")] * 2, "It says Hello"),
-        (["read_file"], [ActionErrorResult(reason="")] * 2, None),
+        ([], None, True),
+        ([], [ActionSuccessResult(outputs="")], False),  # has a follow-up assignment
+        (["read_file"], None, False),  # wasn't executed yet
+        (["read_file"], [ActionSuccessResult(outputs="")] * 2, True),
+        (["read_file"], [ActionErrorResult(reason="")] * 2, False),
     ],
 )
-def test_a_resumed_agent_knows_whether_it_had_finished(
+def test_a_resumed_agent_asks_for_a_follow_up_if_it_had_finished(
+    agent: Agent,
+    monkeypatch: pytest.MonkeyPatch,
     others: list[str],
     results: list[ActionSuccessResult | ActionErrorResult] | None,
-    finish_reason: str | None,
+    had_finished: bool,
 ) -> None:
+    ask = Mock(return_value="Now count the words")
+    monkeypatch.setattr("autogpt.app.main.clean_input", ask)
     tools = [*map(call, others), call("finish", reason="It says Hello")]
-    history = EpisodicActionHistory[ActionProposal]()
-    assert _get_finish_reason(history) is None
-
+    history = agent.event_history
     history.register_action(
-        ActionProposal(thoughts="", use_tool=tools[0], use_tools=tools)
+        ActionProposal(thoughts="", use_tool=tools[0], use_tools=tools)  # type: ignore
     )
     if results:
         history.register_result(combine_results(tools, results))
 
-    assert _get_finish_reason(history) == finish_reason
+    _ask_for_follow_up(agent)
+
+    assert ask.called is had_finished
+    # Every prompt has the task and the results
+    in_prompts = f"{agent.state.task} {history[-1].result}"
+    assert ("Now count the words" in in_prompts) is had_finished
 
 
 async def test_results_from_the_last_reply_are_shown(
