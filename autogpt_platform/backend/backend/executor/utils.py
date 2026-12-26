@@ -1478,10 +1478,13 @@ def _json_size(value: Any, input_name: str | None = None) -> int:
             if input_name is None
             else f"Input {input_name[:100]!r}"
         )
-        raise InvalidInputError(
-            f"{named} holds a value that cannot be stored. Whole numbers must be "
-            f"between {-(2**63)} and {2**64 - 1}."
-        ) from e
+        refusal = f"{named} holds a value that cannot be stored."
+        # What orjson says of each; it may refuse a value for another reason.
+        if "surrogates not allowed" in str(e):
+            refusal += " Its text has a broken character; remove it and try again."
+        elif "64-bit" in str(e):
+            refusal += f" Whole numbers must be between {-(2**63)} and {2**64 - 1}."
+        raise InvalidInputError(refusal) from e
 
 
 def _merge_nodes_input_masks(
