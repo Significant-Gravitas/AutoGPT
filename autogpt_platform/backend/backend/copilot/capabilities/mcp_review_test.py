@@ -100,3 +100,17 @@ def test_monid_asks_before_each_run_but_not_before_finding_an_endpoint():
     assert not needs_review("monid_discover", catalog_server=True, server_url=monid)
     assert not needs_review("monid_inspect", catalog_server=True, server_url=monid)
     assert not needs_review("monid_topup", catalog_server=True, server_url=monid)
+
+
+def test_companycam_asks_before_reaching_people_but_not_before_a_lookup():
+    companycam = "https://api.companycam.com/public_api/mcp"
+
+    for tool in (
+        "send_invoice",
+        "send_proposal",
+        "create_user",
+        "create_project_invitation",
+    ):
+        assert needs_review(tool, catalog_server=True, server_url=companycam), tool
+    for tool in ("search_projects", "view_photo", "create_project", "tag_photo"):
+        assert not needs_review(tool, catalog_server=True, server_url=companycam), tool

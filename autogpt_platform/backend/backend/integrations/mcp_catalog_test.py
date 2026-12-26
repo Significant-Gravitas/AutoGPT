@@ -131,6 +131,18 @@ def test_monid_signs_in_with_oauth_and_takes_the_scopes_its_resource_lists():
     assert entry.mcp_server.provider is None
 
 
+def test_companycam_takes_a_sign_in_or_a_personal_access_token():
+    # Its sign-in can't be narrowed to reading, but a personal access token can.
+    entry = get_mcp_catalog_entry_for_url("https://api.companycam.com/public_api/mcp")
+
+    assert entry is not None
+    assert entry.name == "mcp_companycam"
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.auth_methods == ["oauth", "bearer"]
+    assert entry.mcp_server.oauth_scopes is None
+    assert entry.mcp_server.oauth_request_all_scopes is False
+
+
 def test_aimlapi_catalog_entry_is_filed_under_the_aiml_api_provider():
     entry = get_mcp_catalog_entry_for_url("https://mcp.aimlapi.com/mcp")
 
@@ -708,6 +720,52 @@ def test_every_regional_server_address_finds_its_service(name, urls):
         ("https://mcp.facebook.com/ads", "ads_catalog_delete_video_template"),
         ("https://api.harvestapp.com/mcp", "delete_time_entry"),
         ("https://mcp.drata.com/mcp/", "Drata_deleteVendor"),
+        # A customer gets a document, or what they owe changes.
+        ("https://api.companycam.com/public_api/mcp", "send_invoice"),
+        ("https://api.companycam.com/public_api/mcp", "send_proposal"),
+        ("https://api.companycam.com/public_api/mcp", "open_invoice"),
+        ("https://api.companycam.com/public_api/mcp", "accept_proposal_for_customer"),
+        ("https://api.companycam.com/public_api/mcp", "create_invoice_line_item"),
+        ("https://api.companycam.com/public_api/mcp", "update_invoice"),
+        ("https://api.companycam.com/public_api/mcp", "mark_invoice_paid"),
+        ("https://api.companycam.com/public_api/mcp", "void_invoice"),
+        ("https://api.companycam.com/public_api/mcp", "void_proposal"),
+        # Someone is invited, removed or given back a paid seat.
+        ("https://api.companycam.com/public_api/mcp", "create_user"),
+        ("https://api.companycam.com/public_api/mcp", "reactivate_user"),
+        ("https://api.companycam.com/public_api/mcp", "create_project_invitation"),
+        # Coworkers are notified, or anyone with the link can look.
+        ("https://api.companycam.com/public_api/mcp", "assign_user_to_project"),
+        ("https://api.companycam.com/public_api/mcp", "create_project_task"),
+        ("https://api.companycam.com/public_api/mcp", "update_project_task"),
+        ("https://api.companycam.com/public_api/mcp", "create_project_checklist"),
+        (
+            "https://api.companycam.com/public_api/mcp",
+            "create_conditional_checklist_from_template",
+        ),
+        (
+            "https://api.companycam.com/public_api/mcp",
+            "update_project_checklist_assignees",
+        ),
+        (
+            "https://api.companycam.com/public_api/mcp",
+            "update_project_checklist_field_assignees",
+        ),
+        ("https://api.companycam.com/public_api/mcp", "comment_on_project"),
+        ("https://api.companycam.com/public_api/mcp", "comment_on_photo"),
+        ("https://api.companycam.com/public_api/mcp", "create_gallery"),
+        # Account data starts flowing to another address.
+        ("https://api.companycam.com/public_api/mcp", "create_webhook"),
+        ("https://api.companycam.com/public_api/mcp", "update_webhook"),
+        # One tool both edits and deletes, or the vendor offers no way back.
+        ("https://api.companycam.com/public_api/mcp", "delete_page"),
+        ("https://api.companycam.com/public_api/mcp", "apply_project_template"),
+        ("https://api.companycam.com/public_api/mcp", "skip_project_checklist_field"),
+        (
+            "https://api.companycam.com/public_api/mcp",
+            "update_project_checklist_structure",
+        ),
+        ("https://api.companycam.com/public_api/mcp", "remove_customer_contact"),
     ],
 )
 def test_payments_customer_messages_and_deletes_are_irreversible(url, tool):
@@ -1154,10 +1212,64 @@ monid_list_resources monid_list_runs monid_list_workspaces monid_promo_codes
 monid_redeem_promo_code monid_release_resource monid_run monid_stop_run monid_topup
 """.split()
 
+# From https://developers.companycam.com/mcp.json on 2026-12-26.
+COMPANYCAM_PUBLISHED_TOOLS = """
+accept_proposal_for_customer add_customer_contact add_photo_description
+add_photo_descriptions add_project_to_group add_supplier_catalog_item
+apply_project_template archive_project assign_user_to_project attach_photos_to_proposal
+attach_project_checklist_field_media clear_project_custom_field clock_in clock_out
+comment_on_photo comment_on_project create_board
+create_conditional_checklist_from_template create_conditional_checklist_template
+create_custom_field_definition create_customer create_document_folder
+create_document_upload create_gallery create_invoice create_invoice_line_item
+create_page create_photo_upload create_price_book_item create_price_book_items
+create_project create_project_checklist create_project_document create_project_group
+create_project_invitation create_project_photo create_project_photo_from_attachment
+create_project_task create_proposal create_proposal_line_item create_tag
+create_time_entry create_user create_user_group create_webhook delete_page
+detach_project_checklist_field_media get_board get_conditional_checklist_template
+get_current_company get_current_user get_customer get_document get_document_content
+get_document_folder get_gallery get_invoice get_invoice_line_item
+get_legacy_checklist_template get_page get_photo get_photos get_price_book_item
+get_project get_project_checklist get_project_customer get_project_group
+get_project_legacy_checklist get_project_task get_proposal get_proposal_line_item
+get_tag get_time_entry get_time_entry_summary get_user get_user_group get_video
+get_webhook label_project label_projects list_board_phase_projects list_boards
+list_checklists list_company_integrations list_conditional_checklist_templates
+list_custom_field_definitions list_customer_contacts list_customers
+list_document_folders list_documents list_invited_users list_invoice_line_items
+list_invoices list_labels list_legacy_checklist_templates list_legacy_checklists
+list_pages list_photo_comments list_photo_tags list_photos list_price_book_items
+list_project_assigned_users list_project_checklists list_project_collaborators
+list_project_comments list_project_custom_fields list_project_documents
+list_project_group_projects list_project_groups list_project_invitations
+list_project_labels list_project_legacy_checklists list_project_pages
+list_project_photos list_project_tasks list_project_templates list_project_videos
+list_projects list_proposal_line_items list_proposal_photos list_proposals list_tags
+list_time_entries list_user_groups list_users list_videos list_webhook_deliveries
+list_webhooks list_work_types mark_invoice_paid move_project_on_board open_invoice
+reactivate_user remove_customer_contact remove_invoice_line_item remove_project_customer
+remove_project_from_group remove_proposal_line_item remove_proposal_photo
+reorder_project_checklist_field_media save_proposal_line_item_to_price_book
+search_projects search_supplier_catalog send_invoice send_proposal
+set_project_custom_field set_project_customer skip_project_checklist_field tag_photo
+tag_photos unarchive_project undelete_document undelete_photo undelete_project
+unlabel_project unskip_project_checklist_field update_conditional_checklist_template
+update_custom_field_definition update_customer update_customer_contact update_document
+update_document_folder update_invoice update_invoice_line_item update_page update_photo
+update_price_book_item update_project update_project_checklist
+update_project_checklist_assignees update_project_checklist_details
+update_project_checklist_field_assignees update_project_checklist_structure
+update_project_group update_project_notepad update_project_task update_proposal
+update_proposal_line_item update_tag update_time_entry update_user update_user_group
+update_webhook view_photo view_photos void_invoice void_proposal
+""".split()
+
 
 @pytest.mark.parametrize(
     "name, published",
     [
+        ("mcp_companycam", COMPANYCAM_PUBLISHED_TOOLS),
         ("mcp_monid", MONID_PUBLISHED_TOOLS),
         ("mcp_deel", DEEL_PUBLISHED_TOOLS),
         ("mcp_tax1099", TAX1099_PUBLISHED_TOOLS),
@@ -1182,6 +1294,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_billy",
     "mcp_buffer",
     "mcp_cal_com",
+    "mcp_companycam",
     "mcp_databox",
     "mcp_deel",
     "mcp_drata",
