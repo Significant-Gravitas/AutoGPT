@@ -252,6 +252,7 @@ describe("Billing while the trial's status can't be read", () => {
     expect(await offeredWhileRunning()).toEqual([]);
     expect(screen.getByText("5 of 6 taken")).toBeDefined();
     goOnline();
+    expect(await offeredWhileRunning()).toEqual([]);
     expect(
       screen.queryByText(
         "We had the following error when retrieving trial information:",

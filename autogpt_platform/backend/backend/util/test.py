@@ -3,9 +3,10 @@ import inspect
 import logging
 import time
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from typing import Awaitable, Callable, Sequence, TypeVar, cast
 
+import httpx
 from autogpt_libs.auth import get_user_id
 
 from backend.api.rest_api import AgentServer
@@ -24,6 +25,7 @@ from backend.data.user import create_default_user
 from backend.executor import ExecutionManager, Scheduler
 from backend.notifications.notifications import NotificationManager
 from backend.util.process import AppProcess
+from backend.util.service_e2e_test_support import START_SECONDS, until
 
 log = logging.getLogger(__name__)
 
@@ -55,7 +57,7 @@ class SpinTestServer:
             await db.connect()
             await initialize_blocks()
             await create_default_user()
-            self._require_running_services()
+            await self._until_services_answer()
         except BaseException as e:
             # A failed __aenter__ gets no __aexit__, and a service left running
             # would hang the session at exit, which joins every child process.
@@ -99,6 +101,26 @@ class SpinTestServer:
 
         if died:
             raise _services_died(died)
+
+    async def _until_services_answer(self) -> None:
+        """Return once the services tests call answer their health checks: a
+        call to one still starting fails, or is tried again for a long time.
+        Fail at once when any service's process exits instead."""
+        async with httpx.AsyncClient(timeout=5) as client:
+
+            async def answer() -> bool:
+                self._require_running_services()
+                with suppress(httpx.TransportError):
+                    for service in (self.db_api, self.scheduler):
+                        url = f"http://localhost:{service.get_port()}/health_check"
+                        if (await client.get(url)).status_code != 200:
+                            return False
+                    return True
+                return False
+
+            await until(answer, "the test server's services up", START_SECONDS)
+        # One may have exited while the others were answering.
+        self._require_running_services()
 
     def _require_running_services(self) -> None:
         """Fail on a service process that has already exited. One that dies at

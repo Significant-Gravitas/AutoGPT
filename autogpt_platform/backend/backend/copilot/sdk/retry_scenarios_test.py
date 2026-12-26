@@ -2876,6 +2876,11 @@ class TestStreamChatCompletionRetryIntegration:
             raise RuntimeError("the socket broke")
 
         patches.append((f"{_SVC}._iter_sdk_messages", dict(new=fail_in_a_tool)))
+        # What the turn starts in the background: it can't run here, and would
+        # outlive the test.
+        title, capture = AsyncMock(), AsyncMock()
+        patches.append((f"{_SVC}._update_title_async", dict(new=title)))
+        patches.append((f"{_SVC}.capture_chat_turn", dict(new=capture)))
         if not handled:
             patches.append(
                 (f"{_SVC}._named_stop", dict(side_effect=RuntimeError("a bug")))
@@ -2883,6 +2888,7 @@ class TestStreamChatCompletionRetryIntegration:
         with contextlib.ExitStack() as stack:
             for target, kwargs in patches:
                 stack.enter_context(patch(target, **kwargs))
+            running_before = asyncio.all_tasks()
             stream = stream_chat_completion_sdk(
                 session_id="test-session-id",
                 message="hello",
@@ -2895,6 +2901,9 @@ class TestStreamChatCompletionRetryIntegration:
             with contextlib.nullcontext() if handled else pytest.raises(RuntimeError):
                 async for event in stream:
                     events.append(event)
+            await asyncio.gather(*(asyncio.all_tasks() - running_before))
+            title.assert_awaited_once()
+            capture.assert_awaited_once()
 
         ends = [
             e for e in events if isinstance(e, (StreamToolOutputAvailable, StreamError))
