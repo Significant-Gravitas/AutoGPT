@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from enum import Enum
 from logging import Logger
 from typing import Optional, Union
@@ -204,6 +205,10 @@ class ExecutionPlan(ModelWithSummary):
         if self.current_step_index >= len(self.steps):
             return None
         return self.steps[self.current_step_index]
+
+    def get_remaining_steps(self) -> list[PlannedStep]:
+        """Get the current step and the ones after it."""
+        return self.steps[self.current_step_index :]
 
     def advance_step(self, result_summary: str) -> None:
         """Mark current step complete and advance to next."""
@@ -774,20 +779,28 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
             self.record_step_failure(result.feedback)
             return
 
-        worked: list[str] = []
+        worked: Counter[str] = Counter()
         failures: list[tuple[str, str]] = []
         for command, command_result in proposal.match_results(result):
             if command_result.status == "error":
                 failures.append((command.name, command_result.reason))
             # If the same command failed before, this call was for a later step
             elif command.name not in dict(failures):
-                worked.append(command.name)
+                worked[command.name] += 1
+
+        # The calls that failed were for a step, too. If that leaves fewer steps than
+        # there are calls that worked, some of those had nothing to do with the plan.
+        failed = Counter(name for name, _ in failures)
+        steps = self.current_plan.get_remaining_steps() if self.current_plan else []
+        for name in failed:
+            steps_left = sum(step.tool_name == name for step in steps) - failed[name]
+            worked[name] = max(0, min(worked[name], steps_left))
 
         completed_step = False
-        while worked and self.current_plan:
+        while worked.total() and self.current_plan:
             step = self.current_plan.get_current_step()
-            if step and step.tool_name in worked:
-                worked.remove(step.tool_name)
+            if step and worked[step.tool_name]:
+                worked[step.tool_name] -= 1
             elif step and step.tool_name not in self._commands and not completed_step:
                 # The step names no command, so whatever was done at once completes it
                 worked.clear()

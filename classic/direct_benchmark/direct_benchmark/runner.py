@@ -332,7 +332,7 @@ class AgentRunner:
             n_steps=_count_steps(steps),
             run_time_seconds=run_time,
             cost=cumulative_cost,
-            timed_out=not finished and len(steps) >= self.config.max_steps,
+            timed_out=not finished and _count_steps(steps) >= self.config.max_steps,
             output_files=output_files,
         )
 
