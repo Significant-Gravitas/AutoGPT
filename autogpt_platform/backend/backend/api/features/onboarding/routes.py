@@ -19,6 +19,7 @@ from backend.data.onboarding import (
     get_recommended_agents,
     get_user_onboarding,
     reset_user_onboarding,
+    start_held_rewards_sweep,
     update_user_onboarding,
 )
 from backend.data.onboarding_audience import queue_onboarding_role
@@ -51,7 +52,11 @@ router = APIRouter(dependencies=[Security(requires_user)])
     response_model=UserOnboarding,
 )
 async def get_onboarding(user_id: Annotated[str, Security(get_user_id)]):
-    return await get_user_onboarding(user_id)
+    onboarding = await get_user_onboarding(user_id)
+    # An address proven on another device never signs this one in again.
+    if onboarding.heldRewards:
+        start_held_rewards_sweep(user_id)
+    return onboarding
 
 
 @router.patch(

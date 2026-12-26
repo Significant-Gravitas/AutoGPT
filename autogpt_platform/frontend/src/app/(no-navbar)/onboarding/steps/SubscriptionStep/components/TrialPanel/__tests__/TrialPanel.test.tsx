@@ -27,6 +27,7 @@ function renderTrial(
       isStarting={false}
       isBlocked={false}
       error={null}
+      needsVerifiedEmail={false}
       onStart={onStart}
       {...overrides}
     />,

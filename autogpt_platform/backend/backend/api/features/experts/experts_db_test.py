@@ -84,7 +84,12 @@ from backend.util.exceptions import ConflictError, ExpertRunPausedError, NotFoun
 from backend.util.feature_flag import Flag
 from backend.util.json import SafeJson
 from backend.util.posthog_events import PostHogEvent
-from backend.util.test import SpinTestServer, join_test_org
+from backend.util.test import (
+    SpinTestServer,
+    drop_verified_identity,
+    join_test_org,
+    seed_verified_identity,
+)
 
 # Everything below that names a catalog expert or reads its content checks a
 # rule the catalog must always meet, never the catalog's current copy: pinning
@@ -253,6 +258,9 @@ async def _delete_seeded_rows(template_ids: list[str], user_ids: list[str]) -> N
         where={"userId": {"in": user_ids}}
     )
     await prisma.models.User.prisma().delete_many(where={"id": {"in": user_ids}})
+    # The auth identity has no relation to `User`, so nothing above removes it.
+    for user_id in user_ids:
+        await drop_verified_identity(user_id)
 
 
 async def _delete_transferred_graphs(graph_ids: list[str]) -> None:
@@ -505,6 +513,9 @@ async def _create_seed_user():
         }
     )
     _seeded_user_ids.append(user.id)
+    # An onboarding reward is held for an unproven address; a real account's
+    # is proven by its auth identity, which this row stands in for.
+    await seed_verified_identity(user.id, user.email)
     return user
 
 

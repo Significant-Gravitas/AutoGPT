@@ -169,7 +169,7 @@ describe("OnboardingProvider refresh after an onboarding notification", () => {
     await pushOnboardingNotification();
 
     expect(consoleError).toHaveBeenCalledWith(
-      "Failed to refresh onboarding after notification:",
+      "Failed to refresh onboarding:",
       error,
     );
   });

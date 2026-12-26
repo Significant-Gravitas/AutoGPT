@@ -20,6 +20,7 @@ export interface SubscriptionPlansProps {
   selectedPlan?: string | null;
   isStartingTrial: boolean;
   trialError: string | null;
+  trialNeedsVerifiedEmail?: boolean;
 }
 
 export type PlanDialog = "compare" | "trial" | null;

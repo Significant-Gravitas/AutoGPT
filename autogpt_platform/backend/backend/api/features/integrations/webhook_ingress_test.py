@@ -41,6 +41,8 @@ from backend.api.middleware.body_limit import RequestBodyTooLarge
 from backend.blocks import load_all_blocks
 from backend.blocks._base import BlockWebhookConfig
 from backend.data.integrations import Webhook, WebhookWithRelations
+from backend.data.onboarding import complete_onboarding_step
+from backend.data.onboarding_test_helpers import FAILING_REWARDS, fail_onboarding_reward
 from backend.integrations.providers import ProviderName
 from backend.integrations.webhooks import load_webhook_managers
 from backend.sdk.registry import AutoRegistry
@@ -1540,3 +1542,27 @@ def test_a_provider_without_webhooks_is_answered_like_an_unknown_webhook(provide
 
     assert unknown_webhook.status_code == no_webhooks.status_code == 404
     assert no_webhooks.json() == unknown_webhook.json()
+
+
+@FAILING_REWARDS
+def test_a_delivery_starts_its_run_when_the_reward_fails(mocker, failing):
+    """The event is published by then, so failing here would skip the run, and
+    have the provider deliver, and us publish, the event again."""
+    broken = fail_onboarding_reward(mocker, failing)
+    node = MagicMock()
+    node.input_default = {}
+    webhook = _make_webhook(ProviderName("generic_webhook"), triggered_nodes=[node])
+    with ExitStack() as stack:
+        for p in _patch_ingress(webhook) + _stub_registry(_manager(webhook.provider)):
+            stack.enter_context(p)
+        run_node = AsyncMock()
+        for name, value in {
+            "complete_onboarding_step": complete_onboarding_step,
+            "_execute_webhook_node_trigger": run_node,
+        }.items():
+            stack.enter_context(patch.object(ingress_router, name, value))
+        resp = _post("generic_webhook")
+
+    assert resp.status_code == 200, resp.text
+    broken.assert_awaited()
+    run_node.assert_awaited_once()

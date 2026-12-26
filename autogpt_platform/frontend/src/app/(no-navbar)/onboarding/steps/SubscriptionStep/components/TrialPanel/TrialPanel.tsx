@@ -13,6 +13,7 @@ interface Props {
   isStarting: boolean;
   isBlocked: boolean;
   error: string | null;
+  needsVerifiedEmail: boolean;
   onStart: () => void;
 }
 
@@ -21,6 +22,7 @@ export function TrialPanel({
   isStarting,
   isBlocked,
   error,
+  needsVerifiedEmail,
   onStart,
 }: Props) {
   return (
@@ -47,6 +49,7 @@ export function TrialPanel({
         isProcessing={isStarting}
         isBlocked={isBlocked}
         error={error}
+        needsVerifiedEmail={needsVerifiedEmail}
         onClick={onStart}
       />
     </TrialPanelShell>

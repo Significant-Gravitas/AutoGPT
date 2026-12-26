@@ -1,4 +1,5 @@
 import { Button } from "@/components/atoms/Button/Button";
+import { VerifyEmailNotice } from "@/components/auth/VerifyEmailNotice/VerifyEmailNotice";
 import { Text } from "@/components/atoms/Text/Text";
 import type { PlanDef } from "@/components/molecules/PlanCard/plans";
 import { formatTrialPrice } from "@/components/organisms/TrialCard/helpers";
@@ -45,7 +46,9 @@ export function OfferActions(props: Props) {
           </Text>
         )}
       </div>
-      {offer && props.trialError && (
+      {offer && props.trialNeedsVerifiedEmail ? (
+        <VerifyEmailNotice />
+      ) : offer && props.trialError ? (
         <p
           role="alert"
           data-slot="offer-actions-error"
@@ -53,7 +56,7 @@ export function OfferActions(props: Props) {
         >
           {props.trialError}
         </p>
-      )}
+      ) : null}
     </div>
   );
 }

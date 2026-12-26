@@ -35,6 +35,7 @@ from backend.data.graph import (
     NodeModel,
 )
 from backend.data.onboarding import OnboardingStep
+from backend.data.onboarding_test_helpers import FAILING_REWARDS, fail_onboarding_reward
 from backend.util.exceptions import (
     GraphInUseError,
     GraphValidationError,
@@ -1000,6 +1001,32 @@ def test_execute_graph_marks_the_onboarding_step_for_a_library_run(
 
     assert response.status_code == 200
     assert step.await_args.args[1] is OnboardingStep.LIBRARY_RUN_AGENT
+
+
+@FAILING_REWARDS
+def test_execute_graph_answers_with_the_run_when_the_reward_fails(
+    mocker: pytest_mock.MockFixture, failing: str
+) -> None:
+    """The run is queued by then: an error would have the user start, and pay
+    for, a second one."""
+    broken = fail_onboarding_reward(mocker, failing)
+    credit_model = Mock()
+    credit_model.get_credits = AsyncMock(return_value=100)
+    mocker.patch(
+        "backend.api.features.graphs.routes.get_credit_model",
+        AsyncMock(return_value=credit_model),
+    )
+    mocker.patch(
+        "backend.api.features.graphs.routes.execution_utils.add_graph_execution",
+        AsyncMock(return_value=_execution_meta()),
+    )
+    mocker.patch("backend.api.features.graphs.routes.record_graph_operation", Mock())
+
+    response = client.post("/graphs/graph-1/execute/1", json={"source": "library"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["id"] == _execution_meta().id
+    broken.assert_awaited()
 
 
 def test_execute_graph_returns_structured_validation_errors(

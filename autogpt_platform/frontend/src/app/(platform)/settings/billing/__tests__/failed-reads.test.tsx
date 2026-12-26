@@ -96,6 +96,7 @@ it.each([401, 403, 429, 500, 502, 503, 504])(
     server.use(
       failing("credits/trial", status),
       plan("PRO"),
+      answer("chat/usage", 200, { tier: "PRO" }),
       answer("credits/invoices", 200, []),
     );
     await openBillingFor(WINDOW_MS);

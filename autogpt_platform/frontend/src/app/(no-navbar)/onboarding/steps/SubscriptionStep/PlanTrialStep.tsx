@@ -48,6 +48,7 @@ function PaywallPlanStep() {
           isStarting={paywall.isStarting}
           isBlocked={paywall.isBlocked}
           error={paywall.error}
+          needsVerifiedEmail={paywall.needsVerifiedEmail}
           onStart={paywall.startTrial}
         />
       ) : (

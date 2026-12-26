@@ -161,6 +161,7 @@ export function PaywallModal() {
                     onStartTrial={trial.startTrial}
                     isStartingTrial={trial.isStarting}
                     trialError={trial.error}
+                    trialNeedsVerifiedEmail={trial.needsVerifiedEmail}
                     trialStatus={
                       !trialOffer && (
                         <TrialCardContent

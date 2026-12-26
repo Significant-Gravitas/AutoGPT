@@ -23,6 +23,7 @@ import { WalletTrialNote } from "./WalletTrialNote";
 interface Props {
   groups: TaskGroup[];
   completedSteps: string[] | undefined;
+  heldRewards: string[] | undefined;
   formattedCredits: string;
   isCreditsForbidden?: boolean;
   isTeamOrg?: boolean;
@@ -35,6 +36,7 @@ interface Props {
 export function WalletCompactPanel({
   groups,
   completedSteps,
+  heldRewards,
   formattedCredits,
   isCreditsForbidden = false,
   isTeamOrg = false,
@@ -94,7 +96,11 @@ export function WalletCompactPanel({
           </Button>
         ) : null}
       </section>
-      <WalletEarnCredits groups={groups} completedSteps={completedSteps} />
+      <WalletEarnCredits
+        groups={groups}
+        completedSteps={completedSteps}
+        heldRewards={heldRewards}
+      />
       <div className="sticky bottom-0 flex items-center justify-between gap-2 border-t border-separator bg-surface px-3 py-2">
         <Button
           type="button"

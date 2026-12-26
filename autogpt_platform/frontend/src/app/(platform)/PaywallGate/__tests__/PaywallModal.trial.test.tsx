@@ -98,6 +98,13 @@ function eligible(offer = trialOffer) {
   return trialResponse({ eligible: true, active: false, status: null, offer });
 }
 
+// The backend's EMAIL_NOT_VERIFIED_DETAIL, as its 428 carries it.
+const VERIFY_REFUSAL = {
+  message: "Failed to process POST /api/credits/trial",
+  detail: "Verify your email address to continue.",
+  hint: "Adjust the request and retry.",
+};
+
 beforeEach(() => {
   setTrialUser();
   posthog.capture.mockClear();
@@ -323,4 +330,25 @@ test("a trial checkout keeps the plan buttons disabled until the page leaves", a
   expect(plan.hasAttribute("disabled")).toBe(true);
   fireEvent.click(plan);
   expect(updateTier).not.toHaveBeenCalled();
+});
+
+test("offers a new verification link when the trial needs a proven address", async () => {
+  server.use(
+    getGetTrialsGetTrialStatusMockHandler200(eligible()),
+    http.post("*/api/credits/trial", () =>
+      HttpResponse.json(VERIFY_REFUSAL, { status: 428 }),
+    ),
+  );
+
+  render(<PaywallModal />);
+  const card = within(await screen.findByRole("region", { name: "Pro plan" }));
+  fireEvent.click(
+    await card.findByRole("button", { name: "Start 7-day trial" }),
+  );
+
+  expect(
+    await card.findByRole("button", { name: "Resend verification email" }),
+  ).toBeDefined();
+  expect(card.getAllByText(VERIFY_REFUSAL.detail)).toHaveLength(1);
+  expect(checkoutLocation.assign).not.toHaveBeenCalled();
 });

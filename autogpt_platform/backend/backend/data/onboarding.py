@@ -2,7 +2,7 @@ import asyncio
 import logging
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 from zoneinfo import ZoneInfo
 
 import prisma
@@ -32,7 +32,12 @@ from backend.data.onboarding_wizard import (
     OnboardingWizardProgress,
 )
 from backend.data.subscription_trial import get_subscription_trial
-from backend.data.user import get_user_by_id
+from backend.data.user import (
+    forget_user_email_verification,
+    get_user_by_id,
+    user_proved_email,
+)
+from backend.util.background import spawn_background_task
 from backend.util.json import SafeJson
 from backend.util.product_analytics import (
     set_onboarding_reply_step,
@@ -265,6 +270,7 @@ def _default_user_onboarding(user_id: str) -> UserOnboarding:
         walletShown=False,
         notified=[],
         rewardedFor=[],
+        heldRewards=[],
         integrations=[],
         agentRuns=0,
         consecutiveRunDays=0,
@@ -402,6 +408,73 @@ async def _save_wizard_progress(
         return await tx.useronboarding.find_unique_or_raise(where={"userId": user_id})
 
 
+# What each rewarded step grants. One map, because the held-grant sweep below
+# pays from the same set: a step rewarded here but missing there never arrives.
+_STEP_REWARDS: dict[OnboardingStep, int] = {
+    # The wizard fires ONBOARDING_COMPLETE on completion; this is the grant
+    # backing the wallet's "Complete onboarding" task ($3).
+    OnboardingStep.ONBOARDING_COMPLETE: 300,
+    OnboardingStep.AGENT_NEW_RUN: 300,
+    OnboardingStep.MARKETPLACE_ADD_AGENT: 100,
+    OnboardingStep.LIBRARY_RUN_AGENT: 100,
+    OnboardingStep.SCHEDULE_AGENT: 100,
+    OnboardingStep.RUN_3_DAYS: 100,
+    OnboardingStep.TRIGGER_WEBHOOK: 100,
+    OnboardingStep.RUN_14_DAYS: 100,
+    OnboardingStep.RUN_AGENTS_100: 100,
+}
+
+
+# A miss means another write landed in between; the payout is keyed per step, so
+# a retry pays nothing twice.
+_RECORD_PAID_ATTEMPTS = 5
+
+
+def start_held_rewards_sweep(user_id: str) -> None:
+    """Pay what is held after the request: a sweep that keeps failing must not
+    fail or slow the sign-in or page read that started it."""
+    spawn_background_task(_sweep_held_rewards(user_id), name="grant-held-rewards")
+
+
+async def _sweep_held_rewards(user_id: str) -> None:
+    try:
+        # The address may have been proven since a refusal was cached.
+        forget_user_email_verification(user_id)
+        await grant_held_onboarding_rewards(user_id)
+    except Exception:
+        # Not spawn_background_task's warning: Sentry raises an event only at
+        # ERROR, and a grant that never arrives has no other alarm.
+        logger.exception(f"Failed to grant {user_id}'s held rewards")
+
+
+async def grant_held_onboarding_rewards(user_id: str) -> None:
+    """Grant the rewards this gate held while the address was unproven.
+
+    Pays `heldRewards` and nothing else. A step missing from `rewardedFor` is
+    NOT evidence of a hold: a step completed before it carried a reward is in
+    that state too, and paying those would hand out credit nobody earned under
+    this rule. Runs at every sign-in, the verification link's return included,
+    and when a page reads an onboarding with something held.
+    """
+    onboarding = await UserOnboarding.prisma().find_unique(where={"userId": user_id})
+    if onboarding is None:
+        return
+    for step in list(onboarding.heldRewards):
+        if step not in _STEP_REWARDS:
+            continue
+        # Re-read per step: `_reward_user` writes both lists from the row it is
+        # given, so a second grant off the first row would drop the first.
+        current = await UserOnboarding.prisma().find_unique_or_raise(
+            where={"userId": user_id}
+        )
+        paid_step = OnboardingStep(step)
+        if await _reward_user(user_id, current, paid_step) == "paid":
+            # A page that read the hold before this sweep shows it until told.
+            await _send_onboarding_notification(
+                user_id, paid_step, event="reward_granted"
+            )
+
+
 async def _record_reply_step_shown(user_id: str, shown: str) -> None:
     """Record which reply step the wizard showed the user, unless one is
     recorded already: the first save naming either step wins. Made once the
@@ -437,51 +510,95 @@ async def _record_reply_step_shown(user_id: str, shown: str) -> None:
         )
 
 
-async def _reward_user(user_id: str, onboarding: UserOnboarding, step: OnboardingStep):
+async def _reward_user(
+    user_id: str, onboarding: UserOnboarding, step: OnboardingStep
+) -> Literal["paid", "held"] | None:
     """Internal grant: callers must derive user_id from authenticated identity
     or a verified webhook's stored owner, never an untrusted request field."""
-    reward = 0
-    match step:
-        # The wizard fires ONBOARDING_COMPLETE on completion; this is the grant
-        # backing the wallet's "Complete onboarding" task ($3).
-        case OnboardingStep.ONBOARDING_COMPLETE:
-            reward = 300
-            trial = await get_subscription_trial(user_id)
-            if trial and trial.consumed_at:
-                reward = trial.offer.onboarding_credit_amount
-        case OnboardingStep.AGENT_NEW_RUN:
-            reward = 300
-        case OnboardingStep.MARKETPLACE_ADD_AGENT:
-            reward = 100
-        case OnboardingStep.LIBRARY_RUN_AGENT:
-            reward = 100
-        case OnboardingStep.SCHEDULE_AGENT:
-            reward = 100
-        case OnboardingStep.RUN_3_DAYS:
-            reward = 100
-        case OnboardingStep.TRIGGER_WEBHOOK:
-            reward = 100
-        case OnboardingStep.RUN_14_DAYS:
-            reward = 100
-        case OnboardingStep.RUN_AGENTS_100:
-            reward = 100
-
+    reward = _STEP_REWARDS.get(step, 0)
     if reward == 0:
-        return
+        return None
+
+    if step == OnboardingStep.ONBOARDING_COMPLETE:
+        trial = await get_subscription_trial(user_id)
+        if trial and trial.consumed_at:
+            reward = trial.offer.onboarding_credit_amount
 
     # Skip if already rewarded
     if step in onboarding.rewardedFor:
-        return
+        return None
+
+    # A trial's offer can set its onboarding credit to zero.
+    if reward == 0:
+        await _settle_hold(user_id, onboarding, step, paid=False)
+        return None
+
+    if not await user_proved_email(user_id):
+        await _hold_reward(user_id, onboarding, step)
+        return "held"
 
     user_credit_model = await get_user_credit_model(user_id)
     await user_credit_model.onboarding_reward(user_id, reward, step)
-    await UserOnboarding.prisma().update(
-        where={"userId": user_id},
-        data={
-            # str(step): persist a plain str (consistent with
-            # update_user_onboarding); robust whether step is a StrEnum or a str.
-            "rewardedFor": list(set(onboarding.rewardedFor + [str(step)])),
-        },
+    # Whoever records the payment announces it, once, whichever of two
+    # overlapping sweeps or a cut one before them wrote the ledger row.
+    recorded = await _settle_hold(user_id, onboarding, step, paid=True)
+    return "paid" if recorded else None
+
+
+async def _settle_hold(
+    user_id: str, onboarding: UserOnboarding, step: OnboardingStep, *, paid: bool
+) -> bool:
+    """Take the step off `heldRewards`, and onto `rewardedFor` if it was paid,
+    writing only over the lists it read, so a hold pushed meanwhile is kept.
+    False if another call had settled it already."""
+    for _ in range(_RECORD_PAID_ATTEMPTS):
+        held = str(step) in onboarding.heldRewards
+        if not held and (not paid or str(step) in onboarding.rewardedFor):
+            return False
+        written = await UserOnboarding.prisma().update_many(
+            where={
+                "userId": user_id,
+                "rewardedFor": {"equals": onboarding.rewardedFor},
+                "heldRewards": {"equals": onboarding.heldRewards},
+            },
+            data={
+                # str(step): persist a plain str (consistent with
+                # update_user_onboarding); robust whether step is a StrEnum or a str.
+                "rewardedFor": list(
+                    set(onboarding.rewardedFor + ([str(step)] if paid else []))
+                ),
+                "heldRewards": [s for s in onboarding.heldRewards if s != str(step)],
+            },
+        )
+        if written:
+            return True
+        onboarding = await UserOnboarding.prisma().find_unique_or_raise(
+            where={"userId": user_id}
+        )
+    raise RuntimeError(
+        f"Onboarding reward {step} of user {user_id} settled but not recorded: "
+        "the row kept changing"
+    )
+
+
+async def _hold_reward(
+    user_id: str, onboarding: UserOnboarding, step: OnboardingStep
+) -> None:
+    """Record that this step's reward is owed, for the sweep above to pay.
+
+    Pushes rather than writing a list built from `onboarding`: two requests
+    holding different steps each read a row without the other's, and a list
+    write would drop one for good, since the sweep pays only what is recorded.
+    The membership check above is a fast path, so overlap can leave a duplicate;
+    the paying write filters every copy and `rewardedFor` guards a second sweep.
+    """
+    if str(step) in onboarding.heldRewards:
+        return
+    # Read at write time: a sign-in can pay the step after `onboarding` was read,
+    # and sweeps skip a paid step, so a hold pushed then would never clear.
+    await UserOnboarding.prisma().update_many(
+        where={"userId": user_id, "NOT": [{"rewardedFor": {"has": str(step)}}]},
+        data={"heldRewards": {"push": str(step)}},
     )
 
 
@@ -501,12 +618,39 @@ async def complete_onboarding_step(user_id: str, step: OnboardingStep):
         )
         if step == OnboardingStep.ONBOARDING_COMPLETE:
             track_onboarding_completed(user_id=user_id)
-        await _reward_user(user_id, onboarding, step)
-        await _send_onboarding_notification(user_id, step)
+        outcome = await _reward_or_hold(user_id, onboarding, step)
+        await _send_onboarding_notification(
+            user_id, step, reward_held=outcome == "held"
+        )
+
+
+async def _reward_or_hold(
+    user_id: str, onboarding: UserOnboarding, step: OnboardingStep
+) -> Literal["paid", "held"] | None:
+    """Never raises: the run or delivery that completed the step is already
+    accepted, and a completed step gets no second try, only the sweep's."""
+    try:
+        return await _reward_user(user_id, onboarding, step)
+    except Exception:
+        logger.exception(
+            f"Onboarding reward {step} for user {user_id} failed, holding it"
+        )
+    try:
+        await _hold_reward(user_id, onboarding, step)
+    except Exception:
+        logger.exception(
+            f"Onboarding reward {step} for user {user_id} is NOT held: "
+            "unless the ledger has it, it was lost"
+        )
+        return None
+    return "held"
 
 
 async def _send_onboarding_notification(
-    user_id: str, step: OnboardingStep | None, event: str = "step_completed"
+    user_id: str,
+    step: OnboardingStep | None,
+    event: str = "step_completed",
+    reward_held: bool = False,
 ):
     """
     Sends an onboarding notification to the user.
@@ -515,6 +659,7 @@ async def _send_onboarding_notification(
         type="onboarding",
         event=event,
         step=step,
+        reward_held=reward_held,
     )
     await AsyncRedisNotificationEventBus().publish(
         NotificationEvent(user_id=user_id, payload=payload)

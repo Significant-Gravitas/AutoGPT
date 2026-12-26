@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from typing import cast
 from unittest.mock import AsyncMock, Mock
 
@@ -12,6 +14,7 @@ from backend.data.onboarding import (
     format_onboarding_for_extraction,
     get_user_onboarding,
 )
+from backend.data.onboarding_test_helpers import FAILING_REWARDS, fail_onboarding_reward
 
 
 @pytest.fixture(autouse=True)
@@ -19,6 +22,19 @@ def no_trial_enrollment(mocker: pytest_mock.MockFixture):
     mocker.patch(
         "backend.data.onboarding.get_subscription_trial",
         AsyncMock(return_value=None),
+    )
+
+
+@pytest.fixture(autouse=True)
+def verified_email(mocker: pytest_mock.MockFixture):
+    """A reward needs a proven address; these tests are about the amounts.
+
+    The gate itself, and the grant it holds, are driven against the real
+    database in ``verified_email_money_gate_test.py``.
+    """
+    mocker.patch(
+        "backend.data.onboarding.user_proved_email",
+        AsyncMock(return_value=True),
     )
 
 
@@ -70,6 +86,7 @@ async def test_reward_user_grants_expected_amount(
 ):
     onboarding = Mock()
     onboarding.rewardedFor = []
+    onboarding.heldRewards = []
 
     credit_model = Mock()
     credit_model.onboarding_reward = AsyncMock()
@@ -78,7 +95,7 @@ async def test_reward_user_grants_expected_amount(
         AsyncMock(return_value=credit_model),
     )
     mock_prisma = mocker.patch("backend.data.onboarding.UserOnboarding.prisma")
-    mock_prisma.return_value.update = AsyncMock()
+    mock_prisma.return_value.update_many = AsyncMock(return_value=1)
 
     await _reward_user("user-1", onboarding, step)
 
@@ -93,6 +110,7 @@ async def test_reward_user_skips_if_already_rewarded(
 ):
     onboarding = Mock()
     onboarding.rewardedFor = [OnboardingStep.RUN_14_DAYS]
+    onboarding.heldRewards = []
 
     credit_model = Mock()
     credit_model.onboarding_reward = AsyncMock()
@@ -114,6 +132,7 @@ async def test_reward_user_noop_for_zero_reward_step(
     # credit model — they are pure progress markers.
     onboarding = Mock()
     onboarding.rewardedFor = []
+    onboarding.heldRewards = []
 
     credit_model = Mock()
     credit_model.onboarding_reward = AsyncMock()
@@ -137,6 +156,7 @@ async def test_reward_user_accepts_plain_string_step(
     # with ``str()``, not ``.value`` (which would AttributeError on a str).
     onboarding = Mock()
     onboarding.rewardedFor = []
+    onboarding.heldRewards = []
 
     credit_model = Mock()
     credit_model.onboarding_reward = AsyncMock()
@@ -145,7 +165,7 @@ async def test_reward_user_accepts_plain_string_step(
         AsyncMock(return_value=credit_model),
     )
     mock_prisma = mocker.patch("backend.data.onboarding.UserOnboarding.prisma")
-    mock_prisma.return_value.update = AsyncMock()
+    mock_prisma.return_value.update_many = AsyncMock(return_value=1)
 
     # Pass a raw string typed as OnboardingStep to mimic the endpoint boundary.
     await _reward_user(
@@ -153,7 +173,8 @@ async def test_reward_user_accepts_plain_string_step(
     )
 
     credit_model.onboarding_reward.assert_called_once()
-    persisted = mock_prisma.return_value.update.call_args.kwargs["data"]["rewardedFor"]
+    paying_write = mock_prisma.return_value.update_many.call_args.kwargs
+    persisted = paying_write["data"]["rewardedFor"]
     assert persisted == ["ONBOARDING_COMPLETE"]
 
 
@@ -272,3 +293,27 @@ async def test_other_onboarding_steps_send_no_onboarding_completed(
     await complete_onboarding_step("user-1", OnboardingStep.MARKETPLACE_ADD_AGENT)
 
     onboarding_writes.assert_not_called()
+
+
+@FAILING_REWARDS
+@pytest.mark.asyncio
+async def test_a_reward_that_fails_is_logged_with_its_step_and_user(
+    mocker: pytest_mock.MockFixture, caplog: pytest.LogCaptureFixture, failing: str
+):
+    """When the hold fails too, this line is all that is left of the reward."""
+    fail_onboarding_reward(mocker, failing)
+
+    await complete_onboarding_step("user-1", OnboardingStep.TRIGGER_WEBHOOK)
+
+    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert errors and all("user-1" in e and "TRIGGER_WEBHOOK" in e for e in errors)
+    assert ("NOT held" in errors[-1]) is (failing == "the hold")
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_completion_stays_cancelled(mocker: pytest_mock.MockFixture):
+    broken = fail_onboarding_reward(mocker, "the proof read")
+    broken.side_effect = asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await complete_onboarding_step("user-1", OnboardingStep.TRIGGER_WEBHOOK)

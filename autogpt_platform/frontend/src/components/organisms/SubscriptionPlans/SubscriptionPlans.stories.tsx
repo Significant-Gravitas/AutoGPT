@@ -73,6 +73,12 @@ export const HighlightedMax: Story = { args: { plans: PLANS } };
 export const TrialError: Story = {
   args: { trialError: "Unable to start trial checkout. Please try again." },
 };
+export const TrialNeedsVerifiedEmail: Story = {
+  args: {
+    trialError: "Verify your email address to continue.",
+    trialNeedsVerifiedEmail: true,
+  },
+};
 export const YearlyYenTrial: Story = {
   args: {
     billing: "yearly",

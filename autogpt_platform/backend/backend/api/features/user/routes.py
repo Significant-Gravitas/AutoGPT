@@ -25,6 +25,7 @@ from backend.data.cookie_consent import (
     send_cookie_consent_at_sign_in,
 )
 from backend.data.notifications import NotificationPreference, NotificationPreferenceDTO
+from backend.data.onboarding import start_held_rewards_sweep
 from backend.data.posthog_lifecycle_sync import set_tier_on_sign_in
 from backend.data.user import (
     get_or_create_user,
@@ -93,6 +94,7 @@ async def get_or_create_user_route(
     # before their first page. After account setup, so they have a personal
     # organization and the proof of their address was just read afresh.
     await apply_customer_setup_at_sign_in(user.id)
+    start_held_rewards_sweep(user.id)
     if not result.signup_reported:
         await _keep_cookie_consent_at_sign_in(user.id, report)
         # A new account was just sent its properties, `is_internal` and the

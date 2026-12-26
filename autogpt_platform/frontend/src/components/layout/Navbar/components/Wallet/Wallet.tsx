@@ -82,6 +82,7 @@ export function Wallet({ compact = false }: Props) {
             <WalletCompactPanel
               groups={groups}
               completedSteps={state.completedSteps}
+              heldRewards={state.heldRewards}
               formattedCredits={formatCredits(credits)}
               isCreditsForbidden={isCreditsForbidden}
               isTeamOrg={isTeamOrg}

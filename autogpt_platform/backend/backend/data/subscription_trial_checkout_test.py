@@ -17,6 +17,7 @@ from backend.data.subscription_trial_stripe import (
     SubscriptionSnapshot,
     trial_subscription_tier,
 )
+from backend.util.exceptions import EmailNotVerifiedError
 
 
 @pytest.fixture
@@ -24,6 +25,7 @@ def checkout_guard():
     with (
         patch.object(checkout, "subscription_checkout_lock", return_value=AsyncMock()),
         patch.object(checkout, "refuse_closed_account", AsyncMock()) as refuse,
+        patch.object(checkout, "require_verified_email", AsyncMock()),
     ):
         yield refuse
 
@@ -467,6 +469,43 @@ async def test_a_closed_account_gets_no_trial_checkout(trial, checkout_guard):
     offer.assert_not_awaited()
     reserve.assert_not_awaited()
     resume.assert_not_awaited()
+
+
+async def test_the_email_is_asked_for_before_a_checkout_can_refuse_the_card(
+    mocker, trial, checkout_guard, stripe_session_create
+):
+    """The email refusal comes first, for a trial already reserved too. Only a
+    Checkout can turn a prepaid card down, and it opens once the email is proven."""
+    proof = AsyncMock(side_effect=[EmailNotVerifiedError("Verify your email"), None])
+    mocker.patch.object(
+        checkout, "get_trial_offer", AsyncMock(return_value=trial.offer)
+    )
+    mocker.patch.object(
+        checkout, "get_subscription_trial", AsyncMock(return_value=trial)
+    )
+    mocker.patch.object(checkout, "renew_trial_seat", AsyncMock(return_value=True))
+    mocker.patch.object(
+        checkout, "_shows_no_charge_copy", AsyncMock(return_value=False)
+    )
+
+    async def start() -> str:
+        return await checkout.create_trial_checkout(
+            trial.user_id, trial.offer.token, trial.success_url, trial.cancel_url, {}
+        )
+
+    # Not with ``mocker``, which is undone after ``checkout_guard`` and would leave
+    # the guard's own mock in place for the tests that follow.
+    with patch.object(checkout, "require_verified_email", proof):
+        with pytest.raises(EmailNotVerifiedError):
+            await start()
+        stripe_session_create.assert_not_awaited()
+        assert await start() == "https://checkout.test/cs_1"
+
+    params = stripe_session_create.await_args.kwargs
+    assert params["payment_method_options"] == {
+        "card": {"restrictions": {"funding_types_blocked": ["prepaid"]}}
+    }
+    assert params["subscription_data"]["metadata"]["trial_refuses_prepaid"] == "true"
 
 
 async def test_a_trial_checkout_made_as_the_account_closed_is_expired(

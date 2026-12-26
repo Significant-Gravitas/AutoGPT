@@ -1,4 +1,6 @@
+import asyncio
 import json
+import logging
 import re
 import urllib.parse
 import uuid
@@ -23,6 +25,7 @@ from pytest_snapshot.plugin import Snapshot
 
 from backend.api.model import RECOGNIZED_TERMS_VERSIONS, UserConsentResponse
 from backend.api.rest_api import app as real_app
+from backend.data.cookie_consent import CookieConsentReport
 from backend.data.model import User
 from backend.data.notifications import (
     AudienceAction,
@@ -87,6 +90,16 @@ def held_sign_in_connection(mocker: pytest_mock.MockFixture) -> AsyncMock:
         "backend.api.features.user.routes.keep_held_sign_in_connection",
         new_callable=AsyncMock,
         return_value=None,
+    )
+
+
+@pytest.fixture(autouse=True)
+def held_grant_sweep(mocker: pytest_mock.MockFixture) -> AsyncMock:
+    """Pays the onboarding rewards held while the address was unproven."""
+    mocker.patch("backend.data.onboarding.forget_user_email_verification")
+    return mocker.patch(
+        "backend.data.onboarding.grant_held_onboarding_rewards",
+        new_callable=AsyncMock,
     )
 
 
@@ -166,6 +179,90 @@ def test_setting_up_an_account_keeps_the_connection_its_sign_up_brought(
     assert response.status_code == 200
     assert response.headers["X-AutoGPT-User-Created"] == "true"
     held_sign_in_connection.assert_awaited_once_with(test_user_id)
+
+
+async def test_a_failing_held_grant_sweep_never_fails_the_sign_in(
+    mocker: pytest_mock.MockFixture,
+    held_grant_sweep: AsyncMock,
+    mock_jwt_user,
+    test_user_id: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The sweep runs on every sign-in, so one that keeps failing for an
+    account would fail every sign-in of that account if the request awaited it."""
+    swept = asyncio.Event()
+
+    def refuse(user_id: str) -> None:
+        swept.set()
+        raise RuntimeError("credit service down")
+
+    held_grant_sweep.side_effect = refuse
+    mock_user = Mock(id=test_user_id)
+    mock_user.created_at = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    mock_user.model_dump.return_value = {"id": test_user_id}
+    mocker.patch(
+        "backend.api.features.user.routes.get_or_create_user_with_status",
+        return_value=Mock(user=mock_user, was_created=True, signup_reported=True),
+    )
+    handled = fastapi.FastAPI(exception_handlers=real_app.exception_handlers)
+    handled.include_router(router)
+    handled.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    transport = httpx.ASGITransport(app=handled, raise_app_exceptions=False)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        response = await c.post("/auth/user")
+    await asyncio.wait_for(swept.wait(), timeout=10)
+
+    assert response.status_code == 200
+    held_grant_sweep.assert_awaited_once_with(test_user_id)
+    # At ERROR, the level Sentry raises an event for.
+    assert f"Failed to grant {test_user_id}'s held rewards" in [
+        r.getMessage() for r in caplog.records if r.levelno == logging.ERROR
+    ]
+
+
+async def test_a_sign_in_keeps_its_cookie_answer_and_pays_held_rewards(
+    mocker: pytest_mock.MockFixture,
+    held_grant_sweep: AsyncMock,
+    mock_jwt_user,
+    test_user_id: str,
+) -> None:
+    """One sign-in does both, and an answer that can't be kept doesn't cut the
+    held-rewards sweep."""
+    swept = asyncio.Event()
+    held_grant_sweep.side_effect = lambda user_id: swept.set()
+    keep = mocker.patch(
+        "backend.api.features.user.routes.send_cookie_consent_at_sign_in",
+        new_callable=AsyncMock,
+        side_effect=RuntimeError("PostHog out of reach"),
+    )
+    mock_user = Mock(id=test_user_id, email="test@example.com")
+    mock_user.created_at = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    mock_user.model_dump.return_value = {"id": test_user_id}
+    mocker.patch(
+        "backend.api.features.user.routes.get_or_create_user_with_status",
+        return_value=Mock(user=mock_user, was_created=False, signup_reported=False),
+    )
+    mocker.patch("backend.api.features.user.routes.mark_internal_on_sign_in")
+    mocker.patch("backend.api.features.user.routes.set_tier_on_sign_in")
+    handled = fastapi.FastAPI(exception_handlers=real_app.exception_handlers)
+    handled.include_router(router)
+    handled.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    transport = httpx.ASGITransport(app=handled, raise_app_exceptions=False)
+    answered_at = datetime(2026, 12, 18, 10, tzinfo=timezone.utc)
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        response = await c.post(
+            "/auth/user",
+            json={"marketing": True, "answered_at": answered_at.isoformat()},
+        )
+    await asyncio.wait_for(swept.wait(), timeout=10)
+
+    assert response.status_code == 200
+    keep.assert_awaited_once_with(
+        test_user_id, CookieConsentReport(marketing=True, answered_at=answered_at)
+    )
+    held_grant_sweep.assert_awaited_once_with(test_user_id)
 
 
 @pytest.mark.parametrize("signup_reported", [False, True])
