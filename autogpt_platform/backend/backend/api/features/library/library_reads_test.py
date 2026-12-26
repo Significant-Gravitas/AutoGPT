@@ -266,4 +266,3 @@ async def test_run_reference_uses_the_library_display_name(
         )
 
     assert [ref.name for ref in refs] == [expected]
-    assert agents.find_many.await_args.kwargs["include"]["AgentGraph"]

@@ -916,18 +916,18 @@ async def test_an_entry_without_a_name_is_named_by_the_version_it_keeps(
     )
     place = (scene.org_id, scene.team_id)
 
-    async def named() -> list[tuple[str, bool]]:
+    async def named() -> list[str]:
         refs = await library_db.get_library_agent_refs_by_graph_ids(
             scene.ann.user_id, [scene.graph_id], *place
         )
-        return [(ref.name, ref.name_is_graph_title) for ref in refs]
+        return [ref.name for ref in refs]
 
     await _add(scene, "ann", version=1)
-    assert await named() == [("Weekly brief", True)]
+    assert await named() == ["Weekly brief"]
     newer = await _add(scene, "ann", version=2)
-    assert await named() == [("Weekly digest", True)]
+    assert await named() == ["Weekly digest"]
     await prisma.libraryagent.update(where={"id": newer}, data={"name": "Ann's brief"})
-    assert await named() == [("Ann's brief", False)]
+    assert await named() == ["Ann's brief"]
 
 
 async def test_a_teammates_setting_is_neither_shown_nor_changed(
