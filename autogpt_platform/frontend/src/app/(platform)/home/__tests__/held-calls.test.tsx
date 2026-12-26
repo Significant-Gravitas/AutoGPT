@@ -5,12 +5,18 @@ import { afterEach, expect, test, vi } from "vitest";
 import { getGetHomeDashboardQueryKey } from "@/app/api/__generated__/endpoints/home/home";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import { server } from "@/mocks/mock-server";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 import {
   folder,
   heldRead,
   heldReview,
   mail,
+  realCard,
   referenceCard,
 } from "../../copilot/components/ApprovalQueue/__tests__/fixtures";
 import { NeedsYou } from "../components/NeedsYou/NeedsYou";
@@ -139,6 +145,39 @@ test("approving with a rule from the dialog sends the rule and its scope", async
     chat_rule: "allow",
     chat_rule_scope: "expert",
   });
+});
+
+test("computer use is approved for its chat here too, under the button the chat has", async () => {
+  const user = userEvent.setup();
+  const requests = serveAnswers();
+  const item = homeHeldItem(realCard("Computer Use"));
+  renderTile([item]);
+
+  // The row says what computer use is, so it is opened, never ticked blind.
+  expect(
+    screen.getByText(/^Otto can see what is on this computer's screen/),
+  ).toBeDefined();
+  expect(
+    screen.queryByRole("button", { name: `Approve: ${item.title}` }),
+  ).toBeNull();
+  await user.click(
+    screen.getByRole("button", { name: `Review: ${item.title}` }),
+  );
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.textContent).not.toMatch(/get_window_state|4821|Window id/);
+  await user.click(
+    within(dialog).getByRole("button", { name: "Approve for this chat" }),
+  );
+
+  await waitFor(() => expect(requests).toHaveLength(1));
+  // What the yes covers is the server's to say.
+  expect(requests[0].reviews).toEqual([
+    {
+      node_exec_id: item.review!.node_exec_id,
+      approved: true,
+      chat_rule: null,
+    },
+  ]);
 });
 
 test("a decided row stays as a receipt after the refetch drops it, and the count falls", async () => {

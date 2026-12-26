@@ -101,6 +101,37 @@ describe("LocalPCBadge", () => {
     ).toBeDefined();
   });
 
+  test.each([
+    ["the pop-up was answered", false, true],
+    ["a card in the chat asks instead", true, false],
+  ])(
+    "says computer control is allowed only where it was: %s",
+    async (_, asksOnACard, says) => {
+      const user = userEvent.setup();
+      server.use(
+        getGetExperimentalGetSessionExecutorMockHandler200({
+          kind: "shim",
+          platform: "darwin",
+          computer_use_consent: "approved",
+          computer_use_asks_on_a_card: asksOnACard,
+        }),
+      );
+
+      render(<LocalPCBadge sessionID={SESSION_ID} />);
+      await user.click(
+        await screen.findByRole("button", { name: /local pc connected/i }),
+      );
+
+      expect(
+        await screen.findByText(/files and commands route/i),
+      ).toBeDefined();
+      expect(
+        screen.queryByText("Computer control allowed for this session") !==
+          null,
+      ).toBe(says);
+    },
+  );
+
   test("shows a distinct loading status", () => {
     server.use(
       http.get(EXECUTOR_URL, async () => {

@@ -77,6 +77,8 @@ export interface ApprovalItem {
   // Who a held read's bytes reach: the chat's Expert, or Otto.
   reader: string;
   chatRulesAllowed: ChatRule[];
+  // The server takes a plain Approve of this card as a yes for the whole chat.
+  approveCoversChat: boolean;
   headline: { ask: string; object: string | null };
   // The argument the headline already names.
   headlineKeys: string[];
@@ -128,6 +130,7 @@ export function toApprovalItem(review: PendingHumanReviewModel): ApprovalItem {
     chatRulesAllowed: asArray(payload.chat_rules_allowed).filter(
       (r): r is ChatRule => r === "allow" || r === "judge",
     ),
+    approveCoversChat: payload.approve_covers_chat === true,
     headline:
       subject.kind === "block" && !preview
         ? { ask: "Run", object: str(subject, "name") }
@@ -285,8 +288,15 @@ export function canApproveAll(items: ApprovalItem[], compact: boolean) {
   );
 }
 
-export function approveAllLabel(count: number) {
-  return count === 2 ? "Approve both" : `Approve all ${count}`;
+export function approveLabel(item: ApprovalItem) {
+  return item.approveCoversChat ? "Approve for this chat" : "Approve";
+}
+
+// One subject's cards only, so what an Approve of one covers, all of them do.
+export function approveAllLabel(items: ApprovalItem[]) {
+  const label =
+    items.length === 2 ? "Approve both" : `Approve all ${items.length}`;
+  return items[0]?.approveCoversChat ? `${label} for this chat` : label;
 }
 
 // Told apart only by ids, so a set of them cannot be approved as one.
