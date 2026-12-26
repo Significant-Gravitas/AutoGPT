@@ -32,6 +32,7 @@ from backend.copilot.model import ChatMessage, ChatSession, ChatSessionMetadata
 from backend.util.posthog_events import PostHogEvent
 
 _ARMS = "backend.copilot.gate.shadow_arms"
+_CALLS = "backend.copilot.gate.arms.call"
 _GATE = "backend.copilot.gate"
 _EVENT: dict[str, Any] = {
     "tool_name": "bash_exec",
@@ -459,7 +460,7 @@ def test_a_block_call_carries_what_the_block_declares(mocker):
     class SendEmailBlock:
         effect = BlockEffect.EXTERNAL
 
-    mocker.patch(f"{_ARMS}.get_block_definition", return_value=SendEmailBlock())
+    mocker.patch(f"{_CALLS}.get_block_definition", return_value=SendEmailBlock())
     subject = Subject(key="block:abc", name="Send email", effect=Effect.EXTERNAL)
 
     call, failed = shadow_arms.arm_call(
@@ -586,7 +587,7 @@ def test_the_judges_know_what_the_platform_declares_to_act_outside(effect, outsi
 def test_the_least_a_call_reaches_is_what_its_block_or_workflow_declares(
     mocker, key, effect, least
 ):
-    mocker.patch(f"{_ARMS}.get_block_definition", return_value=None)
+    mocker.patch(f"{_CALLS}.get_block_definition", return_value=None)
 
     call, failed = shadow_arms.arm_call(
         Snapshot(rows=()),
@@ -732,7 +733,7 @@ def _raise(*args: Any) -> Any:
     ids=["block", "args"],
 )
 def test_a_call_the_judges_cannot_read_is_their_failure_alone(mocker, lookup, args_of):
-    mocker.patch(f"{_ARMS}.get_block_definition", side_effect=lookup)
+    mocker.patch(f"{_CALLS}.get_block_definition", side_effect=lookup)
     subject = Subject(key="block:abc", name="Send email", effect=Effect.EXTERNAL)
 
     assert shadow_arms.arm_call(
@@ -749,7 +750,7 @@ def test_a_call_the_judges_cannot_read_is_their_failure_alone(mocker, lookup, ar
 async def test_a_block_lookup_that_fails_leaves_the_shadows_own_inputs_whole(
     judges, mocker
 ):
-    mocker.patch(f"{_ARMS}.get_block_definition", side_effect=RuntimeError("down"))
+    mocker.patch(f"{_CALLS}.get_block_definition", side_effect=RuntimeError("down"))
     mocker.patch(f"{_GATE}.approved_on_card", AsyncMock(return_value=False))
     subject = Subject(key="block:abc", name="Send email", effect=Effect.EXTERNAL)
     session = _session([ChatMessage(role="user", content="send it")])
