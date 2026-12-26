@@ -33,11 +33,11 @@ test.each(cards.map((card) => [card.story, card] as const))(
       fields: { key: string; label: string }[];
       preview: { covers: string[] } | null;
     };
+    const { ask, object } = payload.headline;
+    const heading = [ask, object].join(" ").trim();
     expect(
       await screen.findByRole("heading", {
-        name: new RegExp(
-          [payload.headline.ask, payload.headline.object].join(" ").trim(),
-        ),
+        name: (name) => name.includes(heading),
       }),
     ).toBeDefined();
     const card_ = screen.getByRole("region", { name: "Waiting for you" });
