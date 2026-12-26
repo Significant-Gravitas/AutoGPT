@@ -10,7 +10,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from functools import cached_property
 from typing import Annotated, Any, Protocol, cast
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import orjson
@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from prisma.errors import DataError, UniqueViolationError
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-from backend.data.model import User
+from backend.data.model import OAuth2Credentials, User
 from backend.util import exceptions as shared_errors
 from backend.util import retry as retry_module
 from backend.util import service as service_module
@@ -1234,6 +1234,19 @@ class TestGetReturn:
 
         result = client._get_return(adapter, invalid_dict)
         assert result == invalid_dict
+
+    def test_an_answer_that_fails_validation_is_not_quoted(self, caplog):
+        """A list of a person's logins comes back this way."""
+        answer = [{"type": "api_key", "provider": "github", "api_key": "sk-SECRET"}]
+        with patch("backend.util.service._sentry_capture_exception") as captured:
+            self._make_client()._get_return(
+                TypeAdapter(list[OAuth2Credentials]), answer
+            )
+
+        assert "RPC return type validation failed for ValidationError" in caplog.text
+        assert "access_token" in caplog.text
+        assert "SECRET" not in caplog.text
+        assert "SECRET" not in str(captured.call_args.args[0])
 
 
 class TestForwardRefReturnAnnotation:

@@ -32,7 +32,8 @@ from backend.integrations.credential_scope import (
 )
 from backend.integrations.providers import canonical_provider
 from backend.util.cache import thread_cached
-from backend.util.exceptions import InvalidInputError
+from backend.util.encryption import JSONCryptor
+from backend.util.exceptions import InvalidInputError, UnreadableIntegrationsError
 from backend.util.settings import Settings
 
 settings = Settings()
@@ -707,19 +708,46 @@ class IntegrationCredentialsStore:
         )
         check_storable_size(state)
 
-        async with self.edit_user_integrations(user_id) as user_integrations:
-            # The single writer of `oauth_states`, so expired ones go here.
-            now = datetime.now(timezone.utc).timestamp()
-            pending = [s for s in user_integrations.oauth_states if s.expires_at > now]
-            if len(pending) >= MAX_PENDING_OAUTH_STATES_PER_USER:
-                raise InvalidInputError(
-                    f"An account holds at most "
-                    f"{MAX_PENDING_OAUTH_STATES_PER_USER} pending sign-ins; "
-                    "finish or abandon one before starting another"
-                )
-            user_integrations.oauth_states = [*pending, state]
+        try:
+            async with self.edit_user_integrations(user_id) as user_integrations:
+                # The single writer of `oauth_states`, so expired ones go here.
+                now = datetime.now(timezone.utc).timestamp()
+                pending = [
+                    s for s in user_integrations.oauth_states if s.expires_at > now
+                ]
+                if len(pending) >= MAX_PENDING_OAUTH_STATES_PER_USER:
+                    raise InvalidInputError(
+                        f"An account holds at most "
+                        f"{MAX_PENDING_OAUTH_STATES_PER_USER} pending sign-ins; "
+                        "finish or abandon one before starting another"
+                    )
+                user_integrations.oauth_states = [*pending, state]
+        except UnreadableIntegrationsError as e:
+            logger.error(f"{e}, so a sign-in started without it")
+            await (await get_redis_async()).set(
+                _state_key(user_id, token),
+                JSONCryptor().encrypt(state.model_dump()),
+                ex=expires_in_seconds,
+            )
 
         return token, code_challenge
+
+    async def _state_beside_the_record(
+        self, user_id: str, token: str, provider: str, *, take: bool
+    ) -> OAuthState | None:
+        """The sign-in *token* started while the person's record couldn't be read.
+        With *take* only one caller gets it."""
+        redis, key = await get_redis_async(), _state_key(user_id, token)
+        stored = await redis.get(key)
+        # The client decodes responses, which its stubs can't know.
+        sealed = stored.decode() if isinstance(stored, bytes) else stored
+        data = JSONCryptor().decrypt(sealed) if sealed else None
+        if not data:
+            return None
+        state = OAuthState.model_validate(data)
+        if not provider_matches(state.provider, provider):
+            return None
+        return state if not take or await redis.delete(key) else None
 
     def _generate_code_challenge(self) -> tuple[str, str]:
         """
@@ -735,7 +763,12 @@ class IntegrationCredentialsStore:
         self, user_id: str, token: str, provider: str
     ) -> Optional[OAuthState]:
         async with await self.locked_user_integrations(user_id):
-            user_integrations = await self._get_user_integrations(user_id)
+            try:
+                user_integrations = await self._get_user_integrations(user_id)
+            except UnreadableIntegrationsError:
+                return await self._state_beside_the_record(
+                    user_id, token, provider, take=True
+                )
             oauth_states = user_integrations.oauth_states
 
             now = datetime.now(timezone.utc)
@@ -777,7 +810,12 @@ class IntegrationCredentialsStore:
         not seeing it, which are both valid poll outcomes; single-use
         consumption is still enforced under the lock in `consume_state_token`.
         """
-        user_integrations = await self._get_user_integrations(user_id)
+        try:
+            user_integrations = await self._get_user_integrations(user_id)
+        except UnreadableIntegrationsError:
+            return await self._state_beside_the_record(
+                user_id, token, provider, take=False
+            )
 
         now = datetime.now(timezone.utc)
         return next(
@@ -800,7 +838,12 @@ class IntegrationCredentialsStore:
         token cannot be reused.
         """
         async with await self.locked_user_integrations(user_id):
-            user_integrations = await self._get_user_integrations(user_id)
+            try:
+                user_integrations = await self._get_user_integrations(user_id)
+            except UnreadableIntegrationsError:
+                return await self._state_beside_the_record(
+                    user_id, token, provider, take=True
+                )
             oauth_states = user_integrations.oauth_states
 
             now = datetime.now(timezone.utc)
@@ -877,6 +920,11 @@ class IntegrationCredentialsStore:
         key = (f"user:{user_id}", "integrations")
         locks = await self.locks()
         return locks.locked(key)
+
+
+def _state_key(user_id: str, token: str) -> str:
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    return f"integrations:oauth-state:{user_id}:{digest}"
 
 
 class CredentialsSnapshot:

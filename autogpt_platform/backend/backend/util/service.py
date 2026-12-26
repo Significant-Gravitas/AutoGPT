@@ -1314,10 +1314,14 @@ def get_service_client(
                 try:
                     return expected_return.validate_python(result)
                 except Exception as e:
-                    logger.warning(
-                        f"RPC return type validation failed for {type(e).__name__}: {e}"
+                    failure = (
+                        ValidationFailure.of(e) if isinstance(e, ValidationError) else e
                     )
-                    _sentry_capture_exception(e)
+                    logger.warning(
+                        f"RPC return type validation failed for {type(e).__name__}: "
+                        f"{failure}"
+                    )
+                    _sentry_capture_exception(failure)
                     return result
             return result
 
