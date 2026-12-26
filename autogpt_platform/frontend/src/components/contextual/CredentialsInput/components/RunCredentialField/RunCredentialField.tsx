@@ -16,6 +16,9 @@ type Props = ComponentProps<typeof CredentialsInput> & {
   onProviderChange: (provider: string) => void;
 };
 
+// Not a provider name: the option that puts back each step's saved key.
+const STEP_KEYS_OPTION = "__step_keys__";
+
 export function RunCredentialField({
   providerLabel,
   usesStepKeys,
@@ -68,7 +71,7 @@ export function RunCredentialField({
     label: toDisplayName(value, { distinct: true }),
   }));
   if (onRestoreStepKeys) {
-    options.unshift({ value: "__step_keys__", label: "Use saved step keys" });
+    options.unshift({ value: STEP_KEYS_OPTION, label: "Use saved step keys" });
   }
 
   return (
@@ -82,7 +85,7 @@ export function RunCredentialField({
         value={provider ?? ""}
         onValueChange={(next) => {
           if (next === provider) return;
-          if (onRestoreStepKeys && next === "__step_keys__") {
+          if (onRestoreStepKeys && next === STEP_KEYS_OPTION) {
             onRestoreStepKeys();
             return;
           }
