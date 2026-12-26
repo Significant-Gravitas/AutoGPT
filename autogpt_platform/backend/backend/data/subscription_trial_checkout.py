@@ -46,12 +46,16 @@ from backend.data.subscription_trial_eligibility import (
     verify_trial_eligibility as _verify_eligibility,
 )
 from backend.data.subscription_trial_payment import REFUSES_PREPAID_KEY
+from backend.util.json import SafeJson
 
 logger = logging.getLogger(__name__)
 
 # The arm of Experiment.TRIAL_CHECKOUT_NO_CHARGE_COPY that shows the line; any
 # other arm, or no enrolment, keeps today's page.
 NO_CHARGE_COPY_ARM = "no-charge-copy"
+
+# Stored with a trial once its prepaid card was refused, for every Checkout after.
+HIDES_LINK_KEY = "trial_hides_link"
 
 
 async def confirm_trial_checkout(user_id: str) -> None:
@@ -210,6 +214,9 @@ async def _find_checkout(trial: TrialState) -> stripe.checkout.Session | None:
 async def _replace_checkout(trial: TrialState, session: stripe.checkout.Session) -> str:
     """Open the trial's next Checkout, once this one has expired or the prepaid
     card on it was refused."""
+    metadata = trial.checkout_metadata
+    if trial.refused_before_start:
+        metadata = {**metadata, HIDES_LINK_KEY: "true"}
     await _verify_eligibility(
         trial.user_id, trial.customer_id, trial.offer, trial=trial, session=session
     )
@@ -223,6 +230,7 @@ async def _replace_checkout(trial: TrialState, session: stripe.checkout.Session)
         data={
             "status": "checkout_pending",
             "rejectionReason": None,
+            "checkoutMetadata": SafeJson(metadata),
             "checkoutAttempt": {"increment": 1},
             "stripeCheckoutSessionId": None,
             "stripeSubscriptionId": None,
@@ -273,6 +281,10 @@ def trial_checkout_params(trial: TrialState, *, no_charge_copy: bool) -> dict:
         "customer_update": {"address": "auto"},
         "metadata": metadata,
     }
+    if trial.checkout_metadata.get(HIDES_LINK_KEY) == "true":
+        # Link opens on the card used last, the one that was refused. The card
+        # form refuses a prepaid card as it is typed.
+        params["wallet_options"] = {"link": {"display": "never"}}
     if no_charge_copy:
         params["custom_text"] = {
             "after_submit": {"message": _no_charge_today(trial.offer.duration_days)}

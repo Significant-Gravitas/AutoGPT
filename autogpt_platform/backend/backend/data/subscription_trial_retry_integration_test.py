@@ -80,6 +80,7 @@ class StripeCustomer:
                 "subscription": None,
                 "payment_method_types": params["allowed_payment_method_types"],
                 "payment_method_collection": params["payment_method_collection"],
+                "wallet_options": params.get("wallet_options"),
                 "metadata": params["metadata"],
             }
         )
@@ -185,12 +186,32 @@ async def test_another_card_starts_the_trial_a_prepaid_one_could_not(
     await customer.report(customer.subscriptions[0])
     assert await stored(enrollment) == retrying
 
+    # Left until it expires, the Checkout after it leaves Link out as well.
+    customer.checkouts[-1]["status"] = "expired"
+    await start_trial(enrollment)
+    hidden = {"link": {"display": "never"}}
+    assert [made["wallet_options"] for made in customer.checkouts] == [
+        None,
+        hidden,
+        hidden,
+    ]
+
     await customer.finish_checkout("debit")
     assert (await stored(enrollment)).active
     user = await User.prisma().find_unique_or_raise(where={"id": enrollment.user_id})
     assert user.subscriptionTier == SubscriptionTier.TRIAL
     with pytest.raises(checkout.TrialUnavailable, match="already been used"):
         await start_trial(enrollment)
+
+
+@pytest.mark.asyncio
+async def test_a_checkout_left_to_expire_keeps_link_on_the_next_one(
+    enrollment, customer
+):
+    await start_trial(enrollment)
+    customer.checkouts[-1]["status"] = "expired"
+    await start_trial(enrollment)
+    assert [made["wallet_options"] for made in customer.checkouts] == [None, None]
 
 
 @pytest.mark.asyncio

@@ -90,6 +90,17 @@ def test_checkout_refuses_prepaid_cards_and_marks_the_trial(trial):
     assert params["subscription_data"]["metadata"]["trial_refuses_prepaid"] == "true"
 
 
+@pytest.mark.parametrize("refused_before", [False, True])
+def test_link_is_left_out_only_after_a_refused_card(trial, refused_before):
+    """Link opens on the card used last, which is the one that was refused."""
+    if refused_before:
+        trial.checkout_metadata[checkout.HIDES_LINK_KEY] = "true"
+    params = checkout.trial_checkout_params(trial, no_charge_copy=False)
+    assert params.get("wallet_options") == (
+        {"link": {"display": "never"}} if refused_before else None
+    )
+
+
 def test_a_trial_bills_in_classic_mode(trial):
     """Ending the trial early with proration_behavior="none" bills its first
     period only in classic mode, which Stripe uses only when asked."""
