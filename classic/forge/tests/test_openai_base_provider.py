@@ -634,6 +634,35 @@ class TestCreateChatCompletion:
         assert result.parsed_result == "good"
 
     @pytest.mark.asyncio
+    async def test_a_reply_that_was_cut_off_is_not_used(self, provider):
+        call = MagicMock()
+        call.id, call.type = "call_1", "function"
+        call.function.name = "write_file"
+        # This parser adds what is missing, so half a file would be written
+        call.function.arguments = '{"contents": "def half_a_f"'
+        usage = self._make_usage()
+        cut_off = self._make_completion_response("Here it is", [call], usage)
+        cut_off.choices[0].finish_reason = "length"
+        complete = self._make_completion_response("I'll write less", usage=usage)
+        create = AsyncMock(side_effect=[cut_off, complete])
+        provider._client.chat.completions.create = create
+        write_file = CompletionModelFunction(
+            name="write_file",
+            description="Write a file",
+            parameters={"contents": JSONSchema(type=JSONSchema.Type.STRING)},
+        )
+
+        result = await provider.create_chat_completion(
+            model_prompt=[ChatMessage.user("test")],
+            model_name=TEST_MODEL,
+            functions=[write_file],
+        )
+
+        assert result.response.content == "I'll write less"
+        correction = create.call_args.kwargs["messages"][-1]["content"]
+        assert "Your reply was too long and got cut off" in correction
+
+    @pytest.mark.asyncio
     async def test_parse_error_exhausts_retries_raises(self, provider):
         """When parser always fails, it raises after max retries."""
         usage = self._make_usage()

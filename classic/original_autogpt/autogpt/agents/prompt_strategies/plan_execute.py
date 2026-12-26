@@ -50,7 +50,7 @@ from .base import (
 )
 
 STEP_COMMAND = re.compile(
-    r"[^\w\n]*\b(?:Command|Tool|Action)\W*:\W*(\w+)", re.IGNORECASE
+    r"[^\w\n]{0,9}\b(?:Command|Tool|Action)\W*:\W*(\w+)", re.IGNORECASE
 )
 
 

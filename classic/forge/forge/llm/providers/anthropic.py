@@ -32,7 +32,7 @@ from .schema import (
     ModelTokenizer,
     ToolResultMessage,
 )
-from .utils import validate_tool_calls
+from .utils import CUT_OFF_ERROR, validate_tool_calls
 
 if TYPE_CHECKING:
     from anthropic.types import Message, MessageParam, ToolResultBlockParam
@@ -406,10 +406,7 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
                 if _assistant_msg.stop_reason == "max_tokens" and (
                     functions or not assistant_msg.content
                 ):
-                    raise InvalidAgentResponseError(
-                        "Your reply was too long and got cut off, so nothing in it was "
-                        "carried out. Do this in smaller steps."
-                    )
+                    raise InvalidAgentResponseError(CUT_OFF_ERROR)
 
                 # Validate tool calls
                 if assistant_msg.tool_calls and functions:

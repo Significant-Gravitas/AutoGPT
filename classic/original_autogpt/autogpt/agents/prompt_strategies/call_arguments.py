@@ -50,8 +50,12 @@ def _find_closing_quote(text: str, start: int, quote: str) -> int:
 
 
 def _unescape(text: str) -> str:
-    known = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"', "'": "'"}
-    return re.sub(r"\\(.)", lambda match: known.get(match[1], match[0]), text)
+    try:
+        return json.loads(f'"{text}"', strict=False)
+    except ValueError:
+        # For example, there are quotes without a backslash, or a regular expression
+        known = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"', "'": "'"}
+        return re.sub(r"\\(.)", lambda match: known.get(match[1], match[0]), text)
 
 
 def _find_closing_bracket(text: str, start: int) -> int:
@@ -76,7 +80,7 @@ def _parse_container(text: str) -> Any:
     for parse in (json.loads, ast.literal_eval, json_loads):
         try:
             return parse(text)
-        except (ValueError, SyntaxError):
+        except (ValueError, SyntaxError, RecursionError, MemoryError):
             continue
     return text
 
