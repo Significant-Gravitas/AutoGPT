@@ -43,6 +43,8 @@ async def test_publish_event_handles_connection_failure_gracefully():
     ):
         # Should not raise exception
         await bus.publish_event(event, "test_channel")
+        with pytest.raises(ConnectionError):
+            await bus.publish_event(event, "test_channel", raise_on_error=True)
 
 
 @pytest.mark.asyncio

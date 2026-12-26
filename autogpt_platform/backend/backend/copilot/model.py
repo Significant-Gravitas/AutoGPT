@@ -36,6 +36,7 @@ from prisma.models import ChatSession as PrismaChatSession
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from backend.api.features.orgs.rollout import team_expert_chats_enabled
+from backend.copilot.turn_save import TurnSaved, save_final_turn
 from backend.data import ownership
 from backend.data.db_accessors import (
     LiveResourceAccessRevoked,
@@ -1449,6 +1450,7 @@ async def upsert_chat_session(
     session: ChatSession,
     *,
     persist_tenancy: bool = False,
+    on_db_saved: TurnSaved | None = None,
 ) -> ChatSession:
     """Update a chat session in both cache and database.
 
@@ -1484,6 +1486,7 @@ async def upsert_chat_session(
                 existing_message_count,
                 skip_existence_check=existing_message_count > 0,
                 persist_tenancy=persist_tenancy,
+                on_db_saved=on_db_saved,
             )
         except ChatDeletedError:
             logger.warning(f"Not saving session {session.session_id}: it was deleted")
@@ -1617,6 +1620,7 @@ async def _save_session_to_db(
     *,
     skip_existence_check: bool = False,
     persist_tenancy: bool = False,
+    on_db_saved: TurnSaved | None = None,
 ) -> None:
     """Save or update a chat session in the database.
 
@@ -1625,6 +1629,25 @@ async def _save_session_to_db(
             and assume the session row already exists.  Saves one DB round trip
             for incremental saves during streaming.
     """
+    await save_final_turn(
+        _write_session_rows(
+            session,
+            existing_message_count,
+            skip_existence_check=skip_existence_check,
+            persist_tenancy=persist_tenancy,
+        ),
+        on_db_saved,
+        backfill=lambda: _backfill_session_messages(session),
+    )
+
+
+async def _write_session_rows(
+    session: ChatSession,
+    existing_message_count: int,
+    *,
+    skip_existence_check: bool,
+    persist_tenancy: bool,
+) -> None:
     db = chat_db()
 
     if not skip_existence_check:
@@ -1747,6 +1770,9 @@ async def _save_session_to_db(
             msg.tool_calls_pending_save = False
             msg.stamps_pending_save = False
 
+
+async def _backfill_session_messages(session: ChatSession) -> None:
+    db = chat_db()
     # Back-fill tool_calls onto rows that were flushed before their
     # tool_use blocks arrived (see ChatMessage.tool_calls_pending_save).
     # Save-ordering invariant: this only repairs the row if a save runs

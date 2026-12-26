@@ -26,7 +26,7 @@ import orjson
 from pydantic import BaseModel, ValidationError
 from redis.exceptions import RedisError, ResponseError
 
-from backend.api.model import CopilotCompletionPayload
+from backend.api.model import CopilotCompletionPayload, CopilotRefreshPayload
 from backend.copilot import after_turn
 from backend.copilot.active_turns import release_turn_slot
 from backend.copilot.stream_terminal import (
@@ -1161,6 +1161,7 @@ async def mark_session_completed(
     skip_error_publish: bool = False,
     turn_id: str = "",
     turn_origin: str | None = None,
+    turn_saved: bool = False,
 ) -> bool:
     """Mark a session as completed, then publish StreamFinish.
 
@@ -1186,6 +1187,7 @@ async def mark_session_completed(
             published to the stream (e.g. via stream_and_publish).
         turn_id: The finishing turn. When given, a session whose meta already
             belongs to a later turn is left alone.
+        turn_saved: The final database write completed before this notice.
         turn_origin: What started the turn, passed on with the completion
             notification so a phone push can skip turns nobody sent.
 
@@ -1362,8 +1364,10 @@ async def mark_session_completed(
                             type="copilot_completion",
                             event="session_completed",
                             session_id=session_id,
+                            turn_id=turn_id or None,
                             status=status,
                             cancelled=error_message == CANCELLED_MESSAGE,
+                            turn_saved=turn_saved,
                             turn_origin=turn_origin,
                         ),
                     )
@@ -1375,6 +1379,43 @@ async def mark_session_completed(
                 )
 
     return True
+
+
+async def notify_stopped_turn_saved(session_id: str, turn_id: str) -> None:
+    """Wake readers after a Stop that closed the turn before its last save."""
+    # The notification is a read hint, so a duplicate is harmless. Recheck
+    # ownership on every attempt in case the next turn has already started.
+    for attempt in range(3):
+        try:
+            session = await get_session(session_id)
+            if (
+                not session
+                or not session.user_id
+                or session.turn_id != turn_id
+                or session.status != "failed"
+            ):
+                return
+
+            # WebSocket only. Completion already released the locks, dispatched the
+            # queue and notified the owner. Another push would duplicate that work.
+            await _notification_bus.publish_event(
+                NotificationEvent(
+                    user_id=session.user_id,
+                    payload=CopilotRefreshPayload(
+                        type="copilot_refresh",
+                        event="stopped_turn_saved",
+                        session_id=session_id,
+                        turn_id=turn_id,
+                    ),
+                ),
+                session.user_id,
+                raise_on_error=True,
+            )
+            return
+        except (RedisError, OSError):
+            if attempt == 2:
+                raise
+            await asyncio.sleep(0.2 * (2**attempt))
 
 
 async def _trim_to_last_checkpoint(

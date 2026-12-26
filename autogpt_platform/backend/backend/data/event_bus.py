@@ -165,8 +165,10 @@ class AsyncRedisEventBus(BaseRedisEventBus[M], ABC):
         """
         return None
 
-    async def publish_event(self, event: M, channel_key: str):
-        """Publish via SPUBLISH; swallow failures so Redis blips don't crash callers."""
+    async def publish_event(
+        self, event: M, channel_key: str, *, raise_on_error: bool = False
+    ) -> None:
+        """Publish via SPUBLISH. Only propagate failures to callers opting into retries."""
         _assert_no_wildcard(channel_key, shown=self._loggable_key(channel_key))
         try:
             message, full_channel_name = self._serialize_message(event, channel_key)
@@ -174,6 +176,8 @@ class AsyncRedisEventBus(BaseRedisEventBus[M], ABC):
             # redis-py 6.x async cluster has no spublish(); execute_command handles MOVED.
             await cluster.execute_command("SPUBLISH", full_channel_name, message)
         except Exception:
+            if raise_on_error:
+                raise
             logger.exception(
                 "Failed to publish event to Redis channel "
                 f"{self._loggable_key(channel_key)}"

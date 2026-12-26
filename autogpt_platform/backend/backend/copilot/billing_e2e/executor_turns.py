@@ -89,6 +89,11 @@ class Executor:
             stream_registry, "stream_and_publish", lambda **kwargs: kwargs["stream"]
         )
         monkeypatch.setattr(stream_registry, "publish_chunk", AsyncMock())
+        # This in-memory executor never registers a Redis stream. A stopped
+        # turn's post-save lookup must see the same empty registry.
+        monkeypatch.setattr(
+            stream_registry, "get_session", AsyncMock(return_value=None)
+        )
         monkeypatch.setattr(
             stream_registry,
             "mark_session_completed",

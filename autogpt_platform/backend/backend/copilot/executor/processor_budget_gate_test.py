@@ -200,6 +200,7 @@ async def test_a_refused_turn_ends_paused_without_running():
         turn_id="turn-1",
         skip_error_publish=False,
         turn_origin="chat",
+        turn_saved=False,
     )
 
 
@@ -231,6 +232,7 @@ async def test_an_unreadable_allowance_fails_the_turn_closed():
         turn_id="turn-1",
         skip_error_publish=False,
         turn_origin="chat",
+        turn_saved=False,
     )
 
 
@@ -358,6 +360,7 @@ async def test_a_block_turn_past_its_allowance_runs_on_credits_and_pays_its_cost
         turn_id="turn-1",
         skip_error_publish=False,
         turn_origin="automation",
+        turn_saved=False,
     )
 
 
@@ -450,6 +453,7 @@ async def test_an_unreadable_allowance_fails_a_block_turn_closed_too(credits):
         turn_id="turn-1",
         skip_error_publish=False,
         turn_origin="automation",
+        turn_saved=False,
     )
 
 
@@ -470,6 +474,7 @@ async def test_an_unreadable_balance_fails_a_block_turn_closed(credits):
         turn_id="turn-1",
         skip_error_publish=False,
         turn_origin="automation",
+        turn_saved=False,
     )
 
 

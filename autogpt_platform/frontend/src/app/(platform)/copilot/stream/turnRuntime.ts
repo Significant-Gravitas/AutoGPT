@@ -524,6 +524,13 @@ export class TurnRuntime {
     void this.probe(last?.log.turnId ?? null, CONTINUATION_PROBES, true);
   }
 
+  /** True once a successful session read started after this notification.
+   * An in-flight read can still return the transcript from before the save. */
+  trackSessionRead() {
+    const before = this.readClock;
+    return () => this.readCoveredAt > before;
+  }
+
   /**
    * The server says a turn in the chat ended, maybe another tab's or
    * device's, or the live connection is back and may have missed one: an
