@@ -252,6 +252,25 @@ async def test_a_reply_can_finish_along_with_other_commands(
     assert agent.event_history.current_episode is None
 
 
+async def test_results_from_the_last_reply_are_shown(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Don't leave the loop's Ctrl-C handler behind for the other tests
+    monkeypatch.setattr("autogpt.app.main.signal", Mock())
+    await give_default_permissions(agent, tmp_path)
+    read = call("read_file", filename="source.txt")
+    script_replies(
+        agent, monkeypatch, tool_calls(read, call("finish", reason="It says Hello"))
+    )
+    ui = AsyncMock()
+    ui.show_spinner = lambda _: contextlib.nullcontext()
+
+    await run_interaction_loop(agent, ui)
+
+    shown = [display.args for display in ui.display_result.call_args_list]
+    assert shown == [("read_file: Hello World!",)]
+
+
 async def test_a_reply_can_finish_although_there_is_too_much_output(
     agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -607,12 +626,19 @@ async def test_plan_execute_accepts_any_command_for_a_step_that_names_none(
     assert "Current Step: Write its content to the target" in prompts[-1][-1].content
 
 
+@pytest.mark.parametrize("reverse", [False, True])
 async def test_plan_execute_moves_on_for_every_step_that_was_done(
-    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+    reverse: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
 ) -> None:
     agent = agent_using("plan_execute", monkeypatch, request)
     await give_default_permissions(agent, tmp_path)
     write = call("write_file", filename="target.txt", contents="Hello")
+    both_steps = [call("read_file", filename="source.txt"), write]
+    if reverse:
+        both_steps.reverse()
     plan = tool_calls(
         call("read_file", filename="missing.txt"),  # fails
         write,  # is not what the first step needs
@@ -622,7 +648,7 @@ async def test_plan_execute_moves_on_for_every_step_that_was_done(
         agent,
         monkeypatch,
         plan,
-        tool_calls(call("read_file", filename="source.txt"), write),
+        tool_calls(*both_steps),
         tool_calls(call("finish", reason="done")),
     )
 

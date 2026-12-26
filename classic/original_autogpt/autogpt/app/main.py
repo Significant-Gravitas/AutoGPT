@@ -731,6 +731,12 @@ async def run_interaction_loop(
         try:
             result = await agent.execute(action_proposal)
         except AgentFinished as e:
+            # Show the results of commands that were called along with finish
+            if result := agent.event_history[-1].result:
+                for tool, tool_result in action_proposal.match_results(result):
+                    if tool.name != FINISH_COMMAND:
+                        await ui_provider.display_result(f"{tool.name}: {tool_result}")
+
             # Handle finish command
             if app_config.noninteractive_mode:
                 # Non-interactive: exit (preserve benchmark behavior)
