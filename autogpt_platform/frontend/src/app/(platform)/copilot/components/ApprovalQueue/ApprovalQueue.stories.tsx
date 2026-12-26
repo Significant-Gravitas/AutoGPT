@@ -145,6 +145,7 @@ const STOPPED_PART = (stopped: string, command: string): MessagePart =>
       tool_name: "bash_exec",
       review_id: null,
       stopped,
+      fields: [{ key: "command", label: "Command", format: null }],
       ask: "Run a command in the sandbox",
     },
   }) as MessagePart;

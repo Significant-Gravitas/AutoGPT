@@ -6,6 +6,7 @@ as there: none of a call's arguments, the files it runs, the messages or a judge
 
 import logging
 import time
+from datetime import datetime
 from typing import Any, Literal
 
 from prisma.enums import ReviewStatus
@@ -88,35 +89,46 @@ def record_answer(
     if node_exec_id.startswith(COPILOT_STEP_CARD_PREFIX):
         return
     try:
-        payload = GateReviewPayload.model_validate(card.payload)
+        answered_at = card.reviewed_at or card.updated_at
+        posthog_client.capture(
+            user_id,
+            PostHogEvent.CHAT_GATE_CARD_ANSWERED,
+            {
+                "chat_session_id": card.session_id,
+                "answer": (
+                    "approved" if card.status == ReviewStatus.APPROVED else "rejected"
+                ),
+                "rule_chosen": rule,
+                "wait_s": _seconds(card.created_at, answered_at),
+                **_asked(GateReviewPayload.model_validate(card.payload)),
+            },
+            source=SOURCE,
+            # Two answers at the same moment can both find the card waiting.
+            dedup_key=f"{node_exec_id}:{card.created_at.isoformat()}",
+            timestamp=answered_at,
+        )
     except ValidationError:
         # A card from before its payload had this shape.
         return
-    answered_at = card.reviewed_at or card.updated_at
-    waited = answered_at - card.created_at if answered_at else None
-    posthog_client.capture(
-        user_id,
-        PostHogEvent.CHAT_GATE_CARD_ANSWERED,
-        {
-            "chat_session_id": card.session_id,
-            "tool_name": payload.tool,
-            "tool_call_id": payload.tool_call_id,
-            "answer": (
-                "approved" if card.status == ReviewStatus.APPROVED else "rejected"
-            ),
-            "rule_chosen": rule,
-            "reason_kind": payload.reason_kind,
-            "judge": payload.judge,
-            "reason_code": payload.reason_code,
-            "mode": payload.mode,
-            "effect": payload.subject.effect,
-            "wait_s": max(0, round(waited.total_seconds())) if waited else None,
-        },
-        source=SOURCE,
-        # Two answers at the same moment can both find the card waiting.
-        dedup_key=f"{node_exec_id}:{card.created_at.isoformat()}",
-        timestamp=answered_at,
-    )
+    except Exception:
+        logger.warning(f"Could not record the answer to {node_exec_id}", exc_info=True)
+
+
+def _asked(payload: GateReviewPayload) -> dict[str, Any]:
+    """What the card was about."""
+    return {
+        "tool_name": payload.tool,
+        "tool_call_id": payload.tool_call_id,
+        "reason_kind": payload.reason_kind,
+        "judge": payload.judge,
+        "reason_code": payload.reason_code,
+        "mode": payload.mode,
+        "effect": payload.subject.effect,
+    }
+
+
+def _seconds(since: datetime, until: datetime | None) -> int | None:
+    return None if until is None else max(0, round((until - since).total_seconds()))
 
 
 def _judges(judgement: Judgement | None) -> dict[str, Any]:

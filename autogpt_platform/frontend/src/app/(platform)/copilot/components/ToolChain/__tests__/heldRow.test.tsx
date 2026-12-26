@@ -597,6 +597,7 @@ function refused(output: Record<string, unknown>): MessagePart {
       tool_name: "bash_exec",
       reason: "An automatic check stopped this call.",
       review_id: null,
+      fields: [{ key: "command", label: "Command", format: null }],
       ask: "Run a command in the sandbox",
       object: null,
       ...output,
@@ -608,8 +609,9 @@ test.each([
   ["against_word", "it goes against what you asked for"],
   ["own_idea", "you didn't ask for it and it would be hard to undo"],
   ["check_refused", "you'll be asked to approve it"],
-  ["refused_again", "had already stopped this"],
+  ["refused_again", "had already stopped this. Nothing ran. If you do want it"],
   ["a code from a newer server", "The automatic check stopped this, so"],
+  ["__proto__", "The automatic check stopped this, so"],
 ])(
   "a call the check stopped (%s) says why, shows itself and asks for nothing",
   (stopped, why) => {
@@ -625,6 +627,33 @@ test.each([
     expect(screen.queryByText(/couldn't open an approval/)).toBeNull();
   },
 );
+
+test("a stopped call's inputs go by the server's names for them", () => {
+  const part = refused({
+    stopped: "own_idea",
+    tool_name: "edit_agent",
+    fields: [{ key: "graph_version", label: "Workflow version", format: null }],
+    ask: "Edit a workflow",
+  });
+  const input = { graph_version: 3 };
+  heldRowView(
+    { ...part, type: "tool-edit_agent", input } as MessagePart,
+    new Map(),
+  );
+
+  openRow(/Didn't edit a workflow/);
+  expect(isShown(screen.getByText("Workflow version"))).toBe(true);
+  expect(isShown(screen.getByText("3"))).toBe(true);
+  expect(screen.queryByText(/graph/i)).toBeNull();
+});
+
+test("a stopped call whose inputs the server names none of shows only why", () => {
+  heldRowView(refused({ stopped: "own_idea", fields: undefined }), new Map());
+
+  openRow(/Didn't run a command in the sandbox/);
+  expect(isShown(screen.getByText(/you didn't ask for it/))).toBe(true);
+  expect(screen.queryByText("npm run ship")).toBeNull();
+});
 
 test("a call no card could be opened for still says that", () => {
   heldRowView(refused({ stopped: null }), new Map());

@@ -28,6 +28,7 @@ from backend.copilot.model import ChatSession
 # The shared-chat redactor's key walk. It leaves strings as written, so the
 # card shows what the call will send.
 from backend.copilot.sharing.redaction import _redact_secret_keys
+from backend.copilot.stopped_call import FieldLabel
 from backend.data.db_accessors import review_db
 
 from .check_words import CUT_SHORT, CardWords
@@ -68,13 +69,6 @@ class Subject(BaseModel):
     irreversible: bool = False
     # A block's fields are labelled from its own input schema.
     block_id: str | None = None
-
-
-class FieldLabel(BaseModel):
-    key: str
-    label: str
-    # How the card words the value, from the schema's ``format``.
-    format: str | None = None
 
 
 class WorkflowStep(BaseModel):
@@ -185,7 +179,7 @@ def review_payload(
         tool=tool_name,
         arguments=shown,
         clipped=clipped,
-        fields=_field_labels(tool_name, shown),
+        fields=field_labels(tool_name, shown),
         references=references or [],
         reference_totals={
             key: len(listed_ids(args.get(key)))
@@ -452,7 +446,7 @@ def _payload_subject(
     )
 
 
-def _field_labels(tool_name: str, shown: dict[str, Any]) -> list[FieldLabel]:
+def field_labels(tool_name: str, shown: dict[str, Any]) -> list[FieldLabel]:
     """Labels, formats and order from the tool's own input schema, required first."""
     from backend.copilot.tools import get_tool  # imports the gate
 

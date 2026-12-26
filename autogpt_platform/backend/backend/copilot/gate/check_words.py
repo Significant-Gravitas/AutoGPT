@@ -18,7 +18,13 @@ from .file_finder import shortened
 
 # Why a card asks.
 Asks = Literal[
-    "own_idea", "within_task", "refused_before", "too_long", "unanswered", "unavailable"
+    "own_idea",
+    "within_task",
+    "refused_before",
+    "refused_often",
+    "too_long",
+    "unanswered",
+    "unavailable",
 ]
 
 _STOPPED: dict[Stopped, str] = {
@@ -57,6 +63,10 @@ _ON_CARD: dict[Asks, str] = {
         "The automatic check stopped this earlier and still would. You've replied since, "
         "so it's yours to decide."
     ),
+    "refused_often": (
+        "The automatic check has stopped several things since your last message, and "
+        "would stop this too. It's yours to decide."
+    ),
     "too_long": (
         "This is too long for the automatic check to read whole, so it's yours to "
         "decide. Approve it, or ask for it in smaller pieces."
@@ -77,6 +87,10 @@ _TO_ASSISTANT: dict[Asks, str] = {
         "name it."
     ),
     "refused_before": "An automatic check stopped it earlier in this chat.",
+    "refused_often": (
+        "An automatic check has stopped several calls since the user's last message, and "
+        "would stop this one too."
+    ),
     "too_long": "It is too long for the automatic check to read whole.",
     "unanswered": "The automatic check gave no answer on it.",
     "unavailable": "The automatic check is not answering right now.",

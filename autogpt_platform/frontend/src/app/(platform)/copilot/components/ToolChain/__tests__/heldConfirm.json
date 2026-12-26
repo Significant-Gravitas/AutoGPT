@@ -14,6 +14,7 @@
       "reason": "Ask First is on for this chat, so this action needs your approval.",
       "review_id": "copilot-node-gate-confirm_expert_change:3e0a034f1d6b732f",
       "stopped": null,
+      "fields": null,
       "ask": "Confirm the team change",
       "object": null
     }

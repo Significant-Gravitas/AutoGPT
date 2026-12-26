@@ -4,8 +4,7 @@ import type {
 } from "../ChatMessagesContainer/heldCallRows";
 import type { HeldAnswer } from "../ApprovalQueue/heldAnswersStore";
 import { COPILOT_GATE_NODE_PREFIX } from "@/components/organisms/PendingReviewsList/helpers";
-import { beautifyString } from "@/lib/utils";
-import { fallbackAsk } from "../ApprovalQueue/helpers";
+import { cardArguments, fallbackAsk } from "../ApprovalQueue/helpers";
 import { capabilityTargetRow } from "./capabilityRow";
 import type { ChainRow } from "./helpers";
 import { asObject, str } from "./resultHelpers";
@@ -48,7 +47,7 @@ export function applyHeldOutcome(
   const stopped = str(data, "stopped");
   if (stopped) {
     const settled = settle(row, didnt, "stopped", null);
-    const card = ownArguments(row.input);
+    const card = ownArguments(row.input, data.fields);
     return { ...settled, held: { state: "stopped", reviewId, stopped, card } };
   }
   if (!reviewId) {
@@ -142,16 +141,11 @@ function settle(
   };
 }
 
-// No card was opened, so there is no copy of one: what the call was, by itself.
-function ownArguments(input: unknown): HeldCard | undefined {
-  const args = asObject(input);
-  if (!args) return undefined;
-  const fields = Object.keys(args).map((key) => ({
-    key,
-    label: beautifyString(key),
-    format: null,
-  }));
-  return { args, fields, clipped: [] };
+// No card was opened, so there is no copy of one: the call's own arguments, by the
+// server's names for them.
+function ownArguments(input: unknown, fields: unknown): HeldCard | undefined {
+  const card = cardArguments({ arguments: input, fields });
+  return card.fields.length > 0 ? card : undefined;
 }
 
 // The row's own line says the call ran and shows its raw input, so the hover

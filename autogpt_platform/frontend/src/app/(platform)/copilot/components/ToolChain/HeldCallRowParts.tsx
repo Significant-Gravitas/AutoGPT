@@ -78,12 +78,21 @@ const WANT_IT = `Nothing ran. If you do want it, tell ${AUTOPILOT_NAME}.`;
 const STOPPED = `The automatic check stopped this, so nothing ran. If you do want it, tell ${AUTOPILOT_NAME}.`;
 
 // By the server's code (backend/copilot/stopped_call.py).
-const STOPPED_DETAIL: Record<string, string> = {
-  against_word: `The automatic check stopped this because it goes against what you asked for. ${WANT_IT}`,
-  own_idea: `The automatic check stopped this because you didn't ask for it and it would be hard to undo. ${WANT_IT}`,
-  check_refused: `The automatic check wouldn't pass this, so nothing ran. If you do want it, tell ${AUTOPILOT_NAME}, and you'll be asked to approve it.`,
-  refused_again: `The automatic check had already stopped this, so nothing ran.`,
-};
+const STOPPED_DETAIL = new Map([
+  [
+    "against_word",
+    `The automatic check stopped this because it goes against what you asked for. ${WANT_IT}`,
+  ],
+  [
+    "own_idea",
+    `The automatic check stopped this because you didn't ask for it and it would be hard to undo. ${WANT_IT}`,
+  ],
+  [
+    "check_refused",
+    `The automatic check wouldn't pass this, so nothing ran. If you do want it, tell ${AUTOPILOT_NAME}, and you'll be asked to approve it.`,
+  ],
+  ["refused_again", `The automatic check had already stopped this. ${WANT_IT}`],
+]);
 
 const READ_DETAIL: Partial<Record<HeldState, string>> = {
   waiting: `Nothing from it has reached ${AUTOPILOT_NAME} yet. ${AUTOPILOT_NAME} carried on without it.`,
@@ -92,7 +101,8 @@ const READ_DETAIL: Partial<Record<HeldState, string>> = {
 };
 
 function detailOf(held: HeldRowInfo, state: Exclude<HeldState, "approved">) {
-  if (state === "stopped") return STOPPED_DETAIL[held.stopped ?? ""] ?? STOPPED;
+  if (state === "stopped")
+    return STOPPED_DETAIL.get(held.stopped ?? "") ?? STOPPED;
   return (held.read && READ_DETAIL[state]) || DETAIL[state];
 }
 

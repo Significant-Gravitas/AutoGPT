@@ -308,6 +308,19 @@ async def test_an_answered_card_is_recorded_with_the_judge_that_asked(
     }
 
 
+async def test_an_answer_that_cannot_be_recorded_still_reaches_its_call():
+    chat = TunedChat("control")
+    with playing(chat):
+        await chat.tell()
+        [card] = chat.waiting()
+        card.status = ReviewStatus.APPROVED
+        card.created_at = None
+
+        record_answer("user-1", card, None)
+
+    assert chat.events(_ANSWERED) == []
+
+
 async def test_two_answers_at_the_same_moment_are_one_to_posthog():
     """Both can find the card still waiting. It drops the second of two events that have
     the same key and time. A card opened again for the same call is another."""

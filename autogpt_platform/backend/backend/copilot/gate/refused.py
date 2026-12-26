@@ -52,6 +52,21 @@ async def earlier(session_id: str, review_id: str) -> Refusal | None:
         return None
 
 
+async def tries(session_id: str, typed: str) -> int:
+    """How often calls were sent back since the person last typed, which ``typed`` is the
+    digest of. None where that cannot be read."""
+    try:
+        redis = await get_redis_async()
+        kept = await redis.hgetall(_KEY + session_id)
+        refusals = [Refusal.model_validate_json(value) for value in kept.values()]
+    except Exception:
+        logger.warning(
+            f"Gate could not count what was sent back in {session_id}", exc_info=True
+        )
+        return 0
+    return sum(refusal.times for refusal in refusals if refusal.typed == typed)
+
+
 async def remember(session_id: str, review_id: str, refusal: Refusal) -> None:
     key = _KEY + session_id
     try:

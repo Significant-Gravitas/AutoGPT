@@ -1097,6 +1097,7 @@ class BaseTool:
     ) -> StreamToolOutputAvailable:
         from backend.copilot.gate import refusal_message
         from backend.copilot.gate.headline import headline_for
+        from backend.copilot.gate.review import field_labels
 
         headline = headline or headline_for(self.name, args or {})
         return StreamToolOutputAvailable(
@@ -1109,6 +1110,7 @@ class BaseTool:
                 reason=reason,
                 review_id=review_id,
                 stopped=stopped,
+                fields=field_labels(self.name, args or {}) if stopped else None,
                 ask=headline.ask,
                 object=headline.object,
             ).model_dump_json(),

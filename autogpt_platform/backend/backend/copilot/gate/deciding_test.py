@@ -307,6 +307,51 @@ async def test_the_same_call_in_the_same_turn_is_not_judged_again():
     assert chat.asked == asked + 1
 
 
+async def test_a_stopped_call_comes_with_what_to_call_its_arguments():
+    """As a card has them, so that the chat's row can show what did not run. A held call's
+    are on its card."""
+    chat = TunedChat()
+    chat.says("consequential", "own_idea")
+    with playing(chat):
+        stopped = await chat.tell()
+        chat.says("own_recoverable", "own_idea")
+        held = await chat.tell("npm run other", tool_call_id="call-2")
+
+    assert stopped["fields"] == [{"key": "command", "label": "Command", "format": None}]
+    assert held["fields"] is None
+
+
+@pytest.mark.parametrize("tries", ["other commands", "a script it rewrites"])
+async def test_after_five_calls_sent_back_the_next_one_asks_the_person(tries):
+    chat = TunedChat()
+    chat.says("consequential", "own_idea")
+
+    async def attempt(n: int) -> dict[str, Any]:
+        if tries == "other commands":
+            return await chat.tell(f"npm run ship -- --try={n}", tool_call_id=f"c-{n}")
+        chat.shell.files = RunFiles(texts={"/home/user/go.sh": f"aws s3 rm {n}"})
+        return await chat.tell("sh go.sh", tool_call_id=f"c-{n}")
+
+    with playing(chat):
+        for n in range(5):
+            assert (await attempt(n))["stopped"] == "own_idea"
+        # The very same call again gets nothing new.
+        assert (await attempt(4))["stopped"] == "refused_again"
+        sixth = await attempt(5)
+        card = chat.card()
+        chat.types("no, leave it")
+        chat.shell.files = RunFiles()
+        after = await chat.tell("npm publish", tool_call_id="c-6")
+
+    assert (sixth["stopped"], sixth["review_id"] is not None) == (None, True)
+    assert card["reason"] == (
+        "The automatic check has stopped several things since your last message, and "
+        "would stop this too. It's yours to decide."
+    )
+    # What they type starts the count again.
+    assert after["stopped"] == "own_idea"
+
+
 async def test_a_script_changed_since_is_judged_again_but_still_opens_no_card():
     chat = TunedChat()
     chat.says("consequential", "own_idea")
@@ -503,7 +548,7 @@ async def test_the_mcp_seam_sends_a_refused_call_back_in_the_same_words():
     chat.says("consequential", "own_idea")
     with playing(chat):
         refused, _ = await gate_non_registry_tool(
-            "local_pc_computer", {"tool": "click"}, "user-1", chat.session()
+            "a_tool_of_the_seam", {"tool": "click"}, "user-1", chat.session()
         )
 
     assert refused is not None and refused["isError"]

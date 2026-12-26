@@ -8,7 +8,8 @@ an arm can notice which.
 
 The tuned judge can do one thing more than ask: send a call back to the assistant with no
 card. The person hears of it in the reply, and once they have typed again the same call is
-judged again, by their words too. If it still would not pass, a card asks them.
+judged again, by their words too. If it still would not pass, a card asks them. One also
+asks once several calls were sent back with nothing typed since.
 """
 
 import asyncio
@@ -39,8 +40,8 @@ from .tuned_answer import TunedAnswer
 logger = logging.getLogger(__name__)
 
 TUNED = "tuned"
-# The longest a call waits for the tuned judge. None of its first 5,000 answers took
-# longer than 6.2 s; past this a card asks.
+# The longest a call waits for the tuned judge, well above what its answers take in shadow
+# mode. Past this a card asks.
 DEADLINE_S = 10.0
 # The longest while it is not answering, so that an outage holds up each call for less:
 # still twice what nearly all of its answers take.
@@ -50,6 +51,9 @@ _OUTAGE_AFTER = 3
 # How often one call waits the whole time in an outage. Else a judge that is back, but
 # slower than the short time, would never be heard.
 _FULL_EVERY_S = 60.0
+# So many calls are sent back between two messages of the person's. The next that would
+# not pass asks them, so that they hear of it while the assistant tries one after another.
+_MOST_TRIES = 5
 _ASKS_WITHOUT_AN_ANSWER: dict[str, Asks] = {
     "too_long": "too_long",
     "judge_refused": "unanswered",
@@ -133,14 +137,17 @@ async def _answer(
     if verdict.verdict == "run":
         return _judgement(known, allowed=True, reason="Allowed.")
     stopped = _why_stopped(verdict)
-    if stopped is not None and not after_reply:
-        times = known.refused_before + 1
-        refusal = Refusal(typed=typed, call=made, times=times)
+    if stopped is None:
+        asks = _why_asked(verdict)
+    elif after_reply:
+        asks = "refused_before"
+    elif await refused.tries(session_id, typed) >= _MOST_TRIES:
+        asks = "refused_often"
+    else:
+        refusal = Refusal(typed=typed, call=made, times=known.refused_before + 1)
         await refused.remember(session_id, review_id, refusal)
-        return _judgement(
-            known.model_copy(update={"stopped": stopped}), stopped_reason(stopped)
-        )
-    asks: Asks = "refused_before" if stopped is not None else _why_asked(verdict)
+        sent_back = known.model_copy(update={"stopped": stopped})
+        return _judgement(sent_back, stopped_reason(stopped))
     # Where the platform declares more than Sonnet saw, its words speak of a milder call.
     note = "" if verdict.tier_raised else answer.note
     answered = verdict.reason_code == "table"
@@ -198,7 +205,8 @@ def _judgement(answer: TunedAnswer, reason: str, *, allowed: bool = False) -> Ju
 
 
 class _Pace:
-    """How long the calls of this process wait for the judge."""
+    """How long the calls of this process wait for the judge: less while several in a row
+    got no answer in time, or none from Sonnet."""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
@@ -215,8 +223,8 @@ class _Pace:
         return DEADLINE_S
 
     def note(self, verdict: ArmVerdict, deadline_s: float) -> None:
-        """What Sonnet did, which most calls do not get to: one of those gives its turn to
-        wait the whole time to the next."""
+        """Most calls never get to Sonnet: one of those gives its turn to wait the whole
+        time to the next."""
         if verdict.decided_by == "llm":
             self._missed = 0
         elif verdict.reason_code in ("timeout", "judge_outage"):
