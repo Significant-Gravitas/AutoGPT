@@ -5,6 +5,11 @@ from typing import List, Sequence, TypedDict
 
 from backend.util.settings import AppEnvironment
 
+# Browsers are retiring the rule that lets "*" in Access-Control-Allow-Headers
+# cover Authorization, so it is listed by name. "*" stays so the other custom
+# headers the frontend sends (X-API-Key, X-Act-As-User-Id, ...) keep passing.
+CORS_ALLOW_HEADERS: List[str] = ["*", "Authorization"]
+
 
 class CorsParams(TypedDict):
     allow_origins: List[str]
