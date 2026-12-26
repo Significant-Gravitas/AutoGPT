@@ -18,6 +18,11 @@ import { useToast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 
+// The 409 code a template run gets when its saved keys changed since the
+// form loaded; the backend's `PRESET_CREDENTIALS_CHANGED` in
+// backend/api/features/library/routes/presets.py.
+export const PRESET_CREDENTIALS_CHANGED = "preset_credentials_changed";
+
 type Args = {
   templateId: string;
   graphId: string;
@@ -105,7 +110,7 @@ export function useTemplateMutations({
         if (
           error instanceof ApiError &&
           error.status === 409 &&
-          error.response?.detail?.code === "preset_credentials_changed"
+          error.response?.detail?.code === PRESET_CREDENTIALS_CHANGED
         ) {
           onCredentialsConflict(presetId);
           // Refresh the stored keys without discarding local edits or retrying the run.

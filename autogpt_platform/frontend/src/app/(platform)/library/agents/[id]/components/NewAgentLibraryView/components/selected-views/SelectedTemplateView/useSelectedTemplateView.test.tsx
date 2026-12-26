@@ -22,6 +22,7 @@ import type { ReactNode } from "react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { useSelectedTemplateView } from "./useSelectedTemplateView";
 import { SelectedTemplateView } from "./SelectedTemplateView";
+import { PRESET_CREDENTIALS_CHANGED } from "./useTemplateMutations";
 
 vi.mock("../SelectedViewLayout", () => ({
   SelectedViewLayout: ({ children }: { children: ReactNode }) => children,
@@ -973,7 +974,7 @@ test.each(["refetch", "409", "409 with failed refresh"])(
           HttpResponse.json(
             {
               detail: {
-                code: "preset_credentials_changed",
+                code: PRESET_CREDENTIALS_CHANGED,
                 message: "Template credentials changed",
               },
             },

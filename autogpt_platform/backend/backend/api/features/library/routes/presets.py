@@ -39,6 +39,11 @@ from ..triggers import (
 )
 from .live import require_live_library_create, require_live_library_delete
 
+# The 409 code a template run gets when its saved keys changed since the form
+# loaded. The frontend matches it by this exact string
+# (`PRESET_CREDENTIALS_CHANGED` in useTemplateMutations.ts).
+PRESET_CREDENTIALS_CHANGED = "preset_credentials_changed"
+
 router = APIRouter(
     tags=["presets"],
     dependencies=[Security(autogpt_auth_lib.requires_user)],
@@ -460,7 +465,7 @@ async def execute_preset(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
-                "code": "preset_credentials_changed",
+                "code": PRESET_CREDENTIALS_CHANGED,
                 "message": "Template credentials changed. Reload the template before starting.",
             },
         )

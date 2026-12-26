@@ -28,6 +28,7 @@ from backend.util.models import MAX_PAGE, Pagination
 from . import model as library_model
 from .db import MAX_PRESETS_PER_PAGE
 from .routes import router as library_router
+from .routes.presets import PRESET_CREDENTIALS_CHANGED
 
 # The preset routes leave error mapping to the app-wide handlers.
 app = fastapi.FastAPI(exception_handlers=rest_app.exception_handlers)
@@ -178,7 +179,7 @@ def test_execute_rejects_a_new_preset_override_for_saved_step_keys(
 
     assert response.status_code == 409
     detail = response.json()["detail"]
-    assert detail["code"] == "preset_credentials_changed"
+    assert detail["code"] == PRESET_CREDENTIALS_CHANGED
     assert "Template credentials changed" in detail["message"]
     add.assert_not_awaited()
 
