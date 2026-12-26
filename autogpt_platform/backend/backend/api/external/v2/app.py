@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from backend.api.middleware.security import SecurityHeadersMiddleware
-from backend.api.utils.openapi import sort_openapi
+from backend.api.utils.openapi import serve_docs, sort_openapi
 
 from .body_limit import BodySizeLimitMiddleware
 from .errors import add_v2_exception_handlers
@@ -67,8 +67,9 @@ v2_app = FastAPI(
     summary="External API for AutoGPT Platform integrations (v2)",
     description=DESCRIPTION,
     version="2.0.0",
-    docs_url="/docs",
-    redoc_url="/redoc",
+    # serve_docs adds both pages, in a form that works behind a proxy prefix.
+    docs_url=None,
+    redoc_url=None,
     openapi_url="/openapi.json",
     # Otherwise the mount path is served as a relative first server, which is
     # wrong behind a proxy prefix such as the single container's `/_agpt`.
@@ -173,6 +174,8 @@ class MCPPathWithoutSlash:
                 scope["raw_path"] += b"/"
         await self.app(scope, receive, send)
 
+
+serve_docs(v2_app)
 
 v2_app.add_middleware(GlobalRateLimitMiddleware)
 # Inside the security headers, so its 413 carries them; outside the rate
