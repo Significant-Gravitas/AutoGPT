@@ -140,6 +140,7 @@ async def test_an_account_starts_no_more_sign_ins_at_once_than_it_may(
             headers=person.headers(),
         )
 
+    assert (await start()).status_code == 200
     await store.store_state_token(
         person.user_id, "github", ["repo"], expires_in_seconds=1
     )
@@ -147,7 +148,7 @@ async def test_an_account_starts_no_more_sign_ins_at_once_than_it_may(
     answers = await asyncio.gather(*(start() for _ in range(8)))
 
     started = [answer for answer in answers if answer.status_code == 200]
-    assert len(started) == 3
+    assert len(started) == 2
     for refused in set(answers) - set(started):
         assert refused.status_code == 400
         assert "at most 3 pending sign-ins" in refused.json()["detail"]
