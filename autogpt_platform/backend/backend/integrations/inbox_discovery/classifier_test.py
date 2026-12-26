@@ -443,17 +443,18 @@ def test_turbotax_mail_and_a_business_s_invoice_are_not_quickbooks_usage():
 def test_a_quickbooks_subject_with_a_long_run_of_spaces_is_classified_quickly():
     # A document word followed by spaces and no number used to backtrack
     # quadratically: 50,000 spaces took about 15 seconds, and classification
-    # runs on the event loop. It now takes milliseconds.
+    # runs on the event loop. It now takes milliseconds. The limit is CPU
+    # time, so a CI runner that pauses the process can't fail the test.
     header = InboxMessageHeader(
         from_name="QuickBooks",
         from_email="quickbooks@notification.intuit.com",
         subject="Invoice" + " " * 50_000 + "paid",
     )
 
-    started = time.perf_counter()
+    started = time.process_time()
     result = classify_inbox_headers([header], source="google")
 
-    assert time.perf_counter() - started < 2
+    assert time.process_time() - started < 2
     assert [t.slug for t in result.detected_tools] == ["quickbooks"]
 
 
