@@ -297,6 +297,28 @@ async def test_lats_hears_which_action_failed(
     assert "Previous reflection: Action failed: '[Errno 2] No such" in search_state
 
 
+@pytest.mark.parametrize(
+    "other_file, success", [("a.txt", False), ("source.txt", True)]
+)
+async def test_reflexion_learns_from_a_single_failure_among_several_commands(
+    other_file: str,
+    success: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+) -> None:
+    agent = agent_using("reflexion", monkeypatch, request)
+    await give_default_permissions(agent, tmp_path)
+    read = [call("read_file", filename=name) for name in ("source.txt", other_file)]
+    script_replies(agent, monkeypatch, tool_calls(*read))
+
+    await agent.execute(await agent.propose_action())
+
+    assert isinstance(agent.prompt_strategy, ReflexionPromptStrategy)
+    assert agent.prompt_strategy.last_evaluation
+    assert agent.prompt_strategy.last_evaluation.success is success
+
+
 async def test_reflexion_reflects_on_every_command_of_a_reply(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
 ) -> None:

@@ -693,7 +693,10 @@ class ReflexionPromptStrategy(BaseMultiStepPromptStrategy):
                 else {str(i): tool.arguments for i, tool in enumerate(tools, 1)}
             ),
         )
-        self.record_result(str(result), success=result.status == "success")
+        results = proposal.match_results(result)
+        self.record_result(
+            str(result), success=all(r.status == "success" for _, r in results)
+        )
 
     def get_reflections_summary(self) -> str:
         """Get a summary of all stored reflections."""
