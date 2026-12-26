@@ -1,12 +1,8 @@
 "use client";
 
-import { getGetV1ListGraphExecutionsQueryKey } from "@/app/api/__generated__/endpoints/graphs/graphs";
 import {
   getGetV2GetASpecificPresetQueryKey,
-  getGetV2ListPresetsQueryKey,
   useGetV2GetASpecificPreset,
-  usePatchV2UpdateAnExistingPreset,
-  usePostV2ExecuteAPreset,
 } from "@/app/api/__generated__/endpoints/presets/presets";
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
@@ -18,19 +14,11 @@ import {
   getTeamScopedQueryKey,
 } from "@/components/contextual/TeamPicker/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
-import { ApiError } from "@/lib/autogpt-server-api/helpers";
-import { useQueryClient } from "@tanstack/react-query";
 import isEqual from "lodash/isEqual";
-import { useContext, useRef, useState } from "react";
-import { CredentialsProvidersContext } from "@/providers/agent-credentials/credentials-provider";
-import {
-  type CredentialDraft,
-  fallbackProviderFor,
-  getTemplateCredentials,
-  getTemplateFields,
-  keepInputEdits,
-} from "./helpers";
-import { useSavedNodeCredentials } from "../../modals/RunAgentModal/useSavedNodeCredentials";
+import { useRef, useState } from "react";
+import { keepInputEdits } from "./helpers";
+import { useTemplateCredentials } from "./useTemplateCredentials";
+import { useTemplateMutations } from "./useTemplateMutations";
 import { useVersionAgent } from "../shared/useVersionAgent";
 import {
   emptyRequiredDates,
@@ -57,7 +45,6 @@ export function useSelectedTemplateView({
   onRunCreated,
 }: Args) {
   const { toast } = useToast();
-  const queryClient = useQueryClient();
   const organizationId = agent.organization_id ?? null;
   const teamId = agent.team_id ?? null;
   const graphId = agent.graph_id;
@@ -86,88 +73,38 @@ export function useSelectedTemplateView({
     {},
   );
   const [maskKey, setMaskKey] = useState<string | null>(null);
-  const [credentialDraft, setCredentialDraft] = useState<CredentialDraft>({});
   // Saving inputs also replaces the preset's credentials. Compare the latest
   // server copy with the draft's baseline before allowing either action.
   const [baseline, setBaseline] = useState<LibraryAgentPreset>();
   const [conflictID, setConflictID] = useState<string>();
-  // Stored keys the picker reported as deleted, by field. They stay in the
-  // draft for the server's removed-key validation, but the picker shows the
-  // field as empty so it asks for a replacement.
-  const [removedKeyIDs, setRemovedKeyIDs] = useState<Record<string, string>>(
-    {},
-  );
   // The first response seeds the form. Only a later change is a conflict.
   const seeded = baseline?.id === templateId;
   const credentialsOutdated =
     conflictID === templateId ||
     (seeded &&
       !isEqual(baseline.credentials ?? {}, query.data?.credentials ?? {}));
-  const submittedCredentials = useRef(credentialDraft);
   // A preset stays on the workflow version it was saved against.
   const version = useVersionAgent({
     agent,
     source: query.data,
     enabled: !!query.data,
   });
-  const providers = useContext(CredentialsProvidersContext);
-  const templateFields = getTemplateFields(
-    version.versionAgent?.credentials_input_schema,
+  const taskCredentials = useTemplateCredentials({
+    template: query.data,
+    versionAgent: version.versionAgent,
+  });
+  const {
     credentialDraft,
-  );
-  const { fields, required, awaitingStepKeys } = templateFields;
-  // An explicit choice wins, but retry and restoring the step assignments
-  // must remain available after choosing a provider during a lookup.
-  const needsStepLookup = templateFields.requiredChoices.some(
-    (key) => !query.data?.credentials?.[key] && !fields[key].default,
-  );
-  const {
-    nodeCredentials,
-    stepInputs,
-    hasNodeCredentialsError,
-    retryNodeCredentials,
-    isRetryingNodeCredentials,
-    isLoadingNodeCredentials,
-  } = useSavedNodeCredentials(
-    version.versionAgent,
-    !!query.data && needsStepLookup,
-  );
-
-  const {
+    setCredentialDraft,
     credentials,
     runCredentials,
-    displayedCredentials,
-    clearedFields,
-    usesStepKeys,
-    restorableStepKeys,
     fieldsWithoutOverride,
-    incompleteFields,
-    needsCredentialSave,
-    canStart: credentialsReady,
-  } = getTemplateCredentials({
-    ...templateFields,
-    draft: credentialDraft,
-    stored: query.data?.credentials,
-    nodeCredentials,
-    stepInputs,
-    providers,
-  });
+  } = taskCredentials;
+  const submittedCredentials = useRef(credentialDraft);
   const canStart =
     !credentialsOutdated &&
     (!agent || !!version.versionAgent) &&
-    credentialsReady;
-
-  function providerFor(key: string) {
-    return fallbackProviderFor(
-      credentialDraft[key],
-      fields[key],
-      providers,
-      usesStepKeys.has(key) ||
-        incompleteFields.has(key) ||
-        (awaitingStepKeys.includes(key) &&
-          (isLoadingNodeCredentials || hasNodeCredentialsError)),
-    );
-  }
+    taskCredentials.canStart;
 
   function seedForm(preset: LibraryAgentPreset, source: "load" | "save") {
     setName(preset.name || "");
@@ -204,88 +141,14 @@ export function useSelectedTemplateView({
     teamId,
   });
 
-  const updateMutation = usePatchV2UpdateAnExistingPreset({
-    request: getTenantRequestInit(organizationId, teamId),
-    mutation: {
-      onSuccess: (response) => {
-        if (response.status === 200) {
-          toast({
-            title: "Template updated",
-          });
-          // The form takes what was stored, once; the refetch below is a
-          // re-read of the same preset, so it leaves the form alone.
-          const saved = okData(response);
-          if (saved) applySaved(saved);
-          queryClient.invalidateQueries({
-            queryKey: getTeamScopedQueryKey(
-              getGetV2GetASpecificPresetQueryKey(templateId),
-              organizationId,
-              teamId,
-            ),
-          });
-          queryClient.invalidateQueries({
-            queryKey: getTeamScopedQueryKey(
-              getGetV2ListPresetsQueryKey({ graph_id: graphId }),
-              organizationId,
-              teamId,
-            ),
-          });
-        }
-      },
-      onError: (error: any) => {
-        toast({
-          title: "Failed to update template",
-          description: error.message || "An unexpected error occurred.",
-          variant: "destructive",
-        });
-      },
-    },
-  });
-
-  const executeMutation = usePostV2ExecuteAPreset({
-    request: getTenantRequestInit(organizationId, teamId),
-    mutation: {
-      onSuccess: (response) => {
-        if (response.status === 200) {
-          const execution = okData(response);
-          if (execution) {
-            toast({
-              title: "Task started",
-            });
-            queryClient.invalidateQueries({
-              queryKey: getTeamScopedQueryKey(
-                getGetV1ListGraphExecutionsQueryKey(graphId),
-                organizationId,
-                teamId,
-              ),
-            });
-            onRunCreated?.(execution);
-          }
-        }
-      },
-      onError: (error, { presetId }) => {
-        // A paused or over-budget expert also returns 409.
-        if (
-          error instanceof ApiError &&
-          error.status === 409 &&
-          error.response?.detail?.code === "preset_credentials_changed"
-        ) {
-          setConflictID(presetId);
-          // Refresh the stored keys without discarding local edits or retrying the run.
-          void queryClient.invalidateQueries({
-            queryKey: getGetV2GetASpecificPresetQueryKey(presetId),
-          });
-        }
-        toast({
-          title: "Failed to start task",
-          description:
-            error instanceof Error
-              ? error.message
-              : "An unexpected error occurred.",
-          variant: "destructive",
-        });
-      },
-    },
+  const { updateMutation, executeMutation } = useTemplateMutations({
+    templateId,
+    graphId,
+    organizationId,
+    teamId,
+    onSaved: applySaved,
+    onRunCreated,
+    onCredentialsConflict: setConflictID,
   });
 
   // The inputs to store or send, read as `readFormValues` reads a form's;
@@ -426,40 +289,6 @@ export function useSelectedTemplateView({
     };
   }
 
-  function setCredentialValue(key: string, value?: CredentialDraft[string]) {
-    setCredentialDraft((prev) => ({ ...prev, [key]: value }));
-  }
-
-  function handlePickerChange(key: string, value?: CredentialDraft[string]) {
-    const stored = query.data?.credentials?.[key];
-    // A deleted preset key is reported by the picker, not cleared by the
-    // user. Keep it for the server's removed-key validation on simple fields.
-    if (
-      !value &&
-      stored &&
-      required.includes(key) &&
-      !templateFields.requiredChoices.includes(key) &&
-      displayedCredentials[key]?.id === stored.id &&
-      !providers?.[stored.provider]?.savedCredentials.some(
-        (credential) => credential.id === stored.id,
-      )
-    ) {
-      setRemovedKeyIDs((prev) =>
-        prev[key] === stored.id ? prev : { ...prev, [key]: stored.id },
-      );
-      return;
-    }
-    setCredentialValue(key, value);
-  }
-
-  function restoreStepKeys(key: string) {
-    setCredentialDraft((prev) => {
-      const next = { ...prev };
-      delete next[key];
-      return next;
-    });
-  }
-
   const httpError =
     query.isSuccess && !query.data
       ? { status: 404, statusText: "Not found" }
@@ -468,23 +297,23 @@ export function useSelectedTemplateView({
   return {
     template: query.data,
     versionAgent: version.versionAgent,
-    requiredCredentials: required,
-    usesStepKeys,
-    restorableStepKeys,
-    restoreStepKeys,
-    incompleteFields,
+    requiredCredentials: taskCredentials.requiredCredentials,
+    usesStepKeys: taskCredentials.usesStepKeys,
+    restorableStepKeys: taskCredentials.restorableStepKeys,
+    restoreStepKeys: taskCredentials.restoreStepKeys,
+    incompleteFields: taskCredentials.incompleteFields,
     credentialsOutdated,
-    awaitingStepKeys,
+    awaitingStepKeys: taskCredentials.awaitingStepKeys,
     refreshingCredentials: query.isFetching,
     refreshFailed: query.isError,
     reloadCredentials,
-    needsCredentialSave,
-    hasNodeCredentialsError,
-    retryNodeCredentials,
-    isRetryingNodeCredentials,
-    isLoadingNodeCredentials,
-    fallbackProviderFor: providerFor,
-    clearedFields,
+    needsCredentialSave: taskCredentials.needsCredentialSave,
+    hasNodeCredentialsError: taskCredentials.hasNodeCredentialsError,
+    retryNodeCredentials: taskCredentials.retryNodeCredentials,
+    isRetryingNodeCredentials: taskCredentials.isRetryingNodeCredentials,
+    isLoadingNodeCredentials: taskCredentials.isLoadingNodeCredentials,
+    fallbackProviderFor: taskCredentials.fallbackProviderFor,
+    clearedFields: taskCredentials.clearedFields,
     hasVersionError: version.hasError,
     retryVersion: version.isRetrying ? undefined : version.retry,
     isLoading: query.isLoading || (!!query.data && !seeded),
@@ -500,24 +329,13 @@ export function useSelectedTemplateView({
     triggerConfig,
     setTriggerConfigValue,
     hasTriggerConfig: maskKey !== null,
-    credentials: hideRemovedKeys(displayedCredentials, removedKeyIDs),
+    credentials: taskCredentials.shownCredentials,
     canStart,
-    setCredentialValue,
-    handlePickerChange,
+    setCredentialValue: taskCredentials.setCredentialValue,
+    handlePickerChange: taskCredentials.handlePickerChange,
     handleSaveChanges,
     handleStartTask,
     isSaving: updateMutation.isPending,
     isStarting: executeMutation.isPending,
   } as const;
-}
-
-function hideRemovedKeys<T extends { id?: string } | undefined>(
-  credentials: Record<string, T>,
-  removedKeyIDs: Record<string, string>,
-): Record<string, T | undefined> {
-  const shown: Record<string, T | undefined> = { ...credentials };
-  for (const [key, id] of Object.entries(removedKeyIDs)) {
-    if (shown[key]?.id === id) shown[key] = undefined;
-  }
-  return shown;
 }
