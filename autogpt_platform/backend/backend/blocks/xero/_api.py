@@ -9,9 +9,10 @@ import asyncio
 import re
 import uuid
 from asyncio import sleep
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from time import monotonic
 from typing import Annotated, Any, TypeVar
+from zoneinfo import ZoneInfo
 
 import aiohttp
 from pydantic import (
@@ -25,13 +26,14 @@ from pydantic import (
     TypeAdapter,
     ValidationError,
 )
+from tzlocal.windows_tz import win_tz
 
 from backend.sdk import OAuth2Credentials, Requests
 from backend.util.request import HTTPClientError, HTTPServerError, Response
 
 API_URL = "https://api.xero.com/api.xro/2.0"
 CONNECTIONS_URL = "https://api.xero.com/connections"
-# A 429, a 5xx or a lost reply is sent again at most this often in all.
+# Sends in all, the first one included. `send` says what is sent again.
 MAX_ATTEMPTS = 3
 # Xero's minute limit answers with a wait of up to a minute, which a run can
 # sit out; its daily limit answers with hours, which it can't.
@@ -57,6 +59,9 @@ _MAY_BE_CREATED = (
     "Xero may have created this invoice. Check Find Xero Invoices before "
     "creating it again."
 )
+# Xero names a time zone as Windows does, in capitals without the spaces, e.g.
+# NEWZEALANDSTANDARDTIME.
+_ZONES = {name.replace(" ", "").upper(): zone for name, zone in win_tz.items()}
 _MS_DATE = re.compile(r"/Date\((-?\d+)([+-]\d{4})?\)/")
 
 
@@ -398,6 +403,12 @@ class XeroOrganisation(_Entity):
         description="The currency the organisation reports in, e.g. 'GBP'",
         validation_alias=AliasPath("BaseCurrency"),
     )
+    timezone: str = Field(default="", validation_alias=AliasPath("Timezone"))
+
+    def date_at(self, moment: datetime) -> date:
+        """The organisation's date then; the UTC one if its zone is unknown."""
+        zone = _ZONES.get(self.timezone.replace(" ", "").upper(), "UTC")
+        return moment.astimezone(ZoneInfo(zone)).date()
 
 
 class XeroConnection(BaseModel):
@@ -475,12 +486,19 @@ class XeroClient:
             raise XeroError(f"Xero found no record with id {record_id.strip()}.", 404)
         return model.model_validate(rows[0])
 
-    async def base_currency(self) -> str:
+    async def organisation(self) -> XeroOrganisation:
         data = await self._call("GET", "/Organisation")
         rows = _rows(data, "Organisations")
         if len(rows) != 1:
             raise HTTPServerError("Xero's reply named no organisation.", 502)
-        return XeroOrganisation.model_validate(rows[0]).base_currency
+        return XeroOrganisation.model_validate(rows[0])
+
+    async def base_currency(self) -> str:
+        return (await self.organisation()).base_currency
+
+    async def today(self) -> date:
+        """Today where the organisation is, which is what makes a bill late."""
+        return (await self.organisation()).date_at(datetime.now(timezone.utc))
 
     async def create_invoice(self, invoice: dict[str, Any]) -> XeroInvoice:
         data = await self._call(

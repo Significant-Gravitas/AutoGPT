@@ -15,7 +15,7 @@ PaymentStatus = Literal["any", "unpaid", "overdue", "paid", "draft"]
 
 PAYMENT_STATUS_HELP = (
     "unpaid: approved and still owed; overdue: owed and past its due date "
-    "(UTC); paid: paid in full; draft: not approved yet (draft or awaiting "
+    "where the organisation is; paid: paid in full; draft: not approved yet (draft or awaiting "
     "approval), so not in the books; any: every status, voided and deleted "
     "included"
 )
@@ -37,11 +37,11 @@ def billable_params(
     due_from: date | None,
     due_to: date | None,
     limit: int,
-    today: date,
+    today: date | None,
 ) -> dict[str, str]:
     """GET /Invoices parameters for sales invoices (ACCREC) or bills (ACCPAY),
     soonest due first. A number names one document, so it is found whatever
-    its status."""
+    its status. `today` is only read for the overdue ones."""
     where = [f"Type=={quoted(kind)}"]
     params: dict[str, str] = {}
     if number.strip():
@@ -49,6 +49,8 @@ def billable_params(
     elif status in _STATUSES:
         params["Statuses"] = _STATUSES[status]
         if status == "overdue":
+            if today is None:
+                raise ValueError("What is overdue depends on today's date.")
             where.append(f"DueDate<{datetime_literal(today)}")
     if contact_id.strip():
         params["ContactIDs"] = xero_id(contact_id, "A Xero contact id")

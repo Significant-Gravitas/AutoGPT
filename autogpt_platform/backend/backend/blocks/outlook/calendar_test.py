@@ -16,7 +16,7 @@ from backend.util.exceptions import (
     BlockUnknownError,
 )
 
-from .conftest import FakeGraph, listing, reply, run_block
+from .conftest import FakeGraph, listing, refusal, reply, run_block
 
 VIEW = "/me/calendar/calendarView"
 
@@ -291,6 +291,17 @@ async def test_a_lost_reply_is_asked_for_again_under_the_same_key(graph: FakeGra
     )
     first, second = graph.calls
     assert first.body == second.body and first.body["transactionId"]
+
+
+async def test_an_event_outlook_already_made_is_not_reported_as_new(graph: FakeGraph):
+    graph.on("POST", "/me/calendar/events", refusal(409, "ErrorDuplicateTransactionId"))
+    with pytest.raises(BlockExecutionError, match="already made this event"):
+        await run_block(
+            OutlookCreateEventBlock(),
+            event_title="Wall",
+            start_time="2026-10-05T10:00:00",
+        )
+    assert len(graph.calls) == 1
 
 
 async def test_an_event_that_may_exist_says_to_check_the_calendar(graph: FakeGraph):

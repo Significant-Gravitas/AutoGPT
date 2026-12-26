@@ -22,7 +22,7 @@ from backend.blocks.square.invoices import (
     SquareGetInvoiceBlock,
     SquarePublishInvoiceBlock,
 )
-from backend.util.request import HTTPServerError
+from backend.util.exceptions import BlockUnknownError
 
 CUSTOMER = "GET /v2/customers/CUST-SAM"
 ORDER = "POST /v2/orders"
@@ -200,11 +200,9 @@ async def test_a_refused_retry_does_not_claim_that_no_invoice_was_made(square):
 async def test_a_square_outage_stays_a_server_error(square):
     square.on(INVOICE, reply({}, 503))
 
-    with pytest.raises(Exception) as raised:
+    # Not a BlockExecutionError, which would call it the user's to fix.
+    with pytest.raises(BlockUnknownError, match="ORDER-1"):
         await draft()
-
-    chain = [raised.value, raised.value.__cause__]
-    assert any(isinstance(error, HTTPServerError) for error in chain)
 
 
 @pytest.mark.parametrize(
@@ -213,6 +211,12 @@ async def test_a_square_outage_stays_a_server_error(square):
         ({"due_date": "2026-11-18"}, "already passed"),
         ({"lines": [{"name": "Tea", "unit_price": 1.005}]}, "2 decimal places"),
         ({"lines": [{"name": "Tea"}]}, "unit_price"),
+        ({"lines": [{"name": "Tea", "unit_price": float("nan")}]}, "finite"),
+        ({"lines": [{"name": "Tea", "unit_price": float("inf")}]}, "finite"),
+        (
+            {"lines": [{"name": "T", "unit_price": 5, "quantity": float("inf")}]},
+            "finite",
+        ),
         ({"lines": [{"unit_price": 5}]}, "either a name or a variation_id"),
         ({"lines": [{"variation_id": "V", "unit": "hour"}]}, "leave unit empty"),
         ({"lines": []}, "lines"),

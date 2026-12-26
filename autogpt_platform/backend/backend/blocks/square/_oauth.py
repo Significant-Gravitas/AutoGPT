@@ -53,6 +53,10 @@ SCOPES = [
 # refresh token stops working 15 days after its access token expires, so
 # renewing early also keeps a rarely used connection alive for longer.
 RENEW_WITH_SECONDS_LEFT = 23 * 24 * 3600
+# An early renewal that fails waits this long, so that an outage at Square does
+# not slow every run down with another try.
+PUT_OFF_SECONDS = 3600
+_RENEW_AFTER = "renew_after"
 NAME_LOOKUP_SECONDS = 10
 
 
@@ -119,7 +123,10 @@ class SquareOAuthHandler(BaseOAuthHandler):
 
     def needs_refresh(self, credentials: OAuth2Credentials) -> bool:
         expires_at = credentials.access_token_expires_at
-        return expires_at is not None and expires_at - time() < RENEW_WITH_SECONDS_LEFT
+        if expires_at is None or expires_at - time() >= RENEW_WITH_SECONDS_LEFT:
+            return False
+        put_off = time() < credentials.metadata.get(_RENEW_AFTER, 0)
+        return not (put_off and _still_works(credentials))
 
     async def _refresh_tokens(
         self, credentials: OAuth2Credentials
@@ -141,7 +148,10 @@ class SquareOAuthHandler(BaseOAuthHandler):
                 raise
             # An early renewal can wait: the access token has days left.
             logger.warning(f"Square token renewal put off: {e}")
-            return credentials
+            renew_after = int(time()) + PUT_OFF_SECONDS
+            return credentials.model_copy(
+                update={"metadata": {**credentials.metadata, _RENEW_AFTER: renew_after}}
+            )
         if tokens.merchant_id != credentials.metadata.get("merchant_id"):
             raise ValueError("Square returned a token for a different business.")
         return credentials.model_copy(
@@ -149,6 +159,11 @@ class SquareOAuthHandler(BaseOAuthHandler):
                 "access_token": tokens.access_token,
                 "access_token_expires_at": int(tokens.expires_at.timestamp()),
                 "refresh_token": tokens.refresh_token,
+                "metadata": {
+                    key: value
+                    for key, value in credentials.metadata.items()
+                    if key != _RENEW_AFTER
+                },
             }
         )
 

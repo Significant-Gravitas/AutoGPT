@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from datetime import date, datetime, timezone
+from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -161,18 +161,29 @@ class XeroFindInvoicesBlock(Block):
     ) -> list[XeroInvoice]:
         return await XeroClient(credentials).list(XeroInvoice, "Invoices", params)
 
+    @staticmethod
+    async def organisation_date(credentials: XeroCredentials) -> date:
+        return await XeroClient(credentials).today()
+
     async def run(
         self, input_data: Input, *, credentials: XeroCredentials, **kwargs
     ) -> BlockOutput:
+        today = (
+            await self.organisation_date(credentials)
+            if input_data.status == "overdue"
+            else None
+        )
         invoices = await self.find_invoices(
-            credentials, invoice_params(input_data, datetime.now(timezone.utc).date())
+            credentials, invoice_params(input_data, today)
         )
         yield "invoices", invoices
         yield "total_due", round(sum(i.due_in_base_currency() for i in invoices), 2)
         yield "has_more", len(invoices) >= input_data.limit
 
 
-def invoice_params(data: XeroFindInvoicesBlock.Input, today: date) -> dict[str, str]:
+def invoice_params(
+    data: XeroFindInvoicesBlock.Input, today: date | None
+) -> dict[str, str]:
     return billable_params(
         SALES_INVOICE,
         data.status,

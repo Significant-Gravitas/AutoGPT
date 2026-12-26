@@ -333,6 +333,9 @@ async def test_the_public_scope_is_not_enough_in_production(http, monkeypatch):
 
     with pytest.raises(ValueError, match="did not grant"):
         await handler().exchange_code_for_tokens("code", [], None)
+    revoke = http.await_args_list[-1]
+    assert revoke.args[1:] == ("POST", "https://api.gusto.com/oauth/revoke")
+    assert revoke.kwargs["json"]["token"] == "access"
 
 
 async def test_a_refresh_never_takes_another_companys_token(http):
@@ -358,7 +361,7 @@ async def test_never_send_tokens_to_another_environment(http, monkeypatch, use_d
 @pytest.mark.parametrize(
     "changes",
     [
-        {"scope": "companies:read public"},
+        {"scope": "companies:read"},
         {"resource": {"type": "Employee", "uuid": COMPANY}},
         {"resource": {"type": "Company", "uuid": "../private"}},
     ],

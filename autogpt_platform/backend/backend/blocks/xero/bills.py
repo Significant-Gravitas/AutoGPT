@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+from datetime import date
 
 from backend.blocks.xero._api import XeroBill, XeroClient, XeroLine
 from backend.blocks.xero._config import (
@@ -124,7 +124,10 @@ class XeroFindBillsBlock(Block):
                 ("total_due", _TEST_BILL.amount_due),
                 ("has_more", False),
             ],
-            test_mock={"find_bills": lambda credentials, params: [_TEST_BILL]},
+            test_mock={
+                "find_bills": lambda credentials, params: [_TEST_BILL],
+                "organisation_date": lambda credentials: date(2026, 11, 28),
+            },
             effect=BlockEffect.READ,
             display_name="Find Xero Bills",
             disabled=not XERO_OAUTH_IS_CONFIGURED,
@@ -136,18 +139,25 @@ class XeroFindBillsBlock(Block):
     ) -> list[XeroBill]:
         return await XeroClient(credentials).list(XeroBill, "Invoices", params)
 
+    @staticmethod
+    async def organisation_date(credentials: XeroCredentials) -> date:
+        return await XeroClient(credentials).today()
+
     async def run(
         self, input_data: Input, *, credentials: XeroCredentials, **kwargs
     ) -> BlockOutput:
-        bills = await self.find_bills(
-            credentials, bill_params(input_data, datetime.now(timezone.utc).date())
+        today = (
+            await self.organisation_date(credentials)
+            if input_data.status == "overdue"
+            else None
         )
+        bills = await self.find_bills(credentials, bill_params(input_data, today))
         yield "bills", bills
         yield "total_due", round(sum(b.due_in_base_currency() for b in bills), 2)
         yield "has_more", len(bills) >= input_data.limit
 
 
-def bill_params(data: XeroFindBillsBlock.Input, today: date) -> dict[str, str]:
+def bill_params(data: XeroFindBillsBlock.Input, today: date | None) -> dict[str, str]:
     return billable_params(
         BILL,
         data.status,
