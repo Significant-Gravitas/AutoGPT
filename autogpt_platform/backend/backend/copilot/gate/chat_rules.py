@@ -235,7 +235,7 @@ async def set_answer_rules(
             continue
         # Of identical calls made at once only one opened the card, and the one held
         # under its id can be another, about something the card did not name.
-        if subject_key(row) not in (None, key):
+        if subject_key(row) != key:
             continue
         await set_rule(session_id, user_id, key, rule)
         scope = scopes.get(review_id, "chat")

@@ -664,7 +664,7 @@ async def test_a_rule_set_on_a_bare_tool_card_decides_its_next_call(
         card = reviews.get_or_create_human_review.await_args.kwargs["input_data"]
         assert card["chat_rules_allowed"] == ["allow", "judge"]
 
-        answered = {parked.review_id: _row(ReviewStatus.APPROVED)}
+        answered = {parked.review_id: _row(ReviewStatus.APPROVED, card)}
         keys = await held.subject_keys("session-1", [parked.review_id])
         await chat_rules.set_answer_rules(
             "session-1",
