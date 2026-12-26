@@ -90,6 +90,7 @@ from backend.util.prompt import (
     estimate_file_tokens,
     estimate_token_count,
     estimate_token_count_str,
+    load_tokenizer,
     without_estimate_keys,
 )
 from backend.util.settings import Settings
@@ -552,6 +553,7 @@ async def _llm_call(
         input_limit = min(
             input_limit, int(llm_model.max_input_tokens * (1 - INPUT_LIMIT_MARGIN))
         )
+    await load_tokenizer(llm_model.value)
     # Tool schemas are billed as input too.
     tool_tokens = estimate_token_count_str(tools, model=llm_model.value) if tools else 0
     if tools and tool_tokens >= input_limit:
