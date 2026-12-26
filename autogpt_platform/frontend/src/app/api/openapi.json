@@ -32055,6 +32055,11 @@
             "enum": ["pending", "approved", "denied"],
             "title": "Computer Use Consent"
           },
+          "computer_use_asks_on_a_card": {
+            "type": "boolean",
+            "title": "Computer Use Asks On A Card",
+            "default": false
+          },
           "platform": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Platform"
