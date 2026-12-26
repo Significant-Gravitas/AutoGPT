@@ -775,10 +775,10 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
             return
 
         completed_step = False
-        errors: list[str] = []
+        failures: list[tuple[str, str]] = []
         for command, command_result in proposal.match_results(result):
             if command_result.status == "error":
-                errors.append(command_result.reason)
+                failures.append((command.name, command_result.reason))
                 continue
             step = self.current_plan.get_current_step() if self.current_plan else None
             if not step:
@@ -792,7 +792,14 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
                 self.record_step_success("Executed")
                 completed_step = True
 
-        if errors and not completed_step:
+        # If the plan moved on, only the command of the step that is next now counts
+        step = self.current_plan.get_current_step() if self.current_plan else None
+        errors = [
+            reason
+            for command_name, reason in failures
+            if not completed_step or (step and command_name == step.tool_name)
+        ]
+        if errors:
             self.record_step_failure("\n".join(errors))
 
     def record_step_success(self, result_summary: str) -> None:

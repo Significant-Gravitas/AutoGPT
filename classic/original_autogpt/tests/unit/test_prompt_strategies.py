@@ -240,6 +240,20 @@ async def test_a_reply_can_finish_along_with_other_commands(
     assert agent.event_history.current_episode is None
 
 
+async def test_a_reply_can_finish_although_there_is_too_much_output(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await give_default_permissions(agent, tmp_path)
+    agent.config.send_token_limit = 300
+    await agent.file_manager.workspace.write_file("long.txt", "word " * 101)
+    read = call("read_file", filename="long.txt")
+    done = call("finish", reason="It has many words")
+    script_replies(agent, monkeypatch, tool_calls(read, done))
+
+    with pytest.raises(AgentFinished, match="It has many words"):
+        await agent.execute(await agent.propose_action())
+
+
 async def test_only_the_longest_output_is_left_out_if_there_is_too_much(
     agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -266,15 +280,22 @@ async def test_only_the_longest_output_is_left_out_if_there_is_too_much(
     assert isinstance(long, ActionErrorResult) and "too much output" in long.reason
 
 
+@pytest.mark.parametrize("other_calls", [0, 1])
 async def test_lats_hears_which_action_failed(
-    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+    other_calls: int,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
 ) -> None:
     agent = agent_using("lats", monkeypatch, request)
     await give_default_permissions(agent, tmp_path)
     prompts = script_replies(
         agent,
         monkeypatch,
-        tool_calls(call("read_file", filename="missing.txt")),
+        tool_calls(
+            call("read_file", filename="missing.txt"),
+            *[call("read_file", filename="source.txt")] * other_calls,
+        ),
         tool_calls(call("finish", reason="done")),
     )
 
@@ -620,6 +641,39 @@ async def test_plan_execute_moves_on_for_every_step_that_was_done(
     _, first_step, after_the_plan = (prompt[-1].content for prompt in prompts)
     assert "Current Step: Read the source file" in first_step
     assert "You have executed all steps of your plan" in after_the_plan
+
+
+async def test_plan_execute_counts_failures_of_the_step_it_has_moved_on_to(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, tmp_path: Path
+) -> None:
+    agent = agent_using("plan_execute", monkeypatch, request)
+    await give_default_permissions(agent, tmp_path)
+    write = call("write_file", filename="..", contents="Hello")  # fails
+    plan = tool_calls(
+        call("list_folder", folder="missing"),  # fails, but isn't in the plan
+        write,
+        call("read_file", filename="source.txt"),
+    )
+    plan.content = PLAN_EXECUTE_PLAN
+    prompts = script_replies(
+        agent,
+        monkeypatch,
+        plan,
+        tool_calls(write),
+        tool_calls(write),
+        tool_calls(call("finish", reason="done")),
+    )
+
+    for _ in range(3):
+        await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    replanning = prompts[-1][-1].content
+    assert "You need to adjust your plan" in replanning
+    assert "Failed Step: Write its content to the target" in replanning
+    strategy = agent.prompt_strategy
+    assert isinstance(strategy, PlanExecutePromptStrategy) and strategy.current_plan
+    assert strategy.current_plan.failed_attempts == 3
 
 
 async def test_plan_execute_completes_one_step_that_names_no_command_at_a_time(

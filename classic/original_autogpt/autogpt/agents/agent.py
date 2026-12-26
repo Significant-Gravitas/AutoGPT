@@ -523,19 +523,6 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         if finished and len(tools) == 1:
             raise finished
 
-        # Leave out the longest outputs if there is too much for the prompt
-        sizes = [
-            self.llm_provider.count_tokens(str(outcome), self.llm.name)
-            for outcome in outcomes
-        ]
-        while sum(sizes) > self.send_token_limit // 3:
-            longest = sizes.index(max(sizes))
-            sizes[longest] = 0
-            outcomes[longest] = ActionErrorResult(
-                reason="Command returned too much output. "
-                "Do not execute this command again with the same arguments."
-            )
-
         # The agent can't have known that a tool would fail when it decided to finish
         failed = any(isinstance(outcome, ActionErrorResult) for outcome in outcomes)
         results: list[ActionSuccessResult | ActionErrorResult] = []
@@ -547,6 +534,20 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
                 results.append(ActionErrorResult(reason=reason))
             else:
                 results.append(ActionSuccessResult(outputs=outcome.message))
+
+        # Leave out the longest outputs if there is too much for the prompt
+        sizes = [
+            self.llm_provider.count_tokens(str(result), self.llm.name)
+            for result in results
+        ]
+        while sum(sizes) > self.send_token_limit // 3:
+            longest = sizes.index(max(sizes))
+            sizes[longest] = 0
+            results[longest] = ActionErrorResult(
+                reason="Command returned too much output. "
+                "Do not execute this command again with the same arguments."
+            )
+
         return combine_results(tools, results), None if failed else finished
 
     def _get_command(self, command_name: str) -> Command:
