@@ -167,10 +167,13 @@ _ZENDESK_AGENT_RE = re.compile(
 
 # A business's own document sent through QuickBooks: one from someone ("Invoice
 # 1001 from Acme Corp", "Payment receipt from Acme Corp") or one with a number
-# ("Acme Corp: Invoice 1001").
+# ("Acme Corp: Invoice 1001"). Before the number, whitespace may follow the
+# word and a "No."/"#" prefix, but never two optional runs in a row: those
+# split a long run of spaces every possible way, and 100,000 spaces with no
+# number took about a minute on the event loop.
 _QUICKBOOKS_DOCUMENT_RE = re.compile(
     r"\b(?:invoice|estimate|receipt|statement)\b"
-    r"(?:.{0,60}?\bfrom\b|\s*(?:no\.?|#)?\s*\d)",
+    r"(?:.{0,60}?\bfrom\b|\s*(?:(?:no\.?|#)\s*)?\d)",
     re.IGNORECASE,
 )
 
