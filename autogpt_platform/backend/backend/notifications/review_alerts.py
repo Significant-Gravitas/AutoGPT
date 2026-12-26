@@ -200,7 +200,7 @@ class _QueueEnd(BasePendingHumanReview):
 
     createdAt: datetime
     nodeExecId: str
-    organizationId: str | None = None
+    organizationId: str
     teamId: str | None = None
     graphVersion: int | None = None
     graphExecId: str | None = None

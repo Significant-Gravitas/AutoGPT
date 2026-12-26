@@ -6,6 +6,7 @@ are active members of, with or without a plan, all made as the app makes them
 import uuid
 from datetime import datetime, timedelta, timezone
 
+from prisma.enums import OrgMemberStatus, SubscriptionTier
 from pydantic import BaseModel
 
 from backend.api.features.orgs.db import create_org
@@ -35,7 +36,11 @@ async def make_account(label: str, own_tier: str) -> Account:
     user_id = str(uuid.uuid4())
     email = f"{label}-{user_id[:8]}@example.com"
     await prisma.user.create(
-        data={"id": user_id, "email": email, "subscriptionTier": own_tier}
+        data={
+            "id": user_id,
+            "email": email,
+            "subscriptionTier": SubscriptionTier(own_tier),
+        }
     )
     org = await create_personal_org(user_id, f"{label}-{user_id[:8]}", label)
     return Account(user_id=user_id, email=email, personal_org_id=org.id)
@@ -53,10 +58,18 @@ async def make_team_org(
     )
     for member in members:
         await prisma.orgmember.create(
-            data={"orgId": org.id, "userId": member.user_id, "status": "ACTIVE"}
+            data={
+                "orgId": org.id,
+                "userId": member.user_id,
+                "status": OrgMemberStatus.ACTIVE,
+            }
         )
         await prisma.teammember.create(
-            data={"teamId": team.id, "userId": member.user_id, "status": "ACTIVE"}
+            data={
+                "teamId": team.id,
+                "userId": member.user_id,
+                "status": OrgMemberStatus.ACTIVE,
+            }
         )
     if plan is not None:
         await set_plan(org.id, plan)
@@ -66,10 +79,23 @@ async def make_team_org(
 async def set_plan(org_id: str, plan: Plan) -> None:
     """*plan* as the organization's plan row, as staff set one."""
     ends_at = datetime.now(timezone.utc) - timedelta(days=1) if plan.ended else None
-    fields = {"planTier": plan.tier, "status": "active", "seats": 5, "endsAt": ends_at}
     await prisma.organizationsubscription.upsert(
         where={"organizationId": org_id},
-        data={"create": {"organizationId": org_id, **fields}, "update": fields},
+        data={
+            "create": {
+                "organizationId": org_id,
+                "planTier": plan.tier,
+                "status": "active",
+                "seats": 5,
+                "endsAt": ends_at,
+            },
+            "update": {
+                "planTier": plan.tier,
+                "status": "active",
+                "seats": 5,
+                "endsAt": ends_at,
+            },
+        },
     )
 
 

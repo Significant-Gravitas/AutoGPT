@@ -29,7 +29,7 @@ from autogpt_libs.auth.permissions import (
     team_access,
 )
 from prisma import Prisma
-from prisma.enums import OwnerType, TeamJoinPolicy
+from prisma.enums import OrgMemberStatus, OwnerType, TeamJoinPolicy
 from prisma.models import OrgMember, Team, TeamMember
 from pydantic import BaseModel, ConfigDict
 
@@ -189,7 +189,7 @@ async def deletable_places(user_id: str, places: set[Place]) -> set[Place]:
         where={
             "userId": user_id,
             "orgId": {"in": list({org for org, _ in places if org is not None})},
-            "status": "ACTIVE",
+            "status": OrgMemberStatus.ACTIVE,
             "Org": {"is": {"deletedAt": None}},
         },
         include={
@@ -201,7 +201,10 @@ async def deletable_places(user_id: str, places: set[Place]) -> set[Place]:
                         },
                         "include": {
                             "Members": {
-                                "where": {"userId": user_id, "status": "ACTIVE"}
+                                "where": {
+                                    "userId": user_id,
+                                    "status": OrgMemberStatus.ACTIVE,
+                                }
                             }
                         },
                     }
@@ -293,7 +296,7 @@ async def member_organization_ids(user_id: str) -> list[str]:
     row a team or an organization owns, which names no user, can be theirs to
     reach (`shared_role_refusal` decides what they may do with each)."""
     members = await OrgMember.prisma().find_many(
-        where={"userId": user_id, "status": "ACTIVE"}
+        where={"userId": user_id, "status": OrgMemberStatus.ACTIVE}
     )
     return [member.orgId for member in members]
 
@@ -387,7 +390,7 @@ async def _active_org_member(
         where={
             "userId": user_id,
             "orgId": organization_id,
-            "status": "ACTIVE",
+            "status": OrgMemberStatus.ACTIVE,
             "Org": {"is": {"deletedAt": None}},
         },
         include={"Org": True},
@@ -403,7 +406,9 @@ async def _team_with_membership(
         where={"id": team_id, "orgId": org_member.orgId},
         # Only the caller's own membership, so an entry in `Members` is theirs.
         include={
-            "Members": {"where": {"userId": org_member.userId, "status": "ACTIVE"}}
+            "Members": {
+                "where": {"userId": org_member.userId, "status": OrgMemberStatus.ACTIVE}
+            }
         },
     )
     live = team if team is not None and team.archivedAt is None else None

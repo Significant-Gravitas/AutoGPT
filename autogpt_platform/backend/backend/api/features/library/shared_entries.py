@@ -21,7 +21,11 @@ from prisma.models import (
     StoreListingVersion,
     TeamMember,
 )
-from prisma.types import LibraryAgentInclude, LibraryAgentWhereInput
+from prisma.types import (
+    LibraryAgentCreateInput,
+    LibraryAgentInclude,
+    LibraryAgentWhereInput,
+)
 
 from backend.api.features.library._add_to_library import (
     library_scope_key,
@@ -203,20 +207,22 @@ async def upsert_shared_entry(
         if updated is None:
             raise NotFoundError(f"Library agent #{existing.id} not found")
         return updated
-    return await LibraryAgent.prisma(tx).create(
-        data={
-            "ownerType": owner_type,
-            "isCreatedByUser": True,
-            "isHidden": is_hidden,
-            "useGraphIsActiveVersion": True,
-            "scopeKey": scope_key,
-            "organizationId": organization_id,
-            **({"Team": {"connect": {"id": team_id}}} if team_id else {}),
-            "AgentGraph": {
-                "connect": {"graphVersionId": {"id": graph_id, "version": version}}
-            },
-            "settings": SafeJson(settings),
+    data: LibraryAgentCreateInput = {
+        "ownerType": owner_type,
+        "isCreatedByUser": True,
+        "isHidden": is_hidden,
+        "useGraphIsActiveVersion": True,
+        "scopeKey": scope_key,
+        "organizationId": organization_id,
+        "AgentGraph": {
+            "connect": {"graphVersionId": {"id": graph_id, "version": version}}
         },
+        "settings": SafeJson(settings),
+    }
+    if team_id:
+        data["Team"] = {"connect": {"id": team_id}}
+    return await LibraryAgent.prisma(tx).create(
+        data=data,
         include=include,
     )
 

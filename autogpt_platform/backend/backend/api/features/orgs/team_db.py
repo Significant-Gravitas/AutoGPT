@@ -231,7 +231,7 @@ async def list_teams(
     where: TeamWhereInput = {"orgId": org_id, "archivedAt": None}
     if not can_manage_workspaces:
         where["OR"] = [
-            {"joinPolicy": "OPEN"},
+            {"joinPolicy": TeamJoinPolicy.OPEN},
             {
                 "Members": {
                     "some": {"userId": user_id, "status": OrgMemberStatus.ACTIVE}
@@ -889,7 +889,7 @@ async def update_team_member(
 
 async def _count_active_admins(tx: Prisma, ws_id: str) -> int:
     return await tx.teammember.count(
-        where={"teamId": ws_id, "isAdmin": True, "status": "ACTIVE"}
+        where={"teamId": ws_id, "isAdmin": True, "status": OrgMemberStatus.ACTIVE}
     )
 
 

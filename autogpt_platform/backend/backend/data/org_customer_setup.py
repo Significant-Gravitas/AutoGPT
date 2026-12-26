@@ -30,8 +30,8 @@ setup, and that was settled.
 """
 
 import logging
-from datetime import timezone
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, TypedDict
 
 import prisma.types
 from prisma import Prisma
@@ -60,6 +60,17 @@ AUDIT_ENTITY = "OrgCustomerSetup"
 # Why the account and its organization have organizations on. Never the
 # setup's own note, as the access audit entries outlive the account.
 ACCESS_NOTE = "Set up as a customer"
+
+
+class SetupColumns(TypedDict):
+    planTier: str
+    seats: int
+    endsAt: datetime | None
+    note: str | None
+    credits: int | None
+    creditReference: str | None
+    organizationName: str | None
+    organizationId: str | None
 
 
 class CustomerSetupTerms(OrgPlanTerms):
@@ -106,7 +117,7 @@ class CustomerSetupTerms(OrgPlanTerms):
             raise ValueError("Give an organization's id or a new one's name, not both")
         return self
 
-    def columns(self) -> dict[str, Any]:
+    def columns(self) -> SetupColumns:
         return {
             "planTier": self.tier.value,
             "seats": self.seats,

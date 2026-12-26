@@ -4,13 +4,19 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import NoReturn, cast
+from typing import NoReturn, TypedDict, cast
 
 from prisma import Json, Prisma
 from prisma import types as prisma_types
+from prisma.enums import OrgMemberStatus, ResourceVisibility, TransferStatus
 from prisma.errors import UniqueViolationError
 from prisma.models import TransferRequest
-from prisma.types import TransferRequestWhereInput
+from prisma.types import (
+    LibraryAgentUpdateManyMutationInput,
+    StoreListingUpdateManyMutationInput,
+    TransferRequestUpdateManyMutationInput,
+    TransferRequestWhereInput,
+)
 
 from backend.blocks.agent import AgentExecutorBlock
 from backend.data import graph as graph_db
@@ -25,8 +31,16 @@ from .model import TransferResponse
 logger = logging.getLogger(__name__)
 
 _VALID_RESOURCE_TYPES = {"AgentGraph", "StoreListing"}
-_OPEN_STATUSES = ["PENDING", "SOURCE_APPROVED", "TARGET_APPROVED"]
-_TERMINAL_STATUSES = ["COMPLETED", "REJECTED", "CANCELLED"]
+_OPEN_STATUSES = [
+    TransferStatus.PENDING,
+    TransferStatus.SOURCE_APPROVED,
+    TransferStatus.TARGET_APPROVED,
+]
+_TERMINAL_STATUSES = [
+    TransferStatus.COMPLETED,
+    TransferStatus.REJECTED,
+    TransferStatus.CANCELLED,
+]
 
 
 class _SourceNoLongerOwnsResource(Exception):
@@ -86,7 +100,7 @@ async def create_transfer(
             where={
                 "resourceType": resource_type,
                 "resourceId": resource_id,
-                "status": {"in": _OPEN_STATUSES},
+                "OR": [{"status": status} for status in _OPEN_STATUSES],
             }
         )
         if existing is not None:
@@ -99,7 +113,7 @@ async def create_transfer(
                 "sourceOrganizationId": source_org_id,
                 "targetOrganizationId": target_org_id,
                 "initiatedByUserId": user_id,
-                "status": "PENDING",
+                "status": TransferStatus.PENDING,
                 "reason": reason,
             }
         )
@@ -135,12 +149,12 @@ async def approve_transfer(
         if tr.status in _TERMINAL_STATUSES:
             raise ValueError(f"Cannot approve a transfer with status '{tr.status}'")
 
-        update_data: dict[str, str] = {}
+        update_data: TransferRequestUpdateManyMutationInput = {}
         # Conditional, so a stale read can never reopen a closed transfer or
         # overwrite the other side's approval.
         where: TransferRequestWhereInput = {
             "id": transfer_id,
-            "status": {"in": _OPEN_STATUSES},
+            "OR": [{"status": status} for status in _OPEN_STATUSES],
         }
         if org_id == tr.sourceOrganizationId:
             if tr.sourceApprovedByUserId is not None:
@@ -150,9 +164,9 @@ async def approve_transfer(
             update_data = {
                 "sourceApprovedByUserId": user_id,
                 "status": (
-                    "TARGET_APPROVED"
+                    TransferStatus.TARGET_APPROVED
                     if tr.targetApprovedByUserId is not None
-                    else "SOURCE_APPROVED"
+                    else TransferStatus.SOURCE_APPROVED
                 ),
             }
             where["sourceApprovedByUserId"] = None
@@ -164,9 +178,9 @@ async def approve_transfer(
             update_data = {
                 "targetApprovedByUserId": user_id,
                 "status": (
-                    "SOURCE_APPROVED"
+                    TransferStatus.SOURCE_APPROVED
                     if tr.sourceApprovedByUserId is not None
-                    else "TARGET_APPROVED"
+                    else TransferStatus.TARGET_APPROVED
                 ),
             }
             where["targetApprovedByUserId"] = None
@@ -206,8 +220,11 @@ async def reject_transfer(
         # Conditional, so a reject racing an execute can't flip a COMPLETED
         # transfer (whose resource has already moved) to REJECTED.
         rejected = await tx.transferrequest.update_many(
-            where={"id": transfer_id, "status": {"not_in": _TERMINAL_STATUSES}},
-            data={"status": "REJECTED"},
+            where={
+                "id": transfer_id,
+                "NOT": [{"status": status} for status in _TERMINAL_STATUSES],
+            },
+            data={"status": TransferStatus.REJECTED},
         )
         if rejected == 0:
             raise ValueError("Transfer is no longer open")
@@ -312,11 +329,14 @@ async def _claim_completion(tx: Prisma, transfer_id: str) -> None:
     claimed = await tx.transferrequest.update_many(
         where={
             "id": transfer_id,
-            "status": {"not_in": _TERMINAL_STATUSES},
-            "sourceApprovedByUserId": {"not": None},
-            "targetApprovedByUserId": {"not": None},
+            # NOT holds when every entry is false.
+            "NOT": [
+                *({"status": status} for status in _TERMINAL_STATUSES),
+                {"sourceApprovedByUserId": None},
+                {"targetApprovedByUserId": None},
+            ],
         },
-        data={"status": "COMPLETED", "completedAt": datetime.now(UTC)},
+        data={"status": TransferStatus.COMPLETED, "completedAt": datetime.now(UTC)},
     )
     if claimed == 0:
         raise ValueError("Transfer is no longer open for execution")
@@ -336,17 +356,20 @@ async def _reject_competing_transfers(completed: TransferResponse) -> None:
             "id": {"not": completed.id},
             "resourceType": completed.resource_type,
             "resourceId": completed.resource_id,
-            "status": {"in": _OPEN_STATUSES},
+            "OR": [{"status": status} for status in _OPEN_STATUSES],
         },
-        data={"status": "REJECTED"},
+        data={"status": TransferStatus.REJECTED},
     )
 
 
 async def _reject_stale_transfer(transfer_id: str) -> NoReturn:
     """Reject after rollback without overwriting a concurrent terminal state."""
     rejected = await prisma.transferrequest.update_many(
-        where={"id": transfer_id, "status": {"not_in": _TERMINAL_STATUSES}},
-        data={"status": "REJECTED"},
+        where={
+            "id": transfer_id,
+            "NOT": [{"status": status} for status in _TERMINAL_STATUSES],
+        },
+        data={"status": TransferStatus.REJECTED},
     )
     if rejected == 0:
         raise ValueError("Transfer is no longer open for execution")
@@ -403,7 +426,7 @@ async def _assert_live_transfer_admin(
         where={
             "userId": user_id,
             "orgId": organization_id,
-            "status": "ACTIVE",
+            "status": OrgMemberStatus.ACTIVE,
             "OR": [{"isOwner": True}, {"isAdmin": True}],
             "Org": {"is": {"deletedAt": None}},
         }
@@ -569,7 +592,7 @@ async def _move_agent_graph(
         }
     )
     node_webhooks = await db.agentnode.count(
-        where={"agentGraphId": graph_id, "webhookId": {"not": None}}
+        where={"agentGraphId": graph_id, "NOT": [{"webhookId": None}]}
     )
     schedules = await get_scheduler_client().get_execution_schedules(
         graph_id=graph_id,
@@ -609,11 +632,11 @@ async def _move_agent_graph(
             "organizationId": source_org_id,
             "isDeleted": False,
         },
-        data={
-            "isDeleted": True,
-            "isArchived": True,
-            "folderId": None,
-        },
+        # Prisma accepts this unchecked input; its generator doesn't type it yet.
+        data=cast(
+            LibraryAgentUpdateManyMutationInput,
+            {"isDeleted": True, "isArchived": True, "folderId": None},
+        ),
     )
     moved = await graph_db.move_graph_to_organization(
         graph_id,
@@ -629,10 +652,14 @@ async def _move_agent_graph(
         try:
             moved_listing = await db.storelisting.update_many(
                 where={"id": listing.id, "owningOrgId": source_org_id},
-                data={
-                    "owningUserId": target_owner_user_id,
-                    "owningOrgId": target_org_id,
-                },
+                # Prisma accepts this unchecked input; its generator doesn't type it yet.
+                data=cast(
+                    StoreListingUpdateManyMutationInput,
+                    {
+                        "owningUserId": target_owner_user_id,
+                        "owningOrgId": target_org_id,
+                    },
+                ),
             )
         except UniqueViolationError as e:
             # A listing's slug is unique within its organization. Nothing
@@ -662,14 +689,13 @@ async def _move_agent_graph(
             "teamId": target_team_id,
         }
     )
-    library_data = {
+    library_data: _LibraryEntryColumns = {
         "isCreatedByUser": True,
         "useGraphIsActiveVersion": True,
         "isDeleted": False,
         "isArchived": False,
         "isHidden": False,
-        "folderId": None,
-        "visibility": "ORG",
+        "visibility": ResourceVisibility.ORG,
     }
     if target_library_agent is None:
         await db.libraryagent.create(
@@ -679,14 +705,24 @@ async def _move_agent_graph(
                 "agentGraphVersion": active_graph.version,
                 "organizationId": target_org_id,
                 "teamId": target_team_id,
+                "folderId": None,
                 **library_data,
             }
         )
     else:
         await db.libraryagent.update(
             where={"id": target_library_agent.id},
-            data=library_data,
+            data={**library_data, "Folder": {"disconnect": True}},
         )
+
+
+class _LibraryEntryColumns(TypedDict):
+    isCreatedByUser: bool
+    useGraphIsActiveVersion: bool
+    isDeleted: bool
+    isArchived: bool
+    isHidden: bool
+    visibility: ResourceVisibility
 
 
 async def _create_audit_logs(
@@ -705,22 +741,18 @@ async def _create_audit_logs(
             "targetOrganizationId": transfer.targetOrganizationId,
         }
     )
-    common = {
-        "actorUserId": actor_user_id,
-        "entityType": "TransferRequest",
-        "entityId": transfer.id,
-        "action": "TRANSFER_EXECUTED",
-        "afterJson": after_json,
-        "correlationId": transfer.id,
-    }
-
     for organization_id in (
         transfer.sourceOrganizationId,
         transfer.targetOrganizationId,
     ):
         await db.auditlog.create(
             data={
-                **common,
+                "actorUserId": actor_user_id,
+                "entityType": "TransferRequest",
+                "entityId": transfer.id,
+                "action": "TRANSFER_EXECUTED",
+                "afterJson": after_json,
+                "correlationId": transfer.id,
                 "organizationId": organization_id,
                 "beforeJson": SafeJson(
                     {"organizationId": transfer.sourceOrganizationId}

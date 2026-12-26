@@ -3,6 +3,7 @@
 from datetime import datetime
 from typing import Literal
 
+from prisma.enums import TeamJoinPolicy
 from pydantic import BaseModel, Field
 
 from backend.util.text_limits import (
@@ -18,15 +19,13 @@ ExpertManagers = Literal["ADMINS", "MEMBERS"]
 class CreateTeamRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=MAX_NAME_LENGTH)
     description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)
-    join_policy: str = Field("OPEN", max_length=MAX_NAME_LENGTH)  # OPEN or PRIVATE
+    join_policy: TeamJoinPolicy = TeamJoinPolicy.OPEN
 
 
 class UpdateTeamRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=MAX_NAME_LENGTH)
     description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)
-    join_policy: str | None = Field(
-        default=None, max_length=MAX_NAME_LENGTH
-    )  # OPEN or PRIVATE
+    join_policy: TeamJoinPolicy | None = None
     expert_managers: ExpertManagers | None = Field(
         default=None,
         description="Who may manage the team's experts: its admins, or all members.",

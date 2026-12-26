@@ -15,7 +15,7 @@ import logging
 import time
 from contextvars import ContextVar
 from functools import lru_cache
-from typing import Any
+from typing import Any, cast
 
 import prisma
 from prisma.enums import ContentType
@@ -405,10 +405,11 @@ async def ensure_live_library_content_embedding(
     searchable_text: str,
     metadata: dict | None = None,
 ) -> bool:
-    exact_scope = {
+    exact_scope: prisma.types.LibraryAgentWhereInput = {
         "id": content_id,
         "userId": user_id,
-        "organizationId": organization_id,
+        # The column is required: given None, Prisma refuses the query.
+        "organizationId": cast(str, organization_id),
         "teamId": team_id,
         "agentGraphId": source_graph_id,
         "agentGraphVersion": source_graph_version,

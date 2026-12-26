@@ -304,7 +304,7 @@ async def resolve_alert_condition(user_id: str, cause_key: str) -> bool:
                     "id": condition.id,
                     "userId": user_id,
                     "causeKey": cause_key,
-                    "status": {"in": LIVE_STATUSES},
+                    "AND": [_is_live()],
                 },
                 data={
                     "status": AlertConditionStatus.RESOLVED,
@@ -484,7 +484,7 @@ async def get_briefing_alert_conditions(
     try:
         where: AlertConditionWhereInput = {
             "userId": user_id,
-            "status": {"in": LIVE_STATUSES},
+            "AND": [_is_live()],
             "briefedAt": None,
         }
         _apply_scope_filter(where, authorization_scopes)
@@ -517,12 +517,12 @@ async def finalize_briefing_delivery(
     where: AlertConditionWhereInput = {
         "id": {"in": condition_ids},
         "userId": user_id,
-        "status": {"in": LIVE_STATUSES},
+        "AND": [_is_live()],
         "briefedAt": None,
         "OR": [_scope_where(scope) for scope in authorization_scopes],
     }
     if revisions is not None:
-        where["AND"] = [_still_these_revisions(condition_ids, revisions)]
+        where["AND"].append(_still_these_revisions(condition_ids, revisions))
     try:
         if not condition_ids:
             await _stamp_last_briefing(prisma, user_id, scheduled_for)
@@ -597,9 +597,9 @@ async def get_stale_alert_condition_ids(
         where: AlertConditionWhereInput = {
             "id": {"in": condition_ids},
             "userId": user_id,
-            "status": (
-                {"in": LIVE_STATUSES} if for_briefing else AlertConditionStatus.PENDING
-            ),
+            "AND": [
+                _is_live() if for_briefing else {"status": AlertConditionStatus.PENDING}
+            ],
         }
         if for_briefing:
             where["briefedAt"] = None
@@ -655,7 +655,7 @@ async def get_briefing_alert_condition_scopes(
 ) -> list[NotificationScope]:
     return await _get_alert_condition_scopes(
         user_id,
-        {"status": {"in": LIVE_STATUSES}, "briefedAt": None},
+        {"AND": [_is_live()], "briefedAt": None},
     )
 
 
@@ -668,7 +668,7 @@ async def resolve_alert_conditions_for_scopes(
         rows = await AlertCondition.prisma().find_many(
             where={
                 "userId": user_id,
-                "status": {"in": LIVE_STATUSES},
+                "AND": [_is_live()],
                 "OR": [_scope_where(scope) for scope in scopes],
             }
         )
@@ -690,7 +690,7 @@ async def resolve_alert_conditions_by_ids(
                 where={
                     "id": {"in": condition_ids},
                     "userId": user_id,
-                    "status": {"in": LIVE_STATUSES},
+                    "AND": [_is_live()],
                 },
                 data={
                     "status": AlertConditionStatus.RESOLVED,
@@ -708,7 +708,7 @@ async def resolve_alert_conditions_for_source_execution(
         rows = await AlertCondition.prisma().find_many(
             where={
                 "sourceGraphExecutionId": source_graph_execution_id,
-                "status": {"in": LIVE_STATUSES},
+                "AND": [_is_live()],
             }
         )
         condition_ids = [row.id for row in rows]
@@ -719,7 +719,7 @@ async def resolve_alert_conditions_for_source_execution(
                 where={
                     "id": {"in": condition_ids},
                     "sourceGraphExecutionId": source_graph_execution_id,
-                    "status": {"in": LIVE_STATUSES},
+                    "AND": [_is_live()],
                 },
                 data={
                     "status": AlertConditionStatus.RESOLVED,
@@ -760,6 +760,10 @@ def _apply_scope_filter(
 ) -> None:
     if authorization_scopes is not None:
         where["OR"] = [_scope_where(scope) for scope in authorization_scopes]
+
+
+def _is_live() -> AlertConditionWhereInput:
+    return {"OR": [{"status": status} for status in LIVE_STATUSES]}
 
 
 def _scope_where(scope: NotificationScope) -> AlertConditionWhereInput:

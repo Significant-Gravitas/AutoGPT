@@ -10,10 +10,12 @@ leaves the shelf untouched.
 import datetime
 import hashlib
 import mimetypes
+from typing import cast
 
 import prisma
 import prisma.enums
 import prisma.models
+import prisma.types
 
 from backend.copilot.tools.skills import (
     ParsedSkill,
@@ -288,12 +290,16 @@ async def review_skill_submission(
                 "id": skill_listing_version_id,
                 "submissionStatus": prisma.enums.SubmissionStatus.PENDING,
             },
-            data={
-                "submissionStatus": status,
-                "reviewerId": reviewer_id,
-                "reviewComments": comments,
-                "internalComments": internal_comments,
-            },
+            # Prisma accepts this unchecked input; its generator doesn't type it yet.
+            data=cast(
+                prisma.types.SkillListingVersionUpdateManyMutationInput,
+                {
+                    "submissionStatus": status,
+                    "reviewerId": reviewer_id,
+                    "reviewComments": comments,
+                    "internalComments": internal_comments,
+                },
+            ),
         )
         updated = await prisma.models.SkillListingVersion.prisma(tx).find_unique(
             where={"id": skill_listing_version_id}, include={"SkillListing": True}
@@ -307,7 +313,10 @@ async def review_skill_submission(
             listing = (
                 await prisma.models.SkillListing.prisma(tx).update(
                     where={"id": listing.id},
-                    data={"activeVersionId": updated.id, "hasApprovedVersion": True},
+                    data={
+                        "ActiveVersion": {"connect": {"id": updated.id}},
+                        "hasApprovedVersion": True,
+                    },
                 )
                 or listing
             )

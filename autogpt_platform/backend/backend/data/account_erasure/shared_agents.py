@@ -50,6 +50,7 @@ import logging
 from datetime import timedelta
 
 from prisma import Prisma
+from prisma.enums import OrgMemberStatus
 from prisma.models import OrgMember, Profile, StoreListing, Team, TeamMember
 from pydantic import BaseModel
 
@@ -656,7 +657,7 @@ async def _hand_over_in_orgs(
                 where={"teamId_userId": {"teamId": team_id, "userId": heir.user_id}},
                 data={
                     "create": {"teamId": team_id, "userId": heir.user_id},
-                    "update": {"status": "ACTIVE"},
+                    "update": {"status": OrgMemberStatus.ACTIVE},
                 },
             )
         await hand_over_graphs_in_org(
@@ -714,7 +715,7 @@ async def _other_owner(
         where={
             "orgId": organization_id,
             "isOwner": True,
-            "status": "ACTIVE",
+            "status": OrgMemberStatus.ACTIVE,
             "userId": {"not": user_id},
         }
     )
@@ -726,7 +727,11 @@ async def _team_members_who_can_own(
     """The team's other active members, active in the organization too,
     longest-standing first, each with whether they are its admin."""
     members = await TeamMember.prisma(tx).find_many(
-        where={"teamId": team_id, "status": "ACTIVE", "userId": {"not": user_id}},
+        where={
+            "teamId": team_id,
+            "status": OrgMemberStatus.ACTIVE,
+            "userId": {"not": user_id},
+        },
         order=[{"joinedAt": "asc"}, {"userId": "asc"}],
     )
     in_org = {
@@ -734,7 +739,7 @@ async def _team_members_who_can_own(
         for member in await OrgMember.prisma(tx).find_many(
             where={
                 "orgId": organization_id,
-                "status": "ACTIVE",
+                "status": OrgMemberStatus.ACTIVE,
                 "userId": {"in": [m.userId for m in members]},
             }
         )

@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from prisma import Prisma
+from prisma.enums import OrgMemberStatus
 from prisma.models import Organization, OrganizationSubscription, OrgMember, User
 from pydantic import BaseModel
 
@@ -289,7 +290,7 @@ async def query_org_name(org_id: str) -> str | None:
 async def _active_owner(org_id: str) -> User | None:
     """The account of *org_id*'s longest-standing active owner."""
     owner = await OrgMember.prisma().find_first(
-        where={"orgId": org_id, "isOwner": True, "status": "ACTIVE"},
+        where={"orgId": org_id, "isOwner": True, "status": OrgMemberStatus.ACTIVE},
         include={"User": True},
         order={"joinedAt": "asc"},
     )

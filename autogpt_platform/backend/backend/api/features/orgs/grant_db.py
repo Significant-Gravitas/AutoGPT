@@ -2,7 +2,13 @@
 
 import logging
 
-from prisma.enums import GrantCapability, GrantCredentialMode, GrantPrincipalType
+from prisma.enums import (
+    GrantCapability,
+    GrantCredentialMode,
+    GrantPrincipalType,
+    OrgMemberStatus,
+)
+from prisma.types import AgentGraphWhereInput
 
 from backend.data.db import prisma
 from backend.data.tenancy import agent_graph_attachment_mutation_barrier
@@ -87,7 +93,7 @@ async def _upsert_grant_locked(
     if team is None:
         raise NotFoundError(f"Team #{principal_id} not found in this organization")
 
-    graph_where: dict = {"id": graph_id, "organizationId": org_id}
+    graph_where: AgentGraphWhereInput = {"id": graph_id, "organizationId": org_id}
     if graph_version is not None:
         graph_where["version"] = graph_version
     else:
@@ -132,7 +138,11 @@ async def _upsert_grant_locked(
                 "createdByUserId": created_by_user_id,
             },
             "update": {
-                "agentGraphVersion": graph.version,
+                "AgentGraph": {
+                    "connect": {
+                        "graphVersionId": {"id": graph.id, "version": graph.version}
+                    }
+                },
                 "followLatest": follow_latest,
                 "capability": GrantCapability(capability),
                 "credentialMode": GrantCredentialMode.CONSUMER,
@@ -184,7 +194,7 @@ async def list_received_grants(
     memberships = await prisma.teammember.find_many(
         where={
             "userId": user_id,
-            "status": "ACTIVE",
+            "status": OrgMemberStatus.ACTIVE,
             "Team": {"is": {"orgId": org_id, "archivedAt": None}},
         }
     )

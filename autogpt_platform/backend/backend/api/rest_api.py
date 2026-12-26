@@ -15,6 +15,7 @@ from autogpt_libs.auth.models import RequestContext
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from mcp.shared.auth import ProtectedResourceMetadata
+from prisma.enums import OrgMemberStatus
 
 import backend.api.features.account_deletion.routes as account_deletion_routes
 import backend.api.features.admin.access_block_admin_routes
@@ -849,8 +850,8 @@ async def _test_request_context(
         where={
             "userId": user_id,
             "isOwner": True,
-            "status": "ACTIVE",
-            "Org": {"isPersonal": True, "deletedAt": None},
+            "status": OrgMemberStatus.ACTIVE,
+            "Org": {"is": {"isPersonal": True, "deletedAt": None}},
         },
         order={"createdAt": "asc"},
     )

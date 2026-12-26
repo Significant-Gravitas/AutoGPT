@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from typing import Awaitable, Callable, Sequence, TypeVar, cast
 
 from autogpt_libs.auth import get_user_id
+from prisma.enums import OrgMemberStatus
 
 from backend.api.rest_api import AgentServer
 from backend.blocks._base import Block, BlockSchema
@@ -363,8 +364,12 @@ async def join_test_org(user_id: str, org_id: str = TEST_ORG_ID) -> str:
     await db.prisma.orgmember.upsert(
         where={"orgId_userId": {"orgId": org_id, "userId": user_id}},
         data={
-            "create": {"orgId": org_id, "userId": user_id, "status": "ACTIVE"},
-            "update": {"status": "ACTIVE"},
+            "create": {
+                "orgId": org_id,
+                "userId": user_id,
+                "status": OrgMemberStatus.ACTIVE,
+            },
+            "update": {"status": OrgMemberStatus.ACTIVE},
         },
     )
     return org_id

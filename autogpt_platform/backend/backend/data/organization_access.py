@@ -26,6 +26,7 @@ from typing import Any
 
 import prisma.types
 from prisma import Prisma
+from prisma.enums import OrgMemberStatus
 from prisma.models import AuditLog, Organization, OrgMember, User
 from pydantic import BaseModel, computed_field
 
@@ -177,7 +178,7 @@ async def forget_members_best_effort(org_ids: list[str]) -> bool:
         return True
     try:
         members = await OrgMember.prisma().find_many(
-            where={"orgId": {"in": org_ids}, "status": "ACTIVE"}
+            where={"orgId": {"in": org_ids}, "status": OrgMemberStatus.ACTIVE}
         )
     except Exception as e:
         logger.warning(f"Members' org access cache not refreshed: {type(e).__name__}")

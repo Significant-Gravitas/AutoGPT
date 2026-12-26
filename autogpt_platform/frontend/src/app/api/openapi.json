@@ -29491,9 +29491,7 @@
             "title": "Description"
           },
           "join_policy": {
-            "type": "string",
-            "maxLength": 100,
-            "title": "Join Policy",
+            "$ref": "#/components/schemas/TeamJoinPolicy",
             "default": "OPEN"
           }
         },
@@ -46892,6 +46890,11 @@
         "title": "TeamExpertPermissions",
         "description": "What the caller may do with a team's experts."
       },
+      "TeamJoinPolicy": {
+        "type": "string",
+        "enum": ["OPEN", "PRIVATE"],
+        "title": "TeamJoinPolicy"
+      },
       "TeamMemberResponse": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -48516,10 +48519,9 @@
           },
           "join_policy": {
             "anyOf": [
-              { "type": "string", "maxLength": 100 },
+              { "$ref": "#/components/schemas/TeamJoinPolicy" },
               { "type": "null" }
-            ],
-            "title": "Join Policy"
+            ]
           },
           "expert_managers": {
             "anyOf": [

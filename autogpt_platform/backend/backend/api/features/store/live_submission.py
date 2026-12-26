@@ -40,7 +40,7 @@ async def get_live_submission(
         if personal is None:
             return None
         organization_id, team_id = personal.orgId, None
-    organization_id, team_id = await canonical_personal_scope(organization_id, team_id)
+    _, team_id = await canonical_personal_scope(organization_id, team_id)
     where: prisma.types.StoreListingWhereInput = {
         "agentGraphId": graph_id,
         "isDeleted": False,

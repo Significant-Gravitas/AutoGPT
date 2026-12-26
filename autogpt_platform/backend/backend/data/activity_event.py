@@ -9,7 +9,9 @@ import enum
 from datetime import datetime
 from typing import Any, Literal, cast
 
+import prisma.enums
 import prisma.models
+import prisma.types
 from pydantic import BaseModel, Field
 
 from backend.data.keyed_writes import inserted_once
@@ -85,30 +87,32 @@ async def create_activity_event(
     organization_id, _ = await tenancy_for_new_row(user_id, draft.organization_id)
 
     async def recorded() -> ActivityEvent | None:
+        if event_id is None:
+            return None
         row = await prisma.models.ActivityEvent.prisma().find_first(
             where={"id": event_id, "userId": user_id, "eventType": draft.event_type}
         )
         return ActivityEvent.from_db(row) if row else None
 
     async def record() -> ActivityEvent:
-        row = await prisma.models.ActivityEvent.prisma().create(
-            data={
-                **({"id": event_id} if event_id else {}),
-                "userId": user_id,
-                "organizationId": organization_id,
-                "expertId": draft.expert_id,
-                "sessionId": draft.session_id,
-                "graphExecId": draft.graph_exec_id,
-                "nodeExecId": draft.node_exec_id,
-                "scheduleId": draft.schedule_id,
-                "category": draft.category,
-                "eventType": draft.event_type,
-                "provider": draft.provider,
-                "objectId": draft.object_id,
-                "title": draft.title,
-                "data": SafeJson(draft.data),
-            }
-        )
+        data: prisma.types.ActivityEventCreateInput = {
+            "userId": user_id,
+            "organizationId": organization_id,
+            "expertId": draft.expert_id,
+            "sessionId": draft.session_id,
+            "graphExecId": draft.graph_exec_id,
+            "nodeExecId": draft.node_exec_id,
+            "scheduleId": draft.schedule_id,
+            "category": prisma.enums.ActivityEventCategory(draft.category),
+            "eventType": draft.event_type,
+            "provider": draft.provider,
+            "objectId": draft.object_id,
+            "title": draft.title,
+            "data": SafeJson(draft.data),
+        }
+        if event_id:
+            data["id"] = event_id
+        row = await prisma.models.ActivityEvent.prisma().create(data=data)
         return ActivityEvent.from_db(row)
 
     return await inserted_once(event_id, recorded, record)
@@ -120,9 +124,15 @@ async def list_activity_events(
     categories: list[ActivityEventCategory] | None = None,
     limit: int = 200,
 ) -> list[ActivityEvent]:
-    where: dict[str, Any] = {"userId": user_id, "createdAt": {"gte": since}}
+    where: prisma.types.ActivityEventWhereInput = {
+        "userId": user_id,
+        "createdAt": {"gte": since},
+    }
     if categories:
-        where["category"] = {"in": categories}
+        where["OR"] = [
+            {"category": prisma.enums.ActivityEventCategory(category)}
+            for category in categories
+        ]
     rows = await prisma.models.ActivityEvent.prisma().find_many(
         where=where, order={"createdAt": "desc"}, take=limit
     )
