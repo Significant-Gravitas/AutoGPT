@@ -1,18 +1,23 @@
+import os
+from base64 import b64encode
 from pathlib import Path
 from typing import Iterator, Optional
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
-from git.exc import GitCommandError, InvalidGitRepositoryError
+from git.exc import GitCommandError, InvalidGitRepositoryError, NoSuchPathError
 from git.repo import Repo
 from pydantic import BaseModel, SecretStr
 
 from forge.agent.components import ConfigurableComponent
 from forge.agent.protocols import CommandProvider
 from forge.command import Command, command
+from forge.file_storage import FileStorage
 from forge.models.config import UserConfigurable
 from forge.models.json_schema import JSONSchema
 from forge.utils.exceptions import CommandExecutionError
 from forge.utils.url_validator import validate_url
+
+GITHUB_HOSTS = ("github.com", "www.github.com")
 
 
 class GitOperationsConfiguration(BaseModel):
@@ -29,12 +34,28 @@ class GitOperationsComponent(
 
     config_class = GitOperationsConfiguration
 
-    def __init__(self, config: Optional[GitOperationsConfiguration] = None):
+    def __init__(
+        self,
+        workspace: FileStorage,
+        config: Optional[GitOperationsConfiguration] = None,
+        search_parents: bool = False,
+    ):
+        """
+        Args:
+            workspace: The storage that paths are relative to
+            config: Credentials for GitHub
+            search_parents: Whether to use a repository that the workspace is a part of
+        """
         ConfigurableComponent.__init__(self, config)
+        self.workspace = workspace
+        self.search_parents = search_parents
         # Clone repository needs credentials, but other git operations work without
         self._enabled = True
 
     def get_commands(self) -> Iterator[Command]:
+        # Git can't work with files in a bucket
+        if not self.workspace.is_local:
+            return
         # Only yield clone if credentials are configured
         if self.config.github_username and self.config.github_api_key:
             yield self.clone_repository
@@ -53,21 +74,50 @@ class GitOperationsComponent(
         """Get a Repo object for the given path.
 
         Args:
-            repo_path: Path to the repository, or None for current directory
+            repo_path: Path in the workspace, or None for the workspace itself
 
         Returns:
             Repo: The git repository object
 
         Raises:
-            CommandExecutionError: If the path is not a git repository
+            CommandExecutionError: If the path is not in a git repository
         """
-        path = Path(repo_path) if repo_path else Path.cwd()
+        path = self.workspace.get_path(repo_path or ".").resolve()
         try:
-            return Repo(path, search_parent_directories=True)
-        except InvalidGitRepositoryError:
-            raise CommandExecutionError(
-                f"'{path}' is not a git repository (or any parent up to mount point)"
+            repo = Repo(path, search_parent_directories=True)
+        except (InvalidGitRepositoryError, NoSuchPathError):
+            repo = None
+        root = self.workspace.root.resolve()
+        if not repo or (
+            not self.search_parents
+            and path.is_relative_to(root)
+            and not all(
+                Path(folder).resolve().is_relative_to(root)
+                for folder in (repo.working_dir, repo.git_dir, repo.common_dir)
             )
+        ):
+            raise CommandExecutionError(f"'{path}' is not in a git repository")
+        return repo
+
+    def _get_credentials(self) -> dict[str, str]:
+        """Get environment variables with which git can sign in to GitHub.
+
+        Git doesn't save them, and only uses them if the username is in the address of
+        the repository. That is the case if clone_repository created it. For others, git
+        signs in with whatever the user has set up.
+        """
+        username, api_key = self.config.github_username, self.config.github_api_key
+        if not username or not api_key:
+            return {}
+        login = b64encode(f"{username}:{api_key.get_secret_value()}".encode()).decode()
+        env = {"GIT_TERMINAL_PROMPT": "0"}  # The agent can't type a password
+        first = int(os.getenv("GIT_CONFIG_COUNT") or 0)  # after the user's settings
+        for i, host in enumerate(GITHUB_HOSTS, first):
+            address = f"https://{quote(username)}@{host}/"
+            env[f"GIT_CONFIG_KEY_{i}"] = f"http.{address}.extraHeader"
+            env[f"GIT_CONFIG_VALUE_{i}"] = f"Authorization: Basic {login}"
+        env["GIT_CONFIG_COUNT"] = str(first + len(GITHUB_HOSTS))
+        return env
 
     @command(
         parameters={
@@ -84,7 +134,7 @@ class GitOperationsComponent(
         },
     )
     @validate_url
-    def clone_repository(self, url: str, clone_path: Path) -> str:
+    def clone_repository(self, url: str, clone_path: str | Path) -> str:
         """Clone a GitHub repository locally.
 
         Args:
@@ -94,27 +144,23 @@ class GitOperationsComponent(
         Returns:
             str: The result of the clone operation.
         """
-        # Only inject credentials when cloning from GitHub. The URL is
-        # attacker-controllable, so without this check the configured
-        # credentials would be sent to any host the URL points to.
-        hostname = (urlparse(url).hostname or "").lower()
-        if hostname not in ("github.com", "www.github.com"):
+        parsed_url = urlparse(url)
+        hostname = (parsed_url.hostname or "").lower()
+        if hostname not in GITHUB_HOSTS:
             raise CommandExecutionError(
-                f"Refusing to clone from non-GitHub host '{hostname}': "
-                "credential injection is only allowed for github.com"
+                f"Refusing to clone from non-GitHub host '{hostname}'"
             )
 
-        split_url = url.split("//")
-        api_key = (
-            self.config.github_api_key.get_secret_value()
-            if self.config.github_api_key
-            else None
-        )
-        auth_repo_url = f"//{self.config.github_username}:" f"{api_key}@".join(
-            split_url
-        )
+        credentials = self._get_credentials()
+        if credentials:
+            address = f"{quote(self.config.github_username or '')}@{hostname}"
+            parsed_url = parsed_url._replace(netloc=address)
         try:
-            Repo.clone_from(url=auth_repo_url, to_path=clone_path)
+            Repo.clone_from(
+                url=parsed_url.geturl(),
+                to_path=self.workspace.get_path(clone_path),
+                env=credentials,
+            )
         except Exception as e:
             raise CommandExecutionError(f"Could not clone repo: {e}")
 
@@ -126,7 +172,7 @@ class GitOperationsComponent(
         {
             "repo_path": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Path to the repository (default: current directory)",
+                description="Path to the repository (default: workspace root)",
                 required=False,
             ),
         },
@@ -141,42 +187,10 @@ class GitOperationsComponent(
             str: Status information
         """
         repo = self._get_repo(repo_path)
-
-        # Get the current branch
         try:
-            branch = repo.active_branch.name
-        except TypeError:
-            branch = "HEAD detached"
-
-        # Get status information
-        staged = [item.a_path for item in repo.index.diff("HEAD")]
-        unstaged = [item.a_path for item in repo.index.diff(None)]
-        untracked = repo.untracked_files
-
-        lines = [f"On branch {branch}", ""]
-
-        if staged:
-            lines.append("Changes to be committed:")
-            for file in staged:
-                lines.append(f"  modified: {file}")
-            lines.append("")
-
-        if unstaged:
-            lines.append("Changes not staged for commit:")
-            for file in unstaged:
-                lines.append(f"  modified: {file}")
-            lines.append("")
-
-        if untracked:
-            lines.append("Untracked files:")
-            for file in untracked:
-                lines.append(f"  {file}")
-            lines.append("")
-
-        if not staged and not unstaged and not untracked:
-            lines.append("nothing to commit, working tree clean")
-
-        return "\n".join(lines)
+            return repo.git.status()
+        except GitCommandError as e:
+            raise CommandExecutionError(f"Failed to get status: {e}")
 
     @command(
         ["git_add", "stage_files"],
@@ -190,7 +204,7 @@ class GitOperationsComponent(
             ),
             "repo_path": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Path to the repository (default: current directory)",
+                description="Path to the repository (default: workspace root)",
                 required=False,
             ),
         },
@@ -228,7 +242,7 @@ class GitOperationsComponent(
             ),
             "repo_path": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Path to the repository (default: current directory)",
+                description="Path to the repository (default: workspace root)",
                 required=False,
             ),
         },
@@ -246,7 +260,7 @@ class GitOperationsComponent(
         repo = self._get_repo(repo_path)
 
         # Check if there are staged changes
-        if not repo.index.diff("HEAD"):
+        if not repo.git.diff("--cached", "--name-only"):
             raise CommandExecutionError("Nothing to commit (no staged changes)")
 
         try:
@@ -261,7 +275,7 @@ class GitOperationsComponent(
         {
             "repo_path": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Path to the repository (default: current directory)",
+                description="Path to the repository (default: workspace root)",
                 required=False,
             ),
             "remote": JSONSchema(
@@ -301,9 +315,8 @@ class GitOperationsComponent(
             raise CommandExecutionError("Cannot push from detached HEAD state")
 
         try:
-            push_info = repo.remote(remote).push(branch)
-            if push_info:
-                return f"Pushed {branch} to {remote}"
+            with repo.git.custom_environment(**self._get_credentials()):
+                repo.remote(remote).push(branch).raise_if_error()
             return f"Pushed {branch} to {remote}"
         except GitCommandError as e:
             raise CommandExecutionError(f"Failed to push: {e}")
@@ -314,7 +327,7 @@ class GitOperationsComponent(
         {
             "repo_path": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Path to the repository (default: current directory)",
+                description="Path to the repository (default: workspace root)",
                 required=False,
             ),
             "remote": JSONSchema(
@@ -354,7 +367,8 @@ class GitOperationsComponent(
             raise CommandExecutionError("Cannot pull in detached HEAD state")
 
         try:
-            pull_info = repo.remote(remote).pull(branch)
+            with repo.git.custom_environment(**self._get_credentials()):
+                pull_info = repo.remote(remote).pull(branch)
             if pull_info:
                 return f"Pulled {branch} from {remote}: {pull_info[0].note}"
             return f"Pulled {branch} from {remote}"
@@ -367,7 +381,7 @@ class GitOperationsComponent(
         {
             "repo_path": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Path to the repository (default: current directory)",
+                description="Path to the repository (default: workspace root)",
                 required=False,
             ),
             "staged": JSONSchema(
@@ -423,7 +437,7 @@ class GitOperationsComponent(
         {
             "repo_path": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Path to the repository (default: current directory)",
+                description="Path to the repository (default: workspace root)",
                 required=False,
             ),
             "name": JSONSchema(
@@ -472,7 +486,7 @@ class GitOperationsComponent(
                 return f"Deleted branch '{name}'"
             else:
                 # Create branch
-                repo.create_head(name)
+                repo.git.branch("--", name)
                 return f"Created branch '{name}'"
 
         except GitCommandError as e:
@@ -489,7 +503,7 @@ class GitOperationsComponent(
             ),
             "repo_path": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Path to the repository (default: current directory)",
+                description="Path to the repository (default: workspace root)",
                 required=False,
             ),
             "create_branch": JSONSchema(
@@ -520,8 +534,7 @@ class GitOperationsComponent(
         try:
             if create_branch:
                 # Create and checkout new branch
-                new_branch = repo.create_head(target)
-                new_branch.checkout()
+                repo.git.checkout("-b", target)
                 return f"Switched to new branch '{target}'"
             else:
                 # Checkout existing branch or commit
@@ -537,7 +550,7 @@ class GitOperationsComponent(
         {
             "repo_path": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Path to the repository (default: current directory)",
+                description="Path to the repository (default: workspace root)",
                 required=False,
             ),
             "max_count": JSONSchema(
@@ -570,10 +583,11 @@ class GitOperationsComponent(
         """
         repo = self._get_repo(repo_path)
 
+        if not repo.head.is_valid():
+            return "No commits found"
+
         try:
             commits = list(repo.iter_commits(max_count=max_count))
-            if not commits:
-                return "No commits found"
 
             lines = []
             for commit in commits:
