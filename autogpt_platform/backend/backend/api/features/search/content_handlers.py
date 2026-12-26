@@ -98,11 +98,27 @@ class ContentHandler(ABC):
         Used by :func:`cleanup_orphaned_embeddings` to compute the
         difference against ``UnifiedContentEmbedding`` and delete rows
         whose source content has been removed / hidden / untitled. The
-        definition of "valid" must match the corresponding handler's
+        definition of "valid" must cover the corresponding handler's
         :meth:`get_missing_items` filter so the embedder isn't fighting
         the orphan-cleaner.
         """
         pass
+
+
+# What the backfill may embed: the list of missing items and the coverage count
+# both read this, so a row can't count as missing without being listed.
+_EMBEDDABLE_STORE_AGENTS = """
+            FROM {schema_prefix}"StoreListingVersion" slv
+            JOIN {schema_prefix}"StoreListing" sl
+                ON slv."storeListingId" = sl.id
+            JOIN {schema_prefix}"Profile" p
+                ON p."userId" = sl."owningUserId"
+            LEFT JOIN {schema_prefix}"UnifiedContentEmbedding" uce
+                ON slv.id = uce."contentId" AND uce."contentType" = 'STORE_AGENT'::{schema_prefix}"ContentType"
+            WHERE slv."submissionStatus" = 'APPROVED'
+            AND slv."isDeleted" = false
+            AND sl."isDeleted" = false
+"""
 
 
 class StoreAgentHandler(ContentHandler):
@@ -126,16 +142,9 @@ class StoreAgentHandler(ContentHandler):
                 slv.categories,
                 sl.slug,
                 p.username AS creator
-            FROM {schema_prefix}"StoreListingVersion" slv
-            JOIN {schema_prefix}"StoreListing" sl
-                ON slv."storeListingId" = sl.id
-            JOIN {schema_prefix}"Profile" p
-                ON p."userId" = sl."owningUserId"
-            LEFT JOIN {schema_prefix}"UnifiedContentEmbedding" uce
-                ON slv.id = uce."contentId" AND uce."contentType" = 'STORE_AGENT'::{schema_prefix}"ContentType"
-            WHERE slv."submissionStatus" = 'APPROVED'
-            AND slv."isDeleted" = false
-            AND sl."isDeleted" = false
+            """
+            + _EMBEDDABLE_STORE_AGENTS
+            + """
             AND uce."contentId" IS NULL
             LIMIT $1
             """,
@@ -170,49 +179,12 @@ class StoreAgentHandler(ContentHandler):
 
     async def get_stats(self) -> dict[str, int]:
         """Get statistics about store agent embedding coverage."""
-        # Count approved versions
-        approved_result = await query_raw_with_schema(
-            """
-            SELECT COUNT(*) as count
-            FROM {schema_prefix}"StoreListingVersion"
-            WHERE "submissionStatus" = 'APPROVED'
-            AND "isDeleted" = false
-            """
-        )
-        total_approved = approved_result[0]["count"] if approved_result else 0
-
-        # Count versions with embeddings
-        embedded_result = await query_raw_with_schema(
-            """
-            SELECT COUNT(*) as count
-            FROM {schema_prefix}"StoreListingVersion" slv
-            JOIN {schema_prefix}"UnifiedContentEmbedding" uce ON slv.id = uce."contentId" AND uce."contentType" = 'STORE_AGENT'::{schema_prefix}"ContentType"
-            WHERE slv."submissionStatus" = 'APPROVED'
-            AND slv."isDeleted" = false
-            """
-        )
-        with_embeddings = embedded_result[0]["count"] if embedded_result else 0
-
-        return {
-            "total": total_approved,
-            "with_embeddings": with_embeddings,
-            "without_embeddings": total_approved - with_embeddings,
-        }
+        return await _embedding_coverage("slv.id", _EMBEDDABLE_STORE_AGENTS)
 
     async def get_valid_content_ids(self) -> set[str]:
-        # Approved StoreListingVersion rows from non-deleted listings
-        # mirror ``get_missing_items``: rejected / soft-deleted listings
-        # should have their embeddings cleaned up.
-        rows = await query_raw_with_schema(
-            """
-            SELECT slv.id
-            FROM {schema_prefix}"StoreListingVersion" slv
-            JOIN {schema_prefix}"StoreListing" sl ON slv."storeListingId" = sl.id
-            WHERE slv."submissionStatus" = 'APPROVED'
-              AND slv."isDeleted" = false
-              AND sl."isDeleted" = false
-            """,
-        )
+        # Rejected / soft-deleted listings should have their embeddings
+        # cleaned up.
+        rows = await query_raw_with_schema("SELECT slv.id" + _EMBEDDABLE_STORE_AGENTS)
         return {row["id"] for row in rows}
 
 
@@ -734,6 +706,22 @@ def _list_doc_files(docs_root: Path) -> list[Path]:
     ]
 
 
+# As `_EMBEDDABLE_STORE_AGENTS`. An entry a team or organization owns names no
+# user, and the database refuses a library embedding without one.
+_EMBEDDABLE_LIBRARY_AGENTS = """
+            FROM {schema_prefix}"LibraryAgent" la
+            JOIN {schema_prefix}"AgentGraph" g
+              ON g.id = la."agentGraphId" AND g.version = la."agentGraphVersion"
+            LEFT JOIN {schema_prefix}"UnifiedContentEmbedding" uce
+              ON uce."contentId" = la.id
+              AND uce."contentType" = 'LIBRARY_AGENT'::{schema_prefix}"ContentType"
+              AND uce."userId" = la."userId"
+            WHERE la."isDeleted" = false
+              AND la."isHidden" = false
+              AND la."userId" IS NOT NULL
+"""
+
+
 class LibraryAgentHandler(ContentHandler):
     """Handler for user-scoped library agents.
 
@@ -760,15 +748,9 @@ class LibraryAgentHandler(ContentHandler):
                 g.name,
                 g.description,
                 g.instructions
-            FROM {schema_prefix}"LibraryAgent" la
-            JOIN {schema_prefix}"AgentGraph" g
-              ON g.id = la."agentGraphId" AND g.version = la."agentGraphVersion"
-            LEFT JOIN {schema_prefix}"UnifiedContentEmbedding" uce
-              ON uce."contentId" = la.id
-              AND uce."contentType" = 'LIBRARY_AGENT'::{schema_prefix}"ContentType"
-              AND uce."userId" = la."userId"
-            WHERE la."isDeleted" = false
-              AND la."isHidden" = false
+            """
+            + _EMBEDDABLE_LIBRARY_AGENTS
+            + """
               AND uce."contentId" IS NULL
             LIMIT $1
             """,
@@ -799,37 +781,11 @@ class LibraryAgentHandler(ContentHandler):
         return items
 
     async def get_stats(self) -> dict[str, int]:
-        total_result = await query_raw_with_schema(
-            """
-            SELECT COUNT(*) as count
-            FROM {schema_prefix}"LibraryAgent"
-            WHERE "isDeleted" = false AND "isHidden" = false
-            """
-        )
-        total = total_result[0]["count"] if total_result else 0
-
-        with_result = await query_raw_with_schema(
-            """
-            SELECT COUNT(*) as count
-            FROM {schema_prefix}"LibraryAgent" la
-            JOIN {schema_prefix}"UnifiedContentEmbedding" uce
-              ON uce."contentId" = la.id
-              AND uce."contentType" = 'LIBRARY_AGENT'::{schema_prefix}"ContentType"
-              AND uce."userId" = la."userId"
-            WHERE la."isDeleted" = false AND la."isHidden" = false
-            """
-        )
-        with_embeddings = with_result[0]["count"] if with_result else 0
-
-        return {
-            "total": total,
-            "with_embeddings": with_embeddings,
-            "without_embeddings": total - with_embeddings,
-        }
+        return await _embedding_coverage("la.id", _EMBEDDABLE_LIBRARY_AGENTS)
 
     async def get_valid_content_ids(self) -> set[str]:
-        # Mirrors ``get_missing_items``: only non-deleted, non-hidden
-        # LibraryAgent rows are considered valid embedding targets.
+        # Wider than ``get_missing_items``: an entry given to a team keeps the
+        # embedding made while a person owned it, which the team's search finds.
         rows = await query_raw_with_schema(
             """
             SELECT id
@@ -838,6 +794,23 @@ class LibraryAgentHandler(ContentHandler):
             """,
         )
         return {row["id"] for row in rows}
+
+
+async def _embedding_coverage(id_column: str, embeddable: str) -> dict[str, int]:
+    """Coverage over the rows *embeddable* selects, whose embedding is ``uce``."""
+    rows = await query_raw_with_schema(
+        f"""
+            SELECT COUNT(DISTINCT {id_column}) AS total,
+                   COUNT(DISTINCT uce."contentId") AS with_embeddings
+        """
+        + embeddable
+    )
+    total, with_embeddings = rows[0]["total"], rows[0]["with_embeddings"]
+    return {
+        "total": total,
+        "with_embeddings": with_embeddings,
+        "without_embeddings": total - with_embeddings,
+    }
 
 
 def build_workspace_file_text(name: str, path: str) -> str:
