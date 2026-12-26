@@ -399,7 +399,7 @@ async def test_generate_delivers_and_composes_briefing(monkeypatch):
             get_pending_reviews_for_user=AsyncMock(return_value=[review])
         ),
     )
-    library_agent = MagicMock(graph_id="g-1", id="lib-1")
+    library_agent = MagicMock(graph_id="g-1", id="lib-1", name_is_graph_title=False)
     library_agent.name = "Lead Finder"
     monkeypatch.setattr(
         generate,
@@ -630,7 +630,7 @@ async def test_generate_keeps_library_link_when_workflow_has_no_library_agent_id
         "review_db",
         lambda: MagicMock(get_pending_reviews_for_user=AsyncMock(return_value=[])),
     )
-    library_agent = MagicMock(graph_id="g-1", id="lib-1")
+    library_agent = MagicMock(graph_id="g-1", id="lib-1", name_is_graph_title=False)
     library_agent.name = "Lead Finder"
     monkeypatch.setattr(
         generate,
