@@ -307,7 +307,9 @@ async def _save_snapshot(
         else None
     )
     consumed_at = trial.consumed_at
-    if checkout_complete:
+    # A prepaid card refused before the trial began leaves it unused, for
+    # another card to start (TrialState.refused_before_start).
+    if checkout_complete and rejection_reason != TrialRejectionReason.PREPAID_CARD:
         consumed_at = consumed_at or now
     converted_at = trial.converted_at
     conversion_invoice_id = trial.conversion_invoice_id

@@ -13,6 +13,7 @@ from backend.data import subscription_trial_checkout as checkout
 from backend.data.experiments import Experiment
 from backend.data.subscription_trial import TrialState
 from backend.data.subscription_trial_config import AcceptedTrialOffer
+from backend.data.subscription_trial_rejection import TrialRejectionReason
 from backend.data.subscription_trial_stripe import (
     SubscriptionSnapshot,
     trial_subscription_tier,
@@ -159,9 +160,13 @@ async def test_disabled_offer_does_not_create_stripe_customer_or_session(
 
 
 @pytest.mark.asyncio
-async def test_previously_consumed_trial_is_never_reopened(trial, checkout_guard):
+@pytest.mark.parametrize("reason", [None, *TrialRejectionReason])
+async def test_previously_consumed_trial_is_never_reopened(
+    trial, checkout_guard, reason
+):
     trial.consumed_at = datetime(2026, 9, 10, tzinfo=UTC)
     trial.status = "canceled"
+    trial.rejection_reason = reason
     with (
         patch.object(checkout, "get_trial_offer", AsyncMock(return_value=trial.offer)),
         patch.object(checkout, "get_subscription_trial", AsyncMock(return_value=trial)),
@@ -176,6 +181,26 @@ async def test_previously_consumed_trial_is_never_reopened(trial, checkout_guard
                 {},
             )
     resume.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_trial_refused_before_it_began_opens_another_checkout(
+    trial, checkout_guard
+):
+    trial.status = "canceled"
+    trial.rejection_reason = TrialRejectionReason.PREPAID_CARD
+    with (
+        patch.object(checkout, "get_trial_offer", AsyncMock(return_value=trial.offer)),
+        patch.object(checkout, "get_subscription_trial", AsyncMock(return_value=trial)),
+        patch.object(
+            checkout, "_resume_checkout", AsyncMock(return_value="checkout")
+        ) as resume,
+    ):
+        result = await checkout.create_trial_checkout(
+            trial.user_id, trial.offer.token, trial.success_url, trial.cancel_url, {}
+        )
+    assert result == "checkout"
+    resume.assert_awaited_once_with(trial)
 
 
 @pytest.mark.asyncio

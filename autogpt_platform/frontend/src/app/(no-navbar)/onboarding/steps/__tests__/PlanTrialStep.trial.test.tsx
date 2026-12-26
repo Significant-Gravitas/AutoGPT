@@ -277,10 +277,38 @@ test.each(["PRO", "MAX"] as const)(
   },
 );
 
+test("offers the trial again, and says why, once a prepaid card was refused", async () => {
+  mockStatus({
+    ...eligible(),
+    status: "canceled",
+    rejection_reason: "prepaid_card",
+  });
+  server.use(
+    getPostTrialsStartTrialCheckoutMockHandler200({
+      url: "https://checkout.stripe.com/another-card",
+    }),
+  );
+  render(<PlanTrialStep hasPaywall />);
+  const start = await screen.findByRole("button", {
+    name: "Start my free trial",
+  });
+  expect(screen.getByText("Trials don’t accept prepaid cards")).toBeDefined();
+  expect(
+    screen.queryByRole("button", { name: "Continue to checkout" }),
+  ).toBeNull();
+  fireEvent.click(start);
+  await waitFor(() =>
+    expect(checkoutLocation.assign).toHaveBeenCalledWith(
+      "https://checkout.stripe.com/another-card",
+    ),
+  );
+});
+
 test("reports the trial offer as viewed, and the step as one paywall view", async () => {
   mockStatus();
   render(<PlanTrialStep hasPaywall />);
   await screen.findByRole("button", { name: "Start my free trial" });
+  expect(screen.queryByText(/prepaid/i)).toBeNull();
   await waitFor(() =>
     expect(eventsNamed("trial_offer_viewed")).toEqual([
       [

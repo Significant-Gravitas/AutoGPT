@@ -52,6 +52,23 @@ class TrialState(BaseModel):
             card_verified=self.card_verified_at is not None,
         )
 
+    @property
+    def can_start(self) -> bool:
+        """Whether a Checkout can start it: nothing has used the trial yet."""
+        return self.refused_before_start or (
+            self.status == "checkout_pending" and self.consumed_at is None
+        )
+
+    @property
+    def refused_before_start(self) -> bool:
+        """Its prepaid card was refused before the trial began, so another card
+        can still start it."""
+        return (
+            self.status == "canceled"
+            and self.consumed_at is None
+            and self.rejection_reason == TrialRejectionReason.PREPAID_CARD
+        )
+
     @classmethod
     def from_db(cls, row: SubscriptionTrial) -> "TrialState":
         return cls(

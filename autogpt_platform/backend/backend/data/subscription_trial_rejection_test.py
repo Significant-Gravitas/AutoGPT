@@ -51,6 +51,7 @@ async def test_auto_cancellation_records_rejection_reason(
     }
     saved = boundaries.subscriptiontrial.update.await_args.kwargs["data"]
     assert saved["rejectionReason"] == reason
+    assert saved["consumedAt"] is not None
 
 
 @pytest.fixture
@@ -81,7 +82,8 @@ async def test_a_prepaid_card_ends_the_trial(
     already_running,
     on_customer,
 ):
-    """At the start, or swapped in later as the trial's or the customer's card."""
+    """At the start, or swapped in later as the trial's or the customer's card.
+    Refused at the start, the trial has not begun and stays unused."""
     subscription["default_payment_method"]["card"]["funding"] = "prepaid"
     customer = {
         "id": "cus_1",
@@ -116,7 +118,37 @@ async def test_a_prepaid_card_ends_the_trial(
     }
     saved = boundaries.subscriptiontrial.update.await_args.kwargs["data"]
     assert saved["rejectionReason"] == "prepaid_card"
+    assert saved["consumedAt"] == trial.consumed_at
+    assert (saved["consumedAt"] is not None) is already_running
     claim.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved_before", [True, False])
+async def test_a_card_refused_at_the_start_leaves_the_trial_unused_on_replay(
+    trial, subscription, boundaries, refuses_prepaid, saved_before
+):
+    """Stripe reports the cancellation again after the refusal is saved, and is
+    the only record of it when that save was lost."""
+    if saved_before:
+        trial = trial.model_copy(
+            update={
+                "status": "canceled",
+                "subscription_id": "sub_1",
+                "rejection_reason": "prepaid_card",
+            }
+        )
+    subscription.update(
+        status="canceled",
+        cancellation_details={"comment": "autogpt_trial:prepaid_card"},
+    )
+    await fulfillment._reconcile_locked(trial, "sub_1", boundaries)
+    saved = boundaries.subscriptiontrial.update.await_args.kwargs["data"]
+    assert (saved["status"], saved["rejectionReason"], saved["consumedAt"]) == (
+        "canceled",
+        "prepaid_card",
+        None,
+    )
 
 
 @pytest.mark.asyncio

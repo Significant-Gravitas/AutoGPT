@@ -101,7 +101,7 @@ async def _create_trial_checkout(
         raise TrialUnavailable("Trials are not available right now")
     existing = await get_subscription_trial(user_id)
     if existing:
-        if existing.consumed_at is not None or existing.status != "checkout_pending":
+        if not existing.can_start:
             raise TrialUnavailable("A trial has already been used for this account")
         if existing.offer.token != offer_token:
             raise TrialUnavailable("Refresh to accept the reserved trial terms")
@@ -177,8 +177,8 @@ async def _resume_checkout(trial: TrialState) -> str:
             data={"stripeCheckoutSessionId": session.id},
         )
         await expire_if_account_closed(trial.user_id, session.id)
-    if session.status == "expired":
-        return await _replace_expired_checkout(trial, session)
+    if session.status == "expired" or trial.refused_before_start:
+        return await _replace_checkout(trial, session)
     if session.status != "open" or not session.url:
         raise TrialUnavailable(
             "Trial checkout is complete. Refresh your billing status"
@@ -207,9 +207,9 @@ async def _find_checkout(trial: TrialState) -> stripe.checkout.Session | None:
     return None
 
 
-async def _replace_expired_checkout(
-    trial: TrialState, session: stripe.checkout.Session
-) -> str:
+async def _replace_checkout(trial: TrialState, session: stripe.checkout.Session) -> str:
+    """Open the trial's next Checkout, once this one has expired or the prepaid
+    card on it was refused."""
     await _verify_eligibility(
         trial.user_id, trial.customer_id, trial.offer, trial=trial, session=session
     )
@@ -217,10 +217,12 @@ async def _replace_expired_checkout(
         where={
             "id": trial.id,
             "checkoutAttempt": trial.checkout_attempt,
-            "status": "checkout_pending",
+            "status": trial.status,
             "consumedAt": None,
         },
         data={
+            "status": "checkout_pending",
+            "rejectionReason": None,
             "checkoutAttempt": {"increment": 1},
             "stripeCheckoutSessionId": None,
             "stripeSubscriptionId": None,
