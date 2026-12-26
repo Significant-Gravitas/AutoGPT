@@ -241,4 +241,4 @@ def _why_not_loaded(e: Exception) -> str:
         case ValueError():
             return "its address could not be found or is not allowed"
         case _:
-            return f"the request failed ({type(e).__name__})"
+            return "its server could not be reached"

@@ -1,4 +1,5 @@
 import asyncio
+import socket
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, call, patch
 
@@ -9,6 +10,7 @@ from aiohttp import web
 from backend.blocks.rss import MAX_FEED_SIZE, ReadRSSFeedBlock, RSSEntry
 from backend.data.execution import ExecutionContext
 from backend.util.exceptions import BlockExecutionError
+from backend.util.request import UnresolvableHostError
 from backend.util.request_test_helpers import serve, trust_endpoints
 
 RSS_WITH_MISSING_FIELDS = """<?xml version="1.0"?>
@@ -175,12 +177,22 @@ async def test_a_feed_that_cannot_be_read_fails_with_the_reason(
 
 
 @pytest.mark.parametrize(
-    "url",
-    ["http://localhost/feed.xml", "http://feed.invalid/feed.xml", "not an address"],
+    ("url", "resolved"),
+    [
+        ("http://feed.example/feed.xml", ["10.0.0.7"]),
+        ("http://feed.example/feed.xml", UnresolvableHostError("No such host")),
+        ("not an address", AssertionError("Nothing to look up")),
+    ],
+    ids=["refused", "unknown", "malformed"],
 )
-async def test_an_address_that_cannot_be_used_fails_with_one_reason(caplog, url):
+async def test_an_address_that_cannot_be_used_fails_with_one_reason(
+    monkeypatch, caplog, url, resolved
+):
     """Whether a host is refused or unknown, and what it resolved to, is for the
     log alone: it can be internal."""
+    lookup = AsyncMock(side_effect=[resolved])
+    monkeypatch.setattr("backend.util.request._resolve_host", lookup)
+
     with caplog.at_level("WARNING"), pytest.raises(ValueError) as failure:
         await ReadRSSFeedBlock.parse_feed(url)
 
@@ -189,13 +201,14 @@ async def test_an_address_that_cannot_be_used_fails_with_one_reason(caplog, url)
     assert url in caplog.text
 
 
-async def test_a_server_that_is_not_there_fails_the_read(monkeypatch):
-    runner, base = await serve_feed(status=200, body=b"")
-    await runner.cleanup()
+async def test_a_server_that_does_not_answer_fails_the_read(monkeypatch):
     trust_endpoints(monkeypatch, "127.0.0.1")
 
-    with pytest.raises(ValueError, match="^Could not read the feed: the request"):
-        await ReadRSSFeedBlock.parse_feed(f"{base}/feed.xml")
+    with socket.socket() as not_listening:
+        not_listening.bind(("127.0.0.1", 0))
+        port = not_listening.getsockname()[1]
+        with pytest.raises(ValueError, match="its server could not be reached$"):
+            await ReadRSSFeedBlock.parse_feed(f"http://127.0.0.1:{port}/feed.xml")
 
 
 async def test_a_feed_without_entries_has_nothing_new(monkeypatch):
