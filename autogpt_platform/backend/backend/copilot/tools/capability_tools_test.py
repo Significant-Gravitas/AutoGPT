@@ -688,6 +688,7 @@ def _stub_tool(name: str) -> MagicMock:
         "properties": {"x": {"type": "string", "title": "X"}},
     }
     tool.model_parameters = without_card_hints(tool.parameters)
+    tool.answers_to.return_value = (name,)
     tool._execute = AsyncMock(return_value=ErrorResponse(message="ran", session_id="s"))
     return tool
 

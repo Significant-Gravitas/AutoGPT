@@ -16,8 +16,12 @@ from backend.copilot.permissions import ALL_TOOL_NAMES, ROUTINE_SELF_ESCALATION_
 from .models import ErrorResponse
 
 
-def gate_denied(name: str) -> bool:
-    """True when this turn may not use *name* (a tool or a kind gate)."""
+def gate_denied(*names: str) -> bool:
+    """True when this turn may use none of *names* (tools or kind gates)."""
+    return all(_denied(name) for name in names)
+
+
+def _denied(name: str) -> bool:
     if name in get_current_hidden_tools():
         return True
     envelope = get_current_envelope()
@@ -56,7 +60,9 @@ def tool_refused_message(name: str) -> str:
 
     A run nobody is watching is refused anything that schedules more work, so
     it is also told where that work can still be set up: in a chat with the
-    user, where the same tool is available.
+    user, where the same tool is available. Switching a routine off is not
+    refused with the rest (``ScheduleRoutineTool.answers_to``), so it is told
+    that too.
     """
     message = (
         f"'{name}' is not available in this session, so the call did not run "
@@ -70,4 +76,9 @@ def tool_refused_message(name: str) -> str:
             "more work. Say that it can be set up from a chat with the user, "
             "where it is available."
         )
+        if name == "schedule_routine" and not gate_denied("pause_schedule"):
+            message += (
+                " It can still switch one off: pass its `routine_id` with "
+                "`enabled` false."
+            )
     return message

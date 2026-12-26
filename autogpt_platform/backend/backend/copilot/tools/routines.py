@@ -238,6 +238,15 @@ class ScheduleRoutineTool(BaseTool):
             "required": ["enabled"],
         }
 
+    def answers_to(self, args: dict[str, Any] | None) -> tuple[str, ...]:
+        """Switching a routine off stops work, as pausing its schedule does, so
+        it may run wherever ``pause_schedule`` may. A routine's own run may
+        start none (``ROUTINE_SELF_ESCALATION_TOOLS``), and this is how one
+        whose work is done ends itself instead of asking its owner to."""
+        if args is None or _only_switches_off(args):
+            return (self.name, "pause_schedule")
+        return (self.name,)
+
     def activity_event(
         self,
         session: ChatSession,
@@ -511,6 +520,11 @@ class ScheduleRoutineTool(BaseTool):
             grants_credentials=grant,
             credential_pins=credential_pins,
         )
+
+
+def _only_switches_off(args: dict[str, Any]) -> bool:
+    """Without a ``routine_id`` the call makes a new routine, switched off or not."""
+    return bool(args.get("routine_id")) and not args.get("enabled")
 
 
 def _run_at(delay_seconds: int | None) -> datetime | None:
