@@ -17,7 +17,7 @@ from pydantic import (
 )
 
 from backend.copilot.graphiti.memory_model import MemoryForgetFailure
-from backend.copilot.stopped_call import ShownCall, Stopped
+from backend.copilot.stopped_call import Stopped
 from backend.copilot.tool_image import ImageCarrier
 from backend.copilot.tools.error_codes import declared_error_codes
 from backend.copilot.tools.execution_utils import NodeFailureSummary
@@ -1305,8 +1305,6 @@ class ApprovalRequiredResponse(ToolResponseBase):
     reason: str
     review_id: str | None = None
     stopped: Stopped | None = None
-    # What a stopped call was, for its row in the chat. A held one is on its card.
-    call: ShownCall | None = None
     # The chain row's label, from the same table as the card's headline.
     ask: str | None = None
     object: str | None = None

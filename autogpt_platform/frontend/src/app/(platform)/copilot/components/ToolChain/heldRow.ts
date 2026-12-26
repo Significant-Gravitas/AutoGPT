@@ -4,7 +4,7 @@ import type {
 } from "../ChatMessagesContainer/heldCallRows";
 import type { HeldAnswer } from "../ApprovalQueue/heldAnswersStore";
 import { COPILOT_GATE_NODE_PREFIX } from "@/components/organisms/PendingReviewsList/helpers";
-import { cardArguments, fallbackAsk } from "../ApprovalQueue/helpers";
+import { fallbackAsk } from "../ApprovalQueue/helpers";
 import { capabilityTargetRow } from "./capabilityRow";
 import type { ChainRow } from "./helpers";
 import { asObject, str } from "./resultHelpers";
@@ -47,7 +47,7 @@ export function applyHeldOutcome(
   const stopped = str(data, "stopped");
   if (stopped) {
     const settled = settle(row, didnt, "stopped", null);
-    const card = stoppedCall(data.call);
+    const card = stoppedCommand(row);
     return { ...settled, held: { state: "stopped", reviewId, stopped, card } };
   }
   if (!reviewId) {
@@ -141,10 +141,14 @@ function settle(
   };
 }
 
-// No card was opened, so its answer brings what one would have shown.
-function stoppedCall(call: unknown): HeldCard | undefined {
-  const card = cardArguments(asObject(call) ?? {});
-  return card.fields.length > 0 ? card : undefined;
+// No card was opened, so the server has no redacted copy of the call. A command can be
+// shown without one, as a card shows it as written.
+function stoppedCommand(row: ChainRow): HeldCard | undefined {
+  const { tool, input } = capabilityTargetRow(row);
+  const command = str(asObject(input) ?? {}, "command");
+  if (tool !== "bash_exec" || !command) return undefined;
+  const fields = [{ key: "command", label: "Command", format: null }];
+  return { args: { command }, fields, clipped: [] };
 }
 
 // The row's own line says the call ran and shows its raw input, so the hover

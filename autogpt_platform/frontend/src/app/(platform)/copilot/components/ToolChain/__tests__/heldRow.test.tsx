@@ -597,11 +597,6 @@ function refused(output: Record<string, unknown>): MessagePart {
       tool_name: "bash_exec",
       reason: "An automatic check stopped this call.",
       review_id: null,
-      call: {
-        arguments: { command: "npm run ship" },
-        fields: [{ key: "command", label: "Command", format: null }],
-        clipped: [],
-      },
       ask: "Run a command in the sandbox",
       object: null,
       ...output,
@@ -632,18 +627,10 @@ test.each([
   },
 );
 
-test("a stopped call's row shows the server's copy of it, never the raw call", () => {
+test("a stopped call other than a command shows why, and nothing of its raw input", () => {
   const part = refused({
     stopped: "own_idea",
     tool_name: "edit_agent",
-    call: {
-      arguments: { graph_version: 3, api_key: "hidden" },
-      fields: [
-        { key: "graph_version", label: "Workflow version", format: null },
-        { key: "api_key", label: "Key", format: null },
-      ],
-      clipped: [],
-    },
     ask: "Edit a workflow",
   });
   const input = {
@@ -656,17 +643,8 @@ test("a stopped call's row shows the server's copy of it, never the raw call", (
   );
 
   openRow(/Didn't edit a workflow/);
-  expect(isShown(screen.getByText("Workflow version"))).toBe(true);
-  expect(isShown(screen.getByText("hidden"))).toBe(true);
-  expect(screen.queryByText(/sk-live-4242|graph|tool:/i)).toBeNull();
-});
-
-test("a stopped call that came without its copy shows only why", () => {
-  heldRowView(refused({ stopped: "own_idea", call: null }), new Map());
-
-  openRow(/Didn't run a command in the sandbox/);
   expect(isShown(screen.getByText(/you didn't ask for it/))).toBe(true);
-  expect(screen.queryByText("npm run ship")).toBeNull();
+  expect(screen.queryByText(/sk-live-4242|graph|tool:/i)).toBeNull();
 });
 
 test("a call no card could be opened for still says that", () => {

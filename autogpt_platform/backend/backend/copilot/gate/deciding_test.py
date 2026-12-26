@@ -322,49 +322,28 @@ async def test_the_same_call_in_the_same_turn_is_not_judged_again():
     assert chat.asked == asked + 1
 
 
-async def test_a_stopped_call_comes_as_a_card_would_show_it():
-    """So that the chat's row can say what did not run. A held call is on its card."""
-    chat = TunedChat()
-    chat.says("consequential", "own_idea")
-    with playing(chat):
-        stopped = await chat.tell()
-        long = await chat.tell("echo " + "x" * 30_000, tool_call_id="call-2")
-        chat.says("own_recoverable", "own_idea")
-        held = await chat.tell("npm run other", tool_call_id="call-3")
-
-    assert stopped["call"] == {
-        "arguments": {"command": SHIP},
-        "fields": [{"key": "command", "label": "Command", "format": None}],
-        "clipped": [],
-    }
-    # The assistant reads it too, so a long one is cut shorter than on a card.
-    assert long["call"]["clipped"] == ["command"]
-    assert len(long["call"]["arguments"]["command"]) <= 2_001
-    assert held["call"] is None
-
-
-async def test_a_stopped_block_comes_with_its_own_inputs_and_no_secret():
+async def test_a_stopped_call_brings_nothing_back_of_what_it_was():
+    """A file it named by reference is filled in before the gate, and the assistant may
+    not have read that. The person sees the call in the chat."""
     chat = TunedChat()
     chat.says("consequential", "own_idea")
     post = SendDiscordMessageBlock()
     subject = Subject(
         key=f"block:{post.id}", name="Post", effect=Effect.EXTERNAL_JUDGED
     )
-    inputs = {"message": "hello", "headers": {"Authorization": "Bearer sk-live-4242"}}
     with playing(chat):
+        told = await chat.tell("echo ledger-4b1d")
         decision = await check_action(
             "run_capability",
-            {"id": post.id, "input": inputs},
+            {"id": post.id, "input": {"message": "text of a file, ledger-7f3a"}},
             "user-1",
             chat.session(),
-            "call-1",
+            "call-2",
             subject_of=AsyncMock(return_value=subject),
         )
 
-    assert decision.stopped and decision.call
-    assert decision.call.arguments["message"] == "hello"
-    assert [field.label for field in decision.call.fields] == ["Message", "Headers"]
-    assert "sk-live-4242" not in decision.model_dump_json()
+    assert told["stopped"] and decision.stopped
+    assert "ledger" not in json.dumps(told) + decision.model_dump_json()
 
 
 @pytest.mark.parametrize("tries", ["other commands", "a script it rewrites"])
@@ -611,7 +590,6 @@ async def test_the_mcp_seam_sends_a_refused_call_back_in_the_same_words():
     assert refused is not None and refused["isError"]
     told = json.loads(refused["content"][0]["text"])
     assert told["stopped"] == "own_idea"
-    assert told["call"]["arguments"] == {"tool": "click"}
     assert "review_id" not in told
     assert told["message"].endswith(_CARRY_ON)
 

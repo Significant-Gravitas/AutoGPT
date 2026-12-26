@@ -28,7 +28,6 @@ from backend.copilot.model import ChatSession
 # The shared-chat redactor's key walk. It leaves strings as written, so the
 # card shows what the call will send.
 from backend.copilot.sharing.redaction import _redact_secret_keys
-from backend.copilot.stopped_call import FieldLabel, ShownCall
 from backend.data.db_accessors import review_db
 
 from .check_words import CUT_SHORT, CardWords
@@ -46,8 +45,6 @@ logger = logging.getLogger(__name__)
 # short request, classifier._fit), so a card it opens shows the call entire.
 _MAX_ARG_CHARS = 26_000
 CARD_ARGUMENT_CHARS = _MAX_ARG_CHARS
-# As much of a stopped call as its row shows: the assistant, whose call it was, reads it too.
-_MAX_ROW_CHARS = 2_000
 
 GATE_NODE_PREFIX = f"{COPILOT_NODE_PREFIX}gate-"
 # Where a held call's card carries the generation of the park that opened it.
@@ -71,6 +68,13 @@ class Subject(BaseModel):
     irreversible: bool = False
     # A block's fields are labelled from its own input schema.
     block_id: str | None = None
+
+
+class FieldLabel(BaseModel):
+    key: str
+    label: str
+    # How the card words the value, from the schema's ``format``.
+    format: str | None = None
 
 
 class WorkflowStep(BaseModel):
@@ -169,14 +173,19 @@ def review_payload(
 ) -> dict[str, Any]:
     """The subject is kept as decided when the card opened: what the user saw,
     not a recomputation over a tree that may have moved since."""
-    args = _own_arguments(args, subject)
-    shown = _shown(tool_name, args, _MAX_ARG_CHARS)
+    # A block's card lists the block's own inputs, each clipped on its own.
+    if subject is not None and subject.key.startswith("block:"):
+        block_input = args.get("input")
+        args = block_input if isinstance(block_input, dict) else {}
+    redacted = _redact_secret_keys(args)
+    shown = _clip_all(redacted, _MAX_ARG_CHARS)
+    clipped = [key for key in shown if shown[key] is not redacted[key]]
     words = _judges_words(judgement, reason)
     return GateReviewPayload(
         tool=tool_name,
-        arguments=shown.arguments,
-        clipped=shown.clipped,
-        fields=shown.fields,
+        arguments=shown,
+        clipped=clipped,
+        fields=_field_labels(tool_name, shown),
         references=references or [],
         reference_totals={
             key: len(listed_ids(args.get(key)))
@@ -194,7 +203,7 @@ def review_payload(
         check_note=words.note,
         details=[
             *words.details,
-            *([CUT_SHORT] if shown.clipped and reason_kind == "check" else []),
+            *([CUT_SHORT] if clipped and reason_kind == "check" else []),
         ],
         chat_rules_allowed=(
             _rules_offered(tool_name, subject, spend, reason_kind)
@@ -206,33 +215,6 @@ def review_payload(
         workflow=workflow,
         preview=subject.preview if subject is not None else None,
     ).model_dump()
-
-
-def stopped_call(
-    tool_name: str, args: dict[str, Any], subject: "GateSubject | None"
-) -> ShownCall:
-    """A call that opened no card, as one would have shown it."""
-    return _shown(tool_name, _own_arguments(args, subject), _MAX_ROW_CHARS)
-
-
-def _own_arguments(
-    args: dict[str, Any], subject: "GateSubject | None"
-) -> dict[str, Any]:
-    """A block's card lists the block's own inputs, each clipped on its own."""
-    if subject is None or not subject.key.startswith("block:"):
-        return args
-    block_input = args.get("input")
-    return block_input if isinstance(block_input, dict) else {}
-
-
-def _shown(tool_name: str, args: dict[str, Any], most: int) -> ShownCall:
-    redacted = _redact_secret_keys(args)
-    shown = _clip_all(redacted, most)
-    return ShownCall(
-        arguments=shown,
-        fields=_field_labels(tool_name, shown),
-        clipped=[key for key in shown if shown[key] is not redacted[key]],
-    )
 
 
 def _judge_of(judgement: Judgement | None) -> Literal["own", "tuned"] | None:
