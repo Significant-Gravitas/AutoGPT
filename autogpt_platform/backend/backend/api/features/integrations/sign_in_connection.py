@@ -34,6 +34,7 @@ from autogpt_libs.auth.service import frontend_service_claims
 from fastapi import APIRouter, HTTPException, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, SecretStr
+from backend.util.exceptions import InvalidInputError
 
 from backend.data.model import OAuth2Credentials
 from backend.data.org_migration import has_personal_org
@@ -404,7 +405,10 @@ async def _keep_in_this_scope(
             credentials=credentials,
         )
         return "skipped"
-    await creds_manager.create(user_id, credentials)
+    try:
+        await creds_manager.create(user_id, credentials)
+    except InvalidInputError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     track_integration_connected(
         user_id=user_id,
         provider=credentials.provider,

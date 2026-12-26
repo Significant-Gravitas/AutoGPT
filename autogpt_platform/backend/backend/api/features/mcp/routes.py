@@ -11,8 +11,9 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
 import fastapi
-from fastapi import Security
+from fastapi import HTTPException, Security, status
 from pydantic import BaseModel, Field, SecretStr, field_validator
+from backend.util.exceptions import InvalidInputError
 
 from backend.api.credential_scope import credential_user_id, oauth_credential_scope
 from backend.api.features.integrations.router import (
@@ -863,7 +864,10 @@ async def mcp_store_token(
             scopes=[],
             metadata=metadata,
         )
-        await creds_manager.create(user_id, credentials)
+        try:
+            await creds_manager.create(user_id, credentials)
+        except InvalidInputError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     track_integration_connected(
         user_id=user_id,
         provider=ProviderName.MCP.value,
