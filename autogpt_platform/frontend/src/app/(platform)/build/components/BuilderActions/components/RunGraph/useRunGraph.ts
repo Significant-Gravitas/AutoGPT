@@ -9,12 +9,12 @@ import { useGraphStore } from "@/app/(platform)/build/stores/graphStore";
 import { useShallow } from "zustand/react/shallow";
 import { useEffect, useState } from "react";
 import {
+  getLoadedGraph,
   isSaveCancelled,
   showsSavedGraph,
   waitForLoadedGraph,
 } from "@/app/(platform)/build/helpers/waitForLoadedGraph";
 import { useSaveGraph } from "@/app/(platform)/build/hooks/useSaveGraph";
-import { getLoadedGraph } from "@/app/(platform)/build/helpers/waitForLoadedGraph";
 import { useNodeStore } from "@/app/(platform)/build/stores/nodeStore";
 import { ApiError } from "@/lib/autogpt-server-api/helpers"; // Check if this exists
 import { useTutorialStore } from "@/app/(platform)/build/stores/tutorialStore";
