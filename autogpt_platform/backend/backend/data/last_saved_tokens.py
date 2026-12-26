@@ -11,10 +11,8 @@ import logging
 from collections.abc import Collection
 
 from backend.data.db import prisma
-from backend.data.model import CREDENTIALS_ADAPTER, bare_token
 from backend.data.personal_scope import personal_org_ids
-from backend.integrations.providers import canonical_provider
-from backend.util.encryption import JSONCryptor
+from backend.data.saved_credentials import saved_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -43,22 +41,12 @@ async def last_saved_tokens(
             "organizationId": {"in": organization_ids},
         }
     )
-    cryptor = JSONCryptor()
     tokens: dict[str, str | None] = {}
-    for row in rows:
-        if canonical_provider(row.provider) != provider or not row.encryptedPayload:
-            continue
-        try:
-            saved = CREDENTIALS_ADAPTER.validate_python(
-                cryptor.decrypt(row.encryptedPayload)
-            )
-        except Exception as e:
+    for id, token, why_not in saved_tokens(rows, provider):
+        if token is None:
             logger.error(
-                f"Connection #{row.id} can't be read, so its token can't be removed "
-                f"from what a box gets back: {type(e).__name__}"
+                f"Connection #{id} can't be read, so its token can't be removed "
+                f"from what a box gets back: {why_not}"
             )
-            tokens[row.id] = None
-            continue
-        if token := bare_token(saved):
-            tokens[row.id] = token
+        tokens[id] = token
     return tokens

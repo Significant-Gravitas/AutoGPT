@@ -25,9 +25,8 @@ from prisma.types import (
     UserUpdateInput,
     UserWhereInput,
 )
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict
 
-from backend.api.utils.validation_errors import describe_validation_error
 from backend.data.account_deletion import is_account_closed
 from backend.data.auth.ban import is_ban_active
 from backend.data.cookie_consent import (
@@ -38,13 +37,11 @@ from backend.data.cookie_consent import (
 from backend.data.db import prisma, query_raw_with_schema, transaction
 from backend.data.db_accessors import user_db
 from backend.data.model import (
-    CREDENTIALS_ADAPTER,
     Credentials,
     OAuth2Credentials,
     User,
     UserIntegrations,
     UserMetadata,
-    bare_token,
 )
 from backend.data.notifications import (
     AudienceAction,
@@ -55,6 +52,7 @@ from backend.data.org_migration import ensure_personal_org
 from backend.data.posthog_lifecycle_sync import schedule_posthog_lifecycle_sync
 from backend.data.product_mail_audience import product_mail_audience_where
 from backend.data.profile import ensure_profile
+from backend.data.saved_credentials import read_saved_credentials, saved_tokens
 from backend.data.subscription_trial import get_subscription_trial
 from backend.data.tenancy import has_live_resource_access
 from backend.integrations.providers import MANAGED_PROVIDERS, canonical_provider
@@ -658,7 +656,7 @@ def _readable(
     """Those of *rows* that can be read; the others are logged."""
     cryptor = JSONCryptor()
     for row in rows:
-        saved, why_not = _saved_credentials(row, cryptor)
+        saved, why_not = read_saved_credentials(row, cryptor)
         if saved is None:
             logger.error(
                 f"Corrupt credential row {row.id} for user {row.ownerId}; "
@@ -666,22 +664,6 @@ def _readable(
             )
         else:
             yield row, saved
-
-
-def _saved_credentials(
-    row: IntegrationCredential, cryptor: JSONCryptor
-) -> tuple[Credentials | None, str]:
-    """None when the row can't be read, and why not: with the fields that failed,
-    never what was in them, which the error's own text can quote."""
-    data = cryptor.decrypt(row.encryptedPayload)
-    if not data:
-        return None, "it can't be decrypted"
-    try:
-        return CREDENTIALS_ADAPTER.validate_python(data), ""
-    except ValidationError as e:
-        return None, describe_validation_error(e)
-    except Exception as e:
-        return None, type(e).__name__
 
 
 async def get_near_expiry_oauth_credentials(
@@ -732,19 +714,12 @@ async def token_in_use(user_id: str, provider: str, token: str) -> bool:
             ],
         }
     )
-    cryptor = JSONCryptor()
-    for row in rows:
-        if canonical_provider(row.provider) != provider:
-            continue
-        try:
-            saved = CREDENTIALS_ADAPTER.validate_python(
-                cryptor.decrypt(row.encryptedPayload)
-            )
-        except Exception:
+    for id, saved, why_not in saved_tokens(rows, provider):
+        if saved is None:
             # A cache may still hand out its token.
-            logger.error(f"Corrupt credential row {row.id}; it may hold the token")
+            logger.error(f"Corrupt credential row {id}; it may be in use: {why_not}")
             return True
-        if bare_token(saved) == token:
+        if saved == token:
             return True
     return False
 
@@ -821,7 +796,7 @@ async def set_user_credentials(
         for row in existing_rows:
             if row.id in incoming_ids or row.status != "active":
                 continue
-            saved, why_not = _saved_credentials(row, cryptor)
+            saved, why_not = read_saved_credentials(row, cryptor)
             if saved is None and not _meant_to_go(row, removed_id, replaced_provider):
                 logger.warning(
                     f"Kept credential row {row.id} of user {user_id} while others "

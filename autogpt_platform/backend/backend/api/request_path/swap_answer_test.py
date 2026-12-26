@@ -474,7 +474,7 @@ async def _same_token_in(box: Box, place: str) -> None:
         access_token=SecretStr("SECRET-SIGN-IN"),
         scopes=["repo"],
     )
-    elsewhere = place in ("their own organization", "one there nobody can read")
+    elsewhere = place != "a team" and place != "a disconnected login"
     with credential_scope(None if elsewhere else box.org_id):
         await creds_manager.IntegrationCredentialsManager().create(box.user_id, other)
     if place == "a team":
@@ -485,6 +485,10 @@ async def _same_token_in(box: Box, place: str) -> None:
                 "ownerId": box.team_id,
                 "teamId": box.team_id,
             },
+        )
+    if place == "an emptied one there":
+        await prisma.integrationcredential.update(
+            where={"id": other.id}, data={"encryptedPayload": ""}
         )
     if place == "one there nobody can read":
         await prisma.integrationcredential.update(
@@ -501,6 +505,7 @@ async def _same_token_in(box: Box, place: str) -> None:
     [
         ("no other login", True),
         ("a disconnected login", True),
+        ("an emptied one there", True),
         ("their own organization", False),
         ("a team", False),
         ("one there nobody can read", False),
