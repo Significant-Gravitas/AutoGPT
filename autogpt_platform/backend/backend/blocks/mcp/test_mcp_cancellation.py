@@ -24,7 +24,7 @@ async def test_cancelled_call_tool_emits_notifications_cancelled(era: MCPProtoco
     sent: list[tuple[str, dict | None, int | None]] = []
     started = asyncio.Event()
 
-    async def slow_post(payload: dict, headers: dict[str, str]):
+    async def slow_post(payload: dict, headers: dict[str, str], _reply_bytes=None):
         started.set()
         await asyncio.sleep(_HANG_SECONDS)
 
@@ -68,7 +68,7 @@ async def test_cancelled_initialize_does_not_emit_notifications_cancelled():
     sent: list[str] = []
     started = asyncio.Event()
 
-    async def slow_post(payload: dict, headers: dict[str, str]):
+    async def slow_post(payload: dict, headers: dict[str, str], _reply_bytes=None):
         started.set()
         await asyncio.sleep(_HANG_SECONDS)
 
