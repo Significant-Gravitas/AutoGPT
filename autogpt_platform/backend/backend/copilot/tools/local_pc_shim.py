@@ -13,7 +13,7 @@ import time
 import unicodedata
 import uuid
 import weakref
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -1132,12 +1132,15 @@ class _ComputerProxy:
         *,
         timeout_seconds: int | None = None,
         approved_arguments: Sequence[str] = (),
+        before_send: Callable[[], Awaitable[None]] | None = None,
         _guard: ShimConnectionGuard | None = None,
     ) -> dict:
         """``{tool, is_error, content, structured_content}``. Never retried:
         most tools act, and the model decides what to do after a failure.
         ``approved_arguments``: the tool's approval arguments (disk paths) the
-        user approved for this call; the shim refuses one that isn't named."""
+        user approved for this call; the shim refuses one that isn't named.
+        ``before_send`` is the caller's last word on the call, once the computer
+        has room for it: what it raises keeps the call from being sent."""
         payload: dict[str, Any] = {"tool": tool, "arguments": arguments}
         if timeout_seconds is not None:
             payload["timeout_seconds"] = timeout_seconds
@@ -1145,6 +1148,9 @@ class _ComputerProxy:
             payload["approved_arguments"] = sorted(approved_arguments)
         deadline = timeout_seconds or _DEFAULT_COMPUTER_TOOL_TIMEOUT_SECONDS
         try:
+            if before_send is not None:
+                await self._shim._await_capacity("COMPUTER_TOOL_CALL")
+                await before_send()
             resp = await self._shim._rpc(
                 "COMPUTER_TOOL_CALL",
                 payload,

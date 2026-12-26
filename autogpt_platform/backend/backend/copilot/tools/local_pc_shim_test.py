@@ -988,6 +988,34 @@ class TestComputerProxy:
         assert shim._rpc.await_args.kwargs["timeout"] == 45
 
     @pytest.mark.asyncio(loop_scope="session")
+    @pytest.mark.parametrize("goes", [True, False])
+    async def test_the_last_word_on_a_call_comes_once_the_computer_has_room(self, goes):
+        """Its caller can end it until then, as when the user changed their mind while
+        the computer was busy."""
+        shim = _make_shim_with_rpc({"type": "COMPUTER_TOOL_RESULT", "payload": {}})
+        shim._capacity_available = asyncio.Event()
+        shim._update_pending_capacity(0, source="test")
+        ended = ShimComputerUseError("APPROVAL_REQUIRED", "They stopped it.")
+        last_word = AsyncMock(side_effect=None if goes else ended)
+
+        call = asyncio.create_task(
+            shim.computer.call("click", {}, before_send=last_word)
+        )
+        for _ in range(10):
+            # It gets as far as it can.
+            await asyncio.sleep(0)
+        last_word.assert_not_awaited()
+        shim._update_pending_capacity(1, source="test")
+
+        if goes:
+            await call
+        else:
+            with pytest.raises(ShimComputerUseError, match="They stopped it"):
+                await call
+        last_word.assert_awaited_once()
+        assert shim._rpc.await_count == int(goes)
+
+    @pytest.mark.asyncio(loop_scope="session")
     async def test_a_call_without_a_deadline_waits_for_the_shims_default(self):
         shim = _make_shim_with_rpc({"type": "COMPUTER_TOOL_RESULT", "payload": {}})
 

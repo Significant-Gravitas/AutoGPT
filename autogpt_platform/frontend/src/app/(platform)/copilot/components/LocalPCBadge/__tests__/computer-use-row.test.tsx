@@ -324,3 +324,32 @@ test("a no to the pop-up is sent where the one before no longer counts", async (
   );
   expect(answers).toEqual([true, false]);
 });
+
+test("closed while a yes is being saved, it stays until that is done", async () => {
+  let refuse = () => {};
+  const refused = new Promise<void>((resolve) => (refuse = resolve));
+  serve({ how: "refused" }, { ...CONNECTED, computer_use_consent: "denied" });
+  server.use(
+    http.post(CONSENT_URL, async () => {
+      await refused;
+      return HttpResponse.json({ detail: "Try later" }, { status: 503 });
+    }),
+  );
+  const user = await openDetails();
+  await user.click(await screen.findByRole("button", { name: "Allow…" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Allow for this session" }),
+  );
+
+  try {
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.getByRole("dialog", { name: /requesting/i })).toBeDefined();
+  } finally {
+    refuse();
+  }
+
+  const allow = await screen.findByRole("button", {
+    name: "Allow for this session",
+  });
+  await waitFor(() => expect(allow).toHaveProperty("disabled", false));
+});

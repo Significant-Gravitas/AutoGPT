@@ -21,7 +21,7 @@ import json
 import logging
 import re
 from collections.abc import Callable
-from time import time
+from functools import partial
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
@@ -46,11 +46,11 @@ from backend.copilot.sdk.computer_use_asking import (
     answer_unasked,
     computer_of,
     could_not_be_checked,
+    end_if_stopped,
     how_it_asks,
     not_what_was_approved,
     note_what_may_be_allowed,
     place_of,
-    stopped_meanwhile,
 )
 from backend.copilot.sdk.computer_use_policy import (
     LOCAL_PC_COMPUTER_TOOL,
@@ -111,7 +111,6 @@ async def _h_computer_tools(args: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _h_computer(args: dict[str, Any]) -> dict[str, Any]:
-    began = time()
     call = await _call_of(args)
     if isinstance(call, dict):
         return call
@@ -119,14 +118,17 @@ async def _h_computer(args: dict[str, Any]) -> dict[str, Any]:
     try:
         spec = tool_spec(await computer.tools(_guard=guard), call.tool)
         used = used_approval_arguments(spec, call.arguments)
-        refusal = _unapproved(call, used) or await _stopped(call, began)
+        refusal = _unapproved(call, used)
         if refusal is not None:
             return refusal
+        user_id, session = call.use.user_id, call.use.session
+        place = place_of(guard.machine_id, session)
         result = await computer.call(
             call.tool,
             call.arguments,
             timeout_seconds=call.timeout,
             approved_arguments=used,
+            before_send=partial(end_if_stopped, user_id, session, place, call.tool),
             _guard=guard,
         )
     except ShimComputerUseError as exc:
@@ -195,16 +197,6 @@ def _unapproved(call: _Call, used: list[str]) -> dict[str, Any] | None:
     if approved_for(key):
         return None
     return err("APPROVAL_REQUIRED", not_what_was_approved(call.tool), details)
-
-
-async def _stopped(call: _Call, began: float) -> dict[str, Any] | None:
-    """The MCP error for a call that the user stopped before it started."""
-    use = call.use
-    place = place_of(use.guard.machine_id, use.session)
-    why = await stopped_meanwhile(
-        use.user_id, use.session, place, call.tool, began=began
-    )
-    return err("APPROVAL_REQUIRED", why, {"tool": call.tool}) if why else None
 
 
 def _too_long(call: _Call) -> dict[str, Any]:

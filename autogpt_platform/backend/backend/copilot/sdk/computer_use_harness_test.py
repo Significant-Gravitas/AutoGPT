@@ -14,7 +14,7 @@ and the computer itself.
 
 import asyncio
 import json
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -161,13 +161,25 @@ def connected(machine_id: str = "machine-1", name: str = "OFFICE-PC") -> LocalPC
     shim._connection_generation = 1
     shim.computer = MagicMock()
     shim.computer.tools = AsyncMock(return_value=CATALOG)
-    shim.computer.call = AsyncMock(
-        return_value={
-            "tool": "clipboard_write",
-            "is_error": False,
-            "content": [{"type": "text", "text": "Copied."}],
-        }
-    )
+    # What reached it, as a call can be ended right before it is sent, and what it
+    # answers with.
+    shim.computer.sent = []
+    shim.computer.answers = [{"type": "text", "text": "Copied."}]
+
+    async def call(
+        tool: str,
+        arguments: dict[str, Any],
+        *,
+        approved_arguments: Sequence[str] = (),
+        before_send: Callable[[], Awaitable[None]] | None = None,
+        **_: Any,
+    ) -> dict[str, Any]:
+        if before_send is not None:
+            await before_send()
+        shim.computer.sent.append((tool, arguments, list(approved_arguments)))
+        return {"tool": tool, "is_error": False, "content": shim.computer.answers}
+
+    shim.computer.call = AsyncMock(side_effect=call)
     shim.recording = MagicMock()
     return shim
 
@@ -206,10 +218,7 @@ async def begin_turn(user_id: str, chat: ChatSession, computer: LocalPCShim) -> 
 def asked_of(computer: LocalPCShim) -> list[tuple[str, list[str]]]:
     """What the computer was asked to do, each with the arguments that the
     person is said to have approved."""
-    return [
-        (call.args[0], call.kwargs["approved_arguments"])
-        for call in computer.computer.call.await_args_list
-    ]
+    return [(tool, approved) for tool, _, approved in computer.computer.sent]
 
 
 def hello_of(computer: LocalPCShim) -> ShimHello:

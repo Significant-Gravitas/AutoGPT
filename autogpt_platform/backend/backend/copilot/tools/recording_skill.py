@@ -18,6 +18,7 @@ See ``autogpt-local-executor/docs/WORKFLOW_RECORDING.md`` §2, §7, §8.
 from __future__ import annotations
 
 import re
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -781,6 +782,7 @@ async def dry_run(
     shim: Any,
     allow_destructive: bool = False,
     connection_guard: Any | None = None,
+    before_input: Callable[[], Awaitable[None]] | None = None,
 ) -> DryRunResult:
     """Drive the skill's replay manifest over MULTIPLE rows via the shim.
 
@@ -793,6 +795,9 @@ async def dry_run(
     (submit/upload/run/file_op) are GATED behind ``allow_destructive`` —
     by default they're recorded as "would submit" and skipped so the dry
     run doesn't actually file 200 records.
+
+    ``before_input`` is asked before each input, and what it raises keeps that
+    input, and with it the rest of its row, from being sent.
 
     ``shim`` is duck-typed: it needs ``computer`` (for the visual fall-back
     typed input) and is otherwise only used through the binding's resolved
@@ -817,6 +822,7 @@ async def dry_run(
                     shim=shim,
                     allow_destructive=allow_destructive,
                     connection_guard=connection_guard,
+                    before_input=before_input,
                 )
                 row_result.steps.append(step_res)
                 if step_res.detail == "destructive_skipped":
@@ -858,6 +864,7 @@ async def _replay_step(
     shim: Any,
     allow_destructive: bool,
     connection_guard: Any | None,
+    before_input: Callable[[], Awaitable[None]] | None,
 ) -> StepReplayResult:
     """Replay one manifest binding for one row. Pure orchestration over the
     shim's computer surface; selection follows the §7 fall-through."""
@@ -899,7 +906,7 @@ async def _replay_step(
     try:
         if binding.action in ("fill", "select", "paste") and value is not None:
             await _replay_input(
-                shim, "type_text", {"text": str(value)}, connection_guard
+                shim, "type_text", {"text": str(value)}, connection_guard, before_input
             )
             executed = True
         elif binding.action == "click" or (
@@ -908,7 +915,11 @@ async def _replay_step(
             cursor = _binding_cursor(binding)
             if cursor is not None:
                 await _replay_input(
-                    shim, "click", {"x": cursor[0], "y": cursor[1]}, connection_guard
+                    shim,
+                    "click",
+                    {"x": cursor[0], "y": cursor[1]},
+                    connection_guard,
+                    before_input,
                 )
                 executed = True
         # navigate / wait / launch_app etc. have no floor-level replay yet.
@@ -969,11 +980,18 @@ _DESKTOP_TARGET = {"kind": "desktop", "display_id": "primary"}
 
 
 async def _replay_input(
-    shim: Any, tool: str, arguments: dict[str, Any], connection_guard: Any | None
+    shim: Any,
+    tool: str,
+    arguments: dict[str, Any],
+    connection_guard: Any | None,
+    before_input: Callable[[], Awaitable[None]] | None,
 ) -> None:
     """One cua-driver input call; the driver's own failure raises."""
     result = await shim.computer.call(
-        tool, {**arguments, "target": _DESKTOP_TARGET}, _guard=connection_guard
+        tool,
+        {**arguments, "target": _DESKTOP_TARGET},
+        before_send=before_input,
+        _guard=connection_guard,
     )
     if result.get("is_error"):
         detail = " ".join(

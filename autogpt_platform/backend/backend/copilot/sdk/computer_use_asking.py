@@ -35,13 +35,17 @@ from backend.api.features.local_executor.consent import (
 from backend.copilot import gate
 from backend.copilot.context import get_execution_context
 from backend.copilot.gate import chat_rules
-from backend.copilot.gate.mcp_seam import CallRefused, approved_at
+from backend.copilot.gate.mcp_seam import CallRefused, let_run_since
 from backend.copilot.gate.review import APPROVAL_TTL
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk.computer_use_approval import Computer, Place, use_key
 from backend.copilot.sdk.computer_use_policy import ComputerUseScope
 from backend.copilot.tools.local_pc_relay_protocol import as_text
-from backend.copilot.tools.local_pc_shim import LocalPCShim, ShimConnectionGuard
+from backend.copilot.tools.local_pc_shim import (
+    LocalPCShim,
+    ShimComputerUseError,
+    ShimConnectionGuard,
+)
 from backend.data.db_accessors import org_plan_db
 from backend.data.entitlement import team_org_snapshot
 from backend.data.redis_client import get_redis_async
@@ -185,15 +189,24 @@ async def stop_allowing(user_id: str, session: ChatSession) -> bool:
     return True
 
 
-async def stopped_meanwhile(
-    user_id: str, session: ChatSession, place: Place, called: str, *, began: float
+async def end_if_stopped(
+    user_id: str, session: ChatSession, place: Place, called: str
+) -> None:
+    """Raise where the user pressed "Stop allowing" since the call now running was let
+    run. That can be long ago: a card can wait an hour for its turn after it was
+    approved, the supervisor takes seconds to decide, and the computer can be busy. Asked
+    right before anything is sent there. *called* is the tool Otto named."""
+    why = await _stopped_since_it_was_let_run(user_id, session, place, called)
+    if why:
+        raise ShimComputerUseError("APPROVAL_REQUIRED", why, {"tool": called})
+
+
+async def _stopped_since_it_was_let_run(
+    user_id: str, session: ChatSession, place: Place, called: str
 ) -> str | None:
-    """What a call is answered with that the user pressed "Stop allowing" for before it
-    started, None where it may. A call they approved on its card can wait an hour for its
-    turn, as while the chat's other cards have no answer. Any other was let run when it
-    *began*. *called* is the tool Otto named."""
-    given = approved_at()
-    since = given.timestamp() if given is not None else began
+    since = let_run_since()
+    if since is None:
+        return None
     try:
         redis = await get_redis_async()
         stops = await redis.zmscore(
@@ -205,11 +218,11 @@ async def stopped_meanwhile(
             exc_info=True,
         )
         return could_not_be_checked(called)
-    if all(stop is None or stop <= since for stop in stops):
+    if all(stop is None or stop <= since.timestamp() for stop in stops):
         return None
     return (
-        f"`{called}` did not run: the user pressed Stop allowing for computer use before "
-        "it started. If the task still needs it, make the call again: it asks them anew."
+        f"`{called}` was stopped: the user pressed Stop allowing for computer use. If the "
+        "task still needs it, make the call again: it asks them anew."
     )
 
 
@@ -217,7 +230,7 @@ async def _note_the_stop(
     user_id: str, session: ChatSession, place: Place, reach: chat_rules.Scope
 ) -> None:
     """Keep when it was, for as long as a call that was approved before can still start
-    (:func:`stopped_meanwhile`)."""
+    (:func:`end_if_stopped`)."""
     key = _stopped_key(user_id, place)
     pipeline = (await get_redis_async()).pipeline(transaction=True)
     # Of two at once the later counts, whichever is written last.

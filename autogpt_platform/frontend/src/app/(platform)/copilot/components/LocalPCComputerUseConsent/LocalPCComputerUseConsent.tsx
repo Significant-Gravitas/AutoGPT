@@ -109,6 +109,8 @@ export function LocalPCComputerUseConsent({
   }
 
   function refuse() {
+    // A yes that is being saved has not failed yet, and says so here if it does.
+    if (isDecidingRef.current) return;
     // Opened again and closed, the no on record stands.
     if (executor?.computer_use_consent === "denied") onReopenedDone();
     else decide(false);

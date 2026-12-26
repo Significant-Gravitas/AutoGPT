@@ -20,7 +20,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
@@ -60,6 +60,8 @@ class Verdict(BaseModel):
 
     decision: Decision
     subject: Subject | None = None
+    # When the gate was asked, which can be seconds before it decided.
+    asked_at: datetime | None = None
 
 
 _RUNNING: ContextVar[Verdict | None] = ContextVar(
@@ -77,6 +79,7 @@ async def gate_non_registry_tool(
     """An MCP error payload to return instead of running, or None and the
     gate's verdict on a call that proceeds. ``subject_of`` resolves what the
     call acts on, as a registry tool's ``gate_subject`` does."""
+    asked_at = datetime.now(UTC)
     resolved: list[Subject | None] = []
 
     async def recorded() -> Subject | None:
@@ -103,7 +106,8 @@ async def gate_non_registry_tool(
         )
 
     if decision.allowed:
-        return None, Verdict(decision=decision, subject=next(iter(resolved), None))
+        subject = next(iter(resolved), None)
+        return None, Verdict(decision=decision, subject=subject, asked_at=asked_at)
     return _error(tool_name, decision, session), None
 
 
@@ -131,11 +135,14 @@ def approved_for(subject_key: str) -> bool:
     return verdict.subject is not None and verdict.subject.key == subject_key
 
 
-def approved_at() -> datetime | None:
-    """When the user approved exactly the non-registry call now running, on its card.
-    None where something else let it run."""
+def let_run_since() -> datetime | None:
+    """Since when the non-registry call now running may run: the user approved exactly
+    it then, on its card, or else the gate was asked about it then. What they do later
+    says more. None outside a call that came by the gate."""
     verdict = _RUNNING.get()
-    return verdict.decision.approved_at if verdict is not None else None
+    if verdict is None:
+        return None
+    return verdict.decision.approved_at or verdict.asked_at
 
 
 async def release_non_registry_read(

@@ -10,7 +10,6 @@ Otto reads back. How a chat asks in the first place is in
 import base64
 from collections.abc import AsyncIterator
 from typing import Any
-from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -61,9 +60,7 @@ def _spec(tool: str) -> dict[str, Any]:
 
 
 def _answers(scene: Scene, *content: dict[str, Any]) -> None:
-    scene.computer.computer.call = AsyncMock(
-        return_value={"tool": "any", "is_error": False, "content": list(content)}
-    )
+    scene.computer.computer.answers = list(content)
 
 
 @pytest.mark.parametrize("mode", ["auto", "ask_first"])

@@ -43,8 +43,8 @@ async def dry_run(turn: Turn, args: dict[str, Any] = RUN) -> dict[str, Any]:
 
 
 def typed(scene: Scene) -> list[str]:
-    calls = scene.computer.computer.call.await_args_list
-    return [call.args[1]["text"] for call in calls if call.args[0] == "type_text"]
+    sent = scene.computer.computer.sent
+    return [arguments["text"] for tool, arguments, _ in sent if tool == "type_text"]
 
 
 @pytest.mark.parametrize("mode", ["auto", "ask_first"])
@@ -101,9 +101,31 @@ async def test_one_approved_before_a_stop_does_not_start_after_it(scene: Scene):
     turn = await scene.turn(chat)
 
     (late,) = turn.delivered
-    assert "`dry_run_skill` did not run" in late.content
+    assert "`dry_run_skill` was stopped" in late.content
     assert "pressed Stop allowing" in late.content
     assert typed(scene) == []
+
+
+async def test_a_stop_ends_one_that_is_running(scene: Scene):
+    """It types a value for each row, and each goes to the computer by itself."""
+    chat = scene.chat()
+    await (await scene.turn(chat)).call(SEE)
+    await scene.answer()
+    turn = await scene.turn(chat)
+    send = scene.computer.computer.call.side_effect
+
+    async def then_stopped(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        result = await send(*args, **kwargs)
+        if typed(scene) == ["Alice"]:
+            await scene.stop_allowing(chat)
+        return result
+
+    scene.computer.computer.call.side_effect = then_stopped
+    alice, bob = read(await dry_run(turn))["per_row"]
+
+    assert typed(scene) == ["Alice"]
+    assert "pressed Stop allowing" not in str(alice["steps"][0])
+    assert "pressed Stop allowing" in bob["error"]
 
 
 async def test_nobody_is_asked_for_a_yes_that_nothing_could_take_back(

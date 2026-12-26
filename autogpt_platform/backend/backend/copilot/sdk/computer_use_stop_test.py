@@ -128,13 +128,15 @@ class TestWhereACardAsks:
     async def test_of_two_at_once_the_later_counts(
         self, scene: Scene, monkeypatch: pytest.MonkeyPatch
     ):
-        """Whichever is written last."""
+        """The later in time, also where the earlier is written after it."""
         chat = scene.chat()
         await (await scene.turn(chat)).call(SEE)
         await scene.answer()
-        now = time.time()
+        (card,) = scene.cards.rows.values()
+        assert card.reviewed_at is not None
+        approved = card.reviewed_at.timestamp()
 
-        for at in (now + 5, now - 5):
+        for at in (approved + 1, approved - 1):
             monkeypatch.setattr(computer_use_asking, "time", lambda: at)
             await scene.stop_allowing(chat)
         await scene.turn(chat)
@@ -576,6 +578,41 @@ async def test_a_call_that_is_being_taken_up_does_not_start_after_a_stop(
 
     assert "pressed Stop allowing" in read(answer)["error"]
     assert scene.sent() == ran
+
+
+async def test_a_call_that_the_supervisor_looks_at_does_not_start_after_a_stop(
+    scene: Scene,
+):
+    """It takes seconds to decide, and they stop it meanwhile."""
+    chat = scene.chat()
+    await (await scene.turn(chat)).call(SEE)
+    await scene.answer(rule="judge")
+    turn, ran = await scene.turn(chat), scene.sent()
+
+    async def then_stopped(*_: Any, **__: Any) -> Judgement:
+        await scene.stop_allowing(chat)
+        return Judgement(allowed=True, reason="looks fine")
+
+    scene.supervisor.side_effect = then_stopped
+    answer = await turn.call(CLICK)
+
+    scene.supervisor.assert_awaited()
+    assert "pressed Stop allowing" in read(answer)["error"]
+    assert scene.sent() == ran
+
+
+async def test_a_chat_with_a_teams_expert_neither_shows_nor_ends_a_wider_yes(
+    scene: Scene,
+):
+    """That is the person's word on their own Experts, and counts for nothing there."""
+    own = await allow_from_now_on(scene, "team")
+    with_the_teams = scene.chat(id="session-2", expert="finance")
+    with_the_teams.metadata.team_expert = True
+    assert await scene.stands(with_the_teams) == ASKS
+
+    await scene.stop_allowing(with_the_teams)
+
+    assert await scene.stands(own) == ("allowed", "team", True)
 
 
 @pytest.mark.parametrize("approvals", [True, False])

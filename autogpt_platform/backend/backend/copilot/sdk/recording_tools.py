@@ -25,6 +25,7 @@ import json
 import logging
 import time
 from collections import OrderedDict
+from functools import partial
 from typing import Any, Callable
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -49,11 +50,11 @@ from backend.copilot.sdk.computer_use_asking import (
     answer_unasked,
     computer_of,
     could_not_be_checked,
+    end_if_stopped,
     how_it_asks,
     not_what_was_approved,
     note_what_may_be_allowed,
     place_of,
-    stopped_meanwhile,
 )
 from backend.copilot.sdk.computer_use_policy import guard_scope
 from backend.copilot.tools.local_pc_shim import (
@@ -621,7 +622,6 @@ class _DryRun(BaseModel):
 
 
 async def _h_dry_run_skill(args: dict[str, Any]) -> dict[str, Any]:
-    began = time.time()
     run = await _dry_run_of(args)
     if isinstance(run, dict):
         return run
@@ -629,11 +629,6 @@ async def _h_dry_run_skill(args: dict[str, Any]) -> dict[str, Any]:
     place = place_of(replay.guard.machine_id, replay.session)
     if replay.on_a_card and not approved_for(use_key(place)):
         return _err("APPROVAL_REQUIRED", not_what_was_approved(_DRY_RUN_TOOL))
-    stopped = await stopped_meanwhile(
-        replay.user_id, replay.session, place, _DRY_RUN_TOOL, began=began
-    )
-    if stopped:
-        return _err("APPROVAL_REQUIRED", stopped)
     if len(run.rows) < 2:
         logger.info(
             "[Recording] dry_run_skill called with a single row for %s — "
@@ -647,6 +642,9 @@ async def _h_dry_run_skill(args: dict[str, Any]) -> dict[str, Any]:
             shim=run.shim,
             allow_destructive=bool(args.get("allow_destructive", False)),
             connection_guard=replay.guard,
+            before_input=partial(
+                end_if_stopped, replay.user_id, replay.session, place, _DRY_RUN_TOOL
+            ),
         )
     except Exception as exc:  # defensive — replay drives the live machine
         logger.exception(

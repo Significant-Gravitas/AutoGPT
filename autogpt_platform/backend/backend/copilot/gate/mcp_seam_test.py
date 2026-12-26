@@ -1,6 +1,7 @@
 """The seam for non-registry MCP tools refuses whenever the gate cannot decide."""
 
 import json
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -59,12 +60,20 @@ async def test_a_parked_call_mounts_the_approval_card(headline, row):
 async def test_an_allowed_call_proceeds_with_the_gates_decision():
     session = ChatSession.new(user_id="u1", dry_run=False)
     allowed = Decision(allowed=True, decided=True)
-    with patch(_CHECK, new=AsyncMock(return_value=allowed)):
+    decided: list[datetime] = []
+
+    async def decides(*_: object, **__: object) -> Decision:
+        decided.append(datetime.now(UTC))
+        return allowed
+
+    with patch(_CHECK, new=decides):
         result, verdict = await gate_non_registry_tool(
             "read_file", {"p": 1}, "u1", session
         )
     assert result is None
-    assert verdict == Verdict(decision=allowed)
+    assert verdict is not None and verdict.decision == allowed
+    # From before it decided, which can take seconds.
+    assert verdict.asked_at is not None and verdict.asked_at <= decided[0]
 
 
 _DISK = Subject(key="disk:a", name="Disk", effect=Effect.EXTERNAL)
