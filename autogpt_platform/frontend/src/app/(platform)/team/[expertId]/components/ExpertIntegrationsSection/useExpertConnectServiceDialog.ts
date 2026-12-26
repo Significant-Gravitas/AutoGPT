@@ -1,3 +1,4 @@
+import { useOrgConnectionScope } from "@/services/credentials/useOrgConnectionScope";
 import {
   useGetV1ListCredentials,
   useGetV1ListProviders,
@@ -55,9 +56,12 @@ export function useExpertConnectServiceDialog({
       select: (response) => (response.status === 200 ? response.data : []),
     },
   });
+  const credentialsScope = useOrgConnectionScope("credentials");
   const credentialsQuery = useGetV1ListCredentials({
+    request: credentialsScope.request,
     query: {
-      enabled: open,
+      queryKey: credentialsScope.queryKey,
+      enabled: credentialsScope.ready && open,
       select: (response) => (response.status === 200 ? response.data : []),
     },
   });
@@ -170,6 +174,7 @@ export function useExpertConnectServiceDialog({
       !selectedMethod ||
       (selectedMethod === AuthType.api_key && !apiKey.form.formState.isValid),
     isConnecting: oauth.isPending || apiKey.isPending,
+    oauthServer: oauth.server,
     handleSelect,
     handleBackToList,
     handleContinue,

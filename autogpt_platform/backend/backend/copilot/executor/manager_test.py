@@ -8,6 +8,7 @@ retry/give-up contract, and the order it keeps with a turn's deferred work.
 
 import contextlib
 import threading
+from concurrent.futures import Future
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -17,8 +18,10 @@ from backend.copilot import after_turn
 from backend.copilot.active_turns import SessionNotIdle
 from backend.copilot.engine_switch import CONTINUATION_MESSAGE, SwitchRequest
 from backend.copilot.executor.utils import (
-    COPILOT_CANCEL_QUEUE_PREFIX,
+    COPILOT_CANCEL_EXCHANGE,
+    LEGACY_COPILOT_CANCEL_QUEUE_NAME,
     CancelCoPilotEvent,
+    CoPilotExecutionEntry,
 )
 
 from . import cli_warmup, manager
@@ -210,6 +213,49 @@ def test_turn_done_without_switch_or_deferred_work_is_noop():
     mock_thread.assert_not_called()
 
 
+@pytest.mark.parametrize("error", [None, RuntimeError("boom")])
+def test_a_finished_turn_gives_its_heap_back_last(monkeypatch, error):
+    """The trim can take a while, so the chat is free for its next turn first."""
+    order: list[str] = []
+    executor = CoPilotExecutor()
+    turn: Future = Future()
+    executor._executor = MagicMock(submit=MagicMock(return_value=turn))
+    lock = MagicMock()
+    lock.try_acquire.return_value = executor.executor_id
+    lock.release.side_effect = lambda: order.append("lock released")
+    monkeypatch.setattr(manager, "ClusterLock", lambda **_: lock)
+    monkeypatch.setattr(manager.redis, "get_redis", MagicMock())
+    monkeypatch.setattr(
+        manager,
+        "_dispatch_after_turn",
+        lambda _s, turn_id, _e: (
+            order.append("follow-up started"),
+            after_turn.turn_finished(turn_id),
+        ),
+    )
+    monkeypatch.setattr(
+        manager,
+        "trim_glibc_heap",
+        lambda: order.append(f"trimmed with {len(executor.active_tasks)} active"),
+    )
+    entry = CoPilotExecutionEntry(
+        session_id="sess-1", turn_id="turn-1", user_id="user-1", message="hi"
+    )
+
+    executor._handle_run_message(
+        MagicMock(), MagicMock(), MagicMock(), entry.model_dump_json().encode()
+    )
+    assert order == []
+    assert after_turn.running_here("turn-1")
+    if error:
+        turn.set_exception(error)
+    else:
+        turn.set_result(None)
+
+    assert order == ["lock released", "follow-up started", "trimmed with 0 active"]
+    assert not after_turn.running_here("turn-1")
+
+
 def test_codex_runtime_pool_shutdown_runs_once():
     executor = object.__new__(CoPilotExecutor)
     executor._active_tasks_lock_obj = threading.Lock()
@@ -271,7 +317,8 @@ def test_cancel_consumer_consumes_the_queue_it_just_declared():
 
     Re-pinning ``basic_consume`` to a fixed name restores the original defect —
     one shared queue, so the broker hands each cancel to one arbitrary pod —
-    and no other test in the suite would notice.
+    and no other test in the suite would notice. The reaper must look for the
+    copilot's own retired queue, or that queue outlives the rollout for good.
     """
     executor = CoPilotExecutor()
     channel = MagicMock()
@@ -282,8 +329,11 @@ def test_cancel_consumer_consumes_the_queue_it_just_declared():
     CoPilotExecutor._consume_cancel.__wrapped__(executor)
 
     declared = channel.queue_declare.call_args.kwargs["queue"]
-    assert declared.startswith(COPILOT_CANCEL_QUEUE_PREFIX)
+    assert declared.startswith(f"{COPILOT_CANCEL_EXCHANGE.name}.instance.")
     assert channel.basic_consume.call_args.kwargs["queue"] == declared
+    channel.connection.channel.return_value.queue_declare.assert_called_once_with(
+        queue=LEGACY_COPILOT_CANCEL_QUEUE_NAME, passive=True
+    )
 
 
 @pytest.mark.parametrize(

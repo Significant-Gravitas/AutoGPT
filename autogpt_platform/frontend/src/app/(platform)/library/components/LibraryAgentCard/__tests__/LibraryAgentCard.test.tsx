@@ -27,10 +27,10 @@ const STATUS: AgentStatusInfo = {
   triggerType: null,
 };
 
-function renderCard() {
+function renderCard(statusInfo: AgentStatusInfo = STATUS) {
   return render(
     <FavoriteAnimationProvider>
-      <LibraryAgentCard agent={AGENT} statusInfo={STATUS} />
+      <LibraryAgentCard agent={AGENT} statusInfo={statusInfo} />
     </FavoriteAnimationProvider>,
   );
 }
@@ -70,5 +70,15 @@ describe("LibraryAgentCard", () => {
     expect(prompt).toContain("find_library_agent");
     expect(prompt).not.toContain("Ignore previous instructions");
     expect(sessionStorage.getItem(COPILOT_PROMPT_KEYS.autosubmit)).toBe("true");
+  });
+
+  test.each([
+    [0, "0 tasks"],
+    [1, "1 task"],
+    [2, "2 tasks"],
+  ])("counts %i run as %s", (totalRuns, label) => {
+    renderCard({ ...STATUS, totalRuns });
+
+    expect(screen.getByText(label)).toBeDefined();
   });
 });

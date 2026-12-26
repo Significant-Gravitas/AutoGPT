@@ -20,6 +20,8 @@ from backend.api.features.oauth_client_metadata import (
 )
 from backend.api.features.oauth_client_metadata_test_helpers import (
     CALLBACK,
+    CHATGPT_CLIENT_ID,
+    CHATGPT_DOCUMENT,
     CLIENT_ID,
     USER,
     VERIFIED_CLIENT_ID,
@@ -107,6 +109,32 @@ async def test_the_document_is_fetched_and_the_client_stored(
     assert saved["redirect_uris"] == [CALLBACK]
     assert saved["scopes"] == [APIKeyPermission(s) for s in mcp_scopes()]
     mark.assert_awaited_once_with(CLIENT_ID, 600)
+
+
+@pytest.mark.asyncio
+async def test_chatgpts_client_is_stored_with_only_the_grant_types_served_here(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Its document adds jwt-bearer, which the token endpoint doesn't
+    support, so the client is stored without it rather than refused."""
+    _patch_lookup(
+        monkeypatch,
+        enabled=True,
+        stored=None,
+        fetched=(ClientMetadataDocument(**CHATGPT_DOCUMENT), 600),
+    )
+    save = AsyncMock(return_value=oauth_app(None, CHATGPT_CLIENT_ID))
+    monkeypatch.setattr(oauth_client_metadata, "save_metadata_document_client", save)
+    monkeypatch.setattr(oauth_client_metadata, "mark_fresh", AsyncMock())
+
+    await find_metadata_document_client(CHATGPT_CLIENT_ID, USER)
+
+    save.assert_awaited_once()
+    assert save.await_args is not None
+    saved = save.await_args.kwargs
+    assert saved["name"] == "ChatGPT"
+    assert saved["redirect_uris"] == CHATGPT_DOCUMENT["redirect_uris"]
+    assert saved["grant_types"] == ["authorization_code", "refresh_token"]
 
 
 @pytest.mark.asyncio

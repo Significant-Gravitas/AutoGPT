@@ -1,6 +1,8 @@
 """Tests for the permission management system."""
 
-from pathlib import Path
+import ntpath
+from pathlib import Path, PureWindowsPath
+from typing import cast
 
 import pytest
 
@@ -59,33 +61,37 @@ def permission_manager(
 class TestFormatArgs:
     """Tests for _format_args() method."""
 
-    def test_format_args_read_file(self, permission_manager: CommandPermissionManager):
+    def test_format_args_read_file(
+        self, permission_manager: CommandPermissionManager, tmp_path: Path
+    ):
         """File operations should return resolved absolute path."""
-        args = {"filename": "/tmp/test.txt"}
+        args = {"filename": str(tmp_path / "test.txt")}
         result = permission_manager._format_args("read_file", args)
-        assert result == str(Path("/tmp/test.txt").resolve())
+        assert result == (tmp_path / "test.txt").resolve().as_posix()
 
     def test_format_args_read_file_with_path_key(
-        self, permission_manager: CommandPermissionManager
+        self, permission_manager: CommandPermissionManager, tmp_path: Path
     ):
         """File operations should also check 'path' key."""
-        args = {"path": "/tmp/test.txt"}
+        args = {"path": str(tmp_path / "test.txt")}
         result = permission_manager._format_args("read_file", args)
-        assert result == str(Path("/tmp/test.txt").resolve())
+        assert result == (tmp_path / "test.txt").resolve().as_posix()
 
-    def test_format_args_write_file(self, permission_manager: CommandPermissionManager):
+    def test_format_args_write_file(
+        self, permission_manager: CommandPermissionManager, tmp_path: Path
+    ):
         """write_to_file should format like read_file."""
-        args = {"filename": "/tmp/output.txt"}
+        args = {"filename": str(tmp_path / "output.txt")}
         result = permission_manager._format_args("write_to_file", args)
-        assert result == str(Path("/tmp/output.txt").resolve())
+        assert result == (tmp_path / "output.txt").resolve().as_posix()
 
     def test_format_args_list_folder(
-        self, permission_manager: CommandPermissionManager
+        self, permission_manager: CommandPermissionManager, tmp_path: Path
     ):
         """list_folder should format like read_file."""
-        args = {"path": "/tmp"}
+        args = {"folder": str(tmp_path)}
         result = permission_manager._format_args("list_folder", args)
-        assert result == str(Path("/tmp").resolve())
+        assert result == tmp_path.resolve().as_posix()
 
     def test_format_args_shell_command_with_args(
         self, permission_manager: CommandPermissionManager
@@ -195,11 +201,9 @@ class TestPatternMatches:
         self, permission_manager: CommandPermissionManager
     ):
         """Workspace placeholder should expand to workspace path."""
-        workspace_path = str(permission_manager.workspace)
+        file_path = permission_manager.workspace / "test.txt"
         assert permission_manager._pattern_matches(
-            "read_file({workspace}/**)",
-            "read_file",
-            f"{workspace_path}/test.txt",
+            "read_file({workspace}/**)", "read_file", file_path.as_posix()
         )
 
     def test_pattern_matches_wrong_command(
@@ -230,6 +234,9 @@ class TestPatternMatches:
         )
         assert permission_manager._pattern_matches(
             "execute_shell(sudo:**)", "execute_shell", "sudo:apt install foo"
+        )
+        assert permission_manager._pattern_matches(
+            "execute_shell(sudo:**)", "execute_shell", "sudo:apt update\nls"
         )
 
     def test_pattern_matches_env_file(
@@ -273,6 +280,14 @@ class TestGeneralizePattern:
         result = permission_manager._generalize_pattern("read_file", file_path)
         assert result == "read_file({workspace}/subdir/*)"
 
+    def test_generalize_file_in_workspace_root(
+        self, permission_manager: CommandPermissionManager
+    ):
+        """File directly in the workspace should allow the files next to it."""
+        file_path = str(permission_manager.workspace / "test.txt")
+        result = permission_manager._generalize_pattern("read_file", file_path)
+        assert result == "read_file({workspace}/*)"
+
     def test_generalize_file_outside_workspace(
         self, permission_manager: CommandPermissionManager
     ):
@@ -306,11 +321,20 @@ class TestGeneralizePattern:
     def test_generalize_read_webpage(
         self, permission_manager: CommandPermissionManager
     ):
-        """Read webpage should extract domain."""
+        """Read webpage should generalize to the same site."""
         result = permission_manager._generalize_pattern(
             "read_webpage", "https://example.com/page"
         )
-        assert result == "read_webpage(*example.com*)"
+        assert result == "read_webpage(https://example.com/**)"
+
+    def test_generalize_incomplete_url(
+        self, permission_manager: CommandPermissionManager
+    ):
+        """An address that has no site to generalize to should not allow all sites."""
+        result = permission_manager._generalize_pattern(
+            "read_webpage", "example.com/page"
+        )
+        assert result == "read_webpage(example.com/page)"
 
     def test_generalize_unknown_command(
         self, permission_manager: CommandPermissionManager
@@ -318,6 +342,243 @@ class TestGeneralizePattern:
         """Unknown command should use double wildcard (matches anything incl /)."""
         result = permission_manager._generalize_pattern("unknown_cmd", "some:args")
         assert result == "unknown_cmd(**)"
+
+
+class TestDefaultSettings:
+    """What agents may do when nobody is there to approve their commands."""
+
+    @pytest.mark.parametrize(
+        "command, arguments",
+        [
+            ("read_file", {"filename": "notes.txt"}),
+            ("write_file", {"filename": "src/main.py", "contents": ""}),
+            ("list_folder", {"folder": "."}),
+            ("list_folder", {"folder": ""}),
+            ("list_folder", {}),
+            ("list_folder", {"folder": "src"}),
+            ("finish", {"reason": "Done"}),
+            ("finish", {"reason": "Wrote src/main.py.\nSee https://example.com"}),
+        ],
+    )
+    def test_allowed(
+        self,
+        permission_manager: CommandPermissionManager,
+        command: str,
+        arguments: dict[str, str],
+    ):
+        assert permission_manager.check_command(command, arguments).allowed
+
+    @pytest.mark.parametrize(
+        "command, arguments",
+        [
+            ("read_file", {"filename": "../notes.txt"}),
+            ("read_file", {"filename": "config/.env"}),
+            ("list_folder", {"folder": ".."}),
+            ("list_folder", {"folder": "../workspace-of-someone-else"}),
+            ("list_folder", {"folder": "src/../.."}),
+            ("list_folder", {"folder": "link-to-outside"}),
+            ("list_folder", {"folder": "/"}),
+        ],
+    )
+    def test_not_allowed(
+        self,
+        permission_manager: CommandPermissionManager,
+        tmp_path: Path,
+        command: str,
+        arguments: dict[str, str],
+    ):
+        link = permission_manager.workspace / "link-to-outside"
+        link.symlink_to(tmp_path, target_is_directory=True)
+        assert not permission_manager.check_command(command, arguments).allowed
+
+
+@pytest.mark.parametrize("pattern", ["./**", "./*", "."])
+def test_a_relative_pattern_does_not_allow_other_folders(
+    permission_manager: CommandPermissionManager, pattern: str
+):
+    rules = PermissionsConfig(
+        allow=[f"read_file({pattern})", f"list_folder({pattern})"]
+    )
+    permission_manager.workspace_settings.permissions = rules
+
+    for command, name in (("read_file", "filename"), ("list_folder", "folder")):
+        for path in ("..", "../notes.txt", "/"):
+            assert not permission_manager.check_command(command, {name: path}).allowed
+
+
+class WindowsPath(PureWindowsPath):
+    """As much of a Windows path as permission checks need, on any system."""
+
+    def resolve(self) -> "WindowsPath":
+        return WindowsPath(ntpath.normpath(self))
+
+
+@pytest.mark.parametrize(
+    "command, arguments, allowed",
+    [
+        ("read_file", {"filename": "notes.txt"}, True),
+        ("read_file", {"filename": r"src\main.py"}, True),
+        ("write_file", {"filename": "src/main.py", "contents": ""}, True),
+        ("list_folder", {"folder": "."}, True),
+        ("list_folder", {"folder": "src"}, True),
+        ("read_file", {"filename": r"..\notes.txt"}, False),
+        ("read_file", {"filename": r"config\.env"}, False),
+        ("read_file", {"filename": r"D:\notes.txt"}, False),
+        ("list_folder", {"folder": ".."}, False),
+    ],
+)
+def test_default_settings_with_windows_paths(
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    arguments: dict[str, str],
+    allowed: bool,
+):
+    monkeypatch.setattr("forge.permissions.Path", WindowsPath)
+    workspace = cast(Path, WindowsPath(r"C:\Users\me\project"))
+    manager = CommandPermissionManager(
+        workspace, workspace, WorkspaceSettings(), AgentPermissions()
+    )
+
+    assert manager.check_command(command, arguments).allowed == allowed
+
+
+@pytest.mark.parametrize("pattern", [r"D:\data\notes.txt", r"D:\data\*", r"**\data\*"])
+def test_a_pattern_with_backslashes_matches_a_windows_path(
+    monkeypatch: pytest.MonkeyPatch, pattern: str
+):
+    """Earlier versions saved such patterns."""
+    monkeypatch.setattr("forge.permissions.Path", WindowsPath)
+    workspace = cast(Path, WindowsPath(r"C:\Users\me\project"))
+    allowed = PermissionsConfig(allow=[f"read_file({pattern})"])
+    manager = CommandPermissionManager(
+        workspace, workspace, WorkspaceSettings(permissions=allowed), AgentPermissions()
+    )
+
+    assert manager.check_command("read_file", {"filename": "D:/data/notes.txt"}).allowed
+
+
+class TestListFolderPatterns:
+    @pytest.mark.parametrize("pattern", ["private", "private/**"])
+    def test_a_deny_pattern_covers_the_folder_itself(
+        self, permission_manager: CommandPermissionManager, pattern: str
+    ):
+        permission_manager.workspace_settings.permissions.deny = [
+            f"list_folder({{workspace}}/{pattern})"
+        ]
+
+        denied = permission_manager.check_command("list_folder", {"folder": "private"})
+        other = permission_manager.check_command("list_folder", {"folder": "public"})
+
+        assert not denied.allowed
+        assert other.allowed
+
+
+class TestAlwaysAllow:
+    """Approving a command with "always" must save a pattern that matches it."""
+
+    @pytest.fixture
+    def prompts(self, permission_manager: CommandPermissionManager) -> list[str]:
+        """Allow nothing yet, and answer every question with "always"."""
+        prompts: list[str] = []
+
+        def approve(command: str, args_str: str, arguments: dict):
+            prompts.append(args_str)
+            return ApprovalScope.WORKSPACE, None
+
+        permission_manager.workspace_settings.permissions = PermissionsConfig()
+        permission_manager.prompt_fn = approve
+        return prompts
+
+    @pytest.mark.parametrize(
+        "command, arguments",
+        [
+            ("read_file", {"filename": "notes.txt"}),
+            ("read_file", {"filename": "src/main.py"}),
+            ("read_file", {"filename": "/etc/hosts"}),
+            ("write_file", {"filename": "notes.txt", "contents": ""}),
+            ("list_folder", {"folder": "."}),
+            ("list_folder", {"folder": "src"}),
+            ("list_folder", {"folder": "/etc"}),
+            ("execute_shell", {"command_line": "ls -la src/"}),
+            ("execute_python_code", {"code": "import os\nprint(os.sep, 1 / 2)"}),
+            ("web_search", {"query": "TCP/IP"}),
+            ("read_webpage", {"url": "https://example.com"}),
+            ("read_webpage", {"url": "https://example.com/docs/page?q=a/b"}),
+            ("finish", {"reason": "Wrote src/main.py.\nAll tests pass."}),
+        ],
+    )
+    def test_the_same_command_is_not_asked_about_again(
+        self,
+        permission_manager: CommandPermissionManager,
+        prompts: list[str],
+        command: str,
+        arguments: dict[str, str],
+    ):
+        assert permission_manager.check_command(command, arguments).allowed
+        assert permission_manager.check_command(command, arguments).allowed
+        assert len(prompts) == 1
+
+    @pytest.mark.parametrize("command", ["read_file", "write_file"])
+    def test_a_file_includes_the_files_next_to_it_only(
+        self,
+        permission_manager: CommandPermissionManager,
+        prompts: list[str],
+        tmp_path: Path,
+        command: str,
+    ):
+        workspace, outside = permission_manager.workspace, tmp_path.resolve()
+        for file in ("src/a.txt", "src/b.txt", "docs/a.txt", "../a.txt", "../b.txt"):
+            permission_manager.check_command(command, {"filename": file})
+
+        asked = (
+            workspace / "src/a.txt",
+            workspace / "docs/a.txt",
+            outside / "a.txt",
+            outside / "b.txt",
+        )
+        assert prompts == [file.as_posix() for file in asked]
+
+    def test_a_folder_includes_its_subfolders_only(
+        self, permission_manager: CommandPermissionManager, prompts: list[str]
+    ):
+        workspace = permission_manager.workspace
+        for folder in ("src", "src/app", "docs", "a*c", "a*c/d", "abc", "."):
+            permission_manager.check_command("list_folder", {"folder": folder})
+
+        asked = ("src", "docs", "a*c", "abc", ".")
+        assert prompts == [(workspace / folder).as_posix() for folder in asked]
+
+    def test_a_web_page_includes_the_pages_of_its_site_only(
+        self, permission_manager: CommandPermissionManager, prompts: list[str]
+    ):
+        site = "https://example.com"
+        others = [
+            "http://example.com/a",
+            "https://example.com.org/a",
+            "https://example.com@example.org/a",
+            "https://example.org/?from=https://example.com/a",
+        ]
+        for url in (f"{site}/a", f"{site}/b/c", site, *others):
+            permission_manager.check_command("read_webpage", {"url": url})
+
+        assert prompts == [f"{site}/a", *others]
+
+
+def test_allowed_commands_come_from_both_allow_lists(
+    permission_manager: CommandPermissionManager,
+) -> None:
+    permission_manager.agent_permissions.permissions.allow = [
+        "web_search(**)",
+        "read_file(/tmp/a.txt)",
+    ]
+
+    assert permission_manager.get_allowed_commands() == [
+        "finish",
+        "list_folder",
+        "read_file",
+        "web_search",
+        "write_file",
+    ]
 
 
 class TestCheckCommand:
@@ -794,14 +1055,12 @@ class TestWorkspaceSettings:
 
         # Create custom settings file
         settings_file = autogpt_dir / "autogpt.yaml"
-        settings_file.write_text(
-            """
+        settings_file.write_text("""
 permissions:
   allow:
     - custom_command(*)
   deny: []
-"""
-        )
+""")
 
         settings = WorkspaceSettings.load_or_create(workspace)
 
@@ -845,15 +1104,13 @@ class TestAgentPermissions:
 
         # Create custom permissions file
         perm_file = agent_dir / "permissions.yaml"
-        perm_file.write_text(
-            """
+        perm_file.write_text("""
 permissions:
   allow:
     - agent_specific(*)
   deny:
     - agent_denied(*)
-"""
-        )
+""")
 
         permissions = AgentPermissions.load_or_create(agent_dir)
 

@@ -99,8 +99,8 @@ def load_component_configs(self, json: str)  # Restore configs
 
 **Configuration (`BaseAgentConfiguration`):**
 ```python
-fast_llm: ModelName = "gpt-3.5-turbo-16k"
-smart_llm: ModelName = "gpt-4"
+fast_llm: ModelName = "gpt-6-luna"
+smart_llm: ModelName = "gpt-6.2-sol"
 big_brain: bool = True              # Use smart_llm
 cycle_budget: Optional[int] = 1     # Steps before approval needed
 send_token_limit: Optional[int]     # Prompt token budget
@@ -190,12 +190,10 @@ class MultiProvider:
 
 ```python
 # OpenAI
-OpenAIModelName.GPT3, GPT3_16k, GPT4, GPT4_32k, GPT4_TURBO, GPT4_O
+OpenAIModelName.GPT6_3_ASTRA, GPT6_2_SOL, GPT6_1_TERRA, GPT6_LUNA
 
 # Anthropic
-AnthropicModelName.CLAUDE3_OPUS, CLAUDE3_SONNET, CLAUDE3_HAIKU
-AnthropicModelName.CLAUDE3_5_SONNET, CLAUDE3_5_SONNET_v2, CLAUDE3_5_HAIKU
-AnthropicModelName.CLAUDE4_SONNET, CLAUDE4_OPUS, CLAUDE4_5_OPUS
+AnthropicModelName.CLAUDE_OPUS, CLAUDE_SONNET, CLAUDE_HAIKU  # the latest of each
 
 # Groq
 GroqModelName.LLAMA3_8B, LLAMA3_70B, MIXTRAL_8X7B
@@ -212,9 +210,18 @@ class AssistantFunctionCall(BaseModel):
     name: str
     arguments: dict[str, Any]
 
-class ChatModelResponse(BaseModel):
-    completion_text: str
-    function_calls: list[AssistantFunctionCall]
+class AssistantToolCall(BaseModel):
+    id: str
+    type: Literal["function"]
+    function: AssistantFunctionCall
+
+class AssistantChatMessage(ChatMessage):
+    content: str = ""
+    tool_calls: Optional[list[AssistantToolCall]] = None
+
+class ChatModelResponse(ModelResponse, Generic[_T]):
+    response: AssistantChatMessage  # the model's reply
+    parsed_result: _T  # what completion_parser returned
 ```
 
 ## File Storage (`file_storage/`)
@@ -357,10 +364,13 @@ class MyComponent(CommandProvider, ConfigurableComponent[MyConfig]):
 
 ```python
 from forge.agent.forge_agent import ForgeAgent
+from forge.llm.providers import MultiProvider
 
 class MyAgent(ForgeAgent):
-    def __init__(self, database, workspace):
+    def __init__(self, database, workspace, llm_provider: MultiProvider):
         super().__init__(database, workspace)
+        # ForgeAgent has no LLM provider of its own, so pass one in
+        self.llm_provider = llm_provider
         self.my_component = MyComponent()
 
     async def propose_action(self) -> ActionProposal:
@@ -382,10 +392,13 @@ class MyAgent(ForgeAgent):
         )
 
         # 5. Parse and return proposal
+        message = response.response
+        if not message.tool_calls:
+            raise ValueError("The model did not choose a command")
         return ActionProposal(
-            thoughts=response.completion_text,
-            use_tool=response.function_calls[0],
-            raw_message=AssistantChatMessage(content=response.completion_text),
+            thoughts=message.content,
+            use_tool=message.tool_calls[0].function,
+            raw_message=message,
         )
 ```
 

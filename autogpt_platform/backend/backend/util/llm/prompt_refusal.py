@@ -14,6 +14,9 @@ PROMPT_REFUSED_MESSAGE = (
 
 # OpenAI's error codes for a prompt its policy check rejected.
 _OPENAI_REFUSAL_CODES = frozenset({"invalid_prompt", "content_policy_violation"})
+# OpenRouter's names for a 403 of the model's or of a content filter's. Its third,
+# "permission_denied", is about the key.
+_OPENROUTER_REFUSAL_TYPES = frozenset({"refusal", "content_policy_violation"})
 
 
 class PromptRefusedError(ValueError):
@@ -44,4 +47,7 @@ def _is_openrouter_moderation(body: object) -> bool:
     if not isinstance(body, dict):
         return False
     metadata = body.get("metadata")
-    return isinstance(metadata, dict) and "flagged_input" in metadata
+    return isinstance(metadata, dict) and (
+        "flagged_input" in metadata
+        or metadata.get("error_type") in _OPENROUTER_REFUSAL_TYPES
+    )

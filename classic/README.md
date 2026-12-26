@@ -4,7 +4,7 @@ AutoGPT Classic was an experimental project to demonstrate autonomous GPT-4 oper
 
 ## Project Status
 
-**This project is unsupported, and dependencies will not be updated.** It was an experiment that has concluded its initial research phase. If you want to use AutoGPT, you should use the [AutoGPT Platform](/autogpt_platform).
+**This project is unsupported, and dependencies will not be updated.** It was an experiment that has concluded its initial research phase. If you want to use AutoGPT, you should use the [AutoGPT Platform](../autogpt_platform/).
 
 For those interested in autonomous AI agents, we recommend exploring more actively maintained alternatives or referring to this codebase for educational purposes only.
 
@@ -24,8 +24,7 @@ classic/
 ├── poetry.lock             # Single lock file
 ├── forge/                  # Core autonomous agent framework
 ├── original_autogpt/       # Original implementation
-├── direct_benchmark/       # Benchmark harness
-└── benchmark/              # Challenge definitions (data)
+└── direct_benchmark/       # Benchmark harness + challenge definitions
 ```
 
 ## Getting Started
@@ -66,8 +65,8 @@ Key environment variables:
 OPENAI_API_KEY=sk-...
 
 # Optional LLM settings
-SMART_LLM=gpt-4o                    # Model for complex reasoning
-FAST_LLM=gpt-4o-mini                # Model for simple tasks
+SMART_LLM=gpt-6.2-sol               # Model for complex reasoning
+FAST_LLM=gpt-6-luna                 # Model for simple tasks
 
 # Optional search providers
 TAVILY_API_KEY=tvly-...
@@ -145,14 +144,15 @@ AutoGPT uses a **layered permission system** with pattern matching:
 ### Permission Format
 
 ```yaml
-allow:
-  - read_file({workspace}/**)     # Read any file in workspace
-  - write_to_file({workspace}/**) # Write any file in workspace
-  - web_search(*)                 # All web searches
-
-deny:
-  - read_file(**.env)             # Block .env files
-  - execute_shell(sudo:*)         # Block sudo commands
+permissions:
+  allow:
+    - read_file({workspace}/**)   # Read any file in workspace
+    - write_file({workspace}/**)  # Write any file in workspace
+    - web_search(**)              # All web searches
+    - finish(*)                   # Stop when the task is done
+  deny:
+    - read_file(**.env)           # Block .env files
+    - execute_shell(sudo:**)      # Block sudo commands
 ```
 
 ### Check Order (First Match Wins)

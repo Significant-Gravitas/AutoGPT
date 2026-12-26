@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
+import openai
 import pytest
 from graphiti_core.nodes import EpisodeType
 from graphiti_core.search.search_utils import RELEVANT_SCHEMA_LIMIT
@@ -64,6 +66,7 @@ def _payload(**extra: object) -> dict:
         "source_description": "User message in session s1",
         "reference_time": _NOW,
         "group_id": "user_test",
+        "_actor_user_id": "test-user",
         **extra,
     }
 
@@ -79,7 +82,7 @@ async def _run_worker(
         patch.object(ingest, "get_graphiti_client", AsyncMock(return_value=client)),
         patch.object(ingest, "ensure_indices_once", AsyncMock()),
     ):
-        worker = ingest._ingestion_worker("test-user", "user_test", queue)
+        worker = ingest._ingestion_worker("user_test", queue)
         await asyncio.wait_for(worker, 10)
 
 
@@ -301,7 +304,7 @@ class TestWriteLock:
             patch.object(ingest, "get_graphiti_client", AsyncMock(return_value=client)),
             patch.object(ingest, "ensure_indices_once", AsyncMock()),
         ):
-            worker = ingest._ingestion_worker("test-user", "user_test", queue)
+            worker = ingest._ingestion_worker("user_test", queue)
             await asyncio.wait_for(worker, 10)
 
         written = [call.kwargs["name"] for call in client.add_episode.await_args_list]
@@ -325,6 +328,27 @@ class TestWriteLock:
 
         assert await completion.wait(0)
         assert (completion.written, completion.failed, completion.pending) == (0, 1, 0)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("code", [401, 402, 403])
+    async def test_a_memory_the_provider_refuses_is_dropped_and_reported(
+        self, lock_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch, code: int
+    ) -> None:
+        """Tried once and gone, which is why a save refuses these up front."""
+        refusal = openai.APIStatusError(
+            "refused",
+            response=httpx.Response(code, request=httpx.Request("POST", "http://x")),
+            body=None,
+        )
+        client = _graphiti_client()
+        client.add_episode.side_effect = refusal
+        reported: list[BaseException] = []
+        monkeypatch.setattr(ingest, "log_ingest_failure", reported.append)
+
+        await _run_worker(client, monkeypatch)
+
+        client.add_episode.assert_awaited_once()
+        assert reported == [refusal]
 
     @pytest.mark.asyncio
     async def test_without_redis_the_episode_is_written_anyway(

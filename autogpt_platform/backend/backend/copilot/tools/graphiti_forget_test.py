@@ -5,13 +5,13 @@ The retraction itself (Cypher, per-uuid failures) is pinned in
 layer either mocked or driven through a mock driver.
 """
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from graphiti_core.edges import EntityEdge
 
-from backend.copilot.graphiti import scope_lock
+from backend.copilot.graphiti import forget_marker, rollout, scope_lock
 from backend.copilot.graphiti.memory_model import (
     ForgetResult,
     MemoryForgetFailure,
@@ -30,6 +30,7 @@ from backend.copilot.tools.graphiti_forget import (
     _timestamp,
 )
 from backend.copilot.tools.models import (
+    ErrorResponse,
     MemoryForgetCandidatesResponse,
     MemoryForgetConfirmResponse,
 )
@@ -38,12 +39,33 @@ _MODULE = "backend.copilot.tools.graphiti_forget"
 
 
 @pytest.fixture(autouse=True)
-def lock_redis(mocker) -> FakeRedis:
-    """The real ``retract`` takes the graph's write lock; keep it in memory."""
-    redis = FakeRedis()
-    mocker.patch.object(
-        scope_lock, "get_redis_async", mocker.AsyncMock(return_value=redis)
+def _enable_shared_memory_rollout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rollout, "SHARED_MEMORY", True)
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+
+
+def _session() -> ChatSession:
+    return ChatSession(
+        session_id="s",
+        user_id="user-1",
+        title=None,
+        messages=[],
+        usage=[],
+        credentials={},
+        started_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
     )
+
+
+@pytest.fixture(autouse=True)
+def lock_redis(mocker) -> FakeRedis:
+    """The real ``retract`` takes the graph's write lock and notes the
+    forget; keep both in memory."""
+    redis = FakeRedis()
+    for module in (scope_lock, forget_marker):
+        mocker.patch.object(
+            module, "get_redis_async", mocker.AsyncMock(return_value=redis)
+        )
     return redis
 
 
@@ -86,6 +108,58 @@ class TestExpertMemoryScope:
             ["private-edge"],
             hard=False,
         )
+
+
+@pytest.fixture(autouse=True)
+def _memory_is_set_up():
+    """The keys memory needs are present unless a test says otherwise."""
+    with (
+        patch(
+            "backend.copilot.graphiti.health.embedder_setup_problem", return_value=None
+        ),
+        patch("backend.copilot.graphiti.health.llm_setup_problem", return_value=None),
+    ):
+        yield
+
+
+class TestForgetSearchWithoutAKey:
+    @pytest.mark.asyncio
+    async def test_a_missing_key_is_named_not_called_unavailable(self) -> None:
+        session = ChatSession.new("user-abc", dry_run=False)
+        with (
+            patch(
+                "backend.copilot.graphiti.health.embedder_setup_problem",
+                return_value="Memory is not set up: no key.",
+            ),
+            patch(
+                f"{_MODULE}.search_facts", AsyncMock(side_effect=RuntimeError("401"))
+            ),
+        ):
+            response = await MemoryForgetSearchTool()._execute(
+                "user-abc", session, query="atlas"
+            )
+
+        assert response.message == (
+            "Memory isn't set up. Ask whoever runs this instance to finish setup."
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_missing_extraction_key_is_not_blamed(self) -> None:
+        session = ChatSession.new("user-abc", dry_run=False)
+        with (
+            patch(
+                "backend.copilot.graphiti.health.llm_setup_problem",
+                return_value="Memory is not set up: no key.",
+            ),
+            patch(
+                f"{_MODULE}.search_facts", AsyncMock(side_effect=RuntimeError("down"))
+            ),
+        ):
+            response = await MemoryForgetSearchTool()._execute(
+                "user-abc", session, query="atlas"
+            )
+
+        assert response.message == "Memory is temporarily unavailable."
 
 
 class TestForgetSearchCandidates:
@@ -590,3 +664,52 @@ class TestBuildConfirmMessage:
         assert message.count("uuid-") == _MAX_FAILURE_DETAIL
         # Bounded regardless of batch size — cannot grow with the input.
         assert len(message) < _MAX_FAILURE_DETAIL * 300
+
+
+class TestForgetRefusesSharedTiers:
+    """Forget is personal-only in v1. Pointed at a shared tier it must
+    refuse EXPLICITLY (polite error) rather than silently searching the
+    personal graph and reporting a misleading no-op."""
+
+    @pytest.mark.asyncio
+    async def test_forget_search_org_tier_refused(self) -> None:
+        tool = MemoryForgetSearchTool()
+        result = await tool._execute(
+            user_id="user-1", session=_session(), query="the budget", tier="org"
+        )
+
+        assert isinstance(result, ErrorResponse)
+        assert "only available for your personal memory" in result.message
+
+    @pytest.mark.asyncio
+    async def test_forget_confirm_team_tier_refused(self) -> None:
+        tool = MemoryForgetConfirmTool()
+        retract = AsyncMock(return_value=ForgetResult())
+        with patch(f"{_MODULE}.retract", retract):
+            result = await tool._execute(
+                user_id="user-1",
+                session=_session(),
+                uuids=["edge-1"],
+                tier="team",
+            )
+
+        assert isinstance(result, ErrorResponse)
+        assert "only available for your personal memory" in result.message
+        retract.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_forget_search_personal_default_not_refused(self) -> None:
+        """Default (personal) must fall through to the normal search path,
+        not the shared-tier refusal."""
+        tool = MemoryForgetSearchTool()
+        search_facts = AsyncMock(return_value=[])
+        with patch(f"{_MODULE}.search_facts", search_facts):
+            result = await tool._execute(
+                user_id="user-1", session=_session(), query="the budget"
+            )
+
+        # Reached the real search path (no shared-tier refusal message).
+        search_facts.assert_awaited_once()
+        assert "only available for your personal memory" not in getattr(
+            result, "message", ""
+        )

@@ -110,6 +110,7 @@ export function ArtifactsTable({
               <FileRow
                 key={file.id}
                 file={file}
+                currentFolderId={folderParentId}
                 onOpen={onOpen}
                 index={index}
                 isSelected={selection.isSelected(file)}

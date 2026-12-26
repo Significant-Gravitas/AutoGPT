@@ -20,9 +20,8 @@ from backend.data.includes import (
     INTEGRATION_WEBHOOK_INCLUDE,
     MAX_INTEGRATION_WEBHOOKS_FETCH,
 )
-from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.data.tenancy import tenancy_for_new_row
 from backend.integrations.providers import ProviderName
-from backend.integrations.webhooks import get_webhook_manager
 from backend.integrations.webhooks.utils import loggable_event_type, webhook_ingress_url
 from backend.util.exceptions import NotFoundError
 from backend.util.json import SafeJson
@@ -120,6 +119,9 @@ class WebhookWithRelations(Webhook):
 
 
 async def create_webhook(webhook: Webhook) -> Webhook:
+    organization_id, team_id = await tenancy_for_new_row(
+        webhook.user_id, webhook.organization_id, webhook.team_id
+    )
     create_input = IntegrationWebhookCreateInput(
         id=webhook.id,
         userId=webhook.user_id,
@@ -131,11 +133,10 @@ async def create_webhook(webhook: Webhook) -> Webhook:
         config=SafeJson(webhook.config),
         secret=webhook.secret,
         providerWebhookId=webhook.provider_webhook_id,
+        organizationId=organization_id,
     )
-    if webhook.organization_id:
-        create_input["organizationId"] = webhook.organization_id
-    if webhook.team_id:
-        create_input["teamId"] = webhook.team_id
+    if team_id:
+        create_input["teamId"] = team_id
     created_webhook = await IntegrationWebhook.prisma().create(data=create_input)
     return Webhook.from_db(created_webhook)
 
@@ -168,19 +169,41 @@ async def get_webhook(
     return (WebhookWithRelations if include_relations else Webhook).from_db(webhook)
 
 
+@overload
 async def get_all_webhooks_by_creds(
     user_id: str,
     credentials_id: str,
     *,
     limit: int = MAX_INTEGRATION_WEBHOOKS_FETCH,
-) -> list[Webhook]:
+    include_relations: Literal[True],
+) -> list[WebhookWithRelations]: ...
+@overload
+async def get_all_webhooks_by_creds(
+    user_id: str,
+    credentials_id: str,
+    *,
+    limit: int = MAX_INTEGRATION_WEBHOOKS_FETCH,
+    include_relations: Literal[False] = False,
+) -> list[Webhook]: ...
+
+
+async def get_all_webhooks_by_creds(
+    user_id: str,
+    credentials_id: str,
+    *,
+    limit: int = MAX_INTEGRATION_WEBHOOKS_FETCH,
+    include_relations: bool = False,
+) -> list[Webhook] | list[WebhookWithRelations]:
     if not credentials_id:
         raise ValueError("credentials_id must not be empty")
     webhooks = await IntegrationWebhook.prisma().find_many(
         where={"userId": user_id, "credentialsId": credentials_id},
+        include=INTEGRATION_WEBHOOK_INCLUDE if include_relations else None,
         order={"createdAt": "desc"},
         take=limit,
     )
+    if include_relations:
+        return [WebhookWithRelations.from_db(webhook) for webhook in webhooks]
     return [Webhook.from_db(webhook) for webhook in webhooks]
 
 
@@ -299,14 +322,14 @@ async def find_webhook_by_graph_and_props(
 async def set_webhook_tenancy(
     webhook_id: str,
     *,
-    organization_id: str | None,
+    organization_id: str,
     team_id: str | None,
 ) -> Webhook:
     """Move a webhook to the tenant of the graph/preset it triggers.
 
     ⚠️ No `user_id` check: DO NOT USE without check in user-facing endpoints.
-    Both fields are always overwritten (resource-follows-parent), so passing
-    ``None`` clears the corresponding column.
+    Both fields are always overwritten (resource-follows-parent), so a
+    ``team_id`` of ``None`` puts the webhook at the org's home.
     """
     updated_webhook = await IntegrationWebhook.prisma().update(
         where={"id": webhook_id},
@@ -340,7 +363,13 @@ async def update_webhook(
     return Webhook.from_db(_updated_webhook)
 
 
-async def find_webhooks_by_graph_id(graph_id: str, user_id: str) -> list[Webhook]:
+async def find_webhooks_by_graph_id(
+    graph_id: str,
+    user_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    enforce_scope: bool = False,
+) -> list[Webhook]:
     """
     Find all webhooks that trigger nodes OR presets in a specific graph for a user.
 
@@ -360,12 +389,44 @@ async def find_webhooks_by_graph_id(graph_id: str, user_id: str) -> list[Webhook
             {"AgentPresets": {"some": {"agentGraphId": graph_id}}},
         ],
     }
+    if enforce_scope:
+        where_clause["organizationId"] = organization_id
+        where_clause["teamId"] = team_id
+        where_clause["OR"] = [
+            {
+                "AgentNodes": {
+                    "some": {
+                        "agentGraphId": graph_id,
+                        "AgentGraph": {
+                            "is": {
+                                "organizationId": organization_id,
+                                "teamId": team_id,
+                            }
+                        },
+                    }
+                }
+            },
+            {
+                "AgentPresets": {
+                    "some": {
+                        "agentGraphId": graph_id,
+                        "organizationId": organization_id,
+                        "teamId": team_id,
+                    }
+                }
+            },
+        ]
     webhooks = await IntegrationWebhook.prisma().find_many(where=where_clause)
     return [Webhook.from_db(webhook) for webhook in webhooks]
 
 
 async def unlink_webhook_from_graph(
-    webhook_id: str, graph_id: str, user_id: str
+    webhook_id: str,
+    graph_id: str,
+    user_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    enforce_scope: bool = False,
 ) -> None:
     """
     Unlink a webhook from all nodes and presets in a specific graph.
@@ -377,33 +438,61 @@ async def unlink_webhook_from_graph(
         graph_id: The ID of the graph to unlink from
         user_id: The ID of the user (for authorization)
     """
-    await unlink_webhook_triggers(webhook_id, user_id, graph_id=graph_id)
+    await unlink_webhook_triggers(
+        webhook_id,
+        user_id,
+        graph_id=graph_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        enforce_scope=enforce_scope,
+    )
 
     # Check if webhook needs cleanup (prune_webhook_if_dangling handles the trigger check)
     webhook = await get_webhook(webhook_id, include_relations=False)
-    webhook_manager = get_webhook_manager(webhook.provider)
-    creds_manager = IntegrationCredentialsManager()
-    credentials = (
-        await creds_manager.get(user_id, webhook.credentials_id, allow_sdk_default=True)
-        if webhook.credentials_id
-        else None
-    )
-    await webhook_manager.prune_webhook_if_dangling(user_id, webhook.id, credentials)
+    from backend.integrations.webhooks.utils import prune_webhook_with_credential_lease
+
+    await prune_webhook_with_credential_lease(user_id, webhook)
 
 
 async def unlink_webhook_triggers(
-    webhook_id: str, user_id: str, *, graph_id: str | None = None
+    webhook_id: str,
+    user_id: str,
+    *,
+    graph_id: str | None = None,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+    enforce_scope: bool = False,
 ) -> None:
-    """Detach the nodes and presets `webhook_id` triggers; only `graph_id`'s if given."""
+    """Detach the nodes and presets `webhook_id` triggers; only `graph_id`'s if given.
+
+    The webhook is *user_id*'s, or this raises. Its nodes need no owner check of
+    their own: a node starts a run only if its workflow is the webhook's owner's
+    (`_execute_webhook_node_trigger`), so detaching one stops nobody else's
+    trigger. Nothing attaches a node to a webhook any more, only presets.
+    """
     # Avoid circular imports
     from backend.api.features.library.db import set_preset_webhook
     from backend.data.graph import set_node_webhook
+
+    webhook_where: IntegrationWebhookWhereInput = {"id": webhook_id, "userId": user_id}
+    if enforce_scope:
+        webhook_where["organizationId"] = organization_id
+        webhook_where["teamId"] = team_id
+    if not await IntegrationWebhook.prisma().find_first(where=webhook_where):
+        raise NotFoundError(f"Webhook #{mask_credential(webhook_id)} not found")
 
     node_where: AgentNodeWhereInput = {"webhookId": webhook_id}
     preset_where: AgentPresetWhereInput = {"webhookId": webhook_id, "userId": user_id}
     if graph_id:
         node_where["agentGraphId"] = graph_id
         preset_where["agentGraphId"] = graph_id
+
+    if enforce_scope:
+        node_where["AgentGraph"] = {
+            "is": {"organizationId": organization_id, "teamId": team_id}
+        }
+        preset_where["organizationId"] = organization_id
+        preset_where["teamId"] = team_id
 
     for node in await AgentNode.prisma().find_many(where=node_where):
         await set_node_webhook(node.id, None)

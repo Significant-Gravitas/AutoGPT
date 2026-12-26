@@ -25,9 +25,9 @@ SQLAlchemy engine as the jobstore itself — mirroring how APScheduler manages
 ``apscheduler_jobs`` — rather than via Prisma, which the scheduler process
 never connects to.
 
-Writes are plain delete+insert inside one transaction (portable across
-Postgres and the SQLite used in unit tests); schedule mutations are rare
-enough that dialect-native upserts aren't worth the coupling.
+Replacements delete and insert rows within the same transaction. A replay
+repairs a missing row with an insert, preserving any row already indexed under
+the same ID. Both paths use SQL supported by Postgres and SQLite.
 """
 
 import logging
@@ -35,7 +35,17 @@ from collections.abc import Sequence
 from typing import Optional
 
 from pydantic import BaseModel
-from sqlalchemy import Column, MetaData, String, Table, delete, insert, or_, select
+from sqlalchemy import (
+    Column,
+    MetaData,
+    String,
+    Table,
+    delete,
+    func,
+    insert,
+    or_,
+    select,
+)
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 
@@ -62,6 +72,10 @@ class ScheduleIndexEntry(BaseModel):
     expert_id: Optional[str] = None
 
 
+def _entry_values(entry: ScheduleIndexEntry) -> dict[str, object]:
+    return {**entry.model_dump(), "organization_id": entry.organization_id or None}
+
+
 class ScheduleIndex:
     def __init__(self, engine: Engine, schema: str | None = None):
         self._engine = engine
@@ -86,13 +100,32 @@ class ScheduleIndex:
     def upsert(self, entry: ScheduleIndexEntry) -> None:
         self.upsert_many([entry])
 
+    def insert_if_missing(self, entry: ScheduleIndexEntry) -> None:
+        """Repair a missing row without replacing one from a later create."""
+        # Looked for first: most replays find it there, and an insert the
+        # primary key refuses is logged by Postgres as an error.
+        for attempt in (1, 2):
+            with self._engine.connect() as conn:
+                indexed = conn.scalar(
+                    select(self._table.c.job_id).where(
+                        self._table.c.job_id == entry.job_id
+                    )
+                )
+            if indexed is not None:
+                return
+            try:
+                with self._engine.begin() as conn:
+                    conn.execute(insert(self._table), _entry_values(entry))
+                return
+            except IntegrityError:
+                # Another create got in between; the next look finds its row.
+                if attempt == 2:
+                    raise
+
     def upsert_many(self, entries: Sequence[ScheduleIndexEntry]) -> None:
         if not entries:
             return
-        rows = [
-            {**e.model_dump(), "organization_id": e.organization_id or None}
-            for e in entries
-        ]
+        rows = [_entry_values(entry) for entry in entries]
         # delete-then-insert is not conflict-safe across replicas: under READ
         # COMMITTED a concurrent backfill's uncommitted rows are invisible to
         # the delete and then collide on the primary key. One retry after the
@@ -135,6 +168,27 @@ class ScheduleIndex:
     def all_job_ids(self) -> set[str]:
         with self._engine.connect() as conn:
             return {row[0] for row in conn.execute(select(self._table.c.job_id))}
+
+    def earliest_next_runs(
+        self, jobs: Table, *, user_id: str, graph_id: str | None = None
+    ) -> dict[str, float]:
+        """Each of *user_id*'s graphs' earliest next run, as the jobstore stores it
+        (a UNIX timestamp), over graph schedules that are not paused. *jobs* is
+        the jobstore's table; no stored job is loaded."""
+        query = (
+            select(self._table.c.graph_id, func.min(jobs.c.next_run_time))
+            .select_from(self._table.join(jobs, jobs.c.id == self._table.c.job_id))
+            .where(
+                self._table.c.user_id == user_id,
+                self._table.c.kind == "graph",
+                jobs.c.next_run_time.isnot(None),
+            )
+            .group_by(self._table.c.graph_id)
+        )
+        if graph_id is not None:
+            query = query.where(self._table.c.graph_id == graph_id)
+        with self._engine.connect() as conn:
+            return {row[0]: row[1] for row in conn.execute(query)}
 
     def candidate_job_ids(
         self,

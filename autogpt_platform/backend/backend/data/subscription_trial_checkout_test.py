@@ -68,13 +68,32 @@ def trial() -> TrialState:
 def test_card_required_and_cancel_if_card_disappears(trial):
     params = checkout.trial_checkout_params(trial, no_charge_copy=False)
     assert params["mode"] == "subscription"
-    assert params["payment_method_types"] == ["card"]
+    # Stripe refuses payment_method_types from 2026-09-30.
+    assert params["allowed_payment_method_types"] == ["card"]
+    assert "payment_method_types" not in params
     assert params["payment_method_collection"] == "always"
     assert params["subscription_data"]["trial_period_days"] == 7
     assert params["subscription_data"]["trial_settings"] == {
         "end_behavior": {"missing_payment_method": "cancel"}
     }
     assert params["allow_promotion_codes"] is False
+
+
+def test_checkout_refuses_prepaid_cards_and_marks_the_trial(trial):
+    trial.checkout_metadata.update(trial_refuses_prepaid="false")
+    params = checkout.trial_checkout_params(trial, no_charge_copy=False)
+    assert params["payment_method_options"] == {
+        "card": {"restrictions": {"funding_types_blocked": ["prepaid"]}}
+    }
+    # The mark reaches the subscription, where a card swapped in later is checked.
+    assert params["subscription_data"]["metadata"]["trial_refuses_prepaid"] == "true"
+
+
+def test_a_trial_bills_in_classic_mode(trial):
+    """Ending the trial early with proration_behavior="none" bills its first
+    period only in classic mode, which Stripe uses only when asked."""
+    params = checkout.trial_checkout_params(trial, no_charge_copy=False)
+    assert params["subscription_data"]["billing_mode"] == {"type": "classic"}
 
 
 def test_checkout_says_no_charge_today_for_the_offers_length(trial):

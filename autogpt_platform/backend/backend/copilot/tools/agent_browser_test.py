@@ -84,7 +84,13 @@ def _reset_and_mock_state(monkeypatch):
 
 
 def make_session(session_id: str = "test-session-123") -> ChatSession:
-    return MagicMock(spec=ChatSession, session_id=session_id)
+    return MagicMock(
+        spec=ChatSession,
+        session_id=session_id,
+        external_caller=False,
+        organization_id=None,
+        expert_id=None,
+    )
 
 
 def _run_result(rc: int = 0, stdout: str = "", stderr: str = "") -> tuple:
@@ -884,7 +890,7 @@ def chat_workspace(monkeypatch) -> dict[str, WorkspaceFile]:
     db = MagicMock()
     db.get_workspace_total_size = AsyncMock(return_value=0)
     db.get_workspace_file_by_path = AsyncMock(
-        side_effect=lambda _workspace_id, path: files.get(path)
+        side_effect=lambda _workspace_id, path, **_scope: files.get(path)
     )
     db.create_workspace_file = AsyncMock(side_effect=create_workspace_file)
 
@@ -894,8 +900,8 @@ def chat_workspace(monkeypatch) -> dict[str, WorkspaceFile]:
     monkeypatch.setattr(
         "backend.copilot.tools.workspace_files.get_workspace_manager",
         AsyncMock(
-            side_effect=lambda user_id, session_id: WorkspaceManager(
-                user_id, "ws-1", session_id
+            side_effect=lambda user_id, session_id, access="execute": (
+                WorkspaceManager(user_id, "ws-1", session_id, access=access)
             )
         ),
     )
@@ -908,10 +914,6 @@ def chat_workspace(monkeypatch) -> dict[str, WorkspaceFile]:
     monkeypatch.setattr(
         "backend.util.workspace.get_workspace_storage_limit_bytes",
         AsyncMock(return_value=250 * 1024 * 1024),
-    )
-    monkeypatch.setattr(
-        "backend.api.features.workspace.embeddings.schedule_workspace_file_embedding",
-        MagicMock(),
     )
     return files
 
@@ -1343,7 +1345,14 @@ class TestSaveBrowserState:
 
 class TestRestoreBrowserState:
     @pytest.mark.asyncio
-    async def test_restores_url_cookies_and_storage(self):
+    async def test_restores_url_cookies_and_storage(self, monkeypatch):
+        from backend.util import request as network
+
+        async def resolve_example(hostname):
+            assert hostname == "example.com"
+            return ["93.184.216.34"]
+
+        monkeypatch.setattr(network, "_resolve_host", resolve_example)
         session = make_session("restore-sess")
         state = {
             "url": "https://example.com/page",

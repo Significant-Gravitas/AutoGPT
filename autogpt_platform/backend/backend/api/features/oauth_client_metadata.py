@@ -22,6 +22,7 @@ from prisma.enums import APIKeyPermission
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
+from backend.api.features.local_executor.oauth_app import is_local_pc_app
 from backend.api.features.oauth_client_metadata_cache import (
     mark_fresh,
     recent_refusal,
@@ -33,6 +34,7 @@ from backend.api.features.oauth_client_policy import (
     redirect_host_blocked,
     redirect_problem,
     unbacked_claim,
+    verified_callback_client,
 )
 from backend.api.features.oauth_registration import (
     MAX_CLIENT_NAME_LENGTH,
@@ -92,7 +94,12 @@ class ClientMetadataDocument(BaseModel):
     )
     grant_types: list[NameText] = Field(default=["authorization_code"], max_length=10)
     response_types: list[NameText] = Field(default=["code"], max_length=10)
+    # The method the client prefers, and every method it can use (MCP
+    # SEP-3149). It picks one this server advertises.
     token_endpoint_auth_method: NameText = "none"
+    token_endpoint_auth_methods_supported: list[NameText] = Field(
+        default=[], max_length=10
+    )
 
 
 def metadata_documents_enabled() -> bool:
@@ -149,10 +156,66 @@ def is_verified_client_host(host: str) -> bool:
     return on_domain(host, tuple(h.strip().lower() for h in verified if h.strip()))
 
 
-def open_client_refusal(app: OAuthApplicationInfo) -> Optional[str]:
-    """Why the server won't sign in this app, or None. An app with no owner
-    stops with the setting that admits its kind."""
+def is_verified_client_id(client_id: str) -> bool:
+    """Whether a metadata document's URL is a verified client's: listed
+    exactly, or on a host that is. Plain equality is enough because startup
+    refuses any entry not written as a client sends it."""
+    return client_id in settings.config.oauth_verified_client_ids or (
+        is_verified_client_host(_host_of(client_id) or "")
+    )
+
+
+class ShownIdentity(BaseModel):
+    """How the consent page names an app."""
+
+    name: str
+    host: Optional[str]
+    verified: bool
+
+
+def shown_identity(
+    app: OAuthApplicationInfo, redirect_uri: Optional[str]
+) -> ShownIdentity:
+    """A metadata-document client by its document's host. One that registered
+    itself with only a verified client's callbacks by that client's own name,
+    never the registrant's, and the host of the callback the sign-in uses: its
+    codes reach nobody else. Read from the settings each time, so a client
+    taken off the list stops being vouched for at once."""
+    if host := client_host(app):
+        return ShownIdentity(
+            name=app.name, host=host, verified=is_verified_client_id(app.client_id)
+        )
+    if is_self_registered(app) and (
+        verified_client := verified_callback_client(app.redirect_uris)
+    ):
+        callback = (
+            redirect_uri if redirect_uri in app.redirect_uris else app.redirect_uris[0]
+        )
+        return ShownIdentity(
+            name=verified_client, host=_host_of(callback), verified=True
+        )
+    return ShownIdentity(name=app.name, host=None, verified=False)
+
+
+def is_self_registered(app: OAuthApplicationInfo) -> bool:
+    """Whether the app registered itself or is described by a metadata
+    document, so nobody reviewed it: an app with no owner, except this
+    deployment's own Local PC app, which an install registers before any
+    account exists. That app is known by its stored client ID being the one the
+    settings name. No registrant chooses that ID: a registration is given a
+    generated one, and an ID that is a document's URL stays the document's,
+    whatever the settings say."""
     if app.owner_id is not None:
+        return False
+    return is_metadata_document_client_id(app.client_id) or not is_local_pc_app(
+        app.client_id
+    )
+
+
+def open_client_refusal(app: OAuthApplicationInfo) -> Optional[str]:
+    """Why the server won't sign in this app, or None. An app that registered
+    or described itself stops with the setting that admits its kind."""
+    if not is_self_registered(app):
         return None
     if is_metadata_document_client_id(app.client_id):
         if metadata_documents_enabled():
@@ -201,7 +264,8 @@ async def find_metadata_document_client(
         client_id=client_id,
         name=_name(document, client_id),
         redirect_uris=document.redirect_uris,
-        grant_types=document.grant_types,
+        # Only grant types the token endpoint supports are stored.
+        grant_types=[g for g in SUPPORTED_GRANT_TYPES if g in document.grant_types],
         scopes=[APIKeyPermission(s) for s in mcp_scopes()],
     )
     await mark_fresh(client_id, max_age)
@@ -227,14 +291,14 @@ async def _fetch_usable(client_id: str) -> tuple[ClientMetadataDocument, int]:
 
 async def _count_new_client(user_id: str, client_id: str) -> None:
     """Count a client ID no row has yet, against the user and against everyone.
-    One on a verified host counts only against the user: only that host can
-    publish a document there, so the shared limit isn't needed to bound the rows
-    its clients leave, and accounts working together can't use it up to keep
-    Claude or ChatGPT out. As with registration, one that can't be counted is
+    A verified one counts only against the user: only its publisher can put a
+    document there, so the shared limit isn't needed to bound the rows its
+    clients leave, and accounts working together can't use it up to keep a
+    verified client out. As with registration, one that can't be counted is
     refused; past a limit, the limiter answers 429."""
-    on_verified_host = is_verified_client_host(_host_of(client_id) or "")
+    verified = is_verified_client_id(client_id)
     if await _per_user_limiter.check(user_id) is None or (
-        not on_verified_host and await _overall_limiter.check("all") is None
+        not verified and await _overall_limiter.check("all") is None
     ):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -309,14 +373,19 @@ def _document_problem(
     """Why the document can't be used, or None."""
     if document.client_id != client_id:
         return "its client_id isn't the URL it was fetched from"
-    if document.token_endpoint_auth_method != "none":
+    # A client here has no secret, so it can sign in only with none: as its
+    # preferred method, or as one it lists when it prefers a method this
+    # server doesn't advertise.
+    if "none" not in (
+        document.token_endpoint_auth_method,
+        *document.token_endpoint_auth_methods_supported,
+    ):
         return (
-            "only public clients can use one: token_endpoint_auth_method must be none"
+            "only public clients can use one: none must be its "
+            "token_endpoint_auth_method or in token_endpoint_auth_methods_supported"
         )
-    if "authorization_code" not in document.grant_types or not set(
-        document.grant_types
-    ) <= set(SUPPORTED_GRANT_TYPES):
-        return "grant_types must include authorization_code and may add refresh_token"
+    if "authorization_code" not in document.grant_types:
+        return "grant_types must include authorization_code"
     if document.response_types != ["code"]:
         return 'response_types must be ["code"]'
     for uri in document.redirect_uris:
@@ -341,8 +410,8 @@ def _shown_name(document: ClientMetadataDocument) -> Optional[str]:
     return name if 0 < len(name) <= MAX_CLIENT_NAME_LENGTH else None
 
 
-def _host_of(client_id: str) -> Optional[str]:
-    return (urlsplit(client_id).hostname or "").lower() or None
+def _host_of(url: str) -> Optional[str]:
+    return (urlsplit(url).hostname or "").lower() or None
 
 
 def _cache_seconds(cache_control: str) -> int:

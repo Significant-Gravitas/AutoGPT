@@ -771,6 +771,9 @@ async def run_interaction_loop(
 
             # Start new task in same workspace, keeping prior context
             agent.state.task = next_task
+            # A plan for the previous task would be misleading. one_shot has no plan.
+            if reset_strategy := getattr(agent.prompt_strategy, "reset", None):
+                reset_strategy()
 
             # Reset cycle budget for new task
             cycles_remaining = _get_cycle_budget(
@@ -936,4 +939,4 @@ def print_assistant_thoughts(
 
 
 def remove_ansi_escape(s: str) -> str:
-    return s.replace("\x1B", "")
+    return s.replace("\x1b", "")
