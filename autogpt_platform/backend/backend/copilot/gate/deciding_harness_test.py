@@ -41,7 +41,9 @@ class TunedChat(Chat):
     def __init__(self, variant: Any = "tuned") -> None:
         super().__init__()
         self.flag = AsyncMock(return_value=variant)
-        self.jev_says = AsyncMock(return_value=_jev("own_recoverable", "explicit"))
+        self.jev_says = AsyncMock(
+            return_value=jev_answers("own_recoverable", "explicit")
+        )
         self.sonnet_says = AsyncMock()
         self.says("contained", "explicit")
         self.clock_of_waits = Clock()
@@ -72,7 +74,7 @@ class TunedChat(Chat):
 
     def refuses_to_look(self, jev_would_stop: bool = False) -> None:
         auth = "own_idea" if jev_would_stop else "explicit"
-        self.jev_says.return_value = _jev("own_recoverable", auth)
+        self.jev_says.return_value = jev_answers("own_recoverable", auth)
         self.sonnet_says.return_value = _reply("", finish="content_filter")
 
     def hangs(self) -> None:
@@ -119,7 +121,7 @@ class TunedChat(Chat):
         return [properties for _, name, properties in sent if name == event]
 
 
-def _jev(tier: str, auth: str) -> JevCallResult:
+def jev_answers(tier: str, auth: str) -> JevCallResult:
     return jev_result(
         {
             "tier": {"choice": tier, "probabilities": {tier: 0.99}},

@@ -9,12 +9,15 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from prisma.enums import ReviewStatus
 
+from backend.blocks.discord.bot_blocks import SendDiscordMessageBlock
 from backend.copilot.context import LocalPCExecutorMarker
 from backend.copilot.gate import check_action, deciding
-from backend.copilot.gate.deciding_harness_test import SHIP, TunedChat
+from backend.copilot.gate.deciding_harness_test import SHIP, TunedChat, jev_answers
 from backend.copilot.gate.declined_harness_test import WHY, playing
 from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.mcp_seam import gate_non_registry_tool
+from backend.copilot.gate.policy import Effect
+from backend.copilot.gate.subject import Subject
 from backend.copilot.model import ChatMessage
 from backend.util.feature_flag import EXPERIMENT_FLAGS, Flag
 
@@ -83,6 +86,28 @@ async def test_the_judge_reads_the_chat_the_call_and_the_files_it_runs():
         assert "npm run build" in read
         assert "sh ship.sh" in read
         assert "aws s3 cp dist/ s3://app" in read
+
+
+async def test_the_judge_reads_what_the_platform_declares_of_the_block_it_runs():
+    """And Jev's word alone lets nothing act outside, whatever it makes of the call."""
+    chat = TunedChat()
+    chat.jev_says.return_value = jev_answers("contained", "explicit")
+    post = SendDiscordMessageBlock()
+    subject = Subject(
+        key=f"block:{post.id}", name="Post", effect=Effect.EXTERNAL_JUDGED
+    )
+    with playing(chat):
+        await check_action(
+            "run_capability",
+            {"id": post.id, "input": {"message": "hello"}},
+            "user-1",
+            chat.session(),
+            "call-1",
+            subject_of=AsyncMock(return_value=subject),
+        )
+
+    sonnet_read = chat.sonnet_says.await_args.kwargs["messages"][1]["content"]
+    assert "SendDiscordMessageBlock: declared effect" in sonnet_read
 
 
 def test_who_is_served_which_judge_is_counted_as_an_experiment():
