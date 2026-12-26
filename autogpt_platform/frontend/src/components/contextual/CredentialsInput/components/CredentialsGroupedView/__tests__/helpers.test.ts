@@ -79,6 +79,32 @@ describe("saved keys and shared overrides", () => {
     ).toBe("per-step");
   });
 
+  it("leaves an optional step's own key to it, and checks that key", () => {
+    // The run sends no shared key, so each step runs on its own.
+    expect(
+      getBoundStepChoice(
+        field,
+        [
+          { required: true, credential: shared },
+          { required: false, credential: shared },
+          { required: false },
+        ],
+        providers,
+      ),
+    ).toBe("per-step");
+    // A deleted key on the optional step would fail the run.
+    expect(
+      getBoundStepChoice(
+        field,
+        [
+          { required: true, credential: shared },
+          { required: false, credential: { ...shared, id: "deleted" } },
+        ],
+        providers,
+      ),
+    ).toBe("incomplete");
+  });
+
   it("rejects a platform key on the refusing step even when another step accepts it", () => {
     const platform = {
       id: "system",

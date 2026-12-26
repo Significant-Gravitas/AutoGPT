@@ -140,12 +140,16 @@ export function getTemplateCredentials({
   const credentials: Record<string, CredentialsMetaInput> = {};
   const unfilled: Record<string, undefined> = {};
   const clearedFields = new Set<string>();
+  // A provider picked without a key yet: that choice would otherwise be
+  // dropped from the run, even on an optional field.
+  const pendingProviderFields = new Set<string>();
   for (const [key, value] of Object.entries(draft)) {
     if (value && "id" in value) {
       credentials[key] = value;
     } else {
       unfilled[key] = undefined;
       if (value === undefined) clearedFields.add(key);
+      else pendingProviderFields.add(key);
     }
   }
 
@@ -185,6 +189,7 @@ export function getTemplateCredentials({
   const displayedCredentials = { ...runCredentials, ...unfilled };
   const canStart =
     !needsCredentialSave &&
+    pendingProviderFields.size === 0 &&
     !required.some((key) => Object.hasOwn(unfilled, key)) &&
     requiredChoices.every((key) => {
       if (usesStepKeys.has(key)) return true;

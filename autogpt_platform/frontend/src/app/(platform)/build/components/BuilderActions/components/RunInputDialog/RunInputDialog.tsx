@@ -54,7 +54,14 @@ export const RunInputDialog = ({
     handleCredentialFieldChange,
     handleAutoSelectCredential,
     isExecutingGraph,
-  } = useRunInputDialog({ isOpen, setIsOpen, graphID, graphVersion, purpose });
+  } = useRunInputDialog({
+    isOpen,
+    setIsOpen,
+    graphID,
+    graphVersion,
+    purpose,
+    providerChoices: providerState[0],
+  });
 
   // Tutorial integration - track input values for the tutorial
   const setTutorialInputValues = useTutorialStore(

@@ -219,7 +219,9 @@ export function getBoundStepChoice(
   if (!required.length) return "incomplete";
   if (!bindings.some((input) => input.credential)) return undefined;
   const keys = new Map<string, CredentialsMetaResponse>();
-  for (const input of required) {
+  for (const input of bindings) {
+    // An optional step may have no key, but the run checks one it has.
+    if (!input.required && !input.credential) continue;
     const saved =
       input.credential && findSavedCredential(input.credential, providers);
     if (!saved || !isUnderField(saved, field)) return "incomplete";
@@ -235,7 +237,7 @@ export function getBoundStepChoice(
       })
     )
       return "incomplete";
-    keys.set(saved.id, saved);
+    if (input.required) keys.set(saved.id, saved);
   }
   // A field-wide override would also fill optional inputs.
   if (keys.size > 1 || required.length < bindings.length) return "per-step";

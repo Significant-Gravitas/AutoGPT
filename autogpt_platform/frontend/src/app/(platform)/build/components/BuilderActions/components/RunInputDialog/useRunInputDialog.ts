@@ -14,6 +14,7 @@ import { useReactFlow } from "@xyflow/react";
 import type { CredentialField } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/helpers";
 import { useBuilderTenantScope } from "@/app/(platform)/build/hooks/useBuilderTenantScope";
 import { getTenantRequestInit } from "@/components/contextual/TeamPicker/helpers";
+import type { ProviderChoices } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/CredentialsGroupedView";
 import { useRunCredentials } from "./useRunCredentials";
 
 export const useRunInputDialog = ({
@@ -22,12 +23,15 @@ export const useRunInputDialog = ({
   graphID,
   graphVersion,
   purpose = "run",
+  providerChoices,
 }: {
   isOpen?: boolean;
   setIsOpen: (isOpen: boolean) => void;
   graphID?: string;
   graphVersion?: number | null;
   purpose?: "run" | "schedule";
+  /** Providers picked in the run form, which clears the field's key. */
+  providerChoices?: ProviderChoices;
 }) => {
   const tenantScope = useBuilderTenantScope();
   const credentialsSchema = useGraphStore(
@@ -159,9 +163,17 @@ export const useRunInputDialog = ({
   }, [credentialsSchema]);
 
   const canRun = credentialFields.every(([key, field]) => {
-    if (!requiredCredentials.has(key) || stepKeyStates.get(key) === "per-step")
-      return true;
     const selected = credentialValues[key];
+    if (!requiredCredentials.has(key)) {
+      // A provider picked on an optional field with no key of it yet would
+      // run without the field. Untouched fields and a picked None still run.
+      const choice = providerChoices?.[key];
+      return (
+        !choice?.autoSelect ||
+        (!!selected?.id && selected.provider === choice.name)
+      );
+    }
+    if (stepKeyStates.get(key) === "per-step") return true;
     return (
       !!selected?.id &&
       (!field.credentials_provider?.length ||

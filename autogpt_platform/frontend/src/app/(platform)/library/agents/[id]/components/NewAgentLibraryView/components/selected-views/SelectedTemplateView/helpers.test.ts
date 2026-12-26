@@ -140,6 +140,25 @@ test("an optional stored key must be saved as removed before starting without it
   expect(after.canStart).toBe(true);
 });
 
+test("an optional field's provider choice needs a key before starting", () => {
+  const optional = { ...schema, required: [] };
+  const start = (draft: Parameters<typeof getTemplateFields>[1]) =>
+    getTemplateCredentials({
+      draft,
+      stored: {},
+      nodeCredentials: [],
+      providers,
+      ...getTemplateFields(optional, draft),
+    });
+  // Untouched and deliberately emptied optional fields still start.
+  expect(start({}).canStart).toBe(true);
+  expect(start({ llm: undefined }).canStart).toBe(true);
+  const pending = start({ llm: { provider: "anthropic" } });
+  expect(pending.needsCredentialSave).toBe(false);
+  expect(pending.canStart).toBe(false);
+  expect(start({ llm: key }).canStart).toBe(true);
+});
+
 test("a retyped stored number is not an edit, so a reload keeps the refreshed value", () => {
   const schema = {
     properties: {
