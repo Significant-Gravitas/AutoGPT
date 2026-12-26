@@ -429,6 +429,7 @@ def _mock_stream_internals(
         is_multiplayer=False,
     )
     mock_session.metadata.team_expert = False
+    mock_session.is_on_someone_elses_computer.return_value = False
     mock_session.metadata.llm_auth_provider = llm_auth_provider
     mock_session.metadata.llm_credential_id = (
         "cred-codex" if llm_auth_provider == "codex" else None
@@ -7321,6 +7322,7 @@ def _session_like(expert_id: str | None):
         box_teams_expert_id=None,
         metadata=ChatSessionMetadata(),
         archived_at=None,
+        is_on_someone_elses_computer=MagicMock(return_value=False),
     )
 
 
@@ -7473,12 +7475,11 @@ def test_start_session_desktop_without_e2b_is_503(
 
 
 def test_start_session_desktop_is_refused_for_a_local_pc_chat(
-    mocker: pytest_mock.MockerFixture, test_user_id: str
+    mocker: pytest_mock.MockerFixture,
 ) -> None:
     """A Local PC chat's commands run on the user's computer, so the panel must
     not start a cloud box and show it as that chat's machine."""
     session = _session_like(None)
-    session.user_id = test_user_id
     session.metadata.execution_target = chat_routes.LocalExecutionTargetMetadata(
         machine_id="machine-1",
         directory_ref="directory-1",
