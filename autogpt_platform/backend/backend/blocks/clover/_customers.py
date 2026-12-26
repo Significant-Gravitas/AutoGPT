@@ -4,7 +4,7 @@ https://docs.clover.com/dev/reference/customersgetcustomers
 """
 
 import re
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 
 from pydantic import BaseModel, Field
 
@@ -74,17 +74,19 @@ class CloverCustomer(BaseModel):
         wanted = email.strip().casefold()
         return any(saved.strip().casefold() == wanted for saved in self.emails)
 
-    def has_phone(self, phone: str) -> bool:
-        return any(same_number(phone, saved) for saved in self.phones)
+    def has_phone(self, phone: str, country_codes: Collection[str]) -> bool:
+        return any(same_number(phone, saved, country_codes) for saved in self.phones)
 
-    def matches(self, name: str, email: str, phone: str) -> bool:
+    def matches(
+        self, name: str, email: str, phone: str, country_codes: Collection[str]
+    ) -> bool:
         """Whether each part given is somewhere in the record."""
         names = f"{self.first_name} {self.last_name} {self.company_name}".casefold()
         return (
             all(word in names for word in name.casefold().split())
             and _within(email.strip().casefold(), [e.casefold() for e in self.emails])
             and (
-                self.has_phone(phone)
+                self.has_phone(phone, country_codes)
                 or _within(digits(phone), map(digits, self.phones))
             )
         )
@@ -116,7 +118,7 @@ async def find_same(
     def note(customers: list[CloverCustomer]) -> None:
         for customer in customers:
             if (email and customer.has_email(email)) or (
-                phone and customer.has_phone(phone)
+                phone and customer.has_phone(phone, api.country_codes)
             ):
                 same[customer.id] = customer
 
@@ -137,16 +139,21 @@ async def find_same(
             for value in values:
                 filters = [("filter", f"{field}={value}")]
                 note(await list_customers(api, 0, BATCH_SIZE, filters))
-    return _the_one(list(same.values()), email, phone), checked_all
+    return _the_one(list(same.values()), email, phone, api.country_codes), checked_all
 
 
 def _the_one(
-    same: list[CloverCustomer], email: str, phone: str
+    same: list[CloverCustomer],
+    email: str,
+    phone: str,
+    country_codes: Collection[str],
 ) -> CloverCustomer | None:
     # People in one household or office can share a phone or email, so the
     # customer with both is the one meant.
     if email and phone:
-        both = [c for c in same if c.has_email(email) and c.has_phone(phone)]
+        both = [
+            c for c in same if c.has_email(email) and c.has_phone(phone, country_codes)
+        ]
         same = both or same
     if len(same) > 1:
         raise CloverError(
@@ -157,16 +164,21 @@ def _the_one(
     return same[0] if same else None
 
 
-def same_number(phone: str, other: str) -> bool:
+def same_number(phone: str, other: str, country_codes: Collection[str]) -> bool:
     """Whether two numbers match when only one may have its country code or
-    leading zero: "+44 20 7946 0958" is "020 7946 0958"."""
+    leading zero: "+44 20 7946 0958" is "020 7946 0958". A number without its
+    code is taken to be from one of `country_codes`."""
     given, stored = digits(phone).lstrip("0"), digits(other).lstrip("0")
     if given == stored:
         return bool(given)
-    if _has_country_code(phone) and _has_country_code(other):
+    (national, short), (full, _) = sorted(
+        ((given, phone), (stored, other)), key=lambda number: len(number[0])
+    )
+    if len(national) < _NATIONAL_DIGITS or _has_country_code(short):
         return False
-    shorter, longer = sorted((given, stored), key=len)
-    return len(shorter) >= _NATIONAL_DIGITS and longer.endswith(shorter)
+    # "+44 (0)20 7946 0958" keeps the leading zero after the code.
+    code = full.removesuffix(national).rstrip("0")
+    return full.endswith(national) and code in country_codes
 
 
 def digits(phone: str) -> str:
@@ -181,7 +193,11 @@ _LABELS = {
 
 
 def differences(
-    names: dict[str, str], email: str, phone: str, customer: CloverCustomer
+    names: dict[str, str],
+    email: str,
+    phone: str,
+    customer: CloverCustomer,
+    country_codes: Collection[str],
 ) -> list[str]:
     """What was given that the record does not have."""
     saved = customer.model_dump()
@@ -192,7 +208,7 @@ def differences(
     ]
     if email and not customer.has_email(email):
         missing.append("email")
-    if phone and not customer.has_phone(phone):
+    if phone and not customer.has_phone(phone, country_codes):
         missing.append("phone")
     return missing
 

@@ -23,6 +23,14 @@ API_HOSTS = {
     EUROPE: "api.eu.clover.com",
     LATIN_AMERICA: "api.la.clover.com",
 }
+# https://docs.clover.com/dev/docs/multiple-markets
+# Mobile numbers in Argentina and Mexico can have one more digit after the code.
+_COUNTRY_CODES = {
+    SANDBOX: ("1",),
+    NORTH_AMERICA: ("1",),
+    EUROPE: ("44", "353", "43", "49", "31"),
+    LATIN_AMERICA: ("54", "549", "55", "52", "521"),
+}
 _ENTER_ADDRESS = (
     "Leave the Clover address empty for a business in the US or Canada. For "
     "Europe enter www.eu.clover.com, and for Latin America www.la.clover.com."
@@ -63,6 +71,11 @@ def connected_server(credentials: OAuth2Credentials) -> str | None:
     if server not in API_HOSTS or (server == SANDBOX) != uses_sandbox():
         return None
     return server
+
+
+def country_codes(credentials: OAuth2Credentials) -> tuple[str, ...]:
+    """The calling codes of the countries on the connection's server."""
+    return _COUNTRY_CODES.get(stored_server(credentials.metadata) or "", ())
 
 
 def _spellings(server: str) -> set[str]:

@@ -40,6 +40,7 @@ from ._paging import (
     paging_outputs,
     scan,
 )
+from ._regions import country_codes
 
 TEST_CUSTOMER = CloverCustomer(
     id="KZ4R8JD2M9A1E",
@@ -117,7 +118,9 @@ class CloverFindCustomersBlock(Block):
             return await list_customers(api, offset, limit)
 
         def matches(customer: CloverCustomer) -> bool:
-            return customer.matches(data.name, data.email, data.phone)
+            return customer.matches(
+                data.name, data.email, data.phone, api.country_codes
+            )
 
         searching = any(part.strip() for part in (data.name, data.email, data.phone))
         return await scan(
@@ -278,6 +281,7 @@ class CloverCreateCustomerBlock(Block):
             input_data.email.strip(),
             input_data.phone.strip(),
             result.customer,
+            country_codes(credentials),
         ):
             yield "not_saved", not_saved
         yield "may_be_duplicate", not result.checked_all

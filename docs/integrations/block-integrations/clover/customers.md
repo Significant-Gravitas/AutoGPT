@@ -17,7 +17,7 @@ Add a customer to Clover. It first looks for one with the same email or phone, a
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Needs an email or phone number. It first compares both with the customers the business has, ignoring how a phone number is written, and returns the one that matches with `created` false and their record unchanged. If several match, it stops and says so instead of picking one.
+Needs an email or phone number. It first compares both with the customers the business has, ignoring how a phone number is written, and returns the one that matches with `created` false and their record unchanged. A phone number without a country code is taken to be from a country in the business's Clover region, such as the US or Canada. If several match, it stops and says so instead of picking one.
 
 Above 10,000 customers it can't compare them all, so it falls back to Clover's own search and sets `may_be_duplicate`, for a match it found as well. `not_saved` lists any detail given that isn't on the record. The customer is added once: if Clover's reply is lost, the error says to check Clover before trying again.
 <!-- END MANUAL -->

@@ -6,12 +6,20 @@ from unittest.mock import patch
 import pytest
 
 from backend.blocks.clover import _customers
+from backend.blocks.clover._config import TEST_CREDENTIALS
 from backend.blocks.clover._customers import same_number
 from backend.blocks.clover._fake_clover_test import elements, fake_clover, reply, run
+from backend.blocks.clover._regions import (
+    EUROPE,
+    LATIN_AMERICA,
+    NORTH_AMERICA,
+    country_codes,
+)
 from backend.blocks.clover.customers import (
     CloverCreateCustomerBlock,
     CloverFindCustomersBlock,
 )
+from backend.integrations.oauth.server_scoped import SERVER_METADATA_KEY
 
 LIST = "GET /customers"
 CREATE = "POST /customers"
@@ -102,6 +110,14 @@ async def test_a_phone_is_recognised_however_it_was_typed(clover, saved):
     clover.on_list(LIST, customer("SAM", phone=saved))
 
     assert (await add_sam(email=""))["created"] is False
+
+
+async def test_a_number_from_another_country_is_someone_else(clover):
+    clover.on_list(LIST, customer("LONDON", phone="+44 5550100100"))
+
+    result = await add_sam(email="")
+
+    assert (result["customer_id"], result["created"]) == ("SAM", True)
 
 
 async def test_a_short_number_with_a_leading_zero_is_recognised(clover):
@@ -257,14 +273,29 @@ async def test_a_search_that_makes_no_sense_is_refused(clover, inputs, problem):
 
 
 @pytest.mark.parametrize(
-    "one, other, same",
+    "server, one, other, same",
     [
-        ("+44 20 7946 0958", "020 7946 0958", True),
-        ("+15550100100", "+445550100100", False),
-        ("5550100100", "5550100101", False),
-        ("0100", "5550100100", False),
-        ("", "", False),
+        (EUROPE, "+44 20 7946 0958", "020 7946 0958", True),
+        (EUROPE, "+44 (0)20 7946 0958", "020 7946 0958", True),
+        (EUROPE, "00353 20 912 3456", "020 912 3456", True),
+        (EUROPE, "+1 555 010 0100", "555 010 0100", False),
+        (NORTH_AMERICA, "+44 20 7946 0958", "20 7946 0958", False),
+        (NORTH_AMERICA, "+15550100100", "+445550100100", False),
+        (NORTH_AMERICA, "+555010010", "1555010010", False),
+        (NORTH_AMERICA, "5550100100", "5550100101", False),
+        (NORTH_AMERICA, "0100", "5550100100", False),
+        (NORTH_AMERICA, "", "", False),
+        (LATIN_AMERICA, "+54 9 11 5550 0100", "11 5550 0100", True),
+        ("", "+1 555 010 0100", "555 010 0100", False),
     ],
 )
-def test_numbers_match_with_or_without_their_country_code(one, other, same):
-    assert same_number(one, other) is same
+def test_numbers_match_with_or_without_a_country_code_of_the_region(
+    server, one, other, same
+):
+    credentials = TEST_CREDENTIALS.model_copy(
+        update={"metadata": {SERVER_METADATA_KEY: server}}
+    )
+    codes = country_codes(credentials)
+
+    assert same_number(one, other, codes) is same
+    assert same_number(other, one, codes) is same

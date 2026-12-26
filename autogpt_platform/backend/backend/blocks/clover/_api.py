@@ -21,7 +21,7 @@ from backend.util.request import (
     UnresolvableHostError,
 )
 
-from ._regions import API_HOSTS, connected_server
+from ._regions import API_HOSTS, connected_server, country_codes
 
 TIMEOUT = ClientTimeout(total=30)
 MAX_ATTEMPTS = 3
@@ -83,6 +83,7 @@ class CloverAPI:
     def __init__(self, credentials: OAuth2Credentials):
         merchant_id = path_id(str(credentials.metadata.get("merchant_id") or ""))
         self._base = f"https://{api_host(credentials)}/v3/merchants/{merchant_id}"
+        self.country_codes = country_codes(credentials)
         self._headers = {
             "Authorization": f"Bearer {credentials.access_token.get_secret_value()}",
             "Accept": "application/json",
