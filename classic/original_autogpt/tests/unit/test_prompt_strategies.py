@@ -283,6 +283,7 @@ async def test_a_reply_can_finish_along_with_other_commands(
     assert agent.event_history.current_episode is None
 
 
+@pytest.mark.parametrize("answer", ["Now count the words", ""])
 @pytest.mark.parametrize(
     "others, results, had_finished",
     [
@@ -299,8 +300,10 @@ def test_a_resumed_agent_asks_for_a_follow_up_if_it_had_finished(
     others: list[str],
     results: list[ActionSuccessResult | ActionErrorResult] | None,
     had_finished: bool,
+    answer: str,
 ) -> None:
-    ask = Mock(return_value="Now count the words")
+    agent.state.task = "Read the file"
+    ask = Mock(return_value=answer)
     monkeypatch.setattr("autogpt.app.main.clean_input", ask)
     tools = [*map(call, others), call("finish", reason="It says Hello")]
     history = agent.event_history
@@ -313,9 +316,7 @@ def test_a_resumed_agent_asks_for_a_follow_up_if_it_had_finished(
     _ask_for_follow_up(agent)
 
     assert ask.called is had_finished
-    # Every prompt has the task and the results
-    in_prompts = f"{agent.state.task} {history[-1].result}"
-    assert ("Now count the words" in in_prompts) is had_finished
+    assert agent.state.task == (had_finished and answer or "Read the file")
 
 
 async def test_results_from_the_last_reply_are_shown(
