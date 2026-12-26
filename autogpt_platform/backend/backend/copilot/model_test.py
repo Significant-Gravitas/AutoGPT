@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from openai.types.chat import (
@@ -2156,10 +2156,16 @@ async def test_save_session_to_db_backfill_failure_keeps_flag_set(
     assert flushed.tool_calls_pending_save is False
 
 
-# ─── _get_session_from_db cap-hit warning ──────────────────────────────
+# ─── _get_session_from_db cap-hit report ───────────────────────────────
 
 
-def _make_paginated_response(*, has_more: bool, message_count: int):
+def _make_paginated_response(
+    *,
+    has_more: bool,
+    message_count: int,
+    loaded_bytes: int = 0,
+    cut_by: str | None = None,
+):
     """Build a PaginatedMessages stub for _get_session_from_db tests."""
     from datetime import UTC, datetime
 
@@ -2182,31 +2188,64 @@ def _make_paginated_response(*, has_more: bool, message_count: int):
         has_more=has_more,
         oldest_sequence=messages[0].sequence if messages else None,
         session=info,
+        loaded_bytes=loaded_bytes,
+        cut_by=cut_by,
     )
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_get_session_from_db_warns_when_cap_engages(
-    mocker: MockerFixture, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize(
+    ("row_cap", "loaded_bytes", "cut_by", "limit", "size"),
+    [
+        (3, 1_000, "rows", "chat_history_rows", 3),
+        (1_000, 4_194_304, "bytes", "chat_history_bytes", 0),
+        # A byte-cut page an expansion carried up to the row cap: the row count
+        # says rows and the recorded cap says bytes, which is the true one.
+        (3, 2_000, "bytes", "chat_history_bytes", 0),
+    ],
+)
+async def test_get_session_from_db_reports_the_cap_that_cut_the_page(
+    mocker: MockerFixture,
+    caplog: pytest.LogCaptureFixture,
+    row_cap: int,
+    loaded_bytes: int,
+    cut_by: str,
+    limit: str,
+    size: int,
 ) -> None:
-    """When ``get_chat_messages_paginated`` reports ``has_more=True`` (the
-    cap engaged on the LLM-context path), ``_get_session_from_db`` must
-    forward the cap-hit warning so observers can see context loss."""
+    """A cap hit on the LLM-context path goes through the copilot's limit
+    report, which logs at ERROR — the level Sentry turns into an event — and
+    names the cap that cut the page, the row cap or the byte budget."""
+    from .db import MAX_LOADED_CHAT_MESSAGE_BYTES
     from .model import _get_session_from_db
 
-    page = _make_paginated_response(has_more=True, message_count=3)
+    page = _make_paginated_response(
+        has_more=True, message_count=3, loaded_bytes=loaded_bytes, cut_by=cut_by
+    )
     mock_db = mocker.MagicMock()
     mock_db.get_chat_messages_paginated = mocker.AsyncMock(return_value=page)
     mocker.patch("backend.copilot.model.chat_db", return_value=mock_db)
 
-    with caplog.at_level("WARNING", logger="backend.copilot.model"):
+    with (
+        patch("backend.copilot.db.MAX_LOADED_CHAT_MESSAGES", row_cap),
+        caplog.at_level("WARNING", logger="backend.copilot.limit_report"),
+    ):
         session = await _get_session_from_db("sess-cap")
 
     assert session is not None and len(session.messages) == 3
-    cap_warnings = [
-        r for r in caplog.records if "loaded with capped messages" in r.getMessage()
-    ]
-    assert len(cap_warnings) == 1
+    capped = [r for r in caplog.records if "Copilot limit hit" in r.getMessage()]
+    assert len(capped) == 1
+    assert capped[0].levelname == "ERROR"
+    assert capped[0].__dict__["json_fields"] == {
+        "copilot_limit": limit,
+        "size": size or loaded_bytes,
+        "cap": (
+            row_cap if limit == "chat_history_rows" else MAX_LOADED_CHAT_MESSAGE_BYTES
+        ),
+        "user_id": "u1",
+        # Breadcrumbs are cleared, so the event names the chat itself.
+        "session_id": "sess-cap",
+    }
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -2223,13 +2262,10 @@ async def test_get_session_from_db_silent_when_below_cap(
     mock_db.get_chat_messages_paginated = mocker.AsyncMock(return_value=page)
     mocker.patch("backend.copilot.model.chat_db", return_value=mock_db)
 
-    with caplog.at_level("WARNING", logger="backend.copilot.model"):
+    with caplog.at_level("WARNING", logger="backend.copilot.limit_report"):
         await _get_session_from_db("sess-cap")
 
-    cap_warnings = [
-        r for r in caplog.records if "loaded with capped messages" in r.getMessage()
-    ]
-    assert cap_warnings == []
+    assert [r for r in caplog.records if "Copilot limit hit" in r.getMessage()] == []
 
 
 @pytest.mark.asyncio(loop_scope="session")

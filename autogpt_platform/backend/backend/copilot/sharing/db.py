@@ -34,7 +34,7 @@ from prisma.models import (
 
 from backend.blocks import get_block, get_io_block_ids, get_webhook_block_ids
 from backend.blocks._base import BlockType
-from backend.copilot.db import get_chat_messages_paginated
+from backend.copilot.db import get_chat_messages_paginated, iter_chat_message_pages
 from backend.copilot.expert_kickoff import is_hidden_chat_message
 from backend.copilot.hidden_rows import is_hidden_from_model
 from backend.copilot.model import ONBOARDING_INTERVIEW_KIND, ChatSessionInfo
@@ -218,6 +218,7 @@ async def enable_chat_session_share(
                 *(execution.id for execution in executions_to_link),
             },
         )
+        file_ids = await _referenced_file_ids(session_id, tx=tx)
 
         # Cascade-revoke previously-linked CHAT_LINK executions BEFORE
         # wiping the join table.  Otherwise a re-share with a different
@@ -238,6 +239,7 @@ async def enable_chat_session_share(
             user_id=user_id,
             organization_id=session_tx.organizationId,
             team_id=session_tx.teamId,
+            file_ids=file_ids,
             tx=tx,
         )
 
@@ -711,17 +713,7 @@ async def _count_referenced_workspace_files(
     enable time so the count matches what the public viewer can actually
     download.
     """
-    rows = await PrismaChatMessage.prisma().find_many(
-        where={"sessionId": session_id},
-    )
-    file_ids: set[str] = set()
-    for row in rows:
-        if row.content is not None:
-            file_ids |= extract_workspace_file_ids(row.content)
-        if row.toolCalls is not None:
-            file_ids |= extract_workspace_file_ids(_json_or_none(row.toolCalls))
-        if row.functionCall is not None:
-            file_ids |= extract_workspace_file_ids(_json_or_none(row.functionCall))
+    file_ids = await _referenced_file_ids(session_id)
     if not file_ids:
         return 0
     workspace = await UserWorkspace.prisma().find_unique(where={"userId": user_id})
@@ -750,24 +742,12 @@ async def _build_shared_chat_files(
     user_id: str,
     organization_id: str | None,
     team_id: str | None,
+    file_ids: set[str],
     *,
     tx: Any | None = None,
 ) -> int:
-    """Scan all messages in the session for workspace://<id> refs + persist
-    the allowlist of the ones that are the owner's files to share."""
-    rows = await PrismaChatMessage.prisma(tx).find_many(
-        where={"sessionId": session_id},
-    )
-
-    file_ids: set[str] = set()
-    for row in rows:
-        if row.content is not None:
-            file_ids |= extract_workspace_file_ids(row.content)
-        if row.toolCalls is not None:
-            file_ids |= extract_workspace_file_ids(_json_or_none(row.toolCalls))
-        if row.functionCall is not None:
-            file_ids |= extract_workspace_file_ids(_json_or_none(row.functionCall))
-
+    """Persist the allowlist of the chat's referenced *file_ids* that are the
+    owner's files to share."""
     if not file_ids:
         return 0
 
@@ -804,6 +784,20 @@ async def _build_shared_chat_files(
         except ForeignKeyViolationError:
             logger.debug("SharedChatFile FK violation for file %s", file.id)
     return created
+
+
+async def _referenced_file_ids(session_id: str, *, tx: Any | None = None) -> set[str]:
+    """Every workspace file id this chat's messages reference."""
+    file_ids: set[str] = set()
+    async for rows in iter_chat_message_pages(session_id, tx=tx):
+        for row in rows:
+            if row.content is not None:
+                file_ids |= extract_workspace_file_ids(row.content)
+            if row.toolCalls is not None:
+                file_ids |= extract_workspace_file_ids(_json_or_none(row.toolCalls))
+            if row.functionCall is not None:
+                file_ids |= extract_workspace_file_ids(_json_or_none(row.functionCall))
+    return file_ids
 
 
 def _is_shareable(file: UserWorkspaceFile | None) -> bool:
@@ -1038,9 +1032,13 @@ async def _collect_execution_ids_from_messages(
     ``AgentOutputResponse`` (nested ``execution.execution_id`` from the
     sync-complete ``wait_for_result`` path).
     """
-    rows = await PrismaChatMessage.prisma(tx).find_many(
-        where={"sessionId": session_id, "role": "tool"},
-    )
+    execution_ids: set[str] = set()
+    async for rows in iter_chat_message_pages(session_id, role="tool", tx=tx):
+        execution_ids |= _execution_ids_in(rows)
+    return execution_ids
+
+
+def _execution_ids_in(rows: list[PrismaChatMessage]) -> set[str]:
     execution_ids: set[str] = set()
     for row in rows:
         if not row.content:

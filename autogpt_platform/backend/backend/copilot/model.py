@@ -64,6 +64,7 @@ from .autopilot_mode import DEFAULT_MODE, AutopilotMode, kept_to_the_teams
 from .config import ChatConfig, CopilotLlmAuthProvider
 from .duplicate_message_id import is_duplicate_chat_message_id_error
 from .expert_kickoff import is_hidden_chat_message
+from .limit_report import report_limit_hit
 
 logger = logging.getLogger(__name__)
 config = ChatConfig()
@@ -1409,12 +1410,13 @@ async def _get_session_from_db(session_id: str) -> ChatSession | None:
 
     Goes through the paginated loader (with ``limit=MAX_LOADED_CHAT_MESSAGES``,
     no cursor) so the LLM-context path inherits the same tool-pair boundary
-    expansion and visibility guarantees the UI scroll-back path uses. The
+    expansion and visibility guarantees the UI scroll-back path uses, and its
+    ``MAX_LOADED_CHAT_MESSAGE_BYTES`` cap on what those rows may hold. The
     cap-hit log surfaces here (the LLM-context use case) rather than inside the
     generic paginated function.
     """
     # Local import to avoid the model→db→model cycle.
-    from .db import MAX_LOADED_CHAT_MESSAGES
+    from .db import MAX_LOADED_CHAT_MESSAGE_BYTES, MAX_LOADED_CHAT_MESSAGES
 
     page = await chat_db().get_chat_messages_paginated(
         session_id, limit=MAX_LOADED_CHAT_MESSAGES
@@ -1423,11 +1425,15 @@ async def _get_session_from_db(session_id: str) -> ChatSession | None:
         return None
 
     if page.has_more:
-        logger.warning(
-            "Session %s loaded with capped messages (%d) — older history "
-            "must come from transcript checkpoint or context will be lost",
+        # The cap the loader recorded, not the row count: an expansion can
+        # carry a byte-cut page up to the row cap after the cut.
+        at_row_cap = page.cut_by == "rows"
+        report_limit_hit(
+            "chat_history_rows" if at_row_cap else "chat_history_bytes",
+            len(page.messages) if at_row_cap else page.loaded_bytes,
+            MAX_LOADED_CHAT_MESSAGES if at_row_cap else MAX_LOADED_CHAT_MESSAGE_BYTES,
+            page.session.user_id,
             session_id,
-            MAX_LOADED_CHAT_MESSAGES,
         )
 
     session = ChatSession(
