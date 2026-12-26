@@ -27357,11 +27357,6 @@
             "minimum": 0.0,
             "title": "Failed Step Count",
             "default": 0
-          },
-          "name_is_graph_title": {
-            "type": "boolean",
-            "title": "Name Is Graph Title",
-            "default": false
           }
         },
         "type": "object",
@@ -33425,11 +33420,6 @@
           "description": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Description"
-          },
-          "name_is_graph_title": {
-            "type": "boolean",
-            "title": "Name Is Graph Title",
-            "default": false
           },
           "schedule_cron": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],

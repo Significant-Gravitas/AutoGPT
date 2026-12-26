@@ -255,13 +255,10 @@ def _to_workflow_ref(row: prisma.models.ExpertWorkflow) -> ExpertWorkflowRef:
     # A listing always carries both name and description (non-null columns), so
     # the pair is taken from one source or the other — never mixed, which would
     # pair a published title with the creator's private description.
-    name_is_graph_title = False
     if listing is not None:
         name, description = listing.name, listing.description
     elif library_agent is not None:
         name, description = _library_agent_labels(library_agent)
-        # The entry keeps no name, so the one it shows is the graph's title.
-        name_is_graph_title = library_agent.name is None and bool(name)
     else:
         name, description = None, None
     nodes = _chain_nodes(row)
@@ -272,7 +269,6 @@ def _to_workflow_ref(row: prisma.models.ExpertWorkflow) -> ExpertWorkflowRef:
         graph_id=library_agent.agentGraphId if library_agent else None,
         name=name,
         description=description,
-        name_is_graph_title=name_is_graph_title,
         schedule_cron=row.scheduleCron,
         schedule_id=row.scheduleId,
         chain=build_workflow_chain(nodes),

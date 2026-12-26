@@ -952,7 +952,6 @@ async def get_library_agent_refs_by_graph_ids(
                 is_deleted=agent.isDeleted,
                 organization_id=agent.organizationId,
                 team_id=agent.teamId,
-                name_is_graph_title=agent.name is None,
             )
         )
         # The last one for a graph stays.

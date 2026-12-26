@@ -385,14 +385,10 @@ def _render(
     from user rows. The platform's notes to the owner are left out too: this
     goes to a model, and no model reads those back.
     """
-    sequence = message.sequence
-    if sequence is None or is_hidden_chat_message(message.metadata):
+    if message.sequence is None or is_hidden_chat_message(message.metadata):
         return None
-    visible = visible_to_model([message])
-    if not visible:
+    if not visible_to_model([message]):
         return None
-    # The text the model reads, which a row can keep apart from the user's.
-    [message] = visible
     if message.role == "tool" and not include_tool_results:
         return None
     if message.role not in ("user", "assistant", "tool"):
@@ -411,7 +407,7 @@ def _render(
         return None
 
     return ExpertChatMessage(
-        sequence=sequence,
+        sequence=message.sequence,
         role=message.role,
         content=truncate(content, _MAX_MESSAGE_CHARS),
         created_at=message.created_at,
