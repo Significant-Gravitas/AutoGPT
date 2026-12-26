@@ -567,6 +567,19 @@ def test_device_login_page_has_no_store_and_restrictive_browser_headers():
     assert "nonce=" in response.text
 
 
+def test_device_login_page_tolerates_trailing_slash_in_url():
+    # A trailing slash after the login id must not empty the id read from
+    # the last path segment, nor break the status/cancel URLs.
+    page = render_device_login_page("test-nonce")
+
+    assert 'window.location.pathname.replace(/\\/+$/, "")' in page
+    assert 'pagePath.split("/").pop()' in page
+    assert 'pagePath + "/status"' in page
+    assert 'pagePath + "/cancel"' in page
+    assert 'window.location.pathname + "/status"' not in page
+    assert 'window.location.pathname + "/cancel"' not in page
+
+
 def test_build_device_login_url_uses_same_origin_proxy():
     url = build_device_login_url(
         "https://platform.example",
