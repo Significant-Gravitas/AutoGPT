@@ -153,8 +153,8 @@ async def computer_use_subject(args: dict[str, Any]) -> Subject | None:
         return await answer_unasked(_too_long(call))
     computer = await computer_of(use.shim, use.guard, use.session)
     subject = computer_subject(call.tool, call.arguments, spec, computer)
-    if subject.key != use_key(computer.place):
-        await note_what_is_asked(use.user_id, use.session, args, subject.key)
+    own = None if subject.key == use_key(computer.place) else subject.key
+    await note_what_is_asked(use.user_id, use.session, args, own)
     return subject
 
 

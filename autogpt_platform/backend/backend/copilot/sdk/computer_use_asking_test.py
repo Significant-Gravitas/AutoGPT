@@ -474,6 +474,28 @@ class TestAnApprovalIsForWhatItsCardNamed:
         await scene.turn(chat)
         assert scene.sent() == [("click", ["debug_image_out"])]
 
+    async def test_what_it_was_asked_about_before_its_last_card_counts_for_nothing(
+        self, scene: Scene
+    ):
+        """Asked about as a call that reaches the disk and declined; then as
+        computer use, by a list that no longer says so; and by the time it runs
+        the list says so again."""
+        chat = scene.chat()
+        scene.computer.computer.tools = AsyncMock(return_value=self.updated())
+        await (await scene.turn(chat)).call(self.CLICK_AND_SAVE)
+        await scene.answer(approved=False)
+        await scene.turn(chat)
+
+        scene.computer.computer.tools = AsyncMock(return_value=CATALOG)
+        await (await scene.turn(chat)).call(self.CLICK_AND_SAVE)
+        (card,) = scene.cards.waiting()
+        assert card.instructions == "Use your computer “OFFICE-PC”"
+        scene.computer.computer.tools = AsyncMock(return_value=self.updated())
+        await scene.answer()
+        await scene.turn(chat)
+
+        assert scene.sent() == []
+
     async def test_a_card_that_named_the_file_still_runs_its_call(self, scene: Scene):
         chat = scene.chat()
         await (await scene.turn(chat)).call(FILE)

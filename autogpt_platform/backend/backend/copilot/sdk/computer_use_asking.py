@@ -110,9 +110,10 @@ async def computer_of(
 
 
 async def note_what_is_asked(
-    user_id: str, session: ChatSession, args: dict[str, Any], subject_key: str
+    user_id: str, session: ChatSession, args: dict[str, Any], subject_key: str | None
 ) -> None:
-    """Keep what the gate was asked about this very call as.
+    """Keep what the gate was asked about this very call as; None for computer
+    use, which forgets what it was asked about as before.
 
     An approval is for the exact call. What that call is, only the computer's
     list of tools says, and the list can change while a card waits (the app
@@ -122,11 +123,14 @@ async def note_what_is_asked(
     try:
         redis = await get_redis_async()
         key = _asked_key(user_id, session, args)
-        await redis.set(key, subject_key, ex=_ASKED_TTL_SECONDS)
+        if subject_key is None:
+            await redis.delete(key)
+        else:
+            await redis.set(key, subject_key, ex=_ASKED_TTL_SECONDS)
     except Exception:
         logger.warning(
             f"Could not keep what a computer-use call of {session.session_id} "
-            "was asked about; it will not run",
+            "was asked about",
             exc_info=True,
         )
 
