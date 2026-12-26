@@ -17,8 +17,13 @@ from backend.copilot.integration_creds import (
     ProviderTokenUnavailable,
     _consume_creds_changed_events,
     _credential_id_cache,
+    _direct_profiles,
+    _gh_identity_accounts,
     _gh_identity_cache,
     _gh_identity_null_cache,
+    _grant_profiles,
+    _identity_epochs,
+    _LockedTTLCache,
     _null_cache,
     _token_cache,
     expert_allowed_ids,
@@ -27,6 +32,7 @@ from backend.copilot.integration_creds import (
     get_provider_credential_id,
     get_provider_token,
     git_credential_helper_env,
+    github_git_identity_for_token,
     invalidate_user_provider_cache,
     placeholder_env,
     placeholder_grants,
@@ -83,12 +89,20 @@ def clear_caches():
     _token_cache.clear()
     _null_cache.clear()
     _credential_id_cache.clear()
+    _identity_epochs.clear()
+    _direct_profiles.clear()
+    _gh_identity_accounts.clear()
+    _grant_profiles.clear()
     _gh_identity_cache.clear()
     _gh_identity_null_cache.clear()
     yield
     _token_cache.clear()
     _null_cache.clear()
     _credential_id_cache.clear()
+    _identity_epochs.clear()
+    _direct_profiles.clear()
+    _gh_identity_accounts.clear()
+    _grant_profiles.clear()
     _gh_identity_cache.clear()
     _gh_identity_null_cache.clear()
 
@@ -169,7 +183,7 @@ class TestGitHubIdentityFollowsThePick:
                 is None
             )
         lookup.assert_awaited_once_with(
-            _USER, "github", frozenset(), "cred-b", allowed_ids=None
+            _USER, "github", frozenset(), "cred-b", allowed_ids=None, strict=True
         )
 
     @pytest.mark.asyncio(loop_scope="session")
@@ -890,6 +904,9 @@ class TestPlaceholders:
         env = {
             "PATH": "/usr/local/bin:/usr/bin:/bin",
             "HOME": str(tmp_path),
+            # Never read a developer's configured credential helper.
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": str(tmp_path / "empty.gitconfig"),
             "GIT_TERMINAL_PROMPT": "0",
             "GH_TOKEN": "hsurr:github:cred-1",
             **git_credential_helper_env(),
@@ -900,6 +917,7 @@ class TestPlaceholders:
             capture_output=True,
             text=True,
             env=env,
+            cwd=tmp_path,
             check=True,
         )
         assert "username=x-access-token\n" in result.stdout
@@ -910,6 +928,9 @@ class TestPlaceholders:
         env = {
             "PATH": "/usr/local/bin:/usr/bin:/bin",
             "HOME": str(tmp_path),
+            # Never read a developer's configured credential helper.
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": str(tmp_path / "empty.gitconfig"),
             "GIT_TERMINAL_PROMPT": "0",
             "GH_TOKEN": "hsurr:github:cred-1",
             **git_credential_helper_env(),
@@ -920,6 +941,7 @@ class TestPlaceholders:
             capture_output=True,
             text=True,
             env=env,
+            cwd=tmp_path,
             check=True,
         )
         assert "password=hsurr:github:cred-1\n" in result.stdout
@@ -934,6 +956,313 @@ class TestGitIdentityGoesThroughRequests:
         response.status = status
         response.json = MagicMock(return_value=body)
         return response
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_store_outage_does_not_cache_a_missing_author(self):
+        manager = MagicMock()
+        fresh = _github_oauth("a", "token", ["repo"])
+        manager.store.get_creds_by_provider = AsyncMock(
+            side_effect=[RuntimeError("unavailable"), [fresh]]
+        )
+        manager.refresh_if_needed = AsyncMock(return_value=fresh)
+        with (
+            patch("backend.copilot.integration_creds._manager", manager),
+            patch(
+                "backend.copilot.integration_creds._GITHUB_API.get",
+                AsyncMock(return_value=self._response(200, {"login": "ada"})),
+            ),
+        ):
+            assert await get_github_user_git_identity(_USER, allowed_ids=None) is None
+            assert not _gh_identity_null_cache
+            author = await get_github_user_git_identity(_USER, allowed_ids=None)
+        assert author and author["GIT_AUTHOR_NAME"] == "ada"
+        assert manager.store.get_creds_by_provider.await_count == 2
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_concurrent_pick_never_links_another_tokens_author(self):
+        scopes = frozenset({"repo"})
+        key = (_USER, "github", scopes, None, None)
+        with patch(
+            "backend.copilot.integration_creds._GITHUB_API.get",
+            AsyncMock(return_value=self._response(200, {"login": "first"})),
+        ):
+            assert await github_git_identity_for_token(_USER, "first-token")
+
+        async def racing_lookup(*args, **kwargs):
+            # A second resolver publishes its pair just before the ID read.
+            _token_cache[key] = "second-token"
+            _credential_id_cache[key] = "second"
+            return "first-token"
+
+        with patch(
+            "backend.copilot.integration_creds.get_provider_token", racing_lookup
+        ):
+            picked = await get_provider_credential_id(
+                _USER, "github", scopes, allowed_ids=None
+            )
+        assert (_USER, None, "second", None) not in _gh_identity_accounts
+        assert (_USER, None, "second", None) not in _grant_profiles
+        assert picked is None
+        assert _token_cache[key] == "second-token"
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_refresh_hook_followed_by_redis_notification(self):
+        manager = MagicMock()
+        fresh = _github_oauth("a", "fresh", ["repo"])
+
+        async def read(user, provider):
+            if manager.store.get_creds_by_provider.await_count <= 2:
+                invalidate_user_provider_cache(user, provider)
+            return [fresh]
+
+        manager.store.get_creds_by_provider = AsyncMock(side_effect=read)
+        manager.refresh_if_needed = AsyncMock(return_value=fresh)
+        with patch("backend.copilot.integration_creds._manager", manager):
+            token = await get_provider_token(
+                _USER, "github", allowed_ids=None, strict=True
+            )
+        assert token == "fresh"
+        assert manager.store.get_creds_by_provider.await_count == 3
+        assert (
+            _credential_id_cache[(_USER, "github", None, frozenset(), None, None)]
+            == "a"
+        )
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_late_direct_response_keeps_the_published_profile(self):
+        waiting = asyncio.Event()
+        release = asyncio.Event()
+
+        async def profile(*args, **kwargs):
+            if not waiting.is_set():
+                waiting.set()
+                await release.wait()
+                return self._response(200, {"login": "old"})
+            return self._response(200, {"login": "current"})
+
+        with (
+            patch("backend.copilot.integration_creds._GITHUB_API.get", profile),
+            patch(
+                "backend.copilot.integration_creds.get_provider_token",
+                AsyncMock(return_value="token"),
+            ),
+        ):
+            late = asyncio.create_task(github_git_identity_for_token(_USER, "token"))
+            try:
+                await asyncio.wait_for(waiting.wait(), timeout=5)
+                current = await get_github_user_git_identity(_USER, allowed_ids=None)
+            finally:
+                release.set()
+                result = await late
+            assert result == current
+            assert current and current["GIT_AUTHOR_NAME"] == "current"
+            assert await github_git_identity_for_token(_USER, "token") == current
+            assert not _direct_profiles
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_slow_profile_outlives_the_cache_ttl(self):
+        now = 0
+        profiles = _LockedTTLCache(maxsize=1, ttl=600, timer=lambda: now)
+
+        async def profile(*args, **kwargs):
+            nonlocal now
+            now += 601
+            return self._response(200, {"login": "ada"})
+
+        with (
+            patch("backend.copilot.integration_creds._direct_profiles", profiles),
+            patch("backend.copilot.integration_creds._GITHUB_API.get", profile),
+        ):
+            result = await github_git_identity_for_token(_USER, "active")
+        assert result and result["GIT_AUTHOR_NAME"] == "ada"
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_local_refresh_revalidates_the_token_before_resolving_author(self):
+        manager = MagicMock()
+        fresh = _github_oauth("a", "fresh", ["repo"])
+        manager.store.get_creds_by_provider = AsyncMock(
+            side_effect=[[_github_oauth("a", "old", ["repo"])], [fresh]]
+        )
+
+        async def refresh(user, creds, **kwargs):
+            if creds is not fresh:
+                invalidate_user_provider_cache(user, "github")
+            return fresh
+
+        manager.refresh_if_needed = refresh
+        with (
+            patch("backend.copilot.integration_creds._manager", manager),
+            patch(
+                "backend.copilot.integration_creds._GITHUB_API.get",
+                AsyncMock(return_value=self._response(200, {"login": "ada"})),
+            ),
+        ):
+            result = await get_github_user_git_identity(_USER, allowed_ids=None)
+        assert result and result["GIT_AUTHOR_NAME"] == "ada"
+        assert _token_cache[(_USER, "github", None, frozenset(), None, None)] == "fresh"
+
+    @pytest.mark.asyncio(loop_scope="session")
+    @pytest.mark.parametrize("empty", [False, True])
+    async def test_invalidated_reads_cannot_restore_tokens_or_negative_entries(
+        self, empty
+    ):
+        manager = MagicMock()
+
+        async def read(user, provider):
+            if manager.store.get_creds_by_provider.await_count == 1:
+                invalidate_user_provider_cache(user, provider)
+                return [] if empty else [_make_api_key_creds("old")]
+            return [fresh]
+
+        fresh = _make_api_key_creds("current")
+        manager.store.get_creds_by_provider = AsyncMock(side_effect=read)
+        with patch("backend.copilot.integration_creds._manager", manager):
+            token = await get_provider_token(_USER, "other", allowed_ids=None)
+        assert token == "current"
+        assert (
+            _credential_id_cache[(_USER, "other", None, frozenset(), None, None)]
+            == fresh.id
+        )
+        assert (_USER, "other", None, frozenset(), None, None) not in _null_cache
+
+    @pytest.mark.asyncio(loop_scope="session")
+    @pytest.mark.parametrize("when", ["token", "profile", "direct"])
+    async def test_invalidation_during_lookup_cannot_repopulate_author(self, when):
+        async def lookup(*args, **kwargs):
+            if when == "token":
+                invalidate_user_provider_cache(_USER, "github")
+            return "old"
+
+        async def profile(*args, **kwargs):
+            invalidate_user_provider_cache(_USER, "github")
+            return self._response(200, {"login": "previous"})
+
+        with (
+            patch("backend.copilot.integration_creds.get_provider_token", lookup),
+            patch("backend.copilot.integration_creds._GITHUB_API.get", profile),
+        ):
+            if when == "direct":
+                assert await github_git_identity_for_token(_USER, "old") is None
+            else:
+                assert (
+                    await get_github_user_git_identity(_USER, allowed_ids=None) is None
+                )
+        assert (
+            not _gh_identity_accounts
+            and not _gh_identity_cache
+            and not _direct_profiles
+        )
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_scoped_grant_reuses_implicit_profile_without_another_token_read(
+        self,
+    ):
+        from backend.copilot.integration_creds import _cache_key
+
+        scopes = frozenset({"repo", "workflow"})
+        key = _cache_key(_USER, "github", scopes, None, None)
+        _token_cache[key] = "token"
+        _credential_id_cache[key] = "granted"
+        lookup = AsyncMock(side_effect=["token", "token"])
+        get = AsyncMock(return_value=self._response(200, {"login": "ada"}))
+        with (
+            patch("backend.copilot.integration_creds.get_provider_token", lookup),
+            patch("backend.copilot.integration_creds._GITHUB_API.get", get),
+        ):
+            implicit = await get_github_user_git_identity(_USER, allowed_ids=None)
+            granted = await get_provider_credential_id(
+                _USER, "github", scopes, allowed_ids=None
+            )
+            assert granted == "granted"
+            assert (_USER, None, "granted", None) in _grant_profiles
+            assert (_USER, None, "granted", None) not in _gh_identity_accounts
+            assert (_USER, None, None, None) in _gh_identity_accounts
+            author = await get_github_user_git_identity(
+                _USER, granted, allowed_ids=None
+            )
+            assert author and author == implicit
+            assert lookup.await_count == 2 and get.await_count == 1
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_switching_to_a_grant_does_not_extend_the_cached_profile(self):
+        now = 0
+        cache = _LockedTTLCache(maxsize=2, ttl=600, timer=lambda: now)
+        get = AsyncMock(
+            side_effect=[
+                self._response(200, {"login": "ada"}),
+                self._response(200, {"login": "renamed"}),
+            ]
+        )
+        with (
+            patch(
+                "backend.copilot.integration_creds.get_provider_token",
+                AsyncMock(return_value="same"),
+            ),
+            patch("backend.copilot.integration_creds._GITHUB_API.get", get),
+            patch("backend.copilot.integration_creds._gh_identity_cache", cache),
+        ):
+            first = await get_github_user_git_identity(_USER, allowed_ids=None)
+            now = 599
+            assert (
+                await get_github_user_git_identity(_USER, "grant", allowed_ids=None)
+                == first
+            )
+            assert len(cache) == 1
+            now = 601
+            refreshed = await get_github_user_git_identity(
+                _USER, "grant", allowed_ids=None
+            )
+            assert refreshed and refreshed["GIT_AUTHOR_NAME"] == "renamed"
+            invalidate_user_provider_cache(_USER, "github")
+            assert not _gh_identity_accounts and not cache
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_implicit_account_and_proxy_grant_share_only_the_same_token(self):
+        lookup = AsyncMock(side_effect=["token-a", "token-a", "token-b"])
+        get = AsyncMock(
+            side_effect=[
+                self._response(200, {"login": "ada"}),
+                self._response(200, {"login": "bob"}),
+            ]
+        )
+        with (
+            patch("backend.copilot.integration_creds.get_provider_token", lookup),
+            patch("backend.copilot.integration_creds._GITHUB_API.get", get),
+        ):
+            implicit = await get_github_user_git_identity(_USER, allowed_ids=None)
+            grant = await get_github_user_git_identity(_USER, "a", allowed_ids=None)
+            assert implicit and grant == implicit
+            assert get.await_count == 1
+            other = await get_github_user_git_identity(_USER, "b", allowed_ids=None)
+            assert other and other["GIT_AUTHOR_NAME"] == "bob"
+            assert get.await_count == 2
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_token_identity_is_cached_per_user_until_invalidation(self):
+        get = AsyncMock(
+            side_effect=[
+                self._response(200, {"login": "ada"}),
+                self._response(503, {}),
+                self._response(200, {"login": "bob"}),
+                self._response(200, {"login": "cara"}),
+                self._response(200, {"login": "renamed"}),
+            ]
+        )
+        with patch("backend.copilot.integration_creds._GITHUB_API.get", get):
+            first = await github_git_identity_for_token(_USER, "a")
+            assert first and first["GIT_AUTHOR_NAME"] == "ada"
+            assert await github_git_identity_for_token(_USER, "a") == first
+            assert get.await_count == 1
+            assert await github_git_identity_for_token(_USER, "b") is None
+            second = await github_git_identity_for_token(_USER, "b")
+            assert second and second["GIT_AUTHOR_NAME"] == "bob"
+            other = await github_git_identity_for_token("other", "a")
+            assert other and other["GIT_AUTHOR_NAME"] == "cara"
+            invalidate_user_provider_cache(_USER, "github")
+            refreshed = await github_git_identity_for_token(_USER, "a")
+            assert refreshed and refreshed["GIT_AUTHOR_NAME"] == "renamed"
+            assert await github_git_identity_for_token("other", "a") == other
+            assert get.await_count == 5
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_the_profile_becomes_the_commit_identity(self):
