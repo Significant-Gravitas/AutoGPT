@@ -632,12 +632,16 @@ def _is_spent_chatgpt_quota(exc_value: BaseException | None) -> bool:
 
 
 def _is_blocked_host(exc_value: BaseException | None) -> bool:
-    """A request the URL check refused: the person's URL, not a bug of ours.
-    What reaches Sentry can be a block's own error, raised from the refusal."""
-    while exc_value is not None:
+    """A request the URL check refused: the person's URL, not a bug of ours. Also
+    another error that quotes the refusal, as a block's own does. One that only
+    came up while a refusal was being handled is a bug of its own."""
+    text = str(exc_value)
+    seen: set[int] = set()
+    while exc_value is not None and id(exc_value) not in seen:
         if isinstance(exc_value, BlockedHostError):
-            return True
-        exc_value = exc_value.__cause__
+            return str(exc_value) in text
+        seen.add(id(exc_value))
+        exc_value = exc_value.__cause__ or exc_value.__context__
     return False
 
 
