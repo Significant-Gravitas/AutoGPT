@@ -1528,14 +1528,14 @@ wcmatch = ">=10.1,<12"
 
 [[package]]
 name = "e2b-code-interpreter"
-version = "2.11.10"
+version = "2.11.14"
 description = "E2B Code Interpreter - Stateful code execution"
 optional = false
 python-versions = ">=3.11"
 groups = ["main"]
 files = [
-    {file = "e2b_code_interpreter-2.11.10-py3-none-any.whl", hash = "sha256:b5bd03df58db497fe046528a66a885b6029c25c91fd217f55e6750a54d1d6023"},
-    {file = "e2b_code_interpreter-2.11.10.tar.gz", hash = "sha256:5f1d179e82be980c6459b9053e8d869a2c549aa9f303962b5b1e52e20847b65f"},
+    {file = "e2b_code_interpreter-2.11.14-py3-none-any.whl", hash = "sha256:740a1e80a1b35ba95ee8cad44d084a47a52a4856df86c7811599e0bb1b8c7dc0"},
+    {file = "e2b_code_interpreter-2.11.14.tar.gz", hash = "sha256:ce1be4545c7bfcd95cc0da9f09c31771796251470647f4140e3c03c69e30f3be"},
 ]
 
 [package.dependencies]
