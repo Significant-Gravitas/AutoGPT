@@ -370,7 +370,9 @@ export function expandWeekDays(dayOfWeek: string): number[] | null {
     const step = stepText === undefined ? 1 : Math.min(8, Number(stepText));
     if (step === 0) return null;
 
-    const [start, end, extraEnd] = range.split("-", 3);
+    const [rawStart, end, extraEnd] = range.split("-", 3);
+    // The Scheduler reads `?` as `*` here (backend/util/cron.py).
+    const start = rawStart === "?" ? "*" : rawStart;
     if (extraEnd !== undefined || (start === "*" && end !== undefined)) {
       return null;
     }
