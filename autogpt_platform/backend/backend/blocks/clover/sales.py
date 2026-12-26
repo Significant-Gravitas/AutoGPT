@@ -112,8 +112,9 @@ class CloverSalesSummaryBlock(Block):
             description="Money given back on these days without refunding a payment"
         )
         net: str = SchemaField(
-            description="Gross plus tips, less both kinds of refund. Clover's "
-            "processing fees are not taken off"
+            description="Gross plus tips, less both kinds of refund, which Clover's "
+            "reports call Amount Collected; their Net Sales leaves tips out. "
+            "Clover's processing fees are not taken off"
         )
         payment_count: int = SchemaField(description="Payments taken")
         refund_count: int = SchemaField(description="Refunds of both kinds")
