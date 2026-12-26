@@ -2822,6 +2822,7 @@ NODE_UNWIND_GRACE_SECONDS = 5.0
 
 class NodeExecutionProgress:
     def __init__(self):
+        self.input_lock = asyncio.Lock()
         self.output: dict[str, list[ExecutionOutputEntry]] = defaultdict(list)
         self.tasks: dict[str, Future] = {}
         self._lock = threading.Lock()

@@ -1122,6 +1122,11 @@ ProviderCostType = Literal[
 ]
 
 
+class InputBufferCheckpoint(BaseModel):
+    sequence: int
+    consumed: bool
+
+
 class NodeExecutionStats(BaseModel):
     """Execution statistics for a node execution."""
 
@@ -1131,6 +1136,9 @@ class NodeExecutionStats(BaseModel):
     )
 
     error: Optional[BaseException | str] = None
+    input_buffer: InputBufferCheckpoint | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     walltime: float = 0
     cputime: float = 0
     input_size: int = 0

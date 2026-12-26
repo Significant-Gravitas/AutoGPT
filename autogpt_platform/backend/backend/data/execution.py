@@ -83,7 +83,7 @@ from backend.util.exceptions import (
     NotFoundError,
     get_execution_failure_reason,
 )
-from backend.util.json import SafeJson, sanitize_json
+from backend.util.json import SafeJson, loads, sanitize_json
 from backend.util.models import Pagination
 from backend.util.retry import func_retry
 from backend.util.settings import Config
@@ -2064,7 +2064,8 @@ def _get_update_status_data(
     elif status in (ExecutionStatus.FAILED, ExecutionStatus.COMPLETED):
         update_data["endedTime"] = now
 
-    if execution_data:
+    # A pending input can be empty when all its fields are run overrides.
+    if execution_data is not None:
         update_data["executionData"] = SafeJson(execution_data)
     if stats:
         update_data["stats"] = SafeJson(stats)
@@ -2187,6 +2188,44 @@ async def get_node_executions(
     )
     res = [NodeExecutionResult.from_db(execution) for execution in executions]
     return res
+
+
+async def get_pending_node_inputs(
+    user_id: str, graph_exec_id: str, node_id: str
+) -> tuple[int, list[BlockInput]]:
+    """Return the buffer position and only the inputs after its last drain.
+
+    The checkpoint is written with the final node status. A failure before
+    the block touched its buffer has no checkpoint and leaves no boundary.
+    """
+    rows = await query_raw_with_schema(
+        """
+        WITH steps AS (
+            SELECT n.id,
+                   CAST(n.stats->'input_buffer'->>'sequence' AS BIGINT) AS seq,
+                   CAST(n.stats->'input_buffer'->>'consumed' AS BOOLEAN) AS consumed
+            FROM {schema_prefix}"AgentNodeExecution" n
+            JOIN {schema_prefix}"AgentGraphExecution" g ON g.id = n."agentGraphExecutionId"
+            WHERE g."userId" = $1 AND g.id = $2 AND NOT g."isDeleted"
+              AND n."agentNodeId" = $3
+              AND n."executionStatus" IN ('COMPLETED', 'FAILED')
+              AND n.stats->'input_buffer'->>'sequence' IS NOT NULL
+              AND n.stats->>'cleared_inputs' IS NULL
+        )
+        SELECT s.seq, s.consumed,
+               CASE WHEN NOT s.consumed THEN CAST(n."executionData" AS TEXT) END AS payload
+        FROM steps s JOIN {schema_prefix}"AgentNodeExecution" n ON n.id = s.id
+        WHERE s.seq >= COALESCE((SELECT MAX(seq) FROM steps WHERE consumed), 0)
+        ORDER BY s.seq
+        """,
+        user_id,
+        graph_exec_id,
+        node_id,
+    )
+    return (
+        rows[-1]["seq"] if rows else 0,
+        [loads(row["payload"]) for row in rows if not row["consumed"]],
+    )
 
 
 async def get_node_ids_by_node_exec_id(

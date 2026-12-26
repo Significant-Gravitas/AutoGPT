@@ -12,8 +12,11 @@ from backend.blocks._base import (
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
+    InputBuffer,
+    InputBufferFactory,
 )
-from backend.data.model import SchemaField
+from backend.data.block import BlockInput
+from backend.data.model import InputBufferCheckpoint, SchemaField
 
 
 class SamplingMethod(str, Enum):
@@ -63,6 +66,9 @@ class DataSamplingBlock(Block):
             default=None,
         )
 
+        def records(self) -> list[dict | list[Any]]:
+            return self.data if isinstance(self.data, list) else [self.data]
+
     class Output(BlockSchemaOutput):
         sampled_data: List[Union[dict, List[Any]]] = SchemaField(
             description="The sampled subset of the input data."
@@ -101,34 +107,41 @@ class DataSamplingBlock(Block):
             ],
             effect=BlockEffect.NONE,
         )
-        self.accumulated_data = []
+        self._buffer = InputBuffer()
 
-    async def run(self, input_data: Input, **kwargs) -> BlockOutput:
+    @staticmethod
+    def input_buffer_factory(inputs: BlockInput) -> InputBufferFactory | None:
+        if not inputs.get("accumulate"):
+            return None
+        return lambda fields: DataSamplingBlock.Input.from_execution_input(
+            fields
+        ).records()
+
+    async def run(
+        self,
+        input_data: Input,
+        *,
+        input_buffer: InputBuffer | None = None,
+        **kwargs,
+    ) -> BlockOutput:
         if input_data.sample_size < 0:
             raise ValueError(
                 f"Sample size ({input_data.sample_size}) cannot be negative."
             )
 
+        data_to_sample = input_data.records()
         if input_data.accumulate:
-            if isinstance(input_data.data, dict):
-                self.accumulated_data.append(input_data.data)
-            elif isinstance(input_data.data, list):
-                self.accumulated_data.extend(input_data.data)
-            else:
-                raise ValueError(f"Unsupported data type: {type(input_data.data)}")
-
-            # If we don't have enough data yet, return without sampling
-            if len(self.accumulated_data) < input_data.sample_size:
-                return
-
-            data_to_sample = self.accumulated_data
-        else:
-            # If not accumulating, use the input data directly
-            data_to_sample = (
-                input_data.data
-                if isinstance(input_data.data, list)
-                else [input_data.data]
+            buffer = self._buffer if input_buffer is None else input_buffer
+            buffer.records.extend(data_to_sample)
+            buffer.sequence += 1
+            ready = len(buffer.records) >= input_data.sample_size
+            self.execution_stats.input_buffer = InputBufferCheckpoint(
+                sequence=buffer.sequence, consumed=ready
             )
+            if not ready:
+                return
+            # Consume the whole batch even if the sampling method rejects it.
+            data_to_sample, buffer.records = buffer.records, []
 
         # Its own generator: runs on other threads cannot reseed it mid-sample.
         rng = random.Random(input_data.random_seed)
@@ -285,10 +298,6 @@ class DataSamplingBlock(Block):
             raise ValueError(f"Unknown sampling method: {input_data.sampling_method}")
 
         sampled_data = [data_to_sample[i] for i in indices]
-
-        # Clear accumulated data after sampling if accumulation is enabled
-        if input_data.accumulate:
-            self.accumulated_data = []
 
         yield "sampled_data", sampled_data
         yield "sample_indices", indices

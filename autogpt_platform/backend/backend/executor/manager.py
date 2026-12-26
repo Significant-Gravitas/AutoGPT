@@ -8,7 +8,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Coroutine
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import AbstractContextManager, asynccontextmanager
+from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from time import sleep
 from typing import (
@@ -32,7 +32,7 @@ from sentry_sdk.api import get_current_scope as _sentry_get_current_scope
 from sentry_sdk.tracing import Span
 
 from backend.blocks import get_block, get_blocks
-from backend.blocks._base import BlockSchema
+from backend.blocks._base import BlockSchema, InputBuffer, InputBufferFactory
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.mcp.block import MCPToolBlock
 from backend.data import redis_client as redis
@@ -1141,6 +1141,10 @@ async def _execute_node_authorized(
                 org_id=execution_context.organization_id,
             )
         else:
+            if restore := _buffer_factory(data):
+                extra_exec_kwargs["input_buffer"] = (
+                    await execution_processor.input_buffer(data, restore)
+                )
             block_iter = node_block.execute(input_data, **extra_exec_kwargs)
 
         async for output_name, output_data in iterate_with_credential_lease_guard(
@@ -1443,6 +1447,29 @@ async def _enqueue_next_nodes(
     return [execution for executions in registered for execution in executions]
 
 
+def _buffer_factory(entry: NodeExecutionEntry) -> InputBufferFactory | None:
+    definition = get_blocks().get(entry.block_id)
+    return definition.input_buffer_factory(entry.inputs) if definition else None
+
+
+def _resume_order(entries: list[NodeExecutionEntry]) -> list[NodeExecutionEntry]:
+    # get_node_executions returns newest first. Reverse only the slots for
+    # each buffered node, leaving every other step in its original position.
+    positions: dict[str, list[int]] = defaultdict(list)
+    for index, entry in enumerate(entries):
+        if _buffer_factory(entry):
+            positions[entry.node_id].append(index)
+    for indices in positions.values():
+        # An interrupted step had already reached the head of this node's lock.
+        ordered = sorted(
+            (entries[i] for i in reversed(indices)),
+            key=lambda step: step.redispatched_from != ExecutionStatus.RUNNING,
+        )
+        for index, entry in zip(indices, ordered):
+            entries[index] = entry
+    return entries
+
+
 class ExecutionProcessor:
     """
     This class contains event handlers for the process pool executor events.
@@ -1472,6 +1499,26 @@ class ExecutionProcessor:
     def __init__(self):
         # The nodes of the run this processor ran last, by node id
         self.running_node_execution: dict[str, NodeExecutionProgress] = {}
+        self.input_buffers: dict[tuple[str, str], InputBuffer] = {}
+
+    async def input_buffer(
+        self, entry: NodeExecutionEntry, restore: InputBufferFactory
+    ) -> InputBuffer:
+        key = entry.graph_exec_id, entry.node_id
+        if key not in self.input_buffers:
+            sequence, pending = await get_db_async_client().get_pending_node_inputs(
+                entry.user_id, entry.graph_exec_id, entry.node_id
+            )
+            mask = (self.nodes_input_masks or {}).get(entry.node_id, {})
+            self.input_buffers[key] = InputBuffer(
+                sequence=sequence,
+                records=[
+                    record
+                    for fields in pending
+                    for record in restore({**fields, **mask})
+                ],
+            )
+        return self.input_buffers[key]
 
     def wait_for_nodes_to_end(self, cluster_lock: ClusterLock) -> None:
         """Wait until every node of the last run has ended, block included.
@@ -1619,9 +1666,16 @@ class ExecutionProcessor:
             node_exec_progress.track_settling(node_exec.node_exec_id, settle)
             return await _finish_despite_cancel(settle)
 
-        await access_guard.validate()
-        node = await db_client.get_node(node_exec.node_id)
-        return await access_guard.run(execute_and_settle(node))
+        # Take the FIFO lock before any database await can reorder this node.
+        order = (
+            node_exec_progress.input_lock
+            if _buffer_factory(node_exec)
+            else nullcontext()
+        )
+        async with order:
+            await access_guard.validate()
+            node = await db_client.get_node(node_exec.node_id)
+            return await access_guard.run(execute_and_settle(node))
 
     async def _settle_node(
         self,
@@ -1693,10 +1747,23 @@ class ExecutionProcessor:
         if node_error and not isinstance(node_error, str):
             node_stats["error"] = str(node_error) or node_stats.__class__.__name__
 
+        # Starting nodes may have only input pins, not executionData. Save
+        # the pending input with its checkpoint, keeping run overrides separate.
+        pending_input = None
+        if execution_stats.input_buffer and not execution_stats.input_buffer.consumed:
+            mask = (self.nodes_input_masks or {}).get(node_exec.node_id, {})
+            pending_input = node_exec.input_to_store
+            if pending_input is None:
+                pending_input = {
+                    name: value
+                    for name, value in node_exec.inputs.items()
+                    if name not in mask
+                }
         await async_update_node_execution_status(
             db_client=db_client,
             exec_id=node_exec.node_exec_id,
             status=status,
+            execution_data=pending_input,
             stats=node_stats,
         )
         await async_update_graph_execution_state(
@@ -2079,6 +2146,7 @@ class ExecutionProcessor:
 
         # State holders ----------------------------------------------------
         self.running_node_execution = defaultdict(NodeExecutionProgress)
+        self.input_buffers = {}
         self.running_node_evaluation: dict[str, Future] = {}
         self.execution_stats = execution_stats
         self.execution_stats_lock = execution_stats_lock
@@ -2128,6 +2196,7 @@ class ExecutionProcessor:
             # Pre‑populate queue ---------------------------------------
             # ------------------------------------------------------------
             rebuilt_nodes: dict[str, Node] = {}
+            pending: list[NodeExecutionEntry] = []
             for node_exec in db_client.get_node_executions(
                 graph_exec.graph_exec_id,
                 statuses=[
@@ -2169,7 +2238,10 @@ class ExecutionProcessor:
                     )
                 node_entry.queued_at = node_exec.queue_time
                 node_entry.queued_by = "graph_start"
+                pending.append(node_entry)
+            for node_entry in _resume_order(pending):
                 execution_queue.add(node_entry)
+            del pending
 
             # ------------------------------------------------------------
             # Main dispatch / polling loop -----------------------------

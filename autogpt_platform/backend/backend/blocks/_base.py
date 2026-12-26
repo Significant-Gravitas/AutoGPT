@@ -10,6 +10,7 @@ from typing import (
     Generic,
     Literal,
     Optional,
+    Self,
     Type,
     TypeAlias,
     TypeVar,
@@ -76,6 +77,12 @@ app_config = Config()
 
 
 BlockTestOutput = BlockOutputEntry | tuple[str, Callable[[Any], bool]]
+InputBufferFactory = Callable[[BlockInput], list[Any]]
+
+
+class InputBuffer(BaseModel):
+    sequence: int = 0
+    records: list[Any] = Field(default_factory=list)
 
 
 # How the copilot ranks a block when it is offered as a capability.  A
@@ -575,7 +582,10 @@ class BlockSchemaInput(BlockSchema):
     All block input schemas should extend this class for consistency.
     """
 
-    pass
+    @classmethod
+    def from_execution_input(cls, data: BlockInput) -> Self:
+        """A null pin leaves the field at its schema default, including on replay."""
+        return cls(**{k: v for k, v in data.items() if v is not None})
 
 
 class BlockSchemaOutput(BlockSchema):
@@ -829,6 +839,11 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
     def merge_stats(self, stats: NodeExecutionStats) -> NodeExecutionStats:
         self.execution_stats += stats
         return self.execution_stats
+
+    @staticmethod
+    def input_buffer_factory(inputs: BlockInput) -> InputBufferFactory | None:
+        """Opt in to ordered execution and map each pending input to its records."""
+        return None
 
     def max_usage(self, input_data: BlockInput) -> NodeExecutionStats | None:
         """The most usage one run with *input_data* can report, for a block priced
@@ -1288,7 +1303,7 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
 
         # Use the validated input data
         async for output_name, output_data in self.run(
-            self.input_schema(**{k: v for k, v in input_data.items() if v is not None}),
+            self.input_schema.from_execution_input(input_data),
             execution_context=execution_context,
             **kwargs,
         ):
