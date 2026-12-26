@@ -45,6 +45,11 @@ class Client(Protocol):
     async def delete(self, bucket: str, object_name: str) -> Any: ...
 
 
+# `buckets`, `error_kind` and `delete_objects` are copies of those in
+# `delete_orphan_bucket_folders.py`: this script is piped into a pod whose
+# image may not have that file, so it can't import them.
+
+
 def buckets() -> dict[str, str]:
     config = Settings().config
     out: dict[str, str] = {}

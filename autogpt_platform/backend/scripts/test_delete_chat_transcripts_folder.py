@@ -1,4 +1,5 @@
 import aiohttp
+import pytest
 from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
 
@@ -23,6 +24,7 @@ SEVERAL_PAGES = {
 
 
 def _gcs_error(status: int, name: str) -> aiohttp.ClientResponseError:
+    """As storage answers: the error's text carries the file's name."""
     url = URL(f"https://storage.test/storage/v1/b/{BUCKET}/o/{name}")
     info = aiohttp.RequestInfo(url, "DELETE", CIMultiDictProxy(CIMultiDict()), url)
     return aiohttp.ClientResponseError(info, (), status=status, message=str(url))
@@ -37,10 +39,15 @@ class FakeBucket:
         self.page_size = page_size
         self.pages_listed = 0
         self.deleted: list[str] = []
-        self.fail: set[str] = set()
+        # The status a file's delete answers with instead of deleting it.
+        self.delete_errors: dict[str, int] = {}
+        # The status the listing answers with from this page on.
+        self.list_error: tuple[int, int] | None = None
 
     async def list_objects(self, bucket: str, *, params: dict[str, str] | None = None):
         assert bucket == BUCKET and params
+        if self.list_error and self.pages_listed >= self.list_error[0]:
+            raise _gcs_error(self.list_error[1], next(iter(self.objects)))
         self.pages_listed += 1
         names = sorted(n for n in self.objects if n.startswith(params["prefix"]))
         start = int(params.get("pageToken", 0))
@@ -55,10 +62,8 @@ class FakeBucket:
         return page
 
     async def delete(self, bucket: str, object_name: str) -> None:
-        if object_name in self.fail:
-            raise _gcs_error(503, object_name)
-        if object_name not in self.objects:
-            raise _gcs_error(404, object_name)
+        if status := self.delete_errors.get(object_name):
+            raise _gcs_error(status, object_name)
         del self.objects[object_name]
         self.deleted.append(object_name)
 
@@ -120,13 +125,43 @@ async def test_a_failed_delete_exits_non_zero_and_names_no_file(monkeypatch, cap
     _one_bucket(monkeypatch)
     bucket = FakeBucket(TRANSCRIPTS)
     failing = f"workspaces/chat-transcripts/{USER}/s2.jsonl"
-    bucket.fail = {failing}
+    bucket.delete_errors = {failing: 503}
 
     assert await tool.run(apply=True, client=bucket) == 1
 
     out = capsys.readouterr().out
     assert "deleted 2 of 3 files" in out
     assert "ClientResponseError 503" in out
+    assert USER not in out
+
+
+async def test_a_file_already_gone_counts_as_deleted(monkeypatch, capsys):
+    _one_bucket(monkeypatch)
+    bucket = FakeBucket(TRANSCRIPTS)
+    bucket.delete_errors = {f"workspaces/chat-transcripts/{USER}/s2.jsonl": 404}
+
+    assert await tool.run(apply=True, client=bucket) == 0
+
+    out = capsys.readouterr().out
+    assert "deleted 3 of 3 files" in out
+    assert "failed" not in out
+
+
+@pytest.mark.parametrize("failing_page", [0, 1])
+@pytest.mark.parametrize("apply", [False, True])
+async def test_a_failed_listing_deletes_nothing_and_exits_non_zero(
+    monkeypatch, capsys, apply: bool, failing_page: int
+):
+    _one_bucket(monkeypatch)
+    bucket = FakeBucket(SEVERAL_PAGES, page_size=PAGE)
+    bucket.list_error = (failing_page, 403)
+
+    assert await tool.run(apply=apply, client=bucket) == 1
+
+    out = capsys.readouterr().out
+    assert bucket.deleted == []
+    assert "stopped by ClientResponseError 403" in out
+    assert "0 files failed and 1 buckets stopped" in out
     assert USER not in out
 
 

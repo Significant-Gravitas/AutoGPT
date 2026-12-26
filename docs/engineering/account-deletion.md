@@ -195,7 +195,7 @@ The agent's content stays as the creator last saved it, node inputs included. Cr
 
 ## One-off: files of accounts deleted before the erasure
 
-Accounts deleted by hand before the erasure existed left their files in the buckets. `autogpt_platform/backend/scripts/delete_orphan_bucket_folders.py` finds every folder under an account's prefixes (the ones in step 6 above) whose user, workspace or OAuth app row is gone, in every configured bucket, and deletes it. It leaves `workspaces/chat-transcripts/`, where Otto kept transcripts until April 2026, entirely alone and prints that it skipped it: the next section deletes that whole folder. `--include-chat-transcripts` adds `workspaces/chat-transcripts/{user id}/` to the sweep, for a dry run or the apply. It keeps:
+Accounts deleted by hand before the erasure existed left their files in the buckets. `autogpt_platform/backend/scripts/delete_orphan_bucket_folders.py` finds every folder under an account's prefixes (the ones in step 6 above) whose user, workspace or OAuth app row is gone, in every configured bucket, and deletes it. It leaves `workspaces/chat-transcripts/`, where Otto kept transcripts until April 2026, entirely alone and prints that it skipped it: the script in the next section deletes that whole folder. That script replaces `--include-chat-transcripts`, which adds only the folders there whose account is gone, so there is no need for the option any more. It keeps:
 
 - a `users/{user id}/` folder whose media a listing, a library entry, or an org, org profile, expert or profile avatar still shows, checked again just before deleting;
 - a folder with a file from the last 7 days, which may belong to a row created after the check;
@@ -222,7 +222,7 @@ On dev, the counts include folders of preview accounts: a preview (`!deploy`) wr
 
 Until April 2026 Otto kept its transcripts in `workspaces/chat-transcripts/{user id}/` (#12804 moved them to `workspaces/cli-sessions/`). Nothing reads that folder any more, but its files stayed, for chats that still exist and chats that were deleted. `autogpt_platform/backend/scripts/delete_chat_transcripts_folder.py` deletes everything under `workspaces/chat-transcripts/` in every configured bucket. It needs no database.
 
-It is a dry run unless `--apply`, and prints counts per bucket (files and MB), never an ID or a file name. Run it the same way as the script above, from `autogpt_platform/backend` in a checkout of `dev`, piped into the database manager pod using the least memory:
+It is a dry run unless `--apply`, and prints counts per bucket (files and MB), never an ID or a file name. Run it the same way as the script above, from `autogpt_platform/backend` in a checkout of `dev`, piped into the database manager pod using the least memory, and only if that pod uses less than about 2 GiB of its 3 GiB: the script is a second backend process beside the database manager, which Kubernetes restarts if the pod runs out of memory. Read the dry run's counts before the apply:
 
 ```sh
 kubectl --context gke_agpt-prod_us-central1-a_prod-gke-cluster -n prod-agpt top pod --sort-by=memory | grep database-manager
@@ -233,4 +233,4 @@ kubectl --context gke_agpt-prod_us-central1-a_prod-gke-cluster -n prod-agpt exec
   poetry run python -u - --apply < scripts/delete_chat_transcripts_folder.py
 ```
 
-The apply exits non-zero when a file failed to delete or a bucket stopped on an error (it prints the error's type and status, never the file); run it again. A dry run afterwards should show 0 files.
+The apply exits non-zero when a file failed to delete or a bucket stopped on an error (it prints the error's type and status, never the file); run it again. A dry run afterwards should show 0 files. Deleted files can stay recoverable for as long as the bucket's own settings keep deleted objects, and are gone for good only after that.
