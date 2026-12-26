@@ -36,6 +36,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `hospitable.png` | [Hospitable site icon](https://framerusercontent.com/images/JXdZWJdlR7H6AvJLRxqTcU8Qqo.png), linked from [hospitable.com](https://hospitable.com); resized to 128x128 and rounded to match the other logos |
 | `ignition.png` | [Ignition site icon](https://www.ignitionapp.com/apple-icon-180x180.png), linked from [www.ignitionapp.com](https://www.ignitionapp.com); resized to 128x128 to match the other logos |
 | `jibble.png` | [Jibble site icon](https://www.jibble.io/wp-content/themes/jibble-theme/img/favicon/apple-icon-180x180.png), linked from [www.jibble.io](https://www.jibble.io); resized to 128x128 to match the other logos |
+| `jobber.png` | [Jobber site icon](https://www.getjobber.com/wp-content/uploads/2025/07/cropped-fav-180x180.png), linked from [www.getjobber.com](https://www.getjobber.com); resized to 128x128 to match the other logos |
 | `jotform.png` | [Jotform site icon](https://cdn.jotfor.ms/assets/img/favicons/apple-touch-icon-180x180.png), linked from [www.jotform.com](https://www.jotform.com); resized to 128x128 to match the other logos |
 | `katana.png` | [Katana site icon](https://katanamrp.com/wp-content/themes/katana/assets/favicon/apple-touch-icon.png), linked from [katanamrp.com](https://katanamrp.com); resized to 128x128 and rounded to match the other logos |
 | `kit.png` | [Kit site icon](https://kit.com/apple-touch-icon.png), linked from [kit.com](https://kit.com); resized to 128x128 and rounded to match the other logos |

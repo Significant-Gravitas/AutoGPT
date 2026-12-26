@@ -147,6 +147,8 @@
 * [Jina Embeddings](block-integrations/jina/embeddings.md)
 * [Jina Fact Checker](block-integrations/jina/fact_checker.md)
 * [Jina Search](block-integrations/jina/search.md)
+* [Jobber Clients](block-integrations/jobber/clients.md)
+* [Jobber Work](block-integrations/jobber/work.md)
 * [Linear Comment](block-integrations/linear/comment.md)
 * [Linear Issues](block-integrations/linear/issues.md)
 * [Linear Projects](block-integrations/linear/projects.md)

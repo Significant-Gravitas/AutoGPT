@@ -835,6 +835,13 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Hub Spot Deal Pipelines](block-integrations/hubspot/deal.md#hub-spot-deal-pipelines) | Lists the HubSpot deal pipelines and their stages |
 | [Hub Spot Get Deal](block-integrations/hubspot/deal.md#hub-spot-get-deal) | Gets a HubSpot deal by ID, with its contacts and companies |
 | [Hub Spot Search Deals](block-integrations/hubspot/deal.md#hub-spot-search-deals) | Searches HubSpot deals by text, pipeline, stage or any deal property; HubSpot's search trails writes by a few seconds, so a deal created or changed just before may not be found yet |
+| [Jobber Create Client](block-integrations/jobber/clients.md#jobber-create-client) | Add a client to Jobber, with their service address as a property |
+| [Jobber Create Property](block-integrations/jobber/clients.md#jobber-create-property) | Add a service address (property) to an existing Jobber client |
+| [Jobber Create Request](block-integrations/jobber/work.md#jobber-create-request) | Open a service request in Jobber for the team to review |
+| [Jobber List Client Invoices](block-integrations/jobber/work.md#jobber-list-client-invoices) | List a Jobber client's invoices, most recently issued first, with status, due date and what is still owed on each: to answer billing questions or plan a reminder |
+| [Jobber List Client Jobs](block-integrations/jobber/work.md#jobber-list-client-jobs) | List a Jobber client's jobs, newest first, with status, schedule and total: to answer 'when are you coming?' |
+| [Jobber List Client Properties](block-integrations/jobber/clients.md#jobber-list-client-properties) | List a Jobber client's service addresses (properties), to pick the one a request or job is for |
+| [Jobber Search Clients](block-integrations/jobber/clients.md#jobber-search-clients) | Find Jobber clients by name, email, phone or address, to see whether a caller is already a client before adding them |
 | [People Search](block-integrations/dataforb2b/search.md#people-search) | Search people and B2B leads by structured filters — job title, company, location, industry, seniority, skills — using DataForB2B's database |
 | [Profile Enrichment](block-integrations/dataforb2b/enrich.md#profile-enrichment) | Look up and enrich a professional profile from a LinkedIn URL using DataForB2B's B2B database — returns the full profile (current role, experience and skills) plus work email, personal email and GitHub |
 | [Quick Books Find Customers](block-integrations/quickbooks/lookups.md#quick-books-find-customers) | Find QuickBooks Online customers by name or email, with the id the invoice and payment blocks need and what each one owes |
