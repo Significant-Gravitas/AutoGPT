@@ -81,13 +81,15 @@ async def test_a_read_nobody_waits_for_any_more_is_ended(monkeypatch) -> None:
     monkeypatch.setattr(process, "_program", lambda: "while True: pass")
 
     reading = asyncio.create_task(read_feed_in_process(b""))
-    async with asyncio.timeout(30):
-        while not started:
-            await asyncio.sleep(0.01)
-    reading.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await reading
+    try:
+        async with asyncio.timeout(30):
+            while not started:
+                await asyncio.sleep(0.01)
+    finally:
+        reading.cancel()
+        await asyncio.gather(reading, return_exceptions=True)
 
+    assert reading.cancelled()
     [reader] = started
     try:
         assert await asyncio.to_thread(reader.wait, 60) != 0
