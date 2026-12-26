@@ -404,7 +404,7 @@ class ChatModelInfo(ModelInfo[_ModelName]):
     keeps_reasoning_private: bool = False
     """Whether the model refuses prompts that ask it to write out its reasoning."""
     cached_token_rate: float = 0.1
-    """What a token from the prompt cache costs, relative to `prompt_token_cost`."""
+    """What a token from Anthropic's cache costs, relative to `prompt_token_cost`."""
 
 
 class ChatModelResponse(ModelResponse, Generic[_T]):

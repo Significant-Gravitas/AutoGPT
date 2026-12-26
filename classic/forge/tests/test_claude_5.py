@@ -173,6 +173,20 @@ async def test_only_what_stays_the_same_between_steps_is_cached(
     ]
 
 
+async def test_a_blank_system_prompt_is_not_cached(
+    provider: AnthropicProvider, api: FakeAPI
+) -> None:
+    """The API rejects blank blocks."""
+    messages = [ChatMessage.system(" "), ChatMessage.system("It is 9 o'clock.")]
+
+    await provider.create_chat_completion(
+        [*messages, ChatMessage.user("Hello")], SONNET, functions=[FINISH]
+    )
+
+    (request,) = api.requests
+    assert request["system"].strip() == "It is 9 o'clock."
+
+
 @pytest.mark.parametrize(
     "model, cost",
     [
