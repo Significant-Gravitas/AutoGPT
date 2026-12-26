@@ -210,9 +210,18 @@ class AssistantFunctionCall(BaseModel):
     name: str
     arguments: dict[str, Any]
 
-class ChatModelResponse(BaseModel):
-    completion_text: str
-    function_calls: list[AssistantFunctionCall]
+class AssistantToolCall(BaseModel):
+    id: str
+    type: Literal["function"]
+    function: AssistantFunctionCall
+
+class AssistantChatMessage(ChatMessage):
+    content: str = ""
+    tool_calls: Optional[list[AssistantToolCall]] = None
+
+class ChatModelResponse(ModelResponse, Generic[_T]):
+    response: AssistantChatMessage  # the model's reply
+    parsed_result: _T  # what completion_parser returned
 ```
 
 ## File Storage (`file_storage/`)
@@ -355,10 +364,13 @@ class MyComponent(CommandProvider, ConfigurableComponent[MyConfig]):
 
 ```python
 from forge.agent.forge_agent import ForgeAgent
+from forge.llm.providers import MultiProvider
 
 class MyAgent(ForgeAgent):
-    def __init__(self, database, workspace):
+    def __init__(self, database, workspace, llm_provider: MultiProvider):
         super().__init__(database, workspace)
+        # ForgeAgent has no LLM provider of its own, so pass one in
+        self.llm_provider = llm_provider
         self.my_component = MyComponent()
 
     async def propose_action(self) -> ActionProposal:
@@ -380,10 +392,13 @@ class MyAgent(ForgeAgent):
         )
 
         # 5. Parse and return proposal
+        message = response.response
+        if not message.tool_calls:
+            raise ValueError("The model did not choose a command")
         return ActionProposal(
-            thoughts=response.completion_text,
-            use_tool=response.function_calls[0],
-            raw_message=AssistantChatMessage(content=response.completion_text),
+            thoughts=message.content,
+            use_tool=message.tool_calls[0].function,
+            raw_message=message,
         )
 ```
 

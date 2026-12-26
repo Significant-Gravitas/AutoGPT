@@ -330,7 +330,7 @@ class TeamExpertConnections(IntegrationCredentialsManager):
     async def create(self, user_id: str, credentials: Credentials) -> None:
         _refuse()
 
-    async def update(self, user_id: str, updated: Credentials) -> None:
+    async def update(self, user_id: str, updated: Credentials) -> Credentials:
         _refuse()
 
     async def delete(self, user_id: str, credentials_id: str) -> None:

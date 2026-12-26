@@ -57,6 +57,7 @@
         "reason_kind": "subject",
         "decided_by": null,
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
           "object": "Gmail Send",
@@ -250,6 +251,7 @@
         "reason_kind": "subject",
         "decided_by": null,
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
           "object": "Google Sheets Update Row",
@@ -475,6 +477,7 @@
         "reason_kind": "supervisor",
         "decided_by": null,
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
           "object": "Execute Code Step",
@@ -630,6 +633,7 @@
         "reason_kind": "subject",
         "decided_by": null,
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
           "object": "Send Web Request",
@@ -779,6 +783,7 @@
         "reason_kind": "subject",
         "decided_by": null,
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
           "object": "Post To X",
@@ -1164,6 +1169,7 @@
         "reason_kind": "subject",
         "decided_by": null,
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Add a table to your Airtable:",
           "object": "Printify orders",
@@ -1346,6 +1352,7 @@
         "reason_kind": "subject",
         "decided_by": null,
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
           "object": "Gmail Send",
@@ -1524,6 +1531,7 @@
         "reason_kind": "subject",
         "decided_by": null,
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
           "object": "Morning digest",
@@ -1585,6 +1593,7 @@
         "reason_kind": "supervisor",
         "decided_by": null,
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Run a command in the sandbox",
           "object": null,
@@ -1658,6 +1667,7 @@
         "reason_kind": "subject",
         "decided_by": null,
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Run",
           "object": "Gmail Send",
@@ -1793,5 +1803,282 @@
       "title": "Input",
       "type": "object"
     }
+  },
+  {
+    "story": "Computer Use",
+    "review": {
+      "node_exec_id": "copilot-node-gate-local_pc_computer:fd72338d5186d095",
+      "node_id": "copilot-node-gate-local_pc_computer",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "local_pc_computer",
+        "arguments": {
+          "tool": "get_window_state",
+          "arguments": {
+            "pid": 4821,
+            "window_id": 12
+          }
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "tool",
+            "label": "Tool",
+            "format": null
+          },
+          {
+            "key": "arguments",
+            "label": "Arguments",
+            "format": null
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-local_pc_computer",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "local_pc_computer",
+          "key": "local_pc_computer:use@machine-1@org-1",
+          "name": "computer use on “OFFICE-PC”",
+          "effect": "external",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "Otto can see what is on this computer's screen, and click and type in its apps. That reaches past the folder you shared, so he asks first.",
+        "reason_kind": "subject",
+        "decided_by": null,
+        "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": true,
+        "headline": {
+          "ask": "Use your computer",
+          "object": "OFFICE-PC",
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": {
+          "ask": "Use your computer",
+          "object": "OFFICE-PC",
+          "tables": [],
+          "covers": ["tool", "arguments", "timeout_seconds"]
+        }
+      },
+      "instructions": "computer use on “OFFICE-PC”",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": null
+  },
+  {
+    "story": "Computer Use In A Team",
+    "review": {
+      "node_exec_id": "copilot-node-gate-local_pc_computer:56a4196ff1906761",
+      "node_id": "copilot-node-gate-local_pc_computer",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "local_pc_computer",
+        "arguments": {
+          "tool": "click",
+          "arguments": {
+            "element_token": "[redacted]"
+          }
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "tool",
+            "label": "Tool",
+            "format": null
+          },
+          {
+            "key": "arguments",
+            "label": "Arguments",
+            "format": null
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-local_pc_computer",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "local_pc_computer",
+          "key": "local_pc_computer:use@machine-1@org-1",
+          "name": "computer use on “OFFICE-PC” in Acme",
+          "effect": "external",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "Otto can see what is on this computer's screen, and click and type in its apps. That reaches past the folder you shared, so he asks first.",
+        "reason_kind": "subject",
+        "decided_by": null,
+        "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": true,
+        "headline": {
+          "ask": "Use your computer",
+          "object": "OFFICE-PC",
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": {
+          "ask": "Use your computer",
+          "object": "OFFICE-PC",
+          "tables": [],
+          "covers": ["tool", "arguments", "timeout_seconds"]
+        }
+      },
+      "instructions": "computer use on “OFFICE-PC” in Acme",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": null
+  },
+  {
+    "story": "Computer Use Clipboard",
+    "review": {
+      "node_exec_id": "copilot-node-gate-local_pc_computer:84909f0a61fd1cb1",
+      "node_id": "copilot-node-gate-local_pc_computer",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "local_pc_computer",
+        "arguments": {
+          "tool": "clipboard_write",
+          "arguments": {
+            "text": "INV-2044"
+          }
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "tool",
+            "label": "Tool",
+            "format": null
+          },
+          {
+            "key": "arguments",
+            "label": "Arguments",
+            "format": null
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-local_pc_computer",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "local_pc_computer",
+          "key": "local_pc_computer:clipboard@machine-1@org-1",
+          "name": "clipboard use on “OFFICE-PC”",
+          "effect": "external",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "Otto can read this computer's clipboard and put text on it. Something you copied may be there, so he asks about the clipboard apart from computer use.",
+        "reason_kind": "subject",
+        "decided_by": null,
+        "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
+        "headline": {
+          "ask": "Use your computer's clipboard",
+          "object": "OFFICE-PC",
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": {
+          "ask": "Use your computer's clipboard",
+          "object": "OFFICE-PC",
+          "tables": [],
+          "covers": []
+        }
+      },
+      "instructions": "clipboard use on “OFFICE-PC”",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": null
+  },
+  {
+    "story": "Computer Use Script",
+    "review": {
+      "node_exec_id": "copilot-node-gate-local_pc_computer:0163e7dcaf919a35",
+      "node_id": "copilot-node-gate-local_pc_computer",
+      "user_id": "user-1",
+      "session_id": "s1",
+      "graph_exec_id": null,
+      "graph_id": null,
+      "graph_version": null,
+      "payload": {
+        "tool": "local_pc_computer",
+        "arguments": {
+          "tool": "run_script",
+          "arguments": {
+            "script": "const app = await cua.getApp(\"Calculator\");\nreturn app.query({});"
+          }
+        },
+        "clipped": [],
+        "fields": [
+          {
+            "key": "tool",
+            "label": "Tool",
+            "format": null
+          },
+          {
+            "key": "arguments",
+            "label": "Arguments",
+            "format": null
+          }
+        ],
+        "references": [],
+        "reference_totals": {},
+        "tool_call_id": "call-local_pc_computer",
+        "turn": 1,
+        "mode": "auto",
+        "subject": {
+          "kind": "local_pc_computer",
+          "key": "local_pc_computer:run_script:script@machine-1@org-1",
+          "name": "Run a script on “OFFICE-PC”",
+          "effect": "external",
+          "irreversible": false,
+          "block_id": null
+        },
+        "reason": "`run_script` runs this script, which drives apps, can start any program and can save a screenshot to any file. That reaches past the folder you shared, so Otto asks first.",
+        "reason_kind": "subject",
+        "decided_by": null,
+        "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
+        "headline": {
+          "ask": "Run a script on your computer",
+          "object": "const app = await cua.getApp(\"Calculator\"); return app.query({});",
+          "object_key": null
+        },
+        "spend": null,
+        "workflow": null,
+        "preview": {
+          "ask": "Run a script on your computer",
+          "object": "const app = await cua.getApp(\"Calculator\"); return app.query({});",
+          "tables": [],
+          "covers": []
+        }
+      },
+      "instructions": "Run a script on “OFFICE-PC”",
+      "editable": false,
+      "status": "WAITING"
+    },
+    "schema": null
   }
 ]

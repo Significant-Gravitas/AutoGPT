@@ -93,6 +93,18 @@ async def lapse(trial_id: str) -> None:
     )
 
 
+async def refuse(trial_id: str, *, consumed_at: datetime | None = None) -> None:
+    """End a trial for its prepaid card: before it began, or once it was used."""
+    await SubscriptionTrial.prisma().update(
+        where={"id": trial_id},
+        data={
+            "status": "canceled",
+            "rejectionReason": "prepaid_card",
+            "consumedAt": consumed_at,
+        },
+    )
+
+
 async def reserve(user_id: str, terms: AcceptedTrialOffer) -> TrialState:
     return await reserve_subscription_trial(
         user_id,
@@ -148,10 +160,14 @@ async def test_two_enrolments_racing_for_the_last_seat_admit_exactly_one(new_use
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [False, True])
 async def test_a_full_trial_keeps_its_holder_and_frees_an_abandoned_checkout(
-    new_user,
+    new_user, refused
 ):
     held = await reserve(await new_user(), offer(None))
+    if refused:
+        # Back from a prepaid card, and looking for another one.
+        await refuse(held.id)
     full = offer(await count_trial_seats())
 
     assert await trial_seat_available(full) is False
@@ -175,6 +191,14 @@ async def test_a_full_trial_keeps_its_holder_and_frees_an_abandoned_checkout(
 
 
 @pytest.mark.asyncio
+async def test_a_used_trial_a_prepaid_card_ended_holds_no_seat(new_user):
+    ended = await reserve(await new_user(), offer(None))
+    seats = await count_trial_seats()
+    await refuse(ended.id, consumed_at=datetime.now(UTC))
+    assert await count_trial_seats() == seats - 1
+
+
+@pytest.mark.asyncio
 async def test_the_stored_offer_leaves_the_cap_out(new_user):
     """Rows must stay readable by code that predates the cap, so a revert of
     the cap does not strand every trial enrolled while it was deployed."""
@@ -186,9 +210,15 @@ async def test_the_stored_offer_leaves_the_cap_out(new_user):
 
 
 @pytest.mark.asyncio
-async def test_two_returners_racing_for_the_last_seat_renew_exactly_one(new_user):
+@pytest.mark.parametrize("refused", [False, True])
+async def test_two_returners_racing_for_the_last_seat_renew_exactly_one(
+    new_user, refused
+):
     first = await reserve(await new_user(), offer(None))
     second = await reserve(await new_user(), offer(None))
+    if refused:
+        await refuse(first.id)
+        await refuse(second.id)
     await lapse(first.id)
     await lapse(second.id)
     # Both holds have lapsed, and exactly one seat is free.

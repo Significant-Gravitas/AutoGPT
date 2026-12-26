@@ -13,6 +13,7 @@ from backend.api.features.experts import routine_jobs as experts_routine_jobs
 from backend.api.features.experts import scheduling as experts_scheduling
 from backend.api.features.experts import spend_approval as experts_spend_approval
 from backend.api.features.experts import team_expert_chats
+from backend.api.features.graph_executions.review.service import resume_answered_runs
 from backend.api.features.library.db import (
     add_store_agent_to_library,
     bulk_move_agents_to_folder,
@@ -699,6 +700,7 @@ class DatabaseManager(AppService):
     get_waiting_card_chat = _(get_waiting_card_chat)
     get_waiting_review_ids_for_execution = _(get_waiting_review_ids_for_execution)
     has_pending_reviews_for_graph_exec = _(has_pending_reviews_for_graph_exec)
+    resume_answered_runs = _(resume_answered_runs)
     process_all_reviews_for_execution = _(process_all_reviews_for_execution)
     release_review_claim = _(release_review_claim)
     reopen_review = _(reopen_review)
@@ -1129,6 +1131,10 @@ class DatabaseManager(AppService):
     update_chat_session_title = _(chat_db.update_chat_session_title)
     update_chat_session_llm_route = _(chat_db.update_chat_session_llm_route)
     update_chat_session_autopilot_mode = _(chat_db.update_chat_session_autopilot_mode)
+    update_chat_session_local_folders = _(chat_db.update_chat_session_local_folders)
+    update_chat_session_folder_notice_roots = _(
+        chat_db.update_chat_session_folder_notice_roots
+    )
     update_chat_session_interview_stage = _(chat_db.update_chat_session_interview_stage)
     update_chat_session_interview_ending = _(
         chat_db.update_chat_session_interview_ending
@@ -1406,6 +1412,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     claim_approved_review = d.claim_approved_review
     delete_review_as_read = d.delete_review_as_read
     delete_review_by_node_exec_id = d.delete_review_by_node_exec_id
+    resume_answered_runs = d.resume_answered_runs
     get_or_create_human_review = d.get_or_create_human_review
     get_pending_reviews_for_execution = d.get_pending_reviews_for_execution
     get_pending_reviews_for_chat_session = d.get_pending_reviews_for_chat_session
@@ -1773,6 +1780,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
 
     # ============ CoPilot Chat Sessions ============ #
     get_chat_session_metadata = d.get_chat_session_metadata
+    existing_chat_ids = d.existing_chat_ids
     is_chat_participant = d.is_chat_participant
     list_chat_participants = d.list_chat_participants
     get_background_task = d.get_background_task
@@ -1822,6 +1830,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     update_chat_session_title = d.update_chat_session_title
     update_chat_session_llm_route = d.update_chat_session_llm_route
     update_chat_session_autopilot_mode = d.update_chat_session_autopilot_mode
+    update_chat_session_local_folders = d.update_chat_session_local_folders
+    update_chat_session_folder_notice_roots = d.update_chat_session_folder_notice_roots
     update_chat_session_interview_stage = d.update_chat_session_interview_stage
     update_chat_session_interview_ending = d.update_chat_session_interview_ending
     update_chat_session_pinned = d.update_chat_session_pinned

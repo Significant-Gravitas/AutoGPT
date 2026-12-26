@@ -182,10 +182,24 @@ class Evaluator:
                     if item.is_file():
                         shutil.copy2(item, tmpdir_path / item.name)
 
+            # The agent may have changed or deleted the tests it was given,
+            # or left failing tests of its own: grade with the challenge's
+            # own tests only, from every folder they come from.
+            tests: set[str] = set()
+            for folder in ("artifacts_in", "custom_python"):
+                for item in (challenge.artifacts_dir / folder).rglob("test_*.py"):
+                    relative = item.relative_to(challenge.artifacts_dir / folder)
+                    dest = tmpdir_path / relative
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(item, dest)
+                    tests.add(str(relative))
+            if not tests:
+                raise ValueError("the challenge has no test file to run")
+
             # Run pytest
             try:
                 proc = subprocess.run(
-                    [sys.executable, "-m", "pytest", "-v"],
+                    [sys.executable, "-m", "pytest", "-v", *sorted(tests)],
                     cwd=str(tmpdir_path),
                     capture_output=True,
                     text=True,
