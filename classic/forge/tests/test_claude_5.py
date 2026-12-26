@@ -29,6 +29,7 @@ SONNET_4_6 = AnthropicModelName.CLAUDE4_6_SONNET_v1
 HAIKU_4_5 = AnthropicModelName.CLAUDE4_5_HAIKU_v1
 FINISH = CompletionModelFunction(name="finish", description="Finish", parameters={})
 
+CACHED = {"cache_control": {"type": "ephemeral"}}
 THINKING = {"type": "thinking", "thinking": "", "signature": "c2lnbmF0dXJl"}
 TOOL_USE = {"type": "tool_use", "id": "toolu_1", "name": "finish", "input": {}}
 
@@ -47,6 +48,7 @@ class FakeAPI:
         self.declines: str | None = None
         """Text it declines to answer to"""
         self.stop_details: dict[str, str] | None = None
+        self.usage = {"input_tokens": 1_000_000, "output_tokens": 100_000}
         self.requests: list[dict[str, Any]] = []
 
     def answer(self, request: httpx.Request) -> httpx.Response:
@@ -68,7 +70,7 @@ class FakeAPI:
                 ),
                 "stop_sequence": None,
                 "stop_details": self.stop_details,
-                "usage": {"input_tokens": 1_000_000, "output_tokens": 100_000},
+                "usage": self.usage,
             },
         )
 
@@ -120,7 +122,7 @@ async def test_claude_5_gets_only_settings_it_accepts(
     assert api.requests == [
         {
             "model": "claude-sonnet-5-6",
-            "system": "Be brief.",
+            "system": [{"type": "text", "text": "Be brief.", **CACHED}],
             "messages": [{"role": "user", "content": "Hello"}],
             "tools": [
                 {
@@ -131,6 +133,7 @@ async def test_claude_5_gets_only_settings_it_accepts(
                         "properties": {},
                         "required": [],
                     },
+                    **CACHED,
                 }
             ],
             "max_tokens": 16_500,
@@ -143,6 +146,58 @@ async def test_claude_5_gets_only_settings_it_accepts(
     assert result.response.tool_calls[0].function.name == "finish"
     # $2 for 1M tokens of input and $1 for 100K of output
     assert provider.get_incurred_cost() == pytest.approx(3)
+
+
+async def test_only_what_stays_the_same_between_steps_is_cached(
+    provider: AnthropicProvider, api: FakeAPI
+) -> None:
+    read = FINISH.model_copy(update={"name": "read"})
+
+    await provider.create_chat_completion(
+        [
+            ChatMessage.system("You are an agent."),
+            ChatMessage.user("Hello"),
+            ChatMessage.system("It is 9 o'clock."),
+            ChatMessage.system(""),
+        ],
+        SONNET,
+        functions=[read, FINISH],
+    )
+
+    (request,) = api.requests
+    # The API caches everything up to a mark. The tools come before the system prompt.
+    assert ["cache_control" in tool for tool in request["tools"]] == [False, True]
+    assert request["system"] == [
+        {"type": "text", "text": "You are an agent.", **CACHED},
+        {"type": "text", "text": "It is 9 o'clock."},
+    ]
+
+
+@pytest.mark.parametrize(
+    "model, cost",
+    [
+        # $ per 1M tokens: input + stored + reused + output
+        (AnthropicModelName.CLAUDE5_5_HAIKU_v1, 0.1 + 0.125 + 0.01 + 0.5),
+        (AnthropicModelName.CLAUDE5_6_SONNET_v1, 2 + 2.5 + 0.1 + 10),
+        (AnthropicModelName.CLAUDE5_6_OPUS_v1, 4 + 5 + 0.2 + 20),
+        (AnthropicModelName.CLAUDE5_2_FABLE_v1, 8 + 10 + 0.2 + 40),
+        (AnthropicModelName.CLAUDE4_6_SONNET_v1, 3 + 3.75 + 0.3 + 15),
+    ],
+)
+async def test_the_cost_depends_on_the_cache(
+    provider: AnthropicProvider, api: FakeAPI, model: AnthropicModelName, cost: float
+) -> None:
+    api.usage = {
+        "input_tokens": 1_000_000,
+        "cache_creation_input_tokens": 1_000_000,
+        "cache_read_input_tokens": 1_000_000,
+        "output_tokens": 1_000_000,
+    }
+
+    result = await provider.create_chat_completion([ChatMessage.user("Hello")], model)
+
+    assert result.prompt_tokens_used == 3_000_000
+    assert provider.get_incurred_cost() == pytest.approx(cost)
 
 
 async def test_older_models_keep_their_settings(
