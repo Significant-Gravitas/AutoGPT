@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import time
 from collections.abc import AsyncIterator, Iterator
 from uuid import uuid4
 
@@ -12,21 +13,67 @@ from backend.data.redis_client import get_redis, get_redis_async
 from backend.executor.cluster_lock import AsyncClusterLock, ClusterLock
 from backend.util.exceptions import ConflictError
 
+# How long a create or resume waits for another holder of the expert's lease.
+# Creates and resumes hold it briefly, so overlapping ones queue up instead of
+# failing. Removal can hold it for minutes; a caller gives up after this.
+LEASE_WAIT_SECONDS = 15.0
+_FIRST_BACKOFF_SECONDS = 0.05
+_MAX_BACKOFF_SECONDS = 1.0
+
 
 def _trigger_key(user_id: str, expert_id: str) -> str:
     return f"expert:workflow-triggers:{user_id}:{expert_id}"
 
 
+def _backoffs() -> Iterator[float]:
+    delay = _FIRST_BACKOFF_SECONDS
+    while True:
+        yield delay
+        delay = min(delay * 2, _MAX_BACKOFF_SECONDS)
+
+
+def _deadline(wait: float | None) -> float:
+    return time.monotonic() + (LEASE_WAIT_SECONDS if wait is None else wait)
+
+
+def _acquire(lock: ClusterLock, wait: float | None) -> bool:
+    deadline = _deadline(wait)
+    for delay in _backoffs():
+        if lock.try_acquire() == lock.owner_id:
+            return True
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False
+        time.sleep(min(delay, left))
+    return False  # pragma: no cover - the backoff never ends
+
+
+async def _acquire_async(lock: AsyncClusterLock, wait: float | None) -> bool:
+    deadline = _deadline(wait)
+    for delay in _backoffs():
+        if await lock.try_acquire() == lock.owner_id:
+            return True
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return False
+        await asyncio.sleep(min(delay, left))
+    return False  # pragma: no cover - the backoff never ends
+
+
 @contextlib.contextmanager
-def workflow_creation_lock(user_id: str, expert_id: str) -> Iterator[None]:
-    """Keep a new job from appearing after removal has listed its triggers."""
+def workflow_creation_lock(
+    user_id: str, expert_id: str, wait: float | None = None
+) -> Iterator[None]:
+    """Keep a new job from appearing after removal has listed its triggers.
+
+    Waits, with backoff, for a create, resume or removal holding the lease."""
     lock = ClusterLock(
         redis=get_redis(),
         key=_trigger_key(user_id, expert_id),
         owner_id=uuid4().hex,
         timeout=300,
     )
-    if lock.try_acquire() != lock.owner_id:
+    if not _acquire(lock, wait):
         raise ConflictError("Expert schedules are changing. Please retry.")
     try:
         yield
@@ -36,19 +83,20 @@ def workflow_creation_lock(user_id: str, expert_id: str) -> Iterator[None]:
 
 @contextlib.asynccontextmanager
 async def workflow_trigger_lock(
-    user_id: str, expert_id: str
+    user_id: str, expert_id: str, wait: float | None = None
 ) -> AsyncIterator[AsyncClusterLock]:
     # An expert can have two installations of one graph. Removal sweeps
     # both, so locking one installation ID would not cover every restart.
-    # Trigger cleanup can take longer than a Prisma transaction. Keep the
-    # installation available for retry until cleanup finishes, as before.
+    # Removal holds this lease through its unlink transaction, whose
+    # scheduler sweep can outlast the lease timeout, so a heartbeat renews it
+    # until the holder is done.
     lock = AsyncClusterLock(
         redis=await get_redis_async(),
         key=_trigger_key(user_id, expert_id),
         owner_id=uuid4().hex,
         timeout=300,
     )
-    if await lock.try_acquire() != lock.owner_id:
+    if not await _acquire_async(lock, wait):
         raise ConflictError("Could not lock this workflow. Please retry.")
 
     async def renew() -> None:
@@ -71,9 +119,20 @@ async def workflow_trigger_lock(
 
 @contextlib.contextmanager
 def active_installation(
-    url: str, schema: str, user_id: str, expert_id: str, workflow_ids: set[str]
+    url: str,
+    schema: str,
+    user_id: str,
+    expert_id: str,
+    workflow_ids: set[str],
+    *,
+    require_unpaused: bool,
 ) -> Iterator[None]:
-    """Keep the pause and installation checks valid through the local job write.
+    """Keep the installation (and, with *require_unpaused*, the pause) checks
+    valid through the local job write.
+
+    A resume requires the expert's schedules not to be paused. A create does
+    not: a job created while they are paused is saved, and the run-time check
+    skips its runs until the pause is lifted.
 
     Use an independent platform connection. The jobstore can be a throwaway
     SQLite database and its pool must remain available for the actual resume.
@@ -92,18 +151,20 @@ def active_installation(
     workflow = table("ExpertWorkflow", column("id"), column("expertId"), schema=schema)
     if not workflow_ids:
         raise ConflictError("This workflow is no longer active on the expert.")
+    conditions = [
+        workflow.c.id.in_(workflow_ids),
+        expert.c.id == expert_id,
+        expert.c.ownerUserId == user_id,
+        expert.c.isArchived.is_(False),
+        expert.c.isTemplate.is_(False),
+        expert.c.visibility == "PRIVATE",
+    ]
+    if require_unpaused:
+        conditions.append(expert.c.schedulesPausedAt.is_(None))
     statement = (
         select(workflow.c.id)
         .select_from(workflow.join(expert, workflow.c.expertId == expert.c.id))
-        .where(
-            workflow.c.id.in_(workflow_ids),
-            expert.c.id == expert_id,
-            expert.c.ownerUserId == user_id,
-            expert.c.isArchived.is_(False),
-            expert.c.isTemplate.is_(False),
-            expert.c.visibility == "PRIVATE",
-            expert.c.schedulesPausedAt.is_(None),
-        )
+        .where(*conditions)
         .order_by(workflow.c.id)
         .with_for_update(read=True)
     )

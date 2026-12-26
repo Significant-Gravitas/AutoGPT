@@ -4424,7 +4424,12 @@ class Scheduler(AppService):
                 if expert_id and installations:
                     schema, url = _extract_schema_from_url(os.environ["DIRECT_URL"])
                     guard = active_installation(
-                        url, schema, user_id, expert_id, installations
+                        url,
+                        schema,
+                        user_id,
+                        expert_id,
+                        installations,
+                        require_unpaused=False,
                     )
                 else:
                     guard = nullcontext()
@@ -5002,7 +5007,12 @@ class Scheduler(AppService):
                 # must not block the scheduler loop or Redis heartbeat.
                 schema, url = _extract_schema_from_url(os.environ["DIRECT_URL"])
                 with active_installation(
-                    url, schema, user_id, expert_id, installations
+                    url,
+                    schema,
+                    user_id,
+                    expert_id,
+                    installations,
+                    require_unpaused=True,
                 ):
                     return self._resume_schedule(
                         expected_graph.id, user_id, expected_graph=expected_graph

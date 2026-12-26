@@ -385,6 +385,8 @@ def test_expert_cannot_add_a_job_while_removal_is_sweeping(
 ):
     from backend.data import expert_workflow_lock
 
+    # Removal keeps the lease for the whole test: don't wait it out.
+    monkeypatch.setattr(expert_workflow_lock, "LEASE_WAIT_SECONDS", 0)
     owner = mocker.patch.object(expert_workflow_lock, "get_redis").return_value
     owner.set.return_value = False
     owner.get.return_value = "removing"
