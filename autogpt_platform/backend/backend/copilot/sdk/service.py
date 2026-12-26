@@ -5701,6 +5701,19 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
     # Type narrowing: session is guaranteed ChatSession after the check above
     session = cast(ChatSession, session)
 
+    # The computer is its creator's, whoever sent this message. Told to the
+    # sender only, before anything of the chat changes: its history and its open
+    # question are the creator's too.
+    if (
+        session.metadata.execution_target.kind == "local"
+        and user_id is not None
+        and user_id != session.user_id
+    ):
+        yield StreamError(
+            errorText=ANOTHER_PERSONS_COMPUTER, code="local_pc_is_the_creators"
+        )
+        return
+
     expert_session_suffix = await build_expert_identity_suffix(
         session.user_id,
         session.expert_id,
@@ -6001,10 +6014,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         owner_teams_expert_id = session.box_teams_expert_id
         team_expert = session.metadata.team_expert
         execution_target = session.metadata.execution_target
-        # The computer is its creator's, whoever sent this turn's message.
-        is_on_someone_elses_pc = execution_target.kind == "local" and (
-            user_id is not None and user_id != session.user_id
-        )
         turn_session = session
         e2b_refusal: SandboxLimitError | SandboxUnavailableError | None = None
         local_pc_folder_refused = False
@@ -6013,8 +6022,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             """Set up the turn's executor: the bound Local PC for a Local PC
             chat, otherwise the E2B sandbox if configured. Returns it or None."""
             nonlocal e2b_sandbox, e2b_refusal, local_pc_folder_refused
-            if is_on_someone_elses_pc:
-                return None
             if execution_target.kind == "local":
                 await _refresh_local_folders(turn_session, user_id)
                 try:
@@ -6164,11 +6171,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             _append_error_marker(session, str(e2b_refusal), retryable=True)
             setup_failure = StreamError(
                 errorText=str(e2b_refusal), code=e2b_refusal.code
-            )
-        elif is_on_someone_elses_pc:
-            # Told to the sender only: the chat's history is its creator's too.
-            setup_failure = StreamError(
-                errorText=ANOTHER_PERSONS_COMPUTER, code="local_pc_is_the_creators"
             )
         elif local_pc_folder_refused:
             # The computer is connected, and a folder attaches only when a

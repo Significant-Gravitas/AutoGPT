@@ -4,6 +4,7 @@ of one organization, against a real database."""
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -17,11 +18,14 @@ from backend.copilot import participants_db
 from backend.copilot.constants import ANOTHER_PERSONS_COMPUTER
 from backend.copilot.local_executor import folders_to_name
 from backend.copilot.model import (
+    ChatMessage,
     ChatSessionMetadata,
     LocalExecutionTargetMetadata,
     LocalFolderGrant,
+    append_and_save_message,
     get_chat_session,
     get_chat_session_metadata,
+    invalidate_session_cache,
 )
 from backend.copilot.response_model import StreamError
 from backend.copilot.sdk import retry_scenarios_test as scenarios
@@ -198,6 +202,46 @@ async def test_only_the_creators_messages_run_on_the_computer(
     ]
     assert (his_went_on, asked_by_his, still_open) == (False, 0, True)
     assert hers_went_on
+
+
+async def test_someone_elses_message_leaves_the_chat_as_it_was(
+    chat: Chat, with_bob_in_it: str
+):
+    """Its history and its open question are the creator's too."""
+    await append_and_save_message(
+        with_bob_in_it, ChatMessage(role="user", content="Tidy my notes")
+    )
+    await append_and_save_message(
+        with_bob_in_it, ChatMessage(role="assistant", content="Which ones?")
+    )
+    await chat_db.set_session_pending_question(
+        with_bob_in_it, chat.alice, "Which ones?", datetime.now(UTC)
+    )
+
+    async def stored() -> tuple[list[tuple[str, str | None]], str | None]:
+        await invalidate_session_cache(with_bob_in_it)
+        session = await get_chat_session(with_bob_in_it, chat.alice)
+        assert session is not None
+        asked = session.metadata.pending_question
+        return [(m.role, m.content) for m in session.messages], asked and asked.text
+
+    before = await stored()
+    async with asyncio.timeout(_HANG_SECONDS):
+        events = [
+            event
+            async for event in service.stream_chat_completion_sdk(
+                session_id=with_bob_in_it, message="All of them", user_id=chat.bob
+            )
+        ]
+
+    assert before == (
+        [("user", "Tidy my notes"), ("assistant", "Which ones?")],
+        "Which ones?",
+    )
+    assert await stored() == before
+    assert [e.code for e in events if isinstance(e, StreamError)] == [
+        "local_pc_is_the_creators"
+    ]
 
 
 @contextlib.asynccontextmanager

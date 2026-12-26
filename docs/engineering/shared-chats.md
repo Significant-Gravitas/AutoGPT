@@ -73,6 +73,7 @@ stay single-person and nothing is backfilled.
 | See it in their chat list | yes | yes (never pinned for them) |
 | Read history, follow the live reply | yes | yes |
 | Send a message (runs as the sender) | yes | yes |
+| Send a message in a chat on the creator's computer | yes | no |
 | Stop the running reply | yes | yes |
 | Add people from the chat's organization (and team) | yes | yes |
 | Take someone else out | yes | no |
