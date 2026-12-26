@@ -443,7 +443,7 @@ describe("choosing where a new chat runs", () => {
     await user.click(
       await screen.findByRole("menuitem", { name: "Connect another computer" }),
     );
-    const steps = "Install the Local PC executor";
+    const steps = "Connect a Computer";
     const dialog = await screen.findByRole("dialog", {
       name: "Connect Another Computer",
     });
