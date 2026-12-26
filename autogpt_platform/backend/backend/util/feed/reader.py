@@ -18,6 +18,9 @@ from xml.parsers import expat
 
 import feedparser
 
+# Internal to feedparser, so re-check it on a version bump
+from feedparser.sanitizer import replace_doctype
+
 from backend.util.feed.elements import InDoubtError
 from backend.util.feed.encoding import encodings_of, holds_utf8, is_utf8, to_utf8
 from backend.util.feed.scan import FeedScan
@@ -142,7 +145,7 @@ def _parts(
 
 
 def _read_whole(head: bytes, utf8: bytes, start: int) -> dict[str, Any]:
-    if len(utf8) - start > MAX_PARSED_BYTES:
+    if len(utf8) - start + _declared_text(head, utf8) > MAX_PARSED_BYTES:
         raise FeedTooLargeError
     # A stream, because feedparser opens a bytes or str value as a file. The line
     # break keeps its search for an encoding, on the first line, off the feed.
@@ -150,6 +153,15 @@ def _read_whole(head: bytes, utf8: bytes, start: int) -> dict[str, Any]:
     feed = feedparser.parse(body)
     _check_is_feed(feed.version, len(feed.entries))
     return {"entries": _with_fields(feed.entries), "undated": 0}
+
+
+def _declared_text(head: bytes, utf8: bytes) -> int:
+    """The length of what feedparser puts in place of the entities *head* declares.
+    It leaves out those that use another one."""
+    _, _, entities = replace_doctype(head + b"<a")
+    return sum(
+        utf8.count(f"&{name};".encode()) * len(text) for name, text in entities.items()
+    )
 
 
 def _with_fields(entries: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
