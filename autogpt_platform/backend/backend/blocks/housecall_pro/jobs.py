@@ -406,7 +406,10 @@ class HousecallProRescheduleJobBlock(Block):
             end=iso(end),
             previous_start=iso(plan.start.astimezone(zone)) if plan.start else "",
         )
-        if (start, end, window) == (plan.start, plan.end, plan.arrival_window):
+        # Compared in UTC: in the hour that repeats as clocks go back, a time in a
+        # zone never equals the same moment with a fixed offset.
+        now = (_utc(plan.start), _utc(plan.end), plan.arrival_window)
+        if (_utc(start), _utc(end), window) == now:
             return result.model_copy(update={"changed": False})
         body: dict[str, Any] = {
             "start_time": utc_text(start),
@@ -494,3 +497,7 @@ def _plan(job: JobRecord, visits: list[_Appointment]) -> _Plan:
         start=start if timed else None,
         end=job.schedule.end if timed and job.schedule else None,
     )
+
+
+def _utc(moment: datetime | None) -> datetime | None:
+    return moment and moment.astimezone(timezone.utc)

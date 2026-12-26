@@ -147,6 +147,47 @@ async def test_too_many_similar_customers_adds_nobody():
     assert fake.changes() == []
 
 
+async def test_a_match_in_a_search_cut_short_is_not_trusted():
+    """A second customer with the same phone could be on a page not read."""
+    with fake_housecall_pro() as fake:
+        fake.on(CUSTOMERS, listing("customers", CUSTOMER, pages=500))
+        with pytest.raises(BlockExecutionError, match="Too many"):
+            await run(CREATE, **SAM)
+    assert fake.changes() == []
+
+
+def _by_page(*pages: list[dict[str, Any]], count: int):
+    """Everyone when nothing is searched for, and no search results."""
+
+    async def answer(params: dict[str, Any]) -> dict:
+        if "q" in params:
+            return listing("customers")
+        number = int(params["page"])
+        rows = pages[number - 1] if number <= len(pages) else []
+        return listing("customers", *rows, pages=count)
+
+    return answer
+
+
+async def test_a_home_number_is_found_among_older_customers():
+    old = {**CUSTOMER, "mobile_number": None, "home_number": "9185550100"}
+    with fake_housecall_pro() as fake:
+        fake.on(CUSTOMERS, _by_page([], [], [old], count=3))
+        saved = await run(CREATE, first_name="Sam", phone="9185550100")
+    assert (saved["customer_id"], saved["created"]) == ("cus_1", False)
+    assert fake.changes() == []
+
+
+@pytest.mark.parametrize("pages, doubt", [(50, False), (51, True)])
+async def test_a_new_customer_among_too_many_may_be_a_duplicate(pages, doubt):
+    with fake_housecall_pro() as fake:
+        fake.on(CUSTOMERS, _by_page(count=pages))
+        fake.on(f"POST {CUSTOMERS.removeprefix('GET ')}", CUSTOMER)
+        saved = await run(CREATE, first_name="Sam", phone="9185550100")
+    assert (saved["created"], saved["may_be_duplicate"]) == (True, doubt)
+    assert len(fake.sent(CUSTOMERS)) == 51
+
+
 async def test_two_customers_sharing_a_phone_need_a_person_to_choose():
     spouse = {**CUSTOMER, "id": "cus_2", "email": "kim@example.com"}
     with fake_housecall_pro() as fake:

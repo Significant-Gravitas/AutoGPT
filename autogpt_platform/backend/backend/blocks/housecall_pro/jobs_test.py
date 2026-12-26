@@ -9,6 +9,7 @@ from backend.blocks.housecall_pro._fake_housecall_test import (
     JOB,
     JOBS,
     MOVE_VISIT,
+    SCHEDULE,
     UNSCHEDULED,
     VISITS,
     appointment,
@@ -311,6 +312,22 @@ async def test_an_unscheduled_job_gets_its_first_visit():
         "dispatched_employees_ids": ["pro_1"],
     }
     assert "previous_start" not in done
+
+
+@pytest.mark.parametrize("offset", ["-05:00", "-06:00"])
+async def test_a_job_in_the_repeated_hour_is_left_alone_too(offset: str):
+    start, end = f"2026-11-01T01:15:00{offset}", f"2026-11-01T01:45:00{offset}"
+    schedule = {
+        **SCHEDULE,
+        "scheduled_start_local": start,
+        "scheduled_end_local": end,
+    }
+    with fake_housecall_pro() as fake:
+        fake.on(JOB, job(schedule=schedule))
+        fake.on(VISITS, {"appointments": [appointment()]})
+        same = await run(RESCHEDULE, job_id="job_1", start=start, end=end)
+    assert same["changed"] is False
+    assert fake.changes() == []
 
 
 async def test_an_anytime_visit_needs_an_end():
