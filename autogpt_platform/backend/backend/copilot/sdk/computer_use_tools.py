@@ -136,21 +136,28 @@ async def computer_use_subject(args: dict[str, Any]) -> Subject | None:
     """What a ``local_pc_computer`` call acts on, for the gate. A call that
     cannot run is answered before the gate asks anyone about it, one the
     computer's tool list cannot be read for included: only that list says what
-    the call acts on, and the handler needs it too."""
+    the call acts on, and the handler needs it too.
+
+    It also keeps what the call was asked about as, which the handler goes by
+    (:func:`_unapproved`): a clipboard or disk call that did not come through
+    here does not run."""
     call = await _call_of(args)
     if isinstance(call, dict):
-        return await answer_unasked(call)
+        await answer_unasked(call)
+        return None
     use = call.use
     try:
         catalog = await use.shim.computer.tools(_guard=use.guard)
     except ShimComputerUseError as exc:
-        return await answer_unasked(err(exc.code, str(exc), exc.details))
+        await answer_unasked(err(exc.code, str(exc), exc.details))
+        return None
     spec = tool_spec(catalog, call.tool)
     # The user approves what the card shows, and the call runs whole: a
     # script or a list of paths past what a card shows would run its unseen
     # tail on that approval.
     if used_approval_arguments(spec, call.arguments) and not card_shows_whole(args):
-        return await answer_unasked(_too_long(call))
+        await answer_unasked(_too_long(call))
+        return None
     computer = await computer_of(use.shim, use.guard, use.session)
     subject = computer_subject(call.tool, call.arguments, spec, computer)
     own = None if subject.key == use_key(computer.place) else subject.key

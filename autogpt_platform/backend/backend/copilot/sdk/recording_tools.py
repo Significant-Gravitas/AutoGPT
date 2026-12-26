@@ -651,7 +651,8 @@ async def dry_run_subject(args: dict[str, Any]) -> Subject | None:
     the same yes. One that cannot go ahead is answered before the gate asks."""
     run = await _dry_run_of(args)
     if isinstance(run, dict):
-        return await answer_unasked(run)
+        await answer_unasked(run)
+        return None
     computer = await computer_of(run.shim, run.replay.guard, run.replay.session)
     return use_subject(computer)
 

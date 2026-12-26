@@ -6,8 +6,8 @@ in Ask First and in Auto, until the user's rule says otherwise. A call is one
 of three subjects:
 
 - Computer use: seeing the screen and working the mouse and keyboard,
-  whatever driver tool the call names. One subject, and a plain Approve of
-  its card covers the rest of the chat.
+  whatever driver tool the call names. One subject, and its card's main
+  button approves it for the rest of the chat.
 - The clipboard (``clipboard_read``, ``clipboard_write``): asked about by
   name, so it never runs on a yes to computer use given before the user
   turned the clipboard on.
@@ -25,8 +25,8 @@ for one computer, in one organization, and for no other.
 
 The handler sends an argument to the shim as approved only when the gate
 decided on that call's own subject or the user approved the exact call on a
-card for it (``mcp_seam.approved_for``, ``computer_use_asked``), and the shim
-refuses it otherwise.
+card for it (``mcp_seam.approved_for``, ``computer_use_asking.was_asked_as``),
+and the shim refuses it otherwise.
 """
 
 from typing import Any
