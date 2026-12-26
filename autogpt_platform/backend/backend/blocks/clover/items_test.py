@@ -148,6 +148,16 @@ async def test_an_item_counted_for_the_first_time_has_no_earlier_count(clover):
     assert "previous_stock" not in result
 
 
+async def test_a_count_clover_does_not_give_back_is_not_made_up(clover):
+    clover.on(ITEM, item())
+    clover.on(STOCK, {})
+
+    result = await set_stock(24)
+
+    assert "stock" not in result
+    assert result["previous_stock"] == 18.0
+
+
 async def test_an_unknown_item_changes_nothing(clover):
     clover.on(ITEM, reply({}, 404))
 

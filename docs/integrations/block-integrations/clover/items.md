@@ -72,7 +72,7 @@ Replaces the item's count with the one given; it doesn't add to it. The price, t
 | error | Error message if the operation failed | str |
 | item_id | ID of the item | str |
 | item_name | Name of the item | str |
-| stock | The count Clover now has | float |
+| stock | The count Clover now has; left out if Clover took the change without saying what the count is | float |
 | previous_stock | The count just before; left out when there was none | float |
 
 ### Possible use case

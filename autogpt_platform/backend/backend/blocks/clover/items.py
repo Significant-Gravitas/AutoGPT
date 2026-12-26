@@ -130,7 +130,7 @@ class CloverFindItemsBlock(Block):
 
 class StockChange(BaseModel):
     item_name: str
-    stock: float
+    stock: float | None
     previous_stock: float | None
 
 
@@ -156,7 +156,10 @@ class CloverSetItemStockBlock(Block):
     class Output(BlockSchemaOutput):
         item_id: str = SchemaField(description="ID of the item")
         item_name: str = SchemaField(description="Name of the item")
-        stock: float = SchemaField(description="The count Clover now has")
+        stock: float = SchemaField(
+            description="The count Clover now has; left out if Clover took the "
+            "change without saying what the count is"
+        )
         previous_stock: float = SchemaField(
             description="The count just before; left out when there was none"
         )
@@ -213,7 +216,7 @@ class CloverSetItemStockBlock(Block):
         )
         return StockChange(
             item_name=item.name or "",
-            stock=stock if after.quantity is None else after.quantity,
+            stock=after.quantity,
             previous_stock=before.quantity,
         )
 
@@ -223,7 +226,8 @@ class CloverSetItemStockBlock(Block):
         change = await self.set_stock(credentials, input_data.item_id, input_data.stock)
         yield "item_id", input_data.item_id.strip()
         yield "item_name", change.item_name
-        yield "stock", change.stock
+        if change.stock is not None:
+            yield "stock", change.stock
         if change.previous_stock is not None:
             yield "previous_stock", change.previous_stock
 
