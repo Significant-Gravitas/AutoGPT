@@ -586,7 +586,75 @@ It leaves these on purpose:
 | The key that recordings are kept under, where there is one: recording is a design preview that the app does not turn on | The same place: the entry whose user name is `recording_key` | Remove that entry. |
 | The log of what Setup and the updater did | `%LOCALAPPDATA%\velopack\velopack_AutoGPTLocalPC.log` | Delete the file. |
 
-Linux keeps the command. macOS has no app yet.
+Linux keeps the command.
+
+### The Mac app
+
+A Mac with Apple silicon is getting an app as well: `AutoGPT.app`, which
+lives in the menu bar and has no icon in the Dock. It is **not released
+yet**. Every change builds it and keeps it with the run, as
+`AutoGPT-macos-arm64.zip`; no platform release has it attached, nothing
+installs it and nothing updates it. Until it is released, a Mac is
+connected with [the command](#install-alpha).
+
+What it is today:
+
+- Its icon in the menu bar shows whether this Mac is connected, and when a
+  chat is using it. Its menu has the entries the Windows app's has:
+  **Computer use**, **Commands** and **Start at login**, each ticked when
+  on, then **Pause**, **Sign in…** or **Sign out**, **Open logs** and
+  **Quit AutoGPT**.
+- When it is opened on an account it shows a window that says what a
+  connected Mac lets AutoGPT do, and offers the sign-in, until that window
+  was answered once.
+- **Start at login** is a file of the account's own,
+  `~/Library/LaunchAgents/co.agpt.autogpt.localpc.plist`, which names the
+  app where it is. Opened for the first time from `/Applications` or from
+  your own `Applications` folder, the app turns it on. Anywhere else it
+  stays off until you choose it in the menu. Move the app and the entry is
+  no longer its own: the menu shows it unticked, and choosing it writes it
+  again.
+- macOS runs a copy it was not told to trust, such as one opened from the
+  folder a browser downloaded it to, from a place of its own that is
+  another one each time. The app can't start at login from there, and
+  says to move it to the Applications folder and open it from there.
+- **Beside the command's service** (`autogpt-shim install`, or the setup
+  card's command), the app does what [the Windows app](#the-windows-app)
+  does. Where that service is for the same AutoGPT, the app takes its
+  place: what the service was set up without (Computer use, Commands) is
+  off in the app from then on, the service is stopped and removed, and
+  the app starts at login instead. Opened from a folder that is no
+  Applications folder, the app leaves the service in place until you
+  choose Start at login. A service for another AutoGPT is left alone.
+- Where an entry of that service is there that the app can't read (one
+  from before the service's name changed, one macOS has loaded though its
+  file is gone, or a file `autogpt-shim install` did not write), the app
+  turns Computer use and Commands off for its own connection and leaves
+  the entry as it is. While that service's connection has the Mac, the app
+  shows that connection and its menu can't change it. Once the app's own
+  connection is the one that runs, it says once that both are off: turn
+  either on in the app's menu. Or remove the service first with
+  `autogpt-shim uninstall`.
+- It is **not signed** with an Apple Developer ID. A copy downloaded with
+  a browser is refused by macOS until it is allowed under System Settings,
+  Privacy & Security. Each new build is a new program to macOS, which
+  asks again before it may read a sign-in an earlier build stored in the
+  keychain.
+- It does not yet ask for the permissions computer use needs on a Mac.
+  Files and commands work without them, and the menu says when computer
+  use can't.
+
+To try a build, unpack it with `ditto`, which packed it and keeps an
+app's links and its programs' modes, and open it:
+
+```bash
+ditto -x -k AutoGPT-macos-arm64.zip ~/Applications
+open ~/Applications/AutoGPT.app
+```
+
+For a platform other than the hosted one, give it the options
+`autogpt-shim` takes: `open ~/Applications/AutoGPT.app --args
+--platform-url https://your.platform.example`.
 
 ### Updating
 

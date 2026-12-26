@@ -26,6 +26,7 @@ called via dispatch from `install_autostart()` / `uninstall_autostart()`.
 from __future__ import annotations
 
 import csv
+import hashlib
 import html
 import os
 import platform as _platform
@@ -326,7 +327,7 @@ def windows_task_xml_path(home: Path | None = None) -> Path:
 # ── Per-OS writers (small, testable) ─────────────────────────────────────────
 
 
-def _write_atomic(target: Path, content: str, *, encoding: str = "utf-8") -> Path:
+def write_atomic(target: Path, content: str, *, encoding: str = "utf-8") -> Path:
     """Write `content` beside `target` and rename it over, so a write that
     fails part way leaves the old file whole."""
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -350,7 +351,7 @@ def write_macos_launchagent(
     target: Path | None = None,
 ) -> Path:
     target = target or macos_launchagent_path()
-    return _write_atomic(target, render_template("launchd.plist.template", ctx))
+    return write_atomic(target, render_template("launchd.plist.template", ctx))
 
 
 def write_linux_systemd_unit(
@@ -358,7 +359,7 @@ def write_linux_systemd_unit(
     target: Path | None = None,
 ) -> Path:
     target = target or linux_systemd_unit_path()
-    return _write_atomic(target, render_template("systemd.service.template", ctx))
+    return write_atomic(target, render_template("systemd.service.template", ctx))
 
 
 def write_windows_task_xml(
@@ -367,7 +368,7 @@ def write_windows_task_xml(
 ) -> Path:
     target = target or windows_task_xml_path()
     # The template declares UTF-16, the encoding Task Scheduler exports.
-    return _write_atomic(
+    return write_atomic(
         target, render_template("taskscheduler.xml.template", ctx), encoding="utf-16"
     )
 
@@ -604,6 +605,121 @@ def _registered_task_arguments(run: CommandRunner) -> list[str] | None:
     # or by its number. `install` writes only `&amp;`, `&lt;` and `&gt;`,
     # but what is read here is Windows' own copy of the task.
     return split_command_line(html.unescape(found[0]))
+
+
+def autostart_entry_seen(
+    *,
+    home: Path | None = None,
+    platform_name: str | None = None,
+    run: CommandRunner | None = None,
+    beside: bool = False,
+) -> str | None:
+    """A name for what this account's autostart entries hold, where an
+    entry is a file (macOS, Linux): the same name for the same content,
+    and another once `install` wrote one again with other options. None
+    where no entry is there, and on Windows, whose entry is a task that is
+    registered and no file.
+
+    For a program that could not read an entry's command
+    (autostart_arguments), to know two things all the same: that an entry
+    is there, and whether it is the one it met before. An entry that is
+    there and can't be opened has the empty name, which is the same as no
+    earlier one.
+
+    On a Mac every entry a login could start the shim from is counted,
+    and not only the one autostart_arguments reads: the LaunchAgent under
+    this version's label, the one under its earlier label, and either of
+    them that launchd has loaded though its file is gone (_launchagents_seen).
+    `uninstall_autostart` stops and removes all of those, so a program
+    that goes by this before it removes anything knows of each.
+
+    With `beside`, only of what autostart_arguments does not read: where
+    it read the entry under this version's label, or found none, whatever
+    this names is an entry whose command was not read."""
+    plat = platform_name or _current_platform_for_install()
+    if plat == "windows":
+        return None
+    if plat == "darwin":
+        return _launchagents_seen(home, run or run_command, beside)
+    if beside:
+        # One entry, which autostart_arguments answers for.
+        return None
+    try:
+        held = target_path_for(plat, home).read_bytes()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        return ""
+    return hashlib.sha256(held).hexdigest()
+
+
+# What an entry that launchd has loaded, and that has no file, is named by,
+# before its label: there is nothing of it to read.
+_LOADED_WITH_NO_FILE = "loaded"
+# How long launchd has to say whether it has a label loaded, where that is
+# only looked at (_launchd_has). A program asks this of up to four labels
+# and sessions before it starts its connection, so it is well under what a
+# command that changes something is given (_ASK_SECONDS). One that takes
+# longer counts as launchd that can't be asked.
+_LOOK_SECONDS = 3.0
+
+
+def _launchagents_seen(home: Path | None, run: CommandRunner, beside: bool) -> str | None:
+    """The name of a Mac's entries (autostart_entry_seen): of each label,
+    what its file holds, or that launchd has it loaded where there is no
+    file. A service that was loaded and whose file was then deleted runs
+    until the next logout with the options it was set up with, and those
+    are nowhere to be read.
+
+    A file's entry is `<label>=<what it holds>`, and one with no file
+    `loaded:<label>`, with a blank between two. The entry under this
+    version's label, alone and as a file, has the bare name of what it
+    holds, with no label in it: `tray.json` may hold that name for it
+    from a start that found only that entry. The empty name where a file
+    can't be opened, or launchd can't be asked about a label that has no
+    file: whether an entry is there can't be told then, which is not
+    "none is"."""
+    agents = (home or Path.home()) / "Library" / "LaunchAgents"
+    seen: list[tuple[str, str]] = []
+    for label in (LAUNCHD_LABEL, FORMER_LAUNCHD_LABEL):
+        try:
+            held: bytes | None = (agents / f"{label}.plist").read_bytes()
+        except (FileNotFoundError, NotADirectoryError):
+            held = None
+        except OSError:
+            return ""
+        if held is not None:
+            if not (beside and label == LAUNCHD_LABEL):
+                seen.append((label, hashlib.sha256(held).hexdigest()))
+            continue
+        loaded = _launchd_has(run, label)
+        if loaded is None:
+            return ""
+        if loaded:
+            seen.append((label, _LOADED_WITH_NO_FILE))
+    if not seen:
+        return None
+    if len(seen) == 1 and seen[0][0] == LAUNCHD_LABEL and seen[0][1] != _LOADED_WITH_NO_FILE:
+        return seen[0][1]
+    return " ".join(
+        f"{name}:{label}" if name == _LOADED_WITH_NO_FILE else f"{label}={name}"
+        for label, name in seen
+    )
+
+
+def _launchd_has(run: CommandRunner, label: str) -> bool | None:
+    """Whether launchd has a service under `label` loaded for this
+    account, in its login session or its background one (_stop_launchd
+    looks in both). None where launchd couldn't be asked. Asks, and
+    changes nothing."""
+    uid = _user_id()
+    for domain in (f"gui/{uid}", f"user/{uid}"):
+        loaded = run(["launchctl", "print", f"{domain}/{label}"], _LOOK_SECONDS)
+        if loaded.failure is not None:
+            return None
+        if loaded.succeeded:
+            return True
+    return False
 
 
 # ── Status / uninstall helpers ───────────────────────────────────────────────

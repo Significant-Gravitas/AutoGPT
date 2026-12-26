@@ -500,7 +500,7 @@ def test_install_leaves_the_earlier_service_alone_when_the_new_entry_cannot_be_w
     def disk_full(*_args: Any, **_kwargs: Any) -> Path:
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(install_mod, "_write_atomic", disk_full)
+    monkeypatch.setattr(install_mod, "write_atomic", disk_full)
 
     with pytest.raises(OSError, match="No space left"):
         install_mod.install_autostart(home=home, platform_name="darwin", run=launchd)
