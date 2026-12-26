@@ -407,8 +407,9 @@ async def suspend_workflow_triggers(
 ) -> list[str]:
     """Pause the remaining schedules for *graph_id* and name them.
 
-    Deactivate webhooks in the unlink transaction so a failed scheduler
-    sweep cannot leave a still-installed workflow without its webhooks.
+    Webhooks are not touched here: ``remove_workflow`` deactivates them in
+    its unlink transaction, after this sweep, so a failed sweep leaves a
+    still-installed workflow with its webhooks.
 
     ``ExpertWorkflow.scheduleId`` records only the install-time schedule. A cron
     the expert made through ``run_agent`` and a webhook preset it set up are
