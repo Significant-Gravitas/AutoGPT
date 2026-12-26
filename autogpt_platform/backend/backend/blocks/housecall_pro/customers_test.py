@@ -178,6 +178,15 @@ async def test_a_home_number_is_found_among_older_customers():
     assert fake.changes() == []
 
 
+async def test_a_home_number_shared_with_an_older_customer_needs_a_choice():
+    home = {**CUSTOMER, "mobile_number": None, "home_number": "9185550100"}
+    with fake_housecall_pro() as fake:
+        fake.on(CUSTOMERS, _by_page([home], [{**home, "id": "cus_2"}], count=2))
+        with pytest.raises(BlockExecutionError, match="has 2 customers"):
+            await run(CREATE, first_name="Sam", phone="9185550100")
+    assert fake.changes() == []
+
+
 async def test_a_home_number_found_among_too_many_customers_is_not_trusted():
     old = {**CUSTOMER, "mobile_number": None, "home_number": "9185550100"}
     with fake_housecall_pro() as fake:

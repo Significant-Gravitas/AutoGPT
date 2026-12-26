@@ -370,8 +370,9 @@ async def _find_existing(
     for term in dict.fromkeys(t for t in (email, phone, _digits(phone)) if t):
         records += await _search_all(api, term)
     checked_all = True
-    if phone and not any(_same_phone(phone, r) for r in records):
-        # Only reading the customers finds a home or work number.
+    if phone and not any(_same_number(phone, r.mobile_number) for r in records):
+        # The searches found every mobile number. Only reading the customers finds
+        # a home or work number, and whether several share it.
         for page in range(2, min(latest.total_pages, MAX_SCAN_PAGES) + 1):
             records += (await _customers_page(api, "", page)).customers
         checked_all = latest.total_pages <= MAX_SCAN_PAGES
