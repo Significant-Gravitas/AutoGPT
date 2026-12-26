@@ -51,6 +51,17 @@ def test_the_reference_solution_passes(name: str) -> None:
     assert result.success, result.error_message
 
 
+@pytest.mark.parametrize("style", ["from .abstract_class", "from abstract_class"])
+def test_battleship_takes_either_import_style_with_the_given_files(style: str) -> None:
+    challenge = CHALLENGES["Battleship"]
+    reference = (challenge.artifacts_dir / "artifacts_out/battleship.py").read_text()
+    solution = reference.replace("from .abstract_class", style)
+
+    result = grade(challenge, "artifacts_in", **{"battleship.py": solution})
+
+    assert result.success, result.error_message
+
+
 @pytest.mark.parametrize("eval_type", ["file", "python", "llm"])
 def test_a_challenge_that_checks_nothing_fails(eval_type: str, tmp_path: Path) -> None:
     challenge = CHALLENGES["WriteFile"].model_copy(
