@@ -838,6 +838,14 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Company Enrichment](block-integrations/dataforb2b/enrich.md#company-enrichment) | Look up and enrich a company using DataForB2B's B2B database — firmographics, headcount/size, industry, domain and social profiles from a company domain, name or LinkedIn URL |
 | [Company Search](block-integrations/dataforb2b/search.md#company-search) | Search companies and accounts by structured filters — industry, headcount/size, location, funding, keywords — using DataForB2B's database |
 | [Create Campaign](block-integrations/smartlead/campaign.md#create-campaign) | Create a campaign in SmartLead |
+| [Housecall Pro Create Customer](block-integrations/housecall_pro/customers.md#housecall-pro-create-customer) | Add a customer to Housecall Pro, with a service address |
+| [Housecall Pro Create Job](block-integrations/housecall_pro/jobs.md#housecall-pro-create-job) | Create a job in Housecall Pro for a customer and address that are already there |
+| [Housecall Pro Create Lead](block-integrations/housecall_pro/leads.md#housecall-pro-create-lead) | Add a lead to Housecall Pro for a customer who is already there, for the office to follow up |
+| [Housecall Pro Find Customers](block-integrations/housecall_pro/customers.md#housecall-pro-find-customers) | Find Housecall Pro customers by name, email, mobile number or address, most recently added first |
+| [Housecall Pro List Estimates](block-integrations/housecall_pro/estimates.md#housecall-pro-list-estimates) | List Housecall Pro estimates for a period, a customer or a status, with each option's price and whether it was approved |
+| [Housecall Pro List Invoices](block-integrations/housecall_pro/invoices.md#housecall-pro-list-invoices) | List Housecall Pro invoices by status, customer or date, most recently created first, with the total and what is still owed on each |
+| [Housecall Pro List Jobs](block-integrations/housecall_pro/jobs.md#housecall-pro-list-jobs) | List Housecall Pro jobs for a period, a customer or a status, with schedule, address, crew, total and what is still owed |
+| [Housecall Pro Reschedule Job](block-integrations/housecall_pro/jobs.md#housecall-pro-reschedule-job) | Move a Housecall Pro job to a new time, or put an unscheduled one on the schedule |
 | [Hub Spot Associate Deal](block-integrations/hubspot/deal.md#hub-spot-associate-deal) | Associates a HubSpot deal with a contact or a company |
 | [Hub Spot Company](block-integrations/hubspot/company.md#hub-spot-company) | Manages HubSpot companies - create, update, and retrieve company information |
 | [Hub Spot Contact](block-integrations/hubspot/contact.md#hub-spot-contact) | Manages HubSpot contacts - create, update, and retrieve contact information |
