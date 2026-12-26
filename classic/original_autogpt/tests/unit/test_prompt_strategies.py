@@ -1156,3 +1156,29 @@ def test_tree_of_thoughts_reads_approaches(
     approach = Approach.from_text(text)
 
     assert (approach.score, approach.description) == (score, description)
+
+
+async def test_steps_of_the_default_strategy_share_the_start_of_their_prompt(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Model providers only charge a fraction for the part that they have cached."""
+    await give_default_permissions(agent, tmp_path)
+    settings: list[dict[str, Any]] = []
+    prompts = script_replies(
+        agent,
+        monkeypatch,
+        tool_calls(call("read_file", filename="source.txt")),
+        tool_calls(call("write_file", filename="target.txt", contents="Hello")),
+        tool_calls(call("finish", reason="done")),
+        settings=settings,
+    )
+
+    for _ in range(2):
+        await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    (first, *_), *others = prompts
+    assert first.role == ChatMessage.Role.SYSTEM
+    assert all(prompt[0] == first for prompt in others)
+    functions = [step["functions"] for step in settings]
+    assert functions[0] == functions[1] == functions[2]
