@@ -1241,18 +1241,22 @@ class TestHighlights(unittest.TestCase):
             r"- \[foo\]bar](https://x.example)": r"- \[foo\]bar](https://x.example)",
             r"- \\[foo](https://x.example)": r"- \[foo](https://x.example)",
             "- [a [b] c](https://x.example)": r"- \[a \[b] c](https://x.example)",
+            # A heading loses its bold marks, here from between two backslashes.
+            r"# \**\[text](https://x.example)": r"**\[text](https://x.example)**",
+            "### [**API**](https://x.example)": "**API**",
         }.items():
             with self.subTest(line=line):
                 self.assertEqual(self.shown(line), expected)
 
     def test_a_very_long_line_is_read_once_not_again_from_each_bracket(self):
         for piece in ("[", "\\", "\\[", "![", "](", "[a](", "[a](b", "[a](b(c)"):
-            started = time.monotonic()
-            self.shown(f"- {piece * 100_000}"[:100_000])
+            # The process's own time, so a runner that pauses can't fail this.
+            started = time.process_time()
+            self.shown(f"- {piece * 200_000}"[:200_000])
 
             # Hundredths of a second. Reading on from each bracket or
-            # backslash takes from 4 seconds to half a minute.
-            self.assertLess(time.monotonic() - started, 1, piece)
+            # backslash takes from 18 seconds to minutes.
+            self.assertLess(time.process_time() - started, 5, piece)
 
 
 class TestMatching(RepoCase):
@@ -2857,13 +2861,16 @@ class TestMessages(unittest.TestCase):
                 self.assertEqual(rr.inert(text), shown)
 
     def test_no_outside_text_leaves_a_bracket_that_could_open_a_link(self):
-        pieces = ["[", "]", "(", ")", "\\", "!", "http://", "https://x.example/a_b"]
-        pieces += [" ", "a", "1.", "#", "*", "_"]
+        # Mostly what has broken this before: backslashes, bold marks in a
+        # heading, and addresses that end where a bracket starts.
+        pieces = r"[ ] ]( ) \ \ ** http:// https://x.example/a_b".split() + [" a "]
         pick = random.Random(18697)
         # A "[" after no backslash, or after an even number of them.
         live = re.compile(r"(?<!\\)(?:\\\\)*\[")
         for _ in range(20_000):
-            text = "".join(pick.choices(pieces, k=pick.randint(1, 14)))
+            text = pick.choice(("", "# ")) + "".join(
+                pick.choices(pieces, k=pick.randint(1, 12))
+            )
             highlight = "\n".join(rr.highlights(f"## Highlights\n{text}\n"))
             self.assertNotRegex(rr.inert(rr.one_line(text, 300)), live, text)
             self.assertNotRegex(highlight, live, text)

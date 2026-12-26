@@ -694,11 +694,13 @@ def highlights(body: str) -> list[str]:
     for line in lines[start + 1 :]:
         if re.match(r"^##\s", line) or line.strip() == "---":
             break
-        text = MASKED_LINK_RE.sub(r"\1", clean(line)).rstrip()
-        # One backslash before each "[" left, however many it had: two would
-        # show as one, and leave the bracket free to open a link.
-        text = OPEN_BRACKET_RE.sub(r"\\[", text)
+        text = clean(line).rstrip()
         text = HEADING_RE.sub(lambda m: f"**{m[1].replace('**', '')}**", text)
+        text = MASKED_LINK_RE.sub(r"\1", text)
+        # One backslash before each "[" left, however many it had: two would
+        # show as one, and leave the bracket free to open a link. This goes
+        # last, as dropping text can bring two together.
+        text = OPEN_BRACKET_RE.sub(r"\\[", text)
         if not text.strip():
             continue
         if size + len(text) + 1 > HIGHLIGHTS_CHARS:
