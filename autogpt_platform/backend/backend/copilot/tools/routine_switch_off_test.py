@@ -33,6 +33,12 @@ from backend.copilot.tools import execute_tool
 from backend.copilot.tools.describe_capability import DescribeCapabilityTool
 from backend.copilot.tools.models import CapabilityDetailsResponse, ErrorResponse
 from backend.copilot.tools.run_capability import RunCapabilityTool
+from backend.copilot.tree import (
+    SpawnRequest,
+    TurnEnvelope,
+    derive_child_envelope,
+    root_envelope,
+)
 
 USER = "user-switch-off"
 SWITCH_OFF = {"routine_id": "routine-1", "enabled": False}
@@ -67,14 +73,17 @@ def experts():
 
 
 @contextmanager
-def _scheduled_run(permissions: CopilotPermissions):
+def _scheduled_run(
+    permissions: CopilotPermissions, envelope: TurnEnvelope | None = None
+):
     """A turn the scheduler fired under *permissions*, with what they deny
-    hidden the way both engines hide it."""
+    hidden the way both engines hide it. With an *envelope*, one it spawned."""
     session = ChatSession.new(USER, dry_run=False)
     set_execution_context(
         USER,
         session,
         permissions=permissions,
+        envelope=envelope,
         hidden_tools=denied_tool_names(permissions),
     )
     set_turn_unattended(session, scheduled=True)
@@ -138,8 +147,10 @@ async def test_a_routine_whose_work_is_done_switches_itself_off(
         {"routine_id": "routine-1", "enabled": True, "grants_credentials": True},
         # Not the boolean the tool takes, so not read as "off".
         {"routine_id": "routine-1", "enabled": "false"},
+        {"routine_id": "routine-1", "enabled": ""},
+        {"routine_id": "routine-1"},
     ],
-    ids=["new", "new-but-off", "on", "on-with-accounts", "text-for-off"],
+    ids=["new", "new-off", "on", "on-with-accounts", "text", "empty", "left-out"],
 )
 async def test_a_routines_run_still_starts_nothing(experts, engine, given):
     with _scheduled_run(_routine_filter()) as session:
@@ -164,6 +175,25 @@ async def test_a_run_that_may_not_pause_may_not_switch_off(experts, engine):
     assert answer["error"] == "tool_disabled"
     assert HOW_TO_SWITCH_OFF not in answer["message"]
     experts.disable_routine.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["sdk", "baseline"])
+async def test_a_routines_subtask_may_do_no_more_than_the_routine(experts, engine):
+    """It is listed and described there too, so it has to work there too."""
+    permissions = _routine_filter()
+    subtask = derive_child_envelope(
+        root_envelope("turn-1"),
+        SpawnRequest(shares_memory=True),
+        spawner_permissions=permissions,
+    )
+    with _scheduled_run(permissions, subtask) as session:
+        started = await _schedule_routine(engine, session, {**CREATE, "enabled": True})
+        stopped = await _schedule_routine(engine, session, SWITCH_OFF)
+
+    assert "not available in this delegated turn" in started["message"]
+    experts.create_routine.assert_not_awaited()
+    assert "'Sell the corn' is switched off" in stopped["message"]
 
 
 @pytest.mark.asyncio

@@ -524,7 +524,7 @@ class ScheduleRoutineTool(BaseTool):
 
 def _only_switches_off(args: dict[str, Any]) -> bool:
     """Without a ``routine_id`` the call makes a new routine, switched off or not."""
-    return bool(args.get("routine_id")) and not args.get("enabled")
+    return bool(args.get("routine_id")) and args.get("enabled") is False
 
 
 def _run_at(delay_seconds: int | None) -> datetime | None:

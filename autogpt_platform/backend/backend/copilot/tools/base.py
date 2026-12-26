@@ -786,8 +786,9 @@ class BaseTool:
                 "don't try another way.",
             )
         carry_own_team_only(session)
+        allowed_by = self.answers_to(kwargs)
         envelope = get_current_envelope()
-        if envelope is not None and not envelope.permits(self.name):
+        if envelope is not None and not any(map(envelope.permits, allowed_by)):
             logger.warning(
                 "Refusing tool outside turn envelope: tool=%s session=%s depth=%s",
                 self.name,
@@ -814,7 +815,7 @@ class BaseTool:
         # A deferred tool arrives here resolved out of a ``run_capability``
         # dispatch, so gating it by name has to happen on the way in or it
         # does not happen at all.
-        if gate_denied(*self.answers_to(kwargs)):
+        if gate_denied(*allowed_by):
             denial = gate_denied_error(self.name, session.session_id)
             mark_tool_failed(denial.failure_reason())
             return StreamToolOutputAvailable(
