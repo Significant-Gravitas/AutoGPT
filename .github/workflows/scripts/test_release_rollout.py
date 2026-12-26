@@ -1250,8 +1250,9 @@ class TestHighlights(unittest.TestCase):
             started = time.monotonic()
             self.shown(f"- {piece * 100_000}"[:100_000])
 
-            # Milliseconds. Reading on from each bracket takes half a minute.
-            self.assertLess(time.monotonic() - started, 5, piece)
+            # Hundredths of a second. Reading on from each bracket or
+            # backslash takes from 4 seconds to half a minute.
+            self.assertLess(time.monotonic() - started, 1, piece)
 
 
 class TestMatching(RepoCase):

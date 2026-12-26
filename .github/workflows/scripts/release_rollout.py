@@ -88,10 +88,10 @@ MASKED_LINK_RE = re.compile(
 )
 OPEN_BRACKET_RE = re.compile(r"(?<!\\)\\*\[")
 # What Discord reads as Markdown inside a line, or a web address, which it links
-# as it stands: a backslash in one would break it. An address here starts with a
-# letter or digit and holds no square bracket or backslash, so none of those is
-# ever left as it was: a link needs a "[" to hide its address behind its text.
-MARKDOWN_RE = re.compile(r"(https?://[a-z0-9][^\s\\\[\]]*)|[\\*_~|\[\]]", re.IGNORECASE)
+# as it stands: a backslash in one would break it. An address here ends before a
+# square bracket or a backslash, so each of those is escaped wherever it is: a
+# link needs a "[" to hide its address behind its text.
+MARKDOWN_RE = re.compile(r"(https?://[^\s\\\[\]]*)|[\\*_~|\[\]]", re.IGNORECASE)
 
 STEPS = ("collect", "report")
 MODES = ("sheet", "digest")
