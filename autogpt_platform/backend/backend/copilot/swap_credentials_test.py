@@ -196,23 +196,33 @@ async def test_one_failing_account_does_not_take_down_the_boxs_others():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("other", ["ghp_b", None], ids=["one works", "none does"])
-async def test_an_account_nobody_can_read_makes_the_answer_incomplete(other):
-    """With nothing that works beside it, there is no answer at all."""
+async def test_an_account_nobody_can_read_makes_the_answer_incomplete():
     with (
-        _token({"cred-b": other}, granted=["cred-a", "cred-b"]),
+        _token({"cred-b": "ghp_b"}, granted=["cred-a", "cred-b"]),
         patch(
             f"{_M}.last_saved_tokens",
             AsyncMock(side_effect=ProviderTokenUnavailable("github")),
         ),
-        contextlib.nullcontext() if other else pytest.raises(ProviderTokenUnavailable),
     ):
         credential = await resolve_swap_credential(
             "user-1", "github", "github.com", _BOX
         )
-        assert credential is not None
-        assert credential.values == {"cred-b": "ghp_b"}
-        assert (credential.scrub_only, credential.incomplete) == ({}, True)
+    assert credential is not None
+    assert credential.values == {"cred-b": "ghp_b"}
+    assert (credential.scrub_only, credential.incomplete) == ({}, True)
+
+
+@pytest.mark.asyncio
+async def test_with_no_account_that_works_and_none_to_read_there_is_no_answer():
+    with (
+        _token({}, granted=["cred-a", "cred-b"]),
+        patch(
+            f"{_M}.last_saved_tokens",
+            AsyncMock(side_effect=ProviderTokenUnavailable("github")),
+        ),
+        pytest.raises(ProviderTokenUnavailable),
+    ):
+        await resolve_swap_credential("user-1", "github", "github.com", _BOX)
 
 
 @pytest.mark.asyncio

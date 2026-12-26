@@ -67,4 +67,6 @@ async def last_saved_tokens(
             tokens[row.id] = saved.access_token.get_secret_value()
         elif isinstance(saved, APIKeyCredentials):
             tokens[row.id] = saved.api_key.get_secret_value()
+        # Any other type has no token that `get_provider_token` hands out, so none of
+        # it was ever put in. One that gets there needs a branch here too.
     return tokens
