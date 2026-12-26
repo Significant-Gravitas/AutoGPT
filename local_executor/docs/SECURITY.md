@@ -502,14 +502,19 @@ released and unchanged. What that means for trust:
   prompt opened with another account's name and password, write the
   folder's path out in its place. The app makes a new one at its next
   start, and what the old one held stays in the old one: the value this
-  computer's ID is made from, so AutoGPT takes this for a new computer,
-  and a pause and the menu's switches, so commands and computer use are on
-  again where they had been turned off. The line gives nobody anything: a
-  link found under that name is itself renamed, and what it leads to is
-  left alone. `icacls` with `/T`, which could open the old folder, goes
-  through a link in it, with `/L` as well, and changes who may open what
-  the link leads to. Where `AUTOGPT_SHIM_FALLBACK_DIR` puts the app's
-  folder somewhere else, that folder is the one to rename. Where
+  computer's ID is made from, so AutoGPT takes this for a new computer; a
+  pause and the menu's switches, so commands and computer use are on again
+  where they had been turned off; and the list of the addresses the app
+  was signed in to, so removing the app later ends the sign-ins of those
+  it was started for since, and `autogpt-shim revoke` ends another
+  ([Removing it](../README.md#removing-it)). Where the audit log's key was
+  kept in that folder, as `audit-key.enc`, copy it into the new one: the
+  app doesn't go on with a log whose key it lacks. The line gives nobody
+  anything: a link found under that name is itself renamed, and what it
+  leads to is left alone. `icacls` with `/T`, which could open the old
+  folder, goes through a link in it, with `/L` as well, and changes who
+  may open what the link leads to. Where `AUTOGPT_SHIM_FALLBACK_DIR` puts
+  the app's folder somewhere else, that folder is the one to rename. Where
   Windows won't make a folder for the account by name, it is made by
   `mkdir`'s mode, and the program says so, and that a later start without
   an administrator's rights may then not be able to open it. That mode is
