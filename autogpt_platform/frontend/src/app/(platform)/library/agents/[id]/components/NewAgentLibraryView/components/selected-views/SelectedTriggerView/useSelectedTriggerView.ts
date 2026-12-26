@@ -102,8 +102,8 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
     setCredentials(preset.credentials || {});
   }
 
-  const applySaved = useSeedPresetForm({
-    presetID: triggerId,
+  const { applySaved, seededPreset } = useSeedPresetForm({
+    presetId: triggerId,
     preset: query.data,
     seed: seedForm,
     organizationId,
@@ -186,12 +186,15 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
       return;
     }
 
+    // Compare with the values that filled the form so a refetch cannot
+    // turn another tab's edits into changes to send back.
+    const base = seededPreset() ?? query.data;
     const updateData: LibraryAgentPresetUpdatable = {};
-    if (name !== (query.data.name || "")) {
+    if (name !== (base.name || "")) {
       updateData.name = name;
     }
 
-    if (description !== (query.data.description || "")) {
+    if (description !== (base.description || "")) {
       updateData.description = description;
     }
 
@@ -205,13 +208,12 @@ export function useSelectedTriggerView({ triggerId, agent }: Args) {
     });
 
     const inputsChanged =
-      JSON.stringify(mergedInputs) !== JSON.stringify(query.data.inputs || {});
+      JSON.stringify(mergedInputs) !== JSON.stringify(base.inputs || {});
 
     const credentialsChanged = query.data.webhook_id
-      ? JSON.stringify(credentials) !==
-        JSON.stringify(query.data.credentials || {})
+      ? JSON.stringify(credentials) !== JSON.stringify(base.credentials || {})
       : hasPickedLogins({
-          stored: query.data.credentials ?? {},
+          stored: base.credentials ?? {},
           form: credentials,
           allProviders,
         });
