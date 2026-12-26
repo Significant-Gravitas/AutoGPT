@@ -608,7 +608,7 @@ test.each([
   ["against_word", "it goes against something you said in this chat"],
   ["own_idea", "you didn't ask for it and it would be hard to undo"],
   ["check_refused", "you'll be asked to approve it"],
-  ["refused_again", "stopped earlier in this reply"],
+  ["refused_again", "had already stopped this"],
   ["a code from a newer server", "The automatic check stopped this, so"],
 ])(
   "a call the check stopped (%s) says why, shows itself and asks for nothing",

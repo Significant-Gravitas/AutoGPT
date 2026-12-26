@@ -1,4 +1,4 @@
-"""What a shadow judge decided about one call, in codes only: no arguments,
+"""What the tuned judge decided about one call, in codes only: no arguments,
 messages, file contents or reason text."""
 
 from typing import Literal

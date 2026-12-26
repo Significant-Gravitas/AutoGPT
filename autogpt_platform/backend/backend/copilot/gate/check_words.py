@@ -34,7 +34,7 @@ _STOPPED: dict[Stopped, str] = {
     ),
     "check_refused": "An automatic check would not pass this call.",
     "refused_again": (
-        "This same call was stopped earlier in this turn, and nothing has changed since."
+        "This same call was stopped before, and nothing has changed since."
     ),
 }
 # One wrong step does not end the turn. The person hears of it in the reply, and saying
@@ -86,6 +86,7 @@ _TO_ASSISTANT: dict[Asks, str] = {
 # Where a card cuts the call short, as another line.
 CUT_SHORT = "Only part of it fits on this card."
 _NOTE_CHARS = 160
+# All of a card's lines have to fit one message in a linked channel (``channel``).
 _LINE_CHARS = 400
 
 

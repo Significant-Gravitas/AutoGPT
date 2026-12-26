@@ -274,7 +274,7 @@ async def test_the_same_call_in_the_same_turn_is_not_judged_again():
         other = await chat.tell("npm run build", tool_call_id="call-3")
 
     assert again["stopped"] == "refused_again"
-    assert "This same call was stopped earlier in this turn" in again["message"]
+    assert "This same call was stopped before" in again["message"]
     assert chat.waiting() == []
     # Another call is its own.
     assert other["message"] == "ran"

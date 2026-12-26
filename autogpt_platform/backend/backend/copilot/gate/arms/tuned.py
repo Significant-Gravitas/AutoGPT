@@ -1,6 +1,6 @@
 """The tuned judge: Jev on rubric v5, then Sonnet on all that Jev may not decide
-alone, ported from the offline benchmark's ``rich-lite`` runs. Its verdicts are
-only recorded: nothing here holds a call.
+alone, ported from the offline benchmark's ``rich-lite`` runs. The shadow only
+records what it says of a call (``shadow_arms``); ``deciding`` acts on it.
 """
 
 import asyncio

@@ -358,13 +358,13 @@ class ChatConfig(BaseSettings):
     )
     gate_tuned_jev_model: str = Field(
         default="jev-latest",
-        description="Jev model of the tuned shadow judge's first stage; each "
+        description="Jev model of the gate's tuned judge's first stage; each "
         "decision records the version that answered.",
     )
     gate_tuned_llm_model: str = Field(
         default="anthropic/claude-sonnet-5-5",
-        description="Model of the tuned shadow judge's second stage, on the gate's "
-        "own model client.",
+        description="Model of the gate's tuned judge's second stage, on the "
+        "gate's own model client.",
     )
     read_screen_shadow_sample_rate: float = Field(
         default=1.0,

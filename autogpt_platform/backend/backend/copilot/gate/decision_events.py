@@ -30,8 +30,6 @@ logger = logging.getLogger(__name__)
 
 # ``error``: a card was due and could not be opened, so nothing ran and nobody was asked.
 Decided = Literal["run", "card", "refuse", "error"]
-# Which the event has in terms of its own.
-_OWN_TERMS = {"verdict", "decided_by", "reason_code"}
 
 
 def record_decision(
@@ -54,6 +52,7 @@ def record_decision(
             user_id,
             PostHogEvent.CHAT_GATE_DECISION,
             {
+                # First, as the gate's own verdict stands in place of the judge's.
                 **_judges(judgement),
                 "tool_name": tool_name,
                 "tool_call_id": tool_call_id,
@@ -129,9 +128,8 @@ def _judges(judgement: Judgement | None) -> dict[str, Any]:
             "jev_calls": judgement.jev_calls,
             "llm_calls": judgement.llm_calls,
         }
-    verdict = answer.verdict.model_dump(exclude=_OWN_TERMS) if answer.verdict else {}
     return {
-        **verdict,
+        **(answer.verdict.model_dump() if answer.verdict else {}),
         "judge": "tuned",
         "judge_version": arm_version("tuned"),
         "judge_ms": judgement.judge_ms,

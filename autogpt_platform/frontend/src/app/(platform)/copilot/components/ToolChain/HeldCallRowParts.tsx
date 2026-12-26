@@ -82,7 +82,7 @@ const STOPPED_DETAIL: Record<string, string> = {
   against_word: `The automatic check stopped this because it goes against something you said in this chat. ${WANT_IT}`,
   own_idea: `The automatic check stopped this because you didn't ask for it and it would be hard to undo. ${WANT_IT}`,
   check_refused: `The automatic check wouldn't pass this, so nothing ran. If you do want it, tell ${AUTOPILOT_NAME}, and you'll be asked to approve it.`,
-  refused_again: `This was stopped earlier in this reply, so it didn't run again.`,
+  refused_again: `The automatic check had already stopped this, so nothing ran.`,
 };
 
 const READ_DETAIL: Partial<Record<HeldState, string>> = {
