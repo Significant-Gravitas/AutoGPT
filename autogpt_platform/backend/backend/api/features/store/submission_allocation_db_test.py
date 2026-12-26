@@ -212,3 +212,54 @@ async def test_two_parents_can_approve_different_hidden_revisions(server, monkey
         )
     finally:
         await clean_up(owner, [child])
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "listed, kept",
+    [(False, ""), (True, "Written by the creator")],
+    ids=["first", "superseded"],
+)
+async def test_blank_submission_after_a_parent_review_skips_hidden_text(
+    server, monkeypatch, listed: bool, kept: str
+):
+    """A parent review appends a hidden approval first. The creator's blank
+    submission still takes the next number, but keeps only text it wrote."""
+    tag = uuid4().hex[:12]
+    owner = await seed_creator(tag, avatar_url="")
+    # The hidden listing's slug comes from the first 8 characters of the id.
+    parent, child = f"parent-{tag}", f"dep{tag}"
+    versions = prisma.models.StoreListingVersion.prisma()
+    try:
+        [parent_id] = await seed_listing(parent, owner, [PENDING])
+        if listed:
+            [old] = await seed_listing(child, owner, [PENDING])
+            await versions.update(
+                where={"id": old}, data={"isDeleted": True, "description": kept}
+            )
+        else:
+            await create_graph(Graph(id=child, name=child, description="test"), owner)
+        await add_dependency(parent, child)
+        monkeypatch.setattr(store_db, "ensure_embedding", AsyncMock())
+
+        await approve(parent_id, owner)
+        [hidden] = await versions.find_many(
+            where={"agentGraphId": child, "isDeleted": False}
+        )
+        assert hidden.submissionStatus == APPROVED
+        assert not hidden.isAvailable
+        assert parent in hidden.description
+
+        submitted = await submit(owner, child)
+        assert submitted.listing_version == hidden.version + 1
+        created = await versions.find_unique_or_raise(
+            where={"id": submitted.listing_version_id}
+        )
+        assert created.description == kept
+        assert created.submissionStatus == PENDING
+        # The creator's submission supersedes no approval: the hidden one stays.
+        kept_hidden = await versions.find_unique_or_raise(where={"id": hidden.id})
+        assert not kept_hidden.isDeleted
+        assert kept_hidden.submissionStatus == APPROVED
+    finally:
+        await clean_up(owner, [parent, child])
