@@ -651,6 +651,8 @@ async def _h_dry_run_skill(args: dict[str, Any]) -> dict[str, Any]:
             "[Recording] dry_run_skill failed for %s", args["recording_id"]
         )
         return _err("DRY_RUN_FAILED", f"Dry run failed: {exc}")
+    if result.ended:
+        return _err("APPROVAL_REQUIRED", result.ended, result.to_dict())
     return _ok(result.to_dict())
 
 

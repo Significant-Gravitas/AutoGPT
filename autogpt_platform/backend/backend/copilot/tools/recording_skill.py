@@ -759,6 +759,8 @@ class DryRunResult(BaseModel):
     rows_ok: int
     destructive_blocked: bool  # submits skipped because allow_destructive=False
     per_row: list[RowDryRunResult] = Field(default_factory=list)
+    # Why it was ended before an input. The rows after that one were not tried.
+    ended: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -773,6 +775,10 @@ class DryRunResult(BaseModel):
             "ok": self.ok,
             "per_row": [r.to_dict() for r in self.per_row],
         }
+
+
+class _ReplayEnded(Exception):
+    """The caller's word before an input: neither it nor any after it is sent."""
 
 
 async def dry_run(
@@ -796,8 +802,8 @@ async def dry_run(
     by default they're recorded as "would submit" and skipped so the dry
     run doesn't actually file 200 records.
 
-    ``before_input`` is asked before each input, and what it raises keeps that
-    input, and with it the rest of its row, from being sent.
+    ``before_input`` is asked right before each input is sent. What it raises ends
+    the run there, and the result says why (``ended``).
 
     ``shim`` is duck-typed: it needs ``computer`` (for the visual fall-back
     typed input) and is otherwise only used through the binding's resolved
@@ -848,12 +854,17 @@ async def dry_run(
                         f"{step_res.detail}"
                     )
                     break
+        except _ReplayEnded as exc:
+            row_result.ok = False
+            row_result.error = result.ended = str(exc)
         except Exception as exc:  # shim error mid-replay
             row_result.ok = False
             row_result.error = str(exc)
         if row_result.ok:
             result.rows_ok += 1
         result.per_row.append(row_result)
+        if result.ended:
+            break
     return result
 
 
@@ -923,6 +934,8 @@ async def _replay_step(
                 )
                 executed = True
         # navigate / wait / launch_app etc. have no floor-level replay yet.
+    except _ReplayEnded:
+        raise
     except Exception as exc:
         return StepReplayResult(
             seq=binding.seq,
@@ -987,10 +1000,19 @@ async def _replay_input(
     before_input: Callable[[], Awaitable[None]] | None,
 ) -> None:
     """One cua-driver input call; the driver's own failure raises."""
+
+    async def last_word() -> None:
+        if before_input is None:
+            return
+        try:
+            await before_input()
+        except Exception as exc:
+            raise _ReplayEnded(str(exc)) from exc
+
     result = await shim.computer.call(
         tool,
         {**arguments, "target": _DESKTOP_TARGET},
-        before_send=before_input,
+        before_send=last_word,
         _guard=connection_guard,
     )
     if result.get("is_error"):

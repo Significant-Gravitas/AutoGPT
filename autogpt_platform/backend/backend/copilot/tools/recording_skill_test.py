@@ -13,11 +13,15 @@ The load-bearing spec rules under test:
 
 from __future__ import annotations
 
+import asyncio
 import json
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from .local_pc_shim import _ComputerProxy
+from .local_pc_shim_test import _HANG_SECONDS, _make_backpressure_shim
 from .recording_models import WorkflowRecording
 from .recording_skill import (
     dry_run,
@@ -638,6 +642,41 @@ class TestDryRun:
         )
         fn_steps = [s for r in result.per_row for s in r.steps if s.seq == 1]
         assert fn_steps and fn_steps[0].asserted is False and fn_steps[0].ok is True
+
+    @pytest.mark.asyncio
+    async def test_the_word_before_an_input_ends_the_run(self):
+        """Whoever says it wants nothing more done there, in a later row as little as in
+        this one. Nothing comes between it and the input, a busy computer included."""
+        skill = generate_skill_from_recording(_two_row_recording())
+        shim = _make_backpressure_shim()
+        shim.computer = _ComputerProxy(shim)
+        typed: list[str] = []
+
+        async def type_it(_: str, payload: dict[str, Any], **__: Any) -> dict[str, Any]:
+            typed.append(payload["arguments"]["text"])
+            shim._update_pending_capacity(1, source="test")
+            return {"type": "COMPUTER_TOOL_RESULT", "payload": {}}
+
+        async def busy_again() -> None:
+            shim._update_pending_capacity(0, source="test")
+            if typed == ["Alice", "alice@x.com"]:
+                raise RuntimeError("They stopped it.")
+
+        shim._send_and_wait = AsyncMock(side_effect=type_it)
+        rows = [
+            {"first_name": "Alice", "email": "alice@x.com"},
+            {"first_name": "Bob", "email": "bob@y.com"},
+            {"first_name": "Carol", "email": "carol@z.com"},
+        ]
+
+        result = await asyncio.wait_for(
+            dry_run(skill, rows, shim=shim, before_input=busy_again), _HANG_SECONDS
+        )
+
+        assert typed == ["Alice", "alice@x.com"]
+        assert result.ended == "They stopped it."
+        assert result.rows_attempted == 2
+        assert [row.error for row in result.per_row] == [None, "They stopped it."]
 
     @pytest.mark.asyncio
     async def test_input_the_driver_refuses_fails_the_step(self):

@@ -989,15 +989,25 @@ class TestComputerProxy:
 
     @pytest.mark.asyncio(loop_scope="session")
     @pytest.mark.parametrize("goes", [True, False])
-    async def test_the_last_word_on_a_call_comes_once_the_computer_has_room(self, goes):
+    async def test_nothing_comes_between_the_last_word_on_a_call_and_sending_it(
+        self, goes
+    ):
         """Its caller can end it until then, as when the user changed their mind while
-        the computer was busy."""
-        shim = _make_shim_with_rpc({"type": "COMPUTER_TOOL_RESULT", "payload": {}})
-        shim._capacity_available = asyncio.Event()
+        the computer was busy. So that is waited for before the word and never after."""
+        shim = _make_backpressure_shim()
+        shim.computer = _ComputerProxy(shim)
+        shim._send_and_wait = AsyncMock(
+            return_value={"type": "COMPUTER_TOOL_RESULT", "payload": {}}
+        )
         shim._update_pending_capacity(0, source="test")
         ended = ShimComputerUseError("APPROVAL_REQUIRED", "They stopped it.")
-        last_word = AsyncMock(side_effect=None if goes else ended)
 
+        async def busy_again() -> None:
+            shim._update_pending_capacity(0, source="test")
+            if not goes:
+                raise ended
+
+        last_word = AsyncMock(side_effect=busy_again)
         call = asyncio.create_task(
             shim.computer.call("click", {}, before_send=last_word)
         )
@@ -1008,11 +1018,13 @@ class TestComputerProxy:
             last_word.assert_not_awaited()
         finally:
             shim._update_pending_capacity(1, source="test")
-            (outcome,) = await asyncio.gather(call, return_exceptions=True)
+            (outcome,) = await asyncio.wait_for(
+                asyncio.gather(call, return_exceptions=True), _HANG_SECONDS
+            )
 
         assert outcome is ended if not goes else outcome == {}
         last_word.assert_awaited_once()
-        assert shim._rpc.await_count == int(goes)
+        assert shim._send_and_wait.await_count == int(goes)
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_a_call_without_a_deadline_waits_for_the_shims_default(self):

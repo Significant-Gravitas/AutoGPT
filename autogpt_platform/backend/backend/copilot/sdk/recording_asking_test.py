@@ -107,7 +107,8 @@ async def test_one_approved_before_a_stop_does_not_start_after_it(scene: Scene):
 
 
 async def test_a_stop_ends_one_that_is_running(scene: Scene):
-    """It types a value for each row, and each goes to the computer by itself."""
+    """It types a value for each row, and each goes to the computer by itself. None is
+    tried after the stop, and Otto hears of it as it does for any other call."""
     chat = scene.chat()
     await (await scene.turn(chat)).call(SEE)
     await scene.answer()
@@ -121,10 +122,16 @@ async def test_a_stop_ends_one_that_is_running(scene: Scene):
         return result
 
     scene.computer.computer.call.side_effect = then_stopped
-    alice, bob = read(await dry_run(turn))["per_row"]
+    rows = [*RUN["data_rows"], {"first_name": "Carol"}]
+    answer = read(await dry_run(turn, {**RUN, "data_rows": rows}))
 
     assert typed(scene) == ["Alice"]
-    assert "pressed Stop allowing" not in str(alice["steps"][0])
+    assert answer["code"] == "APPROVAL_REQUIRED"
+    assert "`dry_run_skill` was stopped" in answer["error"]
+    # What it did until then.
+    alice, bob = answer["details"]["per_row"]
+    assert alice["steps"][0]["ok"]
+    assert bob["steps"] == []
     assert "pressed Stop allowing" in bob["error"]
 
 

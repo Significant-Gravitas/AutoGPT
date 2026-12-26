@@ -1148,14 +1148,12 @@ class _ComputerProxy:
             payload["approved_arguments"] = sorted(approved_arguments)
         deadline = timeout_seconds or _DEFAULT_COMPUTER_TOOL_TIMEOUT_SECONDS
         try:
-            if before_send is not None:
-                await self._shim._await_capacity("COMPUTER_TOOL_CALL")
-                await before_send()
             resp = await self._shim._rpc(
                 "COMPUTER_TOOL_CALL",
                 payload,
                 timeout=deadline + _COMPUTER_TOOL_CALL_MARGIN_SECONDS,
                 connection_guard=_guard,
+                before_send=before_send,
             )
         except OpUnconfirmedError as exc:
             raise ShimComputerUseError(
@@ -1949,6 +1947,7 @@ class LocalPCShim(LocalPCExecutorMarker):
         *,
         timeout: float = 30.0,
         connection_guard: ShimConnectionGuard | None = None,
+        before_send: Callable[[], Awaitable[None]] | None = None,
     ) -> dict:
         """Send a wire op and await its response.
 
@@ -1966,9 +1965,12 @@ class LocalPCShim(LocalPCExecutorMarker):
 
         Backpressure: if the shim's most recent ``pending_capacity`` signal
         is 0, this blocks for up to 30s waiting for headroom before sending,
-        then raises :class:`ShimOverloadedError`.
+        then raises :class:`ShimOverloadedError`. ``before_send`` comes after that
+        wait, and what it raises keeps the op from being sent.
         """
         await self._await_capacity(msg_type)
+        if before_send is not None:
+            await before_send()
         try:
             if connection_guard is None:
                 return await self._send_and_wait(msg_type, payload, timeout=timeout)
