@@ -236,6 +236,22 @@ test("after a no to the pop-up, opens it again to allow", async () => {
     screen.getByRole("button", { name: /^local pc connected/i }),
   );
   expect(await screen.findByText("Allowed in this chat.")).toBeDefined();
+
+  // Stopped once more, it does not open by itself.
+  server.use(
+    http.delete(CONSENT_URL, () => {
+      serve(
+        { how: "refused" },
+        { ...CONNECTED, computer_use_consent: "denied" },
+      );
+      return new HttpResponse(null, { status: 204 });
+    }),
+  );
+  await user.click(screen.getByRole("button", { name: "Stop allowing" }));
+  expect(await screen.findByText("Not allowed in this chat.")).toBeDefined();
+  expect(
+    screen.queryByRole("button", { name: "Allow for this session" }),
+  ).toBeNull();
 });
 
 test("a second no to the pop-up closes it and is not sent again", async () => {
