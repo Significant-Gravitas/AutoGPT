@@ -5,6 +5,7 @@ import pytest
 
 from forge.agent.base import BaseAgentSettings
 from forge.file_storage import FileStorage
+from forge.utils.exceptions import CommandExecutionError
 
 from . import FileManagerComponent
 
@@ -116,3 +117,15 @@ async def test_list_files(file_manager_component: FileManagerComponent):
     non_existent_file = "non_existent_file.txt"
     files = file_manager_component.list_folder("")
     assert non_existent_file not in files
+
+
+def test_a_missing_folder_is_not_an_empty_one(
+    file_manager_component: FileManagerComponent,
+):
+    file_manager_component.workspace.make_dir("empty")
+
+    assert file_manager_component.list_folder("empty") == []
+    with pytest.raises(CommandExecutionError, match="'missing' does not exist"):
+        file_manager_component.list_folder("missing")
+    with pytest.raises(CommandExecutionError, match="'missing' does not exist"):
+        file_manager_component.search_in_files("Hello", "missing")
