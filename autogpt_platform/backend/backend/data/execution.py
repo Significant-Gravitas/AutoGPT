@@ -1831,7 +1831,14 @@ async def _write_graph_execution_stats(
     where_clause: AgentGraphExecutionWhereInput = {"id": graph_exec_id}
 
     if status:
-        if allowed_from := VALID_STATUS_TRANSITIONS.get(status, []):
+        allowed_from = VALID_STATUS_TRANSITIONS.get(status, [])
+        if status == ExecutionStatus.QUEUED:
+            # Somebody stopped it, so an answer that comes in meanwhile, or the
+            # check for answered runs, doesn't start it again. Its steps may be.
+            allowed_from = [
+                each for each in allowed_from if each != ExecutionStatus.TERMINATED
+            ]
+        if allowed_from:
             # Add OR clause to check if current status is one of the allowed source statuses
             where_clause["AND"] = [
                 {"id": graph_exec_id},
