@@ -298,6 +298,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         # compress the history for it, and leave user feedback for the next prompt.
         # (`is`, because phases of other strategies with the same name are equal to it)
         messages: list[ChatMessage] = []
+        user_feedback = [*self.event_history.pending_user_feedback]
         current_phase = getattr(self.prompt_strategy, "current_phase", None)
         if current_phase is not ReWOOPhase.EXECUTING:
             if hasattr(self, "history"):
@@ -337,7 +338,12 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
                 await self.run_pipeline(AfterParse.after_parse, output)
             else:
                 logger.debug(f"Executing prompt:\n{dump_prompt(prompt)}")
-                output = await self.complete_and_parse(prompt)
+                try:
+                    output = await self.complete_and_parse(prompt)
+                except Exception:
+                    # The model gets it again in the next prompt
+                    self.event_history.pending_user_feedback = user_feedback
+                    raise
 
         self.config.cycle_count += 1
         return output

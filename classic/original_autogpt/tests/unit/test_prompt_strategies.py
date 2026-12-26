@@ -226,6 +226,31 @@ async def test_no_command_of_a_reply_runs_if_the_user_wants_something_else(
     assert tool_results(prompts[-1]) == [(feedback, True)] * 3
 
 
+async def test_a_comment_of_the_user_survives_an_unusable_reply(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    await give_default_permissions(agent, tmp_path)
+    agent.event_history.append_user_feedback("Write in English")
+    prompts = script_replies(
+        agent,
+        monkeypatch,
+        AssistantChatMessage(content=""),
+        tool_calls(call("read_file", filename="source.txt")),
+        tool_calls(call("finish", reason="done")),
+    )
+
+    with pytest.raises(InvalidAgentResponseError):
+        await agent.propose_action()
+    await agent.execute(await agent.propose_action())
+    await agent.propose_action()
+
+    has_comment = [
+        any("Write in English" in message.content for message in prompt)
+        for prompt in prompts
+    ]
+    assert has_comment == [True, True, False]
+
+
 async def test_a_reply_can_finish_along_with_other_commands(
     agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
