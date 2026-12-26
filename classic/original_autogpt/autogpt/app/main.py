@@ -591,7 +591,7 @@ def _ask_for_follow_up(agent: "Agent") -> None:
         agent.event_history.register_result(
             ActionInterruptedByHuman(feedback=assignment)
         )
-    else:
+    if assignment.strip():
         agent.state.task = assignment
 
 
