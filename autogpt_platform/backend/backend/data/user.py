@@ -829,6 +829,8 @@ async def set_user_credentials(
         for row in existing_rows:
             if row.id in incoming_ids or row.status != "active":
                 continue
+            # A row with nothing saved in it any more has no reason here, and is
+            # disconnected on purpose: there is nothing left to keep.
             _, why_not = read_saved_credentials(row, cryptor)
             if why_not and not _meant_to_go(row, removed_id, replaced_provider):
                 logger.warning(

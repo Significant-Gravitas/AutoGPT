@@ -893,6 +893,8 @@ class IntegrationCredentialsStore:
 # Keep a sign-in beside a record that can't be read, unless the account has the most
 # it may: counted and kept in one step. The first key lists the account's pending ones
 # by when they expire, and lasts as long as the last of them.
+# The limit is counted here and in the record apart: once the record can be read again,
+# an account can have up to the most in each, until the ones kept here expire.
 _KEEP_STATE_SCRIPT = (
     'redis.call("zremrangebyscore", KEYS[1], "-inf", ARGV[1]) '
     'if redis.call("zcard", KEYS[1]) >= tonumber(ARGV[2]) then return 0 end '
