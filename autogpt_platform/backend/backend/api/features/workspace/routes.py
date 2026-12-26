@@ -43,6 +43,7 @@ from backend.data.workspace_scope import (
     session_path_prefix,
 )
 from backend.util.exceptions import NotAuthorizedError
+from backend.util.text_limits import UNSAVEABLE_CHARACTER
 from backend.util.workspace import WorkspaceManager
 from backend.util.workspace_storage import (
     WorkspaceStorageBackend,
@@ -251,6 +252,8 @@ class RenameFileRequest(BaseModel):
     @classmethod
     def _plain_file_name(cls, value: str) -> str:
         name = value.strip()
+        if "\x00" in name:
+            raise ValueError(f"File name {UNSAVEABLE_CHARACTER}")
         if not name or name in {".", ".."} or "/" in name or "\\" in name:
             raise ValueError("File name must be a plain name without slashes")
         return name
