@@ -50,7 +50,6 @@ from claude_agent_sdk import (
 from claude_agent_sdk.types import SystemPromptPreset
 from pydantic import BaseModel
 
-from backend.api.features.local_executor.consent import is_computer_use_approved
 from backend.api.features.local_executor.gating import is_computer_use_enabled
 from backend.copilot.local_executor import (
     build_folder_update_notice,
@@ -58,6 +57,7 @@ from backend.copilot.local_executor import (
     folders_to_name,
     named_unreachable,
 )
+from backend.copilot.sdk.computer_use_asking import how_it_asks
 from backend.copilot.sdk.computer_use_policy import guard_scope, local_pc_tool_names
 from backend.blocks.desktop._common import workspace_volume_mounts
 from backend.copilot.graphiti import context_refresh
@@ -5365,11 +5365,14 @@ async def _detach_turn_local_executor_unshielded(
         await shim.kill()
 
 
-async def _is_local_pc_computer_approved(
+async def _offers_local_pc_computer(
     sandbox: Any | None,
-    session_id: str,
+    session: ChatSession,
     user_id: str | None,
 ) -> bool:
+    """Whether the turn has the computer-use tools. Where a card asks, wherever
+    the computer offers them, from the chat's first turn: each call then asks.
+    Where the pop-up asks, once its answer is yes."""
     if not (
         user_id
         and isinstance(sandbox, LocalPCShim)
@@ -5381,14 +5384,8 @@ async def _is_local_pc_computer_approved(
     scope = guard_scope(guard, sandbox.capability_set)
     if scope is None:
         return False
-    approved = await is_computer_use_approved(
-        session_id,
-        user_id,
-        machine_id=scope.machine_id,
-        driver=scope.driver,
-        tools=scope.tools,
-    )
-    return approved and sandbox.connection_guard_matches(guard)
+    asking = await how_it_asks(user_id, session, scope)
+    return asking.consent == "approved" and sandbox.connection_guard_matches(guard)
 
 
 async def _maybe_prepend_skills_update(
@@ -6281,14 +6278,15 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
         # Compute the computer-use gate once — reused for both the MCP-tool
         # registration (below) and the CLI beta env var (further down).
-        # Conditions: the computer-use flag + per-session allow + the active
-        # executor is a LocalPCShim that advertised the ``computer_use``
-        # capability in HELLO. If any check fails, the LLM still sees no local_pc_*
-        # tools registered, and the CLI subprocess gets the OpenRouter-safe
-        # default env (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1).
-        use_local_pc_computer = await _is_local_pc_computer_approved(
+        # Conditions: the computer-use flag + a chat that asks on a card or has
+        # the pop-up's yes + the active executor is a LocalPCShim that
+        # advertised the ``computer_use`` capability in HELLO. If any check
+        # fails, the LLM still sees no local_pc_* tools registered, and the CLI
+        # subprocess gets the OpenRouter-safe default env
+        # (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1).
+        use_local_pc_computer = await _offers_local_pc_computer(
             e2b_sandbox,
-            session_id,
+            session,
             user_id,
         )
         local_pc_computer_tool_names: frozenset[str] | None = None

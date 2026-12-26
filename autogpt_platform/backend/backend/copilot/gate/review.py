@@ -103,6 +103,8 @@ class GateReviewPayload(BaseModel):
     decided_by: DecidedBy | None = None
     # The rules this card can set on its subject, a bare tool included.
     chat_rules_allowed: list[Literal["allow", "judge"]] = []
+    # The card's main button is "Approve for this chat", and sends that rule.
+    approve_covers_chat: bool = False
     headline: Headline
     # A money card's estimate, spend so far and ceiling.
     spend: dict[str, int] | None = None
@@ -192,6 +194,13 @@ def review_payload(
         ),
         headline=_headline(tool_name, args, subject, references),
         spend=spend,
+        # By the rule "allow", so only where the card offers it.
+        approve_covers_chat=(
+            subject is not None
+            and subject.approve_covers_chat
+            and offer_rules
+            and "allow" in _rules_offered(tool_name, subject, spend, reason_kind)
+        ),
         workflow=workflow,
         preview=subject.preview if subject is not None else None,
     ).model_dump()
@@ -213,6 +222,22 @@ def _headline(
 def is_spend_card(review: PendingHumanReviewModel) -> bool:
     """The card asked because the turn was over its spend ceiling."""
     return isinstance(review.payload, dict) and review.payload.get(_SPEND) is not None
+
+
+def subject_key(review: PendingHumanReviewModel) -> str | None:
+    """What the card said its call acts on, as it was when the card opened."""
+    payload = review.payload if isinstance(review.payload, dict) else {}
+    subject = payload.get("subject")
+    key = subject.get("key") if isinstance(subject, dict) else None
+    return key if isinstance(key, str) else None
+
+
+def approve_covers_chat(review: PendingHumanReviewModel) -> bool:
+    """The card's main button is the user's yes for the rest of the chat."""
+    return (
+        isinstance(review.payload, dict)
+        and review.payload.get("approve_covers_chat") is True
+    )
 
 
 async def find_decision(
@@ -373,6 +398,13 @@ async def open_review_row(
 
 def turn_of(session: ChatSession) -> int:
     return sum(1 for m in session.messages if m.role == "user")
+
+
+def card_headline(review: PendingHumanReviewModel) -> Headline | None:
+    """What a card is headed with; None on a row from before cards had one."""
+    payload = review.payload if isinstance(review.payload, dict) else {}
+    headline = payload.get("headline")
+    return Headline.model_validate(headline) if headline else None
 
 
 def payload_headline(payload: dict[str, Any]) -> str:

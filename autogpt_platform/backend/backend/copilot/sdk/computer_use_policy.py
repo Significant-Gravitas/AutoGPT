@@ -4,9 +4,9 @@ approving it grants.
 The shim relays cua-driver's tools (autogpt-local-executor
 ``docs/CUA_DRIVER.md``). Otto reaches them through two MCP tools:
 ``local_pc_computer_tools`` reads the driver's guidance and the tools'
-schemas, and ``local_pc_computer`` calls one. Consent covers the machine,
-the driver release and the exact tool names its HELLO listed, so a shim
-that comes back offering more asks again.
+schemas, and ``local_pc_computer`` calls one. A yes in Local PC's own pop-up
+covers the machine, the driver release and the exact tool names its HELLO
+listed, so a shim that comes back offering more asks again.
 """
 
 from pydantic import BaseModel, ConfigDict

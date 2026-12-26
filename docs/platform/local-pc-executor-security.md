@@ -36,7 +36,7 @@ operation can execute.
 | Chat binding | A selected root grant binds machine, session, revision, canonical folder, and filesystem fingerprint. Reconnection cannot select a different execution target. |
 | Files | Each file operation validates its complete canonical path, including missing destinations. Content operations check opened descriptors and reject non-regular or multi-linked files before reading/truncating. Moves never fall back to copying across filesystems. |
 | Optional capabilities | Shell, computer use, clipboard, and hardware require companion configuration. Platform flags or model output cannot enable them remotely. Local models and recording remain disabled previews. |
-| Computer use | An authenticated UI decision is scoped to the user, session, machine, and advertised capabilities. Tool registration and invocation check the relevant capability. |
+| Computer use | The user decides in the authenticated UI. Where approvals are on, the chat's approval card asks: a yes counts on one computer, in the organization it was given in, for the rest of that chat or for as long as the rule the user picks. The clipboard, and each call that reaches the disk, ask on cards of their own. A chat the user set to Unsupervised asks about none of them, as about nothing else: there the switches on the computer are the limit. Elsewhere a consent dialog asks, its decision is scoped to the user, session, machine, and advertised capabilities, and calls that reach the disk are refused. Tool registration and invocation check the relevant capability. |
 | Transport | Credential-bearing platform connections require HTTPS/WSS; plain HTTP/WS is reserved for explicit loopback development. |
 | Cleanup | Deletion removes the persisted chat before best-effort connection cleanup. Cleanup does not create a new executor connection. |
 
@@ -87,8 +87,9 @@ Before expanding access, verify these cases at the tool boundary:
    dangling symlink or traversal through nonexistent parents.
    Reads/writes reject existing hard links without accessing or truncating
    their shared contents; failed cross-device moves preserve the destination.
-4. A screenshot or individual input grant does not authorize unrelated input
-   actions. Revoked consent blocks subsequent calls.
+4. A yes to computer use does not authorize the clipboard, or a call that
+   reaches the disk. A no in the consent dialog blocks subsequent calls; after
+   a no on a card, the next call asks again.
 5. An insecure remote transport is rejected before credentials are sent.
    Changed deployment/client/endpoints cannot reuse another scope's tokens;
    legacy records and redirects cannot forward credentials implicitly.

@@ -3,10 +3,12 @@
 import type { ReactNode } from "react";
 import { Button } from "@/components/atoms/Button/Button";
 import { ApprovalFields } from "@/components/organisms/ApprovalFields/ApprovalFields";
+import { cn } from "@/lib/utils";
 import {
   type ApprovalItem,
   type ChatRule,
   type RuleScope,
+  approveLabel,
   hiddenFieldKeys,
   isBare,
   isHeldRead,
@@ -134,9 +136,15 @@ export function ApprovalActions({
   const read = isHeldRead(item);
   const busy = status !== "idle";
   return (
-    <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0 sm:flex-wrap">
+    <div
+      className={cn(
+        "gap-2 sm:flex sm:shrink-0 sm:flex-wrap",
+        // Half a phone's width would cut the longer label short.
+        item.approveCoversChat ? "flex flex-wrap" : "grid grid-cols-2",
+      )}
+    >
       <ApproveSplitButton
-        label={read ? `Release to ${item.reader}` : "Approve"}
+        label={read ? `Release to ${item.reader}` : approveLabel(item)}
         subjectName={ruleSubjectName(item.subject)}
         expertName={expertName}
         rules={read || item.spend ? [] : item.chatRulesAllowed}

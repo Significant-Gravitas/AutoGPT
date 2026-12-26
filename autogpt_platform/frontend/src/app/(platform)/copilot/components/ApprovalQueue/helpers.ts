@@ -77,6 +77,8 @@ export interface ApprovalItem {
   // Who a held read's bytes reach: the chat's Expert, or Otto.
   reader: string;
   chatRulesAllowed: ChatRule[];
+  // The main button is a yes for the rest of the chat, not for this one call.
+  approveCoversChat: boolean;
   headline: { ask: string; object: string | null };
   // The argument the headline already names.
   headlineKeys: string[];
@@ -128,6 +130,7 @@ export function toApprovalItem(review: PendingHumanReviewModel): ApprovalItem {
     chatRulesAllowed: asArray(payload.chat_rules_allowed).filter(
       (r): r is ChatRule => r === "allow" || r === "judge",
     ),
+    approveCoversChat: payload.approve_covers_chat === true,
     headline:
       subject.kind === "block" && !preview
         ? { ask: "Run", object: str(subject, "name") }
@@ -273,10 +276,12 @@ export const MAX_APPROVE_ALL = 5;
 
 export function canApproveAll(items: ApprovalItem[], compact: boolean) {
   if (items.length < 2 || items.length > MAX_APPROVE_ALL) return false;
-  const key = items[0].subject.key;
+  const { subject, approveCoversChat } = items[0];
   return items.every(
     (item) =>
-      item.subject.key === key &&
+      item.subject.key === subject.key &&
+      // One button says one thing, so its yes is the same for every card.
+      item.approveCoversChat === approveCoversChat &&
       !item.subject.irreversible &&
       !isHeldRead(item) &&
       !item.spend &&
@@ -285,8 +290,33 @@ export function canApproveAll(items: ApprovalItem[], compact: boolean) {
   );
 }
 
-export function approveAllLabel(count: number) {
-  return count === 2 ? "Approve both" : `Approve all ${count}`;
+export function approveLabel(item: ApprovalItem) {
+  return item.approveCoversChat ? "Approve for this chat" : "Approve";
+}
+
+export function approveAllLabel(items: ApprovalItem[]) {
+  const label =
+    items.length === 2 ? "Approve both" : `Approve all ${items.length}`;
+  return items[0]?.approveCoversChat ? `${label} for this chat` : label;
+}
+
+// An answer sends what was pressed: the rule picked from the menu, or what the
+// main button says, so a yes never covers more than the person was told.
+export function reviewAnswer(
+  item: ApprovalItem,
+  approved: boolean,
+  picked?: ChatRule,
+  pickedScope?: RuleScope,
+) {
+  const forTheChat = item.approveCoversChat && !picked;
+  const rule = forTheChat ? "allow" : picked;
+  const scope = forTheChat ? "chat" : pickedScope;
+  return {
+    node_exec_id: item.reviewId,
+    approved,
+    chat_rule: approved ? (rule ?? null) : null,
+    ...(approved && rule && scope ? { chat_rule_scope: scope } : {}),
+  };
 }
 
 // Told apart only by ids, so a set of them cannot be approved as one.

@@ -34,6 +34,12 @@ from .subject import Subject
 logger = logging.getLogger(__name__)
 
 SubjectOf = Callable[[], Awaitable[Subject | None]]
+_UNCHECKED = (
+    "This action could not be checked against your approval settings, so nothing ran."
+)
+_READ_UNCHECKED = (
+    "This read could not be checked against your approvals, so nothing ran."
+)
 
 
 class CallRefused(Exception):
@@ -91,19 +97,13 @@ async def gate_non_registry_tool(
     except Exception:
         logger.warning(f"Action gate failed for MCP tool {tool_name}", exc_info=True)
         return (
-            _error(
-                tool_name,
-                "This action could not be checked against your approval settings, "
-                "so nothing ran.",
-                None,
-                session,
-            ),
+            _error(tool_name, Decision(allowed=False, reason=_UNCHECKED), session),
             None,
         )
 
     if decision.allowed:
         return None, Verdict(decision=decision, subject=next(iter(resolved), None))
-    return _error(tool_name, decision.reason, decision.review_id, session), None
+    return _error(tool_name, decision, session), None
 
 
 @contextmanager
@@ -118,15 +118,15 @@ def running_under(verdict: Verdict | None) -> Iterator[None]:
 
 def approved_for(subject_key: str) -> bool:
     """Whether the non-registry call now running proceeds on the user's word
-    for ``subject_key``: their approval of exactly this call on a card, or a
-    verdict the gate reached on that subject (their rule, or the chat's
-    mode). False where the gate is off or cannot ask, and where it decided on
-    another subject."""
+    for ``subject_key``: their approval of exactly this call on a card that named
+    it, or a verdict the gate reached on that subject (their rule, or the chat's
+    mode). False where the gate is off or cannot ask, and where either was about
+    another subject: what a call acts on can change while its card waits."""
     verdict = _RUNNING.get()
     if verdict is None or not verdict.decision.decided:
         return False
     if verdict.decision.approved:
-        return True
+        return verdict.decision.approved_subject == subject_key
     return verdict.subject is not None and verdict.subject.key == subject_key
 
 
@@ -142,10 +142,7 @@ async def release_non_registry_read(
     except Exception:
         logger.warning(f"Held-read lookup failed for {tool_name}", exc_info=True)
         return _error(
-            tool_name,
-            "This read could not be checked against your approvals, so nothing ran.",
-            None,
-            session,
+            tool_name, Decision(allowed=False, reason=_READ_UNCHECKED), session
         )
     if release is None:
         return None
@@ -200,19 +197,18 @@ def _text_of(result: dict[str, Any]) -> str:
     return "\n".join(str(b.get("text", "")) for b in blocks if b.get("type") == "text")
 
 
-def _error(
-    tool_name: str,
-    reason: str,
-    review_id: str | None,
-    session: ChatSession,
-) -> dict[str, Any]:
-    payload = {
+def _error(tool_name: str, decision: Decision, session: ChatSession) -> dict[str, Any]:
+    reason, review_id = decision.reason, decision.review_id
+    payload: dict[str, Any] = {
         "type": "approval_required",
         "tool_name": tool_name,
         "reason": reason,
         "message": refusal_message(reason, review_id),
         "session_id": session.session_id,
     }
+    if decision.headline is not None:
+        # The chat's row then reads as the card does, as a registry tool's has it.
+        payload |= {"ask": decision.headline.ask, "object": decision.headline.object}
     if review_id:
         payload["review_id"] = review_id
     return {"content": [{"type": "text", "text": json.dumps(payload)}], "isError": True}

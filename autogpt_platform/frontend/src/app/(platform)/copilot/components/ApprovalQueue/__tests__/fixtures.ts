@@ -276,6 +276,12 @@ export function realCards(): RealCard[] {
   );
 }
 
+export function realCard(story: string) {
+  const card = realCards().find((c) => c.story === story);
+  if (!card) throw new Error(`No real card "${story}"`);
+  return card.review;
+}
+
 export function realCardSchemaHandler(cards: RealCard[]) {
   return http.get("*/api/builder/blocks/batch", ({ request }) => {
     const ids = new URL(request.url).searchParams.getAll("block_ids");
