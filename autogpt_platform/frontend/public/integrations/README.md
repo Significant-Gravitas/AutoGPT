@@ -63,6 +63,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `quickbooks.png`  | [Intuit QuickBooks for Business app icon](https://apps.apple.com/app/id584606479), 256x256 from the App Store                                                                    |
 | `quo.png` | [Quo site icon](https://cdn.quo.com/favicon/android-chrome-512x512.png), linked from [www.quo.com](https://www.quo.com); resized to 128x128 and rounded to match the other logos |
 | `recruit_crm.png` | [Recruit CRM site icon](https://recruitcrm.io/apple-icon.png?ffd3eacc5a8f058a), linked from [recruitcrm.io](https://recruitcrm.io); resized to 128x128 to match the other logos |
+| `rizamo.png`      | [Rizamo app icon](https://rizamo.com/icon-192.png), linked from [rizamo.com](https://rizamo.com)                                                                                 |
 | `rmfg.png`        | [RMFG app icon](https://rmfg.com/apple-icon.png)                                                                                                                                 |
 | `sam_gov.png`     | [SAM.gov hat mark](https://cdn.jsdelivr.net/npm/@gsa-sam/sam-styles@3.0.24/sam-styles/packages/images/logo-sam.svg) from GSA's `@gsa-sam/sam-styles` package; cropped from the horizontal logo, placed on a rounded white square and rendered at 256x256 |
 | `samsara.png` | [Samsara app icon](https://www.samsara.com/apple-touch-icon.png), linked from [www.samsara.com](https://www.samsara.com); resized to 128x128 to match the other logos |

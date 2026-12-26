@@ -1873,6 +1873,41 @@
     }
   },
   {
+    "name": "mcp_rizamo",
+    "display_name": "Rizamo",
+    "description": "Publish, schedule and measure posts on your social accounts, and answer comments and messages.",
+    "mcp_server": {
+      "server_url": "https://mcp.rizamo.com/mcp",
+      "documentation_url": "https://docs.rizamo.com/connect-an-agent",
+      "setup_instructions": "Sign in with your Rizamo account, pick the profiles Otto can reach and approve access. Tick Read only to let it see but change nothing. Otto acts as you, with your role in the team. You can also use a Rizamo API key, made under Developers and limited to the profiles and scopes you need. The free plan covers 2 social accounts, with the MCP server included.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "oauth_scopes": [
+        "accounts:read",
+        "accounts:write",
+        "fields:read",
+        "posts:read",
+        "posts:write",
+        "media:read",
+        "media:write",
+        "inbox:read",
+        "inbox:write",
+        "links:read",
+        "links:write",
+        "analytics:read",
+        "automations:read",
+        "automations:write",
+        "events:read",
+        "webhooks:read",
+        "offline_access"
+      ],
+      "icon_id": "rizamo"
+    }
+  },
+  {
     "name": "mcp_runlayer",
     "display_name": "Runlayer",
     "description": "Discover and access tools through your organization's managed MCP catalog.",

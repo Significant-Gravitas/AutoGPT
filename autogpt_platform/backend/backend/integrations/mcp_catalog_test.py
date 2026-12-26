@@ -487,6 +487,60 @@ def test_launchdarkly_is_connected_through_its_plain_hosted_url():
     assert "?" not in (entry.mcp_server.server_url or "")
 
 
+RIZAMO_URL = "https://mcp.rizamo.com/mcp"
+
+# Tools that post, reply, send a private message or delete for good, on the
+# network or in Rizamo, ask before every run. So do the ones that let Rizamo
+# do it later on its own: a post given a time or the queue goes out without a
+# publish_post call, and an active comment automation answers by itself.
+RIZAMO_ASK_EVERY_TIME = sorted(
+    [
+        "create_post",
+        "update_post",
+        "create_comment_automation",
+        "update_comment_automation",
+        "publish_post",
+        "reply_to_thread",
+        "send_private_reply",
+        "delete_post",
+        "delete_comment",
+        "delete_link",
+        "delete_comment_automation",
+        "remove_account",
+    ]
+)
+
+
+def test_rizamo_signs_in_with_oauth_and_asks_for_a_refresh_token():
+    entry = get_mcp_catalog_entry_for_url(RIZAMO_URL)
+    assert entry is not None
+    assert entry.name == "mcp_rizamo"
+    assert entry.display_name == "Rizamo"
+    assert entry.mcp_server.icon_id == "rizamo"
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.allow_custom_url is False
+    assert entry.mcp_server.auth_methods == ["oauth", "bearer"]
+    # Rizamo issues a refresh token only when offline_access is asked for.
+    assert entry.mcp_server.oauth_scopes is not None
+    assert "offline_access" in entry.mcp_server.oauth_scopes
+    assert entry.mcp_server.oauth_request_all_scopes is False
+
+
+def test_rizamo_asks_every_time_before_it_posts_replies_or_deletes():
+    effects = get_mcp_effect_maps()["mcp_rizamo"]
+    assert sorted(effects.irreversible) == RIZAMO_ASK_EVERY_TIME
+    for tool in RIZAMO_ASK_EVERY_TIME:
+        assert mcp_tool_effect(RIZAMO_URL, tool) == "irreversible"
+    # Changes that can be taken back, such as hiding a comment, are external.
+    assert mcp_tool_effect(RIZAMO_URL, "hide_comment") == "external"
+    assert mcp_tool_effect(RIZAMO_URL, "set_queue") == "external"
+    # Refreshing X metrics is billed to the team's balance.
+    assert mcp_tool_effect(RIZAMO_URL, "refresh_post_metrics") == "external"
+    assert mcp_tool_effect(RIZAMO_URL, "validate_post") == "read"
+    assert mcp_tool_effect(RIZAMO_URL, "test_comment_automation") == "read"
+    assert mcp_tool_effect(RIZAMO_URL, "unlisted_tool") is None
+
+
 @pytest.mark.parametrize(
     "name",
     [
