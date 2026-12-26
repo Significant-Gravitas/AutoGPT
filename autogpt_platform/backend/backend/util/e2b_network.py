@@ -82,6 +82,7 @@ from backend.integrations.credential_scope import credential_organization_id
 from backend.integrations.credentials_store import is_system_credential
 from backend.util.e2b_proxy_trust import trust_proxy_ca, trusted_envs
 from backend.util.sandbox_limits import USER_KEY, start_slot, stopped, tagged
+from backend.util.sandbox_output import limit_sandbox_responses
 from backend.util.settings import Secrets, Settings
 
 logger = logging.getLogger(__name__)
@@ -346,6 +347,13 @@ async def _create_pinned(
     connection already resolves at the proxy."""
     if address is None:
         sandbox = await sandbox_cls.create(**kwargs)
+        try:
+            limit_sandbox_responses(sandbox)
+        except BaseException:
+            # Its handle is about to be lost, as below: kill it, not leak it.
+            with contextlib.suppress(BaseException):
+                await asyncio.wait_for(sandbox.kill(), timeout=_KILL_TIMEOUT_SECONDS)
+            raise
         if proxy_address() is not None:
             # Switched off for this box's user: known direct, so its next
             # direct reconnect costs no call.
@@ -364,6 +372,7 @@ async def _create_pinned(
             await _forget(credential.username)
         raise
     try:
+        limit_sandbox_responses(sandbox)
         await _remember(credential, owner, sandbox_id=sandbox.sandbox_id)
         await _bind(sandbox.sandbox_id, credential.username, owner)
         # Inside the cleanup: a create cancelled during the install (a
@@ -406,7 +415,9 @@ async def _connect_pinned(
     E2B's proxy option fails closed.
     """
     # The SDK types ``connect`` as the base class; it returns *sandbox_cls*.
-    sandbox = cast(S, await sandbox_cls.connect(sandbox_id, **kwargs))
+    sandbox = limit_sandbox_responses(
+        cast(S, await sandbox_cls.connect(sandbox_id, **kwargs))
+    )
     if not apply_network:
         return sandbox
     if proxy_address() is None:
