@@ -75,7 +75,7 @@ setting to `BLANK_IN_ENV_DEFAULT` too.
 
 - **`dev`** is the main development branch. All PRs should target `dev`.
 - **`master`** is the production branch. Only used for production releases.
-- Exception: **LLM-catalog-only diffs** (`backend/data/llm_registry/catalog.py`) may use a `hotfix/*` branch targeting `master` for incident-speed changes (model kills, routing swaps) — CD deploys on merge. See `docs/platform/contributing/managing-llm-models.md`.
+- Exception: **LLM-catalog-only diffs** (`backend/data/llm_registry/catalog.py`) may use a `hotfix/*` branch targeting `master` for incident-speed changes (model kills, routing swaps) — after merge, deploy production by publishing an `autogpt-platform-*` release or dispatching `.github/workflows/platform-autogpt-deploy-prod.yml`. See `docs/platform/contributing/managing-llm-models.md`.
 
 ### Creating Pull Requests
 
