@@ -104,6 +104,15 @@ async def test_a_phone_is_recognised_however_it_was_typed(clover, saved):
     assert (await add_sam(email=""))["created"] is False
 
 
+async def test_a_short_number_with_a_leading_zero_is_recognised(clover):
+    clover.on_list(LIST, customer("BERLIN", phone="030 123456"))
+
+    outputs = await add_sam(email="", phone="030123456")
+
+    assert (outputs["customer_id"], outputs["created"]) == ("BERLIN", False)
+    assert clover.sent(CREATE) == []
+
+
 async def test_people_sharing_a_phone_are_told_apart_by_email(clover):
     clover.on_list(LIST, KIM, SAM)
 

@@ -28,6 +28,7 @@ from ._config import (
 from ._dates import Period, days
 from ._money import show
 from ._orders import (
+    NESTED_LIMIT,
     CreditRecord,
     PaymentRecord,
     RefundRecord,
@@ -200,7 +201,13 @@ async def _manual_refunds(api: CloverAPI, period: Period) -> list[CreditRecord]:
         MAX_SUMMARY_PAGES,
         _TOO_MANY,
     )
-    return [credit for order in orders for credit in unwrap(order.credits)]
+    credits = [unwrap(order.credits) for order in orders]
+    if any(len(listed) >= NESTED_LIMIT for listed in credits):
+        raise ValueError(
+            "An order on these days has more manual refunds than Clover lists, so "
+            "there is no total. Leave that day out."
+        )
+    return [credit for listed in credits for credit in listed]
 
 
 def _add_up(

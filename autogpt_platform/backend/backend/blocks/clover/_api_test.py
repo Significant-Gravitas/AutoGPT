@@ -243,6 +243,17 @@ async def test_a_dead_connection_asks_for_a_reconnect(clover, call, route):
     assert credential_rejection_status(raised.value) == 401
 
 
+@pytest.mark.parametrize("probe", [TimeoutError(), reply({}, 503), reply({}, 429)])
+async def test_a_connection_is_not_called_dead_when_clover_cannot_say(clover, probe):
+    clover.on(READ, reply({"message": "401 Unauthorized"}, 401))
+    clover.on(MERCHANT, probe)
+
+    with pytest.raises(HTTPServerError, match="Nothing was changed") as raised:
+        await read()
+
+    assert credential_rejection_status(raised.value) is None
+
+
 async def test_an_unreadable_reply_does_not_quote_customer_details(clover):
     clover.on(READ, {"name": {"email": "sam@example.com"}})
 

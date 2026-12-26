@@ -317,6 +317,19 @@ async def test_too_many_payments_gives_no_total_at_all(clover):
         await summary()
 
 
+async def test_manual_refunds_clover_cut_short_give_no_total(clover):
+    credits = elements(
+        *(
+            {"id": f"C{n}", "createdTime": ms("2026-11-02T09:00:00-06:00"), "amount": 1}
+            for n in range(100)
+        )
+    )
+    clover.on_list(ORDERS, order("GOODWILL", credits=credits))
+
+    with pytest.raises(Exception, match="more manual refunds"):
+        await summary()
+
+
 async def test_a_list_that_fails_gives_no_partial_total(clover):
     clover.on_list(PAYMENTS, payment())
     clover._lists.pop(REFUNDS)

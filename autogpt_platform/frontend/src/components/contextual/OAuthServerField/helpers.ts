@@ -84,10 +84,10 @@ const CLOVER_SERVERS = [
   CLOVER_NORTH_AMERICA,
   "www.eu.clover.com",
   "www.la.clover.com",
+  "sandbox.dev.clover.com",
 ];
 
-// Empty is North America; a deployment with sandbox keys signs in to the sandbox whatever is
-// entered.
+// Empty is North America. The backend decides whether the sandbox may be used.
 export function normalizeCloverServer(text: string): ServerCheck {
   const trimmed = text.trim();
   if (!trimmed) return { host: CLOVER_NORTH_AMERICA };
@@ -99,7 +99,8 @@ export function normalizeCloverServer(text: string): ServerCheck {
   }
   const host = CLOVER_SERVERS.find(
     (server) =>
-      url?.hostname === server || url?.hostname === server.slice("www.".length),
+      url?.hostname === server ||
+      url?.hostname === server.replace(/^www\./, ""),
   );
   if (host) return { host };
   return {

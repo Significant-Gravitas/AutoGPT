@@ -59,7 +59,7 @@ Find a Clover business's customers by name, email or phone, or list them all. A 
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Clover matches a phone number only as it was typed in, and names not at all, so this block reads the customers and compares them itself. Give part of a name, email or phone number, or nothing to list everyone. When exactly one customer fits, their ID is in `customer_id`. `has_more` with `next_offset` means there are more to look through, even if this page is empty.
+Clover matches a phone number only as it was typed in, and names not at all, so this block reads the customers and compares them itself. Give part of a name, email or phone number, or nothing to list everyone. When exactly one customer fits, their ID is in `customer_id`. `has_more` means there are more to look through, even if this page is empty: run it again with `next_cursor` as `cursor` and the other inputs the same.
 <!-- END MANUAL -->
 
 ### Inputs

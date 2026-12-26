@@ -131,8 +131,16 @@ class CloverAPI:
             ) from None
 
     async def _still_connected(self) -> bool:
-        response = await self._send("GET", "", None, None, 1)
-        return response is not None and response.ok
+        """Whether Clover still opens the business itself. No clear answer is an
+        error of its own: a working connection must not be reported as dead."""
+        response = await self._send("GET", "", None, None, MAX_ATTEMPTS)
+        if response is not None and (response.ok or response.status in (401, 403)):
+            return response.ok
+        raise HTTPServerError(
+            "Clover refused the request, then did not answer when asked why. "
+            "Nothing was changed. Try again in a few minutes.",
+            502,
+        )
 
     async def _send(
         self,

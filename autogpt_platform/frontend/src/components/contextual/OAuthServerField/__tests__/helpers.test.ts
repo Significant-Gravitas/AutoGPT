@@ -101,6 +101,7 @@ describe("normalizeCloverServer", () => {
     ["www.eu.clover.com", "www.eu.clover.com"],
     ["https://eu.clover.com/home", "www.eu.clover.com"],
     ["LA.clover.com", "www.la.clover.com"],
+    ["https://sandbox.dev.clover.com/dashboard", "sandbox.dev.clover.com"],
   ])("reads %j as %s", (typed, host) => {
     expect(normalizeCloverServer(typed)).toEqual({ host });
   });

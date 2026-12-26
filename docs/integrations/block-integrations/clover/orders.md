@@ -17,7 +17,7 @@ Find a Clover business's orders for a day or a range of days, with line items, p
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Returns the orders made on the days given, up to 89 at a time, in the business's own time zone. Each has its lines, payments, tips, refunds and total. Only money Clover shows as taken counts as paid. Clover cuts very long orders short; those have `incomplete` set. `has_more` with `next_offset` gives the next page.
+Returns the orders made on the days given, up to 89 at a time, in the business's own time zone. Each has its lines, payments, tips, refunds and total. Only money Clover shows as taken counts as paid. Clover cuts very long orders short; those have `incomplete` set. When `has_more` is true, run it again with `next_cursor` as `cursor` and the other inputs the same.
 <!-- END MANUAL -->
 
 ### Inputs
