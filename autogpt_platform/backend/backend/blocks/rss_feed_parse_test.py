@@ -62,7 +62,7 @@ async def test_a_feed_with_a_long_preamble_is_refused(monkeypatch, caplog, pream
     with caplog.at_level(logging.WARNING), pytest.raises(ValueError):
         await read_feed(preamble + FEED, monkeypatch)
 
-    assert f"more than {MAX_FEED_PREAMBLE_BYTES} bytes" in caplog.text
+    assert f"No element in its first {MAX_FEED_PREAMBLE_BYTES} bytes" in caplog.text
 
 
 @pytest.mark.parametrize(

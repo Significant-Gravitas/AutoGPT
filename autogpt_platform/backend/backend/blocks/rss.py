@@ -148,8 +148,7 @@ class ReadRSSFeedBlock(Block):
             utf8 = convert_to_utf8({}, response.content, {})
             if not _preamble_is_short(utf8):
                 raise ValueError(
-                    f"Feed has more than {MAX_FEED_PREAMBLE_BYTES} bytes "
-                    "before its first element"
+                    f"No element in its first {MAX_FEED_PREAMBLE_BYTES} bytes"
                 )
             # A stream, because feedparser opens a bytes or str value as a file
             feed = feedparser.parse(io.BytesIO(utf8))
