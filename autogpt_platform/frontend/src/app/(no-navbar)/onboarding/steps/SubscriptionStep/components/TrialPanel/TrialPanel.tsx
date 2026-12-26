@@ -14,6 +14,7 @@ interface Props {
   isBlocked: boolean;
   error: string | null;
   onStart: () => void;
+  notice?: ReactNode;
 }
 
 export function TrialPanel({
@@ -22,6 +23,7 @@ export function TrialPanel({
   isBlocked,
   error,
   onStart,
+  notice,
 }: Props) {
   return (
     <TrialPanelShell>
@@ -37,6 +39,7 @@ export function TrialPanel({
           to pay.
         </Text>
       </header>
+      {notice}
       <TrialTimeline
         label="How your trial works"
         milestones={getTrialMilestones(offer)}
