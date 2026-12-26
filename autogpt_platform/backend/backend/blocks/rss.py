@@ -1,7 +1,7 @@
-import asyncio
 import io
 import logging
 import re
+from asyncio import sleep
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -20,6 +20,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.data.execution import ExecutionContext
 from backend.data.model import SchemaField
 from backend.util.request import Requests
 
@@ -39,6 +40,9 @@ class RSSEntry(pydantic.BaseModel):
 
 
 class ReadRSSFeedBlock(Block):
+    # Each poll downloads the whole feed again, and feeds rarely change faster.
+    MIN_POLLING_RATE_SECONDS = 60
+
     class Input(BlockSchemaInput):
         rss_url: str = SchemaField(
             description="The URL of the RSS feed to read",
@@ -50,7 +54,7 @@ class ReadRSSFeedBlock(Block):
             default=1440,
         )
         polling_rate: int = SchemaField(
-            description="The number of seconds to wait between polling attempts.",
+            description="The number of seconds to wait between polling attempts (at least 60).",
             placeholder="300",
         )
         run_continuously: bool = SchemaField(
@@ -144,16 +148,34 @@ class ReadRSSFeedBlock(Block):
             logging.warning(f"Failed to parse RSS feed from {url!r}: {e!r}")
             return {"entries": []}
 
-    async def run(self, input_data: Input, **kwargs) -> BlockOutput:
+    async def run(
+        self,
+        input_data: Input,
+        *,
+        execution_context: ExecutionContext | None = None,
+        **kwargs,
+    ) -> BlockOutput:
         keep_going = True
-        start_time = datetime.now(timezone.utc) - timedelta(
-            minutes=input_data.time_period
-        )
+        if (
+            input_data.run_continuously
+            and input_data.polling_rate < self.MIN_POLLING_RATE_SECONDS
+        ):
+            _log_polling_floor_hit(
+                input_data.polling_rate,
+                self.MIN_POLLING_RATE_SECONDS,
+                execution_context.user_id if execution_context else None,
+            )
+        cutoff = datetime.now(timezone.utc) - timedelta(minutes=input_data.time_period)
+        # Entries earlier polls output, by a hash of their id, link, title and
+        # summary; a poll's own join at its end, so it keeps its own duplicates.
+        output: dict[int, datetime] = {}
         while keep_going:
             keep_going = input_data.run_continuously
 
+            polled_at = datetime.now(timezone.utc)
             feed = await self.parse_feed(input_data.rss_url)
             all_entries = []
+            this_poll: dict[int, datetime] = {}
             undated_count = 0
 
             for entry in feed["entries"]:
@@ -164,22 +186,27 @@ class ReadRSSFeedBlock(Block):
                     undated_count += 1
                     continue
                 pub_date = datetime(*parsed_date[:6], tzinfo=timezone.utc)
-
-                if pub_date > start_time:
-                    rss_entry = RSSEntry(
-                        title=entry.get("title", ""),
-                        link=entry.get("link", ""),
-                        description=entry.get("summary", ""),
-                        pub_date=pub_date,
-                        author=entry.get("author", ""),
-                        categories=[
-                            tag["term"]
-                            for tag in entry.get("tags", [])
-                            if tag.get("term")
-                        ],
-                    )
-                    all_entries.append(rss_entry)
-                    yield "entry", rss_entry
+                title, link = entry.get("title", ""), entry.get("link", "")
+                description = entry.get("summary", "")
+                # The id and summary tell apart entries missing a title and a link.
+                key = hash((entry.get("id", ""), link, title, description))
+                if pub_date < cutoff or key in output:
+                    continue
+                rss_entry = RSSEntry(
+                    title=title,
+                    link=link,
+                    description=description,
+                    pub_date=pub_date,
+                    author=entry.get("author", ""),
+                    categories=[
+                        tag["term"] for tag in entry.get("tags", []) if tag.get("term")
+                    ],
+                )
+                all_entries.append(rss_entry)
+                # The newest date this key was output with: the cutoff and
+                # the pruning below both read it.
+                this_poll[key] = max(pub_date, this_poll.get(key, pub_date))
+                yield "entry", rss_entry
 
             if undated_count:
                 logging.warning(
@@ -187,8 +214,29 @@ class ReadRSSFeedBlock(Block):
                 )
 
             yield "entries", all_entries
+            output.update(this_poll)
+            # Later polls skip what is older than the newest entry output; a
+            # future-dated one is remembered instead, so it holds back nothing.
+            cutoff = max((d for d in output.values() if d <= polled_at), default=cutoff)
+            output = {key: date for key, date in output.items() if date >= cutoff}
             if input_data.run_continuously:
-                await asyncio.sleep(input_data.polling_rate)
+                await sleep(max(input_data.polling_rate, self.MIN_POLLING_RATE_SECONDS))
+
+
+def _log_polling_floor_hit(saved_rate: int, floor: int, user_id: str | None) -> None:
+    """At ERROR, the level the backend's Sentry integration turns into an event, so
+    a read whose saved rate the floor replaces is not left unseen. Once per run."""
+    logging.error(
+        "A continuous RSS read waits the least allowed time, not its saved rate",
+        extra={
+            "json_fields": {
+                "user_id": user_id,
+                "limit": "rss_min_polling_rate_seconds",
+                "limit_seconds": floor,
+                "saved_seconds": saved_rate,
+            }
+        },
+    )
 
 
 def _preamble_is_short(utf8: bytes) -> bool:
