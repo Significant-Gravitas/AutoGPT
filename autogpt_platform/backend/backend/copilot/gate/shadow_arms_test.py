@@ -22,6 +22,7 @@ from backend.copilot.gate import (
 )
 from backend.copilot.gate.action_shadow import Inputs
 from backend.copilot.gate.arms.prompt import ArmCall, BlockFacts
+from backend.copilot.gate.arms.tuned import ROUTE_VERSION
 from backend.copilot.gate.arms.verdict import ArmVerdict
 from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.policy import Effect
@@ -492,7 +493,7 @@ async def test_the_judges_event_carries_no_argument_message_or_file(capture, jud
 
     files = RunFiles(
         texts={"/home/user/payroll-9c2e.sh": "ledger-4b1d", "/home/user/b.sh": None},
-        further={"/home/user/lib.sh": "ledger-4b1d"},
+        further={"/home/user/package.json": "ledger-4b1d"},
         unclear=["bash $X/payroll-9c2e.sh"],
     )
 
@@ -506,11 +507,137 @@ async def test_the_judges_event_carries_no_argument_message_or_file(capture, jud
     events = _recorded(capture).values()
     # The files looked at, not the runs whose file could not be told.
     assert [event["files_n"] for event in events] == [3, 3]
+    assert [event["package_shown"] for event in events] == [True, True]
+    assert [event["route_version"] for event in events] == [ROUTE_VERSION] * 2
     sent = json.dumps(list(events), default=str)
     assert "verdict" in sent
     assert [
         s for s in ("payroll-9c2e", "ledger-4b1d", "quarterly-secret-7f3a") if s in sent
     ] == []
+
+
+@pytest.mark.parametrize(
+    "files, shown",
+    [
+        (None, False),
+        (RunFiles(), False),
+        (RunFiles(unclear=["bash $X"]), False),
+        (RunFiles(texts={"/home/user/x.sh": "ls"}), True),
+        (RunFiles(further={"/home/user/package.json": "{}"}), True),
+    ],
+    ids=["none", "no file", "not told", "script", "package"],
+)
+def test_the_judges_know_whether_they_are_shown_a_file(files, shown):
+    call, failed = shadow_arms.arm_call(
+        Snapshot(rows=()),
+        tool_name="bash_exec",
+        args_of=lambda: {"command": "npm test"},
+        user_messages=[],
+        subject=None,
+        effect=Effect.SHELL,
+        files=files,
+    )
+
+    assert not failed and call is not None
+    assert call.files_shown is shown
+
+
+@pytest.mark.parametrize(
+    "effect, outside",
+    [
+        (Effect.SHELL, False),
+        (Effect.TEAM, False),
+        (Effect.PLATFORM, False),
+        (Effect.READ, False),
+        (Effect.EXTERNAL_JUDGED, True),
+        (Effect.EXTERNAL, True),
+    ],
+)
+def test_the_judges_know_what_the_platform_declares_to_act_outside(effect, outside):
+    """A workflow's effect is the worst of its blocks', and an MCP tool's is its
+    server's word, so neither has to be a block."""
+    call, failed = shadow_arms.arm_call(
+        Snapshot(rows=()),
+        tool_name="run_agent",
+        args_of=dict,
+        user_messages=[],
+        subject=Subject(key="workflow:g", name="Weekly report", effect=effect),
+        effect=effect,
+        files=None,
+    )
+
+    assert not failed and call is not None
+    assert (call.declared_outside, call.block) == (outside, None)
+
+
+@pytest.mark.parametrize(
+    "key, effect, least",
+    [
+        ("block:b", Effect.EXTERNAL, "consequential"),
+        ("workflow:g", Effect.EXTERNAL, "consequential"),
+        ("workflow:g", Effect.EXTERNAL_JUDGED, "own_recoverable"),
+        ("workflow:g", Effect.PLATFORM, "contained"),
+        ("block:b", Effect.SHELL, "contained"),
+        # Nobody may have declared it: a tool that is not mapped is external too.
+        ("mcp:mcp.example::send", Effect.EXTERNAL, "contained"),
+    ],
+)
+def test_the_least_a_call_reaches_is_what_its_block_or_workflow_declares(
+    mocker, key, effect, least
+):
+    mocker.patch(f"{_ARMS}.get_block_definition", return_value=None)
+
+    call, failed = shadow_arms.arm_call(
+        Snapshot(rows=()),
+        tool_name="run_capability",
+        args_of=dict,
+        user_messages=[],
+        subject=Subject(key=key, name="x", effect=effect),
+        effect=effect,
+        files=None,
+    )
+
+    assert not failed and call is not None
+    assert call.least_tier == least
+
+
+def test_a_call_with_no_block_or_workflow_reaches_no_least():
+    call, _ = shadow_arms.arm_call(
+        Snapshot(rows=()),
+        tool_name="post_to_chat_platform",
+        args_of=dict,
+        user_messages=[],
+        subject=None,
+        effect=Effect.EXTERNAL,
+        files=None,
+    )
+
+    assert call is not None
+    assert (call.least_tier, call.declared_outside) == ("contained", True)
+
+
+async def test_only_a_package_is_recorded_as_one(capture, judges):
+    # One that could not be read is kept by its bare name.
+    texts = {"/home/user/lib.sh": "ls", "package.json": None}
+
+    shadow_arms.launch(
+        "user-1",
+        Inputs(user_messages=[], arm_call=_CALL, files=RunFiles(texts=texts)),
+        dict(_EVENT),
+    )
+    await _settled()
+
+    events = _recorded(capture).values()
+    assert [(e["files_n"], e["package_shown"]) for e in events] == [(2, False)] * 2
+
+
+@pytest.mark.parametrize("arm", shadow_arms.ARMS.values(), ids=list(shadow_arms.ARMS))
+def test_jev_and_two_tries_of_sonnet_fit_a_judges_deadline(arm):
+    """Else a call that Sonnet never answers runs out of the shadow's time, which is
+    recorded as an error and not as what the call would then get."""
+    jev_s = ChatConfig.model_fields["gate_jev_timeout_s"].default
+
+    assert jev_s + 2 * shadow_arms.LLM_TIMEOUT_S < arm.deadline_s - 1
 
 
 async def test_the_shadow_hands_its_inputs_and_event_to_the_judges(mocker):
@@ -646,8 +773,22 @@ async def test_a_block_lookup_that_fails_leaves_the_shadows_own_inputs_whole(
         (shadow_arms.config, "gate_tuned_llm_model", "anthropic/claude-sonnet-6"),
         (shadow_arms.config, "gate_jev_timeout_s", 9.0),
         (shadow_arms, "LLM_TIMEOUT_S", 99.0),
+        (shadow_arms, "ROUTE_VERSION", 99),
+        (shadow_arms, "JEV_SURE", 0.5),
+        (shadow_arms, "VOUCHED_AT", 0.5),
+        (shadow_arms, "VOUCHED_QUESTION", "Is it?"),
+        (shadow_arms, "LLM_RUBRIC", "Judge."),
     ],
-    ids=["sonnet", "jev_timeout", "llm_timeout"],
+    ids=[
+        "sonnet",
+        "jev_timeout",
+        "llm_timeout",
+        "route",
+        "sure",
+        "at",
+        "question",
+        "rubric",
+    ],
 )
 def test_each_judge_has_its_own_version_and_its_settings_move_it(
     judges, mocker, owner, setting, value
