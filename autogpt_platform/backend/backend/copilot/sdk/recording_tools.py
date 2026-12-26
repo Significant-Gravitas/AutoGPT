@@ -396,7 +396,7 @@ async def _require_computer_use_consent(shim: LocalPCShim) -> _Replay | dict[str
         if user_id and session is not None and scope is not None
         else None
     )
-    if session is None or asking is None or asking.consent != "approved":
+    if session is None or asking is None or not asking.may_use:
         return _err(
             "COMPUTER_USE_CONSENT_REQUIRED",
             "Computer control is not approved for this chat session. Stop and "

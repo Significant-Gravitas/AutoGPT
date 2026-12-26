@@ -23,7 +23,6 @@ from backend.copilot.model import (
     create_chat_session,
     get_chat_session,
 )
-from backend.copilot.sdk import computer_use_asking
 from backend.copilot.sdk.computer_use_harness_test import (
     CLICK,
     SCRIPT,
@@ -88,7 +87,6 @@ async def what_was_answered_goes_with_the_test(
         (chat_rules, "_scoped_key"),
         (held, "_key"),
         (consent, "_consent_key"),
-        (computer_use_asking, "_asked_key"),
     ):
         monkeypatch.setattr(module, name, record(vars(module)[name]))
     yield

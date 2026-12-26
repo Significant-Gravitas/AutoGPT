@@ -10,7 +10,7 @@ and what Otto reads back.
 
 import asyncio
 import copy
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, get_args
 from unittest.mock import AsyncMock
 
@@ -18,7 +18,13 @@ import pytest
 import pytest_asyncio
 
 from backend.copilot.autopilot_mode import AutopilotMode
-from backend.copilot.gate import Decision, chat_rules, check_action, mcp_seam
+from backend.copilot.gate import (
+    Decision,
+    chat_rules,
+    check_action,
+    held,
+    mcp_seam,
+)
 from backend.copilot.gate import review as review_store
 from backend.copilot.gate.classifier import Judgement
 from backend.copilot.gate.review import find_review
@@ -34,6 +40,7 @@ from backend.copilot.sdk.computer_use_harness_test import (
     SEE,
     USER,
     Scene,
+    begin_turn,
     connected,
     held_for_a_card,
     read,
@@ -57,6 +64,46 @@ async def scene() -> AsyncIterator[Scene]:
     with Scene().playing() as scene:
         yield scene
         await scene.settle()
+
+
+def both_look_first() -> Callable[..., Awaitable[Any]]:
+    """``find_review`` for two identical calls made at once: each looks for a card
+    before the other has opened it."""
+    both_looked, looks = asyncio.Barrier(2), 0
+
+    async def look(*args: Any) -> Any:
+        nonlocal looks
+        looks += 1
+        found, at_first = await find_review(*args), looks <= 2
+        if at_first:
+            async with asyncio.timeout(10):
+                await both_looked.wait()
+        return found
+
+    return look
+
+
+@pytest.mark.parametrize("approvals", [True, "shadow", False])
+@pytest.mark.parametrize("mode", MODES)
+async def test_nobody_else_in_the_chat_may_use_the_computer(
+    scene: Scene, approvals, mode
+):
+    """It is the computer of the person whose chat it is. Another one's turn has no
+    computer use, whatever they or the owner would answer."""
+    scene.approvals = approvals
+    chat = scene.chat(mode)
+    if approvals is not True:
+        await scene.answer_the_popup(chat, allow=True)
+    owners_turn = await scene.turn(chat)
+    assert "local_pc_computer" in owners_turn.tools
+
+    theirs = await begin_turn("somebody-else", chat, scene.computer)
+
+    assert "local_pc_computer" not in theirs.tools
+    refused = read(await owners_turn.call(SEE))
+    assert refused["code"] == "COMPUTER_USE_CONSENT_REQUIRED"
+    assert scene.cards.rows == {}
+    assert scene.sent() == []
 
 
 class TestOnACard:
@@ -114,15 +161,7 @@ class TestOnACard:
     ):
         """Each looks for a card before the other has opened it."""
         turn = await scene.turn(scene.chat())
-        both_looked = asyncio.Barrier(2)
-
-        async def look_together(*args: Any) -> Any:
-            found = await find_review(*args)
-            async with asyncio.timeout(10):
-                await both_looked.wait()
-            return found
-
-        monkeypatch.setattr(review_store, "find_review", look_together)
+        monkeypatch.setattr(review_store, "find_review", both_look_first())
 
         for result in await asyncio.gather(turn.call(SEE), turn.call(SEE)):
             row = read(result)
@@ -510,33 +549,109 @@ class TestAnApprovalIsForWhatItsCardNamed:
 
         assert scene.sent() == []
 
-    @pytest.mark.parametrize(
-        "fails, told",
-        [
-            ("when it is asked about", "Make the call again."),
-            ("when it runs", "could not be checked just now. Tell the user and stop."),
-        ],
-    )
-    async def test_a_call_whose_question_is_not_on_record_does_not_run(
-        self, scene: Scene, monkeypatch: pytest.MonkeyPatch, fails: str, told: str
+    async def test_the_same_call_while_approvals_only_watch_changes_nothing(
+        self, scene: Scene
     ):
-        """Its card still opens and is answered; nothing says what it named."""
+        """The card for it waits; by the time it comes again, the list says that it
+        reaches the disk, and nobody is shown that."""
         chat = scene.chat()
-        out_of_reach = AsyncMock(side_effect=ConnectionError("out of reach"))
-        reach = "backend.copilot.sdk.computer_use_asking.get_redis_async"
-        with monkeypatch.context() as patched:
-            if fails == "when it is asked about":
-                patched.setattr(reach, out_of_reach)
-            assert held_for_a_card(await (await scene.turn(chat)).call(FILE))
+        await (await scene.turn(chat)).call(self.CLICK_AND_SAVE)
+        scene.computer.computer.tools = AsyncMock(return_value=self.updated())
+        scene.approvals = "shadow"
+        await scene.answer_the_popup(chat, allow=True)
+        refused = read(await (await scene.turn(chat)).call(self.CLICK_AND_SAVE))
+        assert refused["code"] == "APPROVAL_REQUIRED"
+
+        scene.approvals = True
         await scene.answer()
-        with monkeypatch.context() as patched:
-            if fails == "when it runs":
-                patched.setattr(reach, out_of_reach)
-            turn = await scene.turn(chat)
+        await scene.turn(chat)
 
         assert scene.sent() == []
-        (late,) = turn.delivered
-        assert told in late.content
+
+    async def test_of_two_at_once_the_card_that_opened_is_the_one_approved(
+        self, scene: Scene, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The computer connects again between them with another list. Both find no
+        card yet, and only the first one's opens."""
+        turn = await scene.turn(chat := scene.chat())
+
+        async def listed(**_: Any) -> dict[str, Any]:
+            task = asyncio.current_task()
+            if task is None or task.get_name() != "after it connected again":
+                return CATALOG
+            async with asyncio.timeout(10):
+                while not scene.cards.waiting():
+                    await asyncio.sleep(0)
+            return self.updated()
+
+        with monkeypatch.context() as patched:
+            patched.setattr(review_store, "find_review", both_look_first())
+            scene.computer.computer.tools = AsyncMock(side_effect=listed)
+            told = await asyncio.gather(
+                asyncio.create_task(turn.call(self.CLICK_AND_SAVE)),
+                asyncio.create_task(
+                    turn.call(self.CLICK_AND_SAVE), name="after it connected again"
+                ),
+            )
+        (card,) = scene.cards.waiting()
+        assert card.instructions == "Use your computer “OFFICE-PC”"
+        # The chat's rows both read as that card.
+        assert {read(row)["ask"] for row in told} == {"Use your computer"}
+
+        scene.computer.computer.tools = AsyncMock(return_value=self.updated())
+        await scene.answer()
+        await scene.turn(chat)
+
+        assert scene.sent() == []
+
+    @pytest.mark.parametrize("found_first", ["the one that opened it", "the other"])
+    async def test_a_yes_for_the_chat_covers_only_what_its_card_named(
+        self, scene: Scene, monkeypatch: pytest.MonkeyPatch, found_first: str
+    ):
+        """As above, and the gate can't read the card back, so it goes on holding
+        both calls. Redis gives them in any order."""
+        turn = await scene.turn(chat := scene.chat())
+
+        async def listed(**_: Any) -> dict[str, Any]:
+            task = asyncio.current_task()
+            if task is None or task.get_name() != "after it connected again":
+                return CATALOG
+            async with asyncio.timeout(10):
+                while not scene.cards.waiting():
+                    await asyncio.sleep(0)
+            return self.updated()
+
+        with monkeypatch.context() as patched:
+            patched.setattr(review_store, "find_review", both_look_first())
+            patched.setattr(held, "kept_for_its_card", AsyncMock(return_value=True))
+            scene.computer.computer.tools = AsyncMock(side_effect=listed)
+            await asyncio.gather(
+                asyncio.create_task(
+                    turn.call(self.CLICK_AND_SAVE), name="after it connected again"
+                ),
+                asyncio.create_task(turn.call(self.CLICK_AND_SAVE)),
+            )
+        scene.computer.computer.tools = AsyncMock(return_value=self.updated())
+
+        async def both_held(session_id: str) -> dict[str, held.HeldCall]:
+            calls = list((await as_stored(session_id)).items())
+            assert [call.rule_key for _, call in calls] == [
+                f"local_pc_computer:use@machine-1@{OWN}",
+                f"local_pc_computer:click:debug_image_out@machine-1@{OWN}",
+            ]
+            return dict(
+                calls if found_first == "the one that opened it" else calls[::-1]
+            )
+
+        as_stored = held._held
+        with monkeypatch.context() as patched:
+            patched.setattr(held, "_held", both_held)
+            await scene.answer()
+        turn = await scene.turn(chat)
+
+        assert held_for_a_card(await turn.call(self.CLICK_AND_SAVE))
+        (card,) = scene.cards.waiting()
+        assert card.instructions.startswith("Save a screenshot on your computer")
 
     async def test_a_card_that_named_the_file_still_runs_its_call(self, scene: Scene):
         chat = scene.chat()

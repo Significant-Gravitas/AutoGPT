@@ -170,6 +170,9 @@ def review_payload(
         args = block_input if isinstance(block_input, dict) else {}
     redacted = _redact_secret_keys(args)
     shown = _clip_all(redacted, _MAX_ARG_CHARS)
+    offered = (
+        _rules_offered(tool_name, subject, spend, reason_kind) if offer_rules else []
+    )
     return GateReviewPayload(
         tool=tool_name,
         arguments=shown,
@@ -187,19 +190,12 @@ def review_payload(
         reason=" ".join(reason.split())[:300],
         reason_kind=reason_kind,
         decided_by=decided_by,
-        chat_rules_allowed=(
-            _rules_offered(tool_name, subject, spend, reason_kind)
-            if offer_rules
-            else []
-        ),
+        chat_rules_allowed=offered,
         headline=_headline(tool_name, args, subject, references),
         spend=spend,
         # By the rule "allow", so only where the card offers it.
         approve_covers_chat=(
-            subject is not None
-            and subject.approve_covers_chat
-            and offer_rules
-            and "allow" in _rules_offered(tool_name, subject, spend, reason_kind)
+            subject is not None and subject.approve_covers_chat and "allow" in offered
         ),
         workflow=workflow,
         preview=subject.preview if subject is not None else None,
@@ -222,6 +218,14 @@ def _headline(
 def is_spend_card(review: PendingHumanReviewModel) -> bool:
     """The card asked because the turn was over its spend ceiling."""
     return isinstance(review.payload, dict) and review.payload.get(_SPEND) is not None
+
+
+def subject_key(review: PendingHumanReviewModel) -> str | None:
+    """What the card said its call acts on, as it was when the card opened."""
+    payload = review.payload if isinstance(review.payload, dict) else {}
+    subject = payload.get("subject")
+    key = subject.get("key") if isinstance(subject, dict) else None
+    return key if isinstance(key, str) else None
 
 
 def approve_covers_chat(review: PendingHumanReviewModel) -> bool:
