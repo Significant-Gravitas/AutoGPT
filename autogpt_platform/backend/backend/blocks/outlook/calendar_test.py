@@ -1,6 +1,9 @@
 """Reading a calendar, finding free times, and creating, changing and
 cancelling events."""
 
+import threading
+from unittest.mock import patch
+
 import pytest
 
 from backend.blocks.outlook.change_calendar import (
@@ -220,6 +223,26 @@ async def test_cancelled_and_declined_events_leave_the_time_free(graph: FakeGrap
     )
     assert outputs["busy_times"] == []
     assert [slot.minutes for slot in outputs["free_times"]] == [480]
+
+
+async def test_a_long_description_is_converted_away_from_the_event_loop(
+    graph: FakeGraph,
+):
+    body = {"contentType": "html", "content": "<p>Bring a tape</p>"}
+    graph.on("GET", VIEW, listing(event(body=body)))
+    threads = []
+
+    def convert(body) -> str:
+        threads.append(threading.get_ident())
+        return "Bring a tape"
+
+    with patch("backend.blocks.outlook._events.readable_text", convert):
+        outputs = await run_block(
+            OutlookReadEventsBlock(), start_time="2026-10-05T00:00:00"
+        )
+
+    assert outputs["events"][0].description == "Bring a tape"
+    assert threads and threading.get_ident() not in threads
 
 
 async def test_weekends_and_tentative_events_can_be_offered(graph: FakeGraph):

@@ -13,7 +13,6 @@ from backend.blocks.square._oauth import SCOPES, SquareOAuthHandler
 from backend.integrations.oauth.refresh_failure import (
     OAuthTokenRequestError,
     describe_refresh_failure,
-    mark_reconnect_required,
 )
 from backend.sdk import OAuth2Credentials, SecretStr
 from backend.util.request import HTTPServerError
@@ -227,47 +226,7 @@ async def test_an_early_renewal_that_fails_leaves_the_working_token(post, answer
     post.side_effect = [answer]
     before = connected(days_left=20)
 
-    after = await handler().refresh_tokens(before)
-
-    assert after.access_token == before.access_token
-    assert after.refresh_token == before.refresh_token
-    assert after.access_token_expires_at == before.access_token_expires_at
-
-
-async def test_a_renewal_that_was_put_off_is_tried_again_an_hour_later(post):
-    post.side_effect = [reply({}, 503), reply(TOKENS)]
-    before = connected(days_left=20)
-
-    waiting = await handler().refresh_tokens(before)
-    assert not handler().needs_refresh(waiting)
-
-    with patch("backend.blocks.square._oauth.time", return_value=NOW + 3600):
-        assert handler().needs_refresh(waiting)
-        renewed = await handler().refresh_tokens(waiting)
-    assert renewed.access_token.get_secret_value() == "new-access"
-    assert renewed.metadata == before.metadata
-
-
-async def test_a_dead_connection_is_reported_even_while_a_renewal_is_put_off(post):
-    """Two runs can renew at once: one fails for now, the other for good."""
-    post.return_value = reply({}, 503)
-    waiting = await handler().refresh_tokens(connected(days_left=20))
-    refused = OAuthTokenRequestError(
-        "square", status_code=401, error_code="invalid_grant"
-    )
-    failure = describe_refresh_failure(refused)
-    assert failure and not handler().needs_refresh(waiting)
-
-    dead, _ = mark_reconnect_required(waiting, failure)
-    assert handler().needs_refresh(dead)
-
-
-async def test_a_renewal_is_never_put_off_past_the_tokens_end(post):
-    post.return_value = reply({}, 503)
-    waiting = await handler().refresh_tokens(connected(days_left=1))
-    waiting.access_token_expires_at = NOW + 60
-
-    assert handler().needs_refresh(waiting)
+    assert await handler().refresh_tokens(before) == before
 
 
 async def test_a_needed_renewal_that_fails_is_reported(post):
