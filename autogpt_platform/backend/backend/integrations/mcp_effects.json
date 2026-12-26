@@ -2892,31 +2892,31 @@
       "wait_for_event"
     ],
     "external": [
-      "add_policy_entries",
-      "create_policy",
-      "demote_group_participants",
-      "get_webhook_secret",
       "ping_webhook",
-      "promote_group_participants",
-      "remove_policy_entries",
-      "set_number_properties",
       "start_typing",
-      "stop_typing",
-      "update_policy"
+      "stop_typing"
     ],
     "irreversible": [
       "add_group_participants",
+      "add_policy_entries",
       "create_group",
+      "create_policy",
       "create_webhook",
       "delete_policy",
       "delete_webhook",
+      "demote_group_participants",
+      "get_webhook_secret",
       "place_call",
+      "promote_group_participants",
       "purchase_number",
+      "remove_policy_entries",
       "reply_to_message",
       "request_location",
       "send_message",
+      "set_number_properties",
       "stop_call",
       "update_message",
+      "update_policy",
       "update_webhook"
     ]
   },

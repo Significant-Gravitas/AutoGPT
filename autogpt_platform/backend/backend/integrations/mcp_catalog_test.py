@@ -499,9 +499,28 @@ def test_dial_messages_calls_and_purchases_are_irreversible():
         "delete_webhook",
     ):
         assert tool in effects.irreversible
-    # Hands out a signing secret, so it asks first although it changes nothing.
-    assert "get_webhook_secret" in effects.external
     assert "list_messages" in effects.read
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        # Who can call the number, and where its calls go.
+        "create_policy",
+        "update_policy",
+        "add_policy_entries",
+        "remove_policy_entries",
+        "set_number_properties",
+        # Who runs a group chat.
+        "promote_group_participants",
+        "demote_group_participants",
+        # Reveals a signing secret.
+        "get_webhook_secret",
+    ],
+)
+def test_dial_access_changes_and_secrets_ask_first(tool: str):
+    url = "https://getdial.ai/mcp"
+    assert needs_review(tool, catalog_server=True, server_url=url)
 
 
 def test_dial_is_connected_through_oauth_at_its_hosted_url():
@@ -1638,7 +1657,7 @@ def test_a_tool_cannot_carry_two_effects():
         ("https://mcp.launchdarkly.com/mcp", "delete-flag", "irreversible"),
         ("https://mcp.launchdarkly.com/mcp", "not_published", None),
         ("https://getdial.ai/mcp", "list_messages", "read"),
-        ("https://getdial.ai/mcp", "set_number_properties", "external"),
+        ("https://getdial.ai/mcp", "start_typing", "external"),
         ("https://getdial.ai/mcp", "place_call", "irreversible"),
         ("https://getdial.ai/mcp", "not_published", None),
         ("https://mcp.monid.ai/v1", "monid_discover", "read"),
