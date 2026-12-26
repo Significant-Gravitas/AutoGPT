@@ -14,12 +14,14 @@ from backend.copilot.model import (
     LocalExecutionTargetMetadata,
     LocalFolderGrant,
 )
+from backend.copilot.sdk import retry_scenarios_test as scenarios
 from backend.copilot.sdk.service import (
     _detach_turn_local_executor_unshielded,
     _setup_local_pc_executor,
 )
 from backend.copilot.tools.local_pc_machine import MachineRootGrantRefusedError
-from backend.copilot.tools.local_pc_shim import LocalPCShim
+from backend.copilot.tools.local_pc_relay_test_support import FakeWebSocket
+from backend.copilot.tools.local_pc_shim import LocalPCShim, ShimHello
 from backend.util.testing import cancel_left_running
 
 CHAT = "0b6f2d1e-3c4a-4d5e-8f90-1a2b3c4d5e6f"
@@ -158,7 +160,7 @@ async def test_a_folder_the_computer_refuses_is_left_out_not_fatal(restored):
 
     assert shim is not None
     assert set(shim.folder_shims) == {"f2"}
-    assert shim.unreachable_folders == ["/work/f1"]
+    assert (shim.unreachable_folders, shim.refused_folders) == ([], ["/work/f1"])
 
 
 @pytest.mark.asyncio
@@ -501,3 +503,75 @@ async def test_the_folders_connect_together_and_a_slow_one_holds_up_no_other(res
     assert shim is not None and set(shim.folder_shims) == {"f1", "f3"}
     first = connecting.pop(CHAT)
     assert all(extra < first for extra in connecting.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ever_had_others", [True, False])
+async def test_a_turn_sent_again_with_the_whole_history_says_the_last_folder_is_gone(
+    recorded, ever_had_others: bool
+):
+    """The first message, back in front of the model, still names it. A chat
+    that has only ever had its first folder has nothing to be told."""
+    turns = scenarios.TestFollowUpWarmContextCallSite()
+    session = turns._session("and now?")
+    session.metadata = _session().metadata
+    session.metadata.folder_notice_roots = [] if ever_had_others else None
+    queries: list[str] = []
+    hello = ShimHello(machine_id="machine-1", allowed_root="/work/one")
+    shim = LocalPCShim(CHAT, FakeWebSocket(), hello)
+
+    await turns._run(
+        session,
+        AsyncMock(return_value=None),
+        turns._clients(queries, fail_first=True),
+        extra=[
+            (
+                "backend.copilot.sdk.service._setup_local_pc_executor",
+                dict(new=AsyncMock(return_value=shim)),
+            ),
+            (
+                "backend.copilot.sdk.service._refresh_local_folders",
+                dict(new=AsyncMock()),
+            ),
+            (
+                "backend.copilot.sdk.service._detach_turn_local_executor",
+                dict(new=AsyncMock()),
+            ),
+        ],
+    )
+
+    await shim.kill()
+
+    first, again = queries
+    assert "<folder_update>" not in first
+    assert ("(no additional folders)" in again) == ever_had_others
+
+
+@pytest.mark.asyncio
+async def test_a_folder_the_computer_refuses_for_good_is_told_with_what_helps(
+    restored, recorded
+):
+    """It was moved or replaced: the next turn gets the same answer."""
+    _asked, shims = restored
+    session = _session("f1", "f2")
+    session.metadata.folder_notice_roots = ["/work/f1", "/work/f2"]
+    shims[f"{CHAT}-f2"] = ConnectionError("offline")
+
+    async def restore(_presence, binding):
+        if binding.session_id == f"{CHAT}-f1":
+            raise MachineRootGrantRefusedError("ROOT_GRANT_INVALID", "changed")
+        return binding
+
+    with patch.object(service, "restore_machine_session", restore):
+        shim = await _setup_local_pc_executor(
+            CHAT, "user-1", MagicMock(), _target(), _extras(session)
+        )
+    assert shim is not None and shim.folder_shims == {}
+
+    told = (await _send(session, shim, "hi")).splitlines()
+    [refused] = [line for line in told if "/work/f1" in line]
+    [away] = [line for line in told if "/work/f2" in line]
+    assert "moved or replaced" in refused and "remove it" in refused
+    assert "right now" not in refused
+    assert "right now" in away and "remove it" not in away
+    assert await _send(session, shim, "and?") == "and?"

@@ -67,8 +67,7 @@ import {
   rememberInterviewSession,
 } from "./components/ChatMessagesContainer/InterviewSurfaceContext";
 import { getRemovedChat } from "./helpers/removedChat";
-import { folderName } from "./components/EmptySession/components/ExecutionTargetPicker/helpers";
-import { pickFoldersAgain } from "./pickFoldersAgain";
+import { refusedLocalStart } from "./refusedLocalStart";
 import { backgroundRefreshInterval } from "./helpers/backgroundSubtasks";
 
 interface UseChatSessionOptions {
@@ -533,47 +532,18 @@ export function useChatSession({
     } catch (error) {
       if (!(error instanceof TypeError)) pendingCreateRef.current = null;
       if (isLocalTargetConflict(error) && executionTarget?.kind === "local") {
-        const refused = refusedFolder(error, executionTarget);
-        const isFirst = refused === executionTarget;
-        // The first folder has to be chosen again, and nothing was used up yet.
-        const picked = isFirst
-          ? { ...executionTarget, ...NO_FOLDER }
-          : refused && (await pickFoldersAgain(executionTarget));
-        if (refused?.displayPath && picked) {
-          const message = `${folderName(refused.displayPath)}: ${error.message}`;
-          // Unless they picked something else meanwhile.
-          if (
-            useCopilotUIStore.getState().newChatExecutionTarget ===
-            executionTarget
-          ) {
-            setNewChatExecutionTarget(picked);
-            setExecutionTargetError(message);
-            if (isFirst) setExecutionTargetPickerOpen(true);
-          }
-          toast({
-            variant: "destructive",
-            title: executionTarget.extraFolders?.length
-              ? "One of your folders can't be used"
-              : "That folder can't be used",
-            description: message,
-          });
-          throw new ReportedSendError(message);
+        const { title, message, target } = await refusedLocalStart(
+          error,
+          executionTarget,
+        );
+        // Unless they chose something else meanwhile.
+        const { newChatExecutionTarget } = useCopilotUIStore.getState();
+        if (newChatExecutionTarget === executionTarget) {
+          setNewChatExecutionTarget(target);
+          setExecutionTargetError(message);
+          if (!target.directoryRef) setExecutionTargetPickerOpen(true);
         }
-        const message =
-          "The selected computer or folder changed. Reconnect it and choose the folder again.";
-        setNewChatExecutionTarget({
-          ...executionTarget,
-          ...NO_FOLDER,
-          connectionID: null,
-          extraFolders: undefined,
-        });
-        setExecutionTargetError(message);
-        setExecutionTargetPickerOpen(true);
-        toast({
-          variant: "destructive",
-          title: "Local PC connection changed",
-          description: message,
-        });
+        toast({ variant: "destructive", title, description: message });
         throw new ReportedSendError(message);
       }
       // The caller owns the one toast for this failure (see
@@ -822,21 +792,6 @@ function readSessionExecutionTarget(metadata?: PublicChatSessionMetadata) {
 // A client-named id another session already holds: the next send names a
 // fresh one, so the chosen computer and folder still stand.
 const SESSION_ID_IN_USE = "Session id already in use";
-
-const NO_FOLDER = { browseID: null, directoryRef: null, displayPath: null };
-
-// The folder a start was refused for, when it was for one: the target itself
-// stands for its first.
-function refusedFolder(
-  error: ApiError,
-  target: Extract<NewChatExecutionTarget, { kind: "local" }>,
-) {
-  const directoryRef = error.response?.detail?.refused_directory_ref;
-  if (!directoryRef) return undefined;
-  return [target, ...(target.extraFolders ?? [])].find(
-    (folder) => folder.directoryRef === directoryRef,
-  );
-}
 
 function isLocalTargetConflict(error: unknown): error is ApiError {
   return (

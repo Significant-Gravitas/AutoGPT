@@ -5228,7 +5228,8 @@ async def _add_extra_folder(
     within: float,
 ) -> None:
     """Connect one of a chat's folders after the first and add it to *shim*, or
-    note there that it can't be reached this turn."""
+    note there that it can't be reached this turn, or that the computer refuses
+    it for good."""
     try:
         folder_shim = await _setup_local_folder_executor(
             folder.session_id,
@@ -5238,7 +5239,8 @@ async def _add_extra_folder(
             within=within,
         )
     except MachineRootGrantRefusedError:
-        folder_shim = None
+        shim.refused_folders.append(folder.allowed_root)
+        return
     if folder_shim is None:
         logger.warning(
             "[LocalPC] Folder session %s is unavailable this turn", folder.session_id
@@ -5592,6 +5594,7 @@ def _folders_to_name(shim: LocalPCShim) -> list[str]:
             if folder.allowed_root
         ],
         shim.unreachable_folders,
+        shim.refused_folders,
     )
 
 
@@ -5610,9 +5613,9 @@ def _with_folder_update(
 
     Only a Local PC turn has folders. The first message's ``<env_context>``
     names them itself (*named_already*); a follow-up after a folder was added,
-    removed, or lost or found again is told the current list. Query-only: never persisted,
-    re-derived every turn. ``force`` puts that list on a rebuilt query even
-    when the last delivered notice already named it.
+    removed, or lost or found again is told the current list. Query-only:
+    never persisted, re-derived every turn. ``force`` puts that list on a
+    rebuilt query even when the last delivered notice already named it.
     """
     if not is_user_message or not isinstance(sandbox, LocalPCShim):
         return query_message, None
@@ -5620,7 +5623,7 @@ def _with_folder_update(
     if named_already and not force:
         return query_message, current or None
     notice = build_folder_update_notice(
-        current, session.metadata.folder_notice_roots or [], force=force
+        current, session.metadata.folder_notice_roots, force=force
     )
     return notice + query_message, current if notice else None
 

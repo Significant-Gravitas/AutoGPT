@@ -11,6 +11,7 @@ import {
   streamSseResponse,
 } from "@/tests/integrations/copilot-sse";
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -487,6 +488,60 @@ describe("the folders of a new chat", () => {
     await screen.findByText("On it.");
     expect(chatFolders).toEqual(["photos", "docs", "notes"]);
   });
+
+  test("a start refused for an added folder says why, also when the folders can't be listed again", async () => {
+    const user = await startWith("app", "docs");
+    readOnly = ["docs"];
+    server.use(
+      http.post(`${EXECUTORS}/machine-1/directories`, () =>
+        HttpResponse.json({ detail: "No answer" }, { status: 503 }),
+      ),
+    );
+
+    await send(user, "Compare these");
+
+    expect(
+      await screen.findByText("One of your folders can't be used"),
+    ).toBeDefined();
+    expect(screen.getAllByText(/docs: You can't write to it\./)).not.toEqual(
+      [],
+    );
+    expect(removeButton("docs")).toBeNull();
+    await waitFor(() => expect(folderDialog()).not.toBeNull());
+  });
+
+  test.each(["an added folder", "the computer"])(
+    "a start refused for %s leaves alone what they chose meanwhile",
+    async (cause) => {
+      const user = await startWith("app", "docs");
+      let refuse = () => {};
+      const refused = new Promise<void>((resolve) => (refuse = resolve));
+      const detail =
+        cause === "the computer"
+          ? "The Local PC executor reconnected"
+          : { message: "Gone.", refused_directory_ref: "docs" };
+      server.use(
+        http.post(CHATS, async () => {
+          await refused;
+          return HttpResponse.json({ detail }, { status: 409 });
+        }),
+        http.post(`${EXECUTORS}/machine-1/directories`, () =>
+          HttpResponse.json({ detail: "No answer" }, { status: 503 }),
+        ),
+      );
+      await send(user, "Compare these");
+
+      const chosen = { kind: "cloud" as const };
+      act(() => useCopilotUIStore.setState({ newChatExecutionTarget: chosen }));
+      refuse();
+
+      await screen.findByText(/can't be used|connection changed/);
+      const state = useCopilotUIStore.getState();
+      expect(state.newChatExecutionTarget).toBe(chosen);
+      expect(state.executionTargetError).toBeNull();
+      expect(state.isExecutionTargetPickerOpen).toBe(false);
+    },
+  );
 
   test("a computer that changed when the chat starts sends them back to pick, message kept", async () => {
     const user = await startWith("app", "docs");

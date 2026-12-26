@@ -1744,6 +1744,12 @@ class LocalPCShim(LocalPCExecutorMarker):
         open this turn. Made on first use, as ``folder_shims`` is."""
         return self.__dict__.setdefault("_unreachable_folders", [])
 
+    @property
+    def refused_folders(self) -> list[str]:
+        """The roots of the chat's other folders that the computer refused: moved
+        or replaced, or not usable any more. Reconnecting doesn't change it."""
+        return self.__dict__.setdefault("_refused_folders", [])
+
     def add_folder_shim(self, folder_id: str, folder_shim: "LocalPCShim") -> None:
         """Serve *folder_shim*'s folder from this chat's file and command
         tools."""

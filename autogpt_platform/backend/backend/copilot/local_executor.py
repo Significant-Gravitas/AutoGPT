@@ -10,13 +10,23 @@ class LocalPCExecutorMarker:
 
 
 _UNREACHABLE = "unreachable: "
+_REFUSED = "refused: "
 
 
-def folders_to_name(reachable: Sequence[str], unreachable: Sequence[str]) -> list[str]:
+def folders_to_name(
+    reachable: Sequence[str],
+    unreachable: Sequence[str],
+    refused: Sequence[str] = (),
+) -> list[str]:
     """A chat's folders after the first, as the model is told of them and as
     that is recorded: a root it can use, or one of the chat's that the computer
-    can't open right now, marked so. The model then hears when that changes."""
-    return [*reachable, *(f"{_UNREACHABLE}{root}" for root in unreachable)]
+    can't open right now or won't open again, marked so. The model then hears
+    when that changes."""
+    return [
+        *reachable,
+        *(f"{_UNREACHABLE}{root}" for root in unreachable),
+        *(f"{_REFUSED}{root}" for root in refused),
+    ]
 
 
 def named_unreachable(folders: Sequence[str]) -> set[str]:
@@ -34,6 +44,14 @@ def _folder_line(folder: str) -> str:
         return (
             f"unreachable_folder: {root} (still one of this chat's folders, but the "
             "computer can't open it right now)"
+        )
+    if folder.startswith(_REFUSED):
+        root = _escape_context_value(folder.removeprefix(_REFUSED))
+        return (
+            f"refused_folder: {root} (still one of this chat's folders, but it was "
+            "moved or replaced, or can't be used any more, and waiting won't help: "
+            "the person can put it back as it was, or remove it from this chat and "
+            "add it again)"
         )
     return f"additional_folder: {_escape_context_value(folder)}"
 
@@ -77,7 +95,7 @@ def _escape_context_value(value: str) -> str:
 
 def build_folder_update_notice(
     current: Sequence[str],
-    last_named: Sequence[str],
+    last_named: Sequence[str] | None,
     *,
     force: bool = False,
 ) -> str:
@@ -88,10 +106,12 @@ def build_folder_update_notice(
     or by a notice, a follow-up message carries the current list. Both lists are
     from ``folders_to_name``, so a folder that can't be reached for a while is
     told as that, and not as removed. *force* names the list again on a query
-    built anew. Empty for a chat that has only ever had its first folder.
-    Query-only: re-derived every turn.
+    built anew, an empty one too: its history starts with the first message.
+    Empty for a chat that has only ever had its first folder, whose *last_named*
+    is None. Query-only: re-derived every turn.
     """
-    if set(last_named) == set(current) and not (force and current):
+    ever_had_others = bool(current) or last_named is not None
+    if set(last_named or ()) == set(current) and not (force and ever_had_others):
         return ""
     lines = [
         "The folders you can reach on this machine changed since the first "

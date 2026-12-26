@@ -45,8 +45,10 @@ def test_a_folder_that_cannot_be_reached_is_told_as_that_and_not_as_removed():
 def test_a_query_built_anew_names_the_folders_again():
     notice = build_folder_update_notice(["/work/f2"], ["/work/f2"], force=True)
     assert "additional_folder: /work/f2" in notice
-    # A chat that has only its first folder has nothing to be told.
-    assert build_folder_update_notice([], [], force=True) == ""
+    # The history built anew still names one that is gone.
+    assert "(no additional folders)" in build_folder_update_notice([], [], force=True)
+    # A chat that has only ever had its first folder has nothing to be told.
+    assert build_folder_update_notice([], None, force=True) == ""
 
 
 def test_a_folder_name_with_markup_is_escaped():
