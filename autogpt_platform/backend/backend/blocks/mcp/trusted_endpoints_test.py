@@ -50,8 +50,8 @@ async def test_the_block_is_refused_a_private_server_nothing_trusts(
     assert outputs == [
         (
             "error",
-            "MCP tool call failed: Access to blocked or private IP address "
-            "127.0.0.1 for hostname 127.0.0.1 is not allowed.",
+            "MCP tool call failed: 127.0.0.1 could not be found, or is on a "
+            "private network, which is not allowed.",
         )
     ]
     assert received == []

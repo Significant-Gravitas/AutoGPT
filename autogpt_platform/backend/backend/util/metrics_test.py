@@ -35,7 +35,7 @@ from backend.blocks.email_block import SendEmailBlock, SMTPConfig
 from backend.blocks.helpers.smtp import SMTPDeadline
 from backend.data.model import UserPasswordCredentials
 from backend.util import metrics, tracing
-from backend.util.exceptions import InsufficientBalanceError
+from backend.util.exceptions import BlockUnknownError, InsufficientBalanceError
 from backend.util.logging_test_helpers import CapturingTransport
 from backend.util.metrics import (
     _FALKORDB_DRIVER_LOGGER,
@@ -45,7 +45,8 @@ from backend.util.metrics import (
     DiscordChannel,
     _before_send,
 )
-from backend.util.request import http_status_error
+from backend.util.request import http_status_error, resolve_and_check_blocked
+from backend.util.request_test_helpers import resolve_names
 from backend.util.service import HTTPClientError as ServiceHTTPClientError
 from backend.util.settings import AppEnvironment, BehaveAs, Config
 from backend.util.url_redaction import REDACTED
@@ -162,6 +163,71 @@ def test_pika_reconnect_signatures_cover_all_four_known_patterns() -> None:
         "connection_lost",
     }
     assert expected == set(_PIKA_RECONNECT_SIGNATURES)
+
+
+# ---------- hosts a request can't go to ----------
+
+
+def _raise_as_it_is(error: ValueError) -> None:
+    raise error
+
+
+def _raise_as_a_block_does(error: ValueError) -> None:
+    raise BlockUnknownError(str(error), "Some Block", "block-id") from error
+
+
+def _raise_a_quote(error: ValueError) -> None:
+    raise RuntimeError(f"Could not load it: {error}")
+
+
+def _raise_something_else(error: ValueError) -> None:
+    raise KeyError("user_id")
+
+
+@pytest.mark.parametrize(
+    "host, handle, kept",
+    [
+        ("intranet.example", _raise_as_it_is, False),
+        ("intranet.example", _raise_as_a_block_does, False),
+        ("intranet.example", _raise_a_quote, False),
+        ("intranet.example", _raise_something_else, True),
+        ("typo.example", _raise_as_it_is, True),
+        ("typo.example", _raise_as_a_block_does, True),
+    ],
+    ids=[
+        "refused",
+        "refused-in-a-block",
+        "refused-and-quoted",
+        "a-bug-while-refused",
+        "not-found",
+        "not-found-in-a-block",
+    ],
+)
+async def test_a_refused_host_is_dropped_and_one_not_found_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+    host: str,
+    handle: Callable[[ValueError], None],
+    kept: bool,
+) -> None:
+    """The two read the same. A refusal is about the person's URL; a name that
+    isn't found can also be our own DNS failing."""
+    resolve_names(monkeypatch, {"intranet.example": "10.0.0.7"})
+    with pytest.raises((ValueError, RuntimeError, KeyError, BlockUnknownError)) as sent:
+        try:
+            await resolve_and_check_blocked(host)
+        except ValueError as error:
+            handle(error)
+
+    event = _before_send({}, {"exc_info": (sent.type, sent.value, sent.tb)})
+
+    assert (event is not None) is kept
+
+
+def test_a_chain_of_errors_that_loops_is_read_once() -> None:
+    first, second = ValueError("first"), ValueError("second")
+    first.__cause__, second.__cause__ = second, first
+
+    assert _before_send({}, {"exc_info": (ValueError, first, None)}) is not None
 
 
 def test_before_send_scrubs_secrets_from_actual_exception_event() -> None:

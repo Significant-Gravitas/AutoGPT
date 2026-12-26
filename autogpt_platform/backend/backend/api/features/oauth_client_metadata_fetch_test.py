@@ -18,7 +18,8 @@ from backend.api.features.oauth_client_metadata_test_helpers import (
     CLIENT_ID,
     metadata_document,
 )
-from backend.util.request import UnresolvableHostError
+from backend.util.request import BlockedHostError, UnresolvableHostError
+from backend.util.request_test_helpers import resolve_names
 
 
 @pytest.mark.asyncio
@@ -53,8 +54,21 @@ async def test_a_document_on_a_private_address_is_never_fetched(client_id: str):
         await oauth_client_metadata._fetch(client_id)
 
     # Refused by the address check, not by a connection that failed.
-    assert "blocked or private IP address" in str(error.value.__cause__)
+    assert isinstance(error.value.__cause__, BlockedHostError)
     assert not isinstance(error.value, DocumentUnreachable)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["intranet.example", "typo.example"])
+async def test_a_refused_host_reads_as_one_that_does_not_exist(
+    monkeypatch: pytest.MonkeyPatch, host: str
+):
+    resolve_names(monkeypatch, {"intranet.example": "10.0.0.7"})
+
+    with pytest.raises(ClientMetadataError) as error:
+        await oauth_client_metadata._fetch(f"https://{host}/client.json")
+
+    assert str(error.value) == "the client's metadata document couldn't be fetched"
 
 
 @pytest.mark.asyncio

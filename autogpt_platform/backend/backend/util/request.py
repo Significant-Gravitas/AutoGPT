@@ -2,6 +2,7 @@ import asyncio
 import codecs
 import ipaddress
 import logging
+import os
 import random
 import re
 import socket
@@ -50,6 +51,11 @@ class UnresolvableHostError(ValueError):
     """A host with no address: its lookup failed or found none. A caller can
     tell this from a refusal, as a host that's down rather than one that's
     blocked."""
+
+
+class BlockedHostError(ValueError):
+    """A host the URL check refuses, as an address it resolves to is in
+    ``BLOCKED_IP_NETWORKS``."""
 
 
 class ResponseTooLargeError(ValueError):
@@ -380,10 +386,9 @@ async def _resolve_host(hostname: str) -> list[str]:
     loop = asyncio.get_running_loop()
     try:
         infos = await loop.getaddrinfo(hostname, None)
-    except socket.gaierror:
-        raise UnresolvableHostError(
-            f"Unable to resolve IP address for hostname {hostname}"
-        )
+    except socket.gaierror as error:
+        logger.info(f"Found no address for a host: {error}")
+        raise UnresolvableHostError(_cannot_reach(hostname)) from error
 
     # AF_INET/AF_INET6 sockaddrs start with the address string; anything else is not
     # an IP we could validate or connect to.
@@ -393,8 +398,20 @@ async def _resolve_host(hostname: str) -> list[str]:
     ip_addresses = ipv4 + ipv6
 
     if not ip_addresses:
-        raise UnresolvableHostError(f"No IP addresses found for {hostname}")
+        logger.info("Found no address for a host")
+        raise UnresolvableHostError(_cannot_reach(hostname))
     return ip_addresses
+
+
+def _cannot_reach(hostname: str) -> str:
+    """What ``UnresolvableHostError`` and ``BlockedHostError`` both say. Whoever
+    runs the workflow reads it, and Otto, so it leaves to the log what is about
+    our own network: which of the two it was, and the address. The log leaves the
+    host out in turn, as it can be a secret input (the SQL block's)."""
+    return (
+        f"{hostname} could not be found, or is on a private network, "
+        "which is not allowed."
+    )
 
 
 async def validate_url_host(
@@ -420,7 +437,8 @@ async def validate_url_host(
         - if the URL has a disallowed URL scheme
         - if the URL/host string can't be parsed
         - if the hostname contains invalid or unsupported (non-ASCII) characters
-        - if the host resolves to a blocked IP
+        - if the host has no address (UnresolvableHostError)
+        - if the host resolves to a blocked IP (BlockedHostError)
 
     Returns:
         1. The validated, canonicalized, parsed host/URL,
@@ -502,16 +520,19 @@ def matches_allowed_host(url: URL, allowed: URL) -> bool:
 
 async def resolve_and_check_blocked(hostname: str) -> list[str]:
     """
-    Resolves hostname to IPs and raises ValueError if any resolve to
-    a blocked network. Returns the list of resolved IP addresses.
+    Resolves hostname to IPs and returns the list of them. Raises a ValueError
+    if there are none (UnresolvableHostError) or any is in a blocked network
+    (BlockedHostError); the two read the same, and the log tells them apart.
     """
     ip_addresses = await _resolve_host(hostname)
     for ip_str in ip_addresses:
         if _is_ip_blocked(ip_str):
-            raise ValueError(
-                f"Access to blocked or private IP address {ip_str} "
-                f"for hostname {hostname} is not allowed."
+            logger.warning(
+                f"Refused a host that resolves to {ip_str}, a private or reserved "
+                "address. TRUST_ENDPOINTS_FOR_REQUESTS in backend/.env.default "
+                "says how to allow a host of your own."
             )
+            raise BlockedHostError(_cannot_reach(hostname))
     return ip_addresses
 
 
@@ -716,6 +737,17 @@ def http_status_error(status: int, reason: str | None, body: bytes) -> Exception
     if 500 <= status <= 599:
         return HTTPServerError(message, status, body)
     return Exception(message)
+
+
+def _without_addresses(
+    error: aiohttp.ClientConnectorError,
+) -> aiohttp.ClientConnectorError:
+    """A copy of a failed connection's error, of the same class, with the system's
+    own word for the failure, such as "Connection refused". asyncio's names each
+    address it tried, and a host the operator trusts can have a private one."""
+    connection_key, _ = error.args
+    why = os.strerror(error.errno) if error.errno else "Connection failed"
+    return type(error)(connection_key, OSError(error.errno, why))
 
 
 def _is_throttled(response: Response) -> bool:
@@ -953,6 +985,9 @@ class Requests:
     sent again, never the hops that redirected to it, and a redirect chain
     shares the attempts: it makes at most that many throttled sends in all.
 
+    An error about a host never names an address the host resolved to: its
+    text reaches whoever runs the workflow. The log has the address.
+
     A redirect is followed as RFC 9110 §15.4 has it, and as browsers and
     aiohttp's own redirects do. After a 303, and after a 301 or 302 that
     answers a POST, the next hop is a GET without the body, the headers that
@@ -1120,6 +1155,13 @@ class Requests:
                 ):
                     continue
                 raise
+            except (aiohttp.ClientConnectorDNSError, aiohttp.ClientSSLError):
+                raise  # It says why itself, and names no address.
+            except aiohttp.ClientConnectorError as error:
+                logger.warning(
+                    f"Cannot connect to {error.host}:{error.port}: {error.os_error}"
+                )
+                raise _without_addresses(error) from error
             if not isinstance(hop, _Redirect) and _is_throttled(hop):
                 if await budget.send_again():
                     continue

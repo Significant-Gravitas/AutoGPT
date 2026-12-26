@@ -226,15 +226,9 @@ class RunMCPToolTool(BaseTool):
         try:
             await validate_url_host(server_url)
         except ValueError as e:
-            msg = str(e)
-            if "Unable to resolve" in msg or "No IP addresses" in msg:
-                user_msg = (
-                    f"Hostname not found: {server_host(server_url)}. "
-                    "Please check the URL — the domain may not exist."
-                )
-            else:
-                user_msg = f"Blocked server URL: {msg}"
-            return ErrorResponse(message=user_msg, session_id=session_id).from_outside()
+            return ErrorResponse(
+                message=f"Invalid server URL: {e}", session_id=session_id
+            ).from_outside()
 
         # Fast DB lookup — no network call.
         # Normalize for matching because stored credentials use normalized URLs.

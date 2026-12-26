@@ -43,8 +43,8 @@ app.dependency_overrides[get_request_context] = lambda: _personal_context(
 )
 
 REFUSED = (
-    "Invalid server URL: Access to blocked or private IP address 127.0.0.1 "
-    "for hostname 127.0.0.1 is not allowed."
+    "Invalid server URL: 127.0.0.1 could not be found, or is on a private "
+    "network, which is not allowed."
 )
 
 

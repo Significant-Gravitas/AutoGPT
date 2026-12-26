@@ -10,6 +10,7 @@ from backend.blocks.mcp.client import MCPCallResult
 from backend.blocks.mcp.helpers import normalize_mcp_url, server_host
 from backend.copilot.sdk.file_ref import FileRefExpansionError
 from backend.data.model import OAuth2Credentials
+from backend.util.request_test_helpers import resolve_names
 
 from ._test_data import make_session
 from .models import (
@@ -118,6 +119,27 @@ async def test_ssrf_blocked_url_returns_error():
     assert isinstance(response, ErrorResponse)
     assert (
         "blocked" in response.message.lower() or "invalid" in response.message.lower()
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("host", ["intranet.example", "typo.example"])
+async def test_a_refused_server_reads_as_one_that_does_not_exist(
+    monkeypatch: pytest.MonkeyPatch, host: str
+):
+    """The tool adds nothing that would tell the two apart, or an address."""
+    resolve_names(monkeypatch, {"intranet.example": "10.0.0.7"})
+
+    response = await RunMCPToolTool()._execute(
+        user_id=_USER_ID,
+        session=make_session(_USER_ID),
+        server_url=f"https://{host}/mcp",
+    )
+
+    assert isinstance(response, ErrorResponse)
+    assert response.message == (
+        f"Invalid server URL: {host} could not be found, or is on a private "
+        "network, which is not allowed."
     )
 
 
