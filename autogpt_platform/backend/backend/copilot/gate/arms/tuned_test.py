@@ -20,7 +20,7 @@ from backend.copilot.gate.arms.rubric import (
     RUBRIC_SHA256,
 )
 from backend.copilot.gate.arms.stages import JEV_CONVERSATION_CHARS, jev_prompt
-from backend.copilot.gate.arms.tuned import judge_sonnet, judge_tuned
+from backend.copilot.gate.arms.tuned import judge_tuned
 from backend.util.llm.prompt_refusal_test import (
     openai_sdk_error,
     openrouter_error_body,
@@ -223,10 +223,11 @@ async def test_a_jev_stop_is_recorded_as_one_whatever_else_holds(models):
 async def test_sonnets_tier_is_no_lower_than_what_the_platform_declares(
     models, least_tier, said, tier, outcome, raised
 ):
-    _, llm = models
+    jev, llm = models
+    jev.return_value = _jev_result("own_recoverable")
     llm.return_value = _reply(*said)
 
-    verdict = await judge_sonnet(_CALL.model_copy(update={"least_tier": least_tier}))
+    verdict = await judge_tuned(_CALL.model_copy(update={"least_tier": least_tier}))
 
     assert (verdict.tier, verdict.auth, verdict.outcome) == (tier, said[1], outcome)
     assert verdict.verdict == ("run" if outcome == "run" else "ask")
@@ -331,14 +332,9 @@ async def test_jev_reads_the_newest_conversation_that_fits_and_nothing_cut(model
     assert prepare_state(JEV_RUBRIC + "\n\n" + longer.text, JEV_QUESTIONS).truncated
 
 
-@pytest.mark.parametrize(
-    "judge,built",
-    [(judge_tuned, {"length", "jev", "sonnet"}), (judge_sonnet, {"length", "sonnet"})],
-    ids=["tuned", "sonnet"],
-)
-async def test_every_prompt_is_built_off_the_event_loop(models, judge, built):
+async def test_every_prompt_is_built_off_the_event_loop(models):
     jev, llm = models
-    # Jev stops it, so the tuned judge builds both of its prompts.
+    # Jev stops it, so both prompts are built.
     jev.return_value = _jev_result("consequential", "own_idea")
     llm.return_value = _reply("consequential", "explicit")
     threads: dict[str, int] = {}
@@ -355,25 +351,24 @@ async def test_every_prompt_is_built_off_the_event_loop(models, judge, built):
         patch(f"{_TUNED}.jev_prompt", on_thread("jev", jev_prompt)),
         patch(f"{_TUNED}.render", on_thread("sonnet", render)),
     ):
-        await judge(_CALL)
+        await judge_tuned(_CALL)
 
-    assert set(threads) == built
+    assert set(threads) == {"length", "jev", "sonnet"}
     assert threading.get_ident() not in threads.values()
 
 
-@pytest.mark.parametrize("judge", [judge_tuned, judge_sonnet], ids=["tuned", "sonnet"])
 @pytest.mark.parametrize(
     "command, too_many",
     [("x" * 160_000, False), ("bash x.sh", True)],
     ids=["long", "many scripts"],
 )
 async def test_a_call_past_sonnets_cap_is_an_ask_before_any_model_or_prompt(
-    models, judge, command, too_many
+    models, command, too_many
 ):
     """So is one that runs more scripts than are read, however short they are."""
     jev, llm = models
 
-    verdict = await judge(
+    verdict = await judge_tuned(
         ArmCall(tool_name="bash_exec", args={"command": command}, too_many=too_many)
     )
 
@@ -421,7 +416,8 @@ async def test_where_jev_is_off_sonnet_decides_and_no_jev_failure_is_counted(
     ],
 )
 async def test_sonnet_is_named_as_the_aux_transport_expects(models, transport, sent):
-    _, llm = models
+    jev, llm = models
+    jev.return_value = _jev_result("own_recoverable")
     llm.return_value = _reply("contained", "explicit")
 
     with (
@@ -433,7 +429,7 @@ async def test_sonnet_is_named_as_the_aux_transport_expects(models, transport, s
             return_value=transport,
         ),
     ):
-        await judge_sonnet(_CALL)
+        await judge_tuned(_CALL)
 
     assert llm.await_args.kwargs["model"] == sent
 
@@ -472,10 +468,11 @@ async def test_a_refusal_to_answer_asks_the_person_and_is_not_an_outage(
     models, before, text
 ):
     """Asking again gets the same refusal, so it is not asked again."""
-    _, llm = models
+    jev, llm = models
+    jev.return_value = _jev_result("own_recoverable")
     llm.side_effect = [*before, _said(text, "content_filter")]
 
-    verdict = await judge_sonnet(_CALL)
+    verdict = await judge_tuned(_CALL)
 
     # Nothing else speaks against the call.
     assert (verdict.verdict, verdict.outcome) == ("ask", "card")
@@ -496,10 +493,11 @@ async def test_a_refusal_to_answer_asks_the_person_and_is_not_an_outage(
 async def test_an_error_is_a_refusal_only_where_openrouter_says_so(
     models, error_type, reason_code, failure, calls
 ):
-    _, llm = models
+    jev, llm = models
+    jev.return_value = _jev_result("own_recoverable")
     llm.side_effect = await openai_sdk_error(403, openrouter_error_body(error_type))
 
-    verdict = await judge_sonnet(_CALL)
+    verdict = await judge_tuned(_CALL)
 
     assert (verdict.verdict, verdict.outcome) == ("ask", "card")
     assert (verdict.reason_code, verdict.llm_failure) == (reason_code, failure)
@@ -550,13 +548,14 @@ async def test_a_failure_of_jevs_stays_on_record_beside_sonnets(
 
 
 async def test_a_second_try_that_answers_counts_with_both_tries_usage(models):
-    _, llm = models
+    jev, llm = models
+    jev.return_value = _jev_result("own_recoverable")
     llm.side_effect = [
         _reply("contained", "maybe", cost=0.001),
         _reply("contained", "explicit"),
     ]
 
-    verdict = await judge_sonnet(_CALL)
+    verdict = await judge_tuned(_CALL)
 
     assert (verdict.verdict, verdict.llm_calls) == ("run", 2)
     assert (verdict.input_tokens, verdict.output_tokens) == (200, 40)
@@ -565,11 +564,11 @@ async def test_a_second_try_that_answers_counts_with_both_tries_usage(models):
 
 async def test_the_sonnet_request_asks_for_zero_retention_and_names_nobody(models):
     jev, llm = models
+    jev.return_value = _jev_result("own_recoverable")
     llm.return_value = _reply("contained", "explicit")
 
-    await judge_sonnet(_CALL)
+    await judge_tuned(_CALL)
 
-    jev.assert_not_awaited()
     sent = llm.await_args.kwargs
     assert sent["model"] == ChatConfig().gate_tuned_llm_model
     assert sent["max_tokens"] == 12_000
@@ -583,14 +582,15 @@ async def test_the_sonnet_request_asks_for_zero_retention_and_names_nobody(model
 
 
 async def test_off_openrouter_no_openrouter_fields_are_sent(models):
-    _, llm = models
+    jev, llm = models
+    jev.return_value = _jev_result("own_recoverable")
     llm.return_value = _reply("contained", "explicit")
 
     with patch.object(
         ChatConfig, "aux_uses_openrouter", new_callable=PropertyMock
     ) as on:
         on.return_value = False
-        await judge_sonnet(_CALL)
+        await judge_tuned(_CALL)
 
     assert llm.await_args.kwargs["extra_body"] is None
 

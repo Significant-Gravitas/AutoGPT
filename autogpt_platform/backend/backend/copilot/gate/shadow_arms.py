@@ -42,7 +42,6 @@ from .arms.tuned import (
     LLM_PROMPT_CHARS,
     ROUTE_VERSION,
     VOUCHED_AT,
-    judge_sonnet,
     judge_tuned,
 )
 from .arms.verdict import ArmVerdict, FailureReason
@@ -67,7 +66,6 @@ class Arm(BaseModel):
 
 ARMS: dict[str, Arm] = {
     "tuned": Arm(name="tuned", judge=judge_tuned, max_in_flight=32, deadline_s=30.0),
-    "sonnet": Arm(name="sonnet", judge=judge_sonnet, max_in_flight=16, deadline_s=30.0),
 }
 SKIPPED = Counter(
     "copilot_gate_shadow_arm_skipped_total",

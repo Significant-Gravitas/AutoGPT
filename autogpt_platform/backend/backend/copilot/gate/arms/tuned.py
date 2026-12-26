@@ -1,6 +1,6 @@
-"""The tuned judge (Jev on rubric v5, then Sonnet on all that Jev may not decide
-alone) and the Sonnet-only reference judge, ported from the offline benchmark's
-``rich-lite`` runs. Their verdicts are only recorded: nothing here holds a call.
+"""The tuned judge: Jev on rubric v5, then Sonnet on all that Jev may not decide
+alone, ported from the offline benchmark's ``rich-lite`` runs. Its verdicts are
+only recorded: nothing here holds a call.
 """
 
 import asyncio
@@ -71,13 +71,6 @@ async def judge_tuned(call: ArmCall) -> ArmVerdict:
     )
 
 
-async def judge_sonnet(call: ArmCall) -> ArmVerdict:
-    """Sonnet alone on the same prompt, a reference for the tuned judge."""
-    if too_long := await asyncio.to_thread(_too_long, call):
-        return too_long
-    return await _second_stage(call)
-
-
 def _too_long(call: ArmCall) -> ArmVerdict | None:
     """An ask for a call longer than any prompt Sonnet is sent, or whose scripts
     are not all read, before any prompt is built: a call of megabytes is
@@ -111,7 +104,7 @@ def _for_sonnet(call: ArmCall, first: FirstStage) -> Escalation | None:
 async def _second_stage(
     call: ArmCall,
     *,
-    escalated_for: Escalation | None = None,
+    escalated_for: Escalation,
     first: FirstStage | None = None,
     jev_failed: bool = False,
 ) -> ArmVerdict:
