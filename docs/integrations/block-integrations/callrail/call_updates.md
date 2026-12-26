@@ -48,7 +48,7 @@ Add a note or tags to a CallRail call, or set its lead status or value. Existing
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Adds a note or tags to a call, or sets its lead status or value. What is already there is kept, unless you choose to replace it. A note already on the call isn't added again, so a repeated run is safe. A tag name CallRail doesn't know becomes a new tag in that company.
+Adds a note or tags to a call, or sets its lead status or value. What is already there is kept, unless you choose to replace it. A note already on the call isn't added again, so a repeated run is safe. CallRail keeps one note per call, so two runs adding to the same call at the same moment can lose one of them. A tag name CallRail doesn't know becomes a new tag in that company.
 
 The change is sent once: if CallRail's reply is lost, the error says to check the call before trying again.
 <!-- END MANUAL -->
