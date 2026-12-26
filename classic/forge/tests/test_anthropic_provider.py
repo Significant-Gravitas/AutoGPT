@@ -303,6 +303,52 @@ class TestAnthropicGetChatCompletionArgs:
         anthropic_msgs, _ = provider._get_chat_completion_args(prompt_messages=messages)
         assert anthropic_msgs[0]["content"][0]["is_error"] is True
 
+    def test_results_of_tools_called_at_once_share_a_message(self, provider):
+        calls = [
+            AssistantToolCall(
+                id=f"tool_{i}",
+                type="function",
+                function=AssistantFunctionCall(name="search", arguments={}),
+            )
+            for i in (1, 2)
+        ]
+        messages = [
+            ChatMessage.user("Search twice"),
+            AssistantChatMessage(tool_calls=calls),
+            ToolResultMessage(tool_call_id="tool_1", content="One"),
+            ToolResultMessage(tool_call_id="tool_2", content="Two"),
+            ChatMessage.user("Go on"),
+            AssistantChatMessage(tool_calls=calls[:1]),
+            ToolResultMessage(tool_call_id="tool_1", content="Three"),
+        ]
+        anthropic_msgs, _ = provider._get_chat_completion_args(prompt_messages=messages)
+
+        roles = [msg["role"] for msg in anthropic_msgs]
+        assert roles == ["user", "assistant", "user", "assistant", "user"]
+        first, second, text = anthropic_msgs[2]["content"]
+        assert (first["tool_use_id"], second["tool_use_id"]) == ("tool_1", "tool_2")
+        # Claude requires the results to come first
+        assert text == {"type": "text", "text": "Go on"}
+        assert len(anthropic_msgs[4]["content"]) == 1
+
+    @pytest.mark.parametrize("blank", ["", "\n"])
+    def test_blank_text_is_left_out(self, provider, blank):
+        call = AssistantToolCall(
+            id="tool_1",
+            type="function",
+            function=AssistantFunctionCall(name="read_file", arguments={}),
+        )
+        messages = [
+            ChatMessage.user("Read the empty file"),
+            AssistantChatMessage(content=blank, tool_calls=[call]),
+            ToolResultMessage(tool_call_id="tool_1", content=blank),
+        ]
+        anthropic_msgs, _ = provider._get_chat_completion_args(prompt_messages=messages)
+
+        _, reply, results = anthropic_msgs
+        assert [block["type"] for block in reply["content"]] == ["tool_use"]
+        assert "content" not in results["content"][0]
+
     def test_functions_converted_to_tools(self, provider, search_function):
         messages = [ChatMessage.user("search")]
         _, kwargs = provider._get_chat_completion_args(

@@ -37,17 +37,17 @@ from forge.llm.providers.schema import (
     ChatMessage,
     CompletionModelFunction,
 )
-from forge.models.action import ActionProposal
+from forge.models.action import ActionProposal, ActionResult
 from forge.models.config import UserConfigurable
 from forge.models.json_schema import JSONSchema
 from forge.models.utils import ModelWithSummary
-from forge.utils.exceptions import InvalidAgentResponseError
 
 from .base import (
     BaseMultiStepPromptStrategy,
     BasePromptStrategyConfiguration,
     Reflection,
     ReflexionMemory,
+    get_called_tools,
 )
 
 
@@ -248,17 +248,7 @@ class ReflexionPromptStrategy(BaseMultiStepPromptStrategy):
         include_os_info: bool,
         **extras,
     ) -> ChatPrompt:
-        """Build prompt based on current phase.
-
-        Also processes any execution results from the message history to
-        trigger reflection when appropriate. This allows Reflexion to work
-        without requiring changes to agent.py.
-        """
-        # Extract and process the latest execution result from messages
-        # This enables Reflexion to learn from past actions without
-        # requiring the agent to explicitly call record_result()
-        self._process_latest_result_from_messages(messages)
-
+        """Build prompt based on current phase."""
         if self.current_phase == ReflexionPhase.REFLECTING:
             return self._build_reflection_prompt(
                 messages=messages,
@@ -607,10 +597,7 @@ class ReflexionPromptStrategy(BaseMultiStepPromptStrategy):
             f"{json.dumps(assistant_reply_dict, indent=4)}"
         )
 
-        if not response.tool_calls:
-            raise InvalidAgentResponseError("Assistant did not use a tool")
-
-        assistant_reply_dict["use_tool"] = response.tool_calls[0].function
+        assistant_reply_dict.update(get_called_tools(response))
 
         # If we're in reflection phase, process the reflection
         if self.current_phase == ReflexionPhase.REFLECTING:
@@ -655,19 +642,6 @@ class ReflexionPromptStrategy(BaseMultiStepPromptStrategy):
 
         parsed_response = ReflexionActionProposal.model_validate(assistant_reply_dict)
         parsed_response.raw_message = response.model_copy()
-
-        # Record the action for later reflection (when in proposing phase)
-        # This ensures we track what action was taken so we can reflect on it
-        # after seeing the result in the next build_prompt() call
-        if self.current_phase == ReflexionPhase.PROPOSING and parsed_response.use_tool:
-            self.record_action(
-                action_name=parsed_response.use_tool.name,
-                action_arguments=parsed_response.use_tool.arguments,
-            )
-            self.logger.debug(
-                f"Reflexion: Recorded action {parsed_response.use_tool.name} "
-                "for reflection"
-            )
 
         return parsed_response
 
@@ -811,49 +785,22 @@ class ReflexionPromptStrategy(BaseMultiStepPromptStrategy):
                 return
             self.current_phase = ReflexionPhase.REFLECTING
 
-    def _process_latest_result_from_messages(self, messages: list[ChatMessage]) -> None:
-        """Extract and process the latest execution result from message history.
-
-        The ActionHistoryComponent includes tool results in the messages.
-        We look for the most recent tool result to process for reflection.
-        This is called at the start of build_prompt() to ensure results are
-        processed before building the next prompt.
-
-        This enables Reflexion to work without requiring changes to agent.py -
-        the strategy self-extracts results from the standard message flow.
-        """
-        if not self.last_action:
-            # No action recorded yet, nothing to process
-            return
-
-        # Look for tool result messages (from ActionHistoryComponent)
-        for msg in reversed(messages):
-            content = None
-            is_error = False
-
-            # Check for ToolResultMessage (has tool_call_id attribute)
-            if hasattr(msg, "tool_call_id") and hasattr(msg, "content"):
-                content = msg.content
-                is_error = getattr(msg, "is_error", False)
-            # Also check for user messages that contain result format
-            elif hasattr(msg, "role") and getattr(msg, "role", None) == "user":
-                msg_content = getattr(msg, "content", str(msg))
-                if isinstance(msg_content, str):
-                    if (
-                        " returned:" in msg_content
-                        or " raised an error:" in msg_content
-                    ):
-                        content = msg_content
-                        is_error = " raised an error:" in msg_content
-
-            if content is not None:
-                # Only process if we haven't already processed this result
-                if self.last_result is None or self.last_result != content:
-                    self.logger.debug(
-                        f"Reflexion: Extracted result from messages (error={is_error})"
-                    )
-                    self.record_result(content, success=not is_error)
-                return
+    def record_execution(self, proposal: ActionProposal, result: ActionResult) -> None:
+        """Reflect on the action next, now that its result is known."""
+        tools = proposal.get_tools()
+        self.record_action(
+            action_name=", ".join(tool.name for tool in tools),
+            action_arguments=(
+                tools[0].arguments
+                if len(tools) == 1
+                # Numbered like their results
+                else {str(i): tool.arguments for i, tool in enumerate(tools, 1)}
+            ),
+        )
+        results = proposal.match_results(result)
+        self.record_result(
+            str(result), success=all(r.status == "success" for _, r in results)
+        )
 
     def get_reflections_summary(self) -> str:
         """Get a summary of all stored reflections."""

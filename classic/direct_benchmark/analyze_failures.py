@@ -308,21 +308,16 @@ class FailureAnalyzer:
             test.tool_distribution.get(t, 0) for t in execution_tools
         )
 
-        if test.n_steps > 0:
-            planning_ratio = planning_count / test.n_steps
-            if planning_ratio > 0.5 and test.n_steps > 1:
-                patterns.append(FailurePattern.OVER_PLANNING)
+        if len(test.steps) > 1 and planning_count / len(test.steps) > 0.5:
+            patterns.append(FailurePattern.OVER_PLANNING)
 
-        # Pattern 2: Tool loops (same tool used 3+ times consecutively)
-        if len(test.steps) >= 3:
-            for i in range(len(test.steps) - 2):
-                if (
-                    test.steps[i].tool_name
-                    == test.steps[i + 1].tool_name
-                    == test.steps[i + 2].tool_name
-                ):
-                    patterns.append(FailurePattern.TOOL_LOOP)
-                    break
+        # Pattern 2: Tool loops (same tool used in 3+ consecutive steps)
+        tools_by_step: dict[int, set[str]] = defaultdict(set)
+        for step in test.steps:
+            tools_by_step[step.step_num].add(step.tool_name)
+        tools = list(tools_by_step.values())
+        if any(a & b & c for a, b, c in zip(tools, tools[1:], tools[2:])):
+            patterns.append(FailurePattern.TOOL_LOOP)
 
         # Pattern 3: Missing critical action
         # If task mentions "write" or "create" but no write_file was used
@@ -674,18 +669,23 @@ class FailureAnalyzer:
             )
             return
 
-        if step_num < 1 or step_num > len(test.steps):
+        # There are several if the model called several commands at once
+        steps = [step for step in test.steps if step.step_num == step_num]
+        if not steps:
+            last_step = test.steps[-1].step_num if test.steps else 0
             self._print(
-                f"[red]Step {step_num} out of range (1-{len(test.steps)})[/red]"
+                f"[red]Step {step_num} out of range (1-{last_step})[/red]"
                 if RICH_AVAILABLE
-                else f"Step {step_num} out of range (1-{len(test.steps)})"
+                else f"Step {step_num} out of range (1-{last_step})"
             )
             return
 
-        step = test.steps[step_num - 1]
+        for step in steps:
+            self._print_step(test, step)
 
+    def _print_step(self, test: TestResult, step: StepInfo) -> None:
         if RICH_AVAILABLE:
-            self.console.print(Panel(f"[bold]Step {step_num} of {test.title}[/bold]"))
+            self.console.print(Panel(f"[bold]Step {step.step_num} of {test.title}[/bold]"))
             self.console.print(f"[cyan]Tool:[/cyan] {step.tool_name}")
             self.console.print(
                 f"[cyan]Arguments:[/cyan] {json.dumps(step.tool_args, indent=2)}"
@@ -704,7 +704,7 @@ class FailureAnalyzer:
                 f"\n[cyan]Cumulative Cost:[/cyan] ${step.cumulative_cost:.4f}"
             )
         else:
-            print(f"\n=== Step {step_num} of {test.title} ===")
+            print(f"\n=== Step {step.step_num} of {test.title} ===")
             print(f"Tool: {step.tool_name}")
             print(f"Arguments: {json.dumps(step.tool_args, indent=2)}")
             if step.thoughts:
