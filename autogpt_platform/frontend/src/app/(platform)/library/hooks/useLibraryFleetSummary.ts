@@ -10,6 +10,7 @@ import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecut
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { UserExecutionCostSummary } from "@/app/api/__generated__/models/userExecutionCostSummary";
 import { okData } from "@/app/api/helpers";
+import { listAllExecutionsQueryFn } from "@/components/layout/Navbar/components/AgentActivityDropdown/useLiveUpdateLog";
 import {
   EXECUTION_REFETCH_THROTTLE_MS,
   refetchAfterReconnect,
@@ -73,9 +74,12 @@ export function useLibraryFleetSummary(
     query: {
       enabled: isTenantReady,
       queryKey: executionsQueryKey,
+      queryFn: listAllExecutionsQueryFn(
+        executionsQueryKey,
+        getTenantRequestInit(activeOrgID, activeTeamID, isTenantReady),
+      ),
       select: okData,
     },
-    request: getTenantRequestInit(activeOrgID, activeTeamID, isTenantReady),
   });
 
   // Authoritative monthly total comes from the server-side aggregator so it

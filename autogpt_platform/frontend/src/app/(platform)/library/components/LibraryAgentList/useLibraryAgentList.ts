@@ -32,6 +32,7 @@ import {
   getGetV1ListAllExecutionsQueryKey,
   useGetV1ListAllExecutions,
 } from "@/app/api/__generated__/endpoints/graphs/graphs";
+import { listAllExecutionsQueryFn } from "@/components/layout/Navbar/components/AgentActivityDropdown/useLiveUpdateLog";
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
 import { isAgentScheduled } from "../../hooks/executionHelpers";
 import {
@@ -402,17 +403,21 @@ export function useLibraryAgentList({
 
   const showFolders = !isFavoritesTab;
 
+  const executionsQueryKey = getTeamScopedQueryKey(
+    getGetV1ListAllExecutionsQueryKey(),
+    activeOrgID,
+    activeTeamID,
+  );
   const { data: executions } = useGetV1ListAllExecutions({
     query: {
       enabled: isTenantReady,
-      queryKey: getTeamScopedQueryKey(
-        getGetV1ListAllExecutionsQueryKey(),
-        activeOrgID,
-        activeTeamID,
+      queryKey: executionsQueryKey,
+      queryFn: listAllExecutionsQueryFn(
+        executionsQueryKey,
+        getTenantRequestInit(activeOrgID, activeTeamID, isTenantReady),
       ),
       select: okData,
     },
-    request: getTenantRequestInit(activeOrgID, activeTeamID, isTenantReady),
   });
 
   const { activeGraphIds, errorGraphIds, completedGraphIds } = useMemo(() => {

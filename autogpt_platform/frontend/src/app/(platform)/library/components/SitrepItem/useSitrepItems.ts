@@ -4,6 +4,7 @@ import {
   getGetV1ListAllExecutionsQueryKey,
   useGetV1ListAllExecutions,
 } from "@/app/api/__generated__/endpoints/graphs/graphs";
+import { listAllExecutionsQueryFn } from "@/components/layout/Navbar/components/AgentActivityDropdown/useLiveUpdateLog";
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
@@ -39,17 +40,21 @@ export function useSitrepItems(
   const activeOrgID = useOrgTeamStore((state) => state.activeOrgID);
   const activeTeamID = useOrgTeamStore((state) => state.activeTeamID);
   const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
+  const executionsQueryKey = getTeamScopedQueryKey(
+    getGetV1ListAllExecutionsQueryKey(),
+    activeOrgID,
+    activeTeamID,
+  );
   const { data: executions } = useGetV1ListAllExecutions({
     query: {
       enabled: isTenantReady,
-      queryKey: getTeamScopedQueryKey(
-        getGetV1ListAllExecutionsQueryKey(),
-        activeOrgID,
-        activeTeamID,
+      queryKey: executionsQueryKey,
+      queryFn: listAllExecutionsQueryFn(
+        executionsQueryKey,
+        getTenantRequestInit(activeOrgID, activeTeamID, isTenantReady),
       ),
       select: okData,
     },
-    request: getTenantRequestInit(activeOrgID, activeTeamID, isTenantReady),
   });
 
   return useMemo(() => {
