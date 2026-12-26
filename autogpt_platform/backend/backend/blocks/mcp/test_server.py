@@ -126,6 +126,75 @@ MODERN_EXTRA_TOOLS = [
 MODERN_TEST_TOOLS = TEST_TOOLS + MODERN_EXTRA_TOOLS
 
 _CONFIRMATION_STATE = "confirm-me"
+_ERROR_INTERNAL = -32603
+
+
+def _listed_tools(app: web.Application, sample: list[dict]) -> list[dict]:
+    return sample if app["tools"] is None else app["tools"]
+
+
+def _tools_page(app: web.Application, params: dict, sample: list[dict]) -> dict:
+    """The listed tools from the request's ``cursor``, a page at a time when
+    the app pages them, with ``nextCursor`` while more follow."""
+    tools = _listed_tools(app, sample)
+    size = app["page_size"]
+    if size is None:
+        return {"tools": tools}
+    start = int(params.get("cursor") or 0)
+    page: dict = {"tools": tools[start : start + size]}
+    if start + size < len(tools):
+        page["nextCursor"] = str(start + size)
+    return page
+
+
+def _page_error(app: web.Application, params: dict) -> tuple[int, str] | None:
+    """The JSON-RPC error the app's ``failing_page`` of ``tools/list`` is
+    answered with, counting pages from 1."""
+    failing, size = app["failing_page"], app["page_size"]
+    if failing is None or size is None:
+        return None
+    if int(params.get("cursor") or 0) // size + 1 != failing:
+        return None
+    return _ERROR_INTERNAL, f"Page {failing} of the tool list is unavailable"
+
+
+def _call_error(
+    app: web.Application, params: dict, sample: list[dict]
+) -> tuple[int, str] | None:
+    """The JSON-RPC error a call is answered with: any call, when the app
+    rejects calls; on a ``"protocol"`` server, a call to an unknown tool, or
+    to a listed one without a required argument."""
+    if app["reject_calls"] is not None:
+        return app["reject_calls"], "Method not found: tools/call"
+    if app["unknown_tool"] != "protocol":
+        return None
+    name = params.get("name")
+    tool = next((t for t in _listed_tools(app, sample) if t["name"] == name), None)
+    if tool is None:
+        return app["unknown_tool_code"], f"Unknown tool: {name}"
+    arguments = params.get("arguments") or {}
+    missing = [
+        argument
+        for argument in tool["inputSchema"].get("required", [])
+        if argument not in arguments
+    ]
+    if missing:
+        return ERROR_INVALID_PARAMS, f"Missing required arguments: {missing}"
+    return None
+
+
+def _call_result(app: web.Application, params: dict) -> dict:
+    """A call to one of the tools the app was given answers ``ran <name>``,
+    and to any other name an ``isError`` result."""
+    name = params.get("name")
+    if app["tools"] is None:
+        return _tool_result(params)
+    if any(t["name"] == name for t in app["tools"]):
+        return {"content": [{"type": "text", "text": f"ran {name}"}]}
+    return {
+        "content": [{"type": "text", "text": f"Unknown tool: {name}"}],
+        "isError": True,
+    }
 
 
 def _tool_result(params: dict) -> dict:
@@ -194,7 +263,7 @@ def _tool_result(params: dict) -> dict:
 # ─────────────────────────── legacy era ───────────────────────────
 
 
-def _handle_initialize(params: dict) -> dict:
+def _handle_initialize(app: web.Application, params: dict) -> dict:
     return {
         "protocolVersion": LEGACY_PROTOCOL_VERSION,
         "capabilities": {"tools": {"listChanged": False}},
@@ -202,12 +271,12 @@ def _handle_initialize(params: dict) -> dict:
     }
 
 
-def _handle_tools_list(params: dict) -> dict:
-    return {"tools": TEST_TOOLS}
+def _handle_tools_list(app: web.Application, params: dict) -> dict:
+    return _tools_page(app, params, TEST_TOOLS)
 
 
-def _handle_tools_call(params: dict) -> dict:
-    return _tool_result(params)
+def _handle_tools_call(app: web.Application, params: dict) -> dict:
+    return _call_result(app, params)
 
 
 HANDLERS = {
@@ -243,8 +312,12 @@ def _legacy_response(app: web.Application, request: web.Request, body: dict):
         return _jsonrpc_error(
             request_id, ERROR_METHOD_NOT_FOUND, f"Method not found: {method}"
         )
+    if method == "tools/call" and (error := _call_error(app, params, TEST_TOOLS)):
+        return _jsonrpc_error(request_id, *error)
+    if method == "tools/list" and (error := _page_error(app, params)):
+        return _jsonrpc_error(request_id, *error)
 
-    result = handler(params)
+    result = handler(app, params)
     response = web.json_response({"jsonrpc": "2.0", "result": result, "id": request_id})
     if method == "initialize" and app["sessions_enabled"]:
         session_id = uuid.uuid4().hex
@@ -304,7 +377,7 @@ def _modern_response(app: web.Application, request: web.Request, body: dict):
             "name"
         ):
             return mismatch(f"{HEADER_NAME} missing or wrong")
-        if params.get("name") == "execute_sql":
+        if params.get("name") == "execute_sql" and app["tools"] is None:
             region = (params.get("arguments") or {}).get("region")
             header = request.headers.get(f"{HEADER_PARAM_PREFIX}Region")
             if region is not None and (
@@ -321,9 +394,18 @@ def _modern_response(app: web.Application, request: web.Request, body: dict):
             "cacheScope": "public",
         }
     elif method == "tools/list":
-        result = {"tools": MODERN_TEST_TOOLS, "ttlMs": 300_000, "cacheScope": "public"}
+        if error := _page_error(app, params):
+            return _jsonrpc_error(request_id, *error)
+        result = {
+            **_tools_page(app, params, MODERN_TEST_TOOLS),
+            "ttlMs": 300_000,
+            "cacheScope": "public",
+        }
     elif method == "tools/call":
-        result = _tool_result(params)
+        if error := _call_error(app, params, MODERN_TEST_TOOLS):
+            status = 404 if app["reject_calls"] == ERROR_METHOD_NOT_FOUND else 200
+            return _jsonrpc_error(request_id, *error, status=status)
+        result = _call_result(app, params)
     else:
         return _jsonrpc_error(
             request_id,
@@ -418,6 +500,12 @@ def create_test_mcp_app(
     sessions: bool = False,
     supported_versions: tuple[str, ...] = (MODERN_PROTOCOL_VERSION,),
     slash_redirect: int | None = None,
+    tools: list[dict] | None = None,
+    unknown_tool: Literal["result", "protocol"] = "result",
+    unknown_tool_code: int = ERROR_INVALID_PARAMS,
+    page_size: int | None = None,
+    failing_page: int | None = None,
+    reject_calls: int | None = None,
 ) -> web.Application:
     """Create an aiohttp app that acts as an MCP server.
 
@@ -432,6 +520,19 @@ def create_test_mcp_app(
         slash_redirect: serve the endpoint at ``/mcp/`` only, and answer
             ``/mcp`` with this redirect status to it, as nginx does for a
             ``location /mcp/``; the methods redirected go in ``redirected``.
+        tools: list these in either era in place of the sample tools; a call
+            to one of them answers ``ran <name>``.
+        unknown_tool: how a call to a tool the server doesn't list is
+            answered: ``"result"``, a tool result with ``isError``; or
+            ``"protocol"``, a JSON-RPC error with ``unknown_tool_code``, as
+            the spec has it, which also answers a listed tool missing a
+            required argument with ``-32602``.
+        page_size: answer ``tools/list`` this many tools at a time, with
+            ``nextCursor`` while more follow, from the request's ``cursor``.
+        failing_page: with ``page_size``, answer this page of ``tools/list``,
+            counted from 1, with a JSON-RPC error.
+        reject_calls: answer every ``tools/call`` with a JSON-RPC error of
+            this code, as a server that doesn't serve the method does.
     """
     app = web.Application()
     path = "/mcp" if slash_redirect is None else "/mcp/"
@@ -447,6 +548,12 @@ def create_test_mcp_app(
     app["sessions"] = set()
     app["deleted_sessions"] = []
     app["requests"] = []
+    app["tools"] = tools
+    app["unknown_tool"] = unknown_tool
+    app["unknown_tool_code"] = unknown_tool_code
+    app["page_size"] = page_size
+    app["failing_page"] = failing_page
+    app["reject_calls"] = reject_calls
     if auth_token:
         app["auth_token"] = auth_token
     return app

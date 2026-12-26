@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from pydantic import BaseModel
 
@@ -33,14 +33,23 @@ class ReplyBytes(BaseModel):
         return None if self.limit is None else max(self.limit - self.read, 0)
 
 
+class ToolPages(NamedTuple):
+    """The raw tool entries read, and whether the list stopped before its
+    last page."""
+
+    tools: list[dict[str, Any]]
+    cut_short: bool
+
+
 class SendPage(Protocol):
     async def __call__(
         self, method: str, params: dict[str, Any] | None, *, reply_bytes: ReplyBytes
     ) -> Any: ...
 
 
-async def collect_tool_pages(send: SendPage, server: str) -> list[dict[str, Any]]:
-    """Return the raw tool entries from every ``tools/list`` page.
+async def collect_tool_pages(send: SendPage, server: str) -> ToolPages:
+    """Return the raw tool entries from every ``tools/list`` page, and whether
+    the list was cut short.
 
     The cursor is passed back as-is; an empty string is still a cursor and only
     a missing ``nextCursor`` ends the list (MCP pagination spec). An error on
@@ -55,9 +64,9 @@ async def collect_tool_pages(send: SendPage, server: str) -> list[dict[str, Any]
     reply_bytes = ReplyBytes()
     result = await send("tools/list", None, reply_bytes=reply_bytes)
     if not result or "tools" not in result:
-        return []
+        return ToolPages([], cut_short=False)
     if result.get("nextCursor") is None:
-        return result["tools"]
+        return ToolPages(result["tools"], cut_short=False)
     listed = _Listed()
     listed.add(result["tools"])
     reply_bytes.limit = MAX_PAGED_BYTES
@@ -68,7 +77,7 @@ async def collect_tool_pages(send: SendPage, server: str) -> list[dict[str, Any]
         stopped = f"a later page failed ({type(e).__name__})"
     if stopped:
         logger.warning(f"MCP tool list of {server} cut short: {stopped}")
-    return listed.tools
+    return ToolPages(listed.tools, cut_short=bool(stopped))
 
 
 async def _follow(
