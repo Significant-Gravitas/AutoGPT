@@ -25,6 +25,9 @@ RSS_WITH_MISSING_FIELDS = """<?xml version="1.0"?>
 RSS_WITHOUT_ENTRIES = """<?xml version="1.0"?>
 <rss version="2.0"><channel><title>Feed</title></channel></rss>"""
 
+INVALID_CHARACTER = """<?xml version="1.0"?>
+<rss version="2.0"><channel><title>&#x110000;</title></channel></rss>"""
+
 ATOM_UPDATED_ONLY = """<?xml version="1.0"?>
 <feed xmlns="http://www.w3.org/2005/Atom"><title>Feed</title>
 <entry><title>Updated only</title>
@@ -155,15 +158,11 @@ async def test_category_without_term_is_ignored():
         (404, b"Not here", "its server answered with HTTP 404"),
         (503, b"Not now", "its server answered with HTTP 503"),
         (200, b"<rss>" + b" " * MAX_FEED_SIZE, "it is larger than 10 MB"),
-        (200, b"<html></html>", "it does not look like an RSS or Atom feed"),
-        (
-            200,
-            b"",
-            "it does not look like an RSS or Atom feed "
-            "(no element in its first 4096 bytes)",
-        ),
+        (200, b"<html></html>", "it is not a valid RSS or Atom feed"),
+        (200, b"", "it is not a valid RSS or Atom feed"),
+        (200, INVALID_CHARACTER.encode(), "it is not a valid RSS or Atom feed"),
     ],
-    ids=["gone", "down", "too large", "a web page", "an empty answer"],
+    ids=["gone", "down", "too large", "a web page", "empty", "invalid character"],
 )
 async def test_a_feed_that_cannot_be_read_fails_with_the_reason(
     monkeypatch, status, body, why
@@ -173,6 +172,23 @@ async def test_a_feed_that_cannot_be_read_fails_with_the_reason(
 
     assert outputs == []
     assert str(error) == f"Could not read the feed: {why}"
+
+
+@pytest.mark.parametrize(
+    ("url", "why"),
+    [
+        ("http://localhost/feed.xml", "its address is not valid or not allowed"),
+        ("not an address", "its address is not valid or not allowed"),
+        ("http://feed.invalid/feed.xml", "its site could not be found"),
+    ],
+)
+async def test_an_address_that_cannot_be_read_fails_with_the_reason(caplog, url, why):
+    """What a host resolved to is for the log alone: it can be internal."""
+    with caplog.at_level("WARNING"), pytest.raises(ValueError) as failure:
+        await ReadRSSFeedBlock.parse_feed(url)
+
+    assert str(failure.value) == f"Could not read the feed: {why}"
+    assert url in caplog.text
 
 
 async def test_a_server_that_is_not_there_fails_the_read(monkeypatch):

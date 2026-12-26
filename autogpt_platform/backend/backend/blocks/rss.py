@@ -26,6 +26,7 @@ from backend.util.request import (
     HTTPServerError,
     Requests,
     ResponseTooLargeError,
+    UnresolvableHostError,
 )
 
 MAX_FEED_SIZE = 10 * 1024 * 1024
@@ -35,7 +36,6 @@ MAX_FEED_PREAMBLE_BYTES = 4096
 # A site can be down for a moment, so a continuous read goes on past this many
 # failed polls in a row. The next one ends it.
 MAX_SKIPPED_POLLS = 2
-NOT_A_FEED = "it does not look like an RSS or Atom feed"
 
 
 class RSSEntry(pydantic.BaseModel):
@@ -139,25 +139,26 @@ class ReadRSSFeedBlock(Block):
             response = await Requests(
                 raise_for_status=True, max_response_bytes=MAX_FEED_SIZE
             ).get(url)
+        except Exception as e:
+            raise _unreadable(url, e, _why_not_loaded(e)) from e
+
+        try:
             # Converted up front so the preamble is measured on the text the
             # parser scans; no headers, as feedparser itself uses for a stream.
             utf8 = convert_to_utf8({}, response.content, {})
             if not _preamble_is_short(utf8):
                 raise ValueError(
-                    f"{NOT_A_FEED} (no element in its first "
-                    f"{MAX_FEED_PREAMBLE_BYTES} bytes)"
+                    f"Feed has more than {MAX_FEED_PREAMBLE_BYTES} bytes "
+                    "before its first element"
                 )
             # A stream, because feedparser opens a bytes or str value as a file
             feed = feedparser.parse(io.BytesIO(utf8))
-            # A web page parses as well, into a feed of no known kind
+            # A web page parses as well, into a feed of no known version
             if not feed.version and not feed.entries:
-                raise ValueError(NOT_A_FEED)
+                raise ValueError("Not a feed of a known version")
             return feed
         except Exception as e:
-            # Both are the feed server's to fill, so they go in as reprs:
-            # plain-text logs take a line break in either as a new line.
-            logging.warning(f"Failed to parse RSS feed from {url!r}: {e!r}")
-            raise ValueError(f"Could not read the feed: {_why_unread(e)}") from e
+            raise _unreadable(url, e, "it is not a valid RSS or Atom feed") from e
 
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:
         keep_going = True
@@ -222,15 +223,26 @@ def _preamble_is_short(utf8: bytes) -> bool:
     return re.search(rb"<\w", utf8[: MAX_FEED_PREAMBLE_BYTES + 2]) is not None
 
 
-def _why_unread(e: Exception) -> str:
-    """Why a feed can't be read, for the user and for Otto. Never the response
-    body that an HTTP error quotes: the feed's server wrote that."""
+def _unreadable(url: str, e: Exception, why: str) -> ValueError:
+    """The error to raise for a feed that can't be read, once *e* is logged."""
+    # Both are the feed server's to fill, so they go in as reprs:
+    # plain-text logs take a line break in either as a new line.
+    logging.warning(f"Failed to parse RSS feed from {url!r}: {e!r}")
+    return ValueError(f"Could not read the feed: {why}")
+
+
+def _why_not_loaded(e: Exception) -> str:
+    """The reason for the user and for Otto. It leaves out what only the log may
+    say: the response body an HTTP error quotes, which the feed's server wrote,
+    and the internal IP address that a refused host resolved to."""
     match e:
         case ResponseTooLargeError():
             return f"it is larger than {MAX_FEED_SIZE // 1024**2} MB"
         case HTTPClientError() | HTTPServerError():
             return f"its server answered with HTTP {e.status_code}"
+        case UnresolvableHostError():
+            return "its site could not be found"
         case ValueError():
-            return str(e)
+            return "its address is not valid or not allowed"
         case _:
             return f"the request failed ({type(e).__name__})"
