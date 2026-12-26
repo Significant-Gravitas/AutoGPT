@@ -5,7 +5,6 @@ import logging
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -44,7 +43,6 @@ from backend.api.features.onboarding_dump.interview import (
 )
 from backend.api.live_auth import requires_live_resource_permission
 from backend.blocks.desktop._api import DesktopStream
-from backend.copilot import active_turns
 from backend.copilot import service as chat_service
 from backend.copilot import stream_registry, turn_queue
 from backend.copilot.background_delivery import (
@@ -136,6 +134,7 @@ from backend.copilot.onboarding_interview import (
     INTERVIEW_NO_CONNECTION_CHANGE,
     is_onboarding_interview,
 )
+from backend.copilot.orphaned_turns import find_orphaned_turn, release_orphaned_turn
 from backend.copilot.pending_message_helpers import (
     QueuePendingMessageResponse,
     StreamRegistryUnavailable,
@@ -405,35 +404,6 @@ async def _require_chat_session_read(
         ).validate()
     except LiveResourceAccessRevoked as exc:
         raise HTTPException(status_code=404, detail="Session not found") from exc
-
-
-async def _try_release_orphan_running(
-    session_id: str, user_id: str, *, cancel_background: bool = False
-) -> bool:
-    """Force-release a session if it's stuck in ``chatStatus='running'``
-    older than ``ORPHAN_RUNNING_RESET_SECONDS`` (its rationale is with the
-    constant in ``active_turns``).  Returns
-    True iff a release happened — callers map that into their response
-    so the user can tell ``orphan_released`` apart from
-    ``no_active_session``."""
-    meta = await get_chat_session_metadata(session_id)
-    if meta is None or meta.chat_status != CHAT_STATUS_RUNNING:
-        return False
-    # Prisma returns tz-aware UTC for ``DateTime`` columns today, but
-    # treat a naive value as UTC defensively so an accidental schema
-    # change can't make this subtraction raise ``TypeError``.
-    updated_at = meta.updated_at
-    if updated_at.tzinfo is None:
-        updated_at = updated_at.replace(tzinfo=UTC)
-    age = (datetime.now(UTC) - updated_at).total_seconds()
-    if age <= active_turns.ORPHAN_RUNNING_RESET_SECONDS:
-        return False
-    if cancel_background:
-        return await cancel_orphaned_background_subtasks(
-            user_id, session_id, updated_at
-        )
-    await active_turns.release_turn_slot(user_id, session_id)
-    return True
 
 
 PENDING_REFUSAL_HEADERS = {
@@ -2347,9 +2317,8 @@ async def get_session(
         elif page.session.chat_status == CHAT_STATUS_RUNNING:
             # DB says running but Redis has no live stream — either the
             # executor crashed mid-turn or a fresh admit is racing this
-            # read.  ``_try_release_orphan_running`` age-gates the
-            # cleanup so an in-flight ``dispatch_turn`` isn't stomped.
-            if await _try_release_orphan_running(session_id, session.user_id):
+            # read.  ``release_orphaned_turn`` tells them apart.
+            if await release_orphaned_turn(session.user_id, session_id):
                 page.session.chat_status = CHAT_STATUS_IDLE
 
     messages = [
@@ -2828,8 +2797,9 @@ async def _cancel_session_task_live(
         #     orphaning the executor work in the opposite direction.
         # Gate the cleanup on session age so a fresh admit isn't stomped.
         # Anything older than the threshold is the real orphan.
-        if await _try_release_orphan_running(
-            session_id, user_id, cancel_background=True
+        orphaned_since = await find_orphaned_turn(session_id)
+        if orphaned_since and await cancel_orphaned_background_subtasks(
+            user_id, session_id, orphaned_since
         ):
             return CancelSessionResponse(
                 cancelled=True,

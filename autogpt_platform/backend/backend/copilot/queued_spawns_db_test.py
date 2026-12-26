@@ -328,6 +328,9 @@ class _User:
             status=CHAT_STATUS_RUNNING,
             user_id=self.id,
         )
+        assert await chat_db().record_chat_session_turn(
+            session.session_id, self.id, turn_id
+        )
         await stream_registry.create_session(
             session.session_id, self.id, "chat_stream", "chat", turn_id
         )
@@ -372,6 +375,7 @@ class _User:
 
     async def start(self, session_id: str, slot) -> None:
         turn_id = str(uuid.uuid4())
+        assert await chat_db().record_chat_session_turn(session_id, self.id, turn_id)
         await stream_registry.create_session(
             session_id, self.id, "chat_stream", "chat", turn_id
         )

@@ -81,6 +81,7 @@ from backend.blocks import get_blocks
 from backend.copilot import background_task_db
 from backend.copilot import db as chat_db
 from backend.copilot import participants_db as chat_participants_db
+from backend.copilot.active_turns import SessionNotIdle
 from backend.copilot.executor.utils import schedule_turn_if_live
 from backend.copilot.scheduled_chats.forget import forget_scheduled_chat
 from backend.copilot.scheduled_chats.service import record_scheduled_run
@@ -547,6 +548,10 @@ class DatabaseManager(AppService):
         # An answer, logged where it is made (`checked_in_call`).
         app.add_exception_handler(
             ScopedWriteRefused, cls._handle_internal_http_error(403, log_error=False)
+        )
+        # An answer too: the chat already has a turn. Its caller logs the skip.
+        app.add_exception_handler(
+            SessionNotIdle, cls._handle_internal_http_error(409, log_error=False)
         )
 
     @staticmethod
@@ -1145,6 +1150,7 @@ class DatabaseManager(AppService):
     list_chat_sessions_by_status = _(chat_db.list_chat_sessions_by_status)
     list_chat_session_users_by_status = _(chat_db.list_chat_session_users_by_status)
     update_chat_session_status = _(chat_db.update_chat_session_status)
+    release_orphaned_chat_session = _(chat_db.release_orphaned_chat_session)
     admit_chat_session_turn = _(chat_db.admit_chat_session_turn)
     close_queued_chat_turn = _(chat_db.close_queued_chat_turn)
     get_queued_chat_message = _(chat_db.get_queued_chat_message)
@@ -1837,6 +1843,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     list_chat_sessions_by_status = d.list_chat_sessions_by_status
     list_chat_session_users_by_status = d.list_chat_session_users_by_status
     update_chat_session_status = d.update_chat_session_status
+    release_orphaned_chat_session = d.release_orphaned_chat_session
     admit_chat_session_turn = d.admit_chat_session_turn
     close_queued_chat_turn = d.close_queued_chat_turn
     get_queued_chat_message = d.get_queued_chat_message

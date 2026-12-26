@@ -5,7 +5,7 @@ import logging
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import sentry_sdk
 from prisma import Prisma
@@ -21,6 +21,7 @@ from prisma.types import (
     ChatSessionUpdateInput,
     ChatSessionWhereInput,
     FindManyChatMessageArgsFromChatSession,
+    JsonFilter,
 )
 from pydantic import BaseModel
 
@@ -2499,6 +2500,7 @@ async def update_chat_session_status(
     status: str,
     expect_status: str | None = None,
     user_id: str | None = None,
+    turn_id: str | None = None,
 ) -> bool:
     """Update ``ChatSession.chatStatus`` to ``status``.
 
@@ -2506,17 +2508,39 @@ async def update_chat_session_status(
     value — required for race-safe cancel/claim/restore (so two
     concurrent transitions can't both win).  Pass ``user_id`` to
     enforce ownership in the same statement (used by the user-initiated
-    cancel path).  Returns True iff the row was matched and updated.
+    cancel path), and ``turn_id`` to update only while that turn is the one
+    recorded in the slot.  Returns True iff the row was matched and updated.
     """
     where: ChatSessionWhereInput = {"id": session_id}
     if expect_status is not None:
         where["chatStatus"] = expect_status
     if user_id is not None:
         where["userId"] = user_id
+    if turn_id is not None:
+        where["metadata"] = cast(
+            JsonFilter, {"path": ["_active_turn_id"], "equals": SafeJson(turn_id)}
+        )
     updated = await PrismaChatSession.prisma().update_many(
         where=where, data={"chatStatus": status}
     )
     return updated > 0
+
+
+async def release_orphaned_chat_session(
+    session_id: str, user_id: str, orphaned_since: datetime
+) -> bool:
+    """Flip a dead turn's chat running → idle, unless anything has written to
+    its row since ``orphaned_since``, as admitting a new turn does."""
+    released = await PrismaChatSession.prisma().update_many(
+        where={
+            "id": session_id,
+            "userId": user_id,
+            "chatStatus": CHAT_STATUS_RUNNING,
+            "updatedAt": orphaned_since,
+        },
+        data={"chatStatus": CHAT_STATUS_IDLE},
+    )
+    return released > 0
 
 
 async def close_queued_chat_turn(
