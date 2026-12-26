@@ -640,7 +640,11 @@ test("a removed single-provider key still reaches server validation", async () =
       HttpResponse.json({ detail: "Credential unavailable" }, { status: 400 }),
     ),
   );
-  await screen.findByText(/My key was removed/);
+  // The picker asks for a replacement instead of showing the deleted key as
+  // still in use, while Start still sends it for the server to refuse.
+  await screen.findByText(
+    "My key was removed. Choose a connection to keep this workflow running.",
+  );
   const start = screen.getByRole("button", {
     name: "Start task from template",
   });

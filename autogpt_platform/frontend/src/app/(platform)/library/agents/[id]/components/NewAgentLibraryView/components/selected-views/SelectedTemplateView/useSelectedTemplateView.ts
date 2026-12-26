@@ -91,6 +91,12 @@ export function useSelectedTemplateView({
   // server copy with the draft's baseline before allowing either action.
   const [baseline, setBaseline] = useState<LibraryAgentPreset>();
   const [conflictID, setConflictID] = useState<string>();
+  // Stored keys the picker reported as deleted, by field. They stay in the
+  // draft for the server's removed-key validation, but the picker shows the
+  // field as empty so it asks for a replacement.
+  const [removedKeyIDs, setRemovedKeyIDs] = useState<Record<string, string>>(
+    {},
+  );
   // The first response seeds the form. Only a later change is a conflict.
   const seeded = baseline?.id === templateId;
   const credentialsOutdated =
@@ -438,6 +444,9 @@ export function useSelectedTemplateView({
         (credential) => credential.id === stored.id,
       )
     ) {
+      setRemovedKeyIDs((prev) =>
+        prev[key] === stored.id ? prev : { ...prev, [key]: stored.id },
+      );
       return;
     }
     setCredentialValue(key, value);
@@ -491,7 +500,7 @@ export function useSelectedTemplateView({
     triggerConfig,
     setTriggerConfigValue,
     hasTriggerConfig: maskKey !== null,
-    credentials: displayedCredentials,
+    credentials: hideRemovedKeys(displayedCredentials, removedKeyIDs),
     canStart,
     setCredentialValue,
     handlePickerChange,
@@ -500,4 +509,15 @@ export function useSelectedTemplateView({
     isSaving: updateMutation.isPending,
     isStarting: executeMutation.isPending,
   } as const;
+}
+
+function hideRemovedKeys<T extends { id?: string } | undefined>(
+  credentials: Record<string, T>,
+  removedKeyIDs: Record<string, string>,
+): Record<string, T | undefined> {
+  const shown: Record<string, T | undefined> = { ...credentials };
+  for (const [key, id] of Object.entries(removedKeyIDs)) {
+    if (shown[key]?.id === id) shown[key] = undefined;
+  }
+  return shown;
 }
