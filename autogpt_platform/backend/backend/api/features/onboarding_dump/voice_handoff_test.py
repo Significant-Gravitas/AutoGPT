@@ -80,6 +80,7 @@ __all__ = [
 ]
 
 USER = "user-1"
+RENEWAL_TASK_PREFIX = "voice-handoff-claim-"
 SAID = ["I run a bakery with five staff.", "Answering order emails, mostly."]
 LIVEKIT_SECRET = "r" * 48  # pragma: allowlist secret
 
@@ -639,20 +640,42 @@ async def test_a_hand_off_whose_claim_was_lost_writes_nothing(
 
 
 async def test_a_long_hand_off_renews_its_claim(rig: Rig, mocker: MockerFixture):
-    mocker.patch.object(voice_handoff, "HANDOFF_CLAIM_TTL_S", 1)
-    mocker.patch.object(voice_handoff, "HANDOFF_RENEW_S", 0.2)
+    """The claim's lifetime runs down while the hand-off works, and a renewal
+    gives it back in full before the hand-off goes on."""
+    mocker.patch.object(voice_handoff, "HANDOFF_RENEW_S", 0.01)
     call_id = await rig.call()
+    claim = locks.postcall_claim_key(call_id)
+    hold = locks.hold_postcall
+    renewals: list[bool] = []
+    renewed = asyncio.Event()
+
+    async def hold_noted(*args, **kwargs):
+        held = await hold(*args, **kwargs)
+        task = asyncio.current_task()
+        if task is not None and task.get_name().startswith(RENEWAL_TASK_PREFIX):
+            renewals.append(held)
+            renewed.set()
+        return held
+
+    mocker.patch.object(locks, "hold_postcall", new=hold_noted)
     judge = voice_handoff.close_voice_interview
 
-    async def slow(*args, **kwargs):
-        await asyncio.sleep(1.6)
+    async def judged_once_renewed(*args, **kwargs):
+        await rig.redis.expire(claim, 60)
+        # The second renewal from here began after the lifetime was cut.
+        after = len(renewals) + 2
+        while len(renewals) < after:
+            renewed.clear()
+            await asyncio.wait_for(renewed.wait(), timeout=60)
+        assert await rig.redis.ttl(claim) > 60
         return await judge(*args, **kwargs)
 
-    mocker.patch.object(voice_handoff, "close_voice_interview", new=slow)
+    mocker.patch.object(voice_handoff, "close_voice_interview", new=judged_once_renewed)
 
     assert await voice_handoff.hand_off_owed(call_id, trigger="status") == (
         locks.HANDED_OFF
     )
+    assert all(renewals)
 
 
 async def test_a_claim_is_let_go_when_its_renewal_drops_the_cancel(
@@ -736,6 +759,38 @@ async def test_shutdown_cancels_a_hand_off_that_outlasts_its_wait(
         assert running is not None
         await asyncio.wait_for(judge.entered.wait(), timeout=5)
 
+    assert running.cancelled()
+    # It gave its claim up, for the next replica's read or sweep.
+    assert await rig.redis.get(locks.postcall_claim_key(call_id)) is None
+    assert await locks.postcall_pending(rig.redis) == [call_id]
+
+
+async def test_shutdown_ends_a_hand_off_that_lost_its_cancel(
+    rig: Rig, quality_gate: AsyncMock, monkeypatch
+):
+    """A library can drop the cancel shutdown sends, and the hand-off then
+    goes on with its work: it is cancelled again rather than waited for."""
+    monkeypatch.setattr(voice_handoff.settings.config, "voice_relay_public_url", "")
+    monkeypatch.setattr(voice_handoff, "HANDOFF_SHUTDOWN_S", 0.1)
+    dropped = DroppedCancel()
+
+    async def rule(*args, **kwargs) -> None:
+        await dropped.call()
+        await asyncio.sleep(60)
+
+    quality_gate.side_effect = rule
+    call_id = await rig.call()
+
+    async def shut_down() -> asyncio.Task:
+        async with voice_handoff.sweeping():
+            running = voice_handoff.settle_if_owed(await rig.read(call_id))
+            assert running is not None
+            await asyncio.wait_for(dropped.in_flight.wait(), timeout=5)
+        return running
+
+    running = await asyncio.wait_for(shut_down(), timeout=10)
+
+    assert dropped.dropped
     assert running.cancelled()
     # It gave its claim up, for the next replica's read or sweep.
     assert await rig.redis.get(locks.postcall_claim_key(call_id)) is None
