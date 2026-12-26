@@ -18,6 +18,38 @@ Multi-worker note: the cached values are per-process, but invalidation is not.
 The API server and the copilot executor each hold their own copy of these
 caches, so a write in one cannot evict the other's; a subscription to the Redis
 creds-changed bus does.  See ``_ensure_cache_invalidation_listener``.
+
+Cache rework: why GitHub needs more than the token caches
+---------------------------------------------------------
+A shell setup card (``connect_integration`` with ``for_shell``) can ask for
+extra GitHub scopes, and a scope request can rank a different connected
+account first than the one the chat would otherwise use.  The commit author
+must then be the account whose token the command actually got, not whichever
+account an earlier lookup happened to cache, so the GitHub author caches are
+laid out around the token:
+
+- Profiles, keyed ``(user_id, sha256(token))``: ``_gh_identity_cache`` for a
+  profile reached through an account selection, ``_direct_profiles`` for one
+  resolved from the exact token handed to a single command.  Two caches only so
+  that a burst of direct commands cannot evict the profiles chats share.
+- Links, keyed by the selection ``(user_id, scope, credential_id,
+  allowed_ids)`` and pointing at a profile key: ``_gh_identity_accounts`` for
+  chat selections, ``_grant_profiles`` for a credential granted to a box behind
+  the swap proxy (``link_github_grant_profile``), again apart so grants cannot
+  evict selections.  A link never restarts its profile's TTL.
+- ``_gh_identity_null_cache``: a selection with no GitHub account, for 60 s.
+
+Every profile cache is listed in ``_github_profile_caches`` and dropped
+together by ``_drop_github_profiles``.
+
+Epochs.  A lookup awaits the credential store, a token refresh or GitHub
+itself, and an invalidation can arrive meanwhile.  Before that I/O a reader
+takes the ``_identity_epochs`` marker of its ``(user_id, provider)`` pair; it
+publishes its result only if the same marker is still there afterwards, and
+invalidation pops the marker.  The markers live in a ``WeakValueDictionary``,
+so a pair with no read in flight keeps nothing.  ``_identity_lock`` guards the
+markers and the token caches and is never held across I/O; the profile caches
+are each locked on their own and are scanned after it is released.
 """
 
 import asyncio
