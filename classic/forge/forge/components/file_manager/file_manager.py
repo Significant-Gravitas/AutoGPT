@@ -214,7 +214,18 @@ class FileManagerComponent(
         Returns:
             list[str]: A list of files found in the folder
         """
-        return [str(p) for p in self.workspace.list_files(folder)]
+        return [str(p) for p in self._list_files(folder)]
+
+    def _list_files(self, folder: str | Path) -> list[Path]:
+        files = self.workspace.list_files(folder)
+        if (
+            not files
+            and not self.workspace.exists(folder)
+            # An empty workspace may not exist as a folder yet
+            and self.workspace.get_path(folder) != self.workspace.root
+        ):
+            raise CommandExecutionError(f"Folder '{folder}' does not exist.")
+        return files
 
     @command(
         ["append_to_file", "append_file"],
@@ -399,7 +410,7 @@ class FileManagerComponent(
             raise CommandExecutionError(f"Invalid regex pattern: {e}")
 
         results = []
-        files = self.workspace.list_files(directory)
+        files = self._list_files(directory)
 
         for file_path in files:
             if not fnmatch.fnmatch(str(file_path), file_pattern):

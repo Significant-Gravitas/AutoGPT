@@ -136,9 +136,10 @@ All three packages are included in a single Poetry project. Imports are fully qu
 
 ## Environment Setup
 
-Copy `.env.example` to `.env` in the relevant directory and add your API keys:
+Copy an example to `.env` in `classic/` and add your API keys:
 ```bash
-cp .env.example .env
+cp original_autogpt/.env.template .env  # for AutoGPT and the benchmark
+cp forge/.env.example .env              # for Forge's own server
 # Edit .env with your OPENAI_API_KEY, etc.
 ```
 
