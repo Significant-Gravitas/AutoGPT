@@ -22,6 +22,7 @@ from autogpt.app.config import (
 from colorama import Fore
 
 from forge.agent_protocol.database import AgentDB
+from forge.components.action_history import EpisodicActionHistory
 from forge.components.code_executor.code_executor import (
     is_docker_available,
     we_are_running_in_a_docker_container,
@@ -323,20 +324,19 @@ async def run_auto_gpt(
             replace_directives=override_directives,
         )
 
-        if (
-            (current_episode := agent.event_history.current_episode)
-            and [t.name for t in current_episode.action.get_tools()] == [FINISH_COMMAND]
-            and not current_episode.result
-        ):
-            # Agent was resumed after `finish` -> rewrite result of `finish` action
-            finish_reason = current_episode.action.use_tool.arguments["reason"]
+        finish_reason = _get_finish_reason(agent.event_history)
+        if finish_reason is not None:
             print(f"Agent previously self-terminated; reason: '{finish_reason}'")
             new_assignment = clean_input(
                 "Please give a follow-up question or assignment:"
             )
-            agent.event_history.register_result(
-                ActionInterruptedByHuman(feedback=new_assignment)
-            )
+            if agent.event_history.current_episode:
+                # Set the result of the `finish` action
+                agent.event_history.register_result(
+                    ActionInterruptedByHuman(feedback=new_assignment)
+                )
+            else:
+                agent.event_history.append_user_feedback(new_assignment)
 
         # If any of these are specified as arguments,
         #  assume the user doesn't want to revise them
@@ -585,6 +585,22 @@ def _configure_llm_provider(config: AppConfig) -> MultiProvider:
     return multi_provider
 
 
+def _get_finish_reason(history: EpisodicActionHistory) -> Optional[str]:
+    """Get the final answer of the agent, if finishing was the last thing it did."""
+    if not history:
+        return None
+    action, result = history[-1].action, history[-1].result
+    tools = action.get_tools()
+    if len(tools) == 1:
+        # There is no result until the user has given a follow-up assignment
+        finished = tools[0].name == FINISH_COMMAND and not result
+        return tools[0].arguments["reason"] if finished else None
+    for tool, tool_result in action.match_results(result) if result else []:
+        if tool.name == FINISH_COMMAND and tool_result.status == "success":
+            return tool.arguments["reason"]
+    return None
+
+
 def _get_cycle_budget(continuous_mode: bool, continuous_limit: int) -> int | float:
     # Always run continuously - the permission manager handles per-command approval.
     # The cycle budget is now only used for Ctrl+C handling graceful shutdown.
@@ -679,15 +695,15 @@ async def run_interaction_loop(
                 try:
                     action_proposal = await agent.propose_action()
                 except InvalidAgentResponseError as e:
-                    logger.warning(f"The agent's thoughts could not be parsed: {e}")
+                    logger.warning(f"The model gave no usable reply: {e}")
                     consecutive_failures += 1
                     if consecutive_failures >= 3:
                         logger.error(
-                            "The agent failed to output valid thoughts"
+                            "The model gave no usable reply"
                             f" {consecutive_failures} times in a row. Terminating..."
                         )
                         raise AgentTerminated(
-                            "The agent failed to output valid thoughts"
+                            "The model gave no usable reply"
                             f" {consecutive_failures} times in a row."
                         )
                     continue
@@ -732,8 +748,8 @@ async def run_interaction_loop(
             result = await agent.execute(action_proposal)
         except AgentFinished as e:
             # Show the results of commands that were called along with finish
-            if result := agent.event_history[-1].result:
-                for tool, tool_result in action_proposal.match_results(result):
+            if results := agent.event_history[-1].result:
+                for tool, tool_result in action_proposal.match_results(results):
                     if tool.name != FINISH_COMMAND:
                         await ui_provider.display_result(f"{tool.name}: {tool_result}")
 
@@ -755,11 +771,10 @@ async def run_interaction_loop(
                 return
 
             # Close the finish episode so the loop doesn't reuse it.
-            # AgentFinished is caught before execute() can register
-            # a result, leaving result=None — which the loop
-            # interprets as "episode in progress, reuse proposal".
-            # Guard against a missing/closed episode so register_result
-            # never raises if AgentFinished propagates from elsewhere.
+            # If finish was the only command, AgentFinished is caught
+            # before execute() can register a result, leaving
+            # result=None — which the loop interprets as "episode in
+            # progress, reuse proposal". Otherwise, there is a result.
             if (ep := agent.event_history.current_episode) and not ep.result:
                 agent.event_history.register_result(
                     ActionSuccessResult(outputs=e.message)
