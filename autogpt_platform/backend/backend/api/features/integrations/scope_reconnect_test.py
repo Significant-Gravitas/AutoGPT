@@ -6,6 +6,7 @@ walk that loop through the real login route, code exchange and credential
 merge, with only the provider's side mocked.
 """
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
@@ -33,12 +34,15 @@ from backend.integrations.oauth.refresh_failure import (
     reconnect_required,
 )
 from backend.integrations.providers import ProviderName
+from backend.util.background import _background_tasks
 
 app = fastapi.FastAPI()
 app.include_router(router)
 client = fastapi.testclient.TestClient(app)
 
 CLIENT = ("client-id", "client-secret", "https://localhost/callback")
+# A token no log line holds by chance.
+REPLACED = "replaced-token-5d1c7e"
 
 
 @pytest.fixture(autouse=True)
@@ -67,8 +71,9 @@ class FakeCredsManager:
         )
         self.store.store_state_token = AsyncMock(return_value=("state-1", None))
 
-    async def update(self, _user: str, updated: OAuth2Credentials) -> None:
-        self.creds[updated.id] = updated
+    async def update(self, _user: str, updated: OAuth2Credentials) -> OAuth2Credentials:
+        replaced, self.creds[updated.id] = self.creds[updated.id], updated
+        return replaced
 
     async def create(self, _user: str, created: OAuth2Credentials) -> None:
         self.creds[created.id] = created
@@ -191,3 +196,191 @@ async def test_a_reconnect_that_grants_the_scope_closes_the_gap_and_clears_the_m
     assert stored.id == "gh-1"
     assert reconnect_required(stored) is None
     assert find_credential_gap(list(manager.creds.values()), need) is None
+
+
+def _with_token(value: str, provider: str = "github") -> OAuth2Credentials:
+    return github(["repo"]).model_copy(
+        update={"provider": provider, "access_token": SecretStr(value)}
+    )
+
+
+def _ended(revoke: AsyncMock) -> list[str]:
+    """The tokens the provider was asked to end."""
+    return [
+        call.args[1].access_token.get_secret_value() for call in revoke.await_args_list
+    ]
+
+
+async def _revokes_done() -> None:
+    """Every replaced token's revoke has run, or been cancelled."""
+    tasks = [t for t in _background_tasks if t.get_name().startswith("revoke-replaced")]
+    await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 5)
+
+
+@pytest.fixture
+def in_use(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Whether another connection holds the replaced token, asked with no wait."""
+    asked = AsyncMock(return_value=False)
+    monkeypatch.setattr(router_module, "token_in_use", asked)
+    monkeypatch.setattr(router_module, "REVOKE_REPLACED_AFTER_SECONDS", 0)
+    return asked
+
+
+async def _sign_in_again(
+    monkeypatch: pytest.MonkeyPatch,
+    revoke: AsyncMock,
+    provider: str = "github",
+    given: str = "new",
+) -> OAuth2Credentials:
+    manager = FakeCredsManager([_with_token(REPLACED, provider)])
+    monkeypatch.setattr(router_module, "creds_manager", manager)
+    monkeypatch.setattr(router_module, "revoke_provider_tokens", revoke)
+    await _merge_or_create_credential(
+        "user-1", ProviderName(provider), _with_token(given, provider), None
+    )
+    return manager.creds["gh-1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("in_use")
+@pytest.mark.parametrize(
+    "provider, ended", [("github", [REPLACED]), ("google", []), ("linear", [])]
+)
+async def test_signing_in_again_ends_the_old_token_where_that_spares_the_new_one(
+    monkeypatch: pytest.MonkeyPatch, provider: str, ended: list[str]
+):
+    """At Google, say, revoking one token ends the person's whole grant."""
+    revoke = AsyncMock(return_value=True)
+
+    stored = await _sign_in_again(monkeypatch, revoke, provider)
+    await _revokes_done()
+
+    assert stored.access_token.get_secret_value() == "new"
+    assert _ended(revoke) == ended
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("in_use")
+async def test_the_same_token_again_is_never_ended(monkeypatch: pytest.MonkeyPatch):
+    """Ending "the old one" would end the new sign-in."""
+    revoke = AsyncMock(return_value=True)
+
+    stored = await _sign_in_again(monkeypatch, revoke, given=REPLACED)
+    await _revokes_done()
+
+    assert stored.access_token.get_secret_value() == REPLACED
+    revoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_token_another_connection_holds_is_not_ended(
+    monkeypatch: pytest.MonkeyPatch, in_use: AsyncMock
+):
+    in_use.return_value = True
+    revoke = AsyncMock(return_value=True)
+
+    await _sign_in_again(monkeypatch, revoke)
+    await _revokes_done()
+
+    in_use.assert_awaited_once_with("user-1", "github", REPLACED)
+    revoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_token_is_not_ended_when_nobody_can_say_who_holds_it(
+    monkeypatch: pytest.MonkeyPatch, in_use: AsyncMock
+):
+    in_use.side_effect = ConnectionError()
+    revoke = AsyncMock(return_value=True)
+
+    await _sign_in_again(monkeypatch, revoke)
+    await _revokes_done()
+
+    revoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_replaced_token_works_on_for_a_while_and_a_restart_says_so(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """The sign-in doesn't wait for it, and what read the old token goes on."""
+    revoke = AsyncMock(return_value=True)
+
+    await _sign_in_again(monkeypatch, revoke)
+    [task] = [t for t in _background_tasks if t.get_name() == "revoke-replaced-gh-1"]
+    await asyncio.sleep(0)
+    task.cancel()
+    await _revokes_done()
+
+    assert router_module.REVOKE_REPLACED_AFTER_SECONDS >= 600
+    revoke.assert_not_awaited()
+    assert "Did not revoke the github token" in caplog.text
+    assert REPLACED not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("in_use")
+async def test_two_sign_ins_at_once_end_every_token_but_the_last(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Both have read the old login before either one saves."""
+    manager = FakeCredsManager([_with_token(REPLACED)])
+    both_have_read = asyncio.Barrier(2)
+
+    async def read(_user: str, cred_id: str) -> OAuth2Credentials:
+        found = manager.creds[cred_id]
+        await both_have_read.wait()
+        return found
+
+    manager.store.get_creds_by_id = AsyncMock(side_effect=read)
+    revoke = AsyncMock(return_value=True)
+    monkeypatch.setattr(router_module, "creds_manager", manager)
+    monkeypatch.setattr(router_module, "revoke_provider_tokens", revoke)
+
+    async with asyncio.timeout(5):
+        await asyncio.gather(
+            *(
+                _merge_or_create_credential(
+                    "user-1", ProviderName.GITHUB, _with_token(value), None
+                )
+                for value in ("first", "second")
+            )
+        )
+    await _revokes_done()
+
+    kept = manager.creds["gh-1"].access_token.get_secret_value()
+    assert sorted([*_ended(revoke), kept]) == sorted(["first", REPLACED, "second"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("in_use")
+@pytest.mark.parametrize("how", ["refuses", "never answers"])
+async def test_signing_in_again_counts_when_the_old_token_cant_be_ended(
+    monkeypatch: pytest.MonkeyPatch, how: str
+):
+    async def revoke(*_: object) -> bool:
+        if how == "refuses":
+            raise ConnectionError()
+        await asyncio.Event().wait()
+        return True
+
+    monkeypatch.setattr(router_module, "REVOKE_REPLACED_SECONDS", 0.01)
+
+    stored = await _sign_in_again(monkeypatch, AsyncMock(side_effect=revoke))
+    await _revokes_done()
+
+    assert stored.access_token.get_secret_value() == "new"
+
+
+@pytest.mark.asyncio
+async def test_githubs_revoke_ends_one_token_and_not_the_grant():
+    """``DELETE /applications/{id}/grant`` would end the new sign-in too."""
+    requests = MagicMock(delete=AsyncMock())
+    with patch(
+        "backend.integrations.oauth.github.Requests", MagicMock(return_value=requests)
+    ):
+        await GitHubOAuthHandler(*CLIENT).revoke_tokens(github(["repo"]))
+
+    asked = requests.delete.await_args.kwargs
+    assert asked["url"] == "https://api.github.com/applications/client-id/token"
+    assert asked["json"] == {"access_token": "at"}

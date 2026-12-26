@@ -601,6 +601,17 @@ Credentials = Annotated[
 CREDENTIALS_ADAPTER: TypeAdapter[Credentials] = TypeAdapter(Credentials)
 
 
+def bare_token(credentials: Credentials) -> str | None:
+    """The one token *credentials* authenticate with, None for a kind that has none.
+    What puts a token into a sandbox's requests and what removes it from the answers
+    both ask here, so a kind added for the one counts for the other."""
+    if isinstance(credentials, OAuth2Credentials):
+        return credentials.access_token.get_secret_value()
+    if isinstance(credentials, APIKeyCredentials):
+        return credentials.api_key.get_secret_value()
+    return None
+
+
 CredentialsType = Literal[
     "api_key", "oauth2", "user_password", "host_scoped", "device_code"
 ]
