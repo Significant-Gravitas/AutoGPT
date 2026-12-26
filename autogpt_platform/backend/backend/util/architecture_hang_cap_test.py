@@ -46,7 +46,6 @@ _HANG_CAP_COUNTS = {
     "backend/backend/api/features/experts/memory_schedule_hooks_test.py": 1,
     "backend/backend/api/features/onboarding_dump/rate_limit_test.py": 1,
     "backend/backend/api/middleware/compression_test.py": 1,
-    "backend/backend/api/ws_auth_transport_test.py": 3,
     "backend/backend/blocks/conductor/test_account_reads.py": 1,
     "backend/backend/blocks/discord/bot_blocks_test.py": 1,
     "backend/backend/blocks/slant3d/order_preparation_test.py": 5,
