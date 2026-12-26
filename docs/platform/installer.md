@@ -274,6 +274,46 @@ The installer:
 
 Re-running with `--with-ollama` is idempotent — the wiring block is rewritten in place.
 
+### Letting users connect GitHub with a GitHub App
+
+`setup-autogpt.sh` can wire in a GitHub App so each user connects GitHub to an
+Expert without pasting a personal access token. A user signs in with GitHub,
+then installs the app on the repos they choose (or all of them). Their
+connection is their own sign-in: it reaches only what that user can reach, and
+only where the app is installed. One user can never use another user's
+connection.
+
+1. Create a GitHub App at <https://github.com/settings/apps/new>:
+   - **Callback URL:** `http://localhost:3000/auth/integrations/oauth_callback`
+     (use your public address if you serve AutoGPT elsewhere).
+   - Tick **Expire user authorization tokens**.
+   - Untick **Webhook > Active**.
+   - **Repository permissions:** Contents, Issues, Pull requests, Webhooks,
+     Checks and Commit statuses (read and write), Administration (read) and
+     Metadata (read). Webhooks lets trigger blocks register a repo webhook,
+     Checks and Commit statuses serve the CI blocks, and Administration (read)
+     serves the traffic blocks. Leave one out and the blocks that need it
+     fail for users who sign in with the app.
+2. On the app's page, generate a **client secret**.
+3. Run `./setup-autogpt.sh`. In a terminal it asks whether to set up GitHub,
+   then for the client ID, the client secret and the app's URL name (the
+   `<slug>` in `github.com/apps/<slug>`). To skip the questions:
+
+   ```bash
+   ./setup-autogpt.sh \
+     --github-client-id=Iv1.abc123 \
+     --github-client-secret=... \
+     --github-app-slug=my-autogpt
+   ```
+
+   This writes `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and
+   `GITHUB_APP_SLUG` into `autogpt_platform/backend/.env`. A re-run leaves
+   existing values alone. To change them later, edit that file and restart.
+
+An OAuth App still works through the same `GITHUB_CLIENT_ID` and
+`GITHUB_CLIENT_SECRET`; leave `GITHUB_APP_SLUG` blank for it. The Windows
+script does not ask yet: set the three values in `backend/.env` by hand.
+
 ## Troubleshooting
 
 1. Confirm `docker info` succeeds against a local Linux-container daemon.

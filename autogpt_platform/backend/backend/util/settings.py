@@ -2138,6 +2138,11 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
     github_client_secret: str = Field(
         default="", description="GitHub OAuth client secret"
     )
+    github_app_slug: str = Field(
+        default="",
+        description="URL name of the GitHub App behind the GitHub client ID "
+        "(github.com/apps/<slug>); blank when it is an OAuth App",
+    )
     google_client_id: str = Field(default="", description="Google OAuth client ID")
     google_client_secret: str = Field(
         default="", description="Google OAuth client secret"

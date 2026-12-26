@@ -194,6 +194,45 @@ async def test_github_exchange_stores_the_narrower_granted_set():
 
 
 @pytest.mark.asyncio
+async def test_github_app_sign_in_records_the_requested_scopes():
+    """A GitHub App user token (`ghu_`) reports no scopes; what it can reach is
+    set by the app's permissions and installs, so the request stands in."""
+    with mock_requests(
+        "backend.integrations.oauth.github",
+        post=[
+            {
+                "access_token": "ghu_abc",
+                "refresh_token": "ghr_abc",
+                "expires_in": 28800,
+                "scope": "",
+            }
+        ],
+        get=[{"login": "alice"}],
+    ):
+        credentials = await GitHubOAuthHandler(*CLIENT).exchange_code_for_tokens(
+            "code", ["repo", "gist", "notifications"], None
+        )
+
+    assert credentials.scopes == ["repo"]
+    assert credentials.refresh_token is not None
+
+
+@pytest.mark.asyncio
+async def test_github_oauth_app_with_no_scopes_is_not_given_the_requested_ones():
+    """An OAuth App token (`gho_`) that reports nothing really has nothing."""
+    with mock_requests(
+        "backend.integrations.oauth.github",
+        post=[{"access_token": "gho_abc", "scope": ""}],
+        get=[{"login": "alice"}],
+    ):
+        credentials = await GitHubOAuthHandler(*CLIENT).exchange_code_for_tokens(
+            "code", ["repo"], None
+        )
+
+    assert credentials.scopes == []
+
+
+@pytest.mark.asyncio
 async def test_first_save_of_a_narrower_grant_is_a_create_not_an_update(mocker):
     """First save never reaches `update_creds`, so its narrowing refusal can't fire."""
     store = IntegrationCredentialsStore()

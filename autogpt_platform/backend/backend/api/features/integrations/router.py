@@ -188,6 +188,7 @@ from .codex import (
 )
 from .codex import router as codex_router
 from .failure_events import CredentialFailure, report_credential_failure
+from .github import router as github_router
 from .models import (
     ProviderConstants,
     ProviderMetadata,
@@ -213,6 +214,7 @@ settings = Settings()
 router = APIRouter()
 router.include_router(codex_router, prefix="/codex")
 router.include_router(airtable_router, prefix="/airtable")
+router.include_router(github_router, prefix="/github")
 
 creds_manager = IntegrationCredentialsManager()
 

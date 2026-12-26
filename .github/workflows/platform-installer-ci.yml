@@ -45,7 +45,11 @@ jobs:
         run: >-
           shellcheck --exclude=SC2016
           autogpt_platform/installer/install.sh
+          autogpt_platform/installer/test-github-app-setup.sh
           autogpt_platform/installer/test-single-container-handoff.sh
+
+      - name: Test the GitHub App step of setup-autogpt.sh
+        run: bash autogpt_platform/installer/test-github-app-setup.sh
 
       - name: Smoke-test single-container handoff
         env:
@@ -86,7 +90,11 @@ jobs:
         run: >-
           shellcheck --exclude=SC2016
           autogpt_platform/installer/install.sh
+          autogpt_platform/installer/test-github-app-setup.sh
           autogpt_platform/installer/test-single-container-handoff.sh
+
+      - name: Test the GitHub App step of setup-autogpt.sh with system Bash
+        run: /bin/bash autogpt_platform/installer/test-github-app-setup.sh
 
       - name: Test macOS installer paths, ACLs, and mocked Docker handoff with system Bash
         run: /bin/bash autogpt_platform/installer/test-single-container-handoff.sh

@@ -1,6 +1,7 @@
 payments on | no_plan | GET /api/builder/search => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | no_plan | GET /api/integrations/airtable/credentials/{cred_id}/bases => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | no_plan | GET /api/integrations/ayrshare/sso_url => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
+payments on | no_plan | GET /api/integrations/github/credentials/{cred_id}/installations => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | no_plan | GET /api/integrations/{provider}/login => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | no_plan | GET /api/workspace/files/{file_id}/preview => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | no_plan | PATCH /api/library/presets/{preset_id} => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
@@ -84,6 +85,7 @@ payments on | no_plan | a workflow run started for a schedule, trigger or sub-ru
 payments on | basic | GET /api/builder/search => "let through"
 payments on | basic | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments on | basic | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments on | basic | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments on | basic | GET /api/integrations/{provider}/login => {"error": 501}
 payments on | basic | GET /api/workspace/files/{file_id}/preview => "let through"
 payments on | basic | PATCH /api/library/presets/{preset_id} => "let through"
@@ -167,6 +169,7 @@ payments on | basic | a workflow run started for a schedule, trigger or sub-run 
 payments on | pro | GET /api/builder/search => "let through"
 payments on | pro | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments on | pro | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments on | pro | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments on | pro | GET /api/integrations/{provider}/login => {"error": 501}
 payments on | pro | GET /api/workspace/files/{file_id}/preview => "let through"
 payments on | pro | PATCH /api/library/presets/{preset_id} => "let through"
@@ -250,6 +253,7 @@ payments on | pro | a workflow run started for a schedule, trigger or sub-run =>
 payments on | max | GET /api/builder/search => "let through"
 payments on | max | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments on | max | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments on | max | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments on | max | GET /api/integrations/{provider}/login => {"error": 501}
 payments on | max | GET /api/workspace/files/{file_id}/preview => "let through"
 payments on | max | PATCH /api/library/presets/{preset_id} => "let through"
@@ -333,6 +337,7 @@ payments on | max | a workflow run started for a schedule, trigger or sub-run =>
 payments on | business | GET /api/builder/search => "let through"
 payments on | business | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments on | business | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments on | business | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments on | business | GET /api/integrations/{provider}/login => {"error": 501}
 payments on | business | GET /api/workspace/files/{file_id}/preview => "let through"
 payments on | business | PATCH /api/library/presets/{preset_id} => "let through"
@@ -416,6 +421,7 @@ payments on | business | a workflow run started for a schedule, trigger or sub-r
 payments on | enterprise | GET /api/builder/search => "let through"
 payments on | enterprise | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments on | enterprise | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments on | enterprise | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments on | enterprise | GET /api/integrations/{provider}/login => {"error": 501}
 payments on | enterprise | GET /api/workspace/files/{file_id}/preview => "let through"
 payments on | enterprise | PATCH /api/library/presets/{preset_id} => "let through"
@@ -499,6 +505,7 @@ payments on | enterprise | a workflow run started for a schedule, trigger or sub
 payments on | trial_running | GET /api/builder/search => "let through"
 payments on | trial_running | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments on | trial_running | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments on | trial_running | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments on | trial_running | GET /api/integrations/{provider}/login => {"error": 501}
 payments on | trial_running | GET /api/workspace/files/{file_id}/preview => "let through"
 payments on | trial_running | PATCH /api/library/presets/{preset_id} => "let through"
@@ -582,6 +589,7 @@ payments on | trial_running | a workflow run started for a schedule, trigger or 
 payments on | trial_ended | GET /api/builder/search => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | trial_ended | GET /api/integrations/airtable/credentials/{cred_id}/bases => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | trial_ended | GET /api/integrations/ayrshare/sso_url => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
+payments on | trial_ended | GET /api/integrations/github/credentials/{cred_id}/installations => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | trial_ended | GET /api/integrations/{provider}/login => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | trial_ended | GET /api/workspace/files/{file_id}/preview => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | trial_ended | PATCH /api/library/presets/{preset_id} => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
@@ -665,6 +673,7 @@ payments on | trial_ended | a workflow run started for a schedule, trigger or su
 payments on | activation_processing | GET /api/builder/search => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments on | activation_processing | GET /api/integrations/airtable/credentials/{cred_id}/bases => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments on | activation_processing | GET /api/integrations/ayrshare/sso_url => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
+payments on | activation_processing | GET /api/integrations/github/credentials/{cred_id}/installations => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments on | activation_processing | GET /api/integrations/{provider}/login => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments on | activation_processing | GET /api/workspace/files/{file_id}/preview => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments on | activation_processing | PATCH /api/library/presets/{preset_id} => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
@@ -748,6 +757,7 @@ payments on | activation_processing | a workflow run started for a schedule, tri
 payments on | covered_by_a_team_plan | GET /api/builder/search => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | covered_by_a_team_plan | GET /api/integrations/airtable/credentials/{cred_id}/bases => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | covered_by_a_team_plan | GET /api/integrations/ayrshare/sso_url => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
+payments on | covered_by_a_team_plan | GET /api/integrations/github/credentials/{cred_id}/installations => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | covered_by_a_team_plan | GET /api/integrations/{provider}/login => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | covered_by_a_team_plan | GET /api/workspace/files/{file_id}/preview => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments on | covered_by_a_team_plan | PATCH /api/library/presets/{preset_id} => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
@@ -831,6 +841,7 @@ payments on | covered_by_a_team_plan | a workflow run started for a schedule, tr
 payments on | team_org_without_a_plan | GET /api/builder/search => {"refused": "This organization needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan."}
 payments on | team_org_without_a_plan | GET /api/integrations/airtable/credentials/{cred_id}/bases => {"refused": "This organization needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan."}
 payments on | team_org_without_a_plan | GET /api/integrations/ayrshare/sso_url => {"refused": "This organization needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan."}
+payments on | team_org_without_a_plan | GET /api/integrations/github/credentials/{cred_id}/installations => {"refused": "This organization needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan."}
 payments on | team_org_without_a_plan | GET /api/integrations/{provider}/login => {"refused": "This organization needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan."}
 payments on | team_org_without_a_plan | GET /api/workspace/files/{file_id}/preview => {"refused": "This organization needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan."}
 payments on | team_org_without_a_plan | PATCH /api/library/presets/{preset_id} => {"refused": "This organization needs an active plan to use this feature. Ask its owner to contact AutoGPT about a team plan."}
@@ -914,6 +925,7 @@ payments on | team_org_without_a_plan | a workflow run started for a schedule, t
 payments on | team_org_with_a_plan | GET /api/builder/search => "let through"
 payments on | team_org_with_a_plan | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments on | team_org_with_a_plan | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments on | team_org_with_a_plan | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments on | team_org_with_a_plan | GET /api/integrations/{provider}/login => {"error": 501}
 payments on | team_org_with_a_plan | GET /api/workspace/files/{file_id}/preview => "let through"
 payments on | team_org_with_a_plan | PATCH /api/library/presets/{preset_id} => "let through"
@@ -997,6 +1009,7 @@ payments on | team_org_with_a_plan | a workflow run started for a schedule, trig
 payments on | team_org_whose_plan_ended | GET /api/builder/search => {"refused": "This organization's plan has ended, so you can't use this feature until it's renewed. Its workflows and chats stay open to read. Contact AutoGPT to renew it."}
 payments on | team_org_whose_plan_ended | GET /api/integrations/airtable/credentials/{cred_id}/bases => {"refused": "This organization's plan has ended, so you can't use this feature until it's renewed. Its workflows and chats stay open to read. Contact AutoGPT to renew it."}
 payments on | team_org_whose_plan_ended | GET /api/integrations/ayrshare/sso_url => {"refused": "This organization's plan has ended, so you can't use this feature until it's renewed. Its workflows and chats stay open to read. Contact AutoGPT to renew it."}
+payments on | team_org_whose_plan_ended | GET /api/integrations/github/credentials/{cred_id}/installations => {"refused": "This organization's plan has ended, so you can't use this feature until it's renewed. Its workflows and chats stay open to read. Contact AutoGPT to renew it."}
 payments on | team_org_whose_plan_ended | GET /api/integrations/{provider}/login => {"refused": "This organization's plan has ended, so you can't use this feature until it's renewed. Its workflows and chats stay open to read. Contact AutoGPT to renew it."}
 payments on | team_org_whose_plan_ended | GET /api/workspace/files/{file_id}/preview => {"refused": "This organization's plan has ended, so you can't use this feature until it's renewed. Its workflows and chats stay open to read. Contact AutoGPT to renew it."}
 payments on | team_org_whose_plan_ended | PATCH /api/library/presets/{preset_id} => {"refused": "This organization's plan has ended, so you can't use this feature until it's renewed. Its workflows and chats stay open to read. Contact AutoGPT to renew it."}
@@ -1080,6 +1093,7 @@ payments on | team_org_whose_plan_ended | a workflow run started for a schedule,
 payments on | personal_org_named | GET /api/builder/search => "let through"
 payments on | personal_org_named | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments on | personal_org_named | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments on | personal_org_named | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments on | personal_org_named | GET /api/integrations/{provider}/login => {"error": 501}
 payments on | personal_org_named | GET /api/workspace/files/{file_id}/preview => "let through"
 payments on | personal_org_named | PATCH /api/library/presets/{preset_id} => "let through"
@@ -1163,6 +1177,7 @@ payments on | personal_org_named | a workflow run started for a schedule, trigge
 payments off | no_plan | GET /api/builder/search => "let through"
 payments off | no_plan | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments off | no_plan | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments off | no_plan | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments off | no_plan | GET /api/integrations/{provider}/login => {"error": 501}
 payments off | no_plan | GET /api/workspace/files/{file_id}/preview => "let through"
 payments off | no_plan | PATCH /api/library/presets/{preset_id} => "let through"
@@ -1246,6 +1261,7 @@ payments off | no_plan | a workflow run started for a schedule, trigger or sub-r
 payments off | basic | GET /api/builder/search => "let through"
 payments off | basic | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments off | basic | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments off | basic | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments off | basic | GET /api/integrations/{provider}/login => {"error": 501}
 payments off | basic | GET /api/workspace/files/{file_id}/preview => "let through"
 payments off | basic | PATCH /api/library/presets/{preset_id} => "let through"
@@ -1329,6 +1345,7 @@ payments off | basic | a workflow run started for a schedule, trigger or sub-run
 payments off | pro | GET /api/builder/search => "let through"
 payments off | pro | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments off | pro | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments off | pro | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments off | pro | GET /api/integrations/{provider}/login => {"error": 501}
 payments off | pro | GET /api/workspace/files/{file_id}/preview => "let through"
 payments off | pro | PATCH /api/library/presets/{preset_id} => "let through"
@@ -1412,6 +1429,7 @@ payments off | pro | a workflow run started for a schedule, trigger or sub-run =
 payments off | max | GET /api/builder/search => "let through"
 payments off | max | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments off | max | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments off | max | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments off | max | GET /api/integrations/{provider}/login => {"error": 501}
 payments off | max | GET /api/workspace/files/{file_id}/preview => "let through"
 payments off | max | PATCH /api/library/presets/{preset_id} => "let through"
@@ -1495,6 +1513,7 @@ payments off | max | a workflow run started for a schedule, trigger or sub-run =
 payments off | business | GET /api/builder/search => "let through"
 payments off | business | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments off | business | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments off | business | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments off | business | GET /api/integrations/{provider}/login => {"error": 501}
 payments off | business | GET /api/workspace/files/{file_id}/preview => "let through"
 payments off | business | PATCH /api/library/presets/{preset_id} => "let through"
@@ -1578,6 +1597,7 @@ payments off | business | a workflow run started for a schedule, trigger or sub-
 payments off | enterprise | GET /api/builder/search => "let through"
 payments off | enterprise | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments off | enterprise | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments off | enterprise | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments off | enterprise | GET /api/integrations/{provider}/login => {"error": 501}
 payments off | enterprise | GET /api/workspace/files/{file_id}/preview => "let through"
 payments off | enterprise | PATCH /api/library/presets/{preset_id} => "let through"
@@ -1661,6 +1681,7 @@ payments off | enterprise | a workflow run started for a schedule, trigger or su
 payments off | trial_running | GET /api/builder/search => "let through"
 payments off | trial_running | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments off | trial_running | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments off | trial_running | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments off | trial_running | GET /api/integrations/{provider}/login => {"error": 501}
 payments off | trial_running | GET /api/workspace/files/{file_id}/preview => "let through"
 payments off | trial_running | PATCH /api/library/presets/{preset_id} => "let through"
@@ -1744,6 +1765,7 @@ payments off | trial_running | a workflow run started for a schedule, trigger or
 payments off | trial_ended | GET /api/builder/search => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments off | trial_ended | GET /api/integrations/airtable/credentials/{cred_id}/bases => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments off | trial_ended | GET /api/integrations/ayrshare/sso_url => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
+payments off | trial_ended | GET /api/integrations/github/credentials/{cred_id}/installations => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments off | trial_ended | GET /api/integrations/{provider}/login => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments off | trial_ended | GET /api/workspace/files/{file_id}/preview => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
 payments off | trial_ended | PATCH /api/library/presets/{preset_id} => {"refused": "A subscription is required to use this feature. Upgrade to continue."}
@@ -1827,6 +1849,7 @@ payments off | trial_ended | a workflow run started for a schedule, trigger or s
 payments off | activation_processing | GET /api/builder/search => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments off | activation_processing | GET /api/integrations/airtable/credentials/{cred_id}/bases => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments off | activation_processing | GET /api/integrations/ayrshare/sso_url => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
+payments off | activation_processing | GET /api/integrations/github/credentials/{cred_id}/installations => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments off | activation_processing | GET /api/integrations/{provider}/login => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments off | activation_processing | GET /api/workspace/files/{file_id}/preview => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
 payments off | activation_processing | PATCH /api/library/presets/{preset_id} => {"retry later": "Subscription state temporarily unavailable, retry shortly."}
@@ -1910,6 +1933,7 @@ payments off | activation_processing | a workflow run started for a schedule, tr
 payments off | covered_by_a_team_plan | GET /api/builder/search => "let through"
 payments off | covered_by_a_team_plan | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments off | covered_by_a_team_plan | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments off | covered_by_a_team_plan | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments off | covered_by_a_team_plan | GET /api/integrations/{provider}/login => {"error": 501}
 payments off | covered_by_a_team_plan | GET /api/workspace/files/{file_id}/preview => "let through"
 payments off | covered_by_a_team_plan | PATCH /api/library/presets/{preset_id} => "let through"
@@ -1993,6 +2017,7 @@ payments off | covered_by_a_team_plan | a workflow run started for a schedule, t
 payments off | team_org_without_a_plan | GET /api/builder/search => "let through"
 payments off | team_org_without_a_plan | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments off | team_org_without_a_plan | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments off | team_org_without_a_plan | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments off | team_org_without_a_plan | GET /api/integrations/{provider}/login => {"error": 501}
 payments off | team_org_without_a_plan | GET /api/workspace/files/{file_id}/preview => "let through"
 payments off | team_org_without_a_plan | PATCH /api/library/presets/{preset_id} => "let through"
@@ -2076,6 +2101,7 @@ payments off | team_org_without_a_plan | a workflow run started for a schedule, 
 payments off | team_org_with_a_plan | GET /api/builder/search => "let through"
 payments off | team_org_with_a_plan | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments off | team_org_with_a_plan | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments off | team_org_with_a_plan | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments off | team_org_with_a_plan | GET /api/integrations/{provider}/login => {"error": 501}
 payments off | team_org_with_a_plan | GET /api/workspace/files/{file_id}/preview => "let through"
 payments off | team_org_with_a_plan | PATCH /api/library/presets/{preset_id} => "let through"
@@ -2159,6 +2185,7 @@ payments off | team_org_with_a_plan | a workflow run started for a schedule, tri
 payments off | team_org_whose_plan_ended | GET /api/builder/search => "let through"
 payments off | team_org_whose_plan_ended | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments off | team_org_whose_plan_ended | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments off | team_org_whose_plan_ended | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments off | team_org_whose_plan_ended | GET /api/integrations/{provider}/login => {"error": 501}
 payments off | team_org_whose_plan_ended | GET /api/workspace/files/{file_id}/preview => "let through"
 payments off | team_org_whose_plan_ended | PATCH /api/library/presets/{preset_id} => "let through"
@@ -2242,6 +2269,7 @@ payments off | team_org_whose_plan_ended | a workflow run started for a schedule
 payments off | personal_org_named | GET /api/builder/search => "let through"
 payments off | personal_org_named | GET /api/integrations/airtable/credentials/{cred_id}/bases => "let through"
 payments off | personal_org_named | GET /api/integrations/ayrshare/sso_url => {"error": 500}
+payments off | personal_org_named | GET /api/integrations/github/credentials/{cred_id}/installations => "let through"
 payments off | personal_org_named | GET /api/integrations/{provider}/login => {"error": 501}
 payments off | personal_org_named | GET /api/workspace/files/{file_id}/preview => "let through"
 payments off | personal_org_named | PATCH /api/library/presets/{preset_id} => "let through"

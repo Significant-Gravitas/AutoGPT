@@ -12331,6 +12331,48 @@
         }
       }
     },
+    "/api/integrations/github/credentials/{cred_id}/installations": {
+      "get": {
+        "tags": ["v1", "integrations"],
+        "summary": "List the GitHub App installations a connection can reach",
+        "operationId": "getV1ListGithubInstallations",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "cred_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "The GitHub credential to list with"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GithubInstallationsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/integrations/microsoft/check": {
       "post": {
         "tags": ["v1", "integrations"],
@@ -34078,6 +34120,39 @@
         "required": ["success", "message"],
         "title": "GenerateTestDataResponse",
         "description": "Response model for test data generation."
+      },
+      "GithubInstallation": {
+        "properties": {
+          "id": { "type": "integer", "title": "Id" },
+          "account": { "type": "string", "title": "Account" },
+          "repository_selection": {
+            "type": "string",
+            "title": "Repository Selection"
+          }
+        },
+        "type": "object",
+        "required": ["id", "account", "repository_selection"],
+        "title": "GithubInstallation"
+      },
+      "GithubInstallationsResponse": {
+        "properties": {
+          "install_url": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Install Url"
+          },
+          "is_app_connection": {
+            "type": "boolean",
+            "title": "Is App Connection"
+          },
+          "installations": {
+            "items": { "$ref": "#/components/schemas/GithubInstallation" },
+            "type": "array",
+            "title": "Installations"
+          }
+        },
+        "type": "object",
+        "required": ["install_url", "is_app_connection", "installations"],
+        "title": "GithubInstallationsResponse"
       },
       "GiveCredentialRequest": {
         "properties": {

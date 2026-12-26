@@ -5,6 +5,13 @@ import { BlockIOCredentialsSubSchema } from "@/lib/autogpt-server-api/types";
 
 vi.mock("@/app/api/__generated__/endpoints/integrations/integrations", () => ({
   getV1GetAyrshareSsoUrl: vi.fn(),
+  useGetV1ListGithubInstallations: vi.fn(() => ({
+    data: {
+      install_url: "https://github.com/apps/my-app/installations/new",
+      is_app_connection: true,
+      installations: [],
+    },
+  })),
 }));
 
 vi.mock("@/components/molecules/Toast/use-toast", () => ({
@@ -341,6 +348,63 @@ describe("CredentialsFlatView", () => {
       expect(
         screen.queryByRole("combobox", { name: "Select Firecrawl credential" }),
       ).toBeNull();
+    });
+  });
+
+  describe("GitHub repo access", () => {
+    const githubProps = (
+      overrides: Partial<Parameters<typeof makeProps>[0]> = {},
+    ) =>
+      makeProps({
+        provider: "github",
+        displayName: "GitHub",
+        credentials: [
+          {
+            id: "gh-oauth",
+            title: "GitHub sign-in",
+            type: "oauth2",
+            provider: "github",
+          },
+          {
+            id: "gh-pat",
+            title: "GitHub token",
+            type: "api_key",
+            provider: "github",
+          },
+        ],
+        selectedCredential: {
+          id: "gh-oauth",
+          provider: "github",
+          type: "oauth2",
+        } as never,
+        ...overrides,
+      });
+
+    it("offers repo choice under a picked GitHub sign-in", () => {
+      render(<CredentialsFlatView {...githubProps()} />);
+      expect(
+        screen.getByRole("link", { name: /Choose repos to give it/ }),
+      ).toBeDefined();
+    });
+
+    it("offers nothing under a picked personal token", () => {
+      render(
+        <CredentialsFlatView
+          {...githubProps({
+            selectedCredential: {
+              id: "gh-pat",
+              provider: "github",
+              type: "api_key",
+            } as never,
+          })}
+        />,
+      );
+      expect(screen.queryByRole("link", { name: /Choose repos/ })).toBeNull();
+    });
+
+    it("offers nothing in a run's read-only view", () => {
+      render(<CredentialsFlatView {...githubProps({ readOnly: true })} />);
+      expect(screen.queryByRole("link", { name: /Choose repos/ })).toBeNull();
     });
   });
 });

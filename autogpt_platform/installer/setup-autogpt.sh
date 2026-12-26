@@ -17,6 +17,12 @@
 #                          installing one locally. Skips the Ollama install
 #                          but still writes the CHAT_USE_LOCAL .env entries.
 #                          Example: --ollama-host=http://gpu-rig.lab:11434
+#   --github-client-id=ID  Sign users in to GitHub with your GitHub App, so an
+#   --github-client-secret=SECRET   Expert can reach only the repos each user
+#   --github-app-slug=SLUG installs it on, with no personal access token.
+#                          Give all three, or none to be asked (when run in a
+#                          terminal). SLUG is the app's URL name:
+#                          github.com/apps/SLUG
 # ------------------------------------------------------------------------------
 
 # --- Global Variables ---
@@ -35,6 +41,9 @@ LOG_FILE=""
 WITH_OLLAMA=false
 OLLAMA_MODEL="hf.co/ornith-ai/Ornith-1.5-9B-GGUF:Q4_K_M"
 OLLAMA_HOST_URL=""
+GITHUB_CLIENT_ID_ARG=""
+GITHUB_CLIENT_SECRET_ARG=""
+GITHUB_APP_SLUG_ARG=""
 
 # OS-family detection — Linux and macOS install Ollama very differently
 # (systemd unit + curl-pipe-sh vs launchd-managed brew/dmg app), bind the
@@ -54,7 +63,10 @@ for arg in "$@"; do
         --with-ollama)        WITH_OLLAMA=true ;;
         --ollama-model=*)     OLLAMA_MODEL="${arg#*=}"; WITH_OLLAMA=true ;;
         --ollama-host=*)      OLLAMA_HOST_URL="${arg#*=}"; WITH_OLLAMA=true ;;
-        -h|--help)            sed -n '4,19p' "$0"; exit 0 ;;
+        --github-client-id=*)     GITHUB_CLIENT_ID_ARG="${arg#*=}" ;;
+        --github-client-secret=*) GITHUB_CLIENT_SECRET_ARG="${arg#*=}" ;;
+        --github-app-slug=*)      GITHUB_APP_SLUG_ARG="${arg#*=}" ;;
+        -h|--help)            sed -n '4,25p' "$0"; exit 0 ;;
         *) echo "Unknown flag: $arg" >&2; exit 2 ;;
     esac
 done
@@ -354,6 +366,158 @@ init_env() {
     print_color "GREEN" "✓ Secrets ready"
 }
 
+# awk helper (as a function, so a test can load it) shared by set_env_value and get_env_value so both see the same
+# assignments: optional leading `export`, blanks around the `=`. env_rest()
+# returns the text after the `=` for a line that assigns KEY, else "\001".
+env_awk_lib() {
+    printf '%s' '
+    function env_rest(line, key,    rest) {
+        sub(/^[ \t]*(export[ \t]+)?/, "", line)
+        if (index(line, key) != 1) return "\001"
+        rest = substr(line, length(key) + 1)
+        if (rest !~ /^[ \t]*=/) return "\001"
+        sub(/^[ \t]*=[ \t]*/, "", rest)
+        return rest
+    }
+'
+}
+
+# Set KEY=VALUE in an env file: replace the first KEY= line, else append one.
+# The value is written double-quoted with \ and " escaped, which Docker Compose
+# and python-dotenv both read back as the same text. A value with a $ (both
+# would expand it differently) or a line break cannot be stored faithfully, so
+# it is refused. The file is replaced in one step, so a failed write leaves the
+# old one untouched, and the new one is owner-only.
+set_env_value() {
+    local file="$1" key="$2" value="$3" tmp
+    case "$value" in
+        *'$'* | *$'\n'* | *$'\r'*)
+            echo "The value for $key has a \$ or a line break, which a .env file cannot hold safely." >&2
+            return 1 ;;
+    esac
+    tmp="$(mktemp "$file.XXXXXX")" || return 1
+    if SET_ENV_KEY="$key" SET_ENV_VALUE="$value" awk "$(env_awk_lib)
+"'
+        function escape(s,    i, c, out) {
+            out = ""
+            for (i = 1; i <= length(s); i++) {
+                c = substr(s, i, 1)
+                if (c == "\\") out = out "\\\\"
+                else if (c == "\"") out = out "\\\""
+                else out = out c
+            }
+            return out
+        }
+        BEGIN {
+            key = ENVIRON["SET_ENV_KEY"]; value = escape(ENVIRON["SET_ENV_VALUE"])
+        }
+        !done && env_rest($0, key) != "\001" { print key "=\"" value "\""; done = 1; next }
+        { print }
+        END { if (!done) print key "=\"" value "\"" }
+    ' "$file" > "$tmp" && mv -f "$tmp" "$file"; then
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+# Read KEY from an env file as a dotenv reader would: an optional `export`,
+# blanks around the `=`, a quoted value (a quote ends it, so a trailing comment
+# is dropped) or a bare one (cut at a ` #` comment). Empty when the key is
+# missing, blank or an empty pair of quotes.
+get_env_value() {
+    local file="$1" key="$2"
+    [ -r "$file" ] || return 0
+    ENV_KEY="$key" awk "$(env_awk_lib)"'
+        BEGIN { key = ENVIRON["ENV_KEY"] }
+        {
+            rest = env_rest($0, key)
+            if (rest == "\001") next
+            c = substr(rest, 1, 1)
+            out = ""
+            if (c == "\"") {
+                for (i = 2; i <= length(rest); i++) {
+                    ch = substr(rest, i, 1)
+                    if (ch == "\\" && i < length(rest)) {
+                        nx = substr(rest, i + 1, 1)
+                        if (nx == "\\" || nx == "\"") { out = out nx; i++; continue }
+                    }
+                    if (ch == "\"") break
+                    out = out ch
+                }
+            } else if (c == "\x27") {
+                rest = substr(rest, 2)
+                j = index(rest, "\x27")
+                out = j ? substr(rest, 1, j - 1) : rest
+            } else {
+                if (match(rest, /[ \t]#/)) rest = substr(rest, 1, RSTART - 1)
+                sub(/[ \t\r]+$/, "", rest)
+                out = rest
+            }
+            printf "%s", out
+            exit
+        }
+    ' "$file"
+}
+
+configure_github_app() {
+    # Lets each user connect their own GitHub account to an Expert without a
+    # personal access token: they sign in with the GitHub App, then choose the
+    # repos to install it on. The sign-in is that user's alone, so it can reach
+    # only what they can, and only on repos the app is installed on.
+    local env_file="$REPO_DIR/autogpt_platform/backend/.env"
+    local client_id="$GITHUB_CLIENT_ID_ARG" client_secret="$GITHUB_CLIENT_SECRET_ARG" slug="$GITHUB_APP_SLUG_ARG"
+
+    if [ -n "$(get_env_value "$env_file" GITHUB_CLIENT_ID)" ]; then
+        print_color "GREEN" "✓ GitHub sign-in already set up (left as it is)"
+        return 0
+    fi
+
+    if [ -z "$client_id$client_secret$slug" ]; then
+        # Nobody to ask when this runs from a script or a pipe.
+        [ -t 0 ] || return 0
+        local answer
+        echo
+        print_color "BLUE" "GitHub for Experts (optional)"
+        echo "Users can connect GitHub with a GitHub App: they choose which repos it can reach"
+        echo "and no personal access token is pasted into AutoGPT."
+        read -r -p "Set it up now? [y/N] " answer
+        case "$answer" in
+            [yY]*) ;;
+            *) print_color "YELLOW" "Skipped. Re-run with --github-client-id, --github-client-secret and --github-app-slug to add it later."; return 0 ;;
+        esac
+        echo
+        echo "1. Create a GitHub App: https://github.com/settings/apps/new"
+        echo "   - Callback URL: http://localhost:3000/auth/integrations/oauth_callback"
+        echo "   - Tick 'Expire user authorization tokens'"
+        echo "   - Untick 'Webhook' > Active"
+        echo "   - Repository permissions: Contents, Issues, Pull requests, Webhooks, Checks, Commit statuses (read and write), Administration (read), Metadata (read)"
+        echo "2. Generate a client secret on the app's page."
+        echo
+        read -r -p "Client ID: " client_id
+        read -r -s -p "Client secret (hidden): " client_secret
+        echo
+        read -r -p "App URL name (the SLUG in github.com/apps/SLUG): " slug
+    fi
+
+    if [ -z "$client_id" ] || [ -z "$client_secret" ] || [ -z "$slug" ]; then
+        print_color "YELLOW" "GitHub sign-in needs a client ID, a client secret and the app's URL name together. Skipped."
+        return 0
+    fi
+
+    # Stage all three in a copy and swap it in only when every one is written,
+    # so a failure part-way leaves the old file for a clean retry.
+    local staged
+    staged="$(mktemp "$env_file.XXXXXX")" \
+        && cp -p "$env_file" "$staged" \
+        && set_env_value "$staged" GITHUB_CLIENT_ID "$client_id" \
+        && set_env_value "$staged" GITHUB_CLIENT_SECRET "$client_secret" \
+        && set_env_value "$staged" GITHUB_APP_SLUG "$slug" \
+        && mv -f "$staged" "$env_file" \
+        || { rm -f "$staged"; handle_error "Failed to write the GitHub App settings to $env_file"; }
+    print_color "GREEN" "✓ GitHub App wired in backend/.env"
+}
+
 write_local_env() {
     # Wire backend/.env so the new ChatConfig.local transport activates and
     # AutoPilot routes through Ollama with no cloud API keys. Uses the host
@@ -522,6 +686,7 @@ main() {
     detect_repo
     clone_repo
     init_env
+    configure_github_app
     if [ "$WITH_OLLAMA" = true ]; then
         bootstrap_ollama
         write_local_env

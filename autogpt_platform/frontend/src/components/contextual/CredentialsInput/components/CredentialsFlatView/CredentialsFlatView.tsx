@@ -13,6 +13,7 @@ import { AyrshareConnectButton } from "../AyrshareConnectButton/AyrshareConnectB
 import { getCredentialDisplayName } from "../../helpers";
 import { CredentialRow } from "../CredentialRow/CredentialRow";
 import { CredentialsSelect } from "../CredentialsSelect/CredentialsSelect";
+import { GithubRepoAccess } from "../GithubRepoAccess/GithubRepoAccess";
 
 type Credential = {
   id: string;
@@ -136,6 +137,14 @@ export function CredentialsFlatView({
   const isManagedOnlyProvider = provider === "ayrshare";
   const showAddAction = !readOnly && !isManagedOnlyProvider;
   const showAyrshareConnect = isManagedOnlyProvider && !readOnly;
+  // A GitHub App sign-in only reaches the repos the app is installed on, so
+  // the picked sign-in offers the way to choose them.
+  const repoAccessCredentialId =
+    provider === "github" && !readOnly
+      ? credentials.find(
+          ({ id, type }) => id === selectedCredential?.id && type === "oauth2",
+        )?.id
+      : undefined;
 
   return (
     <>
@@ -216,6 +225,12 @@ export function CredentialsFlatView({
             </Button>
           )}
           {showAyrshareConnect && <AyrshareConnectButton className="mt-2" />}
+          {repoAccessCredentialId && (
+            <GithubRepoAccess
+              credentialId={repoAccessCredentialId}
+              className="mt-2 space-y-1"
+            />
+          )}
         </>
       ) : showAddAction ? (
         <ProviderConnectRow
