@@ -62,7 +62,8 @@ def tool_refused_message(name: str) -> str:
     it is also told where that work can still be set up: in a chat with the
     user, where the same tool is available. Switching a routine off is not
     refused with the rest (``ScheduleRoutineTool.answers_to``), so it is told
-    that too.
+    the call that does that, whole: a model that named the tool directly would
+    otherwise make the same refused call again.
     """
     message = (
         f"'{name}' is not available in this session, so the call did not run "
@@ -78,7 +79,8 @@ def tool_refused_message(name: str) -> str:
         )
         if name == "schedule_routine" and not gate_denied("pause_schedule"):
             message += (
-                " It can still switch one off: pass its `routine_id` with "
-                "`enabled` false."
+                " It can still switch one off: "
+                'run_capability(id="tool:schedule_routine", '
+                'input={"routine_id": "...", "enabled": false}).'
             )
     return message
