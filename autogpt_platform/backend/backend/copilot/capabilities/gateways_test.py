@@ -52,17 +52,18 @@ def test_a_job_only_a_gateway_covers_lists_it_before_it_is_connected(index, quer
 
 @pytest.mark.parametrize("connections", [NOTHING, WITH_AIMLAPI], ids=["off", "on"])
 @pytest.mark.parametrize(
-    "query, first",
+    "query, leaders",
     [
-        ("screenshot website", "ScreenshotWebPageBlock"),
-        ("web search", "SearchTheWebBlock"),
-        ("generate a video", "AIVideoGeneratorBlock"),
-        ("transcribe audio", "TranscribeYoutubeVideoBlock"),
+        ("screenshot website", {"ScreenshotWebPageBlock"}),
+        # The platform tool leads where the environment turns it on.
+        ("web search", {"web_search", "SearchTheWebBlock"}),
+        ("generate a video", {"AIVideoGeneratorBlock"}),
+        ("transcribe audio", {"TranscribeYoutubeVideoBlock"}),
     ],
 )
-def test_a_gateway_never_outranks_what_does_the_job(index, query, first, connections):
+def test_a_gateway_never_outranks_what_does_the_job(index, query, leaders, connections):
     result = index.search(query, connections=connections)
-    assert result.names[0] == first
+    assert result.names[0] in leaders
     assert AIMLAPI not in result.ids
 
 
