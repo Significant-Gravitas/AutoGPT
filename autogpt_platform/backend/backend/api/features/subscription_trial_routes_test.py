@@ -180,6 +180,40 @@ async def test_status_exposes_safe_rejection_reason(trial):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("consumed", [False, True])
+async def test_a_prepaid_card_refused_before_the_start_leaves_the_trial_on_offer(
+    trial, consumed
+):
+    """Swapped in during the trial instead, it ends a trial that was used."""
+    trial = trial.model_copy(
+        update={
+            "status": "canceled",
+            "rejection_reason": "prepaid_card",
+            "consumed_at": datetime.now(UTC) if consumed else None,
+        }
+    )
+    with (
+        patch.object(routes, "get_subscription_trial", AsyncMock(return_value=trial)),
+        patch.object(routes, "get_trial_offer", AsyncMock(return_value=trial.offer)),
+        patch.object(
+            routes, "has_received_onboarding_credit", AsyncMock(return_value=False)
+        ),
+        patch.object(
+            routes,
+            "get_user_by_id",
+            AsyncMock(
+                return_value=MagicMock(subscription_tier=SubscriptionTier.NO_TIER)
+            ),
+        ),
+    ):
+        status = await routes.get_trial_status(trial.user_id)
+    assert status.eligible is not consumed
+    # The page still says why the last card was refused.
+    assert status.rejection_reason == "prepaid_card"
+    assert status.offer is not None and status.offer.token == trial.offer.token
+
+
+@pytest.mark.asyncio
 async def test_past_due_status_carries_the_open_invoice(trial):
     trial = trial.model_copy(update={"status": "past_due", "subscription_id": "sub_1"})
     due = TrialPaymentDue(
