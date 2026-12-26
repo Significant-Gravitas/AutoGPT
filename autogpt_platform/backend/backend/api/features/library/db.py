@@ -945,11 +945,8 @@ async def get_library_agent_refs_by_graph_ids(
             library_model.LibraryAgentRef(
                 id=agent.id,
                 graph_id=agent.agentGraphId,
-                # Match LibraryAgent.from_db: only a missing snapshot uses the graph.
-                name=(
-                    agent.name
-                    if agent.name is not None
-                    else (agent.AgentGraph and agent.AgentGraph.name) or ""
+                name=library_model.library_display_name(
+                    agent.name, agent.AgentGraph.name if agent.AgentGraph else None
                 ),
                 image_url=agent.imageUrl,
                 is_deleted=agent.isDeleted,
