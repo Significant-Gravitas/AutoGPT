@@ -31,6 +31,7 @@ from backend.copilot.model_router import ResolvedModel
 from backend.copilot.permissions import CopilotPermissions, all_known_tool_names
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
 from backend.copilot.tools.local_pc_shim import ComputerUseDriver, LocalPCShim
+from backend.copilot.transcript_builder import TranscriptBuilder
 from backend.copilot.turn_tracing import TurnTrace
 from backend.data.sharing.workspace_refs import extract_workspace_file_ids
 
@@ -2798,6 +2799,7 @@ class TestStreamEndedWithoutResultMessage:
 
         ctx = self._ctx()
         state = self._state()
+        transcript = state.transcript_builder = TranscriptBuilder()
 
         async def hang_up_in_a_tool(_client, wake=None, tool_display_wake=None):
             yield SystemMessage(subtype="init", data={})
@@ -2831,6 +2833,16 @@ class TestStreamEndedWithoutResultMessage:
         ]
         assert sent == [INTERRUPTED_TOOL_OUTPUT]
         assert saved == [("t1", INTERRUPTED_TOOL_OUTPUT)]
+        # And in the transcript, which the next turn's model goes on from.
+        entries = [json.loads(line) for line in transcript.to_jsonl().splitlines()]
+        results = [
+            (block["tool_use_id"], json.loads(block["content"]))
+            for entry in entries
+            if isinstance(entry["message"]["content"], list)
+            for block in entry["message"]["content"]
+            if block["type"] == "tool_result"
+        ]
+        assert results == [("t1", INTERRUPTED_TOOL_OUTPUT)]
 
     @pytest.mark.asyncio
     async def test_a_hangup_ends_the_turn_failed(self):
