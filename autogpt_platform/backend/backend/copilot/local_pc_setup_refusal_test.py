@@ -143,6 +143,10 @@ async def _turn_on(
         stack.enter_context(
             patch.object(service.config, "local_pc_executor_oauth_client_id", _CLIENT)
         )
+        # The chat's folders are read again from the database.
+        stack.enter_context(
+            patch.object(service, "_refresh_local_folders", AsyncMock())
+        )
         stack.enter_context(
             patch.object(service, "get_shim_manager", return_value=no_data_channel)
         )
