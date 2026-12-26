@@ -15,7 +15,6 @@ import tempfile
 from dataclasses import dataclass
 from typing import Optional
 
-
 # =============================================================================
 # MAIN ENTRY POINT
 # =============================================================================
@@ -52,7 +51,7 @@ def main():
     print(f"Checking PR #{args.pr_number} in {owner}/{repo}")
 
     # Get current PR info
-    current_pr = fetch_pr_details(args.pr_number)
+    current_pr = fetch_pr_details(owner, repo, args.pr_number)
     base_branch = args.base or current_pr.base_ref
 
     print(f"PR #{current_pr.number}: {current_pr.title}")
@@ -95,7 +94,7 @@ def main():
 # =============================================================================
 
 
-def fetch_pr_details(pr_number: int) -> "PullRequest":
+def fetch_pr_details(owner: str, repo: str, pr_number: int) -> "PullRequest":
     """Fetch details for a specific PR including its diff."""
     result = run_gh(
         [
@@ -107,6 +106,9 @@ def fetch_pr_details(pr_number: int) -> "PullRequest":
         ]
     )
     data = json.loads(result.stdout)
+    files = [f["path"] for f in data["files"]]
+    if len(files) >= FILES_PER_PAGE:
+        files = get_pr_files(owner, repo, pr_number)
 
     pr = PullRequest(
         number=data["number"],
@@ -115,7 +117,7 @@ def fetch_pr_details(pr_number: int) -> "PullRequest":
         url=data["url"],
         head_ref=data["headRefName"],
         base_ref=data["baseRefName"],
-        files=[f["path"] for f in data["files"]],
+        files=files,
         changed_ranges={},
     )
 
@@ -155,20 +157,17 @@ def find_overlapping_prs(
     prs_needing_merge_test = []
 
     for pr_data, shared_files in candidates:
-        overlap, pr_changes = analyze_pr_overlap(
-            owner,
-            repo,
-            base_branch,
-            current_pr,
-            pr_data,
-            shared_files,
-            skip_merge_test=True,  # Always skip in first pass
-        )
+        overlap, pr_changes = analyze_pr_overlap(current_pr, pr_data, shared_files)
         if overlap:
             overlaps.append(overlap)
             all_changes[pr_data["number"]] = pr_changes
-            # Track PRs that need merge testing
-            if overlap.line_overlaps and not skip_merge_test:
+            # Track PRs that need merge testing. If the changed lines of a shared file
+            # aren't known, only that can tell.
+            lines_known = all(
+                path in current_pr.changed_ranges and path in pr_changes
+                for path in overlap.overlapping_files
+            )
+            if (overlap.line_overlaps or not lines_known) and not skip_merge_test:
                 prs_needing_merge_test.append(overlap)
 
     # Second pass: batch merge testing with shared clone
@@ -188,6 +187,9 @@ def run_batch_merge_tests(
     overlaps: list["Overlap"],
 ):
     """Run merge tests for multiple PRs using a shared clone."""
+    for overlap in overlaps:
+        overlap.not_tested = "the test merge didn't work"
+
     with tempfile.TemporaryDirectory() as tmpdir:
         # Clone once
         if not clone_repo(owner, repo, base_branch, tmpdir):
@@ -212,6 +214,20 @@ def run_batch_merge_tests(
             )
             return
 
+        base = f"origin/{base_branch}"
+        try:
+            # A conflict with the base branch affects every merge with the current PR
+            reset_to(tmpdir, base)
+            if conflict := try_merge_pr(tmpdir, current_pr.number):
+                for overlap in overlaps:
+                    set_merge_conflict(overlap, conflict, "pr_a_conflicts_base")
+                    overlap.not_tested = f"this PR conflicts with `{base_branch}`"
+                return
+            with_current_pr = commit_merge(tmpdir, current_pr.number)
+        except MergeTestFailed as error:
+            print(f"Warning: No merge conflict tested. {error}", file=sys.stderr)
+            return
+
         for overlap in overlaps:
             other_pr = (
                 overlap.pr_b
@@ -219,16 +235,6 @@ def run_batch_merge_tests(
                 else overlap.pr_a
             )
             print(f"Testing merge conflict with PR #{other_pr.number}...", flush=True)
-
-            # Clean up any in-progress merge from previous iteration
-            run_git(["merge", "--abort"], cwd=tmpdir, check=False)
-
-            # Reset to base branch
-            run_git(["checkout", base_branch], cwd=tmpdir, check=False)
-            run_git(
-                ["reset", "--hard", f"origin/{base_branch}"], cwd=tmpdir, check=False
-            )
-            run_git(["clean", "-fdx"], cwd=tmpdir, check=False)
 
             # Fetch the other PR branch
             result = run_git(
@@ -245,58 +251,68 @@ def run_batch_merge_tests(
                     f"Warning: Could not fetch PR #{other_pr.number}: {result.stderr.strip()}",
                     file=sys.stderr,
                 )
+                overlap.not_tested = "its branch couldn't be fetched"
                 continue
 
-            # Try merging current PR first
-            result = run_git(
-                ["merge", "--no-commit", "--no-ff", f"pr-{current_pr.number}"],
-                cwd=tmpdir,
-                check=False,
-            )
-            if result.returncode != 0:
-                # Current PR conflicts with base
-                conflict_files, conflict_details = extract_conflict_info(
-                    tmpdir, result.stderr
-                )
-                overlap.has_merge_conflict = True
-                overlap.conflict_files = conflict_files
-                overlap.conflict_details = conflict_details
-                overlap.conflict_type = "pr_a_conflicts_base"
-                run_git(["merge", "--abort"], cwd=tmpdir, check=False)
-                continue
+            try:
+                # If the other PR conflicts by itself, the current one is not the cause
+                reset_to(tmpdir, base)
+                if try_merge_pr(tmpdir, other_pr.number):
+                    overlap.not_tested = f"it conflicts with `{base_branch}` by itself"
+                    print(f"PR #{other_pr.number} not tested: {overlap.not_tested}")
+                    continue
 
-            # Commit and try merging other PR
-            run_git(
-                ["commit", "-m", f"Merge PR #{current_pr.number}"],
-                cwd=tmpdir,
-                check=False,
-            )
-
-            result = run_git(
-                ["merge", "--no-commit", "--no-ff", f"pr-{other_pr.number}"],
-                cwd=tmpdir,
-                check=False,
-            )
-            if result.returncode != 0:
-                # Conflict between PRs
-                conflict_files, conflict_details = extract_conflict_info(
-                    tmpdir, result.stderr
+                reset_to(tmpdir, with_current_pr)
+                if conflict := try_merge_pr(tmpdir, other_pr.number):
+                    set_merge_conflict(overlap, conflict, "conflict")
+                overlap.not_tested = ""
+            except MergeTestFailed as error:
+                print(
+                    f"Warning: Merge with PR #{other_pr.number} not tested. {error}",
+                    file=sys.stderr,
                 )
-                overlap.has_merge_conflict = True
-                overlap.conflict_files = conflict_files
-                overlap.conflict_details = conflict_details
-                overlap.conflict_type = "conflict"
-                run_git(["merge", "--abort"], cwd=tmpdir, check=False)
+
+
+class MergeTestFailed(Exception):
+    """A test merge failed for another reason than a conflict."""
+
+
+def reset_to(tmpdir: str, ref: str):
+    """Start from this commit, whatever state the last merge left."""
+    run_git(["merge", "--abort"], cwd=tmpdir, check=False)
+    run_git(["clean", "-fdx"], cwd=tmpdir, check=False)
+    result = run_git(["reset", "--hard", ref], cwd=tmpdir, check=False)
+    if result.returncode != 0:
+        raise MergeTestFailed(f"Could not check out {ref}: {result.stderr.strip()}")
+
+
+def commit_merge(tmpdir: str, pr_number: int) -> str:
+    """Commit the merge in progress. Returns the ID of the commit."""
+    message = f"Merge PR #{pr_number}"
+    for command in (["commit", "--allow-empty", "-m", message], ["rev-parse", "HEAD"]):
+        result = run_git(command, cwd=tmpdir, check=False)
+        if result.returncode != 0:
+            raise MergeTestFailed(
+                f"Could not commit the merge of PR #{pr_number}: {result.stderr.strip()}"
+            )
+    return result.stdout.strip()
+
+
+def set_merge_conflict(
+    overlap: "Overlap",
+    conflict: tuple[list[str], list["ConflictInfo"]],
+    conflict_type: str,
+):
+    """Record a merge conflict on an overlap."""
+    overlap.has_merge_conflict = True
+    overlap.conflict_files, overlap.conflict_details = conflict
+    overlap.conflict_type = conflict_type
 
 
 def analyze_pr_overlap(
-    owner: str,
-    repo: str,
-    base_branch: str,
     current_pr: "PullRequest",
     other_pr_data: dict,
     shared_files: list[str],
-    skip_merge_test: bool,
 ) -> tuple[Optional["Overlap"], dict[str, "ChangedFile"]]:
     """Analyze overlap between current PR and another PR."""
     # Filter out ignored files
@@ -331,17 +347,6 @@ def analyze_pr_overlap(
         overlapping_files=non_ignored_shared,
         line_overlaps=line_overlaps,
     )
-
-    # Test for actual merge conflicts if we have line overlaps
-    if line_overlaps and not skip_merge_test:
-        print(f"Testing merge conflict with PR #{other_pr.number}...", flush=True)
-        has_conflict, conflict_files, conflict_details, error_type = (
-            test_merge_conflict(owner, repo, base_branch, current_pr, other_pr)
-        )
-        overlap.has_merge_conflict = has_conflict
-        overlap.conflict_files = conflict_files
-        overlap.conflict_details = conflict_details
-        overlap.conflict_type = error_type
 
     return overlap, other_pr.changed_ranges
 
@@ -425,6 +430,7 @@ def format_comment(
     conflicts = [(o, r) for o, r in classified if r == "conflict"]
     medium_risk = [(o, r) for o, r in classified if r == "medium"]
     low_risk = [(o, r) for o, r in classified if r == "low"]
+    not_tested = [(o, r) for o, r in classified if r == "not_tested"]
 
     # Format each section
     format_conflicts_section(conflicts, current_pr, lines)
@@ -432,14 +438,15 @@ def format_comment(
         medium_risk, current_pr, changes_current, all_changes, lines
     )
     format_low_risk_section(low_risk, current_pr, lines)
+    format_not_tested_section(not_tested, current_pr, lines)
 
     # Summary
     total = len(overlaps)
     lines.append(
-        f"\n**Summary:** {len(conflicts)} conflict(s), {len(medium_risk)} medium risk, {len(low_risk)} low risk (out of {total} PRs with file overlap)"
+        f"\n**Summary:** {len(conflicts)} conflict(s), {len(medium_risk)} medium risk, {len(low_risk)} low risk, {len(not_tested)} not tested (out of {total} PRs with file overlap)"
     )
     lines.append(
-        "\n---\n*Auto-generated on push. Ignores: `openapi.json`, lock files.*"
+        "\n---\n*Auto-generated on push. Ignores: `openapi.json`, lock files, and all but the first 100 files of other PRs.*"
     )
 
     return "\n".join(lines)
@@ -453,7 +460,7 @@ def format_base_conflicts(overlaps: list["Overlap"], lines: list[str]):
         lines.append("Conflicts will need to be resolved before merging:\n")
         first = base_conflicts[0]
         for f in first.conflict_files[:10]:
-            lines.append(f"- `{f}`")
+            lines.append(f"- {as_code(f)}")
         if len(first.conflict_files) > 10:
             lines.append(f"- ... and {len(first.conflict_files) - 10} more files")
         lines.append("\n")
@@ -506,7 +513,7 @@ def format_medium_risk_section(
             file_a = changes_current.get(file_path)
             file_b = other_changes.get(file_path)
             if (file_a and file_a.is_rename) or (file_b and file_b.is_rename):
-                lines.append(f"  - ⚠️ `{file_path}` is being renamed/moved")
+                lines.append(f"  - ⚠️ {as_code(file_path)} is being renamed/moved")
                 break
 
         if o.line_overlaps:
@@ -514,11 +521,13 @@ def format_medium_risk_section(
                 range_strs = [
                     f"L{r[0]}-{r[1]}" if r[0] != r[1] else f"L{r[0]}" for r in ranges
                 ]
-                lines.append(f"  - `{file_path}`: {', '.join(range_strs)}")
+                lines.append(f"  - {as_code(file_path)}: {', '.join(range_strs)}")
         else:
             non_ignored = [f for f in o.overlapping_files if not should_ignore_file(f)]
             if non_ignored:
-                lines.append(f"  - Shared files: `{'`, `'.join(non_ignored[:5])}`")
+                lines.append(
+                    f"  - Shared files: {', '.join(map(as_code, non_ignored[:5]))}"
+                )
         lines.append("")
 
 
@@ -543,12 +552,31 @@ def format_low_risk_section(low_risk: list[tuple], current_pr: int, lines: list[
                         f"L{r[0]}-{r[1]}" if r[0] != r[1] else f"L{r[0]}"
                         for r in ranges
                     ]
-                    lines.append(f"  - `{file_path}`: {', '.join(range_strs)}")
+                    lines.append(f"  - {as_code(file_path)}: {', '.join(range_strs)}")
             else:
-                lines.append(f"  - Shared files: `{'`, `'.join(non_ignored[:5])}`")
+                lines.append(
+                    f"  - Shared files: {', '.join(map(as_code, non_ignored[:5]))}"
+                )
             lines.append("")  # Add blank line between entries
 
     lines.append("</details>\n")
+
+
+def format_not_tested_section(
+    not_tested: list[tuple], current_pr: int, lines: list[str]
+):
+    """Format the section on PRs that weren't merged with this one."""
+    if not not_tested:
+        return
+
+    lines.append("### ⚪ Not Tested\n")
+    lines.append(
+        "<details><summary>These PRs touch the same files, but couldn't be merged with this PR to test for conflicts (click to expand)</summary>\n"
+    )
+    for o, _ in not_tested:
+        format_pr_entry(o.pr_b if o.pr_a.number == current_pr else o.pr_a, lines)
+        lines[-1] += f": {o.not_tested}"
+    lines.append("\n</details>\n")
 
 
 def format_pr_entry(pr: "PullRequest", lines: list[str]):
@@ -565,20 +593,20 @@ def format_conflict_details(overlap: "Overlap", lines: list[str]):
         all_paths = [d.path for d in overlap.conflict_details]
         common_prefix = find_common_prefix(all_paths)
         if common_prefix:
-            lines.append(f"  - 📁 `{common_prefix}`")
+            lines.append(f"  - 📁 {as_code(common_prefix)}")
         for detail in overlap.conflict_details:
             display_path = (
                 detail.path[len(common_prefix) :] if common_prefix else detail.path
             )
             size_str = format_conflict_size(detail)
-            lines.append(f"    - `{display_path}`{size_str}")
+            lines.append(f"    - {as_code(display_path)}{size_str}")
     elif overlap.conflict_files:
         common_prefix = find_common_prefix(overlap.conflict_files)
         if common_prefix:
-            lines.append(f"  - 📁 `{common_prefix}`")
+            lines.append(f"  - 📁 {as_code(common_prefix)}")
         for f in overlap.conflict_files:
             display_path = f[len(common_prefix) :] if common_prefix else f
-            lines.append(f"    - `{display_path}`")
+            lines.append(f"    - {as_code(display_path)}")
 
 
 def format_conflict_size(detail: "ConflictInfo") -> str:
@@ -604,12 +632,12 @@ def format_line_overlaps(line_overlaps: dict[str, list[tuple]], lines: list[str]
     all_paths = list(line_overlaps.keys())
     common_prefix = find_common_prefix(all_paths) if len(all_paths) > 1 else ""
     if common_prefix:
-        lines.append(f"  - 📁 `{common_prefix}`")
+        lines.append(f"  - 📁 {as_code(common_prefix)}")
     for file_path, ranges in line_overlaps.items():
         display_path = file_path[len(common_prefix) :] if common_prefix else file_path
         range_strs = [f"L{r[0]}-{r[1]}" if r[0] != r[1] else f"L{r[0]}" for r in ranges]
         indent = "    " if common_prefix else "  "
-        lines.append(f"{indent}- `{display_path}`: {', '.join(range_strs)}")
+        lines.append(f"{indent}- {as_code(display_path)}: {', '.join(range_strs)}")
 
 
 # =============================================================================
@@ -630,7 +658,7 @@ def classify_all_overlaps(
 
     def sort_key(item):
         o, risk = item
-        risk_order = {"conflict": 0, "medium": 1, "low": 2}
+        risk_order = {"conflict": 0, "medium": 1, "low": 2, "not_tested": 3}
         # For conflicts, also sort by total conflict lines (descending)
         conflict_lines = (
             sum(d.conflict_lines for d in o.conflict_details)
@@ -650,6 +678,9 @@ def classify_overlap_risk(
     changes_b: dict[str, "ChangedFile"],
 ) -> str:
     """Classify the risk level of an overlap."""
+    if overlap.not_tested:
+        return "not_tested"
+
     if overlap.has_merge_conflict:
         return "conflict"
 
@@ -757,40 +788,22 @@ def merge_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
 # =============================================================================
 
 
-def test_merge_conflict(
-    owner: str, repo: str, base_branch: str, pr_a: "PullRequest", pr_b: "PullRequest"
-) -> tuple[bool, list[str], list["ConflictInfo"], str]:
-    """Test if merging both PRs would cause a conflict."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        # Clone repo
-        if not clone_repo(owner, repo, base_branch, tmpdir):
-            return False, [], [], None
-
-        configure_git(tmpdir)
-        if not fetch_pr_branches(tmpdir, pr_a.number, pr_b.number):
-            # Fetch failed for one or both PRs - can't test merge
-            return False, [], [], None
-
-        # Try merging PR A first
-        conflict_result = try_merge_pr(tmpdir, pr_a.number)
-        if conflict_result:
-            return True, conflict_result[0], conflict_result[1], "pr_a_conflicts_base"
-
-        # Commit and try merging PR B
-        run_git(["commit", "-m", f"Merge PR #{pr_a.number}"], cwd=tmpdir, check=False)
-
-        conflict_result = try_merge_pr(tmpdir, pr_b.number)
-        if conflict_result:
-            return True, conflict_result[0], conflict_result[1], "conflict"
-
-        return False, [], [], None
-
-
 def clone_repo(owner: str, repo: str, branch: str, tmpdir: str) -> bool:
-    """Clone the repository."""
+    """Clone the repository, with the contents of old files left out."""
     clone_url = f"https://github.com/{owner}/{repo}.git"
+    # Merging needs the commit that the branches have in common. A PR can be hundreds
+    # of commits behind, so get the full history.
     result = run_git(
-        ["clone", "--depth=50", "--branch", branch, clone_url, tmpdir], check=False
+        [
+            "clone",
+            "--filter=blob:none",
+            "--single-branch",
+            "--branch",
+            branch,
+            clone_url,
+            tmpdir,
+        ],
+        check=False,
     )
     if result.returncode != 0:
         print(f"Failed to clone: {result.stderr}", file=sys.stderr)
@@ -808,28 +821,13 @@ def configure_git(tmpdir: str):
     run_git(["config", "user.name", "github-actions[bot]"], cwd=tmpdir, check=False)
 
 
-def fetch_pr_branches(tmpdir: str, pr_a: int, pr_b: int) -> bool:
-    """Fetch both PR branches. Returns False if any fetch fails."""
-    success = True
-    for pr_num in (pr_a, pr_b):
-        result = run_git(
-            ["fetch", "origin", f"pull/{pr_num}/head:pr-{pr_num}"],
-            cwd=tmpdir,
-            check=False,
-        )
-        if result.returncode != 0:
-            print(
-                f"Warning: Could not fetch PR #{pr_num}: {result.stderr.strip()}",
-                file=sys.stderr,
-            )
-            success = False
-    return success
-
-
 def try_merge_pr(
     tmpdir: str, pr_number: int
 ) -> Optional[tuple[list[str], list["ConflictInfo"]]]:
-    """Try to merge a PR. Returns conflict info if conflicts, None if success."""
+    """Try to merge a PR. Returns conflict info if conflicts, None if success.
+
+    Raises MergeTestFailed if it fails for another reason.
+    """
     result = run_git(
         ["merge", "--no-commit", "--no-ff", f"pr-{pr_number}"], cwd=tmpdir, check=False
     )
@@ -837,9 +835,12 @@ def try_merge_pr(
     if result.returncode == 0:
         return None
 
-    # Conflict detected
     conflict_files, conflict_details = extract_conflict_info(tmpdir, result.stderr)
     run_git(["merge", "--abort"], cwd=tmpdir, check=False)
+    if not conflict_files:
+        raise MergeTestFailed(
+            f"Could not merge PR #{pr_number}: {result.stderr.strip()}"
+        )
 
     return conflict_files, conflict_details
 
@@ -1073,9 +1074,22 @@ def query_open_prs(owner: str, repo: str, base_branch: str) -> list[dict]:
     return prs
 
 
+def get_pr_files(owner: str, repo: str, pr_number: int) -> list[str]:
+    """Get the paths of all files in a PR, for a PR with more than a page of them."""
+    path = f"repos/{owner}/{repo}/pulls/{pr_number}/files?per_page={FILES_PER_PAGE}"
+    result = run_gh(["api", "--paginate", path, "--jq", ".[].filename"])
+    return result.stdout.splitlines()
+
+
 def get_pr_diff(pr_number: int) -> str:
-    """Get the diff for a PR."""
-    result = run_gh(["pr", "diff", str(pr_number)])
+    """Get the diff for a PR. Empty if GitHub won't send it, because it is too large."""
+    result = run_gh(["pr", "diff", str(pr_number)], check=False)
+    if result.returncode != 0:
+        print(
+            f"Warning: Could not get the diff of PR #{pr_number}: {result.stderr.strip()}",
+            file=sys.stderr,
+        )
+        return ""
     return result.stdout
 
 
@@ -1261,6 +1275,11 @@ def find_common_prefix(paths: list[str]) -> str:
     return "/".join(common) + "/" if common else ""
 
 
+def as_code(path: str) -> str:
+    """Put a path in backticks. One in the path itself would end them early."""
+    return f"`{path.replace('`', '')}`"
+
+
 def format_relative_time(iso_timestamp: str) -> str:
     """Format an ISO timestamp as relative time."""
     if not iso_timestamp:
@@ -1337,6 +1356,7 @@ class Overlap:
     overlapping_files: list[str]
     line_overlaps: dict[str, list[tuple[int, int]]]
     has_merge_conflict: bool = False
+    not_tested: str = ""  # why the PRs weren't merged with each other
     conflict_files: list[str] = None
     conflict_details: list[ConflictInfo] = None
     conflict_type: str = None
@@ -1351,6 +1371,9 @@ class Overlap:
 # =============================================================================
 # CONSTANTS
 # =============================================================================
+
+# The most files that GitHub lists with a PR, or in one page
+FILES_PER_PAGE = 100
 
 IGNORE_FILES = {
     "autogpt_platform/frontend/src/app/api/openapi.json",

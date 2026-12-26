@@ -9,6 +9,7 @@ from backend.copilot.gate.arms.facts import (
     EFFECT_TEXT,
     block_fact,
     provenance,
+    unclear_fact,
     unreadable_fact,
 )
 
@@ -97,3 +98,11 @@ def test_an_unreadable_file_is_named():
     assert unreadable_fact("/home/user/run.sh").startswith(
         "/home/user/run.sh could not"
     )
+
+
+def test_a_run_whose_file_is_unknown_is_not_called_unreadable():
+    """The judge is told what it is not shown, and that nobody tried to read it."""
+    fact = unclear_fact("$T/zipalign app.apk")
+
+    assert "`$T/zipalign app.apk` runs could not be told" in fact
+    assert "not shown" in fact and "could not be read" not in fact

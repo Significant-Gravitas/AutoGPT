@@ -20,5 +20,5 @@ export function useExpertWorkflowAgents(workflows: ExpertWorkflowRef[]) {
   for (const result of results) {
     for (const agent of result.data ?? []) agentsByID.set(agent.id, agent);
   }
-  return agentsByID;
+  return { agentsByID, isLoaded: results.every((result) => result.isSuccess) };
 }

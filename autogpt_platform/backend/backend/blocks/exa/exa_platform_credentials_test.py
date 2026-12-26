@@ -41,7 +41,7 @@ STATELESS_BLOCKS = {
 }
 # Blocks that refuse the platform's key but never call Exa themselves.
 NO_VENDOR_CALL = {"ExaWebsetWebhookBlock"}
-VENDOR_CLIENTS = ("AsyncExa", "Exa", "Requests")
+VENDOR_CLIENTS = ("sdk_client", "AsyncExa", "Exa", "Requests")
 # Blocks with no credentials input at all, so no key to refuse.
 NO_CREDENTIALS = {"ExaSearchMonitorTriggerBlock"}
 # Inputs some blocks need before they call Exa, for the own-key test.

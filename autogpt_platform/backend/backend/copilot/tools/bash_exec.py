@@ -26,6 +26,7 @@ import contextlib
 import logging
 import shlex
 from contextlib import AsyncExitStack
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from e2b import AsyncSandbox, CommandExitException
@@ -34,6 +35,7 @@ from pydantic import BaseModel
 
 from backend.copilot.constants import HUNG_TOOL_CAP_SECONDS
 from backend.copilot.context import (
+    E2B_PATH,
     E2B_WORKDIR,
     get_bash_command_as_written,
     get_current_permissions,
@@ -44,8 +46,9 @@ from backend.copilot.context import (
     sdk_tool_result_redirect_hint,
 )
 from backend.copilot.credential_selection import selected_credentials
-from backend.copilot.gate.executed_files import run_targets
+from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.policy import Effect
+from backend.copilot.gate.run_files import all_that_fit, read_run_files
 from backend.copilot.gate.shell_write import workspace_write_target
 from backend.copilot.gate.subject import Subject
 from backend.copilot.integration_creds import (
@@ -66,12 +69,7 @@ from backend.integrations.credential_lease import (
     run_with_credential_lease_guard,
 )
 from backend.util.e2b_network import box_pinned, reattach_command
-from backend.util.sandbox_login import (
-    changed_login_files,
-    judged_text,
-    read_capped,
-    run_internal,
-)
+from backend.util.sandbox_login import changed_login_files, read_capped, run_internal
 
 from .base import BaseTool
 from .connect_integration import requested_scopes
@@ -215,9 +213,9 @@ class BashExecTool(BaseTool):
             return None
         return Subject(key="write_workspace_file", name=target, effect=Effect.WORKSPACE)
 
-    async def gate_context(self, args: dict[str, Any]) -> dict[str, str | None] | None:
-        """What the scripts this command runs contain, and the login files changed
-        since the sandbox was made; None where one could not be read or told."""
+    async def gate_context(self, args: dict[str, Any]) -> RunFiles | None:
+        """The scripts this command runs, and the login files changed since the
+        sandbox was made."""
         command = args.get("command")
         sandbox = get_current_sandbox()
         # The probes below run commands on the box; on a Local PC that box is
@@ -228,19 +226,15 @@ class BashExecTool(BaseTool):
             or is_local_pc_executor(sandbox)
         ):
             return None
-        targets = run_targets(command)
-        reads = await asyncio.gather(
-            *(read_capped(sandbox, path) for path in targets.paths),
-            return_exceptions=True,
-        )
-        scripts: dict[str, str | None] = {run: None for run in targets.unclear}
-        for path, raw in zip(targets.paths, reads):
-            if isinstance(raw, BaseException):
-                scripts[path] = None
-            elif raw is not None:  # Absent: made by this command, or it fails.
-                scripts[path] = judged_text(raw)
-        # `bash -l` runs these before the command itself.
-        return {**await changed_login_files(sandbox), **scripts}
+        async with asyncio.TaskGroup() as group:
+            # `bash -l` runs these before the command itself.
+            login_files = group.create_task(changed_login_files(sandbox))
+            reading = group.create_task(
+                read_run_files(command, partial(read_capped, sandbox))
+            )
+        files = reading.result()
+        texts = login_files.result() | files.texts
+        return all_that_fit(command, files.model_copy(update={"texts": texts}))
 
     @property
     def is_available(self) -> bool:
@@ -321,11 +315,7 @@ class BashExecTool(BaseTool):
                 session_id,
                 user_id,
                 required_scopes=requested_scopes(session),
-                owner=(
-                    SandboxOwner.for_session(session.session_id, session.expert_id)
-                    if session
-                    else None
-                ),
+                owner=(SandboxOwner.for_chat(session) if session else None),
             )
 
         # Bubblewrap fallback: local isolated execution.
@@ -426,9 +416,7 @@ class BashExecTool(BaseTool):
         # The turn stops following a tool after the hung-tool cap and pauses
         # the box, so a longer timeout only keeps an unwatched box billing.
         timeout = min(max(timeout, 1), HUNG_TOOL_CAP_SECONDS - _HUNG_CAP_MARGIN_SECONDS)
-        envs: dict[str, str] = {
-            "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        }
+        envs: dict[str, str] = {"PATH": E2B_PATH}
         credential_leases: list[CredentialLease] = []
         async with AsyncExitStack() as stack:
             # Injected token values, redacted from the output (see
