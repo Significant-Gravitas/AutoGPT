@@ -3,6 +3,7 @@ import {
   fallbackProviderFor,
   getTemplateCredentials,
   getTemplateFields,
+  keepInputEdits,
 } from "./helpers";
 import { getStepCredentialChoice } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/node-credentials";
 import type { CredentialsProvidersContextType } from "@/providers/agent-credentials/credentials-provider";
@@ -137,4 +138,47 @@ test("an optional stored key must be saved as removed before starting without it
   expect(after.needsCredentialSave).toBe(false);
   expect(after.clearedFields.has("llm")).toBe(true);
   expect(after.canStart).toBe(true);
+});
+
+test("a retyped stored number is not an edit, so a reload keeps the refreshed value", () => {
+  const schema = {
+    properties: {
+      count: { type: "number" },
+      code: { type: "string" },
+    },
+  } as unknown as Parameters<typeof keepInputEdits>[3];
+  expect(
+    keepInputEdits(
+      { count: 5, code: "05" },
+      { count: "5", code: "05" },
+      { count: 7, code: "06" },
+      schema,
+    ),
+  ).toEqual({ count: 7, code: "06" });
+});
+
+test("a changed number and a reformatted text value both stay edits", () => {
+  const schema = {
+    properties: {
+      count: { type: "number" },
+      code: { type: "string" },
+    },
+  } as unknown as Parameters<typeof keepInputEdits>[3];
+  expect(
+    keepInputEdits(
+      { count: 5, code: "05" },
+      { count: "6", code: "5" },
+      { count: 7, code: "06" },
+      schema,
+    ),
+  ).toEqual({ count: "6", code: "5" });
+});
+
+test("an emptied stored number stays an edit", () => {
+  const schema = {
+    properties: { count: { type: "number" } },
+  } as unknown as Parameters<typeof keepInputEdits>[3];
+  expect(
+    keepInputEdits({ count: 5 }, { count: "" }, { count: 7 }, schema),
+  ).toEqual({ count: "" });
 });

@@ -317,13 +317,16 @@ export function useSelectedTemplateView({
     if (description === (baseline.description || "")) {
       setDescription(query.data.description || "");
     }
-    setInputs(keepInputEdits(before.inputs, inputs, latest.inputs));
+    setInputs(
+      keepInputEdits(before.inputs, inputs, latest.inputs, inputSchema),
+    );
     setTriggerConfig(
       before.maskKey === latest.maskKey
         ? keepInputEdits(
             before.triggerConfig,
             triggerConfig,
             latest.triggerConfig,
+            triggerConfigSchema,
           )
         : latest.triggerConfig,
     );

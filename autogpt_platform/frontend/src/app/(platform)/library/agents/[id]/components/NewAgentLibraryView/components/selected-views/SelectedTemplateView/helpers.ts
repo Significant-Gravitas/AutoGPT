@@ -6,25 +6,61 @@ import {
   getBoundStepChoice,
   toCredentialsInput,
 } from "@/components/contextual/CredentialsInput/components/CredentialsGroupedView/node-credentials";
-import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
+import {
+  type BlockIOSubSchema,
+  type CredentialsMetaInput,
+  DataType,
+  resolveDataType,
+} from "@/lib/autogpt-server-api/types";
+import { parseNumberInput } from "@/lib/integer-input";
 import type { CredentialsProvidersContextType } from "@/providers/agent-credentials/credentials-provider";
 import isEqual from "lodash/isEqual";
 
+type InputSchema =
+  | { properties?: Record<string, BlockIOSubSchema> }
+  | null
+  | undefined;
+
 // A credential reload also refreshes the preset. Keep only local edits over
 // the refreshed values so the next save cannot restore untouched old inputs.
+// `schema` is the object schema the form shows these values with.
 export function keepInputEdits(
   before: Record<string, unknown>,
   draft: Record<string, unknown>,
   refreshed: Record<string, unknown>,
+  schema?: InputSchema,
 ) {
   return {
     ...refreshed,
     ...Object.fromEntries(
       Object.entries(draft).filter(
-        ([key, value]) => !isEqual(value, before[key]),
+        ([key, value]) => !isSameInput(schema, key, value, before[key]),
       ),
     ),
   };
+}
+
+// A number field keeps its text as typed while a preset stores the number,
+// so "5" retyped over a stored 5 is no edit. Only number fields are read
+// this way: "05" changed to "5" in a text field is a real edit.
+function isSameInput(
+  schema: InputSchema,
+  key: string,
+  value: unknown,
+  stored: unknown,
+) {
+  const fields = schema?.properties ?? {};
+  if (
+    Object.hasOwn(fields, key) &&
+    resolveDataType(fields[key]).type === DataType.NUMBER
+  ) {
+    return isEqual(asSentNumber(value), asSentNumber(stored));
+  }
+  return isEqual(value, stored);
+}
+
+function asSentNumber(value: unknown) {
+  return typeof value === "string" ? parseNumberInput(value) : value;
 }
 
 // An absent field may inherit a step key. A provider choice can pick its
