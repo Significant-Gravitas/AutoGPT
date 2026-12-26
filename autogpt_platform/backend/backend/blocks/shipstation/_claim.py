@@ -4,7 +4,6 @@ ShipStation has no idempotency keys, and a new label can take a while to show in
 its list, so a run claims the shipment before it checks and buys.
 """
 
-import hashlib
 import logging
 from asyncio import timeout
 
@@ -46,10 +45,9 @@ class PurchaseClaim:
             logger.warning(f"ShipStation label claim not shortened: {type(e).__name__}")
 
 
-async def claim_purchase(api_key: str, shipment_id: str) -> PurchaseClaim:
+async def claim_purchase(connection_id: str, shipment_id: str) -> PurchaseClaim:
     """Without the claim nothing is bought, since a label costs money."""
-    owner = hashlib.sha256(f"{api_key.strip()}|{shipment_id}".encode()).hexdigest()
-    key = f"shipstation:label_purchase:{owner}"
+    key = f"shipstation:label_purchase:{connection_id}:{shipment_id}"
     try:
         async with timeout(_REDIS_SECONDS):
             redis = await get_redis_async()

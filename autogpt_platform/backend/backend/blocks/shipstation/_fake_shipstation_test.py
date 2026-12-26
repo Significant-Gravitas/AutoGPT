@@ -116,7 +116,9 @@ def fake_shipstation() -> Iterator[FakeShipStation]:
 
 
 def credentials(key: str = LIVE_KEY) -> APIKeyCredentials:
-    return TEST_CREDENTIALS.model_copy(update={"api_key": SecretStr(key)})
+    return TEST_CREDENTIALS.model_copy(
+        update={"id": f"connection-{key}", "api_key": SecretStr(key)}
+    )
 
 
 async def run(block: Block, key: str = LIVE_KEY, **inputs: Any) -> dict[str, Any]:

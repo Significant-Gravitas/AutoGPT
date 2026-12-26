@@ -116,7 +116,7 @@ async def test_two_runs_at_once_buy_one_label(fake):
     assert fake.routes.count(BUY) == 1
 
 
-async def test_other_shipments_and_accounts_are_not_held_up(fake):
+async def test_other_shipments_and_connections_are_not_held_up(fake):
     await buy()
     fake.on("GET /shipments/se-10", {"shipment_id": "se-10"})
     await buy(shipment_id="se-10")

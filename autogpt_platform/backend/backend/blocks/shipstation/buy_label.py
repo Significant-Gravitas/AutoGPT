@@ -157,9 +157,7 @@ class ShipStationBuyLabelBlock(Block):
         api = ShipStationAPI(credentials)
         shipment_id = path_id(data.shipment_id, "shipment")
         carrier_id = path_id(data.carrier_id, "carrier")
-        claim = await claim_purchase(
-            credentials.api_key.get_secret_value(), shipment_id
-        )
+        claim = await claim_purchase(credentials.id, shipment_id)
         try:
             try:
                 async with timeout(CHECK_SECONDS):
