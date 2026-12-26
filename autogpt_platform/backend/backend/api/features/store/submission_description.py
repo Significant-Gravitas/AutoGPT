@@ -23,12 +23,12 @@ def kept_description(
 
     The live version's description comes first, then the newest one that no
     review rejected. Superseded versions count, since they hold text the
-    creator wrote and never withdrew. Blank means empty once stripped. With no
-    such description, the update keeps what it sent. ``history`` runs newest
-    first.
+    creator wrote and never withdrew. Hidden versions (``isAvailable`` false)
+    are skipped: they are dependency approvals whose generated text names the
+    parent, not a description the creator wrote. Blank means empty once
+    stripped. With no such description, the update keeps what it sent.
+    ``history`` runs newest first.
     """
-    # Hidden dependencies occupy version numbers but have generated text
-    # naming the parent, not a description supplied by the creator.
     standalone = [v for v in history if v.isAvailable]
     live = [v for v in standalone if v.id == active_version_id]
     unrejected = [

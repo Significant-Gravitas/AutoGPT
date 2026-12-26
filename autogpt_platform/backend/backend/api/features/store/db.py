@@ -2585,9 +2585,17 @@ async def _approve_sub_agent(
     # Only the original match can be approved here. A submission that
     # arrives while we wait can satisfy the dependency if already approved,
     # but its standalone listing was never part of this review.
+    #
+    # Which submissions count as "arrived while waiting" depends on when they
+    # committed relative to this read, so the resulting 409 only asks the
+    # reviewer to refresh. A retry reads them as already present: an exact
+    # match is then approved like any pending match found before the review,
+    # and a different revision no longer blocks the hidden approval.
     original_match = matching_versions[0] if matching_versions else None
-    seen_versions = {v.id for v in (listing.Versions or [])} if listing else set()
+    seen_versions: set[str] = set()
     if original_match is None:
+        if listing:
+            seen_versions = {v.id for v in listing.Versions or []}
         await _lock_submission_version(tx, sub_graph.id)
         listing, matching_versions = await _sub_agent_listing(
             tx, sub_graph, main_agent_user_id
@@ -2646,29 +2654,11 @@ async def _approve_sub_agent(
                 "submissionStatus": prisma.enums.SubmissionStatus.APPROVED,
             }
         ):
-            raise ConflictError(
-                f"The submission for sub-workflow #{sub_graph.id} v{sub_graph.version} "
-                "changed during review. Retry the parent review."
-            )
+            raise ConflictError(_dependency_changed_during_review(sub_graph))
         return
 
-    # A creator can submit a different graph revision under the same listing.
-    # Do not append a hidden approval over a submission that arrived while
-    # waiting for the lock. A hidden approval created by a different
-    # parent only advances the version counter. An exact approval was
-    # already reused above.
-    if matching_versions or any(
-        v.id not in seen_versions
-        and (
-            v.isAvailable
-            or v.submissionStatus != prisma.enums.SubmissionStatus.APPROVED
-        )
-        for v in listing.Versions or []
-    ):
-        raise ConflictError(
-            f"The submission for sub-workflow #{sub_graph.id} v{sub_graph.version} "
-            "changed during review. Refresh the listing before retrying."
-        )
+    if _changed_while_waiting(listing, matching_versions, seen_versions):
+        raise ConflictError(_dependency_changed_during_review(sub_graph))
 
     next_version = max((v.version for v in listing.Versions or []), default=0) + 1
     await prisma.models.StoreListingVersion.prisma(tx).create(
@@ -2680,6 +2670,41 @@ async def _approve_sub_agent(
     )
     await prisma.models.StoreListing.prisma(tx).update(
         where={"id": listing.id}, data={"hasApprovedVersion": True}
+    )
+
+
+def _changed_while_waiting(
+    listing: prisma.models.StoreListing,
+    matching_versions: list[prisma.models.StoreListingVersion],
+    seen_versions: set[str],
+) -> bool:
+    """Whether a creator submission arrived while the parent review waited for
+    the version lock, so a hidden approval must not be appended over it.
+
+    An exact match that arrived is never approved here, as its standalone
+    listing was not part of this review. Any other new, undeleted version
+    blocks too, unless it is a hidden approval created for a different parent,
+    which only advances the version counter. A version submitted and withdrawn
+    during the wait is ignored.
+    """
+    if matching_versions:
+        return True
+    return any(
+        v.id not in seen_versions
+        and not v.isDeleted
+        and (
+            v.isAvailable
+            or v.submissionStatus != prisma.enums.SubmissionStatus.APPROVED
+        )
+        for v in listing.Versions or []
+    )
+
+
+def _dependency_changed_during_review(sub_graph: prisma.models.AgentGraph) -> str:
+    return (
+        f"The submission for sub-workflow #{sub_graph.id} v{sub_graph.version} "
+        "changed during review. Refresh the listing before retrying the parent "
+        "review."
     )
 
 

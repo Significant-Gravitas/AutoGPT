@@ -2298,7 +2298,10 @@ async def test_parent_does_not_publish_over_a_different_new_revision(
     original = None if first_listing else mocker.Mock(Versions=[])
     pending = mocker.Mock(
         id="new",
+        version=1,
         agentGraphVersion=2,
+        isAvailable=True,
+        isDeleted=False,
         submissionStatus=prisma.enums.SubmissionStatus.PENDING,
     )
     listing = mocker.Mock(id="listing", Versions=[pending])
@@ -2312,6 +2315,46 @@ async def test_parent_does_not_publish_over_a_different_new_revision(
     with pytest.raises(ConflictError, match="changed during review"):
         await db._approve_sub_agent(mocker.MagicMock(), graph, "parent", 1, "user")
     versions.assert_not_called()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "is_deleted, status",
+    [
+        (False, prisma.enums.SubmissionStatus.APPROVED),
+        (True, prisma.enums.SubmissionStatus.PENDING),
+    ],
+    ids=["other-parents-hidden-approval", "withdrawn-while-waiting"],
+)
+async def test_parent_appends_past_versions_that_do_not_block_it(
+    mocker, is_deleted, status
+):
+    graph = mocker.Mock(id="child", version=1)
+    arrived = mocker.Mock(
+        id="new",
+        version=1,
+        agentGraphVersion=2,
+        isAvailable=is_deleted,
+        isDeleted=is_deleted,
+        submissionStatus=status,
+    )
+    listing = mocker.Mock(id="listing", Versions=[arrived])
+    mocker.patch.object(db, "_lock_submission_version", new=AsyncMock())
+    mocker.patch.object(
+        db,
+        "_sub_agent_listing",
+        new=AsyncMock(side_effect=[(mocker.Mock(Versions=[]), []), (listing, [])]),
+    )
+    mocker.patch.object(db, "_create_sub_agent_version_data", return_value={})
+    versions = mocker.patch.object(prisma.models.StoreListingVersion, "prisma")
+    versions.return_value.create = AsyncMock()
+    listings = mocker.patch.object(prisma.models.StoreListing, "prisma")
+    listings.return_value.update = AsyncMock()
+
+    await db._approve_sub_agent(mocker.MagicMock(), graph, "parent", 1, "user")
+
+    versions.return_value.create.assert_awaited_once()
+    assert versions.return_value.create.await_args.kwargs["data"]["version"] == 2
 
 
 @pytest.mark.asyncio(loop_scope="session")
