@@ -636,15 +636,23 @@ def read_integrations_record(user_id: str, encrypted: str) -> UserIntegrations:
         UnreadableIntegrationsError: it can't be decrypted or validated. The error
             that says why isn't attached, as its text can quote what it was given.
     """
+    # Raised out here, where no frame holds the decrypted record: Sentry sends the
+    # variables of each.
+    record = _integrations_record(encrypted)
+    if record is None:
+        raise UnreadableIntegrationsError(
+            f"The integrations record of user {user_id} can't be read"
+        )
+    return record
+
+
+def _integrations_record(encrypted: str) -> UserIntegrations | None:
     # Never empty when it was written: a failed decryption is.
-    if data := JSONCryptor().decrypt(encrypted):
-        try:
-            return UserIntegrations.model_validate(data)
-        except ValidationError:
-            pass
-    raise UnreadableIntegrationsError(
-        f"The integrations record of user {user_id} can't be read"
-    )
+    data = JSONCryptor().decrypt(encrypted)
+    try:
+        return UserIntegrations.model_validate(data) if data else None
+    except ValidationError:
+        return None
 
 
 async def update_user_integrations(user_id: str, data: UserIntegrations):

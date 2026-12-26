@@ -1314,8 +1314,13 @@ def get_service_client(
                 try:
                     return expected_return.validate_python(result)
                 except Exception as e:
-                    failure = (
-                        ValidationFailure.of(e) if isinstance(e, ValidationError) else e
+                    # Without the traceback: its frames hold the whole answer, such
+                    # as a person's logins, and Sentry sends their variables. The
+                    # scrubber knows a secret there only by its name or its shape.
+                    failure = ValidationFailure(
+                        describe_validation_error(e)
+                        if isinstance(e, ValidationError)
+                        else type(e).__name__
                     )
                     logger.warning(
                         f"RPC return type validation failed for {type(e).__name__}: "

@@ -193,6 +193,36 @@ async def test_a_polled_sign_in_is_found_again_and_can_be_taken_once(
     assert await store.peek_state_token(*here) is None
 
 
+async def test_of_two_that_take_a_sign_in_at_once_one_gets_it(
+    person: Account, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also without the store's lock, which can run out."""
+    store = IntegrationCredentialsStore()
+    token, _ = await store.store_state_token(person.user_id, "github", ["repo"])
+    redis = await get_redis_async()
+    both_have_read = asyncio.Barrier(2)
+
+    async def read(key: str) -> Any:
+        stored = await redis.get(key)
+        await both_have_read.wait()
+        return stored
+
+    slow = MagicMock(get=read, eval=redis.eval)
+    monkeypatch.setattr(
+        credentials_store, "get_redis_async", AsyncMock(return_value=slow)
+    )
+
+    async with asyncio.timeout(5):
+        got = await asyncio.gather(
+            *(
+                store._state_kept_in_redis(person.user_id, token, "github", take=True)
+                for _ in range(2)
+            )
+        )
+
+    assert sorted(state is not None for state in got) == [False, True]
+
+
 @pytest.mark.parametrize("read_as", ["empty", "with another sign-in"])
 async def test_a_sign_in_goes_on_when_the_record_can_be_read_again(
     person: Account, read_as: str

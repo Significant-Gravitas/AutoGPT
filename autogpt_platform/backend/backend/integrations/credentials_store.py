@@ -760,10 +760,8 @@ class IntegrationCredentialsStore:
         state = _pending_state(states, token, provider)
         if state is None or not take:
             return state
-        if not await redis.delete(key):
-            return None
-        await redis.zrem(pending, key)
-        return state
+        taken = await redis.eval(_TAKE_STATE_SCRIPT, 2, pending, key)
+        return state if taken else None
 
     def _generate_code_challenge(self) -> tuple[str, str]:
         """
@@ -901,6 +899,12 @@ _KEEP_STATE_SCRIPT = (
     'redis.call("expire", KEYS[1], ARGV[4]) end '
     'redis.call("set", KEYS[2], ARGV[5], "EX", ARGV[4]) '
     "return 1"
+)
+
+
+# Take one, for one caller only, and free its place in the list, in one step.
+_TAKE_STATE_SCRIPT = (
+    'redis.call("zrem", KEYS[1], KEYS[2]) return redis.call("del", KEYS[2])'
 )
 
 
