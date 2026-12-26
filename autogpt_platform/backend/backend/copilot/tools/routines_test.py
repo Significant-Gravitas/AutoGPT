@@ -10,7 +10,7 @@ from backend.api.features.experts.routines import (
     RoutineUnansweredAsksError,
 )
 from backend.copilot.model import ChatSession
-from backend.copilot.permissions import CopilotPermissions
+from backend.copilot.permissions import CopilotPermissions, routine_disabled_tools
 from backend.copilot.tools.models import ErrorResponse
 from backend.copilot.tools.routines import (
     ListRoutinesTool,
@@ -436,7 +436,17 @@ async def test_the_confirmation_states_what_the_routine_may_reach(experts):
     )
     assert isinstance(result, RoutineResponse)
     assert "17 9 * * 1-5" in result.message
-    assert "reaches nothing outside the platform" in result.message
+    assert "can't use the owner's connected services" in result.message
+    assert "can still read the web and use the browser" in result.message
+
+
+async def test_what_a_routine_is_said_to_keep_is_not_denied_it():
+    """Denying a routine the web or the browser makes the sentence above wrong."""
+    denied = routine_disabled_tools(granted=False)
+
+    assert denied.isdisjoint(
+        {"web_search", "web_fetch", "browser_navigate", "browser_act"}
+    )
 
 
 async def test_the_confirmation_of_a_one_shot_names_its_time(experts):
