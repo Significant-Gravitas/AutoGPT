@@ -1873,6 +1873,22 @@
     }
   },
   {
+    "name": "mcp_roam",
+    "display_name": "Roam",
+    "description": "Find meetings and chat conversations in your Roam virtual office, read Magic Minutes summaries and transcripts, post messages, and create calendar events and meeting links.",
+    "mcp_server": {
+      "server_url": "https://api.ro.am/mcp",
+      "documentation_url": "https://developer.ro.am/docs/integrations/mcp",
+      "setup_instructions": "Sign in with your Roam account and approve access, or use a Personal Access Token (it starts with rmp-) from User Settings > Developer with the scopes you need. By default a Roam admin must approve each new connection, in the AInbox under AI Assistants or in Administration > Developer; until then, tool calls return an error. Otto sees the meetings, chats and calendars your account can see.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "icon_id": "roam"
+    }
+  },
+  {
     "name": "mcp_runlayer",
     "display_name": "Runlayer",
     "description": "Discover and access tools through your organization's managed MCP catalog.",

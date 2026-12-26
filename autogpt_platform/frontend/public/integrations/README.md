@@ -64,6 +64,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `quo.png` | [Quo site icon](https://cdn.quo.com/favicon/android-chrome-512x512.png), linked from [www.quo.com](https://www.quo.com); resized to 128x128 and rounded to match the other logos |
 | `recruit_crm.png` | [Recruit CRM site icon](https://recruitcrm.io/apple-icon.png?ffd3eacc5a8f058a), linked from [recruitcrm.io](https://recruitcrm.io); resized to 128x128 to match the other logos |
 | `rmfg.png`        | [RMFG app icon](https://rmfg.com/apple-icon.png)                                                                                                                                 |
+| `roam.png`        | [Roam app icon](https://ro.am/website/apple-touch-icon-1024x1024.png), linked from [ro.am](https://ro.am); rounded and resized to match the other logos                          |
 | `sam_gov.png`     | [SAM.gov hat mark](https://cdn.jsdelivr.net/npm/@gsa-sam/sam-styles@3.0.24/sam-styles/packages/images/logo-sam.svg) from GSA's `@gsa-sam/sam-styles` package; cropped from the horizontal logo, placed on a rounded white square and rendered at 256x256 |
 | `samsara.png` | [Samsara app icon](https://www.samsara.com/apple-touch-icon.png), linked from [www.samsara.com](https://www.samsara.com); resized to 128x128 to match the other logos |
 | `scalepad.png` | [ScalePad site icon](https://www.scalepad.com/apple-touch-icon.png?v=20260608), linked from [www.scalepad.com](https://www.scalepad.com); resized to 128x128 and rounded to match the other logos |
