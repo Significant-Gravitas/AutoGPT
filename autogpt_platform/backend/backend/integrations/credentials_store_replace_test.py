@@ -9,18 +9,25 @@ list or the new one, never a mix.
 
 import asyncio
 import uuid
+from collections.abc import AsyncIterator
 from typing import Literal
 
 import pytest
+import pytest_asyncio
 from cryptography.fernet import Fernet
 from prisma.actions import IntegrationCredentialActions
 from prisma.models import IntegrationCredential
 from pydantic import SecretStr
 
+from backend.data import user as user_db
 from backend.data.model import APIKeyCredentials
 from backend.data.user import get_or_create_user
 from backend.integrations.credentials_store import IntegrationCredentialsStore
+from backend.integrations.managed_credentials import get_managed_providers
+from backend.integrations.managed_providers import register_all
+from backend.integrations.providers import MANAGED_PROVIDERS
 from backend.util.encryption import JSONCryptor
+from backend.util.exceptions import ConflictError
 from backend.util.test import SpinTestServer
 
 _STALL = 5.0
@@ -148,17 +155,48 @@ async def _save(
     user_id: str,
     how: Save,
     login: APIKeyCredentials,
-) -> None:
-    if how == "add":
-        await store.add_creds(user_id, _api_key("notion"))
-    elif how == "update":
-        await store.update_creds(user_id, login.model_copy(update={"title": "New"}))
-    elif how == "remove":
+) -> list[APIKeyCredentials]:
+    """What is there afterwards, of *login* and what was saved."""
+    if how == "update":
+        renamed = login.model_copy(update={"title": "New"})
+        await store.update_creds(user_id, renamed)
+        return [renamed]
+    if how == "remove":
         await store.delete_creds_by_id(user_id, login.id)
+        return []
+    new = _api_key("notion", managed=how == "add a managed one")
+    if how == "add":
+        await store.add_creds(user_id, new)
     elif how == "replace a provider's":
-        await store.upsert_single_provider_creds(user_id, _api_key("notion"))
+        await store.upsert_single_provider_creds(user_id, new)
     else:
-        await store.add_managed_credential(user_id, _api_key("notion", managed=True))
+        await store.add_managed_credential(user_id, new)
+    return [login, new]
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def owner(server: SpinTestServer) -> AsyncIterator[str]:
+    user_id = await _user()
+    yield user_id
+    await IntegrationCredential.prisma().delete_many(where={"ownerId": user_id})
+
+
+async def _make_unreadable(login: APIKeyCredentials) -> str:
+    """Saves it under another encryption key, as after a mix-up of the keys, and
+    returns what was saved before."""
+    rows = IntegrationCredential.prisma()
+    before = await rows.find_unique_or_raise(where={"id": login.id})
+    other_key = JSONCryptor(Fernet.generate_key().decode())
+    await rows.update(
+        where={"id": login.id},
+        data={"encryptedPayload": other_key.encrypt(login.model_dump())},
+    )
+    return before.encryptedPayload
+
+
+async def _status(login: APIKeyCredentials) -> str:
+    rows = IntegrationCredential.prisma()
+    return (await rows.find_unique_or_raise(where={"id": login.id})).status
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -166,30 +204,80 @@ async def _save(
     "how", ["add", "update", "remove", "replace a provider's", "add a managed one"]
 )
 async def test_a_login_that_cant_be_read_is_there_again_after_a_save(
-    server: SpinTestServer, how: Save
+    owner: str, how: Save
 ):
-    """Saved under another encryption key, as after a mix-up of the keys. Once it can
-    be read again, it's still the person's."""
+    """Once it can be read again, it's still the person's."""
     store = IntegrationCredentialsStore()
-    user_id = await _user()
-    unread, saved = _api_key("github"), _api_key("openai")
-    await store.add_creds(user_id, unread)
-    await store.add_creds(user_id, saved)
-    rows = IntegrationCredential.prisma()
-    row = await rows.find_unique_or_raise(where={"id": unread.id})
-    other_key = JSONCryptor(Fernet.generate_key().decode())
-    await rows.update(
-        where={"id": unread.id},
-        data={"encryptedPayload": other_key.encrypt(unread.model_dump())},
-    )
-    ours = {unread.id, saved.id}
-    assert await _persisted_ids(store, user_id, ours) == {saved.id}
+    unread, login = _api_key("github"), _api_key("openai")
+    await store.add_creds(owner, unread)
+    await store.add_creds(owner, login)
+    readable = await _make_unreadable(unread)
+    assert await user_db.get_user_credentials(owner) == [login]
 
-    await _save(store, user_id, how, saved)
+    left = await _save(store, owner, how, login)
 
-    left = set() if how == "remove" else {saved.id}
-    assert await _persisted_ids(store, user_id, ours) == left
-    await rows.update(
-        where={"id": unread.id}, data={"encryptedPayload": row.encryptedPayload}
+    assert await user_db.get_user_credentials(owner) == left
+    await IntegrationCredential.prisma().update(
+        where={"id": unread.id}, data={"encryptedPayload": readable}
     )
-    assert await _persisted_ids(store, user_id, ours) == {unread.id, *left}
+    assert await user_db.get_user_credentials(owner) == [unread, *left]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("how", ["by its id", "with its service's logins"])
+async def test_a_login_that_cant_be_read_goes_when_that_is_meant(owner: str, how: str):
+    store = IntegrationCredentialsStore()
+    unread, other, unread_too = _api_key("openai"), _api_key("github"), _api_key("exa")
+    for login in (unread, other, unread_too):
+        await store.add_creds(owner, login)
+    await _make_unreadable(unread)
+    await _make_unreadable(unread_too)
+
+    if how == "by its id":
+        await store.delete_creds_by_id(owner, unread.id)
+        left = [other]
+    else:
+        new = _api_key("openai")
+        await store.upsert_single_provider_creds(owner, new)
+        left = [other, new]
+
+    assert await _status(unread) == "revoked"
+    assert await _status(unread_too) == "active"
+    assert await user_db.get_user_credentials(owner) == left
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("managed", [True, False])
+async def test_one_that_may_be_managed_by_autogpt_isnt_removed_unread(
+    owner: str, managed: bool
+):
+    """Which of the two it is can't be read either."""
+    store = IntegrationCredentialsStore()
+    unread, other = _api_key("ayrshare", managed=managed), _api_key("github")
+    await store.add_creds(owner, other)
+    await (store.add_managed_credential if managed else store.add_creds)(owner, unread)
+    await _make_unreadable(unread)
+
+    with pytest.raises(ConflictError):
+        await store.delete_creds_by_id(owner, unread.id)
+    await store.upsert_single_provider_creds(owner, _api_key("ayrshare"))
+
+    assert await _status(unread) == "active"
+    assert other in await user_db.get_user_credentials(owner)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_removal_reaches_nobody_elses_login_that_cant_be_read(owner: str):
+    store = IntegrationCredentialsStore()
+    unread = _api_key("github")
+    await store.add_creds(owner, unread)
+    await _make_unreadable(unread)
+
+    await store.delete_creds_by_id(await _user(), unread.id)
+
+    assert await _status(unread) == "active"
+
+
+def test_the_managed_services_are_the_registered_ones():
+    register_all()
+    assert MANAGED_PROVIDERS == set(get_managed_providers())

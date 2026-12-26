@@ -54,13 +54,14 @@ from backend.data.product_mail_audience import product_mail_audience_where
 from backend.data.profile import ensure_profile
 from backend.data.subscription_trial import get_subscription_trial
 from backend.data.tenancy import has_live_resource_access
+from backend.integrations.providers import MANAGED_PROVIDERS, canonical_provider
 from backend.notifications.audience_enrichment import points_at_excluded_country
 from backend.notifications.posthog_audience import set_account_properties
 from backend.notifications.queue import queue_audience_change
 from backend.notifications.subscriber_fields import audience_event
 from backend.util.cache import cached
 from backend.util.encryption import JSONCryptor
-from backend.util.exceptions import DatabaseError, NotFoundError
+from backend.util.exceptions import ConflictError, DatabaseError, NotFoundError
 from backend.util.json import SafeJson
 from backend.util.product_analytics import track_signup_completed
 from backend.util.settings import Settings
@@ -716,6 +717,8 @@ async def set_user_credentials(
     user_id: str,
     credentials: list[Credentials],
     organization_id: str | None = None,
+    removed_id: str | None = None,
+    replaced_provider: str | None = None,
 ) -> None:
     """Full-list replace of one owner's private connections in one org.
 
@@ -726,12 +729,17 @@ async def set_user_credentials(
 
     A missing row that can't be read is kept: the caller's list comes from
     ``get_user_credentials``, which leaves such a row out, so its absence doesn't
-    say that anybody removed it.
+    say that anybody removed it. Two callers do say it: *removed_id* is a row to
+    remove, and *replaced_provider* the service whose every login is replaced.
 
     Runs as one transaction. Credential reads take no lock, so a reader must
     see the old list or the new one: committed row by row, it could see a
     replacement next to the credential it supersedes, and offer or pick the
     one about to be revoked.
+
+    Raises:
+        ConflictError: *removed_id* can't be read, and may be a login AutoGPT
+            manages, which nobody may remove. Nothing is changed.
     """
     cryptor = JSONCryptor()
     incoming_ids = {c.id for c in credentials}
@@ -775,11 +783,25 @@ async def set_user_credentials(
         for row in existing_rows:
             if row.id in incoming_ids or row.status != "active":
                 continue
-            if _saved_credentials(row, cryptor) is not None:
+            if _saved_credentials(row, cryptor) is not None or _meant_to_go(
+                row, removed_id, replaced_provider
+            ):
                 await tx.integrationcredential.update(
                     where={"id": row.id},
                     data={"status": "revoked"},
                 )
+
+
+def _meant_to_go(
+    row: IntegrationCredential, removed_id: str | None, replaced_provider: str | None
+) -> bool:
+    """Whether a save means to disconnect *row*, which can't be read."""
+    provider = canonical_provider(row.provider)
+    if provider in MANAGED_PROVIDERS:
+        if row.id == removed_id:
+            raise ConflictError("This login can't be read right now. Try again later.")
+        return False
+    return row.id == removed_id or provider == replaced_provider
 
 
 async def lock_user_credentials(tx: Prisma, user_id: str) -> None:

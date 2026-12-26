@@ -625,6 +625,7 @@ class IntegrationCredentialsStore:
             await self._set_user_integration_creds(
                 user_id,
                 [*kept, replacement],
+                replaced_provider=canonical_provider(credentials.provider),
             )
             return replacement
 
@@ -639,7 +640,9 @@ class IntegrationCredentialsStore:
                     f"AutoGPT-managed credential #{credentials_id} cannot be deleted"
                 )
             filtered_credentials = [c for c in persisted if c.id != credentials_id]
-            await self._set_user_integration_creds(user_id, filtered_credentials)
+            await self._set_user_integration_creds(
+                user_id, filtered_credentials, removed_id=credentials_id
+            )
 
     # ============== SYSTEM-MANAGED CREDENTIALS ============== #
 
@@ -837,12 +840,21 @@ class IntegrationCredentialsStore:
             )
 
     async def _set_user_integration_creds(
-        self, user_id: str, credentials: list[Credentials]
+        self,
+        user_id: str,
+        credentials: list[Credentials],
+        *,
+        removed_id: str | None = None,
+        replaced_provider: str | None = None,
     ) -> None:
         # Remove default credentials from the list
         credentials = [c for c in credentials if c not in DEFAULT_CREDENTIALS]
         await self.db_manager.set_user_credentials(
-            user_id, credentials, organization_id=self.organization_id
+            user_id,
+            credentials,
+            organization_id=self.organization_id,
+            removed_id=removed_id,
+            replaced_provider=replaced_provider,
         )
 
     async def _get_user_integrations(self, user_id: str) -> UserIntegrations:
