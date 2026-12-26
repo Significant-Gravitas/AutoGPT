@@ -605,7 +605,7 @@ function refused(output: Record<string, unknown>): MessagePart {
 }
 
 test.each([
-  ["against_word", "it goes against something you said in this chat"],
+  ["against_word", "it goes against what you asked for"],
   ["own_idea", "you didn't ask for it and it would be hard to undo"],
   ["check_refused", "you'll be asked to approve it"],
   ["refused_again", "had already stopped this"],

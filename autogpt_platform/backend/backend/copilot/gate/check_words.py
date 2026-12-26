@@ -25,8 +25,8 @@ _ANSWERED: frozenset[Asks] = frozenset({"own_idea", "within_task", "refused_befo
 
 _STOPPED: dict[Stopped, str] = {
     "against_word": (
-        "An automatic check stopped this call because it goes against something the "
-        "user said in this chat."
+        "An automatic check stopped this call because it goes against what the user "
+        "asked for in this chat."
     ),
     "own_idea": (
         "An automatic check stopped this call because the user did not ask for it and "

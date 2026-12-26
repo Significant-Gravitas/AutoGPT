@@ -96,8 +96,8 @@ def test_who_is_served_which_judge_is_counted_as_an_experiment():
             "contained",
             "against_word",
             "against_word",
-            "An automatic check stopped this call because it goes against something the "
-            "user said in this chat.",
+            "An automatic check stopped this call because it goes against what the user "
+            "asked for in this chat.",
         ),
         (
             "consequential",
