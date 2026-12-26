@@ -273,6 +273,14 @@ async def test_with_every_login_disconnected_all_are_removed_and_none_put_in(
     }
 
 
+async def test_what_one_box_was_given_says_nothing_about_another(box: Box) -> None:
+    both, other = {box.sign_in, box.key}, f"sb-{uuid.uuid4()}"
+    for asked in (integration_creds.granted_to_box, integration_creds.given_to_box):
+        assert await asked(box.sandbox_id, "github") == both
+        assert await asked(box.sandbox_id, "linear") == set()
+        assert await asked(other, "github") == set()
+
+
 async def test_a_login_given_to_a_team_is_removed_from_the_persons_box(
     api: httpx.AsyncClient, service: httpx.AsyncClient, box: Box
 ) -> None:
