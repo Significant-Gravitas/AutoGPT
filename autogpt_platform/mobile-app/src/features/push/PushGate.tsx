@@ -3,6 +3,7 @@ import { router } from "expo-router";
 import { AppState } from "react-native";
 
 import { openLinkTarget } from "@/features/home/openHomeLink";
+import { refreshHomeWidget } from "@/features/homeWidget/homeWidget";
 import { currentUserID } from "@/lib/auth/nativeSession";
 import { useMountEffect } from "@/lib/useMountEffect";
 
@@ -26,12 +27,15 @@ export function PushGate() {
       openTapped(response);
     }
     const taps = Notifications.addNotificationResponseReceivedListener(openOnce);
+    // A push means something changed, so the home-screen widget catches up.
+    const arrivals = Notifications.addNotificationReceivedListener(refreshHomeWidget);
     const launch = Notifications.getLastNotificationResponse();
     if (launch) openOnce(launch);
     return () => {
       appState.remove();
       tokens.remove();
       taps.remove();
+      arrivals.remove();
     };
   });
   return null;
@@ -40,6 +44,7 @@ export function PushGate() {
 function refresh() {
   Notifications.setBadgeCountAsync(0).catch(() => undefined);
   void registerForPush({ prompt: false });
+  refreshHomeWidget();
 }
 
 function openTapped(response: Notifications.NotificationResponse) {

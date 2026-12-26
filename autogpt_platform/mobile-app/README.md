@@ -15,6 +15,7 @@ An Expo Router app for iOS and Android that talks to the same web app and backen
 - **Steps:** while the expert is thinking or working, a single pulsing line shows until the reply lands, then the steps fold to one expandable line.
 - **Attach and dictate:** in a chat, attach photos and files; anywhere the composer is, dictate into the field. While you talk the mic button is an orb that moves with your voice; tap it to use what you said.
 - **Links, Siri and Shortcuts:** `autogpt-app://prompt?expert=<id>&text=<message>` opens a new chat with that expert, or with Otto when there is no `expert`, with the message in the composer, unsent. `dictate=1` starts listening only when the iPhone's Start Dictation action sent the link; from any other app the composer opens without the microphone. The message is cut to 1,000 characters. A link that comes before sign-in waits until Home opens, and an expert who isn't on your team leaves the message with Otto, with a note saying so. On iPhone, Shortcuts, Siri, Spotlight and the Action Button get three actions: Send Message (pick Otto or an expert, then say or type the message; the app opens with it ready to send), Start Dictation (opens a chat that is already listening, with Otto unless you pick someone) and List Experts (your team, to pass on to Send Message).
+- **Home-screen widgets:** on iPhone and Android. The small one is Ask Otto: one tap opens a chat with Otto that is already listening. The medium one adds what needs you and what is running, the same items Home shows above the composer; tap one to open its chat or your team.
 - **Connecting services:** when Otto or an expert needs a service, the chat shows a card with one row per service: sign in, add a key or login, reconnect, or allow an expert to use an account you already have. Once every row is connected, the chat carries on by itself after a sign-in from the card; a card whose accounts were already there, or one setting up a trigger, shows Continue instead. For Ayrshare, link your social accounts in the in-app browser, then tap Continue in chat. ChatGPT (Codex) shows a code to enter on ChatGPT's page and marks the row connected after sign-in.
 - **Approvals:** when Otto or an expert asks before acting, the chat shows the oldest waiting request just above the composer: what it wants to do and its first inputs, with Approve and Reject (Release and Keep it out for a read held back because it carries instructions). Tap it for the request in a sheet, every input with each list in full, though the server may shorten a very long input. When the server offers it, the sheet can also stop asking for that action, in this chat, in every chat with that expert, or across your team; a read held back or a request to spend never offers this. An answer leaves a short receipt and the chat carries on by itself once nothing else waits, unless the chat still has a question open for you, when it waits for that answer; with others still waiting, Continue now carries on with what you answered. A request answered on the web or on Home shows "Answered elsewhere".
 - **Images and visual answers:** images in a reply show inline, and a tap opens one full screen. Files from your workspace load at once with your sign-in; an image from another site shows its address first and loads when you tap it. When Otto answers with cards, as on the web, the chat draws them natively: headline numbers, charts, workflow steps, images, timelines, tables and options to tap, which send the option as your reply.
@@ -91,9 +92,19 @@ The newest registration owns a phone's token, so the app registers again each ti
 
 ### Siri and Shortcuts
 
-The actions are App Intents in the app itself, not an extension. `plugins/app-intents/withAppIntents.js` copies the Swift in `plugins/app-intents/swift` into the app target at prebuild. They need a development or store build of version 0.4.0 or later; Expo Go has none.
+The actions are App Intents in the app itself, not an extension. `plugins/app-intents/withAppIntents.js` copies the Swift in `plugins/app-intents/swift` into the app target at prebuild. They need the 0.4.0 store build or later, or a development build made after they were added; Expo Go has none. A development build of 0.4.0 made before then has no widget code, so rebuild it rather than sending it an update.
 
 Each action only opens the prompt link, so the app treats it as it treats any link. Send Message and Start Dictation list the team from `shortcut-experts.json`, a copy the app writes to its own Documents folder each time it loads your team (ids, names and roles, no token) and deletes at sign-out. The actions ask for the phone to be unlocked, and the Swift side gives that file complete file protection the first time it reads it, since JavaScript can't set one. Start Dictation leaves a one-time marker in the same folder just before it opens the link; the app starts the microphone only when that marker is under 10 seconds old, and deletes it either way.
+
+### Home-screen widgets
+
+The widgets never sign in or fetch anything. The app writes them a small snapshot each time it loads the Home feed (on Home, when a push arrives while the app is open, and when the app comes back to the front) and asks the phone to redraw them; it removes the snapshot at sign-out. The snapshot holds up to three items (title, kind, a short line such as "Mina · Needs you", and the chat or team page a tap opens) and no token or address. Rows open the app's own `autogpt-app://chat/<id>` and `autogpt-app://team` routes, and anything else opens Home.
+
+- **iPhone:** a widget extension built by `@bacons/apple-targets` from `targets/widget` (iOS 17 or later). `AutoGPTWidgets.swift` lists every widget the extension holds. The app writes the snapshot to the `group.co.agpt.autogpt.app` App Group, which the app's and the extension's App IDs both need (EAS adds it when it manages the build's credentials). The extension's bundle ID is `co.agpt.autogpt.app.widget`.
+- **Android:** two widgets, Ask Otto (2×2) and What needs you (4×2, showing as many rows as fit), drawn by `react-native-android-widget` from `src/features/homeWidget/android`. The snapshot sits in the app's encrypted SharedPreferences (`expo-secure-store`), and Android redraws from it every 30 minutes.
+- **Dictation:** any app can open `autogpt-app://prompt?dictate=1`, so Ask Otto carries a one-time pass instead: the app keeps it in the phone's key store and puts it in the snapshot, the link starts the microphone once, and the app then swaps the pass for a new one. Without a pass (signed out, or a pass already used before the widget redrew) Ask Otto opens the composer and you tap the microphone.
+
+They need a development or store build of version 0.4.0 or later; Expo Go has none.
 
 ## Environment
 
@@ -147,7 +158,7 @@ Builds read the profile's `env` in `eas.json`, then the EAS environment named by
 
 ### Over-the-air updates
 
-A JavaScript-only fix can reach phones without a store release. Each profile builds on its own channel (`dev`, `production`), and an update only reaches builds of the same `version` (the `appVersion` runtime policy), so any native change needs a new version and a store build. Version 0.4.0 is one: it adds the Siri and Shortcuts actions, so 0.3.x phones get no update until they install the 0.4.0 store build. The prompt link itself is JavaScript.
+A JavaScript-only fix can reach phones without a store release. Each profile builds on its own channel (`dev`, `production`), and an update only reaches builds of the same `version` (the `appVersion` runtime policy), so any native change needs a new version and a store build. Version 0.4.0 is one: it adds the Siri and Shortcuts actions and the home-screen widgets, so 0.3.x phones get no update until they install the 0.4.0 store build. The prompt link itself is JavaScript.
 
 ```sh
 pnpm update:production   # or pnpm update:dev
@@ -187,6 +198,9 @@ CI (`.github/workflows/platform-mobile-app-ci.yml`) runs lint, types and tests o
 - Siri and Shortcuts never send a message by themselves: Send Message opens the chat with the message ready, and you tap send. Any app or web page can open the prompt link, so the app never sends from it.
 - Siri can't take an expert's name in the first sentence ("Message Mina in AutoGPT"); it asks who the message is for. The actions offer the team as the app last loaded it, so open the app once after hiring someone.
 - The Siri and Shortcuts actions are iPhone only; on Android, only the link works.
+- The widgets only change when the app runs: a push that arrives while the app is closed or in the background doesn't update them until you open the app. They show when they were last updated.
+- A widget item with no page in the app (a workflow run, or an action that opens on the web) opens Home.
+- The iPhone widget needs iOS 17 or later.
 - Search matches chat titles, not the messages in them, and shows at most 10 files.
 - Drafts are saved a moment after you stop typing, and at once when you leave the chat; if the app is closed within that moment, the last few characters are lost. On Android the Select Text sheet's field can still take a paste, which shows there but never reaches the message.
 - A question or approval held back while you use the web app is lost if the server restarts within those three minutes; the web app already showed it.

@@ -23,7 +23,8 @@
         "usesNonExemptEncryption": false
       },
       "entitlements": {
-        "com.apple.developer.usernotifications.time-sensitive": true
+        "com.apple.developer.usernotifications.time-sensitive": true,
+        "com.apple.security.application-groups": ["group.co.agpt.autogpt.app"]
       }
     },
     "android": {
@@ -68,6 +69,36 @@
       ],
       "expo-sqlite",
       "./plugins/app-intents/withAppIntents",
+      "@bacons/apple-targets",
+      [
+        "react-native-android-widget",
+        {
+          "widgets": [
+            {
+              "name": "AskOtto",
+              "label": "Ask Otto",
+              "description": "Talk to Otto in one tap.",
+              "minWidth": "110dp",
+              "minHeight": "110dp",
+              "targetCellWidth": 2,
+              "targetCellHeight": 2,
+              "resizeMode": "none",
+              "updatePeriodMillis": 1800000
+            },
+            {
+              "name": "NeedsYou",
+              "label": "What needs you",
+              "description": "What needs you and what your team is working on, with Ask Otto.",
+              "minWidth": "250dp",
+              "minHeight": "110dp",
+              "targetCellWidth": 4,
+              "targetCellHeight": 2,
+              "resizeMode": "horizontal|vertical",
+              "updatePeriodMillis": 1800000
+            }
+          ]
+        }
+      ],
       [
         "expo-notifications",
         {
