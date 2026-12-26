@@ -7,6 +7,7 @@ import { ChatMessagesContainer } from "@/app/(platform)/copilot/components/ChatM
 import { ChatUsageOrganizationContext } from "@/app/(platform)/copilot/ChatUsageOrganizationContext";
 import { CopilotTenantScopeProvider } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
 import { CopilotChatActionsProvider } from "@/app/(platform)/copilot/components/CopilotChatActionsProvider/CopilotChatActionsProvider";
+import { useExpertMap } from "@/app/(platform)/copilot/useExpertMap";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { getCopilotHref } from "@/services/org-team/builder";
@@ -132,6 +133,10 @@ function ChatPanelBody({ target, identity, chat }: BodyProps) {
     isCreating,
     pendingSend,
   } = chat;
+  const { expertsById } = useExpertMap(chat.chatScope);
+  const expertIdentity = target.expertId
+    ? (expertsById.get(target.expertId) ?? null)
+    : null;
 
   const isStreaming = status === "streaming" || status === "submitted";
 
@@ -161,6 +166,7 @@ function ChatPanelBody({ target, identity, chat }: BodyProps) {
               isTurnSettling={chat.isTurnSettling}
               variant="compact"
               showThreadHeader={false}
+              expertIdentity={expertIdentity}
             />
           </div>
         ) : (

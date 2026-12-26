@@ -2,6 +2,7 @@ import { useContext, type ComponentProps } from "react";
 import { AnsweredQuestionsContext } from "../../QuestionDock/AnsweredQuestionsContext";
 import { PendingQuestionsContext } from "../../QuestionDock/PendingQuestionsContext";
 import { PendingOnboardingContext } from "../../ExpertOnboardingCard/PendingOnboardingContext";
+import { AssistantNameContext } from "../AssistantNameContext";
 import { act } from "@testing-library/react";
 import type { UIDataTypes, UIMessage, UITools } from "ai";
 import {
@@ -18,6 +19,7 @@ import {
 } from "../../../stream/turnRuntime";
 import { buildKickoffMessage } from "../../../expertKickoff";
 import type { TurnStatsMap } from "../../../helpers/convertChatSessionToUiMessages";
+import type { ExpertIdentity } from "../../../useExpertMap";
 
 type Message = UIMessage<unknown, UIDataTypes, UITools>;
 
@@ -100,6 +102,7 @@ vi.mock("../components/ChainMessageParts", () => ({
     const answered = useContext(AnsweredQuestionsContext);
     const pending = useContext(PendingQuestionsContext);
     const onboarding = useContext(PendingOnboardingContext);
+    const assistant = useContext(AssistantNameContext);
     return (
       <div
         data-testid="chain-message-parts"
@@ -110,6 +113,7 @@ vi.mock("../components/ChainMessageParts", () => ({
         )}
         data-pending={String(pending !== null)}
         data-onboarding={onboarding ?? ""}
+        data-assistant={assistant}
       />
     );
   },
@@ -1863,6 +1867,57 @@ describe("ChatMessagesContainer — held call rows", () => {
     },
   );
 
+  it.each([
+    [{ outcome: "approved" }, 'Read "a.example.com". Result sent to James.'],
+    [
+      { outcome: "rejected" },
+      'Read "a.example.com". Declined; nothing was sent to James.',
+    ],
+    [
+      { outcome: "expired" },
+      'Read "a.example.com". Expired; nothing was sent to James.',
+    ],
+    [
+      {
+        outcome: "closed",
+        body: "Nothing ran: this card is no longer open.",
+      },
+      'Read "a.example.com". Closed; nothing was released, or James already had it.',
+    ],
+  ])("names the Expert whose chat it is: %o", (card, label) => {
+    render(
+      <ChatMessagesContainer
+        {...baseProps}
+        expertIdentity={JAMES}
+        messages={answeredCards([{ id: "a", ...card }])}
+      />,
+    );
+
+    expect(screen.getByText(`Approval answered: ${label}`)).toBeDefined();
+  });
+
+  it.each([
+    [true, "James"],
+    [false, "Otto"],
+  ])(
+    "tells the call rows whose chat it is (an Expert's: %s)",
+    (inExpertChat, name) => {
+      render(
+        <ChatMessagesContainer
+          {...baseProps}
+          expertIdentity={inExpertChat ? JAMES : null}
+          messages={answeredCards([{ id: "a", outcome: "rejected" }])}
+        />,
+      );
+
+      expect(
+        screen
+          .getByTestId("chain-message-parts")
+          .getAttribute("data-assistant"),
+      ).toBe(name);
+    },
+  );
+
   // Each cause the backend closes a call for, with the body it writes; only
   // a read can close after an identical re-read already delivered it.
   it.each([
@@ -1940,6 +1995,15 @@ describe("ChatMessagesContainer — held call rows", () => {
       ),
     ).toBeDefined();
   });
+
+  const JAMES: ExpertIdentity = {
+    id: "expert-james",
+    name: "James",
+    avatarUrl: null,
+    role: null,
+    isArchived: false,
+    readOnlyReason: null,
+  };
 
   interface AnsweredCard {
     id: string;

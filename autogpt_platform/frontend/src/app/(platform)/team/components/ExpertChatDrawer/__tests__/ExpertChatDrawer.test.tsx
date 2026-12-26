@@ -12,6 +12,7 @@ import {
   getPostV2CreateSessionMockHandler200,
   getPostV2CreateSessionResponseMock200,
 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
+import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
 import {
@@ -27,7 +28,11 @@ import {
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse, ws } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { onboardingCard, onboardingTurn } from "./onboardingFixtures";
+import {
+  answeredApprovalTurn,
+  onboardingCard,
+  onboardingTurn,
+} from "./onboardingFixtures";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { ACME, PERSONAL } from "@/tests/integrations/org-plan-status";
 import { ExpertChatDrawer } from "../ExpertChatDrawer";
@@ -40,6 +45,7 @@ const RETRY_SESSION_ID = "session-zara-retry";
 const ERROR_SESSION_ID = "session-zara-error";
 const SETUP_SESSION_ID = "session-zara-setup";
 const NEW_TASK_SESSION_ID = "session-zara-new-task";
+const ANSWERED_SESSION_ID = "session-zara-answered";
 const MOVED_SESSION_ID = "session-zara-moved";
 const WAIT_MS = 3_000;
 
@@ -781,6 +787,66 @@ describe("ExpertChatDrawer", () => {
       ).toBe(`/copilot?expertId=${EXPERT_ID}&new=1`);
     },
   );
+
+  test("says an answered approval went to the Expert whose chat it is, in another organization than the open one", async () => {
+    useOrgTeamStore.setState({
+      activeOrgID: PERSONAL.id,
+      activeTeamID: null,
+      isLoaded: true,
+    });
+    markKickoffDone(USER_ID, EXPERT_ID, markKickoffPending(USER_ID, EXPERT_ID));
+    server.use(
+      // As the server does, each organization lists its own Experts only.
+      getListExpertIdentitiesMockHandler(({ request }) =>
+        request.headers.get("X-Org-Id") === ACME.id
+          ? [
+              {
+                id: EXPERT_ID,
+                name: "Zara",
+                role: "GTM Strategist",
+                avatar_url: null,
+                is_archived: false,
+              },
+            ]
+          : [],
+      ),
+      getGetV2ListSessionsMockHandler200({
+        sessions: [
+          {
+            id: ANSWERED_SESSION_ID,
+            created_at: "2026-09-27T18:00:00Z",
+            updated_at: "2026-09-27T18:01:00Z",
+            is_processing: false,
+            expert_id: EXPERT_ID,
+          },
+        ],
+        total: 1,
+      }),
+      getGetV2GetSessionMockHandler200({
+        id: ANSWERED_SESSION_ID,
+        created_at: "2026-09-27T18:00:00Z",
+        updated_at: "2026-09-27T18:01:00Z",
+        user_id: USER_ID,
+        organization_id: ACME.id,
+        team_id: null,
+        expert_id: EXPERT_ID,
+        messages: answeredApprovalTurn(),
+        active_stream: null,
+      }),
+    );
+    render(
+      <ExpertChatDrawer
+        target={{ ...ZARA, organizationId: ACME.id, teamId: null }}
+        onClose={() => {}}
+      />,
+    );
+
+    expect(
+      await screen.findByText(
+        'Approval answered: Run "Send Email To Me". Result sent to Zara.',
+      ),
+    ).toBeDefined();
+  });
 
   test("opens the chat whose setup questions still wait", async () => {
     markKickoffDone(USER_ID, EXPERT_ID, markKickoffPending(USER_ID, EXPERT_ID));

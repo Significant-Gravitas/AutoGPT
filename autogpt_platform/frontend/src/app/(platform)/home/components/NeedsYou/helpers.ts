@@ -5,7 +5,6 @@ import {
   isGateReview,
   isHeldRead,
 } from "@/app/(platform)/copilot/components/ApprovalQueue/helpers";
-import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import type { AttentionListRow } from "./useHeldReview";
 
 // A passage this short is shown whole on the row, so it can be released from there.
@@ -29,14 +28,18 @@ export function isInformed(item: ApprovalItem) {
   return isBare(item);
 }
 
-export function receiptText(item: ApprovalItem, approved: boolean) {
+export function receiptText(
+  item: ApprovalItem,
+  approved: boolean,
+  assistant: string,
+) {
   if (isHeldRead(item))
     return approved
       ? `Released · ${item.reader} is reading it`
       : `Kept out · ${item.reader} was told`;
   return approved
-    ? `Approved · ${AUTOPILOT_NAME} is on it`
-    : `Rejected · ${AUTOPILOT_NAME} was told`;
+    ? `Approved · ${assistant} is on it`
+    : `Rejected · ${assistant} was told`;
 }
 
 // "3h", "40m": narrow enough for a column of twenty rows.

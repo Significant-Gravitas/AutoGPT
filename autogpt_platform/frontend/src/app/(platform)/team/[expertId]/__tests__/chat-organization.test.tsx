@@ -11,6 +11,7 @@ import {
   getGetExpertActivityMockHandler,
   getGetExpertMockHandler,
   getGetExpertResponseMock200,
+  getListExpertIdentitiesMockHandler,
   getListExpertRunsMockHandler,
 } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import {
@@ -220,6 +221,16 @@ beforeEach(() => {
     getGetHomeDashboardMockHandler(
       getGetHomeDashboardResponseMock200({ attention: [] }),
     ),
+    // Before the single-expert handler, whose path matches this one too.
+    getListExpertIdentitiesMockHandler([
+      {
+        id: MARIA.id,
+        name: MARIA.name,
+        role: MARIA.role,
+        avatar_url: null,
+        is_archived: false,
+      },
+    ]),
     getGetExpertMockHandler(MARIA),
     getListMyExpertMemoryFactsMockHandler200({
       expert_id: MARIA.id,
