@@ -21,6 +21,10 @@ from openai.types.chat import (
 )
 
 from .models import DEFAULT_LLM_MODEL, is_luna_model
+from .usage import (
+    MemoryUsageSink,
+    schedule_rerank_report,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +40,14 @@ MAX_PARALLEL_SCORES = 64
 
 
 class CompatOpenAIRerankerClient(OpenAIRerankerClient):
-    """Graphiti reranker with compatible request parameters per model."""
+    """Graphiti reranker with compatible request parameters per model.
+
+    ``usage_sink`` (set by ``client._build_graphiti``) is told what each
+    rerank pass used.
+    """
+
+    usage_sink: MemoryUsageSink | None = None
+    usage_provider: str | None = None
 
     async def rank(self, query: str, passages: list[str]) -> list[tuple[str, float]]:
         model = self.config.model or DEFAULT_MODEL
@@ -69,9 +80,10 @@ class CompatOpenAIRerankerClient(OpenAIRerankerClient):
             ]
             for passage in passages
         ]
+        responses: list[Any] = [None] * len(openai_messages_list)
         try:
-            responses = await self._request_responses(
-                model, options, openai_messages_list
+            await self._request_responses(
+                model, options, openai_messages_list, responses
             )
 
             responses_top_logprobs = [
@@ -121,14 +133,26 @@ class CompatOpenAIRerankerClient(OpenAIRerankerClient):
         except Exception as e:
             logger.error(f"Error in generating LLM response: {e}")
             raise
+        finally:
+            paid = [response for response in responses if response is not None]
+            # Always handed to a background task: warm context runs this under
+            # ``wait_for``, and a timeout landing mid-write would cancel the
+            # ledger and cost-log writes for tokens already billed.
+            schedule_rerank_report(
+                self.usage_sink,
+                model=model,
+                base_url=self.config.base_url,
+                responses=paid,
+                provider=self.usage_provider,
+            )
 
     async def _request_responses(
         self,
         model: str,
         options: dict[str, Any],
         openai_messages_list: list[list[ChatCompletionMessageParam]],
-    ) -> list[Any]:
-        responses: list[Any] = [None] * len(openai_messages_list)
+        responses: list[Any],
+    ) -> None:
         requests = iter(enumerate(openai_messages_list))
         stopped = asyncio.Event()
 
@@ -163,7 +187,6 @@ class CompatOpenAIRerankerClient(OpenAIRerankerClient):
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
-        return responses
 
 
 __all__ = ["MIN_COMPLETION_TOKENS", "CompatOpenAIRerankerClient", "LLMConfig"]

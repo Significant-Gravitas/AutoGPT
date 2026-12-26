@@ -261,7 +261,12 @@ class TestRebuildCommunitiesForUser:
         expert_group = MemoryScope.for_expert(
             "883cc9da-fe37-4863-839b-acba022bf3ef", "expert-1"
         ).group_id
-        make_client.assert_awaited_once_with(expert_group)
+        make_client.assert_awaited_once_with(
+            expert_group,
+            scope=MemoryScope.for_expert(
+                "883cc9da-fe37-4863-839b-acba022bf3ef", "expert-1"
+            ),
+        )
         lock_key = _free_rebuild_lock.set.call_args.args[0]
         assert lock_key == f"graphiti:community_rebuild_lock:{expert_group}"
 
@@ -620,4 +625,53 @@ class TestRebuildPathSelection:
         sync_factory.assert_awaited_once()
         flex_factory.assert_not_called()
         # No flex client → no close call
+        close_mock.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_anthropic_memory_reports_sync_even_when_flex_is_requested(
+        self,
+    ) -> None:
+        driver = AsyncMock()
+        driver.execute_query.return_value = ([], None, None)
+        client = MagicMock()
+        client.graph_driver = driver
+        client.build_communities = AsyncMock(return_value=[])
+
+        flex_factory = AsyncMock(return_value=client)
+        close_mock = AsyncMock()
+        sync_factory = AsyncMock(return_value=client)
+
+        with (
+            patch(
+                "backend.copilot.graphiti.communities.graphiti_config.llm_provider",
+                new="anthropic",
+            ),
+            patch(
+                "backend.copilot.graphiti.communities.graphiti_config.community_rebuild_use_flex_tier",
+                new=True,
+            ),
+            patch(
+                "backend.copilot.graphiti.communities.make_flex_graphiti_client",
+                new=flex_factory,
+            ),
+            patch(
+                "backend.copilot.graphiti.communities.close_graphiti_client",
+                new=close_mock,
+            ),
+            patch(
+                "backend.copilot.graphiti.communities.get_graphiti_client",
+                new=sync_factory,
+            ),
+            patch(
+                "backend.copilot.graphiti.communities._activity_since_last_rebuild",
+                new=AsyncMock(return_value=(True, "first_rebuild", {})),
+            ),
+        ):
+            result = await rebuild_communities_for_user(
+                "883cc9da-fe37-4863-839b-acba022bf3ef"
+            )
+
+        assert result["execution_path"] == "sync"
+        sync_factory.assert_awaited_once()
+        flex_factory.assert_not_called()
         close_mock.assert_not_awaited()

@@ -34,7 +34,7 @@ async def recheck(
     lands between the check of one item and another's."""
     if not facts and not episodes:
         return facts, episodes
-    client = await recall.get_graphiti_client(scope.group_id)
+    client = await recall.get_graphiti_client(scope.group_id, scope=scope)
     live, recallable = await _still_shown(
         client.driver, facts, episodes, include_tentative
     )

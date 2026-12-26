@@ -216,6 +216,24 @@ def _build_llm_config():
     )
 
 
+def _new_llm_client():
+    """The memory LLM client on the configured provider (default tier)."""
+    if graphiti_config.llm_provider == "anthropic":
+        from graphiti_core.llm_client.anthropic_client import AnthropicClient
+
+        return AnthropicClient(config=_build_llm_config())
+    from .llm_client import GraphitiOpenAIClient
+
+    return GraphitiOpenAIClient(config=_build_llm_config())
+
+
+def _usage_provider() -> str | None:
+    """The cost row's provider for the memory LLM: Anthropic's own API has no
+    base URL to tell it apart by, so it is named; the OpenAI-compatible path
+    derives its label from the endpoint (``None``)."""
+    return "anthropic" if graphiti_config.llm_provider == "anthropic" else None
+
+
 def _build_graphiti(
     group_id: str,
     llm_client,
@@ -223,6 +241,8 @@ def _build_graphiti(
     graph_driver,
     embedder=None,
     cross_encoder=None,
+    scope=None,
+    execution_path: str = "sync",
 ):
     """Construct a ``Graphiti`` instance on ``graph_driver``, the group's graph.
 
@@ -241,13 +261,45 @@ def _build_graphiti(
     neither; each defaults to the real component. ``group_id`` is not
     consulted (the driver names the graph); ``llm_client`` is wrapped in
     ``recall_ingest.ForgetAwareLLMClient``.
+
+    The client carries a ``usage_sink`` (``usage.MemoryUsageSink``) that its
+    extraction, embedding and rerank calls report to. ``scope`` binds it to
+    the account and expert the graph belongs to; a caller that has none here
+    binds it later (``get_graphiti_client(..., scope=...)``).
     """
     from graphiti_core import Graphiti
-    from graphiti_core.embedder import OpenAIEmbedder, OpenAIEmbedderConfig
+    from graphiti_core.embedder import OpenAIEmbedderConfig
     from graphiti_core.llm_client import LLMConfig
 
+    from .anthropic_reranker import AnthropicRerankerClient
     from .recall_ingest import ForgetAwareLLMClient
     from .reranker import CompatOpenAIRerankerClient
+    from .usage import (
+        MemoryUsageSink,
+        MeteredOpenAIEmbedder,
+        MeteredTokenTracker,
+        meter_anthropic_messages,
+    )
+
+    sink = MemoryUsageSink(group_id, execution_path=execution_path)
+    if scope is not None:
+        sink.bind(scope)
+    llm_config = getattr(llm_client, "config", None)
+    # Wrapped below, and the wrapper shares this tracker.
+    llm_client.token_tracker = MeteredTokenTracker(
+        sink,
+        model=getattr(llm_config, "model", None) or graphiti_config.llm_model,
+        base_url=getattr(llm_config, "base_url", None),
+        provider=_usage_provider(),
+        report=graphiti_config.llm_provider != "anthropic",
+    )
+    if graphiti_config.llm_provider == "anthropic":
+        meter_anthropic_messages(
+            llm_client,
+            sink,
+            model=getattr(llm_config, "model", None) or graphiti_config.llm_model,
+            provider=_usage_provider(),
+        )
 
     if embedder is None:
         embedder_config = OpenAIEmbedderConfig(
@@ -255,7 +307,8 @@ def _build_graphiti(
             embedding_model=graphiti_config.embedder_model,
             base_url=graphiti_config.resolve_embedder_base_url(),
         )
-        embedder = OpenAIEmbedder(config=embedder_config)
+        embedder = MeteredOpenAIEmbedder(config=embedder_config)
+        embedder.usage_sink = sink
 
     # P-1.4: cross-encoder reranker for warm-context retrieval.
     # Runs concurrent boolean-classifier prompts (one per candidate
@@ -271,18 +324,35 @@ def _build_graphiti(
             model=graphiti_config.resolve_reranker_model(),
             base_url=graphiti_config.resolve_llm_base_url(),
         )
-        cross_encoder = CompatOpenAIRerankerClient(config=reranker_config)
+        cross_encoder = (
+            AnthropicRerankerClient(config=reranker_config)
+            if graphiti_config.llm_provider == "anthropic"
+            else CompatOpenAIRerankerClient(config=reranker_config)
+        )
+        cross_encoder.usage_sink = sink
+        cross_encoder.usage_provider = _usage_provider()
 
-    return Graphiti(
+    graphiti = Graphiti(
         llm_client=ForgetAwareLLMClient(llm_client),
         embedder=embedder,
         cross_encoder=cross_encoder,
         graph_driver=graph_driver,
         max_coroutines=graphiti_config.semaphore_limit,
     )
+    graphiti.usage_sink = sink  # pyright: ignore[reportAttributeAccessIssue]
+    return graphiti
 
 
-async def get_graphiti_client(group_id: str):
+def bind_usage_scope(client, scope) -> None:
+    """Tell a client's usage sink whose graph it serves, so its model calls
+    are metered to that account (and expert). A no-op for a client built
+    without a sink (a test double) or a call with no scope."""
+    sink = getattr(client, "usage_sink", None)
+    if scope is not None and sink is not None and hasattr(sink, "bind"):
+        sink.bind(scope)
+
+
+async def get_graphiti_client(group_id: str, scope=None):
     """Return a Graphiti client scoped to the given group_id.
 
     Each group_id gets its own ``Graphiti`` instance to prevent the
@@ -299,8 +369,17 @@ async def get_graphiti_client(group_id: str):
     finishes, or fails at the short probe deadline
     (``falkordb_socket_connect_timeout``), and the next call starts afresh.
 
+    ``scope`` (the ``MemoryScope`` whose graph this is) is what the client's
+    memory model calls are metered to; pass it wherever the caller has one.
+
     Returns a ``graphiti_core.Graphiti`` instance.
     """
+    client = await _cached_or_built_client(group_id)
+    bind_usage_scope(client, scope)
+    return client
+
+
+async def _cached_or_built_client(group_id: str):
     state = _get_loop_state()
     client = state.cache.get(group_id)
     if client is not None:
@@ -332,12 +411,9 @@ def _new_graphiti_client(group_id: str):
     the driver schedules no index build, which its default skips anyway."""
     from .falkordb_connect import new_falkordb_client
     from .falkordb_driver import AutoGPTFalkorDriver
-    from .llm_client import GraphitiOpenAIClient
 
     driver = AutoGPTFalkorDriver(falkor_db=new_falkordb_client(), database=group_id)
-    return _build_graphiti(
-        group_id, GraphitiOpenAIClient(config=_build_llm_config()), graph_driver=driver
-    )
+    return _build_graphiti(group_id, _new_llm_client(), graph_driver=driver)
 
 
 def _built(state: _LoopState, group_id: str, task: asyncio.Task) -> None:
@@ -385,7 +461,7 @@ async def ensure_indices_once(group_id: str, client) -> None:
     state.indexed.add(group_id)
 
 
-async def make_flex_graphiti_client(group_id: str):
+async def make_flex_graphiti_client(group_id: str, scope=None):
     """Return a fresh Graphiti client whose LLM calls run on the flex tier.
 
     NOT cached: nightly community rebuild is the only caller today and
@@ -410,7 +486,11 @@ async def make_flex_graphiti_client(group_id: str):
     from .falkordb_driver import connect_driver
     from .flex_client import FlexOpenAIClient
 
-    if not chat_cfg.transport.supports_flex_tier:
+    execution_path = "sync"
+    if graphiti_config.llm_provider == "anthropic":
+        # Anthropic has no flex tier: run the rebuild at the regular price.
+        llm_client = _new_llm_client()
+    elif not chat_cfg.transport.supports_flex_tier:
         from .llm_client import GraphitiOpenAIClient
 
         logger.info(
@@ -421,8 +501,13 @@ async def make_flex_graphiti_client(group_id: str):
         llm_client = GraphitiOpenAIClient(config=_build_llm_config())
     else:
         llm_client = FlexOpenAIClient(config=_build_llm_config())
+        execution_path = "flex"
     return _build_graphiti(
-        group_id, llm_client, graph_driver=await connect_driver(group_id)
+        group_id,
+        llm_client,
+        graph_driver=await connect_driver(group_id),
+        scope=scope,
+        execution_path=execution_path,
     )
 
 

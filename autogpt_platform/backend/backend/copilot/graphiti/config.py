@@ -3,6 +3,7 @@
 import logging
 import os
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, model_validator
 from pydantic_settings import (
@@ -12,9 +13,10 @@ from pydantic_settings import (
     SettingsConfigDict,
 )
 
+from backend.copilot.price_card import price_for
 from backend.util.clients import OPENROUTER_BASE_URL
 
-from .models import DEFAULT_LLM_MODEL, is_retired_model
+from .models import DEFAULT_LLM_MODEL, bare_model, is_retired_model
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +30,11 @@ _BACKEND_ROOT = Path(__file__).resolve().parents[3]
 _DEFAULT_LLM_MODEL = DEFAULT_LLM_MODEL
 _DEFAULT_RERANKER_MODEL = DEFAULT_LLM_MODEL
 _DEFAULT_EMBEDDER_MODEL = "text-embedding-3-small"
+# Used when the memory LLM runs on Anthropic and no Claude model is pinned. A
+# small model: extraction and reranking prompts are narrow, and memory makes
+# many calls per chat.
+_ANTHROPIC_LLM_MODEL = "claude-haiku-4-5"
+_ANTHROPIC_RERANKER_MODEL = _ANTHROPIC_LLM_MODEL
 # OpenRouter variants that sort any model's providers (by throughput or by
 # price), so one set on a retired model means the same on its replacement.
 _PORTABLE_OPENROUTER_VARIANTS = frozenset({"nitro", "floor"})
@@ -107,6 +114,16 @@ class GraphitiConfig(BaseSettings):
     # ``_apply_local_graphiti_models`` rewrites this to the same Ollama
     # default that dev's PR #12993 uses for the chat path so a single
     # ``ollama pull`` powers both surfaces.
+    llm_provider: Literal["openai_compatible", "anthropic"] = Field(
+        default="openai_compatible",
+        description=(
+            "Which API the memory LLM (extraction and reranking) speaks: "
+            "'openai_compatible' (OpenRouter, OpenAI, or a local server named "
+            "by llm_base_url) or 'anthropic' (Anthropic's own API, key from "
+            "llm_api_key or ANTHROPIC_API_KEY). The embedder is configured "
+            "separately and is not affected."
+        ),
+    )
     llm_model: str = Field(
         default=_DEFAULT_LLM_MODEL,
         description="Model for entity extraction — must support structured output",
@@ -292,6 +309,10 @@ class GraphitiConfig(BaseSettings):
     def resolve_llm_api_key(self) -> str:
         if self.llm_api_key:
             return self.llm_api_key
+        if self.llm_provider == "anthropic":
+            # Only an Anthropic key works there: CHAT_API_KEY and
+            # OPEN_ROUTER_API_KEY may belong to another service.
+            return os.getenv("ANTHROPIC_API_KEY", "")
         # Prefer the Otto-dedicated key so memory costs are tracked
         # separately from the platform-wide OpenRouter key.
         cloud_key = os.getenv("CHAT_API_KEY") or os.getenv("OPEN_ROUTER_API_KEY")
@@ -322,7 +343,8 @@ class GraphitiConfig(BaseSettings):
         OpenRouter and the name names no variant yet. Any other endpoint (a
         custom ``llm_base_url``, local transport) gets the name as set."""
         if (
-            not self.reranker_openrouter_variant
+            self.llm_provider == "anthropic"
+            or not self.reranker_openrouter_variant
             or ":" in self.reranker_model
             or self.resolve_llm_base_url() != OPENROUTER_BASE_URL
         ):
@@ -404,6 +426,33 @@ class GraphitiConfig(BaseSettings):
                     variant,
                 )
             object.__setattr__(self, field, default)
+        return self
+
+    @model_validator(mode="after")
+    def _apply_anthropic_graphiti_models(self) -> "GraphitiConfig":
+        """Under ``llm_provider="anthropic"``, a model still at the OpenAI
+        default (or a retired one, already replaced by it) becomes the Claude
+        default; a model the operator pinned passes through. Runs before the
+        local-transport rewrite, which then finds no cloud default to change."""
+        if self.llm_provider != "anthropic":
+            return self
+        # The OpenRouter spellings (``openai/gpt-6-luna``, ``gpt-6-luna:nitro``)
+        # are the same default.
+        if bare_model(self.llm_model) == _DEFAULT_LLM_MODEL:
+            object.__setattr__(self, "llm_model", _ANTHROPIC_LLM_MODEL)
+        if bare_model(self.reranker_model) == _DEFAULT_RERANKER_MODEL:
+            object.__setattr__(self, "reranker_model", _ANTHROPIC_RERANKER_MODEL)
+        # A model the catalog cannot price would be metered as unknown cost and
+        # charged to nobody, so memory would run at the platform's expense.
+        for field in ("llm_model", "reranker_model"):
+            model = getattr(self, field)
+            if price_for(bare_model(model)) is None:
+                raise ValueError(
+                    f"GRAPHITI_{field.upper()}={model!r} has no USD price in "
+                    "the model catalog, so memory calls on it could not be "
+                    "billed. Pin a priced Claude model, e.g. "
+                    f"{_ANTHROPIC_LLM_MODEL!r}."
+                )
         return self
 
     @model_validator(mode="after")

@@ -331,7 +331,11 @@ async def rebuild_communities_for_user(
     from backend.copilot.sdk.env import config as chat_cfg
 
     flex_requested = graphiti_config.community_rebuild_use_flex_tier
-    use_flex = flex_requested and chat_cfg.transport.supports_flex_tier
+    use_flex = (
+        flex_requested
+        and chat_cfg.transport.supports_flex_tier
+        and graphiti_config.llm_provider != "anthropic"
+    )
     flex_client = None
 
     # Per-user mutual exclusion — acquired BEFORE the activity gate so a
@@ -351,11 +355,11 @@ async def rebuild_communities_for_user(
 
     try:
         if use_flex:
-            flex_client = await make_flex_graphiti_client(group_id)
+            flex_client = await make_flex_graphiti_client(group_id, scope=scope)
             client = flex_client
             result["execution_path"] = "flex"
         else:
-            client = await get_graphiti_client(group_id)
+            client = await get_graphiti_client(group_id, scope=scope)
             result["execution_path"] = "sync"
 
         driver = getattr(client, "graph_driver", None) or getattr(

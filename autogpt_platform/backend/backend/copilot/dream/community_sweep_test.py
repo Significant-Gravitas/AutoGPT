@@ -72,7 +72,7 @@ def graphs(monkeypatch: pytest.MonkeyPatch) -> FakeGraphs:
     redis = AsyncMock()
     redis.set = AsyncMock(return_value=True)
 
-    async def get_client(group_id: str) -> Any:
+    async def get_client(group_id: str, scope: Any = None) -> Any:
         return graphs.client(group_id)
 
     monkeypatch.setattr(communities, "get_redis_async", AsyncMock(return_value=redis))

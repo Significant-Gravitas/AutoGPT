@@ -45,6 +45,28 @@ from .scope_resolution import (
 )
 from .tiers import get_team_membership, hold_buffer_enabled, is_org_admin
 from .types import EDGE_TYPE_MAP, EDGE_TYPES, ENTITY_TYPES
+from .usage import using_usage_scope
+
+
+def _worker_context():
+    """The context a shared graph's ingest worker runs in.
+
+    One worker serves every member's writes, but it is created inside whichever
+    turn got there first. Billing state of that turn (trial cost attribution,
+    the turn envelope, the credit-billed turn) must not follow it: member B's
+    write would reach ``get_trial_cost_context(B)`` carrying member A's and
+    raise, leaving B's memory calls uncharged. Cleared, each write bills its own
+    actor from the scope ``using_usage_scope`` binds.
+    """
+    from backend.copilot.context import _current_envelope
+    from backend.copilot.credit_billing import _credit_billed_turn
+    from backend.copilot.trial_cost_context import _trial_cost_context
+
+    context = detached_context()
+    for var in (_trial_cost_context, _current_envelope, _credit_billed_turn):
+        context.run(var.set, None)
+    return context
+
 
 logger = logging.getLogger(__name__)
 
@@ -564,7 +586,7 @@ async def _ingestion_worker(group_id: str, queue: asyncio.Queue) -> None:
                     state.group_workers[group_id] = asyncio.create_task(
                         _ingestion_worker(group_id, queue),
                         name=f"graphiti-ingest-{group_id[:12]}",
-                        context=detached_context(),
+                        context=_worker_context(),
                     )
 
 
@@ -595,56 +617,66 @@ async def _write_locked(
             return False
         if still_allowed is not None and not await still_allowed():
             return True
-        client = await get_graphiti_client(group_id)
         # Sidecars (not add_episode kwargs): the citations and the edge
         # metadata come only with a dream write, the restatement only with a
-        # chat turn's user-message episode.
-        citations: Citations | None = payload.pop("_citations", None)
-        edge_metadata = payload.pop("_edge_metadata", None)
-        restatement = payload.pop("_restatement", False)
-        # This is the write path, so materializing the graph is intended
-        # here — unlike driver construction, which must never create one.
-        # Once per group per loop.
-        await ensure_indices_once(group_id, client)
-        marked = await marked_write.marked(
-            client, group_id, payload, citations, completion
-        )
-        if citations is not None and marked is None:
-            return True
-        try:
-            dropped = await _dropped_as_forgotten(
-                client, payload, citations, completion
+        # chat turn's user-message episode. The scope names whose memory this
+        # is, so the write's model calls are metered to the right account and
+        # expert: the worker knows only the graph.
+        scope = payload.pop("_scope", None)
+        # A shared graph's cached client cannot keep one member's scope:
+        # bind refuses a scope whose group is not this graph, and the next
+        # member would otherwise replace a bound actor. The write names the
+        # actor for this task only.
+        with using_usage_scope(scope):
+            client = await get_graphiti_client(group_id, scope=scope)
+            citations: Citations | None = payload.pop("_citations", None)
+            edge_metadata = payload.pop("_edge_metadata", None)
+            restatement = payload.pop("_restatement", False)
+            # This is the write path, so materializing the graph is intended
+            # here — unlike driver construction, which must never create one.
+            # Once per group per loop.
+            await ensure_indices_once(group_id, client)
+            marked = await marked_write.marked(
+                client, group_id, payload, citations, completion
             )
-        except Exception:
-            # Nothing is placed yet. Left pending, the marker would hold up
-            # the forgets of what it cites until it expired.
-            await marked_write.withdrawn(client.driver, marked)
-            raise
-        if dropped:
-            await marked_write.withdrawn(client.driver, marked)
-            return True
-        episode = marked.episode if marked is not None else None
-        result = await marked_write.added(
-            _add_episode(client, group_id, payload, episode),
-            client.driver,
-            group_id,
-            marked,
-        )
-        await _undo_extracted_retractions(client, result)
-        if restatement:
-            await _promote_restated(client, result)
-        # graphiti's attribute extraction fills MemoryFact fields from the
-        # episode text, not the envelope, so dream metadata doesn't survive:
-        # stamp it onto the edges THIS episode newly created (see
-        # ``_stamp_edge_metadata`` for the dedup-safety invariant).
-        if edge_metadata:
-            await _stamp_edge_metadata(client, group_id, result, edge_metadata, user_id)
-        if citations is not None and marked is not None:
-            await marked_write.recorded(
-                client, group_id, marked, result, citations, completion
+            if citations is not None and marked is None:
+                return True
+            try:
+                dropped = await _dropped_as_forgotten(
+                    client, payload, citations, completion
+                )
+            except Exception:
+                # Nothing is placed yet. Left pending, the marker would hold up
+                # the forgets of what it cites until it expired.
+                await marked_write.withdrawn(client.driver, marked)
+                raise
+            if dropped:
+                await marked_write.withdrawn(client.driver, marked)
+                return True
+            episode = marked.episode if marked is not None else None
+            result = await marked_write.added(
+                _add_episode(client, group_id, payload, episode),
+                client.driver,
+                group_id,
+                marked,
             )
-        if completion is not None:
-            completion.written += 1
+            await _undo_extracted_retractions(client, result)
+            if restatement:
+                await _promote_restated(client, result)
+            # graphiti's attribute extraction fills MemoryFact fields from the
+            # episode text, not the envelope, so dream metadata doesn't survive:
+            # stamp it onto the edges THIS episode newly created (see
+            # ``_stamp_edge_metadata`` for the dedup-safety invariant).
+            if edge_metadata:
+                await _stamp_edge_metadata(
+                    client, group_id, result, edge_metadata, user_id
+                )
+            if citations is not None and marked is not None:
+                await marked_write.recorded(
+                    client, group_id, marked, result, citations, completion
+                )
+            if completion is not None:
+                completion.written += 1
     return True
 
 
@@ -1058,6 +1090,7 @@ async def _enqueue_payload(
         if payload_scope.owner_user_id != user_id or payload_scope.group_id != group_id:
             raise MemoryScopeViolationError("Ingestion scope does not match its owner")
         await memory_db().register_memory_scope(payload_scope)
+    payload["_scope"] = scope
     state = _get_loop_state()
     is_new_group_for_this_process = False
     async with state.workers_lock:
@@ -1072,7 +1105,7 @@ async def _enqueue_payload(
             state.group_workers[group_id] = asyncio.create_task(
                 _ingestion_worker(group_id, queue),
                 name=f"graphiti-ingest-{group_id[:12]}",
-                context=detached_context(),
+                context=_worker_context(),
             )
         try:
             payload["_actor_user_id"] = user_id
