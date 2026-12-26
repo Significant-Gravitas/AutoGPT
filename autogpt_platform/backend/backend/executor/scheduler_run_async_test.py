@@ -1,20 +1,28 @@
 """``run_async``, the scheduler's bridge from its sync job bodies onto the
 shared event loop: what a timeout does to the coroutine it gave up on.
 
-Only the memory-registry bridges ask for cancellation (see
-``TestMemoryScopeGateBridge`` in ``scheduler_test.py``); every other
-caller's coroutine runs on, because graph dispatch is not safe to stop
-midway.
+Only callers whose coroutine is safe to stop anywhere ask for cancellation,
+such as the memory-registry bridges (``TestMemoryScopeGateBridge`` in
+``scheduler_test.py``) and the session file sweep. By default the coroutine
+runs on, because graph dispatch is not safe to stop midway.
 """
 
 import asyncio
 import threading
 import time
+from functools import partial
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.executor.scheduler import GraphExecutionJobArgs, execute_graph, run_async
+from backend.copilot.session_file_sweep import sweep_session_files
+from backend.executor.scheduler import (
+    GraphExecutionJobArgs,
+    execute_graph,
+    run_async,
+    sweep_copilot_session_files,
+)
+from backend.util.settings import Config
 
 _SCHEDULER_PATH = "backend.executor.scheduler"
 _JOB = GraphExecutionJobArgs(
@@ -73,6 +81,41 @@ def test_run_async_leaves_the_coroutine_running_by_default(scheduler_loop):
     with pytest.raises(TimeoutError):
         run_async(slow(), timeout=0.05)
     assert finished.wait(timeout=2)
+
+
+def test_a_timed_out_session_file_sweep_stops(scheduler_loop, monkeypatch):
+    """Left running, it could still be deleting when the next day's starts."""
+    started, stopped = threading.Event(), threading.Event()
+
+    async def slow_storage(*args, **kwargs) -> dict:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+        return {}
+
+    config = Config()
+    config.copilot_session_file_sweep = "on"
+    config.private_user_data_bucket = "private-bucket"
+    config.sentry_environment = "dev"
+    config.platform_base_url = config.frontend_base_url = ""
+    monkeypatch.setattr(f"{_SCHEDULER_PATH}.config", config)
+    monkeypatch.setattr(f"{_SCHEDULER_PATH}.SESSION_FILE_SWEEP_TIMEOUT_SECONDS", 1)
+    monkeypatch.setattr(
+        f"{_SCHEDULER_PATH}.sweep_session_files",
+        partial(
+            sweep_session_files,
+            client=MagicMock(list_objects=slow_storage),
+            existing_chats=AsyncMock(return_value=[]),
+        ),
+    )
+
+    with pytest.raises(TimeoutError):
+        sweep_copilot_session_files()
+
+    assert started.is_set()
+    assert stopped.wait(timeout=2)
 
 
 def test_a_timed_out_graph_dispatch_still_publishes_its_execution(scheduler_loop):

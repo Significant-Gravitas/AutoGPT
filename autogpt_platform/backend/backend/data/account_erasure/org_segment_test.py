@@ -30,17 +30,16 @@ def _mock_steps(mocker: MockerFixture, deleted_chats: list[str]):
         return_value=[{"id": chat} for chat in deleted_chats],
     )
     delete_files = mocker.patch.object(
-        org_segment, "delete_session_files", mocker.MagicMock(return_value="coro")
+        org_segment, "delete_session_files", mocker.AsyncMock(return_value=2)
     )
-    spawn = mocker.patch.object(org_segment, "spawn_background_task")
-    return query, delete_files, spawn
+    return query, delete_files
 
 
 @pytest.mark.asyncio
-async def test_the_deleted_chats_session_files_go_once_the_rows_are_gone(
+async def test_the_deleted_chats_session_files_are_gone_when_it_returns(
     mocker: MockerFixture,
 ):
-    query, delete_files, spawn = _mock_steps(mocker, CHATS)
+    query, delete_files = _mock_steps(mocker, CHATS)
 
     counts = await org_segment.delete_org_segment(USER, ORG)
 
@@ -48,15 +47,14 @@ async def test_the_deleted_chats_session_files_go_once_the_rows_are_gone(
     assert statement.startswith('DELETE FROM {schema_prefix}"ChatSession"')
     assert statement.endswith('RETURNING "id"')
     assert counts["chats"] == 2
-    delete_files.assert_called_once_with(USER, CHATS)
-    assert spawn.call_args.args == ("coro",)
+    delete_files.assert_awaited_once_with(USER, CHATS)
 
 
 @pytest.mark.asyncio
 async def test_a_removal_that_rolls_back_keeps_the_session_files(
     mocker: MockerFixture,
 ):
-    _query, delete_files, spawn = _mock_steps(mocker, CHATS)
+    _query, delete_files = _mock_steps(mocker, CHATS)
 
     @asynccontextmanager
     async def commit_fails(**_kwargs):
@@ -69,15 +67,13 @@ async def test_a_removal_that_rolls_back_keeps_the_session_files(
         await org_segment.delete_org_segment(USER, ORG)
 
     delete_files.assert_not_called()
-    spawn.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_no_chats_deleted_starts_no_file_deletion(mocker: MockerFixture):
-    _query, delete_files, spawn = _mock_steps(mocker, [])
+    _query, delete_files = _mock_steps(mocker, [])
 
     counts = await org_segment.delete_org_segment(USER, ORG, "team-1")
 
     assert counts["chats"] == 0
     delete_files.assert_not_called()
-    spawn.assert_not_called()

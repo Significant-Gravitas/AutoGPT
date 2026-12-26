@@ -194,7 +194,7 @@ async def test_leaving_a_team_hands_over_what_others_there_use_and_deletes_the_r
 
     await member_removal.leave_team(team, member, org.id)
 
-    session_files_deleted.assert_called_once_with(member, [team_chat.id])
+    session_files_deleted.assert_awaited_once_with(member, [team_chat.id])
     kept = await prisma.models.AgentGraph.prisma().find_first_or_raise(
         where={"id": team_graph.id}
     )

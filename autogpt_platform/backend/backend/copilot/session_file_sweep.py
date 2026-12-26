@@ -34,16 +34,17 @@ import aiohttp
 from gcloud.aio import storage as async_gcs_storage
 from pydantic import BaseModel
 
+from backend.copilot.transcript import CLI_SESSION_STORAGE_PREFIX
 from backend.util.clients import get_database_manager_async_client
 from backend.util.settings import Config
 
 logger = logging.getLogger(__name__)
 
-SESSION_FILES_PREFIX = "workspaces/cli-sessions/"
+SESSION_FILES_PREFIX = f"workspaces/{CLI_SESSION_STORAGE_PREFIX}/"
 # `transcript.py` keeps only hex and hyphens in both IDs, so a name that isn't a
 # whole UUID may not be its chat's ID, and is left alone.
 _SESSION_FILE = re.compile(
-    r"workspaces/cli-sessions/[0-9a-fA-F-]{1,36}/"
+    re.escape(SESSION_FILES_PREFIX) + r"[0-9a-fA-F-]{1,36}/"
     r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
     r"\.(?:jsonl|meta\.json)"
 )
@@ -57,6 +58,8 @@ IDS_PER_QUESTION = 500
 MAX_GONE_SHARE = 0.9
 MIN_CHATS_FOR_SHARE = 20
 _CONCURRENT_DELETES = 16
+_SWITCHED_OFF = "switched off"
+_IN_A_PREVIEW = "this is a preview, whose database is not the bucket's"
 
 ExistingChats = Callable[[list[str]], Awaitable[list[str]]]
 
@@ -86,8 +89,10 @@ class SweepReport(BaseModel):
     chats: int = 0
     gone: int = 0
     kept_recent: int = 0
-    deleted_chats: int = 0
+    # Files that are gone now, and chats that have none left. In a dry run,
+    # what would go.
     deleted_files: int = 0
+    deleted_chats: int = 0
     # Files written again since they were listed, and so kept.
     kept_rewritten: int = 0
     # Files that failed to delete, by error type and status.
@@ -101,9 +106,9 @@ class SweepReport(BaseModel):
         verb = "would delete" if self.dry_run else "deleted"
         line = (
             f"Session file sweep: {self.files} files of {self.chats} chats, "
-            f"{self.gone} chats gone; {verb} {self.deleted_files} files of "
-            f"{self.deleted_chats} chats; kept {self.kept_recent} with a file "
-            f"from the last {MIN_AGE.days} day"
+            f"{self.gone} chats gone; {verb} {self.deleted_files} files, "
+            f"clearing {self.deleted_chats} chats; kept {self.kept_recent} chats "
+            f"with a file from the last {MIN_AGE.days} day"
         )
         if self.kept_rewritten:
             line += f"; kept {self.kept_rewritten} files written again meanwhile"
@@ -115,9 +120,9 @@ class SweepReport(BaseModel):
 def refusal(config: Config) -> str | None:
     """Why the sweep must not run here, or None when it may."""
     if config.copilot_session_file_sweep == "off":
-        return "switched off"
+        return _SWITCHED_OFF
     if _is_preview(config):
-        return "this is a preview, whose database is not the bucket's"
+        return _IN_A_PREVIEW
     if not config.resolved_private_user_data_bucket:
         return "no private bucket is configured"
     return None
@@ -144,7 +149,7 @@ async def sweep_session_files(
     config = config or Config()
     if reason := refusal(config):
         report = SweepReport(stopped=reason)
-        logger.info(report.line())
+        _log(report)
         return report
     existing_chats = (
         existing_chats
@@ -158,8 +163,15 @@ async def sweep_session_files(
     else:
         async with async_gcs_storage.Storage() as gcs:
             report = await _sweep(gcs, bucket, existing_chats, dry_run, now)
-    logger.info(report.line())
+    _log(report)
     return report
+
+
+def _log(report: SweepReport) -> None:
+    """A warning when the sweep should have deleted files and didn't."""
+    expected = report.stopped in ("", _SWITCHED_OFF, _IN_A_PREVIEW)
+    level = logging.WARNING if report.failed or not expected else logging.INFO
+    logger.log(level, report.line())
 
 
 async def _sweep(
@@ -202,11 +214,14 @@ async def _sweep(
         elif len(doomed) < MAX_DELETED_CHATS:
             doomed.append(chat_id)
     files = [file for chat_id in doomed for file in files_by_chat[chat_id]]
+    left: set[str] = set()
     if not dry_run:
-        report.kept_rewritten, report.failed = await _delete(client, bucket, files)
-    report.deleted_chats = len(doomed)
-    report.deleted_files = (
-        len(files) - report.kept_rewritten - sum(report.failed.values())
+        left, report.failed = await _delete(client, bucket, files)
+        report.kept_rewritten = len(left) - sum(report.failed.values())
+    report.deleted_files = len(files) - len(left)
+    report.deleted_chats = sum(
+        left.isdisjoint(file.name for file in files_by_chat[chat_id])
+        for chat_id in doomed
     )
     return report
 
@@ -263,15 +278,19 @@ async def _gone_chats(chat_ids: list[str], existing_chats: ExistingChats) -> set
 
 async def _delete(
     client: StorageClient, bucket: str, files: list[StoredFile]
-) -> tuple[int, dict[str, int]]:
-    """Delete these versions of the files. Returns how many were written again
-    since, and the failures by kind. One gone already is fine."""
-    rewritten = 0
+) -> tuple[set[str], dict[str, int]]:
+    """Delete these versions of the files. Returns the names of those still
+    there, written again since or failed, and the failures by kind. One gone
+    already is fine."""
+    left: set[str] = set()
     failed: dict[str, int] = {}
     semaphore = asyncio.Semaphore(_CONCURRENT_DELETES)
 
+    def fail(file: StoredFile, kind: str) -> None:
+        left.add(file.name)
+        failed[kind] = failed.get(kind, 0) + 1
+
     async def delete(file: StoredFile) -> None:
-        nonlocal rewritten
         async with semaphore:
             try:
                 await client.delete(
@@ -279,16 +298,14 @@ async def _delete(
                 )
             except aiohttp.ClientResponseError as e:
                 if e.status == 412:
-                    rewritten += 1
+                    left.add(file.name)
                 elif e.status != 404:
-                    kind = _error_kind(e, e.status)
-                    failed[kind] = failed.get(kind, 0) + 1
+                    fail(file, _error_kind(e, e.status))
             except Exception as e:
-                kind = _error_kind(e)
-                failed[kind] = failed.get(kind, 0) + 1
+                fail(file, _error_kind(e))
 
     await asyncio.gather(*(delete(file) for file in files))
-    return rewritten, failed
+    return left, failed
 
 
 def _stored_file(item: dict[str, Any]) -> StoredFile:

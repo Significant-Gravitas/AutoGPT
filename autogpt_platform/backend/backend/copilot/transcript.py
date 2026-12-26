@@ -136,7 +136,8 @@ class TranscriptDownload:
 
 
 # Storage prefix for the CLI's native session JSONL files (for cross-pod --resume).
-_CLI_SESSION_STORAGE_PREFIX = "cli-sessions"
+# The daily sweep of deleted chats' files (`session_file_sweep.py`) lists it.
+CLI_SESSION_STORAGE_PREFIX = "cli-sessions"
 
 
 # ---------------------------------------------------------------------------
@@ -1052,7 +1053,7 @@ def _cli_session_storage_path_parts(
 ) -> tuple[str, str, str]:
     """Return (workspace_id, file_id, filename) for a CLI session file in storage."""
     return (
-        _CLI_SESSION_STORAGE_PREFIX,
+        CLI_SESSION_STORAGE_PREFIX,
         _sanitize_id(user_id),
         f"{_sanitize_id(session_id)}.jsonl",
     )
@@ -1061,7 +1062,7 @@ def _cli_session_storage_path_parts(
 def _cli_session_meta_path_parts(user_id: str, session_id: str) -> tuple[str, str, str]:
     """Return (workspace_id, file_id, filename) for the CLI session meta file."""
     return (
-        _CLI_SESSION_STORAGE_PREFIX,
+        CLI_SESSION_STORAGE_PREFIX,
         _sanitize_id(user_id),
         f"{_sanitize_id(session_id)}.meta.json",
     )

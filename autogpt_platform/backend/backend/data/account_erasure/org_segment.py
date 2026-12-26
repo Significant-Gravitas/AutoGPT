@@ -29,7 +29,6 @@ from backend.data.account_erasure.models import (
     SoleOrgsHold,
 )
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
-from backend.util.background import spawn_background_task
 from backend.util.clients import get_scheduler_client
 from backend.util.workspace_storage import get_workspace_storage
 
@@ -149,6 +148,8 @@ _ROWS: list[tuple[str, str, str]] = [
         "ChatSessionParticipant",
         f'"userId" = $1 AND "sessionId" IN {_CHATS_IN_SCOPE}',
     ),
+    # `delete_org_segment` also takes the IDs of the chats this deletes, to
+    # delete their Otto session files; it finds this entry by its table's name.
     ("chats", "ChatSession", _IN_SCOPE),
     (
         "credentials",
@@ -275,12 +276,10 @@ async def delete_org_segment(
                 statement, user_id, organization_id, team_id, client=tx
             )
     if chat_ids:
-        # Their Otto session files, once the chats are gone for good. In the
-        # background, as deleting one chat does (`delete_session_files`).
-        spawn_background_task(
-            delete_session_files(user_id, chat_ids),
-            name=f"removed-member-session-files-{user_id[:12]}",
-        )
+        # Their Otto session files, once the chats are gone for good. Waited
+        # for: the erase-account command ends when its last step does, and
+        # would take a background task with it.
+        await delete_session_files(user_id, chat_ids)
     return counts
 
 

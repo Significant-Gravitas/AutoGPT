@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -7,6 +8,7 @@ from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
 
 from backend.copilot import session_file_sweep as sweep
+from backend.copilot import transcript
 from backend.util.settings import Config
 
 NOW = datetime(2026, 12, 24, 12, tzinfo=timezone.utc)
@@ -33,14 +35,14 @@ def _gcs_error(status: int) -> aiohttp.ClientResponseError:
 class FakeBucket:
     def __init__(self, objects: dict[str, str], page_size: int = 1000):
         self.objects = dict(objects)
-        self.generations = {name: 1 for name in objects}
+        self.generations: dict[str, int | str] = {name: 1 for name in objects}
         self.page_size = page_size
         self.deleted: list[str] = []
         self.list_error: Exception | None = None
         self.delete_errors: dict[str, Exception] = {}
 
     def write_again(self, name: str) -> None:
-        self.generations[name] += 1
+        self.generations[name] = 2
 
     async def list_objects(self, bucket: str, *, params: dict[str, str] | None = None):
         assert bucket == BUCKET and params
@@ -95,14 +97,30 @@ def _config(mode: Mode = "on", sentry_environment: str = "dev") -> Config:
     return config
 
 
+def _logged(caplog: pytest.LogCaptureFixture) -> list[int]:
+    """The levels of the lines the sweep logged."""
+    return [r.levelno for r in caplog.records if r.name == sweep.logger.name]
+
+
 async def _run(bucket: FakeBucket, existing, config: Config | None = None):
     return await sweep.sweep_session_files(
         config or _config(), client=bucket, existing_chats=existing, now=NOW
     )
 
 
+def test_the_sweep_finds_the_files_where_a_turn_stores_them():
+    for parts in (
+        transcript._cli_session_storage_path_parts(USER, GONE),
+        transcript._cli_session_meta_path_parts(USER, GONE),
+    ):
+        name = f"workspaces/{'/'.join(parts)}"
+        assert name.startswith(sweep.SESSION_FILES_PREFIX)
+        match = sweep._SESSION_FILE.fullmatch(name)
+        assert match and match[1] == GONE
+
+
 @pytest.mark.asyncio
-async def test_deletes_only_the_files_of_gone_chats_older_than_a_day():
+async def test_deletes_only_the_files_of_gone_chats_older_than_a_day(caplog):
     bucket = FakeBucket(
         {
             **_files(LIVE),
@@ -120,6 +138,7 @@ async def test_deletes_only_the_files_of_gone_chats_older_than_a_day():
     assert (report.chats, report.gone, report.kept_recent) == (3, 2, 1)
     assert (report.deleted_chats, report.deleted_files) == (1, 2)
     assert not report.stopped
+    assert _logged(caplog) == [logging.INFO]
 
 
 @pytest.mark.asyncio
@@ -146,7 +165,7 @@ async def test_dry_run_deletes_nothing_and_counts_what_would_go():
         1,
         2,
     )
-    assert "would delete 2 files of 1 chats" in report.line()
+    assert "would delete 2 files, clearing 1 chats" in report.line()
 
 
 @pytest.mark.asyncio
@@ -195,7 +214,7 @@ async def test_a_bucket_where_nearly_every_chat_looks_gone_is_left_alone():
 
 
 @pytest.mark.asyncio
-async def test_a_listing_error_deletes_nothing_and_names_no_file():
+async def test_a_listing_error_deletes_nothing_and_names_no_file(caplog):
     bucket = FakeBucket(_files(GONE))
     bucket.list_error = _gcs_error(503)
 
@@ -204,6 +223,7 @@ async def test_a_listing_error_deletes_nothing_and_names_no_file():
     assert bucket.deleted == []
     assert report.stopped == "listing the bucket failed (ClientResponseError 503)"
     assert "secret-name" not in report.line()
+    assert _logged(caplog) == [logging.WARNING]
 
 
 @pytest.mark.asyncio
@@ -257,6 +277,7 @@ async def test_a_file_written_again_since_it_was_listed_stays():
 
     assert bucket.deleted == []
     assert (report.kept_rewritten, report.deleted_files, report.failed) == (2, 0, {})
+    assert (report.gone, report.deleted_chats) == (1, 0)
 
 
 @pytest.mark.parametrize("missing", ["", "yesterday", "2026-01-01T00:00:00"])
@@ -271,7 +292,30 @@ async def test_a_file_without_a_readable_date_is_kept(missing: str):
 
 
 @pytest.mark.asyncio
-async def test_a_failed_delete_is_counted_by_kind_and_names_no_file():
+async def test_a_file_without_a_version_is_kept():
+    """Its delete couldn't be limited to the version that was listed."""
+    bucket = FakeBucket({**_files(GONE), **_files(LIVE)})
+    bucket.generations[next(iter(_files(GONE)))] = ""
+
+    report = await _run(bucket, _existing(LIVE))
+
+    assert bucket.deleted == []
+    assert (report.kept_recent, report.failed) == (1, {})
+
+
+@pytest.mark.asyncio
+async def test_a_file_already_gone_counts_as_deleted(caplog):
+    bucket = FakeBucket({**_files(GONE), **_files(LIVE)})
+    bucket.delete_errors = {next(iter(_files(GONE))): _gcs_error(404)}
+
+    report = await _run(bucket, _existing(LIVE))
+
+    assert (report.deleted_chats, report.deleted_files, report.failed) == (1, 2, {})
+    assert _logged(caplog) == [logging.INFO]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_delete_is_counted_by_kind_and_names_no_file(caplog):
     bucket = FakeBucket({**_files(GONE), **_files(LIVE)})
     jsonl, meta = _files(GONE)
     bucket.delete_errors = {jsonl: _gcs_error(503)}
@@ -282,6 +326,25 @@ async def test_a_failed_delete_is_counted_by_kind_and_names_no_file():
     assert report.failed == {"ClientResponseError 503": 1}
     assert report.deleted_files == 1
     assert "secret-name" not in report.line()
+    assert _logged(caplog) == [logging.WARNING]
+
+
+@pytest.mark.asyncio
+async def test_only_chats_with_no_file_left_count_as_deleted():
+    """One chat loses both files, one keeps one, and one keeps both."""
+    half, kept = GONE_FRESH, "99999999-9999-4999-8999-999999999999"
+    bucket = FakeBucket(
+        {**_files(GONE), **_files(half), **_files(kept), **_files(LIVE)}
+    )
+    bucket.delete_errors = {
+        name: _gcs_error(503) for name in [list(_files(half))[0], *_files(kept)]
+    }
+
+    report = await _run(bucket, _existing(LIVE))
+
+    assert (report.gone, report.deleted_chats, report.deleted_files) == (3, 1, 3)
+    assert "deleted 3 files, clearing 1 chats" in report.line()
+    assert "3 files failed" in report.line()
 
 
 @pytest.mark.asyncio
@@ -305,7 +368,7 @@ async def test_a_small_bucket_may_have_only_gone_chats():
 )
 @pytest.mark.asyncio
 async def test_refuses_off_in_a_preview_or_without_a_bucket(
-    mode: Mode, sentry_environment: str, bucket: str, reason: str
+    caplog, mode: Mode, sentry_environment: str, bucket: str, reason: str
 ):
     config = _config(mode, sentry_environment)
     config.private_user_data_bucket = bucket
@@ -320,6 +383,8 @@ async def test_refuses_off_in_a_preview_or_without_a_bucket(
     assert reason in (sweep.refusal(config) or "")
     assert report.stopped.startswith(reason)
     assert storage.deleted == []
+    expected = logging.WARNING if reason == "no private bucket" else logging.INFO
+    assert _logged(caplog) == [expected]
 
 
 @pytest.mark.parametrize(
@@ -327,6 +392,8 @@ async def test_refuses_off_in_a_preview_or_without_a_bucket(
     [
         ("https://pr-1234-server.agpt.co", ""),
         ("", "https://autogpt-pr-1234.vercel.app"),
+        (" https://PR-1234-server.agpt.co\n", ""),
+        ("", "\thttps://autogpt-pr-1234.vercel.app "),
     ],
 )
 @pytest.mark.asyncio

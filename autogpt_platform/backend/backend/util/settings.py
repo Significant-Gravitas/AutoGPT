@@ -548,7 +548,9 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description=(
             "The daily job that deletes Otto session files (workspaces/cli-"
             "sessions/ in the private bucket) whose chat no longer exists: off, "
-            "dry_run (log counts only) or on. Never runs in a pr-<n> preview "
+            "dry_run (log counts only) or on. Only where no other database's "
+            "chats are stored in that bucket: their files would look like a "
+            "deleted chat's. Never runs in a pr-<n> preview "
             "(docs/engineering/account-deletion.md)."
         ),
     )

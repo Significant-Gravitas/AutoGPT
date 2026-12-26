@@ -3,11 +3,11 @@
 After each turn the chat's conversation is saved in the private bucket
 (`transcript.upload_transcript`) so the next turn can carry on from any server.
 Nothing points to that file once the chat's row is deleted, so whatever deletes
-a chat calls this right after, in the background.
+a chat calls this right after: in the background for one chat, and as a step of
+its own when a member's part of an organization goes (`org_segment.py`).
 
-It never fails or holds up the delete: a file it can't delete, or one a stopped
-turn uploads after the delete, is left for the daily sweep
-(`session_file_sweep.py`).
+It never fails the delete: a file it can't delete, or one a stopped turn uploads
+after the delete, is left for the daily sweep (`session_file_sweep.py`).
 """
 
 import asyncio
@@ -42,6 +42,6 @@ async def delete_session_files(user_id: str, session_ids: Iterable[str]) -> int:
     if failed:
         logger.warning(
             f"Could not delete the session files of {sum(failed.values())} deleted "
-            f"chats ({failed}); the daily sweep removes them"
+            f"chats ({failed}); the daily sweep removes them, where it is on"
         )
     return len(outcomes) - sum(failed.values())

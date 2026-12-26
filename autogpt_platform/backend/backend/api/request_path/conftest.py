@@ -358,7 +358,8 @@ async def database_service(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Non
         yield
     finally:
         server.should_exit = True
-        await asyncio.wait({serving}, timeout=30)
+        # Past the limit it is cancelled, and the test fails.
+        await asyncio.wait_for(serving, timeout=30)
 
 
 @pytest_asyncio.fixture(loop_scope="session")

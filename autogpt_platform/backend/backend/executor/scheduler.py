@@ -376,7 +376,7 @@ def run_async(
     back. By default the coroutine is left running after a timeout.
     ``cancel_on_timeout`` requests its cancellation (requested, not awaited:
     it stops at its next await, possibly after this returns); only callers
-    whose coroutine is safe to stop anywhere pass it, today the memory
+    whose coroutine is safe to stop anywhere pass it, such as the memory
     registry bridges. Graph dispatch is not: ``_add_graph_execution``
     creates the execution row before its remaining lookups, and cancelled
     there it leaves that row INCOMPLETE, never published or failed. Making
@@ -2977,8 +2977,15 @@ def sweep_copilot_session_files():
     Runs here: the scheduler has the bucket, and asks the database manager
     which chats exist. The sweep itself refuses while switched off, also for a
     job persisted while it was on, and in a preview.
+
+    Stopped at its timeout, so it never runs beside the next day's. It can stop
+    anywhere: what is left is found again by the next run.
     """
-    run_async(sweep_session_files(config), timeout=SESSION_FILE_SWEEP_TIMEOUT_SECONDS)
+    run_async(
+        sweep_session_files(config),
+        timeout=SESSION_FILE_SWEEP_TIMEOUT_SECONDS,
+        cancel_on_timeout=True,
+    )
 
 
 def execution_accuracy_alerts():
