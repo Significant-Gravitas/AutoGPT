@@ -1,0 +1,341 @@
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from check_lockfile_unchanged import compare_lockfiles, parse_dep_node
+
+
+def _lockfile(
+    *,
+    packages_extra: str = "",
+    resolver_key: str = "eslint-import-resolver-typescript@3.10.1(eslint-plugin-import@2.32.0)(eslint@8.57.1)",
+    utils_key: str = (
+        "eslint-module-utils@2.14.0"
+        "(@typescript-eslint/parser@8.73.0(eslint@8.57.1)(typescript@5.9.3))"
+        "(eslint-import-resolver-node@0.3.10)"
+        "(eslint-import-resolver-typescript@3.10.1)"
+        "(eslint@8.57.1)"
+    ),
+    utils_resolver_dep: str = "3.10.1(eslint-plugin-import@2.32.0)(eslint@8.57.1)",
+    config_next_resolver_dep: str = "3.10.1(eslint-plugin-import@2.32.0)(eslint@8.57.1)",
+    plugin_import_utils_dep: str = (
+        "2.14.0"
+        "(@typescript-eslint/parser@8.73.0(eslint@8.57.1)(typescript@5.9.3))"
+        "(eslint-import-resolver-node@0.3.10)"
+        "(eslint-import-resolver-typescript@3.10.1)"
+        "(eslint@8.57.1)"
+    ),
+    plugin_import_key: str = (
+        "eslint-plugin-import@2.32.0"
+        "(@typescript-eslint/parser@8.73.0(eslint@8.57.1)(typescript@5.9.3))"
+        "(eslint-import-resolver-typescript@3.10.1)"
+        "(eslint@8.57.1)"
+    ),
+    extra_snapshot: str = "",
+    settings_line: str = "  autoInstallPeers: true",
+    integrity: str = "sha512-abc",
+) -> str:
+    return (
+        "lockfileVersion: '9.0'\n"
+        "\n"
+        "settings:\n"
+        f"{settings_line}\n"
+        "\n"
+        "packages:\n"
+        "\n"
+        "  eslint-import-resolver-typescript@3.10.1:\n"
+        f"    resolution: {{integrity: {integrity}}}\n"
+        f"{packages_extra}"
+        "\n"
+        "snapshots:\n"
+        "\n"
+        "  eslint-config-next@15.5.29(eslint@8.57.1)(typescript@5.9.3):\n"
+        "    dependencies:\n"
+        f"      eslint-import-resolver-typescript: {config_next_resolver_dep}\n"
+        f"      eslint-plugin-import: {plugin_import_key.split('@', 1)[1]}\n"
+        "\n"
+        f"  {resolver_key}:\n"
+        "    optionalDependencies:\n"
+        f"      eslint-plugin-import: {plugin_import_key.split('@', 1)[1]}\n"
+        "\n"
+        f"  {utils_key}:\n"
+        "    optionalDependencies:\n"
+        f"      eslint-import-resolver-typescript: {utils_resolver_dep}\n"
+        "\n"
+        f"  {plugin_import_key}:\n"
+        "    dependencies:\n"
+        f"      eslint-module-utils: {plugin_import_utils_dep}\n"
+        f"{extra_snapshot}"
+    )
+
+
+EXPANDED_PLUGIN_IMPORT = (
+    "eslint-plugin-import@2.32.0"
+    "(@typescript-eslint/parser@8.73.0(eslint@8.57.1)(typescript@5.9.3))"
+    "(eslint@8.57.1)"
+)
+EXPANDED_RESOLVER_KEY = (
+    f"eslint-import-resolver-typescript@3.10.1({EXPANDED_PLUGIN_IMPORT})(eslint@8.57.1)"
+)
+EXPANDED_RESOLVER_DEP = f"3.10.1({EXPANDED_PLUGIN_IMPORT})(eslint@8.57.1)"
+EXPANDED_UTILS_KEY = (
+    "eslint-module-utils@2.14.0"
+    "(@typescript-eslint/parser@8.73.0(eslint@8.57.1)(typescript@5.9.3))"
+    "(eslint-import-resolver-node@0.3.10)"
+    f"({EXPANDED_RESOLVER_KEY})"
+    "(eslint@8.57.1)"
+)
+EXPANDED_UTILS_DEP = EXPANDED_UTILS_KEY.removeprefix("eslint-module-utils@")
+
+
+class CheckLockfileUnchangedTests(unittest.TestCase):
+    def test_accepts_identical_lockfiles(self) -> None:
+        text = _lockfile()
+        self.assertIsNone(compare_lockfiles(text, text))
+
+    def test_accepts_issue_18417_cyclic_peer_expansion_both_directions(self) -> None:
+        short = _lockfile()
+        expanded = _lockfile(
+            resolver_key=EXPANDED_RESOLVER_KEY,
+            utils_key=EXPANDED_UTILS_KEY,
+            utils_resolver_dep=EXPANDED_RESOLVER_DEP,
+            config_next_resolver_dep=EXPANDED_RESOLVER_DEP,
+            plugin_import_utils_dep=EXPANDED_UTILS_DEP,
+        )
+        self.assertIsNone(compare_lockfiles(short, expanded))
+        self.assertIsNone(compare_lockfiles(expanded, short))
+
+    def test_rejects_package_integrity_change(self) -> None:
+        before = _lockfile(integrity="sha512-abc")
+        after = _lockfile(integrity="sha512-evil")
+        self.assertIsNotNone(compare_lockfiles(before, after))
+
+    def test_rejects_settings_change(self) -> None:
+        before = _lockfile(settings_line="  autoInstallPeers: true")
+        after = _lockfile(settings_line="  autoInstallPeers: false")
+        self.assertIsNotNone(compare_lockfiles(before, after))
+
+    def test_rejects_added_snapshot(self) -> None:
+        before = _lockfile()
+        after = _lockfile(extra_snapshot="\n  evil@1.0.0: {}\n")
+        self.assertIsNotNone(compare_lockfiles(before, after))
+
+    def test_rejects_changed_version_inside_expanded_peer_suffix(self) -> None:
+        wrong_parser = (
+            "eslint-plugin-import@2.32.0"
+            "(@typescript-eslint/parser@8.74.0(eslint@8.57.1)(typescript@5.9.3))"
+            "(eslint@8.57.1)"
+        )
+        wrong_key = (
+            f"eslint-import-resolver-typescript@3.10.1({wrong_parser})(eslint@8.57.1)"
+        )
+        wrong_dep = f"3.10.1({wrong_parser})(eslint@8.57.1)"
+        before = _lockfile()
+        after = _lockfile(
+            resolver_key=wrong_key,
+            config_next_resolver_dep=wrong_dep,
+            utils_resolver_dep=wrong_dep,
+        )
+        self.assertIsNotNone(compare_lockfiles(before, after))
+
+    def test_rejects_non_cyclic_peer_expansion_or_missing_peer(self) -> None:
+        # Dropping eslint@8.57.1 (not an ancestor cycle back-edge) must fail.
+        missing_eslint = (
+            "eslint-import-resolver-typescript@3.10.1"
+            "(eslint-plugin-import@2.32.0(@typescript-eslint/parser@8.73.0(eslint@8.57.1)(typescript@5.9.3)))"
+            "(eslint@8.57.1)"
+        )
+        before = _lockfile()
+        after = _lockfile(
+            resolver_key=missing_eslint,
+            config_next_resolver_dep=missing_eslint.removeprefix(
+                "eslint-import-resolver-typescript@"
+            ),
+            utils_resolver_dep=missing_eslint.removeprefix(
+                "eslint-import-resolver-typescript@"
+            ),
+        )
+        self.assertIsNotNone(compare_lockfiles(before, after))
+
+    def test_rejects_changing_top_level_snapshot_key_to_bare_version(self) -> None:
+        before = _lockfile()
+        after = _lockfile(plugin_import_key="eslint-plugin-import@2.32.0")
+        self.assertIsNotNone(compare_lockfiles(before, after))
+
+    def test_rejects_real_dependency_change_in_same_snapshot(self) -> None:
+        before = _lockfile()
+        after = _lockfile(
+            resolver_key=EXPANDED_RESOLVER_KEY,
+            config_next_resolver_dep="3.10.2(eslint-plugin-import@2.32.0)(eslint@8.57.1)",
+        )
+        self.assertIsNotNone(compare_lockfiles(before, after))
+
+    def test_rejects_dropping_non_cyclic_peer_to_bare(self) -> None:
+        non_cyclic_extra = (
+            "\n"
+            "  leaf@1.0.0(eslint@8.57.1): {}\n"
+            "\n"
+            "  holder@1.0.0(leaf@1.0.0(eslint@8.57.1)): {}\n"
+        )
+        dropped_extra = (
+            "\n  leaf@1.0.0(eslint@8.57.1): {}\n\n  holder@1.0.0(leaf@1.0.0): {}\n"
+        )
+        before = _lockfile(extra_snapshot=non_cyclic_extra)
+        after = _lockfile(extra_snapshot=dropped_extra)
+        self.assertIsNotNone(compare_lockfiles(before, after))
+
+    def test_rejects_sibling_variant_cycle_false_match(self) -> None:
+        # X@1(Y@1) has no path back to P@1/W@1; only sibling X@1(Z@1) reaches
+        # them via Z@1. Test both dependency root and nested peer suffix.
+        def lock(p_x_dep: str, w_x_peer: str = "x@1.0.0") -> str:
+            return (
+                "lockfileVersion: '9.0'\n"
+                "\n"
+                "snapshots:\n"
+                "\n"
+                "  p@1.0.0:\n"
+                "    dependencies:\n"
+                f"      x: {p_x_dep}\n"
+                "\n"
+                f"  w@1.0.0({w_x_peer}): {{}}\n"
+                "\n"
+                "  x@1.0.0(y@1.0.0): {}\n"
+                "\n"
+                "  x@1.0.0(z@1.0.0):\n"
+                "    dependencies:\n"
+                "      z: 1.0.0\n"
+                "\n"
+                "  y@1.0.0: {}\n"
+                "\n"
+                "  z@1.0.0:\n"
+                "    dependencies:\n"
+                "      p: 1.0.0\n"
+                "      w: 1.0.0\n"
+            )
+
+        self.assertIsNotNone(compare_lockfiles(lock("1.0.0"), lock("1.0.0(y@1.0.0)")))
+        self.assertIsNotNone(compare_lockfiles(lock("1.0.0(y@1.0.0)"), lock("1.0.0")))
+        self.assertIsNotNone(
+            compare_lockfiles(
+                lock("1.0.0", "x@1.0.0"), lock("1.0.0", "x@1.0.0(y@1.0.0)")
+            )
+        )
+        self.assertIsNotNone(
+            compare_lockfiles(
+                lock("1.0.0", "x@1.0.0(y@1.0.0)"), lock("1.0.0", "x@1.0.0")
+            )
+        )
+
+    def test_rejects_shortened_dependency_root_ref_to_different_variant(self) -> None:
+        # a@1.0.0 -> b: 1.0.0(c@1.0.0) (uses leaf@1.0.0) must not match
+        # b: 1.0.0 (uses leaf@2.0.0) even though b@1.0.0(c@1.0.0) depends on a@1.0.0.
+        def lock(b_ref: str) -> str:
+            return (
+                "lockfileVersion: '9.0'\n"
+                "\n"
+                "snapshots:\n"
+                "\n"
+                "  a@1.0.0:\n"
+                "    dependencies:\n"
+                f"      b: {b_ref}\n"
+                "\n"
+                "  b@1.0.0:\n"
+                "    dependencies:\n"
+                "      leaf: 2.0.0\n"
+                "\n"
+                "  b@1.0.0(c@1.0.0):\n"
+                "    dependencies:\n"
+                "      a: 1.0.0\n"
+                "      leaf: 1.0.0\n"
+                "\n"
+                "  c@1.0.0: {}\n"
+                "  leaf@1.0.0: {}\n"
+                "  leaf@2.0.0: {}\n"
+            )
+
+        self.assertIsNotNone(compare_lockfiles(lock("1.0.0(c@1.0.0)"), lock("1.0.0")))
+        self.assertIsNotNone(compare_lockfiles(lock("1.0.0"), lock("1.0.0(c@1.0.0)")))
+
+    def test_rejects_cycle_reaching_different_ancestor_variant(self) -> None:
+        # CodeRabbit's terminal-variant counterexample:
+        # a@1(y@1) vs a@1(y@1(z@1)) where z@1 reaches a@1(q@1), NOT a@1(y@1).
+        def lock(a_y_peer: str) -> str:
+            return (
+                "lockfileVersion: '9.0'\n"
+                "\n"
+                "snapshots:\n"
+                "\n"
+                f"  a@1.0.0({a_y_peer}): {{}}\n"
+                "\n"
+                "  a@1.0.0(q@1.0.0): {}\n"
+                "\n"
+                "  y@1.0.0(z@1.0.0):\n"
+                "    dependencies:\n"
+                "      z: 1.0.0\n"
+                "\n"
+                "  z@1.0.0:\n"
+                "    dependencies:\n"
+                "      a: 1.0.0(q@1.0.0)\n"
+            )
+
+        self.assertIsNotNone(
+            compare_lockfiles(lock("y@1.0.0"), lock("y@1.0.0(z@1.0.0)"))
+        )
+        self.assertIsNotNone(
+            compare_lockfiles(lock("y@1.0.0(z@1.0.0)"), lock("y@1.0.0"))
+        )
+
+    def test_rejects_bare_ref_omitting_non_ancestor_peer(self) -> None:
+        # CodeRabbit's w@1/x@1 counterexample:
+        # w@1(x@1) vs w@1(x@1(y@1)) where y is NOT an ancestor of x, even
+        # though x@1(y@1) reaches w@1(x@1) through y@1.
+        def lock(x_ref: str) -> str:
+            return (
+                "lockfileVersion: '9.0'\n"
+                "\n"
+                "snapshots:\n"
+                "\n"
+                "  root@1.0.0:\n"
+                "    dependencies:\n"
+                f"      w: {x_ref}\n"
+                "\n"
+                "  w@1.0.0(x@1.0.0):\n"
+                "    dependencies:\n"
+                "      leaf: 1.0.0\n"
+                "\n"
+                "  w@1.0.0(x@1.0.0(y@1.0.0)):\n"
+                "    dependencies:\n"
+                "      leaf: 2.0.0\n"
+                "\n"
+                "  x@1.0.0(y@1.0.0):\n"
+                "    dependencies:\n"
+                "      y: 1.0.0\n"
+                "\n"
+                "  y@1.0.0:\n"
+                "    dependencies:\n"
+                "      w: 1.0.0(x@1.0.0)\n"
+                "\n"
+                "  leaf@1.0.0: {}\n"
+                "  leaf@2.0.0: {}\n"
+            )
+
+        self.assertIsNotNone(
+            compare_lockfiles(lock("1.0.0(x@1.0.0)"), lock("1.0.0(x@1.0.0(y@1.0.0))"))
+        )
+        self.assertIsNotNone(
+            compare_lockfiles(lock("1.0.0(x@1.0.0(y@1.0.0))"), lock("1.0.0(x@1.0.0)"))
+        )
+
+    def test_parse_dep_node_handles_scoped_and_nested(self) -> None:
+        node = parse_dep_node("'@scope/pkg@1.2.3(a@1.0.0(b@2.0.0))(c@3.0.0)'")
+        self.assertEqual(node.base, "@scope/pkg@1.2.3")
+        self.assertEqual(len(node.peers), 2)
+        self.assertEqual(node.peers[0].base, "a@1.0.0")
+        self.assertEqual(node.peers[0].peers[0].base, "b@2.0.0")
+        self.assertEqual(node.peers[1].base, "c@3.0.0")
+
+
+if __name__ == "__main__":
+    unittest.main()
