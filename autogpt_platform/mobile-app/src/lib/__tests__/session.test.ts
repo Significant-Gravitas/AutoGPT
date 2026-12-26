@@ -1,6 +1,7 @@
 import * as Notifications from "expo-notifications";
 
 import { readDraft, saveDraft } from "@/features/chat/drafts";
+import { homeDraftFor, setHomeDraft } from "@/features/home/homeDraft";
 import { endSession } from "@/lib/auth/nativeSession";
 import { signOut } from "@/lib/session";
 
@@ -68,4 +69,17 @@ it("forgets every chat's draft on sign-out, on the phone too", async () => {
   expect(readDraft("chat-1")).toBe("");
   expect(readDraft("chat-2")).toBe("");
   expect(mockStored.has("autogpt.chatDrafts")).toBe(false);
+});
+
+it("keeps a share's Home draft apart from chat drafts, and forgets both on sign-out", async () => {
+  setHomeDraft("share-1", { text: "From the share sheet", files: [] });
+  saveDraft("chat-1", "Half a thought");
+
+  expect(homeDraftFor("share-1")?.text).toBe("From the share sheet");
+  expect(readDraft("chat-1")).toBe("Half a thought");
+
+  await signOut();
+
+  expect(homeDraftFor("share-1")).toBeNull();
+  expect(readDraft("chat-1")).toBe("");
 });

@@ -1,2 +1,3 @@
 patchedDependencies:
+  expo-share-intent@9.0.0: patches/expo-share-intent@9.0.0.patch
   react-native-drawer-layout@4.2.12: patches/react-native-drawer-layout@4.2.12.patch
