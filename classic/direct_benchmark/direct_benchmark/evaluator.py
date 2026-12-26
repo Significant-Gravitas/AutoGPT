@@ -193,6 +193,8 @@ class Evaluator:
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(item, dest)
                     tests.add(str(relative))
+            if not tests:
+                raise ValueError("the challenge has no test file to run")
 
             # Run pytest
             try:

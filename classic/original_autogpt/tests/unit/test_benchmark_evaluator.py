@@ -184,3 +184,12 @@ def test_battleship_runs_every_test_of_the_challenge(
     assert grade(challenge, **battleship_workspace()).success
     extra.write_text("def test_extra(): assert False")
     assert not grade(challenge, **battleship_workspace()).success
+
+
+def test_a_pytest_challenge_without_tests_fails(tmp_path: Path) -> None:
+    challenge = CHALLENGES["Battleship"].model_copy(update={"artifacts_dir": tmp_path})
+
+    result = grade(challenge, **{"test_mine.py": "def test_mine(): pass"})
+
+    assert not result.success
+    assert result.error_message
