@@ -821,6 +821,21 @@ class GraphModel(Graph, GraphMeta):
     def webhook_input_node(self) -> NodeModel | None:  # type: ignore
         return cast(NodeModel, super().webhook_input_node)
 
+    def _nodes_and_linked_inputs(
+        self,
+    ) -> tuple[dict[str, Node], set[tuple[str, str]]]:
+        """Every node of this graph and its sub-graphs by id, and the
+        (node id, input) pairs a link feeds. The schema's required flags and
+        the run's optional-step keys read both, so they must agree."""
+        graphs = (self, *self.sub_graphs)
+        nodes_by_id = {node.id: node for graph in graphs for node in graph.nodes}
+        linked_inputs = {
+            (link.sink_id, sanitize_pin_name(link.sink_name))
+            for graph in graphs
+            for link in graph.links
+        }
+        return nodes_by_id, linked_inputs
+
     @computed_field
     @property
     def credentials_input_schema(self) -> dict[str, Any]:
@@ -835,14 +850,7 @@ class GraphModel(Graph, GraphMeta):
         # Build JSON schema directly to avoid expensive create_model + validation overhead
         properties = {}
         required_fields = []
-        nodes_by_id = {
-            node.id: node for graph in (self, *self.sub_graphs) for node in graph.nodes
-        }
-        linked_inputs = {
-            (link.sink_id, sanitize_pin_name(link.sink_name))
-            for graph in (self, *self.sub_graphs)
-            for link in graph.links
-        }
+        nodes_by_id, linked_inputs = self._nodes_and_linked_inputs()
 
         for agg_field_key, (
             field_info,
@@ -1045,14 +1053,7 @@ class GraphModel(Graph, GraphMeta):
         """
         if isinstance(self, GraphModelWithoutNodes):
             return {}
-        nodes_by_id = {
-            node.id: node for graph in (self, *self.sub_graphs) for node in graph.nodes
-        }
-        linked_inputs = {
-            (link.sink_id, sanitize_pin_name(link.sink_name))
-            for graph in (self, *self.sub_graphs)
-            for link in graph.links
-        }
+        nodes_by_id, linked_inputs = self._nodes_and_linked_inputs()
         masks: dict[str, dict[str, Any]] = {}
         for key, (
             _,
