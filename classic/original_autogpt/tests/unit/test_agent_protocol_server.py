@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 import socket
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from autogpt.agents.agent import Agent
@@ -467,6 +467,26 @@ async def test_a_plan_goes_on_after_a_denial(
     assert write.output and "Next Command: write_file" in write.output
     assert denied.output and "Next Command: write_file" in denied.output
     assert done.output and "Next Command: finish" in done.output
+    assert len(planning_prompts) == 1
+
+
+async def test_a_plan_goes_on_after_the_model_was_down(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+):
+    monkeypatch.setenv("PROMPT_STRATEGY", "plan_execute")
+    server: AgentProtocolServer = request.getfixturevalue("server")
+    planning_prompts = follow_plan(monkeypatch)
+    task_id, _ = await take_steps(server, "Turquoise")
+    go_on = StepRequestBody(input="")
+
+    with monkeypatch.context() as patch:
+        fail = AsyncMock(side_effect=MODEL_IS_DOWN)
+        patch.setattr(MultiProvider, "create_chat_completion", fail)
+        failed = await server.execute_step(task_id, go_on)
+    step = await server.execute_step(task_id, go_on)
+
+    assert failed.output and "The model is down" in failed.output
+    assert step.output and "Next Command: finish" in step.output
     assert len(planning_prompts) == 1
 
 
