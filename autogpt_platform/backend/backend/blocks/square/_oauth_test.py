@@ -87,6 +87,12 @@ def test_sign_in_never_asks_for_more_than_the_blocks_use():
     assert parse_qs(urlsplit(url).query)["scope"] == [SCOPES[0]]
 
 
+def test_asking_only_for_permissions_square_lacks_is_refused():
+    # Falling back to the full set would grant more than was asked for.
+    with pytest.raises(ValueError, match="none of the permissions"):
+        handler().get_login_url(["PAYROLL_WRITE"], "state", None)
+
+
 def test_sign_in_asks_for_the_scopes_and_makes_the_seller_log_in():
     url = urlsplit(handler().get_login_url([], "state +&", "ignored-challenge"))
 

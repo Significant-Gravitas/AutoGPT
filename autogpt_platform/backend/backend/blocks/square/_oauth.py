@@ -58,7 +58,12 @@ NAME_LOOKUP_SECONDS = 10
 
 def _known(scopes: list[str]) -> list[str]:
     """Never more than the blocks use, whatever the sign-in was asked for."""
-    return [scope for scope in SCOPES if scope in scopes] or SCOPES
+    if not scopes:
+        return SCOPES
+    known = [scope for scope in SCOPES if scope in scopes]
+    if not known:
+        raise ValueError("Square has none of the permissions asked for.")
+    return known
 
 
 class SquareOAuthHandler(BaseOAuthHandler):
