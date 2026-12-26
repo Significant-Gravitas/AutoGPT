@@ -366,6 +366,21 @@ async def test_resume_with_all_inputs_supplied_by_run_overrides(dispatch):
     assert result["sampled_data"] == [{"id": 1}, {"id": 1}]
 
 
+@pytest.mark.parametrize("accumulate", [True, False])
+def test_resume_classifies_inputs_with_run_overrides(accumulate):
+    node = Node(block_id=DataSamplingBlock().id)
+    interrupted = _entry(node, 1)
+    if accumulate:
+        interrupted.inputs.pop("accumulate")
+    stored = interrupted.inputs.copy()
+    interrupted.redispatched_from = ExecutionStatus.TERMINATED
+    queued = _entry(node, 2)
+    mask = {node.id: {"accumulate": accumulate}}
+    expected = [interrupted, queued] if accumulate else [queued, interrupted]
+    assert manager._resume_order([queued, interrupted], mask) == expected
+    assert interrupted.inputs == stored
+
+
 def test_resume_reorders_only_the_buffered_nodes_entries():
     node = Node(block_id=DataSamplingBlock().id)
     first, second = _entry(node, 1), _entry(node, 2)

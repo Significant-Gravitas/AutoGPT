@@ -1452,17 +1452,26 @@ async def _enqueue_next_nodes(
     return [execution for executions in registered for execution in executions]
 
 
-def _buffer_factory(entry: NodeExecutionEntry) -> InputBufferFactory | None:
+def _buffer_factory(
+    entry: NodeExecutionEntry, nodes_input_masks: NodesInputMasks | None = None
+) -> InputBufferFactory | None:
     definition = get_blocks().get(entry.block_id)
-    return definition.input_buffer_factory(entry.inputs) if definition else None
+    if not definition:
+        return None
+    inputs = entry.inputs
+    if nodes_input_masks and (mask := nodes_input_masks.get(entry.node_id)):
+        inputs = {**inputs, **mask}
+    return definition.input_buffer_factory(inputs)
 
 
-def _resume_order(entries: list[NodeExecutionEntry]) -> list[NodeExecutionEntry]:
+def _resume_order(
+    entries: list[NodeExecutionEntry], nodes_input_masks: NodesInputMasks | None = None
+) -> list[NodeExecutionEntry]:
     # get_node_executions returns newest first. Reverse only the slots for
     # each buffered node, leaving every other step in its original position.
     positions: dict[str, list[int]] = defaultdict(list)
     for index, entry in enumerate(entries):
-        if _buffer_factory(entry):
+        if _buffer_factory(entry, nodes_input_masks):
             positions[entry.node_id].append(index)
     for indices in positions.values():
         # An interrupted step had already reached the head of this node's lock.
@@ -2289,7 +2298,7 @@ class ExecutionProcessor:
                 node_entry.queued_at = node_exec.queue_time
                 node_entry.queued_by = "graph_start"
                 pending.append(node_entry)
-            for node_entry in _resume_order(pending):
+            for node_entry in _resume_order(pending, graph_exec.nodes_input_masks):
                 execution_queue.add(node_entry)
             del pending
 
