@@ -103,7 +103,7 @@ def outside_note(
 
 
 def partial_note(partial: bool) -> str:
-    """Said last whenever the server's tool list goes on past the page read."""
+    """Said last whenever the server's tool list was cut short."""
     if not partial:
         return ""
     return (

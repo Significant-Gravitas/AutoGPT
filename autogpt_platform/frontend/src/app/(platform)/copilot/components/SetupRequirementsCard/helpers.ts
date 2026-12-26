@@ -387,7 +387,9 @@ export function buildCredentialSelections(
 // it writes last for a provider, so those go out one at a time, whichever card
 // made them. Providers are stored apart, and don't wait for each other.
 // No save is given up on here: the backend could still write it after a later
-// one. The proxy answers for a stalled backend, so none can hold the next long.
+// one. The proxy gives up on a stalled backend, so none holds the next for long,
+// but the backend can finish that save anyway: from there the order is only
+// best-effort.
 const lastPickSaves = new Map<string, Promise<void>>();
 
 /**

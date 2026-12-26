@@ -43,7 +43,7 @@ _EC = "backend.copilot.expert_context"
 # Last re-pinned for the seen-capabilities rule allowing query or tool on a
 # listed MCP server (SECRT-4271).
 _PRE_CHANGE_PROMPT_SHA256 = (
-    "c40818f8da5e906ca7b59693862ec2a2af17c64c3631d2916364b1d01fec7535"
+    "90b394c7b0ec61728ff8f55b4db59271345bbd5464f527d23fe555721d95222d"
 )
 
 
@@ -1000,6 +1000,18 @@ class TestInjectUserContextExpertWiring:
 
         digest = hashlib.sha256(_CACHEABLE_SYSTEM_PROMPT.encode()).hexdigest()
         assert digest == _PRE_CHANGE_PROMPT_SHA256
+        assert (
+            "without running `tool:list_schedules` first"
+            not in _CACHEABLE_SYSTEM_PROMPT
+        )
+        assert (
+            "Its follow-up count and list are a snapshot from when the block was built"
+            in _CACHEABLE_SYSTEM_PROMPT
+        )
+        assert (
+            "pass the row's `schedule_id` to `tool:delete_schedule`"
+            in _CACHEABLE_SYSTEM_PROMPT
+        )
 
     @pytest.mark.asyncio
     async def test_expert_block_injected_for_expert_session(self):

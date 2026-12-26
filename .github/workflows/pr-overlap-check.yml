@@ -43,5 +43,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         # Always succeed - this check informs contributors, it shouldn't block merging
         continue-on-error: true
+        # On the step, because a job that times out counts as failed
+        timeout-minutes: 20
         run: |
           python .github/scripts/detect_overlaps.py ${{ github.event.pull_request.number || inputs.pr_number }}

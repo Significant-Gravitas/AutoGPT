@@ -1579,6 +1579,50 @@
         "security": [{ "HTTPBearerJWT": [] }]
       }
     },
+    "/api/admin/memory/health": {
+      "get": {
+        "tags": ["v2", "admin", "admin", "memory"],
+        "summary": "Get Memory Health",
+        "description": "Can memory work? Checks the database, the embeddings key (with one\ntiny real request, cached for a minute) and the extraction key.\n\nThe keys are read from this process's settings; the copilot executor\nthat runs memory is configured from the same environment. ``refresh``\nskips the cached probe results so an explicit recheck asks again.",
+        "operationId": "getV2GetMemoryHealth",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Refresh"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryHealthResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/admin/memory/{user_id}/communities": {
       "get": {
         "tags": ["v2", "admin", "admin", "memory"],
@@ -6245,6 +6289,110 @@
           "404": {
             "description": "Session or reply not found, or not the caller's"
           },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chat/sessions/{session_id}/folders": {
+      "post": {
+        "tags": ["v2", "chat", "chat"],
+        "summary": "Add Local Folder",
+        "description": "Add a folder on the chat's computer; the expert can use it from the\nchat's next message.",
+        "operationId": "postV2AddLocalFolder",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Session Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AddLocalFolderRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalFoldersResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": {
+            "description": "Session not found or not a Local PC session"
+          },
+          "409": { "description": "The folder cannot be added" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/chat/sessions/{session_id}/folders/{folder_id}": {
+      "delete": {
+        "tags": ["v2", "chat", "chat"],
+        "summary": "Remove Local Folder",
+        "description": "Remove a folder added after the first. A command still running in it\nis stopped; the chat's other folders are untouched.",
+        "operationId": "deleteV2RemoveLocalFolder",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Session Id" }
+          },
+          {
+            "name": "folder_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^f[0-9]{1,3}$",
+              "title": "Folder Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalFoldersResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Session or folder not found" },
+          "409": { "description": "The first folder cannot be removed" },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -11170,7 +11318,14 @@
             "in": "query",
             "required": false,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
+                { "type": "null" }
+              ],
               "title": "Version"
             }
           },
@@ -11280,7 +11435,14 @@
             "in": "path",
             "required": true,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
+                { "type": "null" }
+              ],
               "title": "Graph Version"
             }
           },
@@ -11871,7 +12033,14 @@
             "in": "path",
             "required": true,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
+                { "type": "null" }
+              ],
               "title": "Version"
             }
           },
@@ -13553,7 +13722,14 @@
             "in": "query",
             "required": false,
             "schema": {
-              "anyOf": [{ "type": "integer" }, { "type": "null" }],
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 2147483647,
+                  "minimum": -2147483648
+                },
+                { "type": "null" }
+              ],
               "title": "Version"
             }
           }
@@ -16215,7 +16391,7 @@
       "post": {
         "tags": ["v1", "onboarding", "onboarding", "brain-dump"],
         "summary": "Start Onboarding Interview",
-        "description": "Open the person's onboarding interview, with Otto speaking first.\n\nThe first call starts Otto's greeting; every later one adopts the same\ninterview, so Back, a reload and a second tab land in one conversation.\n``turn_id`` is set only when this call started the greeting. A greeting\nalready being written is answered without one, like an interview under\nway: the client reads the session, which resumes the running turn. An\ninterview that is over is answered the same way, with its ``stage``, so\nthe client shows how it ended and the finish button.\n\n404 while the interview is off for the person. A person has one\ninterview, typed or spoken: 409 ``call_in_progress`` while a voice call\nof theirs is live, and 409 ``onboarding_interview_closed`` once a call\ntook the interview (its words accepted from a call that ran to its\nclose, or that the person finished), each naming the call\n(``call_id``). A call that was cut off, or that the person hung up,\nleaves the typed interview open. 429 at its turn budget, 503 while the\nbudget, the chat stream or the person's calls cannot be read. A 429 or\n503 carries its wait in the body (``retry_after_seconds``) as well as in\n``Retry-After``: the browser's API client keeps a refusal's body, not its\nheaders.\n\n``screen_ending`` names the person's screen layout while the interview\nruns (both end on the profile card), kept for the interview's close;\neach start says it again, so the last one decides.\n\n``start_over`` asks for a fresh interview in place of the one that is\nover and named by ``start_over_from`` (the typed interview's session or\nthe call that took it): it is set aside and a new typed interview opens,\nonce the turn budget and the cap on turns running at once would admit\nits greeting. A live call still refuses it (409 ``call_in_progress``),\nand so does a call whose words took the interview meanwhile (409\n``onboarding_interview_closed`` naming it). An interview that is not\nover, or not the one named, opens as it would without it.",
+        "description": "Open the person's onboarding interview, with Otto speaking first.\n\nThe first call writes Otto's opening question; every later one adopts the\nsame interview, so Back, a reload and a second tab land in one\nconversation. The client then reads the session, which resumes any turn\nstill running in it. An interview that is over is answered the same way,\nwith its ``stage``, so the client shows how it ended and the finish\nbutton.\n\n404 while the interview is off for the person. A person has one\ninterview, typed or spoken: 409 ``call_in_progress`` while a voice call\nof theirs is live, and 409 ``onboarding_interview_closed`` once a call\ntook the interview (its words accepted from a call that ran to its\nclose, or that the person finished), each naming the call\n(``call_id``). A call that was cut off, or that the person hung up,\nleaves the typed interview open. 429 at its turn budget, 503 while the\nbudget, the chat stream or the person's calls cannot be read. A 429 or\n503 carries its wait in the body (``retry_after_seconds``) as well as in\n``Retry-After``: the browser's API client keeps a refusal's body, not its\nheaders.\n\n``screen_ending`` names the person's screen layout while the interview\nruns (both end on the profile card), kept for the interview's close;\neach start says it again, so the last one decides.\n\n``start_over`` asks for a fresh interview in place of the one that is\nover and named by ``start_over_from`` (the typed interview's session or\nthe call that took it): it is set aside and a new typed interview opens,\nonce the turn budget and the cap on turns running at once would admit a\nturn. A live call still refuses it (409 ``call_in_progress``),\nand so does a call whose words took the interview meanwhile (409\n``onboarding_interview_closed`` naming it). An interview that is not\nover, or not the one named, opens as it would without it.",
         "operationId": "start_onboarding_interview",
         "requestBody": {
           "content": {
@@ -18573,6 +18749,239 @@
           "content": {
             "application/json": {
               "schema": { "$ref": "#/components/schemas/ExpertBudgetUpdate" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertDetail" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/connections": {
+      "get": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "List a team expert's connections",
+        "operationId": "list_team_expert_connections",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertConnectionList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Give a team's expert a connection",
+        "description": "Give it one of the team's or the organization's own connections.",
+        "operationId": "give_team_expert_connection",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GiveTeamExpertConnectionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertConnectionList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/connections/{credential_id}": {
+      "delete": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Take a connection from a team's expert",
+        "operationId": "take_team_expert_connection",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "credential_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Credential Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/mode": {
+      "patch": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Change the approval mode of a team expert's new chats",
+        "description": "Whoever manages the team's experts sets it, for every member's new chats.",
+        "operationId": "update_team_expert_mode",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ExpertModeUpdate" }
             }
           }
         },
@@ -24912,6 +25321,31 @@
         "title": "ActiveStreamInfo",
         "description": "Information about an active stream for reconnection."
       },
+      "AddLocalFolderRequest": {
+        "properties": {
+          "expected_connection_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Expected Connection Id"
+          },
+          "browse_id": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Browse Id"
+          },
+          "directory_ref": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Directory Ref"
+          }
+        },
+        "type": "object",
+        "required": ["expected_connection_id", "browse_id", "directory_ref"],
+        "title": "AddLocalFolderRequest"
+      },
       "AddOrgCreditsRequest": {
         "properties": {
           "amount": {
@@ -25710,7 +26144,7 @@
           "scopes": {
             "items": { "type": "string" },
             "type": "array",
-            "maxItems": 26,
+            "maxItems": 27,
             "title": "Scopes",
             "description": "List of scopes"
           },
@@ -25793,7 +26227,13 @@
       "BaseGraph-Input": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -25814,7 +26254,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "nodes": {
@@ -25836,7 +26283,13 @@
       "BaseGraph-Output": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -25857,7 +26310,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "nodes": {
@@ -28637,7 +29097,14 @@
             "title": "Principal Id"
           },
           "graph_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Graph Version"
           },
           "capability": {
@@ -28986,6 +29453,7 @@
               "llm_auth_provider": "platform",
               "llm_provider_session_ids": {},
               "execution_target": { "kind": "cloud" },
+              "team_expert": false,
               "kind": "normal"
             }
           },
@@ -31182,7 +31650,14 @@
             "description": "Graph ID to analyze"
           },
           "graph_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Graph Version",
             "description": "Optional graph version"
           },
@@ -32971,6 +33446,26 @@
         ],
         "title": "ExpertWorkflowRef"
       },
+      "ExtraDirectoryRequest": {
+        "properties": {
+          "browse_id": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Browse Id"
+          },
+          "directory_ref": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Directory Ref"
+          }
+        },
+        "type": "object",
+        "required": ["browse_id", "directory_ref"],
+        "title": "ExtraDirectoryRequest",
+        "description": "A folder picked in its own browse, as the folder picker opens a new\nbrowse each time."
+      },
       "FactListResponse": {
         "properties": {
           "user_id": { "type": "string", "title": "User Id" },
@@ -33604,6 +34099,19 @@
         "type": "object",
         "title": "GiveCredentialRequest"
       },
+      "GiveTeamExpertConnectionRequest": {
+        "properties": {
+          "credential_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Credential Id"
+          }
+        },
+        "type": "object",
+        "required": ["credential_id"],
+        "title": "GiveTeamExpertConnectionRequest"
+      },
       "GlobalSearchResponse": {
         "properties": {
           "agents": {
@@ -33715,7 +34223,13 @@
       "Graph": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -33736,7 +34250,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "nodes": {
@@ -34300,7 +34821,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "user_id": {
@@ -34344,7 +34872,13 @@
       "GraphModel": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -34365,7 +34899,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "user_id": {
@@ -34463,7 +35004,13 @@
       "GraphModelWithoutNodes": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
-          "version": { "type": "integer", "title": "Version", "default": 1 },
+          "version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Version",
+            "default": 1
+          },
           "is_active": {
             "type": "boolean",
             "title": "Is Active",
@@ -34484,7 +35031,14 @@
             "title": "Forked From Id"
           },
           "forked_from_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Forked From Version"
           },
           "user_id": {
@@ -35602,10 +36156,6 @@
       "InterviewStartResponse": {
         "properties": {
           "session_id": { "type": "string", "title": "Session Id" },
-          "turn_id": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
-            "title": "Turn Id"
-          },
           "stage": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Stage"
@@ -36311,7 +36861,12 @@
       "LibraryAgentPreset": {
         "properties": {
           "graph_id": { "type": "string", "title": "Graph Id" },
-          "graph_version": { "type": "integer", "title": "Graph Version" },
+          "graph_version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Graph Version"
+          },
           "inputs": {
             "additionalProperties": true,
             "type": "object",
@@ -36386,7 +36941,12 @@
       "LibraryAgentPresetCreatable": {
         "properties": {
           "graph_id": { "type": "string", "title": "Graph Id" },
-          "graph_version": { "type": "integer", "title": "Graph Version" },
+          "graph_version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Graph Version"
+          },
           "inputs": {
             "additionalProperties": true,
             "type": "object",
@@ -36534,7 +37094,14 @@
             "description": "Auto-update the agent version"
           },
           "graph_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Graph Version",
             "description": "Specific graph version to update to"
           },
@@ -36921,6 +37488,13 @@
             "maxLength": 256,
             "minLength": 1,
             "title": "Directory Ref"
+          },
+          "extra_directories": {
+            "items": { "$ref": "#/components/schemas/ExtraDirectoryRequest" },
+            "type": "array",
+            "maxItems": 3,
+            "title": "Extra Directories",
+            "description": "More folders to start the chat with. directory_ref stays the chat's first folder."
           }
         },
         "type": "object",
@@ -36968,6 +37542,19 @@
         "type": "object",
         "required": ["client_id", "registered", "outcome"],
         "title": "LocalExecutorRegistration"
+      },
+      "LocalFoldersResponse": {
+        "properties": {
+          "folders": {
+            "items": { "$ref": "#/components/schemas/PublicLocalFolder" },
+            "type": "array",
+            "title": "Folders"
+          }
+        },
+        "type": "object",
+        "required": ["folders"],
+        "title": "LocalFoldersResponse",
+        "description": "Every folder of a Local PC chat, the first one first."
       },
       "LoginResponse": {
         "properties": {
@@ -37630,6 +38217,34 @@
         "enum": ["no_match", "query_error", "cleanup_error", "busy"],
         "title": "MemoryForgetFailureCode",
         "description": "Stable, machine-switchable reason a forget delete failed.\n\nThe frontend/model can branch on this code (retry vs. give up) without\nparsing the free-text ``reason``. New codes may be added over time, so\nconsumers must tolerate unknown values."
+      },
+      "MemoryHealthCheck": {
+        "properties": {
+          "name": { "type": "string", "title": "Name" },
+          "ok": { "type": "boolean", "title": "Ok" },
+          "message": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": ["name", "ok"],
+        "title": "MemoryHealthCheck",
+        "description": "One thing memory needs, and whether it works."
+      },
+      "MemoryHealthResponse": {
+        "properties": {
+          "healthy": { "type": "boolean", "title": "Healthy" },
+          "checks": {
+            "items": { "$ref": "#/components/schemas/MemoryHealthCheck" },
+            "type": "array",
+            "title": "Checks"
+          }
+        },
+        "type": "object",
+        "required": ["healthy", "checks"],
+        "title": "MemoryHealthResponse",
+        "description": "Whether memory can save and search right now."
       },
       "MemoryKind": {
         "type": "string",
@@ -38707,7 +39322,11 @@
       },
       "OAuthApplicationPublicInfo": {
         "properties": {
-          "name": { "type": "string", "title": "Name" },
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "The application's name, or for one that registered itself with a verified client's callbacks, that client's"
+          },
           "description": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Description"
@@ -38729,12 +39348,12 @@
           "client_host": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Client Host",
-            "description": "The host of a client identified by a metadata document, whose URL is its client ID"
+            "description": "The host that identifies the client: its metadata document's, or the verified callback's the sign-in returns to"
           },
           "verified": {
             "type": "boolean",
             "title": "Verified",
-            "description": "client_host is one the instance lists as verified",
+            "description": "The instance lists the client as verified",
             "default": false
           },
           "local_pc": {
@@ -41131,6 +41750,11 @@
             ],
             "title": "Autopilot Mode"
           },
+          "team_expert": {
+            "type": "boolean",
+            "title": "Team Expert",
+            "default": false
+          },
           "kind": { "type": "string", "title": "Kind", "default": "normal" },
           "dream_pass_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
@@ -41348,11 +41972,26 @@
           "kind": { "type": "string", "const": "local", "title": "Kind" },
           "machine_id": { "type": "string", "title": "Machine Id" },
           "allowed_root": { "type": "string", "title": "Allowed Root" },
-          "revision": { "type": "integer", "title": "Revision" }
+          "revision": { "type": "integer", "title": "Revision" },
+          "folders": {
+            "items": { "$ref": "#/components/schemas/PublicLocalFolder" },
+            "type": "array",
+            "title": "Folders"
+          }
         },
         "type": "object",
         "required": ["kind", "machine_id", "allowed_root", "revision"],
         "title": "PublicLocalExecutionTargetMetadata"
+      },
+      "PublicLocalFolder": {
+        "properties": {
+          "folder_id": { "type": "string", "title": "Folder Id" },
+          "allowed_root": { "type": "string", "title": "Allowed Root" }
+        },
+        "type": "object",
+        "required": ["folder_id", "allowed_root"],
+        "title": "PublicLocalFolder",
+        "description": "What a client sees of a folder: never the grant."
       },
       "PushSubscribeRequest": {
         "properties": {
@@ -42805,7 +43444,14 @@
       "ScheduleCreationRequest": {
         "properties": {
           "graph_version": {
-            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2147483647.0,
+                "minimum": -2147483648.0
+              },
+              { "type": "null" }
+            ],
             "title": "Graph Version"
           },
           "name": {
@@ -43325,6 +43971,7 @@
               "llm_auth_provider": "platform",
               "llm_provider_session_ids": {},
               "execution_target": { "kind": "cloud" },
+              "team_expert": false,
               "kind": "normal"
             }
           },
@@ -43491,6 +44138,8 @@
         "properties": {
           "active_graph_version": {
             "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
             "title": "Active Graph Version"
           }
         },
@@ -45237,6 +45886,7 @@
           },
           "graph_version": {
             "type": "integer",
+            "maximum": 2147483647.0,
             "exclusiveMinimum": 0.0,
             "title": "Graph Version",
             "description": "Graph version must be greater than 0"
@@ -46050,6 +46700,23 @@
             ],
             "description": "Null for someone who only looks at the team."
           },
+          "connected_providers": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Connected Providers",
+            "description": "Services it may use now, for their logos; each once."
+          },
+          "autopilot_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["ask_first", "auto", "unsupervised"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Autopilot Mode",
+            "description": "The approval mode new chats with it start on, and the loosest a member may choose; null is the platform's default."
+          },
           "paused_at": {
             "anyOf": [
               { "type": "string", "format": "date-time" },
@@ -46090,6 +46757,7 @@
           "boundaries",
           "workflows",
           "budgets",
+          "connected_providers",
           "paused_at",
           "setup_status",
           "setup_failures"
@@ -46131,6 +46799,63 @@
         "required": ["weekly", "daily", "five_hour"],
         "title": "TeamExpertBudgets",
         "description": "The spending limits in force, in credits; null means no limit. Setting a\nweekly one to null puts back the platform's default, and to 0 removes it."
+      },
+      "TeamExpertConnection": {
+        "properties": {
+          "id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Id",
+            "description": "Null, as its title is, for someone outside the team."
+          },
+          "title": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Title"
+          },
+          "provider": { "type": "string", "title": "Provider" },
+          "type": { "type": "string", "title": "Type" },
+          "service": { "type": "string", "title": "Service" },
+          "service_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Service Name"
+          },
+          "service_icon": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Service Icon"
+          },
+          "owner": {
+            "type": "string",
+            "enum": ["team", "organization"],
+            "title": "Owner"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "provider",
+          "type",
+          "service",
+          "service_name",
+          "service_icon",
+          "owner"
+        ],
+        "title": "TeamExpertConnection",
+        "description": "A connection a team's expert may use, never with its secret."
+      },
+      "TeamExpertConnectionList": {
+        "properties": {
+          "connections": {
+            "items": { "$ref": "#/components/schemas/TeamExpertConnection" },
+            "type": "array",
+            "title": "Connections"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/TeamExpertPermissions"
+          }
+        },
+        "type": "object",
+        "required": ["connections", "permissions"],
+        "title": "TeamExpertConnectionList"
       },
       "TeamExpertDetail": {
         "properties": {
@@ -46179,7 +46904,7 @@
           "can_chat": {
             "type": "boolean",
             "title": "Can Chat",
-            "description": "Always false: a team's expert has no chats yet.",
+            "description": "Start a chat with one of its experts.",
             "default": false
           }
         },
@@ -47355,7 +48080,11 @@
       },
       "TrialRejectionReason": {
         "type": "string",
-        "enum": ["intro_offer_already_used", "card_verification_failed"],
+        "enum": [
+          "intro_offer_already_used",
+          "card_verification_failed",
+          "prepaid_card"
+        ],
         "title": "TrialRejectionReason"
       },
       "TrialStatusResponse": {
@@ -47439,7 +48168,12 @@
             "maxLength": 100,
             "title": "Graph Id"
           },
-          "graph_version": { "type": "integer", "title": "Graph Version" },
+          "graph_version": {
+            "type": "integer",
+            "maximum": 2147483647.0,
+            "minimum": -2147483648.0,
+            "title": "Graph Version"
+          },
           "trigger_config": {
             "additionalProperties": true,
             "type": "object",
@@ -47731,13 +48465,6 @@
               { "type": "null" }
             ],
             "title": "Description"
-          },
-          "avatar_url": {
-            "anyOf": [
-              { "type": "string", "maxLength": 2048 },
-              { "type": "null" }
-            ],
-            "title": "Avatar Url"
           },
           "memory_hold_buffer": {
             "anyOf": [{ "type": "boolean" }, { "type": "null" }],

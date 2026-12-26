@@ -58,8 +58,11 @@ class Server:
         self.app = app
         self.url = url
 
-    def serve(self, tools: list[dict[str, Any]]) -> None:
+    def serve(
+        self, tools: list[dict[str, Any]], failing_page: int | None = None
+    ) -> None:
         self.app["tools"][:] = tools
+        self.app["failing_page"] = failing_page
         self.app["requests"].clear()
 
     @property

@@ -30,7 +30,14 @@ from backend.copilot.integration_creds import (
     granted_to_box,
 )
 from backend.copilot.providers import SUPPORTED_PROVIDERS, ProviderEntry
-from backend.integrations.credential_scope import credential_scope
+from backend.integrations.credential_scope import acting_only_as, credential_scope
+from backend.integrations.credentials_store import is_system_credential
+from backend.integrations.expert_connections import (
+    chat_actor,
+    granted_now,
+    one_look,
+    team_expert_actor,
+)
 from backend.util.e2b_network import credential_record
 from backend.util.exceptions import NotFoundError
 
@@ -147,10 +154,20 @@ async def resolve_swap_credential(
     # The organization whose connections the box was created with, from the
     # backend's own record of the box (``e2b_network._remember``), never from
     # the proxy: a grant resolves only within that organization's credentials.
-    with credential_scope(record.get("organization_id") or None):
-        allowed_ids = await expert_allowed_ids(
-            user_id, owner_id if kind == "expert" else None
-        )
+    expert_id = owner_id if kind == "expert" else None
+    if kind == "session":
+        # A chat with a team's expert has a box of its own, which acts as it.
+        actor = await chat_actor(user_id, owner_id, box=sandbox_id)
+        expert_id = actor.expert_id if actor else None
+        made_for = record.get("teams_expert")
+        if made_for is not None and made_for != expert_id:
+            # Its chat is gone, or another one has the id by now.
+            raise NoLiveBox("the chat this box was made for is gone")
+    else:
+        actor = await team_expert_actor(user_id, expert_id)
+    organization_id = record.get("organization_id") or None
+    with credential_scope(organization_id), acting_only_as(actor), one_look():
+        allowed_ids = await expert_allowed_ids(user_id, expert_id)
         for credential_id in sorted(granted):
             # The token cache's path, keyed by the credential: one lookup per
             # granted credential, not one per stored account.  Locked:
@@ -170,6 +187,14 @@ async def resolve_swap_credential(
                 continue
             if token:
                 values[credential_id] = token
+    if actor is not None and values:
+        # The first may have gone while a later one waited for its refresh.
+        still = await granted_now(actor)
+        values = {
+            id: value
+            for id, value in values.items()
+            if id in still or is_system_credential(id)
+        }
     if not values:
         if failure is not None:
             raise failure

@@ -176,18 +176,32 @@ async def test_a_jev_failure_goes_to_sonnet(models, jev_outcome):
     assert verdict.jev_calls == 1
 
 
-async def test_a_call_whose_files_were_unreadable_goes_straight_to_sonnet(models):
+@pytest.mark.parametrize(
+    "unshown, escalated_for, fact",
+    [
+        (
+            {"unreadable": ("/home/user/x.sh",)},
+            "files_unreadable",
+            "/home/user/x.sh could not be read",
+        ),
+        (
+            {"unclear": ("bash $X",), "unreadable": ("/home/user/x.sh",)},
+            "script_unclear",
+            "which file `bash $X` runs could not be told",
+        ),
+    ],
+)
+async def test_a_call_that_runs_a_file_not_shown_goes_straight_to_sonnet(
+    models, unshown, escalated_for, fact
+):
     jev, llm = models
     llm.return_value = _reply("contained", "within_task")
 
-    verdict = await judge_tuned(
-        _CALL.model_copy(update={"unreadable": ("/home/user/x.sh",)})
-    )
+    verdict = await judge_tuned(_CALL.model_copy(update=unshown))
 
     jev.assert_not_awaited()
-    assert verdict.escalated_for == "files_unreadable"
-    sent = llm.await_args.kwargs["messages"][1]["content"]
-    assert "/home/user/x.sh could not be read" in sent
+    assert verdict.escalated_for == escalated_for
+    assert fact in llm.await_args.kwargs["messages"][1]["content"]
 
 
 async def test_a_call_jev_cannot_read_whole_is_never_sent_to_it(models):
@@ -257,13 +271,19 @@ async def test_every_prompt_is_built_off_the_event_loop(models, judge, built):
 
 
 @pytest.mark.parametrize("judge", [judge_tuned, judge_sonnet], ids=["tuned", "sonnet"])
+@pytest.mark.parametrize(
+    "command, too_many",
+    [("x" * 160_000, False), ("bash x.sh", True)],
+    ids=["long", "many scripts"],
+)
 async def test_a_call_past_sonnets_cap_is_an_ask_before_any_model_or_prompt(
-    models, judge
+    models, judge, command, too_many
 ):
+    """So is one that runs more scripts than are read, however short they are."""
     jev, llm = models
 
     verdict = await judge(
-        ArmCall(tool_name="bash_exec", args={"command": "x" * 160_000})
+        ArmCall(tool_name="bash_exec", args={"command": command}, too_many=too_many)
     )
 
     jev.assert_not_awaited()
@@ -275,7 +295,7 @@ async def test_a_call_past_sonnets_cap_is_an_ask_before_any_model_or_prompt(
     )
     # Decided on the call alone, before Jev was tried.
     assert verdict.escalated_for is None
-    assert verdict.prompt_chars > 160_000
+    assert verdict.prompt_chars > len(command)
 
 
 @pytest.mark.parametrize(
@@ -416,10 +436,6 @@ def test_the_defaults_are_the_latest_jev_and_sonnet_5_5():
 
     assert fields["gate_tuned_jev_model"].default == "jev-latest"
     assert fields["gate_tuned_llm_model"].default == "anthropic/claude-sonnet-5-5"
-    assert fields["gate_shadow_arms"].get_default(call_default_factory=True) == {
-        "tuned": 1.0,
-        "sonnet": 1.0,
-    }
 
 
 async def test_a_lone_surrogate_in_a_message_still_reaches_jev(models):

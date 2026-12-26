@@ -26,13 +26,14 @@ import asyncio
 import contextlib
 import logging
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from claude_agent_sdk import (
     AssistantMessage,
     ResultMessage,
+    SystemMessage,
     ToolResultBlock,
     ToolUseBlock,
     UserMessage,
@@ -41,12 +42,13 @@ from graphiti_core.edges import EntityEdge
 
 from backend.copilot.budget_gate import AutoContinueGate
 from backend.copilot.constants import COMPACTION_TOOL_NAME
-from backend.copilot.graphiti import context_refresh
+from backend.copilot.graphiti import context_refresh, forget_marker
 from backend.copilot.graphiti.context_marker import (
-    INJECTED_MEMORY_BLOCK_RE,
     INJECTED_MEMORY_MARKER,
+    injected_memory_spans,
     strip_injected_memory_text,
 )
+from backend.copilot.graphiti.recall_fake_redis import FakeRedis, with_forget_record
 from backend.copilot.legacy_first_turn_memory_test_data import (
     BUDGET_BLOCK,
     bucket_storage,
@@ -995,6 +997,10 @@ class TestTranscriptEdgeCases:
 # ---------------------------------------------------------------------------
 
 _SVC = "backend.copilot.sdk.service"
+_STORAGE = "backend.copilot.transcript.get_workspace_storage"
+_NOTE_REDIS = "backend.copilot.graphiti.forget_marker.get_redis_async"
+# Long enough ago that the forget record keeps every block it may.
+_RECORD_BEGAN = datetime.now(UTC) - timedelta(days=3)
 
 
 def _make_lock_mock():
@@ -1508,11 +1514,12 @@ class TestFollowUpWarmContextCallSite:
         assert "refresh late" not in caplog.text
 
     @pytest.mark.asyncio
-    async def test_injected_block_is_scrubbed_before_the_transcript_upload(self):
-        """The CLI persists the query as sent. The session file uploaded for
-        the next ``--resume`` must carry the user's words without the block,
-        or every later turn replays it — a fact forgotten after this turn
-        included."""
+    async def test_the_uploaded_session_keeps_the_query_as_sent(self):
+        """The CLI persists the query as sent, and the session file uploaded
+        for the next ``--resume`` keeps it so: the next request then begins
+        with this one and the prompt cache holds (SECRT-4108). The next
+        turn's restore drops the block once that cache is cold or after a
+        forget (``TestFirstTurnWarmContextIsEphemeral``)."""
         queries: list[str] = []
         upload = AsyncMock()
 
@@ -1549,10 +1556,7 @@ class TestFollowUpWarmContextCallSite:
 
         assert "Alice works on Atlas" in queries[0], "the block was sent"
         assert upload.await_args is not None
-        uploaded = upload.await_args.kwargs["content"]
-        assert b"restart the executor" in uploaded
-        assert b"Alice works on Atlas" not in uploaded
-        assert b"temporal_context" not in uploaded
+        assert queries[0] in _texts(upload.await_args.kwargs["content"])
 
     @pytest.mark.asyncio
     async def test_a_compacted_turn_forces_the_refresh_for_a_short_message(self):
@@ -1720,7 +1724,7 @@ class TestFollowUpWarmContextCallSite:
         )
 
         assert forgotten and len(queries) == 1
-        assert len(INJECTED_MEMORY_BLOCK_RE.findall(queries[0])) == 1
+        assert len(injected_memory_spans(queries[0])) == 1
         asked = strip_injected_memory_text(queries[0])
         assert "retrieve the Nova recovery details" in asked
 
@@ -1815,10 +1819,12 @@ class TestFirstTurnWarmContextIsEphemeral:
     The first turn's block used to be written, unmarked, into the stored
     first user message and so into the CLI session file: every later turn
     read it again, a fact forgotten mid-session included. It now reaches the
-    model input only, marked like a follow-up refresh. These pin every place
-    it could still land: the stored message, the query, the uploaded CLI
-    session file, the next turn's resume and its history rebuilt from the
-    database, and a retry of the first turn.
+    model input, marked like a follow-up refresh, and the CLI session file as
+    sent, which a later turn resumes with it only while the provider caches it
+    and nothing was forgotten (SECRT-4108). These pin every place it lands:
+    the stored message, the query, the uploaded CLI session file, the next
+    turn's resume and its history rebuilt from the database, and a retry of
+    the first turn.
     """
 
     @staticmethod
@@ -1852,18 +1858,25 @@ class TestFirstTurnWarmContextIsEphemeral:
         )
 
     @staticmethod
-    def _cli_file(queries: list[str], prior: bytes = b""):
+    def _cli_file(
+        queries: list[str],
+        resumed: list[str] | None = None,
+        sent_at: datetime | None = None,
+    ):
         """``read_cli_session_from_disk`` as the CLI leaves it: the session it
-        resumed from, plus the query it was last sent, recorded as sent."""
+        resumed from, plus the query it was last sent, recorded as sent and
+        stamped with when."""
 
         def _read(*_args, **_kwargs) -> bytes:
             entry = {
                 "type": "user",
+                "timestamp": (sent_at or datetime.now(UTC)).isoformat(),
                 "message": {
                     "role": "user",
                     "content": [{"type": "text", "text": queries[-1]}],
                 },
             }
+            prior = "".join(resumed or []).encode()
             return prior + json.dumps(entry).encode() + b"\n"
 
         return _read
@@ -1957,8 +1970,9 @@ class TestFirstTurnWarmContextIsEphemeral:
 
     @pytest.mark.asyncio
     async def test_the_first_block_reaches_the_model_input_only(self):
-        """Turn 1: the block is in the query, once and marked; it is in
-        neither the stored first message nor the uploaded CLI session file."""
+        """Turn 1: the block is in the query, once and marked, and in the
+        uploaded CLI session file as sent, for the prompt cache; it is not in
+        the stored first message."""
         session = self._first_turn("what is Alice working on")
         queries: list[str] = []
         upload = AsyncMock()
@@ -1979,7 +1993,7 @@ class TestFirstTurnWarmContextIsEphemeral:
 
         assert len(queries) == 1
         sent = queries[0]
-        assert len(INJECTED_MEMORY_BLOCK_RE.findall(sent)) == 1
+        assert len(injected_memory_spans(sent)) == 1
         assert sent.count("<temporal_context") == 1
         assert INJECTED_MEMORY_MARKER in sent
         assert "Alice works on Atlas" in sent
@@ -1994,10 +2008,7 @@ class TestFirstTurnWarmContextIsEphemeral:
             assert "memory_context" not in content
 
         assert upload.await_args is not None
-        uploaded = upload.await_args.kwargs["content"]
-        assert b"what is Alice working on" in uploaded
-        assert b"Alice works on Atlas" not in uploaded
-        assert b"temporal_context" not in uploaded
+        assert sent in _texts(upload.await_args.kwargs["content"])
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("resume", [True, False], ids=["resume", "rebuilt"])
@@ -2007,8 +2018,12 @@ class TestFirstTurnWarmContextIsEphemeral:
         history from the database, the forgotten fact is nowhere the model
         reads: not in what it resumes from, not in the query, and not in the
         session file turn 2 uploads. The unrelated fact still comes back
-        through turn 2's own refresh."""
+        through turn 2's own refresh. Turn 1 was moments ago, so its
+        session kept the block for the prompt cache; the forget's note is
+        what drops it."""
         forgotten: list[bool] = []
+        redis = with_forget_record(FakeRedis(), "test-user", began=_RECORD_BEGAN)
+        note_redis = (_NOTE_REDIS, dict(new=AsyncMock(return_value=redis)))
 
         async def _refresh(
             user_id,
@@ -2042,6 +2057,9 @@ class TestFirstTurnWarmContextIsEphemeral:
         uploaded_one = upload_one.await_args.kwargs["content"]
 
         forgotten.append(True)
+        with patch(_NOTE_REDIS, new=AsyncMock(return_value=redis)):
+            async with forget_marker.forgetting("test-user"):
+                pass
 
         turn_two = self._second_turn(
             turn_one.messages[0].content or "", "what do you know about Nova now"
@@ -2053,10 +2071,18 @@ class TestFirstTurnWarmContextIsEphemeral:
             resumed_from.append(content)
             return content, True
 
-        download = (
-            TranscriptDownload(content=uploaded_one, message_count=2, mode="sdk")
+        restore = (
+            [
+                (f"{_SVC}.download_transcript", dict(new=download_transcript)),
+                (
+                    _STORAGE,
+                    dict(new=AsyncMock(return_value=bucket_storage(uploaded_one))),
+                ),
+            ]
             if resume
-            else None
+            else [
+                (f"{_SVC}.download_transcript", dict(new=AsyncMock(return_value=None)))
+            ]
         )
         queries_two: list[str] = []
         upload_two = AsyncMock()
@@ -2066,14 +2092,12 @@ class TestFirstTurnWarmContextIsEphemeral:
             first_block=None,
             refresh=_refresh,
             extra=[
-                (
-                    f"{_SVC}.download_transcript",
-                    dict(new=AsyncMock(return_value=download)),
-                ),
+                *restore,
+                note_redis,
                 (f"{_SVC}.process_cli_restore", dict(new=_restore)),
                 (
                     f"{_SVC}.read_cli_session_from_disk",
-                    dict(new=self._cli_file(queries_two, prior=uploaded_one)),
+                    dict(new=self._cli_file(queries_two, resumed_from)),
                 ),
                 (f"{_SVC}.upload_transcript", dict(new=upload_two)),
             ],
@@ -2093,16 +2117,21 @@ class TestFirstTurnWarmContextIsEphemeral:
         for text in read_on_turn_two:
             assert "violet-913" not in text
         assert _NOVA_KEPT in sent
-        assert len(INJECTED_MEMORY_BLOCK_RE.findall(sent)) == 1
+        assert len(injected_memory_spans(sent)) == 1
         assert upload_two.await_args is not None
         assert b"violet-913" not in upload_two.await_args.kwargs["content"]
         for content in self._stored(db):
             assert "violet-913" not in content
 
     @pytest.mark.asyncio
-    async def test_the_next_turn_does_not_see_the_first_block(self):
+    @pytest.mark.parametrize("minutes_ago", [1, 6])
+    async def test_the_next_turn_resumes_the_first_block_while_it_is_cached(
+        self, minutes_ago
+    ):
         """Turn 2 resumes the session file turn 1 uploaded and recalls
-        nothing itself: the first turn's fact reaches it from nowhere."""
+        nothing itself. While the provider still caches turn 1's request
+        (5 minutes) the block stays, so turn 2's request begins with it;
+        after that it is dropped, and the fact reaches turn 2 from nowhere."""
         turn_one = self._first_turn("what is Alice working on")
         queries_one: list[str] = []
         upload_one = AsyncMock()
@@ -2114,7 +2143,12 @@ class TestFirstTurnWarmContextIsEphemeral:
             extra=[
                 (
                     f"{_SVC}.read_cli_session_from_disk",
-                    dict(new=self._cli_file(queries_one)),
+                    dict(
+                        new=self._cli_file(
+                            queries_one,
+                            sent_at=datetime.now(UTC) - timedelta(minutes=minutes_ago),
+                        )
+                    ),
                 ),
                 (f"{_SVC}.upload_transcript", dict(new=upload_one)),
             ],
@@ -2136,22 +2170,18 @@ class TestFirstTurnWarmContextIsEphemeral:
             first_block=None,
             refresh=self._no_refresh,
             extra=[
+                (f"{_SVC}.download_transcript", dict(new=download_transcript)),
                 (
-                    f"{_SVC}.download_transcript",
-                    dict(
-                        new=AsyncMock(
-                            return_value=TranscriptDownload(
-                                content=uploaded_one, message_count=2, mode="sdk"
-                            )
-                        )
-                    ),
+                    _STORAGE,
+                    dict(new=AsyncMock(return_value=bucket_storage(uploaded_one))),
                 ),
+                (_NOTE_REDIS, dict(new=AsyncMock(return_value=_recorded()))),
                 (f"{_SVC}.process_cli_restore", dict(new=_restore)),
             ],
         )
 
         assert resumed_from and "what is Alice working on" in resumed_from[0]
-        assert "Alice works on Atlas" not in resumed_from[0]
+        assert ("Alice works on Atlas" in resumed_from[0]) == (minutes_ago < 5)
         assert len(queries_two) == 1
         assert "Alice works on Atlas" not in queries_two[0]
         assert "temporal_context" not in queries_two[0]
@@ -2172,10 +2202,8 @@ class TestFirstTurnWarmContextIsEphemeral:
             refresh=self._no_refresh,
             extra=[
                 (f"{_SVC}.download_transcript", dict(new=download_transcript)),
-                (
-                    "backend.copilot.transcript.get_workspace_storage",
-                    dict(new=AsyncMock(return_value=bucket_storage(stored))),
-                ),
+                (_STORAGE, dict(new=AsyncMock(return_value=bucket_storage(stored)))),
+                (_NOTE_REDIS, dict(new=AsyncMock(return_value=_recorded()))),
                 (f"{_SVC}.process_cli_restore", dict(new=turn.restore)),
                 (f"{_SVC}.read_cli_session_from_disk", dict(new=turn.read_back)),
                 (f"{_SVC}.upload_transcript", dict(new=turn.upload)),
@@ -2326,7 +2354,7 @@ class TestFirstTurnWarmContextIsEphemeral:
 
         assert forgotten and len(queries) == 1
         assert forces == []
-        assert len(INJECTED_MEMORY_BLOCK_RE.findall(queries[0])) == 1
+        assert len(injected_memory_spans(queries[0])) == 1
         assert "nova recovery" in strip_injected_memory_text(queries[0])
 
     @pytest.mark.asyncio
@@ -2361,7 +2389,7 @@ class TestFirstTurnWarmContextIsEphemeral:
         assert "Alice works on Atlas" in queries[0]
         assert "Bob leads Atlas" in queries[1]
         assert "Alice works on Atlas" not in queries[1]
-        assert len(INJECTED_MEMORY_BLOCK_RE.findall(queries[1])) == 1
+        assert len(injected_memory_spans(queries[1])) == 1
 
 
 class TestHistoryRebuiltFromTheDatabase:
@@ -2809,6 +2837,72 @@ class TestStreamChatCompletionRetryIntegration:
         assert errors, "Expected StreamError"
         assert errors[0].code == "sdk_stream_error"
         assert any(isinstance(e, StreamStart) for e in events)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("handled", [True, False])
+    async def test_a_failed_turn_closes_its_running_tool_before_the_error(
+        self, handled: bool
+    ):
+        """The browser stops reading a turn at its error, so the running tool's
+        "Interrupted" has to come first, whether the retry loop handles the
+        failure or something breaks while it does."""
+        import contextlib
+
+        from backend.copilot.response_model import (
+            StreamError,
+            StreamToolOutputAvailable,
+        )
+        from backend.copilot.sdk.response_adapter import INTERRUPTED_TOOL_OUTPUT
+        from backend.copilot.sdk.service import stream_chat_completion_sdk
+
+        session = self._make_session()
+        patches = _make_sdk_patches(
+            session,
+            original_transcript=_build_transcript(
+                [("user", "prior question"), ("assistant", "prior answer")]
+            ),
+            compacted_transcript="compacted",
+            client_side_effect=lambda *a, **kw: self._make_client_mock(
+                raises_on_enter=False
+            ),
+        )
+
+        async def fail_in_a_tool(_client, wake=None, tool_display_wake=None):
+            yield SystemMessage(subtype="init", data={})
+            yield AssistantMessage(
+                content=[ToolUseBlock(id="t1", name="WebSearch", input={"query": "x"})],
+                model="test",
+            )
+            raise RuntimeError("the socket broke")
+
+        patches.append((f"{_SVC}._iter_sdk_messages", dict(new=fail_in_a_tool)))
+        if not handled:
+            patches.append(
+                (f"{_SVC}._named_stop", dict(side_effect=RuntimeError("a bug")))
+            )
+        with contextlib.ExitStack() as stack:
+            for target, kwargs in patches:
+                stack.enter_context(patch(target, **kwargs))
+            stream = stream_chat_completion_sdk(
+                session_id="test-session-id",
+                message="hello",
+                is_user_message=True,
+                user_id="test-user",
+                session=session,
+            )
+            events = []
+            # What nobody handled still reaches the caller, after its events.
+            with contextlib.nullcontext() if handled else pytest.raises(RuntimeError):
+                async for event in stream:
+                    events.append(event)
+
+        ends = [
+            e for e in events if isinstance(e, (StreamToolOutputAvailable, StreamError))
+        ]
+        assert [type(e) for e in ends] == [StreamToolOutputAvailable, StreamError]
+        assert ends[0].output == INTERRUPTED_TOOL_OUTPUT
+        saved = [json.loads(m.content) for m in session.messages if m.role == "tool"]
+        assert saved == [INTERRUPTED_TOOL_OUTPUT]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -4253,3 +4347,18 @@ class TestTurnEndCheckpoint:
             ):
                 events.append(event)
         return events
+
+
+def _texts(session_file: bytes) -> list[str]:
+    """The text blocks of a CLI session file's user entries."""
+    return [
+        block["text"]
+        for line in session_file.splitlines()
+        for block in json.loads(line)["message"]["content"]
+        if block.get("type") == "text"
+    ]
+
+
+def _recorded() -> FakeRedis:
+    """A Redis holding the test user's forget record, begun long ago."""
+    return with_forget_record(FakeRedis(), "test-user", began=_RECORD_BEGAN)

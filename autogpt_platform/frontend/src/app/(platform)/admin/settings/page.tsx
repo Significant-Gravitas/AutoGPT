@@ -1,18 +1,16 @@
 import { withRoleAccess } from "@/lib/withRoleAccess";
-import React from "react";
+import { redirect } from "next/navigation";
+import { ADMIN_HOME_HREF } from "../components/AdminSidebar/helpers";
 
-function AdminSettings() {
-  return (
-    <div>
-      <h1>Admin Settings</h1>
-      {/* Add your admin-only settings content here */}
-    </div>
-  );
+// This page has no content of its own yet, so send anyone who has it
+// bookmarked to the admin home instead of an empty screen.
+function RedirectToAdminHome(): never {
+  redirect(ADMIN_HOME_HREF);
 }
 
 export default async function AdminSettingsPage() {
   "use server";
   const withAdminAccess = await withRoleAccess(["admin"]);
-  const ProtectedAdminSettings = await withAdminAccess(AdminSettings);
-  return <ProtectedAdminSettings />;
+  const Protected = await withAdminAccess(RedirectToAdminHome);
+  return <Protected />;
 }

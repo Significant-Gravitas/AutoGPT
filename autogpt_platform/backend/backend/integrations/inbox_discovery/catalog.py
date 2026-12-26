@@ -105,6 +105,16 @@ SUPPORTED_TOOL_CATALOG: tuple[SupportedToolEntry, ...] = (
         dedicated_query=True,
     ),
     SupportedToolEntry(
+        slug="zendesk",
+        display_name="Zendesk",
+        # Ticket mail comes from each account's own subdomain, like
+        # support@acme.zendesk.com, and an agent can get a lot of it.
+        domains=("zendesk.com",),
+        category="support",
+        native_provider="zendesk",
+        dedicated_query=True,
+    ),
+    SupportedToolEntry(
         slug="mcp_atlassian",
         display_name="Atlassian (Jira / Confluence)",
         domains=("atlassian.com", "atlassian.net", "trello.com"),
@@ -184,6 +194,13 @@ SUPPORTED_TOOL_CATALOG: tuple[SupportedToolEntry, ...] = (
         domains=("asana.com",),
         category="project_management",
         native_provider="asana",
+    ),
+    SupportedToolEntry(
+        slug="quickbooks",
+        display_name="QuickBooks",
+        domains=("intuit.com", "quickbooks.com"),
+        category="finance",
+        native_provider="quickbooks",
     ),
     SupportedToolEntry(
         slug="todoist",
@@ -731,7 +748,6 @@ UNSUPPORTED_SAAS_CATALOG: tuple[UnsupportedToolEntry, ...] = (
     UnsupportedToolEntry("zoho", "Zoho", ("zoho.com", "zohocorp.com"), "crm"),
     UnsupportedToolEntry("close", "Close", ("close.com",), "crm"),
     UnsupportedToolEntry("folk", "Folk", ("folk.app",), "crm"),
-    UnsupportedToolEntry("zendesk", "Zendesk", ("zendesk.com",), "support"),
     UnsupportedToolEntry(
         "freshdesk", "Freshworks", ("freshdesk.com", "freshworks.com"), "support"
     ),
@@ -785,9 +801,6 @@ UNSUPPORTED_SAAS_CATALOG: tuple[UnsupportedToolEntry, ...] = (
     UnsupportedToolEntry("ahrefs", "Ahrefs", ("ahrefs.com",), "seo"),
     UnsupportedToolEntry("semrush", "Semrush", ("semrush.com",), "seo"),
     # Finance, HR & Recruiting
-    UnsupportedToolEntry(
-        "quickbooks", "QuickBooks", ("intuit.com", "quickbooks.com"), "finance"
-    ),
     UnsupportedToolEntry("xero", "Xero", ("xero.com",), "finance"),
     UnsupportedToolEntry("ramp", "Ramp", ("ramp.com",), "finance"),
     UnsupportedToolEntry("mercury", "Mercury", ("mercury.com",), "finance"),

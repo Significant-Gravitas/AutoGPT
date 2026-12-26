@@ -204,6 +204,7 @@ class TestPinned:
             "swaps": True,
             "providers": None,
             "sandbox_id": "sb-1",
+            "teams_expert": None,
             "secret_sha256": secret_digest("s3cr3t-256-bits"),
         }
         assert "s3cr3t-256-bits" not in json.dumps(redis.store)

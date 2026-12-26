@@ -46,7 +46,7 @@ MODES = ("describe", "run", "search last", "search none", "tool last", "tool mis
 SHARED_WORD = "workspace"
 NO_WORD = "zzqxv"
 MISSING = "get_missing_tool"
-# On a server that pages 150 tools 120 at a time.
+# On a server that pages 150 tools 120 at a time, whole or cut short.
 PAGED = numbered_tools(150)
 PAGED_LOOKUPS: dict[str, tuple[str, dict[str, str]]] = {
     "names": ("describe", {}),
@@ -145,12 +145,28 @@ async def test_run_lists_names_up_to_its_budget_as_sent(
 @pytest.mark.parametrize("page_size", [50], scope="module")
 @pytest.mark.parametrize("era", ERAS)
 @pytest.mark.parametrize("how", ["describe", "run"])
-async def test_a_listing_of_a_paged_server_says_the_list_goes_on(
+async def test_a_listing_of_a_paged_server_shows_every_page(
     account: Account, page_size: int, era: str, how: str
 ):
     tools = numbered_tools(80)
     server = account.servers[era]
     server.serve(tools)
+
+    received = await _look_up(account, server, how, {})
+
+    assert _seen(json.loads(received)) == _expected(tools, how, server.url)
+    assert server.calls == []
+
+
+@pytest.mark.parametrize("page_size", [50], scope="module")
+@pytest.mark.parametrize("era", ERAS)
+@pytest.mark.parametrize("how", ["describe", "run"])
+async def test_a_listing_cut_short_says_the_list_goes_on(
+    account: Account, page_size: int, era: str, how: str
+):
+    tools = numbered_tools(80)
+    server = account.servers[era]
+    server.serve(tools, failing_page=2)
 
     received = await _look_up(account, server, how, {})
 
@@ -162,12 +178,28 @@ async def test_a_listing_of_a_paged_server_says_the_list_goes_on(
 @pytest.mark.parametrize("page_size", [120], scope="module")
 @pytest.mark.parametrize("era", ERAS)
 @pytest.mark.parametrize("case", PAGED_LOOKUPS)
-async def test_a_lookup_on_a_paged_server_answers_for_the_part_read(
+async def test_a_lookup_on_a_paged_server_answers_for_every_page(
     account: Account, page_size: int, era: str, case: str
 ):
     how, arguments = PAGED_LOOKUPS[case]
     server = account.servers[era]
     server.serve(PAGED)
+
+    received = await _look_up(account, server, how, arguments)
+
+    assert _seen(json.loads(received)) == _expected(PAGED, how, server.url, **arguments)
+    assert server.calls == []
+
+
+@pytest.mark.parametrize("page_size", [120], scope="module")
+@pytest.mark.parametrize("era", ERAS)
+@pytest.mark.parametrize("case", PAGED_LOOKUPS)
+async def test_a_lookup_on_a_list_cut_short_answers_for_the_part_read(
+    account: Account, page_size: int, era: str, case: str
+):
+    how, arguments = PAGED_LOOKUPS[case]
+    server = account.servers[era]
+    server.serve(PAGED, failing_page=2)
 
     received = await _look_up(account, server, how, arguments)
 
@@ -178,11 +210,33 @@ async def test_a_lookup_on_a_paged_server_answers_for_the_part_read(
 
 @pytest.mark.parametrize("page_size", [120], scope="module")
 @pytest.mark.parametrize("era", ERAS)
-async def test_a_paged_server_runs_a_later_tool_and_hints_at_a_made_up_one(
+async def test_a_paged_server_runs_a_later_tool_and_hints_from_every_page(
     account: Account, page_size: int, era: str
 ):
     server = account.servers[era]
     server.serve(PAGED)
+
+    later = json.loads(await _run(account, server, "get_item_0140"))
+    made_up = json.loads(await _run(account, server, "list_invoices"))
+
+    first = ", ".join(listed["name"] for listed in PAGED[:40])
+    assert (later["type"], later["result"]) == ("mcp_tool_output", "ran get_item_0140")
+    assert made_up["message"] == (
+        "MCP tool 'list_invoices' returned an error: Unknown tool: list_invoices No "
+        "tool named 'list_invoices' exists on this server. Search its tools with "
+        f"describe_capability(id='{server.url}', query='<what you need>'). The "
+        f"first 40 of its {len(PAGED)} tools: {first}."
+    )
+    assert server.calls == ["get_item_0140", "list_invoices"]
+
+
+@pytest.mark.parametrize("page_size", [120], scope="module")
+@pytest.mark.parametrize("era", ERAS)
+async def test_a_list_cut_short_still_runs_a_later_tool_and_hints_at_a_made_up_one(
+    account: Account, page_size: int, era: str
+):
+    server = account.servers[era]
+    server.serve(PAGED, failing_page=2)
 
     later = json.loads(await _run(account, server, "get_item_0140"))
     made_up = json.loads(await _run(account, server, "list_invoices"))

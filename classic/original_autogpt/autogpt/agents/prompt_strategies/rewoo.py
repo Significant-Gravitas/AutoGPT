@@ -28,7 +28,6 @@ from pydantic import Field
 
 from forge.config.ai_directives import AIDirectives
 from forge.config.ai_profile import AIProfile
-from forge.json.parsing import extract_dict_from_json
 from forge.llm.prompting import ChatPrompt, LanguageModelClassification
 from forge.llm.providers.schema import (
     AssistantChatMessage,
@@ -48,6 +47,9 @@ from .base import (
     PlannedStep,
     WorkerExecution,
 )
+
+VARIABLE_PATTERN = re.compile(r"#E\d+(?![0-9A-Za-z])")
+"""Placeholder for the result of a step. The color code #E1D5C3 is not one."""
 
 
 class ReWOOPhase(str, Enum):
@@ -105,10 +107,13 @@ class ReWOOPlan(ModelWithSummary):
         return f"Plan with {len(self.steps)} steps, {self.current_step_index} completed"
 
     def get_next_step(self) -> Optional[PlannedStep]:
-        """Get the next step to execute."""
-        if self.current_step_index >= len(self.steps):
-            return None
-        return self.steps[self.current_step_index]
+        """Get the next step to execute. Skips steps that can't be executed."""
+        while self.current_step_index < len(self.steps):
+            step = self.steps[self.current_step_index]
+            if step.status != "failed":
+                return step
+            self.current_step_index += 1
+        return None
 
     def get_executable_steps(self) -> list[PlannedStep]:
         """Get all steps that can be executed (dependencies satisfied)."""
@@ -134,6 +139,20 @@ class ReWOOPlan(ModelWithSummary):
                 break
         self.current_step_index += 1
 
+    def mark_step_failed(self, error: str) -> None:
+        """Mark the current step as failed, and the steps that need its result."""
+        failed_step, *later_steps = self.steps[self.current_step_index :]
+        failed_step.status = "failed"
+        failed_step.result = error
+        missing = {failed_step.variable_name}
+        for step in later_steps:
+            if needed := missing.intersection(step.depends_on):
+                step.status = "failed"
+                step.result = (
+                    f"Not executed, because there is no {', '.join(sorted(needed))}"
+                )
+                missing.add(step.variable_name)
+
     def record_worker_execution(
         self,
         step: PlannedStep,
@@ -157,11 +176,17 @@ class ReWOOPlan(ModelWithSummary):
         )
         self.worker_executions.append(execution)
 
-    def substitute_variables(self, text: str) -> str:
-        """Substitute variable placeholders with actual results."""
-        for var_name, result in self.execution_results.items():
-            text = text.replace(var_name, str(result))
-        return text
+    def substitute_variables(self, value: Any) -> Any:
+        """Substitute variable placeholders with actual results, also in containers."""
+        if isinstance(value, str):
+            return VARIABLE_PATTERN.sub(
+                lambda match: self.execution_results.get(match[0], match[0]), value
+            )
+        if isinstance(value, list):
+            return [self.substitute_variables(item) for item in value]
+        if isinstance(value, dict):
+            return {key: self.substitute_variables(v) for key, v in value.items()}
+        return value
 
     def all_complete(self) -> bool:
         """Check if all steps are complete."""
@@ -533,9 +558,6 @@ class ReWOOPromptStrategy(BaseMultiStepPromptStrategy):
         response: AssistantChatMessage,
     ) -> ReWOOActionProposal:
         """Parse the LLM response."""
-        if not response.content:
-            raise InvalidAgentResponseError("Assistant response has no text content")
-
         self.logger.debug(
             "LLM response content:"
             + (
@@ -600,7 +622,7 @@ class ReWOOPromptStrategy(BaseMultiStepPromptStrategy):
                 # Fall through to standard JSON parsing if plan extraction fails
 
         # For non-planning phases or if plan extraction failed, parse as JSON
-        assistant_reply_dict = extract_dict_from_json(response.content)
+        assistant_reply_dict = self.read_reply(response, ReWOOThoughts)
         self.logger.debug(
             "Parsing object extracted from LLM response:\n"
             f"{json.dumps(assistant_reply_dict, indent=4)}"
@@ -676,7 +698,7 @@ class ReWOOPromptStrategy(BaseMultiStepPromptStrategy):
                 tool_arguments = self._parse_tool_arguments(args_str)
 
             # Find dependencies (references to other variables)
-            depends_on = re.findall(r"#E\d+", args_str)
+            depends_on = VARIABLE_PATTERN.findall(args_str)
 
             step = PlannedStep(
                 thought=thought.strip(),
@@ -807,14 +829,9 @@ class ReWOOPromptStrategy(BaseMultiStepPromptStrategy):
             return None
 
         # Substitute any variable references in arguments
-        substituted_args = {}
-        for key, value in next_step.tool_arguments.items():
-            if isinstance(value, str) and value.startswith("#E"):
-                substituted_args[key] = self.current_plan.execution_results.get(
-                    value, value
-                )
-            else:
-                substituted_args[key] = value
+        substituted_args = self.current_plan.substitute_variables(
+            next_step.tool_arguments
+        )
 
         # Store the substituted args for worker execution tracking
         self._pending_substituted_args = substituted_args
@@ -908,11 +925,31 @@ class ReWOOPromptStrategy(BaseMultiStepPromptStrategy):
                 self._pending_step = None
                 self._pending_substituted_args = None
 
-            self.current_plan.mark_step_complete(variable_name, result)
+            if error:
+                self.current_plan.mark_step_failed(result)
+            else:
+                self.current_plan.mark_step_complete(variable_name, result)
 
             # Check if we should move to synthesis phase
-            if self.current_plan.all_complete():
+            if not self.current_plan.get_next_step():
                 self.current_phase = ReWOOPhase.SYNTHESIZING
+
+    def record_denied_step(self, feedback: str) -> None:
+        """Leave the plan when one of its steps was not allowed to run.
+
+        The plan would only propose the same step again, and later steps may need its
+        result. Let the model decide how to go on instead. The same goes for users who
+        reply instead of approving the step: the plan would not take that into account.
+        """
+        if not self.current_plan or self.current_phase != ReWOOPhase.EXECUTING:
+            return
+        if step := self.current_plan.get_next_step():
+            step.status = "failed"
+            step.result = f"Not executed: {feedback}"
+        self.current_plan.current_step_index = len(self.current_plan.steps)
+        self._pending_step = None
+        self._pending_substituted_args = None
+        self.current_phase = ReWOOPhase.SYNTHESIZING
 
     def reset(self) -> None:
         """Reset the strategy state for a new task."""

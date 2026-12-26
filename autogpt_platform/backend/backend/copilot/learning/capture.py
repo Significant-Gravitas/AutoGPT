@@ -91,9 +91,9 @@ async def capture_chat_turn(
     per-user cron is registered lazily the first time a source lands.
     """
     try:
-        # A multiplayer chat holds other people's words: it teaches no one's
-        # personal skills.
-        if session.is_multiplayer:
+        # A chat that holds other people's words, or is with a team's expert,
+        # teaches no one's personal skills.
+        if not session.has_private_memory:
             return None
         if not await is_feature_enabled(Flag.DREAM_SKILL_LEARNING_ENABLED, user_id):
             return None

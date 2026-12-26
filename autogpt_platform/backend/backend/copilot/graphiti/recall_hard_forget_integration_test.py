@@ -30,7 +30,7 @@ from backend.api.features.admin.memory_admin_routes import (
 from backend.copilot.dream import fetch
 from backend.copilot.dream.hidden_sessions import hidden_session_ids
 from backend.copilot.dream.prompts import build_consolidate_prompt
-from backend.copilot.model import ChatMessage, ChatSession
+from backend.copilot.model import ChatMessage, ChatSession, ChatSessionMetadata
 from backend.copilot.tools import graphiti_forget
 from backend.copilot.tools.models import (
     MemoryForgetCandidatesResponse,
@@ -136,6 +136,7 @@ def _chat_store(*session_ids: str) -> SimpleNamespace:
                     session_id=s,
                     title=s,
                     started_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    metadata=ChatSessionMetadata(),
                 )
                 for s in session_ids
             ]

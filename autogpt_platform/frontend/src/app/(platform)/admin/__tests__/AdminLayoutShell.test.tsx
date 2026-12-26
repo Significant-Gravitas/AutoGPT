@@ -63,8 +63,6 @@ describe("AdminLayout shell", () => {
     expect(
       screen.getAllByRole("link", { name: /^users$/i }).length,
     ).toBeGreaterThan(0);
-    expect(
-      screen.getAllByRole("link", { name: /admin settings/i }).length,
-    ).toBeGreaterThan(0);
+    expect(screen.queryByRole("link", { name: /admin settings/i })).toBeNull();
   });
 });

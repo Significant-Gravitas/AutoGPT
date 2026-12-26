@@ -1,7 +1,5 @@
 """MediaDurationBlock - Get the duration of a media file."""
 
-from moviepy.audio.io.AudioFileClip import AudioFileClip
-
 from backend.blocks._base import (
     Block,
     BlockCategory,
@@ -71,6 +69,8 @@ class MediaDurationBlock(Block):
                     media_abspath, block_name=self.name, block_id=str(self.id)
                 )
             else:
+                from moviepy.audio.io.AudioFileClip import AudioFileClip
+
                 clip = AudioFileClip(media_abspath)
 
             duration = clip.duration

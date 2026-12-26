@@ -21,9 +21,14 @@ from enum import Enum
 
 from autogpt_libs.auth.permissions import TeamAccess
 from prisma import Prisma
-from prisma.enums import OwnerType, ResourceVisibility, TeamExpertManagers
+from prisma.enums import (
+    OrgMemberStatus,
+    OwnerType,
+    ResourceVisibility,
+    TeamExpertManagers,
+)
 from prisma.models import Expert
-from prisma.types import ExpertWhereInput
+from prisma.types import ExpertWhereInput, OrgMemberWhereInput
 from pydantic import BaseModel
 
 from backend.data import ownership
@@ -126,6 +131,38 @@ def all_team_experts_where(organization_id: str, team_id: str) -> ExpertWhereInp
     }
 
 
+def team_expert_at_work_where(user_id: str) -> ExpertWhereInput:
+    """The experts *user_id* may start work with because their team owns them:
+    not archived, in a live team of a live company organization they're an active
+    member of, both. Someone who only looks at the team starts nothing."""
+    active: OrgMemberWhereInput = {
+        "userId": user_id,
+        "status": OrgMemberStatus.ACTIVE,
+    }
+    return {
+        "ownerType": OwnerType.TEAM,
+        "ownerUserId": None,
+        "visibility": ResourceVisibility.TEAM,
+        "isTemplate": False,
+        "isArchived": False,
+        "Team": {
+            "is": {
+                "archivedAt": None,
+                "Members": {
+                    "some": {"userId": user_id, "status": OrgMemberStatus.ACTIVE}
+                },
+                "Org": {
+                    "is": {
+                        "deletedAt": None,
+                        "isPersonal": False,
+                        "Members": {"some": active},
+                    }
+                },
+            }
+        },
+    }
+
+
 def owner_access_where(user_id: str) -> ExpertWhereInput:
     """The experts `expert_access` answers OWNER for. A query for anyone wider
     needs a filter of its own, so widening one never widens the rest."""
@@ -137,7 +174,13 @@ def owned_rows_where(user_id: str) -> ExpertWhereInput:
 
     Not access: for the queries that also have to find a row its owner can't
     reach at the moment (whether it still exists, how many they hold, what is
-    left to clean up), and for those that have never asked its visibility."""
+    left to clean up), and for those that have never asked its visibility.
+
+    Raises:
+        ValueError: there is no person. The rows with no owner are the teams'.
+    """
+    if user_id is None:
+        raise ValueError("A person's own experts need a person")
     return {"ownerUserId": user_id}
 
 

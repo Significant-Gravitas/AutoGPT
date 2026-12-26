@@ -145,6 +145,11 @@ describe("reportCredentialPicks", () => {
       { "X-Org-Id": "org-1", "X-Team-Id": "team-1" },
     ],
     [
+      "the organization's home when no team was open",
+      { activeOrgID: "org-1", activeTeamID: null },
+      { "X-Org-Id": "org-1", "X-Team-Id": "" },
+    ],
+    [
       "the person's own space when no organization was open",
       { activeOrgID: null, activeTeamID: null },
       { "X-Org-Id": "", "X-Team-Id": "" },

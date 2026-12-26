@@ -126,6 +126,7 @@ MODERN_EXTRA_TOOLS = [
 MODERN_TEST_TOOLS = TEST_TOOLS + MODERN_EXTRA_TOOLS
 
 _CONFIRMATION_STATE = "confirm-me"
+_ERROR_INTERNAL = -32603
 
 
 def _listed_tools(app: web.Application, sample: list[dict]) -> list[dict]:
@@ -144,6 +145,17 @@ def _tools_page(app: web.Application, params: dict, sample: list[dict]) -> dict:
     if start + size < len(tools):
         page["nextCursor"] = str(start + size)
     return page
+
+
+def _page_error(app: web.Application, params: dict) -> tuple[int, str] | None:
+    """The JSON-RPC error the app's ``failing_page`` of ``tools/list`` is
+    answered with, counting pages from 1."""
+    failing, size = app["failing_page"], app["page_size"]
+    if failing is None or size is None:
+        return None
+    if int(params.get("cursor") or 0) // size + 1 != failing:
+        return None
+    return _ERROR_INTERNAL, f"Page {failing} of the tool list is unavailable"
 
 
 def _call_error(
@@ -302,6 +314,8 @@ def _legacy_response(app: web.Application, request: web.Request, body: dict):
         )
     if method == "tools/call" and (error := _call_error(app, params, TEST_TOOLS)):
         return _jsonrpc_error(request_id, *error)
+    if method == "tools/list" and (error := _page_error(app, params)):
+        return _jsonrpc_error(request_id, *error)
 
     result = handler(app, params)
     response = web.json_response({"jsonrpc": "2.0", "result": result, "id": request_id})
@@ -380,6 +394,8 @@ def _modern_response(app: web.Application, request: web.Request, body: dict):
             "cacheScope": "public",
         }
     elif method == "tools/list":
+        if error := _page_error(app, params):
+            return _jsonrpc_error(request_id, *error)
         result = {
             **_tools_page(app, params, MODERN_TEST_TOOLS),
             "ttlMs": 300_000,
@@ -488,6 +504,7 @@ def create_test_mcp_app(
     unknown_tool: Literal["result", "protocol"] = "result",
     unknown_tool_code: int = ERROR_INVALID_PARAMS,
     page_size: int | None = None,
+    failing_page: int | None = None,
     reject_calls: int | None = None,
 ) -> web.Application:
     """Create an aiohttp app that acts as an MCP server.
@@ -512,6 +529,8 @@ def create_test_mcp_app(
             required argument with ``-32602``.
         page_size: answer ``tools/list`` this many tools at a time, with
             ``nextCursor`` while more follow, from the request's ``cursor``.
+        failing_page: with ``page_size``, answer this page of ``tools/list``,
+            counted from 1, with a JSON-RPC error.
         reject_calls: answer every ``tools/call`` with a JSON-RPC error of
             this code, as a server that doesn't serve the method does.
     """
@@ -533,6 +552,7 @@ def create_test_mcp_app(
     app["unknown_tool"] = unknown_tool
     app["unknown_tool_code"] = unknown_tool_code
     app["page_size"] = page_size
+    app["failing_page"] = failing_page
     app["reject_calls"] = reject_calls
     if auth_token:
         app["auth_token"] = auth_token
