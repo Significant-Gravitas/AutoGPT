@@ -48,7 +48,7 @@ export function RecentMemoriesCard({
               className="flex items-center justify-between gap-3 py-2.5"
             >
               <Text variant="small" as="span" className="min-w-0 flex-1">
-                {fact.fact || `${fact.source} → ${fact.target}`}
+                {factText(fact)}
               </Text>
               <Text
                 variant="small"
@@ -65,6 +65,7 @@ export function RecentMemoriesCard({
                 className="h-7 shrink-0"
                 loading={forgettingUuid === fact.uuid}
                 onClick={() => onForget(fact.uuid)}
+                aria-label={`Forget "${factText(fact)}"`}
               >
                 Forget
               </Button>
@@ -80,4 +81,8 @@ export function RecentMemoriesCard({
       </div>
     </div>
   );
+}
+
+function factText(fact: MemoryFact) {
+  return fact.fact || `${fact.source} → ${fact.target}`;
 }
