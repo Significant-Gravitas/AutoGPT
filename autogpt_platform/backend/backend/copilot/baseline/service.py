@@ -2695,6 +2695,10 @@ async def stream_chat_completion_baseline(
                     turn_text,
                     request_arrival_at=request_arrival_at,
                 )
+                # Memory gets them as one, dated by the last to come in.
+                written_at = max(
+                    written_at, when_written(queued=drained_at_start_pending)
+                )
                 for pm in drained_at_start_pending:
                     openai_messages.append(format_pending_as_user_message(pm))
 

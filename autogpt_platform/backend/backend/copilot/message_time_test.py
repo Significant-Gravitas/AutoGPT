@@ -40,7 +40,7 @@ def _unix(at: datetime | None) -> float:
 
 
 @pytest.mark.parametrize(
-    "arrived, continued, expected",
+    "arrived, queued, expected",
     [
         (SENT, None, SENT),
         # The time the message a carried-on turn began with came in says
@@ -51,19 +51,19 @@ def _unix(at: datetime | None) -> float:
     ],
 )
 def test_the_time_is_the_last_one_a_message_came_in_at(
-    arrived: datetime | None, continued: list[datetime] | None, expected: datetime
+    arrived: datetime | None, queued: list[datetime] | None, expected: datetime
 ) -> None:
-    pending = [_pending(at) for at in continued] if continued else None
+    pending = [_pending(at) for at in queued] if queued else None
 
     assert when_written(_unix(arrived), pending) == expected
 
 
-@pytest.mark.parametrize("continued", [None, [], [_pending(None)]])
+@pytest.mark.parametrize("queued", [None, [], [_pending(None)]])
 def test_a_turn_told_no_time_takes_the_moment_it_is_asked(
-    continued: list[PendingMessage] | None,
+    queued: list[PendingMessage] | None,
 ) -> None:
     before = datetime.now(timezone.utc)
-    written = when_written(0.0, continued)
+    written = when_written(0.0, queued)
 
     assert before - timedelta(seconds=1) <= written
     assert written <= datetime.now(timezone.utc) + timedelta(seconds=1)
@@ -107,9 +107,13 @@ def _session() -> ChatSession:
 
 
 async def _baseline_turn(
-    monkeypatch: pytest.MonkeyPatch, *, arrived_at: float
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    arrived_at: float,
+    waiting: PendingMessage | None = None,
 ) -> datetime:
-    """Run a turn; returns when it called the model."""
+    """Run a turn whose start finds ``waiting`` queued; returns when it called
+    the model."""
     stream = MagicMock()
     stream.__aiter__.return_value = []
     stream.close = AsyncMock()
@@ -127,6 +131,15 @@ async def _baseline_turn(
         "capture_chat_turn": None,
     }.items():
         monkeypatch.setattr(baseline, name, AsyncMock(return_value=value))
+    drains = iter([[waiting] if waiting else []])
+    monkeypatch.setattr(
+        baseline,
+        "drain_pending_safe",
+        AsyncMock(side_effect=lambda *_, **__: next(drains, [])),
+    )
+    monkeypatch.setattr(
+        baseline, "persist_pending_as_user_rows", AsyncMock(return_value=True)
+    )
     # ``baseline_io`` stubs the hand-over these tests are about.
     monkeypatch.setattr(
         baseline, "enqueue_conversation_turn", ingest.enqueue_conversation_turn
@@ -218,6 +231,28 @@ async def test_the_baseline_engine_remembers_when_a_message_came_in(
     await _baseline_turn(monkeypatch, arrived_at=SENT.timestamp())
 
     assert _dates(remembered) == [(f"Ana: {MESSAGE}", SENT)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "waiting_since, dated",
+    [(FOLLOW_UP_SENT, FOLLOW_UP_SENT), (SENT - timedelta(minutes=5), SENT)],
+    ids=["sent after it", "sent before it"],
+)
+async def test_messages_folded_into_one_are_dated_by_the_last(
+    monkeypatch: pytest.MonkeyPatch,
+    baseline_io: list[ChatSession],
+    remembered: list[dict[str, Any]],
+    waiting_since: datetime,
+    dated: datetime,
+) -> None:
+    await _baseline_turn(
+        monkeypatch, arrived_at=SENT.timestamp(), waiting=_pending(waiting_since)
+    )
+
+    [(words, date)] = _dates(remembered)
+    assert MESSAGE in words and "And hers too." in words
+    assert date == dated
 
 
 @pytest.mark.asyncio
