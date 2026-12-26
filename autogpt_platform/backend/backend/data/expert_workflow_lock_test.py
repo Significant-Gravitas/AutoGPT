@@ -94,7 +94,6 @@ def _check(require_unpaused: bool = True, held: bool = True):
     return expert_workflow_lock.active_installation(
         "postgresql://db",
         "platform",
-        "user",
         "expert",
         {"workflow-1"},
         require_unpaused=require_unpaused,
@@ -111,6 +110,9 @@ def test_only_a_resume_requires_unpaused_schedules(
 
     [statement], _ = platform.execute.call_args
     assert ('"schedulesPausedAt" IS NULL' in str(statement)) is require_unpaused
+    # Access was decided by get_expert; this only keeps it a private hire.
+    assert '"ownerType" =' in str(statement)
+    assert "ownerUserId" not in str(statement)
 
 
 def test_a_write_whose_lease_expired_does_not_go_ahead(platform: MagicMock):

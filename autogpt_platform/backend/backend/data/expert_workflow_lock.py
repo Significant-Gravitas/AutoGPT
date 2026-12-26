@@ -135,7 +135,6 @@ async def workflow_trigger_lock(
 def active_installation(
     url: str,
     schema: str,
-    user_id: str,
     expert_id: str,
     workflow_ids: set[str],
     *,
@@ -153,6 +152,11 @@ def active_installation(
     checked under the shared row lock, which removal waits for before it
     lists schedules, so a write that goes ahead here is one the sweep sees.
 
+    Whether the caller may reach the expert is decided before this, by
+    ``get_expert`` under the same lease. Here the expert only has to still be
+    the private hire it was then: the shared lock makes a later archive,
+    pause or handover wait for the write.
+
     Use the platform database, not the jobstore's pool: the jobstore can be a
     throwaway SQLite database and its pool must remain available for the
     actual write. Pausing and archiving the expert do not require a Redis
@@ -161,7 +165,7 @@ def active_installation(
     expert = table(
         "Expert",
         column("id"),
-        column("ownerUserId"),
+        column("ownerType"),
         column("isArchived"),
         column("isTemplate"),
         column("visibility"),
@@ -174,7 +178,7 @@ def active_installation(
     conditions = [
         workflow.c.id.in_(workflow_ids),
         expert.c.id == expert_id,
-        expert.c.ownerUserId == user_id,
+        expert.c.ownerType == "USER",
         expert.c.isArchived.is_(False),
         expert.c.isTemplate.is_(False),
         expert.c.visibility == "PRIVATE",

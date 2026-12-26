@@ -4412,7 +4412,6 @@ class Scheduler(AppService):
                     guard = active_installation(
                         url,
                         schema,
-                        user_id,
                         expert_id,
                         installations,
                         require_unpaused=False,
@@ -5007,7 +5006,6 @@ class Scheduler(AppService):
                 with active_installation(
                     url,
                     schema,
-                    user_id,
                     selection.expert_id,
                     installations,
                     require_unpaused=True,
