@@ -44,6 +44,7 @@ from backend.data.model import (
     User,
     UserIntegrations,
     UserMetadata,
+    bare_token,
 )
 from backend.data.notifications import (
     AudienceAction,
@@ -716,6 +717,36 @@ async def get_near_expiry_oauth_credentials(
             candidates.append((row.ownerId, row.organizationId, credential))
 
     return candidates
+
+
+async def token_in_use(user_id: str, provider: str, token: str) -> bool:
+    """Whether an active connection of *provider* that *user_id* has, or made, holds
+    *token*, or can't be read and so may: in any organization, and also once it was
+    given to a team."""
+    rows = await prisma.integrationcredential.find_many(
+        where={
+            "status": "active",
+            "OR": [
+                {"createdByUserId": user_id},
+                {"ownerType": CredentialOwnerType.USER, "ownerId": user_id},
+            ],
+        }
+    )
+    cryptor = JSONCryptor()
+    for row in rows:
+        if canonical_provider(row.provider) != provider:
+            continue
+        try:
+            saved = CREDENTIALS_ADAPTER.validate_python(
+                cryptor.decrypt(row.encryptedPayload)
+            )
+        except Exception:
+            # A cache may still hand out its token.
+            logger.error(f"Corrupt credential row {row.id}; it may hold the token")
+            return True
+        if bare_token(saved) == token:
+            return True
+    return False
 
 
 async def set_user_credentials(

@@ -508,7 +508,8 @@ class IntegrationCredentialsStore:
         credentials = await self.get_all_creds(user_id)
         return [c for c in credentials if provider_matches(c.provider, provider)]
 
-    async def update_creds(self, user_id: str, updated: Credentials) -> None:
+    async def update_creds(self, user_id: str, updated: Credentials) -> Credentials:
+        """Returns the stored item it replaced, as read under the lock."""
         if is_system_credential(updated.id):
             raise ValueError(
                 f"System credential #{updated.id} cannot be updated directly"
@@ -548,6 +549,7 @@ class IntegrationCredentialsStore:
                 )
 
             await self._store_updated_creds(user_id, persisted, updated)
+            return current
 
     async def _persisted_with(
         self, user_id: str, credentials_id: str

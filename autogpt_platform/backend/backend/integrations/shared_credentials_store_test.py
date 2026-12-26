@@ -73,8 +73,9 @@ async def test_a_refresh_reads_and_writes_only_its_one_row(mocker):
     data = _patch_data(mocker, connected=True, row=stored)
     refreshed = stored.model_copy(update={"access_token": SecretStr("fresh")})
 
-    await store.update_creds("team:team-1", refreshed)
+    replaced = await store.update_creds("team:team-1", refreshed)
 
+    assert replaced == stored
     data.get_owner_credential.assert_awaited_once_with("team:team-1", "org-1", "cred-1")
     data.update_owner_credential.assert_awaited_once_with(
         "team:team-1", "org-1", refreshed
