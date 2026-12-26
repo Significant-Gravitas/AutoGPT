@@ -47,8 +47,6 @@ from backend.util.models import Pagination
 
 logger = logging.getLogger(__name__)
 
-RUN_WAS_STOPPED = "Execution was stopped by user"
-
 
 class ReviewResult(BaseModel):
     """Result of a review operation."""
@@ -514,8 +512,8 @@ async def get_answered_runs_not_resumed(
 ) -> list[AnsweredRun]:
     """The runs that still wait though nobody is asked any more: every review is
     answered, the last one at least *answered_for* and at most *answered_within* ago,
-    and an answer there hasn't been used. Not one somebody was stopping, whose
-    reviews `cancel_pending_reviews_for_execution` closed.
+    and an answer there hasn't been used. Not one somebody was stopping: that uses
+    them all up (`cancel_pending_reviews_for_execution`).
 
     In random order: with more than *limit*, those refused each time would otherwise
     keep the others from their turn.
@@ -542,17 +540,15 @@ async def get_answered_runs_not_resumed(
             GROUP BY "graphExecId"
             HAVING BOOL_AND("status" <> 'WAITING')
                AND BOOL_OR(NOT "processed")
-               AND BOOL_AND("reviewMessage" IS DISTINCT FROM $1)
         ) AS review ON review."graphExecId" = run."id"
         WHERE run."executionStatus" = 'REVIEW'
           AND NOT run."isDeleted"
           AND review.answered_at BETWEEN
-              (now() AT TIME ZONE 'UTC') - make_interval(secs => $2)
-              AND (now() AT TIME ZONE 'UTC') - make_interval(secs => $3)
+              (now() AT TIME ZONE 'UTC') - make_interval(secs => $1)
+              AND (now() AT TIME ZONE 'UTC') - make_interval(secs => $2)
         ORDER BY random()
-        LIMIT $4
+        LIMIT $3
         """,
-        RUN_WAS_STOPPED,
         answered_within.total_seconds(),
         answered_for.total_seconds(),
         limit,
@@ -1158,6 +1154,8 @@ async def cancel_pending_reviews_for_execution(graph_exec_id: str, user_id: str)
     Cancel all pending reviews for a graph execution (e.g., when execution is stopped).
 
     Marks all WAITING reviews as REJECTED with a message indicating the execution was stopped.
+    An answer the run hasn't used yet counts as used, so that nothing starts the run
+    again (`get_answered_runs_not_resumed`), even if ending it fails after this.
 
     Args:
         graph_exec_id: The graph execution ID
@@ -1179,6 +1177,16 @@ async def cancel_pending_reviews_for_execution(graph_exec_id: str, user_id: str)
         )
 
     waiting = await get_waiting_review_ids_for_execution(graph_exec_id, user_id)
+    # First: if the next write fails, a review still waits, and nothing starts either.
+    await PendingHumanReview.prisma().update_many(
+        where={
+            "graphExecId": graph_exec_id,
+            "userId": user_id,
+            "status": {"not": ReviewStatus.WAITING},
+            "processed": False,
+        },
+        data={"processed": True},
+    )
     result = await PendingHumanReview.prisma().update_many(
         where={
             "graphExecId": graph_exec_id,
@@ -1187,7 +1195,7 @@ async def cancel_pending_reviews_for_execution(graph_exec_id: str, user_id: str)
         },
         data={
             "status": ReviewStatus.REJECTED,
-            "reviewMessage": RUN_WAS_STOPPED,
+            "reviewMessage": "Execution was stopped by user",
             "processed": True,
             "reviewedAt": datetime.now(timezone.utc),
         },

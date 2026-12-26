@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 import pytest_asyncio
-from prisma.enums import AgentExecutionStatus
+from prisma.enums import AgentExecutionStatus, ReviewStatus
 from pydantic import BaseModel
 from pytest_mock import MockerFixture
 
@@ -342,18 +342,23 @@ async def test_with_more_runs_than_fit_each_gets_its_turn(
     assert picked == {run.graph_exec_id for run in runs}
 
 
-@pytest.mark.parametrize("stop", ["fails halfway", "is done meanwhile"])
+@pytest.mark.parametrize(
+    ("stop", "one_waits"),
+    [("fails halfway", True), ("fails halfway", False), ("is done meanwhile", True)],
+)
 async def test_a_run_somebody_stops_isnt_started_again(
     api: httpx.AsyncClient,
     scene: Scene,
     queue: Queue,
     monkeypatch: pytest.MonkeyPatch,
     stop: str,
+    one_waits: bool,
 ) -> None:
-    """Stopping it closes the reviews first. One of its two had its answer."""
+    """Stopping it closes the reviews first. One has its answer, which stays."""
     run = await _start(api, scene, queue)
     await _answered_in_vain(api, scene, run, monkeypatch)
-    await _pause(scene, run)
+    if one_waits:
+        await _pause(scene, run)
     stopping = execution_utils.stop_graph_execution(run.user_id, run.graph_exec_id)
     with monkeypatch.context() as patched:
         patched.setattr(execution_utils, "_publish_cancel", AsyncMock())
@@ -383,6 +388,10 @@ async def test_a_run_somebody_stops_isnt_started_again(
     ended = AgentExecutionStatus.TERMINATED
     halfway = AgentExecutionStatus.REVIEW
     assert await _status(run) == (halfway if stop == "fails halfway" else ended)
+    answered = await prisma.pendinghumanreview.find_many(
+        where={"graphExecId": run.graph_exec_id, "status": ReviewStatus.APPROVED}
+    )
+    assert len(answered) == 1
 
 
 async def test_a_half_ended_run_is_ended(
