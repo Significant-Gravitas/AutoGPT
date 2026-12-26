@@ -269,6 +269,7 @@ from backend.data.tenancy import has_live_resource_access, has_live_tenancy
 from backend.data.top_up_reconciliation import run_top_up_reconciliation
 from backend.data.understanding import (
     get_business_understanding,
+    get_stored_user_name,
     upsert_business_understanding,
 )
 from backend.data.user import (
@@ -821,6 +822,7 @@ class DatabaseManager(AppService):
 
     # ============ Understanding ============ #
     get_business_understanding = _(get_business_understanding)
+    get_stored_user_name = _(get_stored_user_name)
     upsert_business_understanding = _(upsert_business_understanding)
 
     # ============ Block Descriptions ============ #
@@ -1572,6 +1574,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
 
     # ============ Understanding ============ #
     get_business_understanding = d.get_business_understanding
+    get_stored_user_name = d.get_stored_user_name
     upsert_business_understanding = d.upsert_business_understanding
 
     # ============ Block Descriptions ============ #
