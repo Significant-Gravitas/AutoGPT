@@ -1220,7 +1220,8 @@ its load is within the last quarter below the ceiling, those that can wait
 start about a second apart, so that each start shows in the load before the
 next. A command that waits too long is turned away with a message that
 says which limit held it (`SHIM_OVERLOADED`, `details.reason` is
-`command_commands_limit` or `command_load_limit`), so the chat can try again.
+`command_commands_limit` or `command_load_limit`, or `command_wait_limit` when
+it got its turn with less than a second left), so the chat can try again.
 Work that is already running is never stopped when a limit changes or the load
 rises. Several chats on one computer share the same limits.
 

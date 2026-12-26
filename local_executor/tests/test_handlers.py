@@ -1367,7 +1367,7 @@ async def test_a_command_is_turned_away_when_the_wait_leaves_too_little_time(
     config.command_wait_seconds = 5
     handler = CommandHandler(config)
 
-    async def slow_slot(work):
+    async def slow_slot(work, by):
         await asyncio.sleep(1.2)  # the wait for a machine slot
         return await work(True)
 

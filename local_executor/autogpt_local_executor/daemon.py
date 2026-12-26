@@ -3122,8 +3122,8 @@ class ShimDaemon:
                                 response = await self._handle(
                                     msg,
                                     send=_stream_send,
-                                    machine_slot=lambda work, msg=msg: self._in_a_machine_slot(
-                                        slots, msg, work
+                                    machine_slot=lambda work, by, msg=msg: self._in_a_machine_slot(
+                                        slots, msg, work, by
                                     ),
                                 )
                             else:
@@ -3208,11 +3208,15 @@ class ShimDaemon:
         slots: MachineSlots | asyncio.Semaphore,
         msg: Any,
         work: Callable[[bool], Awaitable[Any]],
+        by: float | None = None,
     ) -> Any:
         """Run `work(waited)` in a slot, `waited` being whether it had to wait
-        for one, or answer with machine_busy when none frees up."""
+        for one, or answer with machine_busy when none frees up in
+        MACHINE_WORK_WAIT_SECONDS, or by the loop time `by` if that is sooner."""
         waited = slots.locked()
         give_up = asyncio.get_running_loop().time() + MACHINE_WORK_WAIT_SECONDS
+        if by is not None:
+            give_up = min(give_up, by)
         try:
             async with asyncio.timeout_at(give_up):
                 await slots.acquire()

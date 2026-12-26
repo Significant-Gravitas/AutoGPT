@@ -340,13 +340,23 @@ async def test_commands_start_together_while_the_processor_has_room(load: int | 
 async def test_a_backlog_that_finds_room_again_is_not_held_after_its_first_start() -> None:
     """Near the limit commands start one at a time; once the load has dropped,
     the rest of them start together."""
+    poll = 2.0
     load = _Fixed(79)
-    limits = WorkLimits(10, wait_seconds=300, max_cpu_percent=80, poll_seconds=0.2)
+    limits = WorkLimits(10, wait_seconds=300, max_cpu_percent=80, poll_seconds=poll)
     limits._load = load
+    started: list[float] = []
+
+    async def command() -> None:
+        assert await limits.admit() == (None, True)
+        started.append(asyncio.get_running_loop().time())
+
     assert await limits.admit() == (None, False)
     load.value = 5
-    rest = asyncio.gather(*(limits.admit() for _ in range(3)))
-    assert await asyncio.wait_for(rest, 30) == [(None, True)] * 3
+    await asyncio.wait_for(asyncio.gather(*(command() for _ in range(3))), 30)
+
+    # Held a poll by the first start, and then no further apart than it takes
+    # to start them: not a poll each.
+    assert started[-1] - started[0] < poll / 2
 
 
 @pytest.mark.asyncio
