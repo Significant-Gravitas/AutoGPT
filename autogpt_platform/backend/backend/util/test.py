@@ -11,7 +11,7 @@ from autogpt_libs.auth import get_user_id
 
 from backend.api.rest_api import AgentServer
 from backend.blocks._base import Block, BlockSchema
-from backend.data import db, redis_client
+from backend.data import api_activity, db, redis_client
 from backend.data.block import initialize_blocks
 from backend.data.db_manager import DatabaseManager
 from backend.data.execution import (
@@ -28,6 +28,17 @@ from backend.util.process import AppProcess
 from backend.util.service_e2e_test_support import START_SECONDS, until
 
 log = logging.getLogger(__name__)
+
+
+async def _stop_writing_request_counts() -> None:
+    """End the task that writes the API's request counts to Redis every few
+    seconds. A write after Redis is disconnected opens a client of its own,
+    and on Python 3.11 the loop's end can leave that one open."""
+    flusher = api_activity._tally._flusher
+    if flusher is None or flusher.get_loop() is not asyncio.get_running_loop():
+        return
+    flusher.cancel()
+    await asyncio.gather(flusher, return_exceptions=True)
 
 
 class SpinTestServer:
@@ -72,6 +83,7 @@ class SpinTestServer:
         try:
             try:
                 try:
+                    await _stop_writing_request_counts()
                     await redis_client.disconnect_async()
                 finally:
                     await db.disconnect()
