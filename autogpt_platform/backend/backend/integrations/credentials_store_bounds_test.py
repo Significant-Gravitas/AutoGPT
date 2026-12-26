@@ -270,7 +270,7 @@ async def test_an_oversized_credential_can_still_be_refreshed(store, mocker):
         update={"api_key": SecretStr("y" * (MAX_STORED_ITEM_BYTES + 10))}
     )
 
-    await store.update_creds("user-1", refreshed)
+    assert await store.update_creds("user-1", refreshed) == held
 
     written = store._set_user_integration_creds.await_args.args[1]
     assert written[0].api_key.get_secret_value().startswith("y")

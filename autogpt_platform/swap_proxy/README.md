@@ -184,7 +184,10 @@ the last saved value as `scrub_only`: the proxy removes it from what comes back 
 never puts it in. One whose saved value can't be read is logged and left out. A token
 that a refresh or a new sign-in replaced isn't stored any more, so a provider joins
 the proxy only if its old token stops working then. At a new sign-in the backend
-revokes it (`REVOKES_ONE_TOKEN`). At a refresh the provider has to end it: check that
+asks the provider to revoke it (`REVOKES_ONE_TOKEN`). That is an attempt: the
+sign-in counts even if the provider refuses or takes too long. The old token may then
+still work, though nothing here stores it, until somebody revokes it at the provider
+(the backend logs a warning). At a refresh the provider has to end it: check that
 live before a provider joins, and before GitHub's sign-ins start to expire (a GitHub
 App, or an OAuth app switched to expiring tokens). Sign in, refresh, and ask with the
 old token: it has to answer `401`. GitHub's tokens don't expire today, so none is

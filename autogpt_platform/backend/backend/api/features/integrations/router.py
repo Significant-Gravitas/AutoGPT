@@ -2496,8 +2496,10 @@ async def _upgrade_existing_credential(
         merged.refresh_token_expires_at = existing.refresh_token_expires_at
     if not merged.username and existing.username:
         merged.username = existing.username
-    await creds_manager.update(user_id, merged)
-    await _revoke_replaced_token(existing, merged)
+    # Not ``existing``: another sign-in may have replaced that one meanwhile.
+    replaced = await creds_manager.update(user_id, merged)
+    if isinstance(replaced, OAuth2Credentials):
+        await _revoke_replaced_token(replaced, merged)
     return merged
 
 

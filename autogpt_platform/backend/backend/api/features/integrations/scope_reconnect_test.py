@@ -68,8 +68,9 @@ class FakeCredsManager:
         )
         self.store.store_state_token = AsyncMock(return_value=("state-1", None))
 
-    async def update(self, _user: str, updated: OAuth2Credentials) -> None:
-        self.creds[updated.id] = updated
+    async def update(self, _user: str, updated: OAuth2Credentials) -> OAuth2Credentials:
+        replaced, self.creds[updated.id] = self.creds[updated.id], updated
+        return replaced
 
     async def create(self, _user: str, created: OAuth2Credentials) -> None:
         self.creds[created.id] = created
@@ -194,19 +195,27 @@ async def test_a_reconnect_that_grants_the_scope_closes_the_gap_and_clears_the_m
     assert find_credential_gap(list(manager.creds.values()), need) is None
 
 
+def _with_token(value: str, provider: str = "github") -> OAuth2Credentials:
+    return github(["repo"]).model_copy(
+        update={"provider": provider, "access_token": SecretStr(value)}
+    )
+
+
+def _ended(revoke: AsyncMock) -> list[str]:
+    """The tokens the provider was asked to end."""
+    return [
+        call.args[1].access_token.get_secret_value() for call in revoke.await_args_list
+    ]
+
+
 async def _sign_in_again(
     monkeypatch: pytest.MonkeyPatch, revoke: AsyncMock, provider: str = "github"
 ) -> OAuth2Credentials:
-    def token(value: str) -> OAuth2Credentials:
-        return github(["repo"]).model_copy(
-            update={"provider": provider, "access_token": SecretStr(value)}
-        )
-
-    manager = FakeCredsManager([token("old")])
+    manager = FakeCredsManager([_with_token("old", provider)])
     monkeypatch.setattr(router_module, "creds_manager", manager)
     monkeypatch.setattr(router_module, "revoke_provider_tokens", revoke)
     await _merge_or_create_credential(
-        "user-1", ProviderName(provider), token("new"), None
+        "user-1", ProviderName(provider), _with_token("new", provider), None
     )
     return manager.creds["gh-1"]
 
@@ -224,9 +233,39 @@ async def test_signing_in_again_ends_the_old_token_where_that_spares_the_new_one
     stored = await _sign_in_again(monkeypatch, revoke, provider)
 
     assert stored.access_token.get_secret_value() == "new"
-    assert [
-        call.args[1].access_token.get_secret_value() for call in revoke.await_args_list
-    ] == ended
+    assert _ended(revoke) == ended
+
+
+@pytest.mark.asyncio
+async def test_two_sign_ins_at_once_end_every_token_but_the_last(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Both have read the old login before either one saves."""
+    manager = FakeCredsManager([_with_token("old")])
+    both_have_read = asyncio.Barrier(2)
+
+    async def read(_user: str, cred_id: str) -> OAuth2Credentials:
+        found = manager.creds[cred_id]
+        await both_have_read.wait()
+        return found
+
+    manager.store.get_creds_by_id = AsyncMock(side_effect=read)
+    revoke = AsyncMock(return_value=True)
+    monkeypatch.setattr(router_module, "creds_manager", manager)
+    monkeypatch.setattr(router_module, "revoke_provider_tokens", revoke)
+
+    async with asyncio.timeout(5):
+        await asyncio.gather(
+            *(
+                _merge_or_create_credential(
+                    "user-1", ProviderName.GITHUB, _with_token(value), None
+                )
+                for value in ("first", "second")
+            )
+        )
+
+    kept = manager.creds["gh-1"].access_token.get_secret_value()
+    assert sorted([*_ended(revoke), kept]) == ["first", "old", "second"]
 
 
 @pytest.mark.asyncio
