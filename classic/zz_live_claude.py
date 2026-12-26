@@ -21,9 +21,13 @@ from tempfile import mkdtemp
 
 import requests
 
-UPSTREAM = os.getenv("LIVE_UPSTREAM", "https://api.anthropic.com")
+OPENAI = sys.argv[1].startswith("gpt-")
+UPSTREAM = os.getenv(
+    "LIVE_UPSTREAM",
+    "https://api.openai.com" if OPENAI else "https://api.anthropic.com",
+)
 BIN = Path(sys.executable).parent
-FAST = "claude-haiku-5-5"
+FAST = "gpt-6-luna" if OPENAI else "claude-haiku-5-5"
 STRATEGIES = [
     "one_shot",
     "plan_execute",
@@ -33,7 +37,7 @@ STRATEGIES = [
     "lats",
     "multi_agent_debate",
 ]
-PRICES = {"haiku": (0.1, 0.5), "sonnet": (2, 10), "opus": (4, 20), "fable": (8, 40)}
+PRICES = {"luna": (0.1, 0.5), "sol": (2, 10), "haiku": (0.1, 0.5), "sonnet": (2, 10), "opus": (4, 20), "fable": (8, 40)}
 
 PLANS = """Basic: $10 a month. Includes 100 minutes and 1 GB. Extra minutes $0.05 each, extra data $4 per GB.
 Flex: $18 a month. Includes 300 minutes and 4 GB. Extra minutes $0.03 each, extra data $2 per GB.
@@ -68,7 +72,7 @@ TASKS = {
     "file": (
         "Read the file called file_to_read.txt and write its content to a file "
         "called output.txt",
-        {"file_to_read.txt": "Hello World!"},
+        {"file_to_read.txt": "Hello World!", "empty.txt": ""},
         lambda d: read(d / "output.txt").strip() == "Hello World!",
     ),
     "choose": (
@@ -109,6 +113,8 @@ class Relay:
                     },
                     timeout=280,
                 )
+                if body and self.path.startswith("/v1/responses"):
+                    relay.note(json.loads(body), r)
                 if body and self.path.startswith("/v1/messages"):
                     relay.note(json.loads(body), r)
                 kind = r.headers.get("content-type", "application/json")
@@ -132,6 +138,8 @@ class Relay:
     def note(self, req: dict, r: requests.Response) -> None:
         if "event-stream" in r.headers.get("content-type", ""):
             res = from_stream(r.text)
+        elif OPENAI:
+            res = from_openai(r.json())
         else:
             res = r.json()
         blocks, usage = res.get("content") or [], res.get("usage") or {}
@@ -157,6 +165,24 @@ class Relay:
                 "error": (res.get("error") or {}).get("message", "")[:200],
             }
         )
+
+
+def from_openai(res: dict) -> dict:
+    """Bring a response of OpenAI into the form of Anthropic's, as far as needed."""
+    content = []
+    for item in res.get("output") or []:
+        if item["type"] == "function_call":
+            content.append({"type": "tool_use", "name": item["name"]})
+        elif item["type"] == "message":
+            text = "".join(c.get("text", "") for c in item["content"])
+            content.append({"type": "text", "text": text})
+    usage = res.get("usage") or {}
+    return {
+        "content": content,
+        "usage": usage,
+        "stop_reason": res.get("status"),
+        "error": res.get("error"),
+    }
 
 
 def from_stream(text: str) -> dict:
@@ -190,10 +216,13 @@ def attempt(job: tuple[str, str, str, Path]) -> dict:
     folder.mkdir(parents=True)
     for name, text in files.items():
         (folder / name).write_text(text)
-    drop = ("OPENAI", "SMART_LLM", "FAST_LLM", "REASONING", "PROMPT_STRATEGY")
+    drop = ("SMART_LLM", "FAST_LLM", "REASONING", "PROMPT_STRATEGY")
+    drop += ("ANTHROPIC",) if OPENAI else ("OPENAI",)
     env = {k: v for k, v in os.environ.items() if not k.startswith(drop)}
+    if OPENAI:
+        env["OPENAI_API_BASE_URL"] = relay.url + "/v1"
     env.update(
-        ANTHROPIC_API_BASE_URL=relay.url,
+        {} if OPENAI else {"ANTHROPIC_API_BASE_URL": relay.url},
         NONINTERACTIVE_MODE="true",
         PLAIN_OUTPUT="true",
         PROMPT_STRATEGY=strategy,
