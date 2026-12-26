@@ -23,7 +23,7 @@ from contextlib import asynccontextmanager, contextmanager, nullcontext, suppres
 from contextvars import Context, ContextVar, copy_context
 from datetime import timedelta
 from types import MappingProxyType
-from typing import AsyncIterator, Literal, LiteralString
+from typing import Any, AsyncIterator, Literal, LiteralString
 
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import (
@@ -47,6 +47,7 @@ from backend.data.checked_calls import (
 from backend.data.db import (
     TRANSACTION_TIMEOUT,
     prisma,
+    query_raw_with_schema,
 )
 from backend.data.db_errors import LOCK_NOT_AVAILABLE, sqlstate
 from backend.data.lock_policy import request_needs_locks
@@ -671,9 +672,18 @@ async def _get_live_context(
     (`RequestContext.in_own_personal_scope`)."""
     db = client or prisma
     rows = await db.query_raw(_LIVE_MEMBERSHIP, user_id, organization_id, team_id)
-    if not rows:
-        return None
-    row = rows[0]
+    return (
+        _membership_context(rows[0], user_id, organization_id, team_id)
+        if rows
+        else None
+    )
+
+
+def _membership_context(
+    row: Mapping[str, Any], user_id: str, organization_id: str, team_id: str | None
+) -> RequestContext | None:
+    """The roles one row of `_LIVE_MEMBERSHIP` gives; None when a team is named and
+    they aren't in it."""
     if team_id is not None and not row["inTeam"]:
         return None
 
@@ -692,11 +702,40 @@ async def _get_live_context(
     )
 
 
+async def places_open_to(
+    user_id: str,
+    places: Collection[tuple[str | None, str | None]],
+    access: ResourceAccess,
+) -> set[tuple[str | None, str | None]]:
+    """Which of *places*, each an organization and a team in it or None, *user_id*
+    has *access* in: what `live_resource_access_barrier` answers for each, read for
+    all of them in one query and without their locks."""
+    rows = await prisma.query_raw(
+        _LIVE_MEMBERSHIPS,
+        user_id,
+        list({org for org, _ in places if org is not None}),
+        list({team for _, team in places if team is not None}),
+    )
+    contexts: dict[tuple[str, str | None], RequestContext | None] = {}
+    for row in rows:
+        for team_id in (None, row["teamId"]):
+            contexts[row["orgId"], team_id] = _membership_context(
+                row, user_id, row["orgId"], team_id
+            )
+    return {
+        (org, team)
+        for org, team in places
+        if org is None
+        or _allows_resource_access(contexts.get((org, team)), team, access)
+    }
+
+
 # The membership `_get_live_context` reads: $1 user, $2 org, $3 the team or
 # NULL. One statement, so the database answers it in one go while a barrier
 # holds the scope's locks.
 _LIVE_MEMBERSHIP: LiteralString = """
-    SELECT om."isOwner", om."isAdmin", om."isBillingManager",
+    SELECT om."orgId", t."id" AS "teamId",
+           om."isOwner", om."isAdmin", om."isBillingManager",
            o."isPersonal",
            tm."id" IS NOT NULL AS "inTeam",
            t."isDefault" AS "teamIsDefault",
@@ -712,6 +751,11 @@ _LIVE_MEMBERSHIP: LiteralString = """
      AND tm."status" = 'ACTIVE'
     WHERE om."userId" = $1 AND om."orgId" = $2 AND om."status" = 'ACTIVE'
 """
+# The same for several places at once: $2 orgs, $3 teams. A row for each of the
+# teams, or one without a team for an org that has none of them.
+_LIVE_MEMBERSHIPS: LiteralString = _LIVE_MEMBERSHIP.replace(
+    "= $2", "= ANY($2::text[])"
+).replace("= $3", "= ANY($3::text[])")
 
 
 def scope_lock_keys(
@@ -949,6 +993,25 @@ async def lock_live_scope_shared(
     checks *user_id*'s live role there, and the team, then commits before any
     such change, or waits for it and reads its result."""
     await _lock_live_scope(client, user_id, organization_id, team_id)
+
+
+async def lock_agent_graph_shared(client: Prisma, graph_id: str) -> None:
+    """Hold the workflow's attachment lock, as `agent_graph_attachment_barrier`
+    does, until *client*'s transaction ends: for a write that attaches it in a
+    transaction of its own, after `lock_live_scope_shared`."""
+    await _lock_advisory_scope(client, f"agent-graph:{graph_id}", shared=True)
+
+
+async def lock_agent_graph_rows(client: Prisma, graph_id: str) -> None:
+    """Hold every version of the workflow until *client*'s transaction ends, as
+    writing an expert's install of it does: for a transaction that attaches it to
+    something else first."""
+    await query_raw_with_schema(
+        'SELECT 1 FROM {schema_prefix}"AgentGraph" WHERE "id" = $1 '
+        'ORDER BY "version" FOR UPDATE',
+        graph_id,
+        client=client,
+    )
 
 
 ORG_ROLE_REFUSAL = "Your role in this organization doesn't allow this."

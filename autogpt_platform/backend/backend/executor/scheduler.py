@@ -128,6 +128,8 @@ from backend.copilot.scheduled_chats.notices import (
     schedule_title,
     skip_notice,
 )
+from backend.copilot.session_file_sweep import refusal as session_file_sweep_refusal
+from backend.copilot.session_file_sweep import sweep_session_files
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.copilot.transports import resolve_default_chat_route
 from backend.copilot.turn_queue import TurnRefusal, turn_refusal
@@ -252,6 +254,7 @@ config = Config()
 
 # Timeout constants
 SCHEDULER_OPERATION_TIMEOUT_SECONDS = 300  # 5 minutes for scheduler operations
+SESSION_FILE_SWEEP_TIMEOUT_SECONDS = 30 * 60
 # A notice's write that loses its compare-and-set to another process's write
 # reads the job again and decides again, this many times in all.
 _RUNS_SKIPPED_WRITE_ATTEMPTS = 3
@@ -373,7 +376,7 @@ def run_async(
     back. By default the coroutine is left running after a timeout.
     ``cancel_on_timeout`` requests its cancellation (requested, not awaited:
     it stops at its next await, possibly after this returns); only callers
-    whose coroutine is safe to stop anywhere pass it, today the memory
+    whose coroutine is safe to stop anywhere pass it, such as the memory
     registry bridges. Graph dispatch is not: ``_add_graph_execution``
     creates the execution row before its remaining lookups, and cancelled
     there it leaves that row INCOMPLETE, never published or failed. Making
@@ -2968,6 +2971,23 @@ def erase_closed_accounts():
     run_async(_start())
 
 
+def sweep_copilot_session_files():
+    """Delete the Otto session files whose chat is gone (SECRT-4257).
+
+    Runs here: the scheduler has the bucket, and asks the database manager
+    which chats exist. The sweep itself refuses while switched off, also for a
+    job persisted while it was on, and in a preview.
+
+    Stopped at its timeout, so it never runs beside the next day's. It can stop
+    anywhere: what is left is found again by the next run.
+    """
+    run_async(
+        sweep_session_files(config),
+        timeout=SESSION_FILE_SWEEP_TIMEOUT_SECONDS,
+        cancel_on_timeout=True,
+    )
+
+
 def execution_accuracy_alerts():
     """Check execution accuracy and send alerts if drops are detected."""
     return report_execution_accuracy_alerts()
@@ -3731,6 +3751,19 @@ class Scheduler(AppService):
                     jobstore=Jobstores.EXECUTION.value,
                 )
 
+            # Otto session files of chats that are gone, daily. Off by default
+            # (copilot_session_file_sweep), and never in a preview.
+            if session_file_sweep_refusal(config) is None:
+                system_jobs.add_job(
+                    sweep_copilot_session_files,
+                    id="sweep_copilot_session_files",
+                    trigger="interval",
+                    hours=24,
+                    replace_existing=True,
+                    max_instances=1,
+                    jobstore=Jobstores.EXECUTION.value,
+                )
+
             # Account erasures that started and did not finish, from the job
             # or the CLI. Runs whether the job is on or not.
             system_jobs.add_job(
@@ -4382,6 +4415,8 @@ class Scheduler(AppService):
             and _fires_alike(job.trigger, trigger)
         ):
             raise ConflictError(_SCHEDULE_KEY_TAKEN)
+        # A create can persist its job and stop before indexing it; repair without replacing a later create's row.
+        self._upsert_schedule_index_row(job.id, info, replace_existing=False)
         logger.info(f"Create of schedule {job.id} was sent again; answered with it")
         return info
 
@@ -5427,12 +5462,19 @@ class Scheduler(AppService):
         self,
         job_id: str,
         job_args: GraphExecutionJobArgs | CopilotTurnJobArgs,
+        *,
+        replace_existing: bool = True,
     ) -> None:
         """Keep successful mutations visible through full scans after an index failure."""
-        if self._schedule_index is None:
+        index = self._schedule_index
+        if index is None:
             return
         try:
-            self._schedule_index.upsert(_index_entry(job_id, job_args))
+            entry = _index_entry(job_id, job_args)
+            if replace_existing:
+                index.upsert(entry)
+            else:
+                index.insert_if_missing(entry)
         except Exception:
             with self._jobs_cache_lock:
                 self._schedule_index_ready = False

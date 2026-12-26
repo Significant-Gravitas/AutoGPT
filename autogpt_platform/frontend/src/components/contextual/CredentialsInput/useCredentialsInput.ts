@@ -30,6 +30,7 @@ import {
   processCredentialDeletion,
   resolveActionTarget,
 } from "./helpers";
+import { getWebhooksLeftNotice } from "@/components/contextual/IntegrationsPanel/helpers";
 
 export type CredentialsInputState = ReturnType<typeof useCredentialsInput>;
 
@@ -168,7 +169,7 @@ export function useCredentialsInput({
         schema.refuses_platform_credentials,
     );
     const replacement =
-      isRefusedPlatformKey && availableCreds.length === 1
+      autoSelect && isRefusedPlatformKey && availableCreds.length === 1
         ? availableCreds[0]
         : undefined;
     if (isRefusedPlatformKey) {
@@ -190,6 +191,7 @@ export function useCredentialsInput({
     selectByItself(undefined);
     hasAttemptedAutoSelect.current = false;
   }, [
+    autoSelect,
     credentialToDelete?.id,
     credentials,
     isDeletingCredential,
@@ -571,6 +573,12 @@ export function useCredentialsInput({
 
       if (state.shouldUnselectCurrent) {
         handleCredentialChange(undefined);
+      }
+      if (state.webhooksLeft) {
+        toast({
+          title: "Disconnected",
+          description: getWebhooksLeftNotice([provider]),
+        });
       }
       setDeleteWarningMessage(state.warningMessage);
       setCredentialToDelete(state.credentialToDelete);

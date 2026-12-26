@@ -29,7 +29,6 @@ from pydantic import Field
 
 from forge.config.ai_directives import AIDirectives
 from forge.config.ai_profile import AIProfile
-from forge.json.parsing import extract_dict_from_json
 from forge.llm.prompting import ChatPrompt, LanguageModelClassification
 from forge.llm.providers.schema import (
     AssistantChatMessage,
@@ -224,7 +223,7 @@ class ExecutionPlan(ModelWithSummary):
         current = self.get_current_step()
         if current:
             current.status = "failed"
-            current.result = f"Failed: {error}"
+            current.result = error
         self.failed_attempts += 1
         return self.failed_attempts >= self.max_retries
 
@@ -280,6 +279,13 @@ class PlanExecutePromptConfiguration(BasePromptStrategyConfiguration):
         "Provide your reasoning in the required JSON format."
     )
 
+    DEFAULT_PLAN_EXECUTED_INSTRUCTION: str = (
+        "You have executed all steps of your plan.\n\n"
+        "Plan Progress:\n{progress}\n\n"
+        "If the task is complete, finish. Otherwise, invoke the command that is "
+        "needed to complete it. Provide your reasoning in the required JSON format."
+    )
+
     DEFAULT_REPLANNER_INSTRUCTION: str = (
         "The previous step failed. You need to adjust your plan.\n\n"
         "Original Goal: {goal}\n"
@@ -322,6 +328,9 @@ class PlanExecutePromptConfiguration(BasePromptStrategyConfiguration):
 
     planner_instruction: str = UserConfigurable(default=DEFAULT_PLANNER_INSTRUCTION)
     executor_instruction: str = UserConfigurable(default=DEFAULT_EXECUTOR_INSTRUCTION)
+    plan_executed_instruction: str = UserConfigurable(
+        default=DEFAULT_PLAN_EXECUTED_INSTRUCTION
+    )
     replanner_instruction: str = UserConfigurable(default=DEFAULT_REPLANNER_INSTRUCTION)
     choose_action_instruction: str = UserConfigurable(
         default=DEFAULT_CHOOSE_ACTION_INSTRUCTION
@@ -364,7 +373,8 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
         )
 
         self.replan_count: int = 0
-        self._pending_step_advance: bool = False
+        self._commands: set[str] = set()
+        self._proposed_command: str = ""
         self._response_schema = JSONSchema.from_dict(
             PlanExecuteActionProposal.model_json_schema()
         )
@@ -395,6 +405,7 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
         **extras,
     ) -> ChatPrompt:
         """Build prompt based on current phase."""
+        self._commands = {command.name for command in commands}
         if self.current_phase == PlanExecutePhase.VARIABLE_EXTRACTION:
             return self._build_variable_extraction_prompt(
                 messages=messages,
@@ -412,7 +423,6 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
                 ai_directives=ai_directives,
                 commands=commands,
                 include_os_info=include_os_info,
-                error=extras.get("last_error", "Unknown error"),
             )
         elif self.current_phase == PlanExecutePhase.EXECUTING and self.current_plan:
             return self._build_execute_prompt(
@@ -515,20 +525,18 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
             include_os_info=include_os_info,
         )
 
-        current_step = (
-            self.current_plan.get_current_step() if self.current_plan else None
-        )
-        step_description = current_step.thought if current_step else "No current step"
-
-        executor_instruction = self.config.executor_instruction.format(
-            step_num=(
-                self.current_plan.current_step_index + 1 if self.current_plan else 1
-            ),
-            progress=(
-                self.current_plan.get_progress_summary() if self.current_plan else ""
-            ),
-            current_step=step_description,
-        )
+        assert self.current_plan is not None  # guaranteed in EXECUTING phase
+        progress = self.current_plan.get_progress_summary()
+        if current_step := self.current_plan.get_current_step():
+            executor_instruction = self.config.executor_instruction.format(
+                step_num=self.current_plan.current_step_index + 1,
+                progress=progress,
+                current_step=current_step.thought,
+            )
+        else:
+            executor_instruction = self.config.plan_executed_instruction.format(
+                progress=progress
+            )
 
         return ChatPrompt(
             messages=[
@@ -550,7 +558,6 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
         ai_directives: AIDirectives,
         commands: list[CompletionModelFunction],
         include_os_info: bool,
-        error: str,
     ) -> ChatPrompt:
         """Build the replanning phase prompt."""
         system_prompt, response_prefill = self._build_system_prompt(
@@ -565,21 +572,23 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
         )
 
         replan_instruction = self.config.replanner_instruction.format(
-            goal=self.current_plan.goal if self.current_plan else task,
+            goal=task,
             progress=(
                 self.current_plan.get_progress_summary()
                 if self.current_plan
                 else "No progress yet"
             ),
             failed_step=current_step.thought if current_step else "Unknown step",
-            error=error,
+            error=(current_step and current_step.result) or "Unknown error",
         )
 
         return ChatPrompt(
             messages=[
                 ChatMessage.system(system_prompt),
                 *messages,
-                ChatMessage.user(replan_instruction),
+                ChatMessage.user(
+                    f"{replan_instruction}\n\n{self.config.planner_instruction}"
+                ),
             ],
             prefill_response=response_prefill if self.config.use_prefill else "",
             functions=commands,
@@ -663,9 +672,6 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
         response: AssistantChatMessage,
     ) -> PlanExecuteActionProposal:
         """Parse the LLM response."""
-        if not response.content:
-            raise InvalidAgentResponseError("Assistant response has no text content")
-
         self.logger.debug(
             "LLM response content:"
             + (
@@ -675,7 +681,7 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
             )
         )
 
-        assistant_reply_dict = extract_dict_from_json(response.content)
+        assistant_reply_dict = self.read_reply(response, PlanExecuteThoughts)
         self.logger.debug(
             "Parsing object extracted from LLM response:\n"
             f"{json.dumps(assistant_reply_dict, indent=4)}"
@@ -685,6 +691,7 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
             raise InvalidAgentResponseError("Assistant did not use a tool")
 
         assistant_reply_dict["use_tool"] = response.tool_calls[0].function
+        self._proposed_command = response.tool_calls[0].function.name
 
         # Handle variable extraction phase (PS+)
         if self.current_phase == PlanExecutePhase.VARIABLE_EXTRACTION:
@@ -697,8 +704,6 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
             if plan:
                 self.current_plan = plan
                 self.current_phase = PlanExecutePhase.EXECUTING
-                # Mark that we need to advance after this action executes
-                self._pending_step_advance = False
         elif self.current_phase == PlanExecutePhase.REPLANNING:
             plan = self._extract_plan_from_response(response.content)
             if plan:
@@ -708,15 +713,6 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
                 self.current_plan = plan
                 self.current_phase = PlanExecutePhase.EXECUTING
                 self.replan_count += 1
-                self._pending_step_advance = False
-        elif self.current_phase == PlanExecutePhase.EXECUTING and self.current_plan:
-            # If we have a pending advance from the previous action, do it now
-            if getattr(self, "_pending_step_advance", False):
-                current_step = self.current_plan.get_current_step()
-                if current_step:
-                    self.current_plan.advance_step("Executed")
-            # Mark that the current action needs to be advanced after execution
-            self._pending_step_advance = True
 
         # Plan and phase are stored in strategy state, not in the proposal
         parsed_response = PlanExecuteActionProposal.model_validate(assistant_reply_dict)
@@ -773,14 +769,42 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
 
         return plan if plan.steps else None
 
+    def record_execution_result(
+        self, variable_name: str, result: str, error: Optional[str] = None
+    ) -> None:
+        """Go on to the next step if the action has completed the current one."""
+        if error:
+            self.record_step_failure(error)
+        elif self._completes_current_step():
+            self.record_step_success("Executed")
+
+    def _completes_current_step(self) -> bool:
+        """Whether the current step is done, now that the proposed command has worked.
+
+        Models often look around first, with another command than the one that the plan
+        names for the step. That does not complete it.
+        """
+        step = self.current_plan.get_current_step() if self.current_plan else None
+        return (
+            step is None
+            or step.tool_name not in self._commands
+            or step.tool_name == self._proposed_command
+        )
+
+    def record_denied_step(self, feedback: str) -> None:
+        """Stay on the current step, because its action was not carried out."""
+        self.record_step_failure(feedback)
+
     def record_step_success(self, result_summary: str) -> None:
         """Record successful step execution."""
         if self.current_plan:
             self.current_plan.advance_step(result_summary)
+            # No need to replan if the model got the failed step to work instead
+            self.current_phase = PlanExecutePhase.EXECUTING
 
     def record_step_failure(self, error: str) -> bool:
         """Record step failure. Returns True if should trigger replan."""
-        if not self.current_plan:
+        if not self.current_plan or self.current_plan.is_complete():
             return False
 
         should_replan = self.current_plan.mark_step_failed(error)
@@ -808,7 +832,6 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
             else PlanExecutePhase.PLANNING
         )
         self.replan_count = 0
-        self._pending_step_advance = False
         self.ps_plus_context = None
 
     def _process_variable_extraction(self, content: str) -> None:

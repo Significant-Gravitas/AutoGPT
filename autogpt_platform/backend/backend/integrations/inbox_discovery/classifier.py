@@ -6,9 +6,10 @@ Graph into PII-free ``DetectedTool`` and ``UnsupportedToolDemand`` entries.
 Precision rules (empirically validated against real work inboxes):
 - Ignore same-organization senders, personal consumer webmail domains, and
   mail-system / quarantine digests.
-- Drop external relay senders (``"Alice via Linear"``) and third-party Stripe
-  merchant receipts so tools used by *someone else* are not attributed to the
-  user.
+- Drop external relay senders (``"Alice via Linear"``), third-party Stripe
+  merchant receipts, a Zendesk help desk's mail to its customers and a
+  business's invoices sent through QuickBooks, so tools used by *someone
+  else* are not attributed to the user.
 - Drop 1:1 replies/forwards unless they come from an automated local-part with
   explicit transactional proof.
 - Subject proof override: billing or security proof in the subject overrides
@@ -155,6 +156,27 @@ _STRIPE_RECEIPT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# The notice a Zendesk agent gets for a ticket ("[Acme] Assignment: Printer
+# down", "Ticket #88 assigned to you"). "Assignment:" counts only where
+# Zendesk puts it, first after the account tag, so a reply about a customer's
+# own assignment ("[Acme] Re: Assignment: essay feedback") does not.
+_ZENDESK_AGENT_RE = re.compile(
+    r"^(?:\[[^\]]+\]\s*)?assignment\s*:|\bassigned\s+to\s+(?:you|your\s+group)\b",
+    re.IGNORECASE,
+)
+
+# A business's own document sent through QuickBooks: one from someone ("Invoice
+# 1001 from Acme Corp", "Payment receipt from Acme Corp") or one with a number
+# ("Acme Corp: Invoice 1001"). Before the number, whitespace may follow the
+# word and a "No."/"#" prefix, but never two optional runs in a row: those
+# split a long run of spaces every possible way, and 100,000 spaces with no
+# number took about a minute on the event loop.
+_QUICKBOOKS_DOCUMENT_RE = re.compile(
+    r"\b(?:invoice|estimate|receipt|statement)\b"
+    r"(?:.{0,60}?\bfrom\b|\s*(?:(?:no\.?|#)\s*)?\d)",
+    re.IGNORECASE,
+)
+
 _CONFIDENCE_RANK: dict[Confidence, int] = {"high": 2, "medium": 1}
 _EVIDENCE_RANK: dict[EvidenceKind, int] = {
     "billing": 5,
@@ -228,9 +250,47 @@ def _classify_message(
         if _STRIPE_RECEIPT_RE.search(subject) and "stripe" not in from_name.lower():
             return None, None, None
 
+    # Each help desk on Zendesk mails its customers from its own
+    # <account>.zendesk.com address under the company's name ("Acme Support"),
+    # which only says the user once asked Acme for help. Zendesk's own mail
+    # ("Zendesk Support", "Verify your email address for Zendesk access") and
+    # an agent's ("Sign in to Zendesk", "[Acme] Assignment: ...") name Zendesk
+    # or the assignment.
+    is_zendesk_assignment = bool(
+        supported is not None
+        and supported.slug == "zendesk"
+        and _ZENDESK_AGENT_RE.search(subject)
+    )
+    if supported is not None and supported.slug == "zendesk":
+        if not (
+            "zendesk" in from_name.lower()
+            or "zendesk" in subject.lower()
+            or is_zendesk_assignment
+        ):
+            return None, None, None
+
+    # Intuit mails TurboTax and Intuit-account users from intuit.com too, and
+    # QuickBooks delivers its users' invoices to their customers under the
+    # business's name. Intuit mail counts only when it names QuickBooks, and
+    # a document counts only when its subject names QuickBooks or Intuit
+    # ("Your receipt from Intuit"), not when a business sent it.
+    if supported is not None and supported.slug == "quickbooks":
+        lowered = subject.lower()
+        names_quickbooks = "quickbooks" in lowered
+        if reg_domain == "intuit.com" and not (
+            names_quickbooks or "quickbooks" in from_name.lower()
+        ):
+            return None, None, None
+        if _QUICKBOOKS_DOCUMENT_RE.search(subject) and not (
+            names_quickbooks or "intuit" in lowered
+        ):
+            return None, None, None
+
     has_billing = bool(_BILLING_PROOF_RE.search(subject))
     has_security = bool(_SECURITY_PROOF_RE.search(subject))
-    has_workspace = bool(_WORKSPACE_PROOF_RE.search(subject))
+    # A Zendesk assignment notice is workspace proof too: it reaches only an
+    # agent, and Graph never says whether it carried List-Unsubscribe.
+    has_workspace = bool(_WORKSPACE_PROOF_RE.search(subject)) or is_zendesk_assignment
     is_automated_local = bool(_AUTOMATED_LOCAL_RE.search(local_part))
     is_reply = bool(_REPLY_PREFIX_RE.match(subject))
     is_named_sender = bool(from_name and _NAMED_SENDER_RE.match(from_name))

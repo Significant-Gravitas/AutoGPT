@@ -1,8 +1,12 @@
 """Tests for the provider-agnostic inbox header precision classifier."""
 
+import re
+import time
+from pathlib import Path
+
 import pytest
 
-from backend.integrations.inbox_discovery import catalog
+from backend.integrations.inbox_discovery import catalog, classifier
 from backend.integrations.inbox_discovery.classifier import classify_inbox_headers
 from backend.integrations.inbox_discovery.models import (
     InboxMessageHeader,
@@ -306,6 +310,162 @@ def test_filters_via_relays_stripe_merchant_receipts_and_human_replies():
     slugs = {t.slug for t in result.detected_tools}
     assert slugs == {"stripe", "github"}
     assert result.unsupported_tools == []
+
+
+def test_a_help_desk_s_mail_to_its_customer_is_not_zendesk_usage():
+    # Acme's help desk answering one of its customers: billing words would
+    # make the first high-confidence Zendesk without the rule, and the second
+    # is the customer's own assignment, not a Zendesk one.
+    for subject in (
+        "[Acme] Invoice #1042 is wrong",
+        "[Acme] Re: Assignment: essay feedback",
+    ):
+        customer = classify_inbox_headers(
+            [
+                InboxMessageHeader(
+                    from_name="Acme Support",
+                    from_email="support@acme.zendesk.com",
+                    subject=subject,
+                )
+            ],
+            source="google",
+            user_email="dana@example.com",
+        )
+        assert customer.detected_tools == [], subject
+        assert customer.unsupported_tools == [], subject
+
+    # Zendesk named by the sender alone, by the subject alone, or an agent's
+    # assignment notice: each still counts.
+    for header in (
+        InboxMessageHeader(
+            from_name="Zendesk Support",
+            from_email="sponsored_accounts@zendesk.com",
+            subject="Your invoice is ready",
+        ),
+        InboxMessageHeader(
+            from_name="Auto-GPT",
+            from_email="support@d3v-autogpt.zendesk.com",
+            subject="Verify your email address for Zendesk access",
+        ),
+        InboxMessageHeader(
+            from_name="Acme Support",
+            from_email="support@acme.zendesk.com",
+            subject="[Acme] Ticket #88 assigned to you",
+        ),
+    ):
+        result = classify_inbox_headers(
+            [header], source="google", user_email="dana@example.com"
+        )
+        assert [t.slug for t in result.detected_tools] == ["zendesk"]
+
+    # A single assignment notice is proof on its own, even from Graph, which
+    # never reports List-Unsubscribe.
+    for subject in (
+        "[Acme] Assignment: Printer down",
+        "Ticket #88 assigned to your group",
+    ):
+        result = classify_inbox_headers(
+            [
+                InboxMessageHeader(
+                    from_name="Acme Support",
+                    from_email="support@acme.zendesk.com",
+                    subject=subject,
+                )
+            ],
+            source="microsoft",
+            user_email="dana@example.com",
+        )
+        assert [t.slug for t in result.detected_tools] == ["zendesk"], subject
+
+
+def test_turbotax_mail_and_a_business_s_invoice_are_not_quickbooks_usage():
+    headers = [
+        # A business's invoice sent through QuickBooks, under its own name
+        InboxMessageHeader(
+            from_name="Acme Corp",
+            from_email="quickbooks@notification.intuit.com",
+            subject="Invoice 1001 from Acme Corp",
+        ),
+        # The same, from a sender that names QuickBooks
+        InboxMessageHeader(
+            from_name="QuickBooks Payments",
+            from_email="quickbooks@notification.intuit.com",
+            subject="Payment receipt from Acme Corp",
+        ),
+        # ...with a colon after the document type
+        InboxMessageHeader(
+            from_name="QuickBooks Payments",
+            from_email="quickbooks@notification.intuit.com",
+            subject="Invoice: 1001 from Acme Corp",
+        ),
+        # ...or a number and no "from"
+        InboxMessageHeader(
+            from_name="QuickBooks",
+            from_email="quickbooks@notification.intuit.com",
+            subject="Acme Corp: Invoice 1001",
+        ),
+        # TurboTax shares Intuit's domain
+        InboxMessageHeader(
+            from_name="TurboTax",
+            from_email="billing@intuit.com",
+            subject="Your TurboTax invoice",
+        ),
+    ]
+    result = classify_inbox_headers(
+        headers, source="google", user_email="dana@example.com"
+    )
+    assert result.detected_tools == []
+    assert result.unsupported_tools == []
+
+    # QuickBooks' and Intuit's own billing mail to the user still counts,
+    # whether QuickBooks is named by both, by the sender alone or by the
+    # subject alone.
+    for from_name, subject in (
+        ("QuickBooks", "Your QuickBooks Online subscription invoice"),
+        ("QuickBooks", "Your receipt from Intuit"),
+        ("QuickBooks", "Your subscription renewal"),
+        ("Intuit", "Your QuickBooks Online invoice"),
+    ):
+        own = classify_inbox_headers(
+            [
+                InboxMessageHeader(
+                    from_name=from_name,
+                    from_email="quickbooks@notification.intuit.com",
+                    subject=subject,
+                )
+            ],
+            source="google",
+            user_email="dana@example.com",
+        )
+        assert [t.slug for t in own.detected_tools] == ["quickbooks"], subject
+
+
+def test_a_quickbooks_subject_with_a_long_run_of_spaces_is_classified_quickly():
+    # A document word followed by spaces and no number used to backtrack
+    # quadratically: 50,000 spaces took about 15 seconds, and classification
+    # runs on the event loop. It now takes milliseconds. The limit is CPU
+    # time, so a CI runner that pauses the process can't fail the test.
+    header = InboxMessageHeader(
+        from_name="QuickBooks",
+        from_email="quickbooks@notification.intuit.com",
+        subject="Invoice" + " " * 50_000 + "paid",
+    )
+
+    started = time.process_time()
+    result = classify_inbox_headers([header], source="google")
+
+    assert time.process_time() - started < 2
+    assert [t.slug for t in result.detected_tools] == ["quickbooks"]
+
+
+def test_every_slug_a_classifier_rule_names_is_in_the_supported_catalog():
+    # A per-tool rule is keyed on its catalog slug, so renaming the slug
+    # would switch the rule off without an error.
+    source = Path(classifier.__file__).read_text(encoding="utf-8")
+    named = set(re.findall(r'supported\.slug == "([a-z0-9_]+)"', source))
+
+    assert {"stripe", "zendesk", "quickbooks"} <= named
+    assert named <= {entry.slug for entry in catalog.SUPPORTED_TOOL_CATALOG}
 
 
 def test_detects_supported_and_unsupported_roadmap_demand_without_leaking_unknowns():

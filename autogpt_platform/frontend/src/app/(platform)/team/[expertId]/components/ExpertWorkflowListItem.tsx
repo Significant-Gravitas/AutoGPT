@@ -10,12 +10,13 @@ import { Activity01Icon } from "@hugeicons/core-free-icons";
 import NextLink from "next/link";
 import { ExpertWorkflowActions } from "./ExpertWorkflowActions";
 import { ExpertWorkflowRunButton } from "./ExpertWorkflowRunButton";
-import { useExpertWorkflowCard } from "./useExpertWorkflowCard";
+import { NOT_LOADED, useExpertWorkflowCard } from "./useExpertWorkflowCard";
 import { WorkflowCredentialStack } from "./WorkflowCredentialStack";
 
 interface Props {
   workflow: ExpertWorkflowRef;
   libraryAgent: LibraryAgent | undefined;
+  isLibraryLoaded: boolean;
   expertId?: string;
   onAsk?: (prompt: string) => void;
 }
@@ -23,11 +24,13 @@ interface Props {
 export function ExpertWorkflowListItem({
   workflow,
   libraryAgent,
+  isLibraryLoaded,
   expertId,
   onAsk,
 }: Props) {
   const {
     name,
+    isLeftOut,
     runCount,
     isTriggerWorkflow,
     status,
@@ -41,6 +44,7 @@ export function ExpertWorkflowListItem({
   } = useExpertWorkflowCard({
     workflow,
     libraryAgent,
+    isLibraryLoaded,
     expertId,
   });
   const meta = [
@@ -106,6 +110,11 @@ export function ExpertWorkflowListItem({
             ) : null}
             <WorkflowCredentialStack providers={credentialProviders} />
           </div>
+        ) : null}
+        {isLeftOut ? (
+          <Text variant="small" tone="muted" className="mt-1">
+            {NOT_LOADED}
+          </Text>
         ) : null}
       </div>
 

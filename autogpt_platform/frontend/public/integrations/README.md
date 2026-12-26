@@ -50,6 +50,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `meta_ads.png` | [Facebook app icon](https://www.facebook.com/apple-touch-icon.png), linked from [www.facebook.com](https://www.facebook.com); resized to 128x128 and rounded to match the other logos |
 | `minut.png` | [Minut site icon](https://cdn.prod.website-files.com/6103ccecafa93e477f0726fc/6850f5a550b3f167c41df8d2_Minut_Favicon_2025%20(6).png), linked from [www.minut.com](https://www.minut.com); resized to 128x128 and rounded to match the other logos |
 | `mixpanel.png`    | [Mixpanel app icon](https://framerusercontent.com/images/j6EPdIw4BKPE9dPx3zrTjkkAM14.png), linked from [mixpanel.com](https://mixpanel.com); rounded to match the other logos
+| `monid.png`       | [Monid app icon](https://monid.ai/android-icon-192x192.png), listed in [monid.ai's web app manifest](https://monid.ai/manifest.json)                                            |
 | `netlify.png`     | [Netlify app icon](https://www.netlify.com/favicon/v2/apple-touch-icon.png), linked from [netlify.com](https://www.netlify.com); rounded to match the other logos
 | `openseo.png`     | [OpenSEO app icon](https://github.com/every-app/open-seo/blob/0ffff93101043aad7600a3b6a499a0cd2887ef49/public/apple-touch-icon.png), served at [openseo.so](https://openseo.so)  |
 | `pandadoc.png` | [PandaDoc site icon](https://developers.pandadoc.com/apple-touch-icon.png?v=b9ba294dfee0), linked from [developers.pandadoc.com](https://developers.pandadoc.com); resized to 128x128 and rounded to match the other logos |
@@ -79,5 +80,6 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `whitespark.png` | [Whitespark site icon](https://whitespark.ca/fav-180x180.png), linked from [whitespark.ca](https://whitespark.ca); resized to 128x128 to match the other logos |
 | `wisk.png` | [WISK site icon](https://cdn.prod.website-files.com/6029fd596e51f5316691f9ca/683e6ceee4ac635edaa8dc86_256%20jpg.jpg), linked from [www.wisk.ai](https://www.wisk.ai); resized to 128x128 and rounded to match the other logos |
 | `wrike.png` | [Wrike developer site icon](https://developers.wrike.com/apple-touch-icon.png), linked from [developers.wrike.com](https://developers.wrike.com); resized to 128x128 and rounded to match the other logos |
+| `xero.png` | [Xero app icon](https://www.xero.com/content/dam/xero/pilot-images/admin/icons/favicon/apple-touch-icon.png), linked from [xero.com](https://www.xero.com/us/); resized to 128x128 to match the other logos |
 | `zendesk.png`     | [Zendesk app icon](https://d1eipm3vz40hy0.cloudfront.net/images/logos/favicons/zendesk-icon-152.png), linked from [zendesk.com](https://www.zendesk.com)                         |
 | `zoominfo.png` | [ZoomInfo site icon](https://cws-zoominfo-assets.zoominfo.com/Contentful/favicon/favicon-512x512-1.png), linked from [www.zoominfo.com](https://www.zoominfo.com); resized to 128x128 and rounded to match the other logos |

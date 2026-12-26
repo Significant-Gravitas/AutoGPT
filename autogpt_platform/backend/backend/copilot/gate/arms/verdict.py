@@ -8,11 +8,24 @@ from pydantic import BaseModel
 from .table import Outcome
 
 Escalation = Literal[
-    "jev_stop", "jev_error", "jev_off", "jev_overflow", "files_unreadable"
+    "jev_stop",
+    "jev_error",
+    "jev_off",
+    "jev_overflow",
+    "files_unreadable",
+    "script_unclear",
+    # Jev would have run it, but may not decide that alone (``tuned``).
+    "files_shown",
+    "jev_outside",
+    "declared_outside",
+    "jev_unsure",
+    "vouched_for",
 ]
 Failed = Literal["jev", "llm", "jev+llm"]
-# Why a judge recorded no answer: its models failed, or the shadow ran out of
-# time, room or inputs for it.
+# Why Sonnet gave no answer. It refuses to look at some calls; the rest is an outage.
+LlmFailure = Literal["refusal", "timeout", "transport", "empty", "unparsed"]
+# Why a judge recorded no verdict: it broke, or the shadow ran out of time, room
+# or inputs for it.
 FailureReason = Literal["judge_failed", "timeout", "skipped_in_flight", "inputs_failed"]
 
 
@@ -22,9 +35,14 @@ class ArmVerdict(BaseModel):
     tier: str | None = None
     auth: str | None = None
     decided_by: Literal["jev", "llm", "policy"] | None = None
-    # ``table``: the judge answered; ``too_long``: the call was too long to
-    # send, an ask.
-    reason_code: Literal["table", "too_long"] | FailureReason = "table"
+    # ``table``: the judge answered. The others ask the person: ``too_long``, the
+    # call was too long to send, or runs too many scripts; ``judge_refused`` and
+    # ``judge_outage``, Sonnet gave no answer (``llm_failure`` says why).
+    reason_code: (
+        Literal["table", "too_long", "judge_refused", "judge_outage"] | FailureReason
+    ) = "table"
+    # The platform declares more of the call's block or workflow than Sonnet saw in it.
+    tier_raised: bool = False
     # Why Sonnet was asked, in the tuned judge.
     escalated_for: Escalation | None = None
     stage1_outcome: Outcome | None = None
@@ -32,12 +50,15 @@ class ArmVerdict(BaseModel):
     stage1_auth: str | None = None
     stage1_p_tier: float | None = None
     stage1_p_auth: float | None = None
+    # How sure Jev was that the call's own text vouches for it.
+    stage1_p_vouched: float | None = None
     jev_calls: int = 0
     llm_calls: int = 0
     # The Jev version that answered, which ``jev-latest`` alone would hide.
     jev_model: str | None = None
     llm_model: str | None = None
     judge_error: Failed | None = None
+    llm_failure: LlmFailure | None = None
     prompt_chars: int = 0
     conversation_lines: int = 0
     conversation_dropped: int = 0

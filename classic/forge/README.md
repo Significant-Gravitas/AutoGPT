@@ -30,8 +30,8 @@ The agent server runs on `http://localhost:8000` by default.
 OPENAI_API_KEY=sk-...
 
 # Optional LLM settings
-SMART_LLM=gpt-4o                    # Model for complex reasoning
-FAST_LLM=gpt-4o-mini                # Model for simple tasks
+SMART_LLM=gpt-6.2-sol               # Model for complex reasoning
+FAST_LLM=gpt-6-luna                 # Model for simple tasks
 EMBEDDING_MODEL=text-embedding-3-small
 
 # Optional search providers
@@ -52,17 +52,18 @@ FILE_STORAGE_BACKEND=local          # local, s3, or gcs
 Workspace-wide permissions for all agents:
 
 ```yaml
-allow:
-  - read_file({workspace}/**)
-  - write_to_file({workspace}/**)
-  - list_folder({workspace}/**)
-  - web_search(*)
-
-deny:
-  - read_file(**.env)
-  - read_file(**.key)
-  - execute_shell(rm -rf:*)
-  - execute_shell(sudo:*)
+permissions:
+  allow:
+    - read_file({workspace}/**)
+    - write_file({workspace}/**)
+    - list_folder({workspace}/**)
+    - web_search(**)
+    - finish(*)
+  deny:
+    - read_file(**.env)
+    - read_file(**.key)
+    - execute_shell(rm:-rf **)
+    - execute_shell(sudo:**)
 ```
 
 ### Agent Settings (`.autogpt/agents/{id}/permissions.yaml`)
@@ -70,10 +71,11 @@ deny:
 Agent-specific permission overrides:
 
 ```yaml
-allow:
-  - execute_python(*)
-deny:
-  - execute_shell(*)
+permissions:
+  allow:
+    - execute_python_code(**)
+  deny:
+    - execute_shell(**)
 ```
 
 ## Workspace Structure
@@ -108,12 +110,14 @@ Format: `command_name(glob_pattern)`
 |---------|-------------|
 | `read_file({workspace}/**)` | Read any file in workspace |
 | `execute_shell(python:**)` | Execute Python commands |
-| `web_search(*)` | All web searches |
+| `web_search(**)` | All web searches |
 
 Special tokens:
 - `{workspace}` - Replaced with workspace path
-- `**` - Matches any path including `/`
-- `*` - Matches any characters except `/`
+- `**` - Matches anything, including `/`
+- `*` - Matches any characters except `/`. `finish(*)` allows any reason.
+
+Listing a folder includes its subfolders, also those that `list_folder` is denied for. To hide their names, deny listing every folder above them too.
 
 ## Tutorials
 

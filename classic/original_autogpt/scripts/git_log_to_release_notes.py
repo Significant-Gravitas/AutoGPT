@@ -69,7 +69,7 @@ async def generate_release_notes(repo_path: Optional[str | Path] = None):
     click.echo("Writing release notes ...")
     completion = await model_provider.create_chat_completion(
         model_prompt=chat_messages,
-        model_name=AnthropicModelName.CLAUDE3_OPUS_v1,
+        model_name=AnthropicModelName.CLAUDE_OPUS,
         # model_name=OpenAIModelName.GPT4_v4,
     )
 

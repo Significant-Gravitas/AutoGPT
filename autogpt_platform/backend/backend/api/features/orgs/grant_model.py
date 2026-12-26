@@ -6,6 +6,7 @@ from enum import Enum
 from prisma.enums import GrantCredentialMode
 from pydantic import BaseModel, Field
 
+from backend.util.models import GraphVersion
 from backend.util.text_limits import MAX_ID_LENGTH, MAX_NAME_LENGTH
 
 
@@ -15,7 +16,7 @@ class CreateGrantRequest(BaseModel):
     principal_type: str = Field(default="TEAM", max_length=MAX_NAME_LENGTH)
     principal_id: str = Field(..., min_length=1, max_length=MAX_ID_LENGTH)
     # None pins to the graph's current active version.
-    graph_version: int | None = None
+    graph_version: GraphVersion | None = None
     # VIEW or EXECUTE
     capability: str = Field(default="EXECUTE", max_length=MAX_NAME_LENGTH)
     # CONSUMER only: whoever runs a shared workflow uses their own connections

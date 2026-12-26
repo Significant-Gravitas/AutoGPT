@@ -1,0 +1,440 @@
+"""A run that is picked up again asks first if it did when it started, or if the
+setting is on now. End to end through the real app and Postgres: a workflow, and one
+that runs it, in a personal space and in a team. Only the queue is stubbed."""
+
+from collections.abc import AsyncIterator
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+import pytest_asyncio
+from prisma.enums import AgentExecutionStatus
+from pydantic import BaseModel
+from pytest_mock import MockerFixture
+
+from backend.api.request_path.conftest import Account, Accounts
+from backend.blocks.agent import AgentExecutorBlock
+from backend.blocks.time_blocks import GetCurrentTimeBlock
+from backend.data import execution as execution_db
+from backend.data import graph as graph_db
+from backend.data.db import prisma
+from backend.data.execution import GraphExecutionEntry
+from backend.data.human_review import get_or_create_human_review
+from backend.data.org_credit import OrgCreditModel
+from backend.executor import utils as execution_utils
+from backend.util.exceptions import NotFoundError
+from backend.util.json import SafeJson
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+SETTING = "human_in_the_loop_safe_mode"
+
+
+class Scene(BaseModel):
+    """A person's workflow, and one that runs it as a step."""
+
+    person: Account
+    org_id: str
+    team_id: str
+    inner: str
+    outer: str
+
+    @property
+    def headers(self) -> dict[str, str]:
+        return self.person.headers(self.org_id, self.team_id)
+
+
+class Queue(BaseModel):
+    """The runs handed to the executor."""
+
+    entries: list[GraphExecutionEntry] = []
+
+    def next(self) -> GraphExecutionEntry:
+        [entry] = self.entries
+        self.entries.clear()
+        return entry
+
+
+@pytest.fixture
+def queue(mocker: MockerFixture) -> Queue:
+    handed = Queue()
+
+    async def publish(*, message: str, **_: Any) -> None:
+        handed.entries.append(GraphExecutionEntry.model_validate_json(message))
+
+    mocker.patch.object(OrgCreditModel, "get_credits", AsyncMock(return_value=1000))
+    mocker.patch.object(
+        execution_utils,
+        "get_async_execution_queue",
+        AsyncMock(return_value=MagicMock(publish_message=publish)),
+    )
+    return handed
+
+
+@pytest_asyncio.fixture(loop_scope="session", params=["personal space", "team"])
+async def scene(
+    request: pytest.FixtureRequest,
+    accounts: Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+    no_schedules: None,
+) -> AsyncIterator[Scene]:
+    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    person = await accounts.personal()
+    org_id, team_id = person.org_id, person.team_id
+    if request.param == "team":
+        org_id, team_id = await accounts.team_org(person)
+    made = Scene(person=person, org_id=org_id, team_id=team_id, inner="", outer="")
+    clock = graph_db.Node(
+        block_id=GetCurrentTimeBlock().id, input_default={"trigger": "now"}
+    )
+    made.inner = await _workflow(made, clock)
+    inside = {
+        "user_id": person.user_id,
+        "graph_id": made.inner,
+        "graph_version": 1,
+        "inputs": {},
+        "input_schema": {},
+        "output_schema": {},
+    }
+    made.outer = await _workflow(
+        made, graph_db.Node(block_id=AgentExecutorBlock().id, input_default=inside)
+    )
+    try:
+        yield made
+    finally:
+        where = {"userId": person.user_id}
+        await prisma.pendinghumanreview.delete_many(where=where)
+        await prisma.agentgraphexecution.delete_many(where=where)
+
+
+@pytest.mark.parametrize(
+    ("started", "now", "asks"),
+    [
+        (True, True, True),
+        (True, False, True),
+        (False, False, False),
+        (False, True, True),
+    ],
+)
+async def test_a_resumed_run_keeps_asking_or_starts_to(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    queue: Queue,
+    started: bool,
+    now: bool,
+    asks: bool,
+) -> None:
+    await _switch(api, scene, scene.outer, started)
+    run = await _start(api, scene, queue)
+    assert _asks(run) is started
+
+    await _switch(api, scene, scene.outer, now)
+    assert _asks(await _answered(api, scene, queue, run)) is asks
+
+    # Kept from its start, not from the time it was picked up.
+    await _switch(api, scene, scene.outer, False)
+    assert _asks(await _answered(api, scene, queue, run)) is started
+
+
+@pytest.mark.parametrize(
+    ("started", "now", "asks"),
+    [
+        (True, True, True),
+        (True, False, True),
+        (False, False, False),
+        (False, True, True),
+    ],
+)
+async def test_a_resumed_sub_workflow_keeps_what_it_took_over(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    queue: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+    started: bool,
+    now: bool,
+    asks: bool,
+) -> None:
+    """From the workflow that runs it. Its own setting is off."""
+    await _switch(api, scene, scene.inner, False)
+    await _switch(api, scene, scene.outer, started)
+    nested = await _nested(scene, queue, monkeypatch, await _start(api, scene, queue))
+    assert _asks(nested) is started
+
+    await _switch(api, scene, scene.outer, now)
+    assert _asks(await _answered(api, scene, queue, nested)) is asks
+
+
+async def test_archiving_its_entry_changes_nothing_for_a_paused_run(
+    api: httpx.AsyncClient, scene: Scene, queue: Queue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Beside a live entry for another version, which doesn't ask."""
+    await _switch(api, scene, scene.inner, False)
+    outer = await _start(api, scene, queue)
+    nested = await _nested(scene, queue, monkeypatch, outer)
+    entry = await prisma.libraryagent.find_first_or_raise(
+        where={"agentGraphId": scene.outer}
+    )
+    owner = {"userId": entry.userId, "ownerType": entry.ownerType}
+    place = {"organizationId": scene.org_id, "teamId": scene.team_id}
+    newer = {"id": scene.outer, "version": 2, "name": "Outer", "description": ""}
+    await prisma.agentgraph.create(data={**newer, **owner, **place})
+    await prisma.libraryagent.create(
+        data={
+            "agentGraphId": scene.outer,
+            "agentGraphVersion": 2,
+            "settings": SafeJson({SETTING: False}),
+            **owner,
+            **place,
+        }
+    )
+    await prisma.libraryagent.update(where={"id": entry.id}, data={"isArchived": True})
+
+    assert _asks(await _answered(api, scene, queue, outer)) is True
+    assert _asks(await _answered(api, scene, queue, nested)) is True
+
+
+@pytest.mark.parametrize("now", [True, False])
+@pytest.mark.parametrize("elsewhere", [True, False])
+async def test_a_run_from_before_goes_by_the_setting_where_it_runs(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    queue: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+    now: bool,
+    elsewhere: bool,
+) -> None:
+    """Of the run it is nested in too, not by the person's setting for the same
+    workflow in another space. It keeps the answer."""
+    await _switch(api, scene, scene.inner, False)
+    nested = await _nested(scene, queue, monkeypatch, await _start(api, scene, queue))
+    await _forget(nested)
+    await _switch(api, scene, scene.outer, now)
+    if scene.org_id != scene.person.org_id:
+        await prisma.libraryagent.create(
+            data={
+                "userId": scene.person.user_id,
+                "agentGraphId": scene.outer,
+                "agentGraphVersion": 1,
+                "organizationId": scene.person.org_id,
+                "teamId": scene.person.team_id,
+                "settings": SafeJson({SETTING: elsewhere}),
+            }
+        )
+
+    assert _asks(await _answered(api, scene, queue, nested)) is now
+    assert await _kept(scene, nested) is now
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["kept", "from before"])
+async def test_an_admins_requeue_keeps_it_too(
+    api: httpx.AsyncClient, scene: Scene, queue: Queue, known: bool
+) -> None:
+    run = await _start(api, scene, queue)
+    if not known:
+        await _forget(run)
+    await _switch(api, scene, scene.outer, False)
+
+    await execution_utils.add_graph_execution(
+        graph_id=run.graph_id,
+        user_id=run.user_id,
+        graph_exec_id=run.graph_exec_id,
+        bypass_paywall=True,
+        admin_requeue=True,
+    )
+
+    assert _asks(queue.next()) is known
+    assert await _kept(scene, run) is known
+
+
+@pytest.mark.parametrize("lookup", ["what it started with", "the setting now"])
+async def test_a_run_whose_lookup_fails_isnt_resumed(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    queue: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+    lookup: str,
+) -> None:
+    """It never goes on without asking because of an error. It started without, so
+    that neither answer is known to be the safe one."""
+    await _switch(api, scene, scene.inner, False)
+    await _switch(api, scene, scene.outer, False)
+    nested = await _nested(scene, queue, monkeypatch, await _start(api, scene, queue))
+    broken = AsyncMock(side_effect=RuntimeError("the database is away"))
+    if lookup == "the setting now":
+        monkeypatch.setattr(graph_db, "get_graph_settings", broken)
+    else:
+        monkeypatch.setattr(execution_db, "get_started_safe_mode", broken)
+
+    await _pause_and_answer(api, scene, nested)
+
+    broken.assert_awaited()
+    assert not queue.entries
+    row = await prisma.agentgraphexecution.find_unique_or_raise(
+        where={"id": nested.graph_exec_id}
+    )
+    assert row.executionStatus == AgentExecutionStatus.REVIEW
+
+
+async def test_the_api_doesnt_show_it(
+    api: httpx.AsyncClient, scene: Scene, queue: Queue
+) -> None:
+    run = await _start(api, scene, queue)
+    assert await _kept(scene, run) is True
+
+    shown = await api.get(
+        f"/api/graphs/{run.graph_id}/executions/{run.graph_exec_id}",
+        headers=scene.headers,
+    )
+
+    assert shown.status_code == 200, shown.text
+    assert "safe_mode" not in shown.text and "SafeMode" not in shown.text
+
+
+async def test_another_persons_run_isnt_read(
+    api: httpx.AsyncClient, accounts: Accounts, scene: Scene, queue: Queue
+) -> None:
+    run = await _start(api, scene, queue)
+    other = await accounts.personal()
+
+    with pytest.raises(NotFoundError):
+        await execution_db.get_started_safe_mode(other.user_id, run.graph_exec_id)
+
+
+async def _workflow(scene: Scene, step: graph_db.Node) -> str:
+    """One the person made there, with the entry that saving it adds."""
+    graph = await graph_db.create_graph(
+        graph_db.make_graph_model(
+            graph_db.Graph(name="Brief", description="", nodes=[step]),
+            scene.person.user_id,
+        ),
+        scene.person.user_id,
+        organization_id=scene.org_id,
+        team_id=scene.team_id,
+    )
+    row = await prisma.agentgraph.find_first_or_raise(where={"id": graph.id})
+    await prisma.libraryagent.create(
+        data={
+            "userId": row.userId,
+            "ownerType": row.ownerType,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": 1,
+            "organizationId": scene.org_id,
+            "teamId": scene.team_id,
+        }
+    )
+    return graph.id
+
+
+async def _switch(
+    api: httpx.AsyncClient, scene: Scene, graph_id: str, asks: bool
+) -> None:
+    saved = await api.patch(
+        f"/api/graphs/{graph_id}/settings",
+        json={SETTING: asks},
+        headers=scene.headers,
+    )
+    assert saved.status_code == 200, saved.text
+
+
+async def _start(
+    api: httpx.AsyncClient, scene: Scene, queue: Queue
+) -> GraphExecutionEntry:
+    started = await api.post(
+        f"/api/graphs/{scene.outer}/execute/1",
+        json={"inputs": {}, "credentials_inputs": {}},
+        headers=scene.headers,
+    )
+    assert started.status_code == 200, started.text
+    return queue.next()
+
+
+async def _nested(
+    scene: Scene,
+    queue: Queue,
+    monkeypatch: pytest.MonkeyPatch,
+    outer: GraphExecutionEntry,
+) -> GraphExecutionEntry:
+    """The run that the outer one's step starts."""
+
+    async def finished(*_: Any, **__: Any) -> AsyncIterator[tuple[str, Any]]:
+        return
+        yield
+
+    monkeypatch.setattr(AgentExecutorBlock, "_run", finished)
+    step = await prisma.agentnode.find_first_or_raise(
+        where={"agentGraphId": scene.outer}
+    )
+    async for _ in AgentExecutorBlock().run(
+        AgentExecutorBlock.Input.model_validate(step.constantInput),
+        graph_exec_id=outer.graph_exec_id,
+        execution_context=outer.execution_context,
+    ):
+        pass
+    return queue.next()
+
+
+async def _answered(
+    api: httpx.AsyncClient, scene: Scene, queue: Queue, run: GraphExecutionEntry
+) -> GraphExecutionEntry:
+    """The run as it goes on after a step of it asked and was answered."""
+    await _pause_and_answer(api, scene, run)
+    resumed = queue.next()
+    assert resumed.graph_exec_id == run.graph_exec_id
+    return resumed
+
+
+async def _pause_and_answer(
+    api: httpx.AsyncClient, scene: Scene, run: GraphExecutionEntry
+) -> None:
+    """A step of the run asks, as it does when it runs, and gets its answer."""
+    step = await prisma.agentnodeexecution.create(
+        data={
+            "agentGraphExecutionId": run.graph_exec_id,
+            "agentNodeId": (
+                await prisma.agentnode.find_first_or_raise(
+                    where={"agentGraphId": run.graph_id}
+                )
+            ).id,
+            "executionStatus": AgentExecutionStatus.REVIEW,
+        }
+    )
+    await prisma.agentgraphexecution.update(
+        where={"id": run.graph_exec_id},
+        data={"executionStatus": AgentExecutionStatus.REVIEW},
+    )
+    await get_or_create_human_review(
+        user_id=run.user_id,
+        node_exec_id=step.id,
+        input_data={"brief": "This week"},
+        message="Send it?",
+        editable=False,
+        graph_exec_id=run.graph_exec_id,
+        graph_id=run.graph_id,
+        graph_version=run.graph_version,
+        organization_id=scene.org_id,
+        team_id=scene.team_id,
+    )
+    answer = await api.post(
+        "/api/review/action",
+        json={"reviews": [{"node_exec_id": step.id, "approved": True}]},
+        headers=scene.headers,
+    )
+    assert answer.status_code == 200, answer.text
+
+
+async def _forget(run: GraphExecutionEntry) -> None:
+    """As a run queued before runs kept it."""
+    await prisma.agentgraphexecution.update(
+        where={"id": run.graph_exec_id}, data={"humanInTheLoopSafeMode": None}
+    )
+
+
+async def _kept(scene: Scene, run: GraphExecutionEntry) -> bool | None:
+    return await execution_db.get_started_safe_mode(
+        scene.person.user_id, run.graph_exec_id
+    )
+
+
+def _asks(run: GraphExecutionEntry) -> bool:
+    return run.execution_context.human_in_the_loop_safe_mode

@@ -27,6 +27,7 @@ import backend.blocks._base as block_types
 from backend.data.credential_scope import scope_error
 from backend.data.model import CredentialsMetaInput
 from backend.integrations.providers import ProviderName
+from backend.util.models import GraphVersion
 from backend.util.text_limits import (
     MAX_CRON_LENGTH,
     MAX_DESCRIPTION_LENGTH,
@@ -312,7 +313,9 @@ class GraphSettings(BaseModel):
 class GraphSetActiveVersionRequest(BaseModel):
     """Request to set the active graph version."""
 
-    active_graph_version: int = Field(description="Version number to set as active")
+    active_graph_version: GraphVersion = Field(
+        description="Version number to set as active"
+    )
 
 
 # ============================================================================
@@ -471,7 +474,7 @@ class AgentRunScheduleCreateRequest(BaseModel):
             "of the graph's credential requirements"
         ),
     )
-    graph_version: Optional[int] = Field(
+    graph_version: Optional[GraphVersion] = Field(
         default=None, description="Graph version (default: active version)"
     )
     timezone: Optional[str] = Field(
@@ -587,7 +590,7 @@ class LibraryAgentUpdateRequest(BaseModel):
     """Request to update a library agent."""
 
     auto_update_version: Optional[bool] = None
-    graph_version: Optional[int] = None
+    graph_version: Optional[GraphVersion] = None
     is_favorite: Optional[bool] = None
     is_archived: Optional[bool] = None
     folder_id: Optional[str] = Field(default=None, max_length=MAX_ID_LENGTH)
@@ -774,7 +777,7 @@ class AgentPresetCreateRequest(BaseModel):
     """Request to create a preset."""
 
     graph_id: str = Field(max_length=MAX_ID_LENGTH, description="Graph ID")
-    graph_version: int = Field(description="Graph version")
+    graph_version: GraphVersion = Field(description="Graph version")
     name: str = Field(max_length=MAX_NAME_LENGTH, description="Preset name")
     description: str = Field(
         default="", max_length=MAX_DESCRIPTION_LENGTH, description="Preset description"
@@ -815,7 +818,7 @@ class AgentTriggerSetupRequest(BaseModel):
         default="", max_length=MAX_DESCRIPTION_LENGTH, description="Preset description"
     )
     graph_id: str = Field(max_length=MAX_ID_LENGTH, description="Graph ID")
-    graph_version: int = Field(description="Graph version")
+    graph_version: GraphVersion = Field(description="Graph version")
     trigger_config: dict[str, Any] = Field(description="Trigger block configuration")
     inputs: dict[str, Any] = Field(
         default_factory=dict,
@@ -1746,7 +1749,7 @@ class MarketplaceAgentSubmissionCreateRequest(BaseModel):
     graph_id: str = Field(
         max_length=MAX_ID_LENGTH, description="ID of the graph to submit"
     )
-    graph_version: int = Field(description="Version of the graph to submit")
+    graph_version: GraphVersion = Field(description="Version of the graph to submit")
     name: str = Field(
         max_length=MAX_NAME_LENGTH, description="Display name for the agent"
     )

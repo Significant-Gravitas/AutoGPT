@@ -22,6 +22,7 @@ from backend.copilot.expert_reach import (
     OWN_TEAM_ONLY_KEY,
     own_team_only,
     reaches_expert,
+    why_own_team_only,
 )
 from backend.copilot.model import ChatSession, get_chat_session, get_user_sessions
 from backend.copilot.tree import MAX_DEPTH
@@ -45,7 +46,7 @@ _FRAMING_DELIMITERS = str.maketrans("", "", "[]")
 
 # On the message that hands over a task, next to who sent it: a message sent with
 # ``message_session`` names its sender too, and can land in anyone's turn.
-DELEGATED_TASK_KEY = "delegated_task"
+DELEGATED_TASK_KEY = "delegated_task"  # Its value names the task; True on old ones.
 # What every such message starts with.
 SESSION_MESSAGE_OPENING = "<session_message from_session_id="
 
@@ -74,6 +75,21 @@ def sent_from_metadata(
     if own_team_only(session):
         metadata[OWN_TEAM_ONLY_KEY] = True
     return metadata
+
+
+def handles(sub_session_id: str | None, task_id: str | None) -> str:
+    """What to pass to ``get_sub_session_result`` to ask for a task."""
+    named = f", task_id: {task_id}" if task_id else ""
+    return f"(sub_session_id: {sub_session_id}{named})"
+
+
+def unconfirmed_send(task: str, where: str, asks: str) -> str:
+    """What to say of a send that failed when the task may have gone out."""
+    return (
+        f"{task} was sent to {where}, but whether it started could not be confirmed. "
+        f"Check it with tool:get_sub_session_result {asks} before anything else, and "
+        "don't hand it over again: it may already be running."
+    )
 
 
 def safe_caller_name(caller: str) -> str:
@@ -193,10 +209,14 @@ async def unknown_target_message(
     refused by both delegation tools, so naming one here would just buy
     another failed call.
     """
-    fallback = (
-        f"No active expert matching {reference!r} you can work with here. Pick a "
-        "teammate from your team context."
-    )
+    unknown = f"No active expert matching {reference!r} you can work with here."
+    if why := why_own_team_only(session):
+        unknown += (
+            f" This chat can only work with its own team's experts, because {why}. "
+            "If the user has such an expert elsewhere, they can ask it in a chat of "
+            "their own in the AutoGPT app."
+        )
+    fallback = f"{unknown} Pick a teammate from your team context."
     try:
         experts = await experts_db().list_experts(
             user_id, with_metrics=False, organization_id=session.organization_id
@@ -219,10 +239,7 @@ async def unknown_target_message(
     if not teammates:
         return fallback
     roster = "; ".join(f"{e.name} (expert_id: {e.id})" for e in teammates)
-    return (
-        f"No active expert matching {reference!r} you can work with here. "
-        f"Use one of these expert_ids: {roster}."
-    )
+    return f"{unknown} Use one of these expert_ids: {roster}."
 
 
 async def _which_one(user_id: str, name: str, twins: list[Expert]) -> str:
