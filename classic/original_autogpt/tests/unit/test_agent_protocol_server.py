@@ -2,6 +2,7 @@ import asyncio
 import contextlib
 import socket
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from autogpt.agents.agent import Agent
@@ -11,6 +12,7 @@ from autogpt.agents.prompt_strategies.one_shot import (
 )
 from autogpt.app.agent_protocol_server import AgentProtocolServer
 from autogpt.app.config import AppConfig
+from tests.unit.test_prompt_strategies import tool_calls
 
 from forge.agent.protocols import AfterParse
 from forge.agent_protocol.database import AgentDB
@@ -359,3 +361,53 @@ async def test_finishing_alone_ends_the_task(
 
     assert (step.is_last, step.output) == (True, "All done")
     assert step.status.value == "completed"
+
+
+PLAN = """1. Ask for a color - Command: ask_user
+2. Write it down - Command: write_file
+
+Plan: Ask for a color.
+#E1 = ask_user(question="Which color?")
+Plan: Write it down.
+#E2 = write_file(filename="color.txt", contents=#E1)"""
+
+
+@pytest.mark.parametrize("strategy", ["plan_execute", "rewoo"])
+async def test_a_plan_goes_on_in_the_next_step(
+    strategy: str, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+):
+    monkeypatch.setenv("PROMPT_STRATEGY", strategy)
+    server: AgentProtocolServer = request.getfixturevalue("server")
+    planning_prompts = 0
+
+    async def reply(self, model_prompt, model_name, completion_parser, **_):
+        nonlocal planning_prompts
+        last = model_prompt[-1].content
+        if "invoke any command yet" in last or "Now create your plan" in last:
+            planning_prompts += 1
+            message = AssistantChatMessage(content=PLAN)
+        elif "Current Step: Ask" in last:
+            message = tool_calls(command("ask_user", question="Which color?"))
+        elif "Current Step: Write" in last:
+            write = command("write_file", filename="color.txt", contents="Turquoise")
+            message = tool_calls(write)
+        else:
+            message = tool_calls(command("finish", reason="Done"))
+        return Mock(parsed_result=completion_parser(message))
+
+    monkeypatch.setattr(MultiProvider, "create_chat_completion", reply)
+
+    task_id, steps = await take_steps(server, "Turquoise", "", "")
+
+    outputs = [str(step.output) for step in steps]
+    assert outputs[0].endswith("Which color?")
+    assert outputs[1].endswith(
+        "Next Command: write_file(filename='color.txt', contents='Turquoise')"
+    )
+    assert outputs[2].endswith("Next Command: finish(reason='Done')")
+    assert steps[-1].is_last
+    workspace = server._get_task_agent_file_workspace(task_id)
+    assert workspace.read_file("color.txt") == "Turquoise"
+    assert planning_prompts == 1
+    # The next assignment for this task needs a plan of its own
+    assert not server._task_strategies

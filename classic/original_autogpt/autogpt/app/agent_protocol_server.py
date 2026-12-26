@@ -8,6 +8,7 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from autogpt.agent_factory.configurators import configure_agent_with_state, create_agent
+from autogpt.agents.agent import AnyPromptStrategy
 from autogpt.agents.agent_manager import AgentManager
 from autogpt.app.config import AppConfig
 from autogpt.app.utils import is_port_free
@@ -49,6 +50,8 @@ logger = logging.getLogger(__name__)
 
 class AgentProtocolServer:
     _task_budgets: dict[str, ModelProviderBudget]
+    _task_strategies: dict[str, AnyPromptStrategy]
+    """The strategies of unfinished tasks. They can have a plan for the next steps."""
 
     def __init__(
         self,
@@ -63,6 +66,7 @@ class AgentProtocolServer:
         self.llm_provider = llm_provider
         self.agent_manager = AgentManager(file_storage)
         self._task_budgets = defaultdict(ModelProviderBudget)
+        self._task_strategies = {}
 
     async def start(self, port: int = 8000, router: APIRouter = base_router):
         """Start the agent server."""
@@ -197,6 +201,9 @@ class AgentProtocolServer:
             file_storage=self.file_storage,
             llm_provider=self._get_task_llm_provider(task),
         )
+        agent.use_prompt_strategy(
+            self._task_strategies.setdefault(task_id, agent.prompt_strategy)
+        )
 
         if user_id := (task.additional_input or {}).get("user_id"):
             set_user({"id": user_id})
@@ -260,7 +267,7 @@ class AgentProtocolServer:
                         for tool in tools
                     ],
                 )
-                agent.event_history.register_result(tool_result)
+                await agent.register_result(last_proposal, tool_result)
             elif execute_approved:
                 step = await self.db.update_step(
                     task_id=task_id,
@@ -304,6 +311,7 @@ class AgentProtocolServer:
                 additional_output["last_actions"] = last_actions
 
         if finished:
+            self._task_strategies.pop(task_id, None)
             task_total_cost = agent.llm_provider.get_incurred_cost()
             if task_total_cost > 0:
                 additional_output["task_total_cost"] = task_total_cost

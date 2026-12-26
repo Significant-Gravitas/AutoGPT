@@ -74,8 +74,11 @@ from forge.utils.exceptions import (
     UnknownCommandError,
 )
 
-from .prompt_strategies.lats import LATSActionProposal
-from .prompt_strategies.multi_agent_debate import DebateActionProposal
+from .prompt_strategies.lats import LATSActionProposal, LATSPromptStrategy
+from .prompt_strategies.multi_agent_debate import (
+    DebateActionProposal,
+    MultiAgentDebateStrategy,
+)
 from .prompt_strategies.one_shot import (
     OneShotAgentActionProposal,
     OneShotAgentPromptStrategy,
@@ -108,6 +111,16 @@ AnyActionProposal = (
     | ToTActionProposal
     | LATSActionProposal
     | DebateActionProposal
+)
+
+AnyPromptStrategy = (
+    OneShotAgentPromptStrategy
+    | PlanExecutePromptStrategy
+    | ReWOOPromptStrategy
+    | ReflexionPromptStrategy
+    | TreeOfThoughtsPromptStrategy
+    | LATSPromptStrategy
+    | MultiAgentDebateStrategy
 )
 
 if TYPE_CHECKING:
@@ -162,12 +175,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
                 llm_provider, file_storage, app_config
             )
 
-        # Create prompt strategy and inject execution context
-        self.prompt_strategy = self._create_prompt_strategy(app_config)
-        # Multi-step strategies have set_execution_context; one_shot doesn't
-        set_ctx = getattr(self.prompt_strategy, "set_execution_context", None)
-        if set_ctx is not None:
-            set_ctx(self.execution_context)
+        self.use_prompt_strategy(self._create_prompt_strategy(app_config))
 
         self.commands: list[Command] = []
 
@@ -237,6 +245,14 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         )
 
         self.event_history = settings.history
+
+    def use_prompt_strategy(self, strategy: AnyPromptStrategy) -> None:
+        """Use this strategy, and inject the execution context into it."""
+        self.prompt_strategy = strategy
+        # Multi-step strategies have set_execution_context; one_shot doesn't
+        set_ctx = getattr(strategy, "set_execution_context", None)
+        if set_ctx is not None:
+            set_ctx(self.execution_context)
 
     def _create_root_execution_context(
         self,
@@ -420,8 +436,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
 
         result, finished = await self._execute_tools(tools, denials)
 
-        self._tell_strategy(proposal, result)
-        await self.run_pipeline(AfterExecute.after_execute, result)
+        await self.register_result(proposal, result)
 
         # If user provided feedback along with approval, append it to history
         # so the agent sees it in the next iteration
@@ -439,8 +454,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
     ) -> ActionResult:
         result = ActionInterruptedByHuman(feedback=user_feedback)
 
-        self._tell_strategy(denied_proposal, result)
-        await self.run_pipeline(AfterExecute.after_execute, result)
+        await self.register_result(denied_proposal, result)
 
         # Store feedback so it also appears as a prominent user message
         # in the next prompt (in addition to the tool result)
@@ -451,11 +465,16 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
 
         return result
 
-    def _tell_strategy(self, proposal: ActionProposal, result: ActionResult) -> None:
-        """Tell the strategy what came of an action, so that it can adjust its plan."""
+    async def register_result(
+        self, proposal: ActionProposal, result: ActionResult
+    ) -> None:
+        """Take note of what came of a proposal. `execute` does this by itself."""
+        # Strategies need to know, so that they can adjust their plan
         record_execution = getattr(self.prompt_strategy, "record_execution", None)
         if record_execution is not None:
             record_execution(proposal, result)
+
+        await self.run_pipeline(AfterExecute.after_execute, result)
 
     async def _execute_tool(self, tool_call: AssistantFunctionCall) -> Any:
         """Execute the command and return the result
@@ -575,7 +594,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
                 seen_names.update(command.names)
         return list(reversed(obscured_commands))
 
-    def _create_prompt_strategy(self, app_config: AppConfig):
+    def _create_prompt_strategy(self, app_config: AppConfig) -> AnyPromptStrategy:
         """Create the appropriate prompt strategy based on configuration.
 
         Args:
@@ -615,15 +634,11 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
             return TreeOfThoughtsPromptStrategy(tot_config, logger)
 
         elif strategy_name == "lats":
-            from .prompt_strategies.lats import LATSPromptStrategy
-
             lats_config = LATSPromptStrategy.default_configuration.model_copy(deep=True)
             lats_config.use_prefill = use_prefill
             return LATSPromptStrategy(lats_config, logger)
 
         elif strategy_name == "multi_agent_debate":
-            from .prompt_strategies.multi_agent_debate import MultiAgentDebateStrategy
-
             debate_config = MultiAgentDebateStrategy.default_configuration.model_copy(
                 deep=True
             )
