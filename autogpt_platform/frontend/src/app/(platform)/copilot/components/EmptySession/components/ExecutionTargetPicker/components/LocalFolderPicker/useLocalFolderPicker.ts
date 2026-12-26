@@ -1,13 +1,18 @@
 "use client";
 
-import { postExperimentalListLocalExecutorDirectories } from "@/app/api/__generated__/endpoints/copilot/copilot";
 import type { DirectoryEntry } from "@/app/api/__generated__/models/directoryEntry";
-import type { DirectoryListRequest } from "@/app/api/__generated__/models/directoryListRequest";
 import type { DirectoryListResponse } from "@/app/api/__generated__/models/directoryListResponse";
 import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMachine";
 import { useStableCallback } from "@/hooks/useStableCallback";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useEffect, useRef, useState } from "react";
+import {
+  browseLocalExecutorDirectory,
+  hiddenFolderRule,
+  marksHiddenFolders,
+  openHomeFolder,
+  shownFolders,
+} from "./helpers";
 
 interface Props {
   isOpen: boolean;
@@ -35,15 +40,19 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
     directoryRef: null,
     history: [],
   });
+  const [showHidden, setShowHidden] = useState(false);
+  const [marksHidden, setMarksHidden] = useState(false);
+  const [startCount, setStartCount] = useState(0);
   const requestIDRef = useRef(0);
   const machineID = machine?.machine_id ?? null;
   const connectionID = machine?.connection_id ?? null;
 
-  // A different machine, connection or open state starts the browser over:
-  // reset while rendering, so no frame shows the previous machine's folders.
+  // A different machine, connection or open state starts the browser over,
+  // and so does a retry with no folder on show: reset while rendering, so no
+  // frame shows the previous machine's folders.
   const browseKey =
     isOpen && machineID && connectionID
-      ? `${machineID}\n${connectionID}`
+      ? `${machineID}\n${connectionID}\n${startCount}`
       : null;
   const [shownBrowseKey, setShownBrowseKey] = useState<string | null>(null);
   if (browseKey !== shownBrowseKey) {
@@ -55,6 +64,8 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
     setIsLoadingMore(false);
     setPageFailed(false);
     setLastTarget({ directoryRef: null, history: [] });
+    setShowHidden(false);
+    setMarksHidden(false);
   }
 
   const invalidateDirectory = useStableCallback((message: string) => {
@@ -77,7 +88,7 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
   });
 
   useEffect(
-    function loadDirectoryRoots() {
+    function loadWhereTheChooserStarts() {
       if (!browseKey || !machineID || !connectionID) {
         requestIDRef.current += 1;
         return;
@@ -91,16 +102,20 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
         browse_id: null,
         directory_ref: null,
       })
-        .then((response) => {
+        .then(async (roots) => {
           if (requestIDRef.current !== requestID) return;
-          if (response.connection_id !== connectionID) {
+          if (roots.connection_id !== connectionID) {
             invalidateDirectory(
               "This computer reconnected. Choose the folder again.",
             );
             return;
           }
-          setDirectory(response);
-          setHistory(response.current ? [response.current] : []);
+          setMarksHidden(marksHiddenFolders(roots));
+          const home = await openHomeFolder(machineID, connectionID, roots);
+          if (requestIDRef.current !== requestID) return;
+          const start = home ?? roots;
+          setDirectory(start);
+          setHistory(start.current ? [start.current] : []);
         })
         .catch((requestError: unknown) => {
           if (requestIDRef.current !== requestID) return;
@@ -248,11 +263,21 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
       loadMore();
       return;
     }
+    if (!directory) {
+      setStartCount((count) => count + 1);
+      return;
+    }
     void loadDirectory(lastTarget);
   }
 
+  const hiddenRule = hiddenFolderRule(marksHidden, machine?.platform);
+
   return {
     directory,
+    folders: shownFolders(directory, hiddenRule, showHidden),
+    canShowHidden: hiddenRule !== "unknown",
+    showHidden,
+    setShowHidden,
     history,
     isLoading,
     isLoadingMore,
@@ -269,18 +294,4 @@ function mergeEntries(loaded: DirectoryEntry[], page: DirectoryEntry[]) {
   const entries = new Map(loaded.map((entry) => [entry.directory_ref, entry]));
   for (const entry of page) entries.set(entry.directory_ref, entry);
   return Array.from(entries.values());
-}
-
-async function browseLocalExecutorDirectory(
-  machineID: string,
-  request: DirectoryListRequest,
-) {
-  const response = await postExperimentalListLocalExecutorDirectories(
-    machineID,
-    request,
-  );
-  if (response.status !== 200) {
-    throw new Error("The computer returned an unexpected response");
-  }
-  return response.data;
 }

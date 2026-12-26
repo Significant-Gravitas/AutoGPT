@@ -175,8 +175,8 @@ describe("ExecutionTargetPicker", () => {
     );
 
     render(<ExecutionTargetPicker />);
+    // The chooser opens in the computer's first folder by itself.
     await chooseLocalPC(user);
-    await user.click(await screen.findByRole("button", { name: "Projects" }));
 
     expect(await screen.findByText("C:\\Users\\Ada\\Projects")).toBeDefined();
     expect(
@@ -284,7 +284,6 @@ describe("ExecutionTargetPicker", () => {
 
     render(<ExecutionTargetPicker />);
     await chooseLocalPC(user);
-    await user.click(await screen.findByRole("button", { name: "Home" }));
     await user.click(
       await screen.findByRole("button", { name: "Load More Folders" }),
     );
@@ -369,7 +368,6 @@ describe("ExecutionTargetPicker", () => {
 
     render(<ExecutionTargetPicker />);
     await chooseLocalPC(user);
-    await user.click(await screen.findByRole("button", { name: "Home" }));
     await user.click(
       await screen.findByRole("button", { name: "Load More Folders" }),
     );
@@ -1357,7 +1355,6 @@ describe("ExecutionTargetPicker", () => {
 
     render(<ExecutionTargetPicker />);
     await chooseLocalPC(user);
-    await user.click(await screen.findByRole("button", { name: "Home" }));
     await user.click(
       await screen.findByRole("button", { name: "Load More Folders" }),
     );
@@ -1404,6 +1401,8 @@ describe("ExecutionTargetPicker", () => {
 
     render(<ExecutionTargetPicker />);
     await chooseLocalPC(user);
+    // A home folder that does not open as itself leaves the chooser at
+    // Computer, where the person opens it.
     await user.click(await screen.findByRole("button", { name: "Home" }));
 
     await screen.findAllByText(/folders on this computer changed/i);
