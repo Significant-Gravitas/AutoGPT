@@ -1,6 +1,7 @@
 import asyncio
 import socket
 from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from unittest.mock import ANY, AsyncMock, call, patch
 
 import feedparser
@@ -8,6 +9,7 @@ import pytest
 from aiohttp import web
 
 from backend.blocks.rss import MAX_FEED_SIZE, ReadRSSFeedBlock, RSSEntry
+from backend.blocks.test.rss_feeds import item, rss_feed
 from backend.data.execution import ExecutionContext
 from backend.util.exceptions import BlockExecutionError, BlockUnknownError
 from backend.util.feed.process import FeedReaderStoppedError, FeedTooSlowError
@@ -177,6 +179,28 @@ async def test_a_feed_that_cannot_be_read_fails_with_the_reason(
 
     assert outputs == []
     assert str(error) == f"Could not read the feed: {why}"
+
+
+async def test_an_entry_read_by_the_reader_process_comes_out_whole(monkeypatch):
+    """Dates and tags cross as JSON on the way back."""
+    published = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=1)
+    more = (
+        "<description>Notes</description><author>Ana</author><category>News</category>"
+    )
+    feed = rss_feed(item("a", format_datetime(published, usegmt=True), more))
+
+    outputs, error, _ = await read_polls(monkeypatch, [(200, feed.encode())])
+
+    entry = RSSEntry(
+        title="a",
+        link="https://feed.example/a",
+        description="Notes",
+        pub_date=published,
+        author="Ana",
+        categories=["News"],
+    )
+    assert error is None
+    assert outputs == [("entry", entry), ("entries", [entry])]
 
 
 @pytest.mark.parametrize(

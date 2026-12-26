@@ -33,14 +33,14 @@ _EXIT_NOT_A_FEED = 4
 _MAX_REASON_BYTES = 500
 
 # Threads of their own, so that slow feeds don't use up those of the event loop
-_waiting = ThreadPoolExecutor(MAX_READERS, thread_name_prefix="feed-reader")
+_reader_threads = ThreadPoolExecutor(MAX_READERS, thread_name_prefix="feed-reader")
 
 
 class FeedTooSlowError(ValueError):
     """The feed took too long to read, so its read was stopped."""
 
     def __init__(self, seconds: float):
-        super().__init__(f"it took longer than {seconds:.0f} seconds to read")
+        super().__init__(f"it took longer than {int(seconds)} seconds to read")
 
 
 class FeedReaderStoppedError(RuntimeError):
@@ -56,7 +56,9 @@ async def read_feed_in_process(
     ``FeedReaderStoppedError``. A process that can't be started is an ``OSError``."""
     reader = _Reader(content, since)
     try:
-        return await asyncio.get_running_loop().run_in_executor(_waiting, reader.read)
+        return await asyncio.get_running_loop().run_in_executor(
+            _reader_threads, reader.read
+        )
     finally:
         reader.stop()
 
