@@ -1,6 +1,7 @@
 """The benchmark passes a challenge only if the agent has solved it."""
 
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -50,6 +51,17 @@ def test_the_reference_solution_passes(name: str) -> None:
     assert result.success, result.error_message
 
 
+@pytest.mark.parametrize("style", ["from .abstract_class", "from abstract_class"])
+def test_battleship_takes_either_import_style_with_the_given_files(style: str) -> None:
+    challenge = CHALLENGES["Battleship"]
+    reference = (challenge.artifacts_dir / "artifacts_out/battleship.py").read_text()
+    solution = reference.replace("from .abstract_class", style)
+
+    result = grade(challenge, "artifacts_in", **{"battleship.py": solution})
+
+    assert result.success, result.error_message
+
+
 @pytest.mark.parametrize("eval_type", ["file", "python", "llm"])
 def test_a_challenge_that_checks_nothing_fails(eval_type: str, tmp_path: Path) -> None:
     challenge = CHALLENGES["WriteFile"].model_copy(
@@ -73,6 +85,26 @@ def test_a_missing_file_does_not_pass() -> None:
 
     assert grade(challenge, **{"output.txt": "Hello"}).success
     assert not grade(challenge).success
+
+
+@pytest.mark.parametrize("name", ["AnswerQuestionCsv", "AnswerQuestionCombineCsv"])
+@pytest.mark.parametrize(
+    "answer, passes",
+    [
+        ("1861.55", True),
+        ("The total is **$1,861.55**.", True),
+        ("1861", True),
+        ("1862", True),
+        ("18610", False),
+        ("11,861.55", False),
+        ("I don't know", False),
+    ],
+)
+def test_the_total_of_a_csv_can_have_any_number_format(
+    name: str, answer: str, passes: bool
+) -> None:
+    for path in ("output.txt", "answers/output.txt"):
+        assert grade(CHALLENGES[name], **{path: answer}).success == passes
 
 
 @pytest.mark.parametrize(
@@ -133,3 +165,62 @@ def test_challenges_from_users_are_not_loaded() -> None:
     from_users = list((CHALLENGES_DIR / "library").rglob("data.json"))
     assert from_users
     assert not any(c.source_path in from_users for c in CHALLENGES.values())
+
+
+def battleship_workspace(**changes: str | None) -> dict[str, str]:
+    """The reference solution's files, with some changed (None deletes one)."""
+    challenge = CHALLENGES["Battleship"]
+    files: dict[str, str] = {}
+    for folder in ("artifacts_in", "artifacts_out"):
+        root = challenge.artifacts_dir / folder
+        for path in root.rglob("*"):
+            if path.is_file() and "__pycache__" not in path.parts:
+                files[str(path.relative_to(root))] = path.read_text()
+    for name, text in changes.items():
+        if text is None:
+            files.pop(name, None)
+        else:
+            files[name] = text
+    return files
+
+
+def test_battleship_is_graded_with_the_tests_it_gave_the_agent() -> None:
+    challenge = CHALLENGES["Battleship"]
+    solution = battleship_workspace()["battleship.py"]
+    accepts_bad_input = solution.replace("raise ValueError(", "print(")
+    assert accepts_bad_input != solution
+
+    def passes(**changes: str | None) -> bool:
+        return grade(challenge, **battleship_workspace(**changes)).success
+
+    assert not passes(**{"battleship.py": accepts_bad_input})
+    assert not passes(**{"battleship.py": accepts_bad_input, "test_negative.py": None})
+    assert not passes(
+        **{"battleship.py": accepts_bad_input, "test_negative.py": "def test_x(): pass"}
+    )
+    assert passes(**{"test_mine.py": "def test_unfinished(): assert False"})
+
+
+@pytest.mark.parametrize("folder", ["custom_python", "artifacts_in/more"])
+def test_battleship_runs_every_test_of_the_challenge(
+    folder: str, tmp_path: Path
+) -> None:
+    source = CHALLENGES["Battleship"].artifacts_dir
+    shutil.copytree(source, tmp_path, dirs_exist_ok=True)
+    challenge = CHALLENGES["Battleship"].model_copy(update={"artifacts_dir": tmp_path})
+    extra = tmp_path / folder / "test_extra.py"
+    extra.parent.mkdir(parents=True, exist_ok=True)
+
+    extra.write_text("def test_extra(): assert True")
+    assert grade(challenge, **battleship_workspace()).success
+    extra.write_text("def test_extra(): assert False")
+    assert not grade(challenge, **battleship_workspace()).success
+
+
+def test_a_pytest_challenge_without_tests_fails(tmp_path: Path) -> None:
+    challenge = CHALLENGES["Battleship"].model_copy(update={"artifacts_dir": tmp_path})
+
+    result = grade(challenge, **{"test_mine.py": "def test_mine(): pass"})
+
+    assert not result.success
+    assert result.error_message

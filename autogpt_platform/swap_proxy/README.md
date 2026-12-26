@@ -61,14 +61,20 @@ users at once.
    from the server, is turned back into its placeholder before the box sees it,
    and so is the exact base64 of an HTTP Basic pair the proxy built, which a
    server echoing the header would send back. The values scrubbed are the
-   user's current ones for that host plus any swapped into that very request. The host is the one the request and the
+   user's current ones for that host plus any swapped into that very request,
+   and the last saved one of every other connection the box was given
+   (`scrub_only`): nothing is sent with it any more. The host is the one the request and the
    connection name, proven or not: over plain http too, since removing a value
    never sends one. If the backend cannot say what the user's
-   values are, a text response with a body is refused (`refused-response` /
+   values are, or says its answer is `incomplete`, a text response with a body is refused (`refused-response` /
    `resolver-unavailable`) and a server websocket message dropped
    (`refused-message`), rather than passed on unscrubbed: a value can come back
    in a response that did not ask for it, from wherever it is stored at the
-   provider.
+   provider. The request itself has been sent by then, so a write may have gone
+   through although its answer is refused. The box is told so with a `424` that
+   carries the provider's status and asks to check before repeating it. A
+   response that is too large, declares no length (it may never end) or is
+   already partly passed on ends the connection instead, without a word.
    The scrub also runs over the body's bytes, with each value as UTF-8 and as
    UTF-16, whatever charset the body declares: a body that does not decode as
    declared is scrubbed that way instead of being let through, and one the box
@@ -109,8 +115,8 @@ for gigabytes cost the proxy no more than 20 MiB and are then turned away:
 
 | a held text body that… | request (with `swap_anywhere` only) | response |
 | --- | --- | --- |
-| decodes to more than 20 MiB | sent as it is; audited `body-not-swapped` / `decoded-too-large` | **refused**; audited `refused-response` / `decoded-too-large` |
-| is in an encoding that is not decoded (anything but `gzip`, `deflate`, `zstd`, or more than one), or is corrupt | sent as it is; audited `body-not-swapped` / `undecodable-encoding` | **refused**; audited `refused-response` / `undecodable-encoding` |
+| decodes to more than 20 MiB | sent as it is; audited `body-not-swapped` / `decoded-too-large` | **refused**, with the `424` above if its length was known; audited `refused-response` / `decoded-too-large` |
+| is in an encoding that is not decoded (anything but `gzip`, `deflate`, `zstd`, or more than one), or is corrupt | sent as it is; audited `body-not-swapped` / `undecodable-encoding` | **refused**, likewise; audited `refused-response` / `undecodable-encoding` |
 
 Brotli (`br`) is never decoded: a box can send a `br` body to any host, and
 nothing it needs sends one, so the proxy does not run a Brotli decoder on a
@@ -169,6 +175,26 @@ that gets swaps, by its own record of the box, and only with the credentials
 granted to it: another of the user's accounts, or an id typed by hand,
 resolves to nothing. A grant lasts as long as a paused box can, so a process a
 command left running keeps working.
+
+What is put in and what is removed are asked apart. The backend also keeps, per box
+and provider, the ids of every connection the box was given (ids only, for 30 days
+after the box was last used). For those that give no token now, because they were
+disconnected, given to a team, taken from the expert or can't be refreshed, it sends
+the last saved value as `scrub_only`: the proxy removes it from what comes back and
+never puts it in. One whose saved value can't be read is logged and left out while
+another login works; if none does, the answer is `incomplete`. A token that a refresh
+or a new sign-in replaced isn't stored any more, so a provider joins the proxy only if
+its old token stops working then. An hour after a new sign-in the backend asks the
+provider to revoke it (`REVOKES_ONE_TOKEN`), unless another active connection of the
+person holds the same one, or can't be read. That is an attempt, made once: the
+sign-in counts even if the provider refuses, takes too long, or the backend restarts
+within the hour. The old token may then still work, though nothing here stores it,
+until somebody revokes it at the provider (the backend logs a warning). At a refresh
+the provider has to end it: check that live before a provider joins, and before
+GitHub's sign-ins start to expire (a GitHub App, or an OAuth app switched to expiring
+tokens). Sign in, refresh, and ask with the old token: it has to answer `401`. The
+tokens of a GitHub OAuth app without expiring tokens are never refreshed; for the
+others GitHub's documentation says a refresh ends the old one.
 
 Without the proxy (`E2B_EGRESS_PROXY_ADDRESS` empty) commands get the real
 tokens as before, and the box's own environment gets nothing. Emptying the
