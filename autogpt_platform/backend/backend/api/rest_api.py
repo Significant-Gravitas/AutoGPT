@@ -106,6 +106,7 @@ import backend.integrations.webhooks.utils
 import backend.util.service
 import backend.util.settings
 from backend.api.features.library.triggers import pruning_detached_webhooks
+from backend.api.middleware.fastapi_guard_wiring import attach_guard
 from backend.api.org_rollout import install_org_rollout_boundary
 from backend.api.session_auth import require_active_auth_session
 from backend.api.utils.exceptions import add_exception_handlers
@@ -380,6 +381,9 @@ app.add_middleware(RequestScopesMiddleware)
 app.add_middleware(BoundedGZipMiddleware)
 # Keeps each request's credentials for the error reports raised handling it.
 remember_request_credentials(app)
+
+# Optional fastapi-guard security middleware (off unless AUTOGPT_GUARD_ENABLED)
+attach_guard(app)
 
 # Add 401 responses to authenticated endpoints in OpenAPI spec
 add_auth_responses_to_openapi(app)
