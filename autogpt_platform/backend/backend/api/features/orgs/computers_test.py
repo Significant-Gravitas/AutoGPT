@@ -131,10 +131,12 @@ async def test_a_personal_organization_never_restricts_its_owner(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("deleted", [False, True])
 async def test_an_organization_that_is_not_there_answers_nothing(
-    stored: MagicMock,
+    stored: MagicMock, deleted: bool
 ) -> None:
-    _holds(stored, None)
+    gone = _org({}).model_copy(update={"deletedAt": datetime.now(UTC)})
+    _holds(stored, gone if deleted else None)
 
     assert await get_org_computers(ORG_ID) is None
 

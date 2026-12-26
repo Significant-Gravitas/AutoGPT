@@ -4,7 +4,8 @@ An organization can keep its members' own computers out of it, or Otto off
 their screens (``api/features/local_executor/organization.py``). A way to a
 computer that forgets to ask stays open whatever the owner turned off, and
 nothing else would show it. So a function that uses one asks, or only functions
-that ask can call it, or it is listed below with why it needn't.
+that ask can call it, or it is listed below with why it needn't. This looks for the
+question, not for whether every path through the function comes past it.
 """
 
 import ast

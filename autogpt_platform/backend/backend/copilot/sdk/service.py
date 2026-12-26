@@ -5379,9 +5379,11 @@ async def _detach_turn_local_executor_unshielded(
 
 
 class _ScreenTools(BaseModel):
-    """The turn's tools for the screen of the computer it runs on."""
+    """The turn's tools for the screen of the computer it runs on: ``computer_use`` and
+    ``recording`` say which groups Otto gets."""
 
-    # What the computer, the account and the person's answers give the chat.
+    # What the computer, the account and the person's answers give the chat, which
+    # is what a call that waited goes by.
     has_computer_use: bool = False
     has_recording: bool = False
     # The chat's organization keeps Otto off the screen, or could not be asked:

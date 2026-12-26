@@ -14,7 +14,10 @@ from backend.api.features.local_executor.organization import organization_rule
 from backend.copilot.ai_spans import ToolSpanTimer
 from backend.copilot.context import get_execution_context, is_allowed_local_path
 from backend.copilot.model import ChatSession
-from backend.copilot.pending_messages import drain_and_format_for_injection
+from backend.copilot.pending_messages import (
+    drain_and_format_for_injection,
+    peek_pending_count,
+)
 from backend.copilot.tools import deferred_name_message, is_deferred_name_slip
 from backend.copilot.tools.capability_gates import tool_refused_message
 
@@ -77,6 +80,16 @@ async def _takes_follow_ups(session: ChatSession) -> bool:
     that, or can't be asked: the message waits for the next turn, which says so."""
     if session.metadata.execution_target.kind != "local":
         return True
+    try:
+        # Asked after every tool call, when nearly always nobody has written.
+        if not await peek_pending_count(session.session_id):
+            return False
+    except Exception:
+        logger.warning(
+            f"[SDK] Could not see whether a message waits in {session.session_id}",
+            exc_info=True,
+        )
+        return False
     return (await organization_rule(session.organization_id)).computers == "on"
 
 

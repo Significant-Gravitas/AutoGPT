@@ -404,6 +404,20 @@ describe("choosing where a new chat runs", () => {
     expect(started).toEqual(["cloud"]);
   });
 
+  test("what one organization said goes when another is opened", async () => {
+    const user = openTheNewChat();
+    await chooseTheFolder(user);
+    acme = "no computers";
+    await send(user, "Sort my invoices");
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toBe(NOT_IN_ACME),
+    );
+
+    act(() => useOrgTeamStore.setState({ activeOrgID: GLOBEX }));
+
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
   test("a computer chosen before is given up as soon as the menu says why", async () => {
     const user = openTheNewChat();
     await chooseTheFolder(user);

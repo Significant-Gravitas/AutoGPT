@@ -1,6 +1,7 @@
 "use client";
 
 import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMachine";
+import { useCopilotTenantScope } from "@/app/(platform)/copilot/CopilotTenantScopeContext";
 import { useConnectedComputers } from "@/app/(platform)/copilot/hooks/useConnectedComputers";
 import {
   MAX_CHAT_FOLDERS,
@@ -58,6 +59,14 @@ export function useExecutionTargetPicker() {
   const isLooking = isMenuOpen || isSetupOpen || (isLocal && isOpen);
   const computers = useConnectedComputers({ isLooking });
   const { machines, refusal, hasChecked } = computers;
+  const { organizationId } = useCopilotTenantScope();
+
+  useEffect(
+    function forgetWhatWasSaidInAnotherOrganization() {
+      return () => setError(null);
+    },
+    [organizationId, setError],
+  );
 
   useEffect(
     function reconcileSelectedMachine() {

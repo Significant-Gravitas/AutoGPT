@@ -52,7 +52,7 @@ function useSetting(setting: Setting, { org, onSaved }: Args) {
       },
     },
   });
-  // Missing only from a server that is still being updated, where it is on.
+  // Absent means nobody turned it off.
   const stored = org[setting] ?? true;
   const isOn = (isPending ? variables.data[setting] : stored) ?? stored;
 

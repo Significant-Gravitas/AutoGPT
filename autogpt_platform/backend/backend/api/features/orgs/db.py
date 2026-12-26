@@ -201,9 +201,9 @@ async def get_shared_memory_hold_buffer(org_id: str) -> bool:
 async def get_org_computers(org_id: str) -> OrgComputers | None:
     """What *org_id* lets its members do with their own computers in it, read
     live: everything in a personal organization. None when there is no such
-    organization."""
+    organization, or no more."""
     org = await prisma.organization.find_unique(where={"id": org_id})
-    if org is None:
+    if org is None or org.deletedAt is not None:
         return None
     if org.isPersonal:
         return OrgComputers(name=org.name)
