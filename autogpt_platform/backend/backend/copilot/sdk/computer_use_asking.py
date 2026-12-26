@@ -20,6 +20,7 @@ whichever way it was given.
 """
 
 import logging
+from datetime import timedelta
 from time import time
 from typing import Any
 
@@ -54,6 +55,9 @@ from backend.util.cache import cached
 logger = logging.getLogger(__name__)
 
 _STOPPED_KEY = "copilot:local-pc:stopped:"
+# Longer than an approval counts: a call that is taken up in its last second can still
+# have to wait for the computer.
+_STOPPED_TTL = APPROVAL_TTL + timedelta(minutes=5)
 _ASKED_ABOUT_KEY = "copilot:local-pc:asked-about:"
 # Longer than a yes can last: the gate keeps a card for 30 days, and an answer to it
 # then lasts as long as its rules do.
@@ -244,9 +248,9 @@ async def _note_the_stop(
     (:func:`end_if_stopped`)."""
     key = _stopped_key(user_id, place)
     pipeline = (await get_redis_async()).pipeline(transaction=True)
-    # Of two at once the later counts, whichever is written last.
+    # Of two at once the later in time counts, in whichever order they are written.
     pipeline.zadd(key, {_covering(session)[reach]: time()}, gt=True)
-    pipeline.expire(key, APPROVAL_TTL)
+    pipeline.expire(key, _STOPPED_TTL)
     await pipeline.execute()
 
 

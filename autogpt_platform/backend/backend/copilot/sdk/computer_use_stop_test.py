@@ -14,6 +14,7 @@ import pytest_asyncio
 
 from backend.copilot.gate import chat_rules, held
 from backend.copilot.gate.classifier import Judgement
+from backend.copilot.gate.review import APPROVAL_TTL
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk import computer_use_asking
 from backend.copilot.sdk.computer_use_harness_test import (
@@ -30,6 +31,7 @@ from backend.copilot.sdk.computer_use_harness_test import (
     held_for_a_card,
     read,
 )
+from backend.copilot.tools.local_pc_shim import _CAPACITY_WAIT_TIMEOUT_SECONDS
 
 WIDER = ["expert", "team"]
 _HANG_SECONDS = 30
@@ -755,6 +757,19 @@ async def test_the_person_is_the_one_who_said_yes(scene: Scene):
 
     theirs = await chat_rules.rule_for(chat.session_id, key, "somebody-else", None)
     assert theirs is not None and theirs.rule == "allow"
+
+
+async def test_a_stop_is_kept_until_no_call_from_before_it_can_start(scene: Scene):
+    """One can be taken up in the last second of its approval, and then the computer has
+    no room for it."""
+    chat = await allowed(scene)
+
+    await scene.stop_allowing(chat)
+
+    place = computer_use_asking.place_of(scene.computer.machine_id, chat)
+    kept = await scene.redis.ttl(computer_use_asking._stopped_key(USER, place))
+    at_the_latest = APPROVAL_TTL.total_seconds() + _CAPACITY_WAIT_TIMEOUT_SECONDS
+    assert kept > at_the_latest
 
 
 def test_what_was_asked_about_is_kept_longer_than_any_answer_to_it():
