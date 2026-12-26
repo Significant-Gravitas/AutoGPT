@@ -10,7 +10,12 @@ from backend.copilot.model import ChatMessage
 
 from ._test_data import make_session
 from .connect_integration import ConnectIntegrationTool, requested_scopes
-from .models import ErrorResponse, SetupRequirementsResponse
+from .models import (
+    ErrorResponse,
+    NoResultsResponse,
+    ResponseType,
+    SetupRequirementsResponse,
+)
 
 _TEST_USER_ID = "test-user-connect-integration"
 
@@ -35,7 +40,9 @@ class TestConnectIntegrationTool:
                     provider=" GitHub ",
                     for_shell=True,
                 )
-            assert isinstance(result, ErrorResponse)
+            # An expected limit of the shell, not a failed call.
+            assert isinstance(result, NoResultsResponse)
+            assert result.type != ResponseType.ERROR
             assert result.session_id == session.session_id
             assert "network" in result.message
             assert "Local PC" in result.message

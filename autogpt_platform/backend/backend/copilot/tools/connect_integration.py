@@ -14,6 +14,7 @@ from backend.copilot.model import ChatSession
 from backend.copilot.providers import SUPPORTED_PROVIDERS, get_provider_auth_types
 from backend.copilot.tools.models import (
     ErrorResponse,
+    NoResultsResponse,
     ResponseType,
     SetupInfo,
     SetupRequirementsResponse,
@@ -273,13 +274,19 @@ class ConnectIntegrationTool(BaseTool):
             and get_current_sandbox() is None
             and get_execution_context()[1] is not None
         ):
-            return ErrorResponse(
+            # An expected limit of this shell, not a failed call: informational,
+            # so it is not shown as an error.
+            return NoResultsResponse(
                 message=(
                     "This shell has no network access, so signing in to GitHub "
                     "won't let it reach your repository. Use a Local PC chat with "
                     "GitHub access or ask your administrator to enable a cloud sandbox."
                 ),
-                error="sandbox_unavailable",
+                suggestions=[
+                    "Use a Local PC chat with GitHub access",
+                    "Ask your administrator to enable a cloud sandbox",
+                ],
+                name="shell_without_network",
                 session_id=session_id,
             )
 
