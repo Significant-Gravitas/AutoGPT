@@ -1393,6 +1393,36 @@ async def test_a_login_the_expert_no_longer_has_is_removed_and_not_put_in(
     assert opened.times == opened_before
 
 
+async def test_a_login_whose_grant_ran_out_is_removed_and_not_put_in(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The expert still has both, and both work. The box was given one of them too
+    long ago to go on using it, and that one is still on its list."""
+    await _grant(scene, scene.github, scene.org_github)
+    record = {
+        "owner": f"expert:{scene.expert_id}",
+        "user_id": scene.member.user_id,
+        "organization_id": scene.org_id,
+        "swaps": True,
+        "sandbox_id": "sb-1",
+    }
+    for name, answer in (
+        ("credential_record", record),
+        ("granted_to_box", {scene.org_github}),
+        ("given_to_box", {scene.github, scene.org_github}),
+    ):
+        monkeypatch.setattr(swap_credentials, name, AsyncMock(return_value=answer))
+
+    found = await swap_credentials.resolve_swap_credential(
+        scene.member.user_id, "github", "api.github.com", BOX
+    )
+
+    assert found is not None
+    assert found.values.keys() == {scene.org_github}
+    assert found.scrub_only == {scene.github: "SECRET-TEAM"}
+    assert not found.incomplete
+
+
 async def test_a_teams_login_that_cant_be_refreshed_is_named_beside_its_key(
     scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:

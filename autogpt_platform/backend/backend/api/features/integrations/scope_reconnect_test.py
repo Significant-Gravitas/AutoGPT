@@ -41,6 +41,8 @@ app.include_router(router)
 client = fastapi.testclient.TestClient(app)
 
 CLIENT = ("client-id", "client-secret", "https://localhost/callback")
+# A token no log line holds by chance.
+REPLACED = "replaced-token-5d1c7e"
 
 
 @pytest.fixture(autouse=True)
@@ -230,7 +232,7 @@ async def _sign_in_again(
     provider: str = "github",
     given: str = "new",
 ) -> OAuth2Credentials:
-    manager = FakeCredsManager([_with_token("old", provider)])
+    manager = FakeCredsManager([_with_token(REPLACED, provider)])
     monkeypatch.setattr(router_module, "creds_manager", manager)
     monkeypatch.setattr(router_module, "revoke_provider_tokens", revoke)
     await _merge_or_create_credential(
@@ -242,7 +244,7 @@ async def _sign_in_again(
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("in_use")
 @pytest.mark.parametrize(
-    "provider, ended", [("github", ["old"]), ("google", []), ("linear", [])]
+    "provider, ended", [("github", [REPLACED]), ("google", []), ("linear", [])]
 )
 async def test_signing_in_again_ends_the_old_token_where_that_spares_the_new_one(
     monkeypatch: pytest.MonkeyPatch, provider: str, ended: list[str]
@@ -263,10 +265,10 @@ async def test_the_same_token_again_is_never_ended(monkeypatch: pytest.MonkeyPat
     """Ending "the old one" would end the new sign-in."""
     revoke = AsyncMock(return_value=True)
 
-    stored = await _sign_in_again(monkeypatch, revoke, given="old")
+    stored = await _sign_in_again(monkeypatch, revoke, given=REPLACED)
     await _revokes_done()
 
-    assert stored.access_token.get_secret_value() == "old"
+    assert stored.access_token.get_secret_value() == REPLACED
     revoke.assert_not_awaited()
 
 
@@ -280,7 +282,7 @@ async def test_a_token_another_connection_holds_is_not_ended(
     await _sign_in_again(monkeypatch, revoke)
     await _revokes_done()
 
-    in_use.assert_awaited_once_with("user-1", "github", "old")
+    in_use.assert_awaited_once_with("user-1", "github", REPLACED)
     revoke.assert_not_awaited()
 
 
@@ -313,7 +315,7 @@ async def test_the_replaced_token_works_on_for_a_while_and_a_restart_says_so(
     assert router_module.REVOKE_REPLACED_AFTER_SECONDS >= 600
     revoke.assert_not_awaited()
     assert "Did not revoke the github token" in caplog.text
-    assert "old" not in caplog.text
+    assert REPLACED not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -322,7 +324,7 @@ async def test_two_sign_ins_at_once_end_every_token_but_the_last(
     monkeypatch: pytest.MonkeyPatch,
 ):
     """Both have read the old login before either one saves."""
-    manager = FakeCredsManager([_with_token("old")])
+    manager = FakeCredsManager([_with_token(REPLACED)])
     both_have_read = asyncio.Barrier(2)
 
     async def read(_user: str, cred_id: str) -> OAuth2Credentials:
@@ -347,7 +349,7 @@ async def test_two_sign_ins_at_once_end_every_token_but_the_last(
     await _revokes_done()
 
     kept = manager.creds["gh-1"].access_token.get_secret_value()
-    assert sorted([*_ended(revoke), kept]) == ["first", "old", "second"]
+    assert sorted([*_ended(revoke), kept]) == sorted(["first", REPLACED, "second"])
 
 
 @pytest.mark.asyncio

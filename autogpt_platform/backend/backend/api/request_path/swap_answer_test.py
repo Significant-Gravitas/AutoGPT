@@ -8,7 +8,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Coroutine
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -30,7 +30,7 @@ from backend.data.redis_client import get_redis_async
 from backend.integrations import creds_manager
 from backend.integrations.credential_scope import credential_scope
 from backend.util import e2b_network, service_auth
-from backend.util.background import _background_tasks
+from backend.util.background import spawn_background_task
 from backend.util.settings import Settings
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -517,6 +517,14 @@ async def test_signing_in_again_ends_the_token_it_replaces(
 ) -> None:
     """Unless another active login holds the same one, or may."""
     monkeypatch.setattr(router, "REVOKE_REPLACED_AFTER_SECONDS", 0)
+    revokes: list[asyncio.Task] = []
+
+    # Kept as they start: one can be over before the callback has answered.
+    def spawn(revoke: Coroutine[Any, Any, None], *, name: str) -> asyncio.Task:
+        revokes.append(spawn_background_task(revoke, name=name))
+        return revokes[-1]
+
+    monkeypatch.setattr(router, "spawn_background_task", spawn)
     await _same_token_in(box, place)
     provider.exchange.return_value = OAuth2Credentials(
         provider="github",
@@ -540,8 +548,8 @@ async def test_signing_in_again_ends_the_token_it_replaces(
     assert done.status_code == 200, done.text
     assert done.json()["id"] == box.sign_in
 
-    revokes = f"revoke-replaced-{box.sign_in}"
-    await asyncio.gather(*(t for t in _background_tasks if t.get_name() == revokes))
+    [revoke] = revokes
+    await asyncio.wait_for(revoke, 5)
     assert provider.revoked() == (["SECRET-SIGN-IN"] if ended else [])
     answer = await _answer(service, box)
     assert answer["values"] == {box.sign_in: "SECRET-NEW", box.key: "SECRET-KEY"}
