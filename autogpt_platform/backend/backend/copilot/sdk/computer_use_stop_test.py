@@ -420,7 +420,7 @@ async def test_what_was_asked_about_long_ago_is_let_go(
     """Though the person has gone on using the computer all along."""
     start, day = time.time(), 24 * 60 * 60
     for id, days in (("old", 0), ("in between", 100), ("new", 151)):
-        monkeypatch.setattr(time, "time", lambda: start + days * day)
+        monkeypatch.setattr(computer_use_asking, "time", lambda: start + days * day)
         chat = scene.chat(id=id)
         await (await scene.turn(chat)).call(SEE)
 

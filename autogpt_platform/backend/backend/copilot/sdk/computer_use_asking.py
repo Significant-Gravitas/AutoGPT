@@ -20,7 +20,7 @@ whichever way it was given.
 """
 
 import logging
-import time
+from time import time
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
@@ -231,7 +231,7 @@ async def note_what_may_be_allowed(
         expert_id=session.expert_id,
         subject_key=subject_key,
     )
-    key, now = _asked_about_key(user_id, place), time.time()
+    key, now = _asked_about_key(user_id, place), time()
     try:
         pipeline = (await get_redis_async()).pipeline(transaction=True)
         pipeline.zadd(key, {asked.model_dump_json(): now})
