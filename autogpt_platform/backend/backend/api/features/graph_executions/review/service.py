@@ -55,7 +55,6 @@ from backend.util.clients import get_async_execution_event_bus
 from backend.util.exceptions import (
     ExpertNotFoundError,
     ExpertRunPausedError,
-    TeamExpertsOffError,
     UserBannedError,
     UserPaywalledError,
 )
@@ -413,16 +412,13 @@ async def _resume(
     run_scope: tuple[Optional[str], Optional[str]],
     organization_id: Optional[str],
     team_id: Optional[str],
-    just_answered: bool = True,
 ) -> None:
     """Re-queue a run whose reviews are all answered; its paused steps re-run
     and find their answers.
 
     `run_scope` is the organization and team the run is stored in, whose
     library entry holds its settings; `organization_id`/`team_id` are the
-    caller's, which the resume checks against the run's. A run that is refused right
-    after its answer (*just_answered*) may end (`_end_refused_run`); the regular check
-    leaves it for its next round.
+    caller's, which the resume checks against the run's.
     """
     run_organization_id, run_team_id = run_scope
     try:
@@ -454,39 +450,33 @@ async def _resume(
             team_id=team_id,
         )
         logger.info(f"Resumed execution {graph_exec_id}")
-    except (TeamExpertsOffError, UserBannedError, UserPaywalledError) as e:
+    except (ExpertRunPausedError, UserBannedError, UserPaywalledError) as e:
+        # Whatever it is may pass, and the regular check asks again.
         logger.info(f"Execution {graph_exec_id} can't be resumed now: {e}")
-    except (ExpertNotFoundError, ExpertRunPausedError) as e:
-        logger.info(f"Execution {graph_exec_id} can't be resumed now: {e}")
-        if not just_answered:
-            return
+    except ExpertNotFoundError as e:
+        logger.info(f"Execution {graph_exec_id} can't be resumed: {e}")
         try:
-            await _end_refused_run(user_id, graph_exec_id, e)
+            await _end_run_of_gone_expert(user_id, graph_exec_id)
         except Exception as error:
-            # The answer is saved, so the regular check has the run from here.
+            # The answer is saved, and the regular check tries again.
             logger.error(f"Failed to end execution {graph_exec_id}: {error}")
     except Exception as e:
         logger.error(f"Failed to resume execution {graph_exec_id}: {e}")
 
 
-async def _end_refused_run(
-    user_id: str,
-    graph_exec_id: str,
-    refusal: ExpertRunPausedError | ExpertNotFoundError,
-) -> None:
-    """End a run whose team's expert was paused or archived while the answer was being
-    saved, and say why to the person who has just given it."""
+async def _end_run_of_gone_expert(user_id: str, graph_exec_id: str) -> None:
+    """End a run whose team's expert was archived, or whose person left the team, since
+    they were asked, and say why."""
     run = await get_graph_execution(
         user_id=user_id, execution_id=graph_exec_id, include_node_executions=False
     )
     if run is None or run.expert_id is None or not await is_team_expert(run.expert_id):
         return
-    why = (
-        f"{refusal} Start the workflow again after that."
-        if isinstance(refusal, ExpertRunPausedError)
-        else "The expert it was for isn't available to you any more."
+    await _end_and_tell(
+        run,
+        "This run couldn't go on. The expert it was for isn't available to you any "
+        "more.",
     )
-    await _end_and_tell(run, f"This run couldn't go on. {why}")
 
 
 async def resume_answered_runs() -> None:
@@ -529,7 +519,6 @@ async def _pick_up(run_id: str) -> None:
             run_scope=(run.organization_id, run.team_id),
             organization_id=run.organization_id,
             team_id=run.team_id,
-            just_answered=False,
         )
 
 

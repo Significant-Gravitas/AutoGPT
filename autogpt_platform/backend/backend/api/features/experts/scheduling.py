@@ -51,7 +51,6 @@ from backend.util.exceptions import (
     ExpertRunPausedError,
     NotFoundError,
     ScheduleCreatorAccessRevoked,
-    TeamExpertsOffError,
 )
 from backend.util.settings import Settings
 from backend.util.timezone_utils import get_user_timezone_or_utc
@@ -715,11 +714,11 @@ async def refuse_while_team_experts_are_off(user_id: str, expert_id: str) -> Non
     (`team_expert_chats_enabled`).
 
     Raises:
-        TeamExpertsOffError: they are switched off for *user_id*, or whether they
+        ExpertRunPausedError: they are switched off for *user_id*, or whether they
             are can't be read.
     """
     if not await team_expert_chats_enabled(user_id):
-        raise TeamExpertsOffError(
+        raise ExpertRunPausedError(
             "The team's expert isn't available to you right now.", expert_id
         )
 
