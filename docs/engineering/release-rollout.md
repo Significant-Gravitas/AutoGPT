@@ -34,7 +34,8 @@ history. Feature flags themselves are described in
    `dev` (or `master`, or another release tag).
 3. The sheet appears in #eng-general. Copy it with Discord's **Copy Text**,
    which keeps the Markdown: right-click the message on a computer, or press
-   and hold it on a phone.
+   and hold it on a phone. One message is the rule. If a sheet ever takes more,
+   each ends with its number, such as "1 of 2": copy them all, in order.
 4. Paste it into the release-notes agent under GitHub's generated notes, with
    one line before it and one after. The last one is for the agent, so it isn't
    in the post:
@@ -110,7 +111,7 @@ a longer key such as `new-checkout-v2`, and a bare `null` names no key.
 without touching the gate. That is why flags with no pull requests are listed
 too, and why the agent is told to go by the feature's name. Finding no flag for
 a change doesn't prove it is live, so read the agent's "Flag check" before you
-publish.
+publish, and look a flag up in PostHog when its key doesn't say what it is for.
 
 ## The weekly digest
 
@@ -135,8 +136,7 @@ Posted every Thursday morning, after Wednesday's release:
   then. A flag the code reads that was deleted from PostHog is listed as such.
   "can't tell" is a flag that changed while PostHog was being read, that was
   linked to an experiment or an early-access feature during the week, that was
-  edited while its audience is one the rules can't place, or that was deleted
-  after the week ended.
+  edited and stayed unknown, or that was deleted after the week ended.
 - **Not on for everyone yet**: the flags that pull requests in the week's
   releases touch, with who has each one as the digest is posted.
 

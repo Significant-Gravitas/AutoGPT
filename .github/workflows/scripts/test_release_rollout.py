@@ -633,12 +633,14 @@ class TestSinceWhen(unittest.TestCase):
             ("filters", {"groups": [group(100, cohort(EMPLOYEES))]}, raw["filters"]),
         )
         renamed = entry("e2", 7, "2026-12-10T10:00:05Z", ("name", "old", "new"))
+        gone = entry("e3", 7, "2026-12-10T10:00:05Z", ("deleted", False, True))
 
-        changed = rr.history(definition(raw), trail(later), set(), PROD, NOW)
+        for change in (later, gone):
+            with self.subTest(change=change["id"]):
+                found = rr.history(definition(raw), trail(change), set(), PROD, NOW)
+                self.assertIs(found.now, rr.CHANGED_DURING_READ)
+                self.assertIsNone(found.at)
         untouched = rr.history(definition(raw), trail(renamed), set(), PROD, NOW)
-
-        self.assertIs(changed.now, rr.CHANGED_DURING_READ)
-        self.assertIsNone(changed.at)
         self.assertEqual(untouched.now.kind, "everyone")
 
 
@@ -2587,16 +2589,19 @@ class TestDigest(unittest.TestCase):
 
 
 class TestMessages(unittest.TestCase):
-    def assert_under_the_cap(self, posts):
-        for post in posts:
-            self.assertLessEqual(len(post.encode("utf-16-le")) // 2, rr.MESSAGE_BUDGET)
+    def bodies(self, posts):
+        """Each message without its number, which is checked here, as is the cap."""
+        for number, post in enumerate(posts, 1):
+            self.assertLessEqual(len(post.encode("utf-16-le")) // 2, 2000)
+            self.assertTrue(post.endswith(f"\n-# {number} of {len(posts)}"))
+        return [post.rsplit("\n", 1)[0] for post in posts]
 
     def test_a_text_that_fits_is_one_message(self):
         lines = ["a" * 1200, "b" * (rr.MESSAGE_BUDGET - 1201)]
 
         self.assertEqual(rr.messages(lines), ["\n".join(lines)])
         lines[1] += "b"
-        self.assertEqual(rr.messages(lines), lines)
+        self.assertEqual(self.bodies(rr.messages(lines)), lines)
 
     def test_a_longer_one_is_cut_at_line_ends(self):
         lines = [f"- flag-{n} {'é' * (n % 90)} 😀 {'x' * (n % 7)}" for n in range(200)]
@@ -2604,19 +2609,25 @@ class TestMessages(unittest.TestCase):
         posts = rr.messages(lines)
 
         self.assertGreater(len(posts), 1)
-        self.assert_under_the_cap(posts)
-        self.assertEqual("\n".join(posts), "\n".join(lines))
+        self.assertEqual("\n".join(self.bodies(posts)), "\n".join(lines))
 
-    def test_a_line_over_the_cap_is_cut_between_flags(self):
+    def test_a_list_over_the_cap_goes_on_under_its_label(self):
         keys = [f"`some-long-flag-name-{n}`" for n in range(150)]
 
         posts = rr.messages(["## v0.1.0 to dev", f"**Off:** {', '.join(keys)}"])
+        title, *lists = "\n".join(self.bodies(posts)).split("\n")
 
         self.assertGreater(len(posts), 1)
-        self.assert_under_the_cap(posts)
-        self.assertEqual(re.findall(r"`[^`\n]+`", "\n".join(posts)), keys)
+        self.assertEqual(title, "## v0.1.0 to dev")
+        for line in lists:
+            self.assertTrue(line.startswith("**Off:** `"), line[:40])
+        # No key is cut, and none is missing.
+        self.assertEqual(re.findall(r"`[^`]+`", "\n".join(lists)), keys)
         # Every character may count as two.
-        self.assert_under_the_cap(rr.messages(["😀" * 3000]))
+        self.assertEqual(
+            "".join(self.bodies(rr.messages(["😀" * 3000]))).replace("\n", ""),
+            "😀" * 3000,
+        )
 
     def test_outside_text_is_made_inert(self):
         self.assertEqual(

@@ -125,7 +125,7 @@ TRIES = 3
 RETRY_WAIT = 2.0
 RATE_LIMIT_TRIES = 3
 RATE_LIMIT_BUDGET = 60.0
-MESSAGE_BUDGET = 1900
+MESSAGE_BUDGET = 1900  # of Discord's 2,000, to leave room for the part number
 # Discord's message flags: no preview under a link, and no notification for
 # anyone: the channel only shows as unread.
 SUPPRESS_EMBEDS = 1 << 2
@@ -1338,7 +1338,10 @@ def _entries_for(flag: FlagDef, trail: Trail) -> list[Entry]:
 
 
 def _changed_after(entries: list[Entry], read_at: datetime.datetime) -> bool:
-    return any(entry.at > read_at and entry.edits_targeting for entry in entries)
+    return any(
+        entry.at > read_at and (entry.edits_targeting or entry.deleted)
+        for entry in entries
+    )
 
 
 # --- The text -----------------------------------------------------------------
@@ -1557,20 +1560,29 @@ def utf16_len(text: str) -> int:
 
 def messages(lines: list[str]) -> list[str]:
     """The lines as messages under Discord's cap, cut at line ends. A usual post
-    fits in one with room to spare."""
+    fits in one with room to spare. When it doesn't, each says which part it is."""
     posts = [""]
     for line in lines:
         parts = [line]
         if utf16_len(line) > MESSAGE_BUDGET:
-            # Half the cap in characters fits even if each one counts as two.
-            parts = textwrap.wrap(line, MESSAGE_BUDGET // 2, break_on_hyphens=False)
+            # A list goes on under its label. Half the cap in characters fits
+            # even if each one counts as two.
+            label = re.match(r"(\*\*.+?:\*\* )?", line)[0]
+            parts = textwrap.wrap(
+                line,
+                MESSAGE_BUDGET // 2,
+                subsequent_indent=label,
+                break_on_hyphens=False,
+            )
         for part in parts:
             longer = f"{posts[-1]}\n{part}".strip("\n")
             if utf16_len(longer) <= MESSAGE_BUDGET:
                 posts[-1] = longer
             else:
                 posts.append(part)
-    return posts
+    if len(posts) == 1:
+        return posts
+    return [f"{post}\n-# {n} of {len(posts)}" for n, post in enumerate(posts, 1)]
 
 
 class Webhook:
