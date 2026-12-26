@@ -5385,7 +5385,7 @@ async def _offers_local_pc_computer(
     if scope is None:
         return False
     asking = await how_it_asks(user_id, session, scope)
-    return asking.consent == "approved" and sandbox.connection_guard_matches(guard)
+    return asking.may_use and sandbox.connection_guard_matches(guard)
 
 
 async def _maybe_prepend_skills_update(
