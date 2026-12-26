@@ -4406,7 +4406,7 @@ class Scheduler(AppService):
                     _installed_workflows(user_id, expert_id, graph_id)
                 ):
                     raise ConflictError("Installed workflows changed. Please retry.")
-                if lease is not None and installations:
+                if expert_id and lease is not None and installations:
                     owned = lease
                     schema, url = _extract_schema_from_url(os.environ["DIRECT_URL"])
                     guard = active_installation(
