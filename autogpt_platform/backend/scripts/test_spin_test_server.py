@@ -18,7 +18,7 @@ from backend.executor import Scheduler
 from backend.util.process import AppProcess
 from backend.util.service_e2e_test_support import HANG_SECONDS
 from backend.util.test import SpinTestServer
-from backend.util.testing import cancel_left_running
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 
 class _HealthCheck:
@@ -353,6 +353,34 @@ async def test_no_request_counts_are_written_once_the_session_disconnects(
         # One still running may write yet, whatever it has written so far.
         assert flusher is not None and flusher.done()
         assert all(written_connected)
+    finally:
+        if flusher is not None:
+            await cancel_left_running(flusher)
+
+
+async def test_a_counter_task_that_drops_its_cancel_is_still_stopped(
+    stand_in_services, mocker
+):
+    mocker.patch.object(api_activity, "_tally", api_activity._Tally())
+    mocker.patch.object(api_activity, "_FLUSH_INTERVAL_SECONDS", 0.01)
+    mocker.patch("backend.util.test._STOP_WRITING_SECONDS", 0.05)
+    dropped = DroppedCancel()
+
+    async def write(counts: dict) -> None:
+        await dropped.call()
+        # Left alone, the task would now wait far longer than the test may.
+        mocker.patch.object(api_activity, "_FLUSH_INTERVAL_SECONDS", 3600)
+
+    mocker.patch.object(api_activity, "_write", write)
+    flusher: asyncio.Task[None] | None = None
+    try:
+        async with asyncio.timeout(HANG_SECONDS), SpinTestServer():
+            api_activity._tally.add("api_requests:internal:day", "user")
+            await dropped.in_flight.wait()
+            flusher = api_activity._tally._flusher
+
+        assert dropped.dropped
+        assert flusher is not None and flusher.done()
     finally:
         if flusher is not None:
             await cancel_left_running(flusher)

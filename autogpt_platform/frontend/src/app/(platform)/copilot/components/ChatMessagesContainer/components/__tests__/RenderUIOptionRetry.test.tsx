@@ -150,7 +150,7 @@ it("re-enables the option without a second message when the refusal was already 
     toast({ title: "A later notice" });
   });
   await screen.findByText("A later notice");
-  const notifications = screen.getByRole("region", { name: /notifications/i });
+  const notifications = screen.getByRole("region", { name: /^Notifications/ });
   const shown = within(notifications)
     .getAllByRole("listitem")
     .map((item) => item.textContent);

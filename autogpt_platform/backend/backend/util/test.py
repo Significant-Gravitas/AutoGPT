@@ -30,6 +30,9 @@ from backend.util.service_e2e_test_support import START_SECONDS, until
 log = logging.getLogger(__name__)
 
 
+_STOP_WRITING_SECONDS = 10.0
+
+
 async def _stop_writing_request_counts() -> None:
     """End the task that writes the API's request counts to Redis every few
     seconds. A write after Redis is disconnected opens a client of its own,
@@ -37,8 +40,11 @@ async def _stop_writing_request_counts() -> None:
     flusher = api_activity._tally._flusher
     if flusher is None or flusher.get_loop() is not asyncio.get_running_loop():
         return
-    flusher.cancel()
-    await asyncio.gather(flusher, return_exceptions=True)
+    # Python 3.11 can drop a cancel that comes just as a write ends, and the task
+    # goes on. The second one waits, not to cut off what the first one ends.
+    for _ in range(2):
+        flusher.cancel()
+        await asyncio.wait({flusher}, timeout=_STOP_WRITING_SECONDS)
 
 
 class SpinTestServer:

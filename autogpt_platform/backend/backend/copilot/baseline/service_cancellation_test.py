@@ -26,7 +26,7 @@ from backend.copilot.tool_display import emit_tool_display_name
 
 # Far above any turn here, so a stuck one fails rather than hangs. The first
 # turn in a process also downloads the token counter's vocabulary, which holds
-# the event loop until it's done: usually under a second, but once 11 in CI.
+# the event loop until it's done, for many seconds on a slow CI runner.
 TURN_LIMIT = 60
 
 
