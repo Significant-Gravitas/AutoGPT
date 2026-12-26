@@ -32,13 +32,16 @@ from forge.llm.providers.schema import (
     ChatMessage,
     CompletionModelFunction,
 )
-from forge.models.action import ActionProposal
+from forge.models.action import ActionProposal, ActionResult
 from forge.models.config import UserConfigurable
 from forge.models.json_schema import JSONSchema
 from forge.models.utils import ModelWithSummary
-from forge.utils.exceptions import InvalidAgentResponseError
 
-from .base import BaseMultiStepPromptStrategy, BasePromptStrategyConfiguration
+from .base import (
+    BaseMultiStepPromptStrategy,
+    BasePromptStrategyConfiguration,
+    get_called_tools,
+)
 
 
 class DebatePhase(str, Enum):
@@ -547,19 +550,14 @@ class MultiAgentDebateStrategy(BaseMultiStepPromptStrategy):
 
         assistant_reply_dict = self.read_reply(response, DebateThoughts)
 
-        if not response.tool_calls:
-            raise InvalidAgentResponseError("Assistant did not use a tool")
-
-        assistant_reply_dict["use_tool"] = response.tool_calls[0].function
+        assistant_reply_dict.update(get_called_tools(response))
 
         parsed_response = DebateActionProposal.model_validate(assistant_reply_dict)
         parsed_response.raw_message = response.model_copy()
 
         return parsed_response
 
-    def record_execution_result(
-        self, variable_name: str, result: str, error: Optional[str] = None
-    ) -> None:
+    def record_execution(self, proposal: ActionProposal, result: ActionResult) -> None:
         """Record execution result."""
         # Reset for next decision if needed
         if self.phase == DebatePhase.EXECUTION:

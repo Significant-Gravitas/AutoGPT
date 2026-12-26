@@ -31,13 +31,16 @@ from forge.llm.providers.schema import (
     ChatMessage,
     CompletionModelFunction,
 )
-from forge.models.action import ActionProposal
+from forge.models.action import ActionProposal, ActionResult
 from forge.models.config import UserConfigurable
 from forge.models.json_schema import JSONSchema
 from forge.models.utils import ModelWithSummary
-from forge.utils.exceptions import InvalidAgentResponseError
 
-from .base import BaseMultiStepPromptStrategy, BasePromptStrategyConfiguration
+from .base import (
+    BaseMultiStepPromptStrategy,
+    BasePromptStrategyConfiguration,
+    get_called_tools,
+)
 
 
 class LATSPhase(str, Enum):
@@ -463,10 +466,7 @@ class LATSPromptStrategy(BaseMultiStepPromptStrategy):
 
         assistant_reply_dict = self.read_reply(response, LATSThoughts)
 
-        if not response.tool_calls:
-            raise InvalidAgentResponseError("Assistant did not use a tool")
-
-        assistant_reply_dict["use_tool"] = response.tool_calls[0].function
+        assistant_reply_dict.update(get_called_tools(response))
 
         parsed_response = LATSActionProposal.model_validate(assistant_reply_dict)
         parsed_response.raw_message = response.model_copy()
@@ -482,9 +482,10 @@ class LATSPromptStrategy(BaseMultiStepPromptStrategy):
             return
 
         # Create child node for the action taken
+        action = ", ".join(tool.name for tool in response.get_tools())
         child = LATSNode(
-            state_description=f"After: {response.use_tool.name}",
-            action_taken=response.use_tool.name,
+            state_description=f"After: {action}",
+            action_taken=action,
             parent=self.current_node,
             depth=self.current_node.depth + 1,
         )
@@ -498,20 +499,21 @@ class LATSPromptStrategy(BaseMultiStepPromptStrategy):
         else:
             self.phase = LATSPhase.SELECTION
 
-    def record_execution_result(
-        self, variable_name: str, result: str, error: Optional[str] = None
-    ) -> None:
+    def record_execution(self, proposal: ActionProposal, result: ActionResult) -> None:
         """Record execution result for backpropagation."""
         if self.current_node is None:
             return
 
         # Simple reward based on success/failure
-        if error:
+        output = str(result)
+        results = [r for _, r in proposal.match_results(result)]
+        failures = dict.fromkeys(str(r) for r in results if r.status != "success")
+        if failures:
             reward = 0.0
-            self.current_node.reflection = f"Action failed: {error}"
+            self.current_node.reflection = "\n".join(failures)
         else:
             reward = 0.5  # Base reward for successful execution
-            if "success" in result.lower() or "completed" in result.lower():
+            if "success" in output.lower() or "completed" in output.lower():
                 reward = 1.0
 
         self.current_node.reward = reward
