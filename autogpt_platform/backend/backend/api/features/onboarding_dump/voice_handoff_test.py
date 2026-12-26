@@ -82,6 +82,9 @@ __all__ = [
 USER = "user-1"
 SAID = ["I run a bakery with five staff.", "Answering order emails, mostly."]
 LIVEKIT_SECRET = "r" * 48  # pragma: allowlist secret
+# Bounds waits that time out only when the code is broken; a loaded CI runner
+# can stall a passing run for seconds.
+_HANG_SECONDS = 30
 
 
 @pytest.fixture
@@ -327,7 +330,7 @@ async def test_a_status_read_of_an_owed_call_answers_handing_off_and_hands_it_of
     assert read.status == "handing_off"
     running = voice_handoff.settle_if_owed(await rig.read(call_id))
     assert running is not None
-    await asyncio.wait_for(running, timeout=5)
+    await asyncio.wait_for(running, timeout=_HANG_SECONDS)
     read = await voice.call_status(USER, call_id)
     assert read.status == locks.HANDED_OFF
     assert read.interview == locks.INTERVIEW_TAKEN
@@ -348,15 +351,20 @@ async def test_a_second_poll_finds_the_call_held_while_the_first_hands_it_off(
     assert first is not None
     # A second poll in this replica shares the running hand-off.
     assert voice_handoff.settle_if_owed(await rig.read(call_id)) is first
-    await asyncio.wait_for(judge.entered.wait(), timeout=5)
+    await asyncio.wait_for(judge.entered.wait(), timeout=_HANG_SECONDS)
 
-    second = await voice_handoff.hand_off_owed(call_id, trigger="status")
-    swept = await voice_handoff.sweep()
-    judge.release.set()
+    try:
+        second = await asyncio.wait_for(
+            voice_handoff.hand_off_owed(call_id, trigger="status"),
+            timeout=_HANG_SECONDS,
+        )
+        swept = await asyncio.wait_for(voice_handoff.sweep(), timeout=_HANG_SECONDS)
+    finally:
+        judge.release.set()
 
     assert second == voice_handoff.HELD
     assert swept == []
-    assert await asyncio.wait_for(first, timeout=5) == locks.HANDED_OFF
+    assert await asyncio.wait_for(first, timeout=_HANG_SECONDS) == locks.HANDED_OFF
     assert judge.judged == 1
 
 
@@ -373,7 +381,7 @@ async def test_every_arm_s_call_is_owed_its_hand_off_as_it_closes(
     assert read.status == "handing_off"
     task = voice_handoff.settle_if_owed(await rig.read(call_id))
     assert task is not None
-    await asyncio.wait_for(task, timeout=5)
+    await asyncio.wait_for(task, timeout=_HANG_SECONDS)
     record = await rig.read(call_id)
     assert record.status == locks.HANDED_OFF
     assert record.took_interview
@@ -503,7 +511,7 @@ async def test_a_failed_attempt_is_tried_again_only_once_its_backoff_passed(
     await rig.backoff_passed(call_id)
     running = voice_handoff.settle_if_owed(await rig.read(call_id))
     assert running is not None
-    assert await asyncio.wait_for(running, timeout=5) == locks.HANDED_OFF
+    assert await asyncio.wait_for(running, timeout=_HANG_SECONDS) == locks.HANDED_OFF
     assert close.await_count == 2
 
 
@@ -575,7 +583,7 @@ async def test_a_hand_off_cut_inside_the_judge_is_judged_again_on_its_retry(
     quality_gate.side_effect = judge.rule
     call_id = await rig.call()
     cut = asyncio.create_task(voice_handoff.hand_off_owed(call_id, trigger="status"))
-    await asyncio.wait_for(judge.entered.wait(), timeout=5)
+    await asyncio.wait_for(judge.entered.wait(), timeout=_HANG_SECONDS)
 
     cut.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -639,20 +647,42 @@ async def test_a_hand_off_whose_claim_was_lost_writes_nothing(
 
 
 async def test_a_long_hand_off_renews_its_claim(rig: Rig, mocker: MockerFixture):
-    mocker.patch.object(voice_handoff, "HANDOFF_CLAIM_TTL_S", 1)
-    mocker.patch.object(voice_handoff, "HANDOFF_RENEW_S", 0.2)
+    """A hand-off that runs until little of its claim is left keeps the claim:
+    the renewal gives it its full TTL again while the hand-off runs, and the
+    hand-off still answers. Inside the hand-off the claim is wound down to a
+    minute, and the hand-off goes on only once a renewal has given it back.
+    The test waits on the renewal, never on the clock: a runner that pauses
+    for seconds, as CI's does, cannot lapse the claim."""
+    mocker.patch.object(voice_handoff, "HANDOFF_RENEW_S", 0.01)
     call_id = await rig.call()
+    claim_key = locks.postcall_claim_key(call_id)
+    renewed = asyncio.Event()
+    hold = locks.hold_postcall
+
+    async def renewing(*args, **kwargs) -> bool:
+        held = await hold(*args, **kwargs)
+        if held:
+            renewed.set()
+        return held
+
+    mocker.patch.object(locks, "hold_postcall", new=renewing)
     judge = voice_handoff.close_voice_interview
 
-    async def slow(*args, **kwargs):
-        await asyncio.sleep(1.6)
+    async def long_hand_off(*args, **kwargs):
+        await rig.redis.expire(claim_key, 60)
+        while await rig.redis.ttl(claim_key) <= 60:
+            renewed.clear()
+            await renewed.wait()
         return await judge(*args, **kwargs)
 
-    mocker.patch.object(voice_handoff, "close_voice_interview", new=slow)
+    mocker.patch.object(voice_handoff, "close_voice_interview", new=long_hand_off)
 
-    assert await voice_handoff.hand_off_owed(call_id, trigger="status") == (
-        locks.HANDED_OFF
+    outcome = await asyncio.wait_for(
+        voice_handoff.hand_off_owed(call_id, trigger="status"),
+        timeout=_HANG_SECONDS,
     )
+
+    assert outcome == locks.HANDED_OFF
 
 
 async def test_a_claim_is_let_go_when_its_renewal_drops_the_cancel(
@@ -734,7 +764,7 @@ async def test_shutdown_cancels_a_hand_off_that_outlasts_its_wait(
     async with voice_handoff.sweeping():
         running = voice_handoff.settle_if_owed(await rig.read(call_id))
         assert running is not None
-        await asyncio.wait_for(judge.entered.wait(), timeout=5)
+        await asyncio.wait_for(judge.entered.wait(), timeout=_HANG_SECONDS)
 
     assert running.cancelled()
     # It gave its claim up, for the next replica's read or sweep.
@@ -796,7 +826,7 @@ async def test_a_call_ended_on_the_relay_is_handed_off_by_a_status_read(
 
     running = voice_handoff.settle_if_owed(await rig.read(call_id))
     assert running is not None
-    await asyncio.wait_for(running, timeout=5)
+    await asyncio.wait_for(running, timeout=_HANG_SECONDS)
 
     read = await voice.call_status(USER, call_id)
     assert read.status == locks.HANDED_OFF
@@ -1304,7 +1334,7 @@ async def _started(prefix: str) -> None:
                 and task is not asyncio.current_task()
             )
         ),
-        timeout=5,
+        timeout=_HANG_SECONDS,
     )
 
 
@@ -1704,12 +1734,12 @@ async def test_a_hand_off_and_a_message_at_once_leave_exactly_one_take(
     hand_off = asyncio.create_task(
         voice_handoff.hand_off_owed(call_id, trigger="status")
     )
-    await asyncio.wait_for(judge.entered.wait(), timeout=5)
+    await asyncio.wait_for(judge.entered.wait(), timeout=_HANG_SECONDS)
 
     if first == "typing":
         await interview.typed_message_accepted(USER)
         judge.release.set()
-        await asyncio.wait_for(hand_off, timeout=5)
+        await asyncio.wait_for(hand_off, timeout=_HANG_SECONDS)
     else:
         claim = locks.claim_interview
         taken = asyncio.Event()
@@ -1726,7 +1756,7 @@ async def test_a_hand_off_and_a_message_at_once_leave_exactly_one_take(
         judge.release.set()
         await asyncio.wait_for(
             asyncio.gather(hand_off, interview.typed_message_accepted(USER)),
-            timeout=5,
+            timeout=_HANG_SECONDS,
         )
     await _typed_take_handed_off()
 
@@ -1791,11 +1821,11 @@ async def test_typing_inside_an_earlier_calls_judge_past_a_no_words_call_wins(
     hand_off = asyncio.create_task(
         voice_handoff.hand_off_owed(earlier, trigger="settle")
     )
-    await asyncio.wait_for(judge.entered.wait(), timeout=5)
+    await asyncio.wait_for(judge.entered.wait(), timeout=_HANG_SECONDS)
 
     await interview.typed_message_accepted(USER)
     judge.release.set()
-    await asyncio.wait_for(hand_off, timeout=5)
+    await asyncio.wait_for(hand_off, timeout=_HANG_SECONDS)
     await _typed_take_handed_off()
 
     record = await rig.read(earlier)
@@ -1844,7 +1874,7 @@ async def _cut_inside_the_judge(call_id: str, judge: Judge) -> None:
     """A hand-off of *call_id* stopped inside the quality gate: the call's
     take holds the row, claimed and never judged, and no answer is recorded."""
     cut = asyncio.create_task(voice_handoff.hand_off_owed(call_id, trigger="status"))
-    await asyncio.wait_for(judge.entered.wait(), timeout=5)
+    await asyncio.wait_for(judge.entered.wait(), timeout=_HANG_SECONDS)
     cut.cancel()
     with pytest.raises(asyncio.CancelledError):
         await cut
@@ -2067,7 +2097,7 @@ async def test_try_again_after_a_cut_retry_judges_the_take_it_left_on_the_row(
     assert answered is not None
     assert answered.error_code == quality.QUALITY_CHECK_UNAVAILABLE
     cut = asyncio.create_task(_finish(call_id))
-    await asyncio.wait_for(cut_here.wait(), timeout=5)
+    await asyncio.wait_for(cut_here.wait(), timeout=_HANG_SECONDS)
     cut.cancel()
     with pytest.raises(asyncio.CancelledError):
         await cut
@@ -2110,7 +2140,7 @@ async def test_a_no_words_answer_settles_the_take_past_other_no_words_calls(
 
     assert answer is not None and answer.error_code == quality.NO_USABLE_SPEECH
     assert len(settled) == 1 and settled[0] is not None
-    assert await asyncio.wait_for(settled[0], timeout=5) == locks.HANDED_OFF
+    assert await asyncio.wait_for(settled[0], timeout=_HANG_SECONDS) == locks.HANDED_OFF
     assert rig.interviews.taken == earlier
 
 
@@ -2132,7 +2162,7 @@ async def test_a_status_read_of_a_no_words_call_settles_the_take_before_it(
 
     assert read.status == locks.FAILED
     assert len(settled) == 1 and settled[0] is not None
-    assert await asyncio.wait_for(settled[0], timeout=5) == locks.HANDED_OFF
+    assert await asyncio.wait_for(settled[0], timeout=_HANG_SECONDS) == locks.HANDED_OFF
     assert rig.interviews.taken == earlier
 
 
@@ -2224,7 +2254,7 @@ async def test_a_later_calls_take_displaces_an_earlier_calls_take_in_the_pipelin
         extraction["extract_business_understanding"].side_effect = understanding_held
 
     first = asyncio.create_task(voice_handoff.hand_off_owed(earlier, trigger="status"))
-    await asyncio.wait_for(held.wait(), timeout=5)
+    await asyncio.wait_for(held.wait(), timeout=_HANG_SECONDS)
     if held_as == "extracting":
         await _until(
             lambda: dumps.row is not None and dumps.row.greeting is not None,
@@ -2239,7 +2269,7 @@ async def test_a_later_calls_take_displaces_an_earlier_calls_take_in_the_pipelin
     later = await rig.call(SAID[1], end_reason=end_reason)
     record = await rig.hand_off(later)
     release.set()
-    await asyncio.wait_for(first, timeout=5)
+    await asyncio.wait_for(first, timeout=_HANG_SECONDS)
 
     # The later call's take: on the row, its pipeline run.
     assert record.status == locks.HANDED_OFF
@@ -2480,7 +2510,9 @@ async def test_a_hand_off_waits_while_a_later_call_could_still_become_a_take(
     assert (await voice.call_status(USER, earlier)).status == "handing_off"
     running = voice_handoff.settle_if_owed(await rig.read(earlier))
     assert running is not None
-    assert await asyncio.wait_for(running, timeout=5) == voice_handoff.WAITING
+    assert (
+        await asyncio.wait_for(running, timeout=_HANG_SECONDS) == voice_handoff.WAITING
+    )
 
 
 @pytest.mark.parametrize("settled", ["empty-transcript", *NO_WORDS_ANSWERS])
@@ -2565,7 +2597,7 @@ async def test_a_no_words_answer_settles_the_call_before_it_at_once(
     assert (await rig.hand_off(later)).hand_off is not None
 
     assert len(settled) == 1 and settled[0] is not None
-    assert await asyncio.wait_for(settled[0], timeout=5) == locks.HANDED_OFF
+    assert await asyncio.wait_for(settled[0], timeout=_HANG_SECONDS) == locks.HANDED_OFF
     assert dumps.row is not None and dumps.row.recordingId == f"interview-{earlier}"
     assert rig.interviews.taken == earlier
 
