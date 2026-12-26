@@ -72,6 +72,7 @@ export function toDisplayName(provider: string): string {
     smtp: "SMTP",
     revid: "Rev.ID",
     sam_gov: "SAM.gov",
+    shipstation: "ShipStation",
   };
 
   if (specialCases[provider]) {
