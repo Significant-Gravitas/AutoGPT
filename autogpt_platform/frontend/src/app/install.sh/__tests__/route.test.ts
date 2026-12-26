@@ -14,8 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HTTPS_NEEDED } from "@/app/(platform)/copilot/components/EmptySession/components/ExecutionTargetPicker/components/LocalExecutorSetup/helpers";
 import {
-  HTTPS_NEEDED,
   INSTALLER_ENDS_WITH,
   THEN_CONNECT,
   installScriptFor,
@@ -309,17 +309,6 @@ describe("/install.sh, the one command at a deployment's root", () => {
     expect(script).not.toContain("curl");
     expect(script).not.toContain("platform_url");
     await served(script, "plain-http.sh");
-    // The sentence is the setup card's own.
-    const card = join(
-      process.cwd(),
-      "src/app/(platform)/copilot/components/EmptySession/components/ExecutionTargetPicker/components/LocalExecutorSetup",
-    );
-    const said = readdirSync(card, { recursive: true, encoding: "utf8" })
-      .filter((file) => file.endsWith(".tsx"))
-      .map((file) => readFileSync(join(card, file), "utf8"))
-      .join("\n")
-      .replace(/\s+/g, " ");
-    expect(said).toContain(HTTPS_NEEDED);
   });
 
   it("holds the installer to the last line the installer really has", () => {

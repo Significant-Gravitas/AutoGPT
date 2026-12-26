@@ -129,8 +129,9 @@ after the other:
   (`scripts/attach_release_downloads.py`). It changes nothing else of the
   release: not its title, its notes, or whether it is the latest.
 - `install from the release (<runner>)` — on Linux, macOS and Windows,
-  runs the setup card's command with the release named
-  (`AUTOGPT_SHIM_INSTALL_RELEASE`). The scripts download the build from
+  runs the install script (`install.sh`, or `install.ps1` on Windows)
+  with the release named (`AUTOGPT_SHIM_INSTALL_RELEASE`). The scripts
+  download the build from
   GitHub, check it and install it; then `autogpt-shim --version` and
   `autogpt-shim doctor` are run from the install, and it is removed. This
   is where the download from GitHub is proved: a pull request has no
@@ -147,9 +148,46 @@ pull request already ran.
 
 ### How the downloads reach people
 
-The platform's Local PC setup card gives one command, which runs
-`install.sh` or `install.ps1` from
-`autogpt_platform/frontend/public/local-pc/`. Each script:
+The platform's Local PC setup card has a tab for each kind of computer.
+
+Its Windows tab is a link to the newest release's
+`AutoGPTLocalPC-win-x64-Setup.exe` ([The Windows app](#the-windows-app)).
+The card asks its own deployment whether that release has the file
+(`GET /api/local-pc/windows-app`), and the deployment asks GitHub with two
+`HEAD` requests, following no redirect, so the file itself is never
+fetched: `releases/latest/download/AutoGPTLocalPC-win-x64-Setup.exe`
+answers with the newest release's own address for the file, and that
+address answers 404 while the file is not there. A deployment keeps a yes
+or a no for a minute, and asks GitHub once for every card that asks
+meanwhile: GitHub limits how often one address may ask. Until the
+deployment has answered, the tab offers nothing to press. The answer is
+one of:
+
+- **available**, with the release's own address, which the card links to;
+- **not yet**, in the minutes before a release's downloads arrive: the
+  card says so in the button's place and looks again each minute;
+- **unknown**, where GitHub could not be asked: the card links to the
+  `releases/latest/download/` address, which GitHub sends on to the file.
+  Nothing keeps this answer, so the next card to ask gets a look of its
+  own.
+
+Only an address of the shape
+`<releases>/download/<tag>/AutoGPTLocalPC-win-x64-Setup.exe` is followed
+or handed to a browser. A fork that makes its own releases changes one
+line (`LOCAL_PC_RELEASES` in
+`autogpt_platform/frontend/src/app/api/local-pc/windows-app/helpers.ts`).
+
+Its Linux tab gives one command,
+`curl -fsSL <the deployment's address>/install.sh | sh`, and its macOS tab
+says the Mac app is coming and gives the same command behind "Install from
+a terminal". The deployment answers that address with a short script of
+its own, which fetches `install.sh` from
+`autogpt_platform/frontend/public/local-pc/` and hands it the deployment's
+two addresses
+([A script that is newer than the build it installs](#a-script-that-is-newer-than-the-build-it-installs)).
+`install.ps1` beside it does the same install for PowerShell: the card
+does not show it, and the [README](../README.md#install-alpha) does. Each
+of the two:
 
 1. downloads `autogpt-shim-SHA256SUMS` from the newest release
    (`releases/latest/download/`), or from the release
@@ -162,14 +200,15 @@ The platform's Local PC setup card gives one command, which runs
 The scripts carry no version and no checksum of their own, so nothing in
 the platform has to change for a release to reach people. A fork that
 makes its own releases changes one line in each script (`SHIM_RELEASES`,
-`$ShimReleases`).
+`$ShimReleases`), as it does for the Windows tab's link.
 
 ### In the minutes before the downloads arrive
 
 From the moment a platform release is published until its run has
 attached `autogpt-shim-SHA256SUMS`, GitHub's `latest` names a release
 that has no downloads yet. A person who runs the setup card's command
-then is told so, and nothing is installed or changed:
+then is told so, and nothing is installed or changed. The card's Windows
+tab goes by the same list, and says that there is no Windows app yet:
 
 ```text
 AutoGPT install failed: the newest AutoGPT release has no download for this installer yet, so nothing was installed. A release's downloads arrive a few minutes after it is published: run the command again shortly. If it goes on saying this, that release was made before releases came with one: install with pipx instead (https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#with-pipx).
@@ -287,11 +326,11 @@ platform's own deploy is another workflow and is not held up.
   stay the ones the release has
   ([A second run for a release](#a-second-run-for-a-release)).
 - **`install from the release` fails:** the downloads are on the release
-  by then, and the setup card's command installs them. Read the job's
-  log. If the build is at fault, take the list off the release, which
-  puts the release back to "no downloads yet" for the setup card's
-  command, and attach again from a fixed branch (the default branch,
-  once a signing variable is set):
+  by then, and the setup card offers them. Read the job's log. If the
+  build is at fault, take the list off the release, which puts the
+  release back to "no downloads yet" for the setup card, its command and
+  its Windows tab alike (within a minute), and attach again from a fixed
+  branch (the default branch, once a signing variable is set):
 
   ```bash
   gh release delete-asset autogpt-platform-beta-v<version> autogpt-shim-SHA256SUMS --repo Significant-Gravitas/AutoGPT
