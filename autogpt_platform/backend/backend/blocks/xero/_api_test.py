@@ -1,7 +1,7 @@
 """Xero client, filters, invoice body and block logic against a mocked HTTP layer."""
 
 import asyncio
-from datetime import date
+from datetime import date, datetime, timezone
 from unittest.mock import AsyncMock, Mock, patch
 
 import aiohttp
@@ -16,6 +16,7 @@ from backend.blocks.xero._api import (
     XeroError,
     XeroInvoice,
     XeroItem,
+    XeroOrganisation,
     XeroPayment,
     XeroTaxRate,
 )
@@ -224,6 +225,94 @@ async def test_the_base_currency_is_read_from_the_organisation():
 
     assert await client.base_currency() == "GBP"
     assert http.request.await_args.args == ("GET", f"{API_URL}/Organisation")
+
+
+@pytest.mark.parametrize(
+    "zone, today",
+    [
+        # 03:00 UTC on 28 November.
+        ("EASTERNSTANDARDTIME", date(2026, 11, 27)),
+        ("NEWZEALANDSTANDARDTIME", date(2026, 11, 28)),
+        ("Eastern Standard Time", date(2026, 11, 27)),
+        ("UTC08", date(2026, 11, 27)),
+        ("SOMEWHERENEW", date(2026, 11, 28)),
+        ("", date(2026, 11, 28)),
+    ],
+)
+def test_the_date_is_the_one_where_the_organisation_is(zone: str, today: date):
+    organisation = XeroOrganisation.model_validate({"Timezone": zone})
+
+    moment = datetime(2026, 11, 28, 3, tzinfo=timezone.utc)
+    assert organisation.date_at(moment) == today
+
+
+@pytest.mark.parametrize(
+    "zone, today",
+    [
+        # 23:30 UTC on 28 November.
+        ("WEUROPESTANDARDTIME", date(2026, 11, 29)),
+        ("WAUSTRALIASTANDARDTIME", date(2026, 11, 29)),
+        ("CENAUSTRALIASTANDARDTIME", date(2026, 11, 29)),
+        ("CENTRALSTANDARDTIMEMEXICO", date(2026, 11, 28)),
+    ],
+)
+def test_a_zone_whose_windows_name_has_punctuation_is_known(zone: str, today: date):
+    organisation = XeroOrganisation.model_validate({"Timezone": zone})
+
+    moment = datetime(2026, 11, 28, 23, 30, tzinfo=timezone.utc)
+    assert organisation.date_at(moment) == today
+
+
+@pytest.mark.parametrize("block", [XeroFindInvoicesBlock, XeroFindBillsBlock])
+async def test_overdue_means_past_due_where_the_organisation_is(block):
+    """At 9 in the evening in New York it is already tomorrow in UTC, and what
+    is due today is not late yet."""
+    evening = datetime(2026, 11, 28, 2, tzinfo=timezone.utc)
+    http = Mock()
+    http.request = AsyncMock(
+        side_effect=[
+            _response(200, {"Organisations": [{"Timezone": "EASTERNSTANDARDTIME"}]}),
+            _response(200, {"Invoices": []}),
+        ]
+    )
+    with (
+        patch.object(XeroClient, "raw_requests", return_value=http),
+        patch(
+            "backend.blocks.xero._api.datetime",
+            Mock(wraps=datetime, now=lambda tz: evening),
+        ),
+    ):
+        await _outputs(block, status="overdue")
+
+    assert "DueDate<DateTime(2026, 11, 27)" in (
+        http.request.await_args.kwargs["params"]["where"]
+    )
+
+
+@pytest.mark.parametrize("status", ["any", "unpaid", "paid", "draft"])
+async def test_other_statuses_do_not_ask_for_the_organisations_date(status: str):
+    http = Mock()
+    http.request = AsyncMock(return_value=_response(200, {"Invoices": []}))
+    with patch.object(XeroClient, "raw_requests", return_value=http):
+        await _outputs(XeroFindInvoicesBlock, status=status)
+
+    assert http.request.await_count == 1
+
+
+@pytest.mark.parametrize(
+    "block, number",
+    [
+        (XeroFindInvoicesBlock, {"invoice_number": "INV-0042"}),
+        (XeroFindBillsBlock, {"bill_number": "B-7"}),
+    ],
+)
+async def test_a_number_is_looked_up_without_the_organisations_date(block, number):
+    http = Mock()
+    http.request = AsyncMock(return_value=_response(200, {"Invoices": []}))
+    with patch.object(XeroClient, "raw_requests", return_value=http):
+        await _outputs(block, status="overdue", **number)
+
+    assert http.request.await_count == 1
 
 
 async def test_a_read_that_finds_nothing_says_so():
@@ -534,6 +623,25 @@ async def test_a_read_whose_reply_is_lost_is_not_sent_again():
         await client.list(XeroInvoice, "Invoices")
 
     assert http.request.await_count == 1
+
+
+async def test_a_lost_reply_to_an_email_is_sent_again_with_the_same_key(
+    no_wait: AsyncMock,
+):
+    """The key is what keeps the customer from getting the invoice twice."""
+    client, http = _client(TimeoutError(), _response(204))
+
+    await client.email_invoice(INVOICE_ID)
+
+    first, second = http.request.await_args_list
+    key = first.kwargs["headers"]["Idempotency-Key"]
+    assert second.args == first.args
+    assert second.kwargs["headers"]["Idempotency-Key"] == key
+
+
+def test_overdue_without_a_date_is_refused():
+    with pytest.raises(ValueError, match="today's date"):
+        billable_params("ACCREC", "overdue", "", "", None, None, 10, None)
 
 
 async def test_emailing_posts_an_empty_body_and_takes_no_content():
@@ -885,12 +993,12 @@ async def test_payments_at_a_rate_of_one_need_no_base_currency_lookup():
     base.assert_not_awaited()
 
 
-async def _outputs(block) -> dict:
+async def _outputs(block, **inputs) -> dict:
     return dict(
         [
             item
             async for item in block().run(
-                block.Input(credentials=TEST_CREDENTIALS_INPUT),
+                block.Input(credentials=TEST_CREDENTIALS_INPUT, **inputs),
                 credentials=TEST_CREDENTIALS,
             )
         ]
@@ -912,7 +1020,29 @@ async def test_items_are_matched_by_name_or_code_whatever_the_case():
             async for o in XeroFindItemsBlock().run(data, credentials=TEST_CREDENTIALS)
         ]
 
-    assert outputs == [("items", [items[0]])]
+    assert outputs == [("items", [items[0]]), ("has_more", True)]
+
+
+@pytest.mark.parametrize("limit, has_more", [(1, True), (2, False), (3, False)])
+async def test_a_list_of_items_says_when_the_limit_cut_it(limit: int, has_more: bool):
+    items = [XeroItem(id=str(n), code=str(n), name="Paint") for n in range(2)]
+    with patch.object(XeroFindItemsBlock, "list_items", AsyncMock(return_value=items)):
+        outputs = await _outputs(XeroFindItemsBlock, limit=limit)
+
+    assert outputs == {"items": items[:limit], "has_more": has_more}
+
+
+@pytest.mark.parametrize("limit, has_more", [(1, True), (2, False)])
+async def test_a_full_list_of_contacts_says_there_may_be_more(
+    limit: int, has_more: bool
+):
+    contact = XeroContact(id=CONTACT_ID, name="City Agency")
+    with patch.object(
+        XeroFindContactsBlock, "find_contacts", AsyncMock(return_value=[contact])
+    ):
+        outputs = await _outputs(XeroFindContactsBlock, limit=limit)
+
+    assert outputs == {"contacts": [contact], "has_more": has_more}
 
 
 async def test_accounts_are_matched_by_name_or_code():

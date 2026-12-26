@@ -13,7 +13,7 @@ Blocks for finding and adding a Jobber account's clients and their service addre
 ## Jobber Create Client
 
 ### What it is
-Add a client to Jobber, with their service address as a property. It first looks for an active client with the same email or phone, and returns that one instead of adding a duplicate, adding the address to them if they lack it.
+Add a client to Jobber, with their service address as a property. It first looks for an active client with the same email or phone, and returns that one instead of adding a duplicate. It adds the address to them if they lack it, and leaves their name and contact details as they are. The match is on the email or phone given, which nobody has confirmed is theirs.
 
 ### How it works
 <!-- MANUAL: how_it_works -->

@@ -68,7 +68,7 @@ Asks Xero for sales invoices filtered by status, customer and due date, soonest 
 
 | Input | Description | Type | Required |
 |-------|-------------|------|----------|
-| status | unpaid: approved and still owed; overdue: owed and past its due date (UTC); paid: paid in full; draft: not approved yet (draft or awaiting approval), so not in the books; any: every status, voided and deleted included | "any" \| "unpaid" \| "overdue" \| "paid" \| "draft" | No |
+| status | unpaid: approved and still owed; overdue: owed and past its due date where the organisation is; paid: paid in full; draft: not approved yet (draft or awaiting approval), so not in the books; any: every status, voided and deleted included | "any" \| "unpaid" \| "overdue" \| "paid" \| "draft" | No |
 | contact_id | Only this customer's invoices (from Find Xero Contacts) | str | No |
 | invoice_number | Only the invoice with this number, e.g. 'INV-0042', whatever its status | str | No |
 | due_from | Only invoices due on or after this date | str (date) | No |

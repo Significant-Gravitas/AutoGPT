@@ -24,7 +24,7 @@ Asks Xero for bills filtered by status, supplier and due date, soonest due first
 
 | Input | Description | Type | Required |
 |-------|-------------|------|----------|
-| status | unpaid: approved and still owed; overdue: owed and past its due date (UTC); paid: paid in full; draft: not approved yet (draft or awaiting approval), so not in the books; any: every status, voided and deleted included | "any" \| "unpaid" \| "overdue" \| "paid" \| "draft" | No |
+| status | unpaid: approved and still owed; overdue: owed and past its due date where the organisation is; paid: paid in full; draft: not approved yet (draft or awaiting approval), so not in the books; any: every status, voided and deleted included | "any" \| "unpaid" \| "overdue" \| "paid" \| "draft" | No |
 | contact_id | Only this supplier's bills (from Find Xero Contacts) | str | No |
 | bill_number | Only the bill with this number, as the supplier wrote it, whatever its status | str | No |
 | due_from | Only bills due on or after this date | str (date) | No |

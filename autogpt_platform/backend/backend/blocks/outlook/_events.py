@@ -3,6 +3,7 @@
 Event fields: https://learn.microsoft.com/graph/api/resources/event
 """
 
+import asyncio
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -120,7 +121,7 @@ class OutlookEvent(BaseModel):
     )
 
 
-def to_event(event: GraphEvent, zone: ZoneInfo) -> OutlookEvent:
+async def to_event(event: GraphEvent, zone: ZoneInfo) -> OutlookEvent:
     start, end = event.starts(zone), event.ends(zone)
     return OutlookEvent(
         id=event.id,
@@ -129,7 +130,7 @@ def to_event(event: GraphEvent, zone: ZoneInfo) -> OutlookEvent:
         end_time=_time_text(end, event.is_all_day),
         is_all_day=event.is_all_day,
         location=event.location.display_name,
-        description=readable_text(event.body),
+        description=await asyncio.to_thread(readable_text, event.body),
         organizer=event.organizer.address,
         attendees=[a.address for a in event.attendees if a.address],
         has_video_call=bool(event.is_online_meeting or event.online_meeting.join_url),

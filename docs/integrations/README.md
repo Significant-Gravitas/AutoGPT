@@ -848,7 +848,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Jobber Create Client](block-integrations/jobber/clients.md#jobber-create-client) | Add a client to Jobber, with their service address as a property |
 | [Jobber Create Property](block-integrations/jobber/clients.md#jobber-create-property) | Add a service address (property) to an existing Jobber client |
 | [Jobber Create Request](block-integrations/jobber/work.md#jobber-create-request) | Open a service request in Jobber for the team to review |
-| [Jobber List Client Invoices](block-integrations/jobber/work.md#jobber-list-client-invoices) | List a Jobber client's invoices, most recently issued first, with status, due date and what is still owed on each: to answer billing questions or plan a reminder |
+| [Jobber List Client Invoices](block-integrations/jobber/work.md#jobber-list-client-invoices) | List a Jobber client's invoices, most recently created first, with status, due date and what is still owed on each: to answer billing questions or plan a reminder |
 | [Jobber List Client Jobs](block-integrations/jobber/work.md#jobber-list-client-jobs) | List a Jobber client's jobs, newest first, with status, schedule and total: to answer 'when are you coming?' |
 | [Jobber List Client Properties](block-integrations/jobber/clients.md#jobber-list-client-properties) | List a Jobber client's service addresses (properties), to pick the one a request or job is for |
 | [Jobber Search Clients](block-integrations/jobber/clients.md#jobber-search-clients) | Find Jobber clients by name, email, phone or address, to see whether a caller is already a client before adding them |
