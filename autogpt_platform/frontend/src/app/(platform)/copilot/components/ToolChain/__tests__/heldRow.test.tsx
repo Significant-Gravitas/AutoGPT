@@ -7,7 +7,7 @@ import {
   getHeldOutcomes,
   type HeldOutcome,
 } from "../../ChatMessagesContainer/heldCallRows";
-import { realCards } from "../../ApprovalQueue/__tests__/fixtures";
+import { realCard, realCards } from "../../ApprovalQueue/__tests__/fixtures";
 import { HeldOutcomesContext } from "../../ChatMessagesContainer/HeldOutcomesContext";
 import { ChainRowView } from "../ChainRowView";
 import { applyHeldOutcome } from "../heldRow";
@@ -65,6 +65,52 @@ test("a held call's row flips from waiting to approved when its late result land
     screen.getAllByText('Created folder "Q3 reports"').length,
   ).toBeGreaterThan(0);
   expect(screen.queryByText("Waiting for you")).toBeNull();
+});
+
+test("a call to the person's own computer reads as its card is headed", async () => {
+  const headline = realCard("Computer Use").payload as {
+    headline: { ask: string; object: string };
+  };
+  const { ask, object } = headline.headline;
+  // What a tool of the SDK's own server answers when it is held (gate/mcp_seam.py).
+  const call = {
+    type: "tool-local_pc_computer",
+    state: "output-available",
+    toolCallId: "call-pc",
+    input: {
+      tool: "get_window_state",
+      arguments: { pid: 4821, window_id: 12 },
+    },
+    output: JSON.stringify({
+      type: "approval_required",
+      tool_name: "local_pc_computer",
+      reason: "Otto can see what is on this computer's screen.",
+      review_id: "copilot-node-gate-local_pc_computer:abc",
+      ask,
+      object,
+    }),
+  } as MessagePart;
+  const row = 'Use your computer "OFFICE-PC"';
+  function inChat(outcomes: Map<string, HeldOutcome>) {
+    return (
+      <CopilotChatActionsProvider onSend={vi.fn()}>
+        <HeldOutcomesContext.Provider value={outcomes}>
+          <ToolChain parts={[call]} isStreaming={false} />
+        </HeldOutcomesContext.Provider>
+      </CopilotChatActionsProvider>
+    );
+  }
+
+  const { rerender } = render(inChat(new Map()));
+  expect(await screen.findByText("Waiting for you")).toBeDefined();
+  expect(screen.getAllByText(row).length).toBeGreaterThan(0);
+
+  rerender(
+    inChat(new Map([["call-pc", { outcome: "approved", output: "Copied." }]])),
+  );
+  expect(await screen.findByText("Approved")).toBeDefined();
+  expect(screen.getAllByText(row).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/local pc computer/i)).toBeNull();
 });
 
 test("a late result for another call leaves the row waiting", async () => {

@@ -79,6 +79,7 @@
         "check_note": "",
         "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Delete library folder",
           "object": "Q3 reports",
@@ -328,6 +329,7 @@
         "check_note": "",
         "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Move workflows into library folder",
           "object": "Archive",
@@ -422,6 +424,7 @@
         "check_note": "",
         "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Pause a schedule",
           "object": "Daily digest",
@@ -516,6 +519,7 @@
         "check_note": "",
         "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Message another chat",
           "object": "Q3 planning",
@@ -632,6 +636,7 @@
         "check_note": "",
         "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Give a teammate an account",
           "object": "GitHub (work)",
@@ -726,6 +731,7 @@
         "check_note": "",
         "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Edit a workflow",
           "object": "Morning digest",
@@ -808,6 +814,7 @@
         "check_note": "",
         "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Update preset",
           "object": "Weekly digest",
@@ -890,6 +897,7 @@
         "check_note": "",
         "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Delete a preset",
           "object": "New invoice email",
@@ -972,6 +980,7 @@
         "check_note": "",
         "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Schedule a routine",
           "object": "Month-end close",
@@ -1094,6 +1103,7 @@
         "check_note": "",
         "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Give a teammate a workflow",
           "object": null,
@@ -1169,6 +1179,7 @@
         "check_note": "",
         "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Take a workflow from a teammate",
           "object": "Receipt matcher",
@@ -1262,6 +1273,7 @@
         "check_note": "",
         "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Confirm the team change",
           "object": "Grace",
@@ -1368,6 +1380,7 @@
         "check_note": "",
         "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Delete workspace file",
           "object": "/reports/q3-report.pdf",
@@ -1443,6 +1456,7 @@
         "check_note": "",
         "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Delete a preset",
           "object": null,
@@ -1543,6 +1557,7 @@
         "check_note": "",
         "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Schedule a follow-up",
           "object": null,
@@ -1607,6 +1622,7 @@
         "check_note": "",
         "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Schedule a follow-up",
           "object": null,
@@ -1701,6 +1717,7 @@
         "check_note": "",
         "details": [],
         "chat_rules_allowed": ["allow", "judge"],
+        "approve_covers_chat": false,
         "headline": {
           "ask": "Hand a task to a teammate",
           "object": "Ada",
