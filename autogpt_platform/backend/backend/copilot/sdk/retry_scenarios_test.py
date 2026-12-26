@@ -86,6 +86,7 @@ from backend.data.db_errors import DatabaseConnectionError
 from backend.util import json
 from backend.util.exceptions import DatabaseError, ScopeLocksBusyError
 from backend.util.service import HTTPServerError
+from backend.util.service_e2e_test_support import HANG_SECONDS
 
 from .conftest import build_test_transcript as _build_transcript
 from .service import (
@@ -2902,7 +2903,7 @@ class TestStreamChatCompletionRetryIntegration:
                 async for event in stream:
                     events.append(event)
             started = asyncio.all_tasks() - running_before
-            await asyncio.wait_for(asyncio.gather(*started), timeout=60)
+            await asyncio.wait_for(asyncio.gather(*started), HANG_SECONDS)
             title.assert_awaited_once()
             capture.assert_awaited_once()
 
