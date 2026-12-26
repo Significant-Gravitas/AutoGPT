@@ -160,8 +160,13 @@ class CloverSetItemStockBlock(Block):
             description="The count Clover now has; left out if Clover took the "
             "change without saying what the count is"
         )
+        confirmed: bool = SchemaField(
+            description="True when Clover said what the count now is. If false, look "
+            "the item up again instead of setting it twice"
+        )
         previous_stock: float = SchemaField(
-            description="The count just before; left out when there was none"
+            description="The count read before the change; left out when there was "
+            "none. A sale in between is not in it"
         )
 
     def __init__(self):
@@ -185,6 +190,7 @@ class CloverSetItemStockBlock(Block):
                 ("item_id", _TEST_ITEM.id),
                 ("item_name", _TEST_ITEM.name),
                 ("stock", 24.0),
+                ("confirmed", True),
                 ("previous_stock", 18.0),
             ],
             test_mock={
@@ -228,6 +234,7 @@ class CloverSetItemStockBlock(Block):
         yield "item_name", change.item_name
         if change.stock is not None:
             yield "stock", change.stock
+        yield "confirmed", change.stock is not None
         if change.previous_stock is not None:
             yield "previous_stock", change.previous_stock
 

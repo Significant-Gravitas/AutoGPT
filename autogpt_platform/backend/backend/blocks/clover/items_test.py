@@ -132,6 +132,7 @@ async def test_setting_stock_replaces_the_count_and_keeps_the_warning_level(clov
         "item_id": "ITEM1",
         "item_name": "Ground Coffee",
         "stock": 24.0,
+        "confirmed": True,
         "previous_stock": 18.0,
     }
 
@@ -155,6 +156,7 @@ async def test_a_count_clover_does_not_give_back_is_not_made_up(clover):
     result = await set_stock(24)
 
     assert "stock" not in result
+    assert result["confirmed"] is False
     assert result["previous_stock"] == 18.0
 
 

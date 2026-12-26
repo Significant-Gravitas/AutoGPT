@@ -20,7 +20,7 @@ from backend.integrations.oauth.server_scoped import (
     ServerScopedOAuthHandler,
 )
 from backend.sdk import OAuth2Credentials, ProviderName, Requests, SecretStr
-from backend.util.request import HTTPServerError, Response
+from backend.util.request import HTTPServerError, Response, UnresolvableHostError
 
 from ._api import TIMEOUT, CloverAPI, CloverError, api_host
 from ._business import MerchantRecord, get_merchant
@@ -147,7 +147,7 @@ class CloverOAuthHandler(ServerScopedOAuthHandler):
                 # The body carries a secret or a token; a redirect would resend it.
                 allow_redirects=False,
             )
-        except (ClientError, TimeoutError):
+        except (ClientError, TimeoutError, UnresolvableHostError):
             raise HTTPServerError(
                 "Clover's sign-in service did not answer. Try again.", 504
             ) from None

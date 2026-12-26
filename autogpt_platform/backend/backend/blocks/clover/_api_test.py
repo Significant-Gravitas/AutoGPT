@@ -16,7 +16,7 @@ from backend.blocks.clover._config import TEST_CREDENTIALS
 from backend.blocks.clover._fake_clover_test import fake_clover, reply
 from backend.blocks.clover._regions import SANDBOX, account_server
 from backend.copilot.tools.utils import credential_rejection_status
-from backend.util.request import HTTPServerError
+from backend.util.request import HTTPServerError, UnresolvableHostError
 
 READ = "GET /things"
 WRITE = "POST /things"
@@ -142,7 +142,14 @@ def test_with_sandbox_keys_every_sign_in_goes_to_the_sandbox(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "first", [ClientError(), TimeoutError(), reply({}, 503), reply({}, 429)]
+    "first",
+    [
+        ClientError(),
+        TimeoutError(),
+        UnresolvableHostError(),
+        reply({}, 503),
+        reply({}, 429),
+    ],
 )
 async def test_a_failed_read_is_tried_again(clover, first):
     clover.on(READ, first, {"name": "second time"})

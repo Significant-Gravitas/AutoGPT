@@ -192,7 +192,7 @@ class CloverCreateCustomerBlock(Block):
         may_be_duplicate: bool = SchemaField(
             description=(
                 "True when the business has too many customers to compare them "
-                "all, so one with this phone written differently may exist"
+                "all, so another one with this email or phone may exist"
             ),
             default=False,
         )
@@ -239,7 +239,9 @@ class CloverCreateCustomerBlock(Block):
         email, phone = data.email.strip(), data.phone.strip()
         existing, checked_all = await find_same(api, email, phone)
         if existing:
-            return NewCustomer(customer=existing, created=False)
+            return NewCustomer(
+                customer=existing, created=False, checked_all=checked_all
+            )
         names = data.names()
         body: dict[str, object] = {
             "firstName": names["first_name"],
@@ -278,4 +280,4 @@ class CloverCreateCustomerBlock(Block):
             result.customer,
         ):
             yield "not_saved", not_saved
-        yield "may_be_duplicate", result.created and not result.checked_all
+        yield "may_be_duplicate", not result.checked_all

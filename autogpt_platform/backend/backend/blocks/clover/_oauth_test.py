@@ -15,7 +15,7 @@ from backend.integrations.oauth.refresh_failure import (
     describe_refresh_failure,
 )
 from backend.sdk import OAuth2Credentials, SecretStr
-from backend.util.request import HTTPServerError
+from backend.util.request import HTTPServerError, UnresolvableHostError
 
 CALLBACK = "https://platform.example/auth/integrations/oauth_callback"
 TOKENS = {
@@ -224,7 +224,14 @@ async def test_a_dead_connection_asks_for_a_reconnect(post, body):
 
 
 @pytest.mark.parametrize(
-    "answer", [reply({}, 503), reply({}, 429), reply({}, 400), TimeoutError()]
+    "answer",
+    [
+        reply({}, 503),
+        reply({}, 429),
+        reply({}, 400),
+        TimeoutError(),
+        UnresolvableHostError(),
+    ],
 )
 async def test_a_passing_failure_spares_the_connection(post, answer):
     post.side_effect = [answer]

@@ -55,7 +55,7 @@ Set how many of a Clover item are in stock, replacing the count it had. The item
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Replaces the item's count with the one given; it doesn't add to it. The price, the low-stock level and whether the item was switched off by hand stay as they are. The change is sent once: if Clover's reply is lost, the error says to check Clover before trying again.
+Replaces the item's count with the one given; it doesn't add to it. The price, the low-stock level and whether the item was switched off by hand stay as they are. `confirmed` is false when Clover took the change without giving the new count back. The change is sent once: if Clover's reply is lost, the error says to check Clover before trying again.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -73,7 +73,8 @@ Replaces the item's count with the one given; it doesn't add to it. The price, t
 | item_id | ID of the item | str |
 | item_name | Name of the item | str |
 | stock | The count Clover now has; left out if Clover took the change without saying what the count is | float |
-| previous_stock | The count just before; left out when there was none | float |
+| confirmed | True when Clover said what the count now is. If false, look the item up again instead of setting it twice | bool |
+| previous_stock | The count read before the change; left out when there was none. A sale in between is not in it | float |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

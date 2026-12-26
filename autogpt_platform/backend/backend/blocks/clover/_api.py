@@ -18,6 +18,7 @@ from backend.util.request import (
     HTTPClientError,
     HTTPServerError,
     Response,
+    UnresolvableHostError,
 )
 
 from ._regions import API_HOSTS, connected_server
@@ -166,7 +167,7 @@ class CloverAPI:
                     # The request carries the access token; a redirect would resend it.
                     allow_redirects=False,
                 )
-            except (ClientError, TimeoutError):
+            except (ClientError, TimeoutError, UnresolvableHostError):
                 response = None
             if response and response.status not in THROTTLE_RETRY_STATUS_CODES:
                 break
