@@ -2,18 +2,15 @@
 
 import { useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 
-import {
-  getGetV1GetCreditHistoryQueryKey,
-  getGetV1GetUserCreditsQueryKey,
-  usePatchV1FulfillCheckoutSession,
-} from "@/app/api/__generated__/endpoints/credits/credits";
+import { usePatchV1FulfillCheckoutSession } from "@/app/api/__generated__/endpoints/credits/credits";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { trackCheckoutAbandoned } from "@/services/analytics/monetization-analytics";
 
 import { billingTabURL, type BillingTab } from "./helpers";
+import { refreshCredits } from "./refresh-credits";
 
 // Stripe's webhook may still credit the purchase after the page's own fulfil
 // call has answered, so the credits are read once more this long after it.
@@ -81,20 +78,4 @@ export function useTopupCheckoutReturn({ topupStatus, activeTab }: Args) {
     },
     [isFulfilmentSettled, queryClient],
   );
-}
-
-function refreshCredits(queryClient: QueryClient) {
-  for (const queryKey of [
-    getGetV1GetUserCreditsQueryKey(),
-    getGetV1GetCreditHistoryQueryKey(),
-  ]) {
-    // A read already on its way may have read the credits before the fulfil
-    // call added them. While the page has none to show yet, invalidating
-    // would wait for that read rather than send a new one, so drop it first:
-    // the cancel has to come before the invalidate. This leans on query-core
-    // rejecting a cancelled read at once, so the invalidate's fetch doesn't
-    // reuse it; the page test for this race fails if that ever changes.
-    void queryClient.cancelQueries({ queryKey });
-    void queryClient.invalidateQueries({ queryKey });
-  }
 }

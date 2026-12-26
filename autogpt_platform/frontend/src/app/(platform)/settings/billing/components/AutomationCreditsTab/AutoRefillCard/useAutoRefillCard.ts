@@ -1,5 +1,6 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -8,6 +9,8 @@ import {
 } from "@/app/api/__generated__/endpoints/credits/credits";
 import type { AutoTopUpConfig } from "@/app/api/__generated__/models/autoTopUpConfig";
 import { toast } from "@/components/molecules/Toast/use-toast";
+
+import { refreshCredits } from "../../../refresh-credits";
 
 export function useAutoRefillCard() {
   const {
@@ -27,6 +30,8 @@ export function useAutoRefillCard() {
 
   const { mutateAsync: configureAutoTopUp, isPending: isSaving } =
     usePostV1ConfigureAutoTopUp();
+
+  const queryClient = useQueryClient();
 
   const isEnabled = Boolean(config && (config.amount || config.threshold));
 
@@ -87,6 +92,10 @@ export function useAutoRefillCard() {
             : "Auto top-up settings weren't saved. Please try again.",
         variant: "destructive",
       });
+    } finally {
+      // Under the threshold a save charges the card before it stores the
+      // settings, so the balance may have changed even when it failed.
+      refreshCredits(queryClient);
     }
   }
 
