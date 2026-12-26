@@ -1276,3 +1276,90 @@ async def test_generate_still_delivers_when_posthog_is_down(monkeypatch):
         "session_id": "session-1",
     }
     client.mark_briefing_delivered.assert_awaited_once_with("user-1", "briefing-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name_is_graph_title, expert_names_it, model_sees",
+    [
+        (True, False, "Workflow task"),
+        (False, False, "Q3 Acme pricing"),
+        (True, True, "Lead Finder Workflow"),
+    ],
+)
+async def test_narrative_model_gets_the_placeholder_for_a_graph_title(
+    monkeypatch,
+    stub_narrative,
+    name_is_graph_title: bool,
+    expert_names_it: bool,
+    model_sees: str,
+):
+    """A builder workflow has no Library name, so the user's briefing names its
+    run by the graph title. The title can carry private wording, so the facts
+    sent to the model provider keep the placeholder instead."""
+    from backend.api.features.experts.models import ExpertWorkflowRef
+    from backend.api.features.library.model import LibraryAgentRef
+
+    client = MagicMock(
+        get_briefing_for_date=AsyncMock(return_value=None),
+        create_briefing=AsyncMock(return_value=MagicMock(id="briefing-1")),
+        append_plain_session_message=AsyncMock(return_value="session-1"),
+        mark_briefing_delivered=AsyncMock(),
+    )
+    _patch_fresh_compose_env(monkeypatch, generate_module, client)
+    workflows = [
+        ExpertWorkflowRef(
+            id="wf-1",
+            store_listing_version_id=None,
+            library_agent_id=None,
+            graph_id="g-1",
+            name="Lead Finder Workflow",
+            description=None,
+        )
+    ]
+    expert = make_expert(workflows=workflows if expert_names_it else None)
+    monkeypatch.setattr(
+        generate_module,
+        "experts_db",
+        lambda: MagicMock(list_experts=AsyncMock(return_value=[expert])),
+    )
+    # No AI summary, so the title is made from the workflow's name too.
+    monkeypatch.setattr(
+        generate_module,
+        "execution_db",
+        lambda: MagicMock(
+            get_graph_executions=AsyncMock(return_value=[make_exec(summary=None)])
+        ),
+    )
+    ref = LibraryAgentRef(
+        id="lib-1",
+        graph_id="g-1",
+        name="Q3 Acme pricing",
+        name_is_graph_title=name_is_graph_title,
+    )
+    monkeypatch.setattr(
+        generate_module,
+        "library_db",
+        lambda: MagicMock(
+            get_library_agent_refs_by_graph_ids=AsyncMock(return_value=[ref])
+        ),
+    )
+
+    await generate_module.generate_and_deliver_briefing("user-1")
+
+    shown_name = "Lead Finder Workflow" if expert_names_it else "Q3 Acme pricing"
+    [shown] = client.create_briefing.await_args.args[2]["run_items"]
+    assert shown["agent_name"] == shown_name
+    assert shown["title"] == f"{shown_name} finished"
+    assert (
+        shown_name in client.append_plain_session_message.await_args.kwargs["content"]
+    )
+    sent: BriefingContent = stub_narrative.await_args.args[1]
+    [fact] = sent.run_items
+    assert (fact.agent_name, fact.title) == (model_sees, f"{model_sees} finished")
+    facts = narrative._facts_block(sent)
+    assert ("Q3 Acme pricing" in facts) is (model_sees == "Q3 Acme pricing")
+    # Only the model's copy changes; totals and the rest are composed alike.
+    assert sent.model_dump(exclude={"run_items"}) == BriefingContent.model_validate(
+        client.create_briefing.await_args.args[2]
+    ).model_dump(exclude={"run_items"})

@@ -233,16 +233,19 @@ async def test_a_failed_role_read_leaves_can_delete_unchecked_not_the_read_faile
 
 
 @pytest.mark.parametrize(
-    "library_name, graph_name, expected",
+    "library_name, graph_name, expected, is_graph_title",
     [
-        (None, "Builder workflow", "Builder workflow"),
-        ("Published name", "Original name", "Published name"),
-        ("", "Original name", ""),
-        (None, None, ""),
+        (None, "Builder workflow", "Builder workflow", True),
+        ("Published name", "Original name", "Published name", False),
+        ("", "Original name", "", False),
+        (None, None, "", True),
     ],
 )
 async def test_run_reference_uses_the_library_display_name(
-    library_name: str | None, graph_name: str | None, expected: str
+    library_name: str | None,
+    graph_name: str | None,
+    expected: str,
+    is_graph_title: bool,
 ) -> None:
     row = SimpleNamespace(
         id="library-id",
@@ -265,5 +268,7 @@ async def test_run_reference_uses_the_library_display_name(
             USER_ID, ["graph-id"]
         )
 
-    assert [ref.name for ref in refs] == [expected]
+    assert [(ref.name, ref.name_is_graph_title) for ref in refs] == [
+        (expected, is_graph_title)
+    ]
     assert agents.find_many.await_args.kwargs["include"]["AgentGraph"]

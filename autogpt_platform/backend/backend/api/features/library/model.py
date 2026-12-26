@@ -265,6 +265,10 @@ class LibraryAgentRef(pydantic.BaseModel):
     image_url: str | None = None
     # A removed agent still names its past runs; it just cannot be linked.
     is_deleted: bool = False
+    # True when `name` is the graph's own title because the entry keeps no name
+    # of its own, as with a workflow saved in the builder. Such a title is the
+    # user's private wording, so a caller can keep it out of a model prompt.
+    name_is_graph_title: bool = False
 
 
 class RecentExecution(pydantic.BaseModel):
