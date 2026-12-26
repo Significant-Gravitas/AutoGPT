@@ -1,6 +1,6 @@
 """FlexOpenAIClient injects service_tier=flex on every underlying call."""
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from graphiti_core.llm_client import LLMConfig
@@ -18,31 +18,35 @@ def _make_client_with_stub_openai() -> tuple[FlexOpenAIClient, AsyncMock, AsyncM
     config = LLMConfig(api_key="test-key", model="gpt-4.1-mini")
     client = FlexOpenAIClient(config=config)
 
-    parse_mock = AsyncMock(return_value=object())
+    create_mock = AsyncMock(return_value=object())
     chat_create_mock = AsyncMock(return_value=object())
 
-    client.client.responses.parse = parse_mock  # type: ignore[assignment]
+    client.client.responses.create = create_mock  # type: ignore[assignment]
     client.client.chat.completions.create = chat_create_mock  # type: ignore[assignment]
 
-    return client, parse_mock, chat_create_mock
+    return client, create_mock, chat_create_mock
 
 
 @pytest.mark.asyncio
 async def test_structured_completion_sends_service_tier_in_extra_body():
-    client, parse_mock, _ = _make_client_with_stub_openai()
+    client, create_mock, _ = _make_client_with_stub_openai()
 
-    await client._create_structured_completion(
-        model="gpt-4.1-mini",
-        messages=[{"role": "user", "content": "hi"}],
-        temperature=0.0,
-        max_tokens=128,
-        response_model=_DummyResponseModel,
-    )
+    with patch("openai.lib._parsing._responses.parse_response", return_value=object()):
+        await client._create_structured_completion(
+            model="gpt-4.1-mini",
+            messages=[{"role": "user", "content": "hi"}],
+            temperature=0.0,
+            max_tokens=128,
+            response_model=_DummyResponseModel,
+        )
 
-    parse_mock.assert_awaited_once()
-    kwargs = parse_mock.await_args.kwargs
+    create_mock.assert_awaited_once()
+    kwargs = create_mock.await_args.kwargs
     assert kwargs["extra_body"] == {"service_tier": "flex"}
-    assert kwargs["text_format"] is _DummyResponseModel
+    schema = kwargs["text"]["format"]
+    assert schema["name"] == "_DummyResponseModel"
+    assert schema["schema"]["properties"]["answer"]["type"] == "string"
+    assert schema["schema"]["required"] == ["answer"]
 
 
 @pytest.mark.asyncio
@@ -69,23 +73,24 @@ async def test_completion_sends_service_tier_in_extra_body():
 async def test_reasoning_model_skips_temperature_keeps_flex(model: str):
     """The gpt-5 and gpt-6 families don't accept temperature, but still get
     the flex tag."""
-    client, parse_mock, chat_create_mock = _make_client_with_stub_openai()
+    client, create_mock, chat_create_mock = _make_client_with_stub_openai()
 
-    await client._create_structured_completion(
-        model=model,
-        messages=[{"role": "user", "content": "hi"}],
-        temperature=0.5,
-        max_tokens=128,
-        response_model=_DummyResponseModel,
-        reasoning="medium",
-        verbosity="low",
-    )
+    with patch("openai.lib._parsing._responses.parse_response", return_value=object()):
+        await client._create_structured_completion(
+            model=model,
+            messages=[{"role": "user", "content": "hi"}],
+            temperature=0.5,
+            max_tokens=128,
+            response_model=_DummyResponseModel,
+            reasoning="medium",
+            verbosity="low",
+        )
 
-    parse_kwargs = parse_mock.await_args.kwargs
-    assert "temperature" not in parse_kwargs
-    assert parse_kwargs["reasoning"] == {"effort": "medium"}
-    assert parse_kwargs["text"] == {"verbosity": "low"}
-    assert parse_kwargs["extra_body"] == {"service_tier": "flex"}
+    create_kwargs = create_mock.await_args.kwargs
+    assert "temperature" not in create_kwargs
+    assert create_kwargs["reasoning"] == {"effort": "medium"}
+    assert create_kwargs["text"]["verbosity"] == "low"
+    assert create_kwargs["extra_body"] == {"service_tier": "flex"}
 
     await client._create_completion(
         model=model,
@@ -112,15 +117,16 @@ async def test_graphiti_default_reasoning_is_sent_as_a_real_effort(
 ):
     """graphiti-core's default reasoning, "auto", is a sentinel the API
     refuses: the request carries the model's least effort instead."""
-    client, parse_mock, _ = _make_client_with_stub_openai()
+    client, create_mock, _ = _make_client_with_stub_openai()
 
-    await client._create_structured_completion(
-        model=model,
-        messages=[{"role": "user", "content": "hi"}],
-        temperature=0.5,
-        max_tokens=128,
-        response_model=_DummyResponseModel,
-        reasoning="auto",
-    )
+    with patch("openai.lib._parsing._responses.parse_response", return_value=object()):
+        await client._create_structured_completion(
+            model=model,
+            messages=[{"role": "user", "content": "hi"}],
+            temperature=0.5,
+            max_tokens=128,
+            response_model=_DummyResponseModel,
+            reasoning="auto",
+        )
 
-    assert parse_mock.await_args.kwargs["reasoning"] == {"effort": effort}
+    assert create_mock.await_args.kwargs["reasoning"] == {"effort": effort}

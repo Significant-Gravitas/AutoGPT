@@ -351,7 +351,9 @@ class TestMakeFlexGraphitiClient:
         )
         captured: dict = {}
 
-        def _fake_build_graphiti(group_id: str, llm_client, *, graph_driver):
+        def _fake_build_graphiti(
+            group_id: str, llm_client, *, graph_driver, scope=None
+        ):
             captured["llm_client"] = llm_client
             captured["group_id"] = group_id
             captured["graph_driver"] = graph_driver
@@ -410,7 +412,9 @@ class TestMakeFlexGraphitiClient:
         )
         captured: dict = {}
 
-        def _fake_build_graphiti(group_id: str, llm_client, *, graph_driver):
+        def _fake_build_graphiti(
+            group_id: str, llm_client, *, graph_driver, scope=None
+        ):
             captured["llm_client"] = llm_client
             return MagicMock(name="fake-graphiti")
 

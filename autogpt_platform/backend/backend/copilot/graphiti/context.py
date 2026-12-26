@@ -56,6 +56,7 @@ from .recall_render import (
 from .recall_stamp import stamp_recalls_in_scope
 from .scope import MemoryScope
 from .scope_resolution import resolve_memory_scope
+from .usage import using_billing_scope
 from .tiers import MemoryTier, TierTarget, merge_tiered, resolve_warm_targets
 
 logger = logging.getLogger(__name__)
@@ -264,6 +265,16 @@ async def _fetch_tier(
         )
         return await recheck(scope, edges, episodes)
 
+    # A shared graph's cached client serves every member, so what this read
+    # spends (the query embedding and the reranker's calls) is charged to the
+    # member who searched.
+    with using_billing_scope(scope):
+        return await _search_shared_tier(target, message, recipe)
+
+
+async def _search_shared_tier(
+    target: TierTarget, message: str, recipe: SearchConfig
+) -> tuple[list[EntityEdge], list[EpisodicNode]]:
     client = await get_graphiti_client(target.group_id)
     shared_config = recipe.model_copy(
         update={

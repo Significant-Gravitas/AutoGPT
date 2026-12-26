@@ -21,6 +21,7 @@ from backend.copilot.graphiti.recall_render import episode_scope, render, render
 from backend.copilot.graphiti.recall_stamp import record_recall
 from backend.copilot.graphiti.scope import MemoryScope
 from backend.copilot.graphiti.scope_resolution import resolve_memory_scope
+from backend.copilot.graphiti.usage import using_billing_scope
 from backend.copilot.graphiti.tiers import (
     MemoryTier,
     TierError,
@@ -150,6 +151,12 @@ class MemorySearchTool(BaseTool):
                 expert_id=session.expert_id,
             )
             personal_scope = await _personal_scope(user_id, session, targets)
+            # The shared tiers' reads are charged to the member who searched.
+            billing_scope = personal_scope
+            if billing_scope is None and targets:
+                billing_scope = await resolve_memory_scope(
+                    user_id, session.expert_id, session.organization_id
+                )
         except TierError as exc:
             return ErrorResponse(message=exc.message, session_id=session.session_id)
         except ValueError:
@@ -175,7 +182,7 @@ class MemorySearchTool(BaseTool):
                 (
                     _search_personal(personal_scope, query, limit, scope)
                     if personal_scope is not None and target.tier == MemoryTier.personal
-                    else _search_shared(target, query, scope)
+                    else _search_shared(target, query, scope, billing_scope)
                 )
                 for target in targets
             ),
@@ -292,10 +299,21 @@ async def _search_personal(
 
 
 async def _search_shared(
-    target: TierTarget, query: str, scope: str
+    target: TierTarget,
+    query: str,
+    scope: str,
+    billing_scope: MemoryScope | None,
 ) -> tuple[list[EntityEdge], list[EpisodicNode]]:
     """A shared tier's ratified, unretracted facts; shared tiers keep no
-    episodes for search."""
+    episodes for search. The search's model calls are charged to the member
+    who ran it (*billing_scope*), not to the shared graph's cached client."""
+    with using_billing_scope(billing_scope):
+        return await _search_shared_graph(target, query, scope)
+
+
+async def _search_shared_graph(
+    target: TierTarget, query: str, scope: str
+) -> tuple[list[EntityEdge], list[EpisodicNode]]:
     client = await get_graphiti_client(target.group_id)
     edge_results = await client.search_(
         query=query,

@@ -53,7 +53,7 @@ class TestRecentEpisodes:
         with patch.object(recall, "get_graphiti_client", get_client):
             episodes = await recall.recent_episodes(_SCOPE, 5)
 
-        get_client.assert_awaited_once_with(_SCOPE.group_id)
+        get_client.assert_awaited_once_with(_SCOPE.group_id, scope=_SCOPE)
         query = driver.execute_query.await_args.args[0]
         kwargs = driver.execute_query.await_args.kwargs
         assert query.startswith(recall.forgotten_facts_clause())
