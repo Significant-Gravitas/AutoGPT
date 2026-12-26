@@ -1280,19 +1280,26 @@ async def test_generate_still_delivers_when_posthog_is_down(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "name_is_graph_title, expert_names_it, model_sees",
+    "ref_is_graph_title, workflow_name, workflow_is_graph_title, shown, model_sees",
     [
-        (True, False, "Workflow task"),
-        (False, False, "Q3 Acme pricing"),
-        (True, True, "Lead Finder Workflow"),
+        # A builder entry: the Library names it by its graph title.
+        (True, None, False, "Q3 Acme pricing", "Workflow task"),
+        (False, None, False, "Q3 Acme pricing", "Q3 Acme pricing"),
+        # The expert's own name for the workflow is not a graph title.
+        (True, "Lead Finder Workflow", False, "Lead Finder Workflow", None),
+        # The expert's workflow names a builder entry by its graph title too.
+        (True, "Q3 Acme pricing", True, "Q3 Acme pricing", "Workflow task"),
+        (False, "Q3 Acme pricing", True, "Q3 Acme pricing", "Workflow task"),
     ],
 )
 async def test_narrative_model_gets_the_placeholder_for_a_graph_title(
     monkeypatch,
     stub_narrative,
-    name_is_graph_title: bool,
-    expert_names_it: bool,
-    model_sees: str,
+    ref_is_graph_title: bool,
+    workflow_name: str | None,
+    workflow_is_graph_title: bool,
+    shown: str,
+    model_sees: str | None,
 ):
     """A builder workflow has no Library name, so the user's briefing names its
     run by the graph title. The title can carry private wording, so the facts
@@ -1300,6 +1307,7 @@ async def test_narrative_model_gets_the_placeholder_for_a_graph_title(
     from backend.api.features.experts.models import ExpertWorkflowRef
     from backend.api.features.library.model import LibraryAgentRef
 
+    model_sees = model_sees or shown
     client = MagicMock(
         get_briefing_for_date=AsyncMock(return_value=None),
         create_briefing=AsyncMock(return_value=MagicMock(id="briefing-1")),
@@ -1311,13 +1319,14 @@ async def test_narrative_model_gets_the_placeholder_for_a_graph_title(
         ExpertWorkflowRef(
             id="wf-1",
             store_listing_version_id=None,
-            library_agent_id=None,
+            library_agent_id="lib-1",
             graph_id="g-1",
-            name="Lead Finder Workflow",
+            name=workflow_name,
             description=None,
+            name_is_graph_title=workflow_is_graph_title,
         )
     ]
-    expert = make_expert(workflows=workflows if expert_names_it else None)
+    expert = make_expert(workflows=workflows)
     monkeypatch.setattr(
         generate_module,
         "experts_db",
@@ -1335,7 +1344,7 @@ async def test_narrative_model_gets_the_placeholder_for_a_graph_title(
         id="lib-1",
         graph_id="g-1",
         name="Q3 Acme pricing",
-        name_is_graph_title=name_is_graph_title,
+        name_is_graph_title=ref_is_graph_title,
     )
     monkeypatch.setattr(
         generate_module,
@@ -1347,13 +1356,11 @@ async def test_narrative_model_gets_the_placeholder_for_a_graph_title(
 
     await generate_module.generate_and_deliver_briefing("user-1")
 
-    shown_name = "Lead Finder Workflow" if expert_names_it else "Q3 Acme pricing"
-    [shown] = client.create_briefing.await_args.args[2]["run_items"]
-    assert shown["agent_name"] == shown_name
-    assert shown["title"] == f"{shown_name} finished"
-    assert (
-        shown_name in client.append_plain_session_message.await_args.kwargs["content"]
-    )
+    [stored] = client.create_briefing.await_args.args[2]["run_items"]
+    assert stored["agent_name"] == shown
+    assert stored["title"] == f"{shown} finished"
+    posted = client.append_plain_session_message.await_args.kwargs
+    assert shown in posted["content"]
     sent: BriefingContent = stub_narrative.await_args.args[1]
     [fact] = sent.run_items
     assert (fact.agent_name, fact.title) == (model_sees, f"{model_sees} finished")

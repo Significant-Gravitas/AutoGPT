@@ -139,6 +139,10 @@ class ExpertWorkflowRef(BaseModel):
     graph_id: str | None
     name: str | None
     description: str | None
+    # True when `name` is the graph's own title because the Library entry
+    # keeps no name of its own, as with a workflow saved in the builder. Such a
+    # title is the user's private wording, kept out of model prompts.
+    name_is_graph_title: bool = False
     # Roster cadence + the schedule created from it at install time.
     # A cron with a null schedule_id means the schedule could not be
     # created yet (e.g. missing credentials) — the workflow needs setup.

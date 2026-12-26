@@ -53,6 +53,7 @@
         "integration_providers": [],
         "library_agent_id": "library-agent-1",
         "name": "SEO Blog Writer",
+        "name_is_graph_title": false,
         "schedule_cron": null,
         "schedule_id": null,
         "store_listing_version_id": "listing-version-1"

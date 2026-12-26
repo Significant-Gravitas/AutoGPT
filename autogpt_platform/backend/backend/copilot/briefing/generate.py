@@ -191,11 +191,19 @@ def _merge_agent_info(agent_info: dict[str, AgentInfo], experts: list[Expert]) -
             if not wf.graph_id:
                 continue
             existing = agent_info.get(wf.graph_id)
+            # Whichever name wins brings its provenance: a workflow's own name
+            # can itself be a graph title, filled in for a builder entry.
+            if wf.name:
+                name, name_is_graph_title = wf.name, wf.name_is_graph_title
+            elif existing is not None:
+                name, name_is_graph_title = existing.name, existing.name_is_graph_title
+            else:
+                name, name_is_graph_title = DEFAULT_AGENT_NAME, False
             agent_info[wf.graph_id] = AgentInfo(
-                wf.name or (existing.name if existing else DEFAULT_AGENT_NAME),
+                name,
                 wf.library_agent_id
                 or (existing.library_agent_id if existing else None),
-                not wf.name and existing is not None and existing.name_is_graph_title,
+                name_is_graph_title,
             )
 
 
