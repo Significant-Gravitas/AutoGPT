@@ -67,7 +67,7 @@ class AvatarCatalog(BaseModel):
 
 
 CATALOG = AvatarCatalog.model_validate_json(
-    Path(__file__).with_suffix(".json").read_text()
+    Path(__file__).with_suffix(".json").read_text(encoding="utf-8")
 )
 PALETTE = CATALOG.palette
 IDENTITIES = {identity.id: identity for identity in CATALOG.identities}
