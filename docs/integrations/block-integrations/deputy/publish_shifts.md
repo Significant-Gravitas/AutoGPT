@@ -13,11 +13,13 @@ Publish draft shifts in Deputy, which shows them to staff and notifies them.
 ## Deputy Publish Shifts
 
 ### What it is
-Publish draft shifts in Deputy: staff can see them from then on, open ones can be claimed, and Deputy notifies people the way you choose. If Deputy finds a problem, nothing is published.
+Publish draft shifts in Deputy, as they are there at that moment: staff can see them from then on, open ones can be claimed, and Deputy notifies people the way you choose. If Deputy finds a problem, nothing is published.
 
 ### How it works
 <!-- MANUAL: how_it_works -->
 Looks up the shifts first: if any can't be found, nothing is published, and those already published are left alone. It then asks Deputy to publish the rest and notify staff in the way chosen; text messages can cost the business extra. If Deputy finds a problem with the shifts, its reasons are in the error and nothing is published.
+
+A shift is published as it is in Deputy at that moment, so a change made after someone approved the draft goes out too. Use the same Deputy connection that made the draft.
 
 Deputy publishes in the background, so the block looks again for up to about 15 seconds. Shifts it saw published are in `published_ids`; the others are in `unconfirmed_ids`, to check in Deputy before trying again.
 <!-- END MANUAL -->
@@ -34,9 +36,9 @@ Deputy publishes in the background, so the block looks again for up to about 15 
 | Output | Description | Type |
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
-| published_ids | Shifts this run published, confirmed in Deputy | List[int] |
+| published_ids | Shifts this run published and staff can now see. Deputy does not say whether each notification arrived | List[int] |
 | unconfirmed_ids | Shifts Deputy did not refuse but does not show as published yet. Check Deputy before publishing them again | List[int] |
-| already_published_ids | Shifts left alone because staff could already see them | List[int] |
+| already_published_ids | Shifts left alone because staff could already see them, so nobody was notified again | List[int] |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

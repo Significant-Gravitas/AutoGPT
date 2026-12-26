@@ -76,7 +76,8 @@ class DeputyPublishShiftsBlock(Block):
 
     class Output(BlockSchemaOutput):
         published_ids: list[int] = SchemaField(
-            description="Shifts this run published, confirmed in Deputy"
+            description="Shifts this run published and staff can now see. Deputy "
+            "does not say whether each notification arrived"
         )
         unconfirmed_ids: list[int] = SchemaField(
             description=(
@@ -85,16 +86,18 @@ class DeputyPublishShiftsBlock(Block):
             )
         )
         already_published_ids: list[int] = SchemaField(
-            description="Shifts left alone because staff could already see them"
+            description="Shifts left alone because staff could already see them, "
+            "so nobody was notified again"
         )
 
     def __init__(self):
         super().__init__(
             id="aaedac8e-2826-463a-8d3f-0308de3990a3",
             description=(
-                "Publish draft shifts in Deputy: staff can see them from then "
-                "on, open ones can be claimed, and Deputy notifies people the "
-                "way you choose. If Deputy finds a problem, nothing is published."
+                "Publish draft shifts in Deputy, as they are there at that "
+                "moment: staff can see them from then on, open ones can be "
+                "claimed, and Deputy notifies people the way you choose. If "
+                "Deputy finds a problem, nothing is published."
             ),
             categories={BlockCategory.PRODUCTIVITY},
             input_schema=DeputyPublishShiftsBlock.Input,

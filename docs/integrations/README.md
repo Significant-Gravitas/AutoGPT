@@ -758,7 +758,7 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Deputy List Locations](block-integrations/deputy/locations.md#deputy-list-locations) | List the locations in Deputy and the areas in each, whose IDs the other Deputy blocks take |
 | [Deputy List Shifts](block-integrations/deputy/shifts.md#deputy-list-shifts) | List the shifts in Deputy that start on some days, open and draft ones included, by location or person |
 | [Deputy List Timesheets](block-integrations/deputy/timesheets.md#deputy-list-timesheets) | List the timesheets in Deputy that start on some days, with hours and whether they are approved, by location or person |
-| [Deputy Publish Shifts](block-integrations/deputy/publish_shifts.md#deputy-publish-shifts) | Publish draft shifts in Deputy: staff can see them from then on, open ones can be claimed, and Deputy notifies people the way you choose |
+| [Deputy Publish Shifts](block-integrations/deputy/publish_shifts.md#deputy-publish-shifts) | Publish draft shifts in Deputy, as they are there at that moment: staff can see them from then on, open ones can be claimed, and Deputy notifies people the way you choose |
 | [Google Calendar Create Event](block-integrations/google/calendar.md#google-calendar-create-event) | This block creates a new event in Google Calendar with customizable parameters |
 | [Notion Append To Page](block-integrations/notion/append_to_page.md#notion-append-to-page) | Add content to the end of an existing Notion page |
 | [Notion Create Page](block-integrations/notion/create_page.md#notion-create-page) | Create a new page in Notion |
