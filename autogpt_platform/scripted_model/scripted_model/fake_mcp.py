@@ -23,10 +23,16 @@ Both list the same tools:
 - ``unavailable``: the call gets HTTP 503, as from a server that went down.
 - ``hang_up``: the fake closes the connection without answering the call.
 
+A key starting ``catalog-`` lists 275 tools instead, about as many and as
+large as Higgsfield's: those four first, then tools named in Higgsfield's
+largest name families, with ``list_projects`` at position 111, where
+Higgsfield lists it. ``list_projects`` answers two projects; the rest answer
+``ran <name>``.
+
 ``GET /__mcp__/calls?key=<key>`` lists the requests made to a key's
 endpoints, oldest first: the era, whether it came over TLS, the HTTP and
 JSON-RPC methods, a tool call's tool and arguments, the session and
-protocol-version headers, and how the fake answered.
+protocol-version headers, how the fake answered and how many bytes it sent.
 """
 
 import base64
@@ -40,6 +46,7 @@ import uuid
 from collections import OrderedDict, deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from functools import cache, cached_property
 from http import HTTPStatus
 from typing import Any
 from urllib.parse import parse_qs
@@ -107,6 +114,61 @@ TOOLS: list[dict[str, Any]] = [
     },
 ]
 
+CATALOG_KEY_PREFIX = "catalog-"
+CATALOG_SIZE = 275
+# Higgsfield's largest name families, measured on 2026-12-18.
+CATALOG_FAMILIES = (
+    "scene",
+    "get",
+    "gpu",
+    "ads",
+    "show",
+    "list",
+    "editing",
+    "tiktok",
+    "canvas",
+    "generate",
+    "elements",
+    "create",
+    "marketing",
+    "workspace",
+    "ai",
+    "update",
+    "publish",
+    "media",
+    "website",
+    "meta",
+)
+CATALOG_NOUNS = (
+    "assets",
+    "folders",
+    "presets",
+    "jobs",
+    "styles",
+    "templates",
+    "comments",
+    "campaigns",
+    "voices",
+    "clips",
+    "frames",
+    "rooms",
+    "models",
+    "credits",
+)
+PROJECTS_TOOL = "list_projects"
+PROJECTS_POSITION = 111
+PROJECTS = [
+    {"id": "proj-summer", "name": "Summer launch"},
+    {"id": "proj-brand", "name": "Brand refresh"},
+]
+# Higgsfield's largest schema is 42 KB and its longest description 7 KB.
+LARGE_SCHEMA_TOOL = "scene_frames"
+LONG_DESCRIPTION_TOOL = "get_presets"
+_FILLER = (
+    "Each item comes back with its id, name, owner, status and the time it "
+    "last changed, newest first. "
+)
+
 
 @dataclass(frozen=True)
 class Answer:
@@ -119,6 +181,15 @@ class Answer:
     headers: dict[str, str] = field(default_factory=dict)
     # Close the connection without answering.
     hang_up: bool = False
+
+    @cached_property
+    def data(self) -> bytes:
+        """The body as sent; nothing when the fake hangs up."""
+        if self.hang_up:
+            return b""
+        if self.body is None:
+            return self.text.encode()
+        return json.dumps(self.body).encode()
 
 
 def serves(path: str) -> bool:
@@ -155,6 +226,7 @@ class FakeMCP:
                 },
             )
         era, key = endpoint.groups()
+        catalog = key.startswith(CATALOG_KEY_PREFIX)
         message: Any = None
         if method == "DELETE":
             answer = self._end_session(era, key, headers)
@@ -170,9 +242,9 @@ class FakeMCP:
                     None, PARSE_ERROR, "Parse error", HTTPStatus.BAD_REQUEST
                 )
             elif era == "modern":
-                answer = _modern(message, headers)
+                answer = _modern(message, headers, catalog)
             else:
-                answer = self._legacy(key, message, headers)
+                answer = self._legacy(key, message, headers, catalog)
         self._record(era, key, tls, method, message, headers, answer)
         return answer
 
@@ -182,7 +254,11 @@ class FakeMCP:
             return [dict(call) for call in self._calls if call["key"] == key]
 
     def _legacy(
-        self, key: str, message: dict[str, Any], headers: Mapping[str, str]
+        self,
+        key: str,
+        message: dict[str, Any],
+        headers: Mapping[str, str],
+        catalog: bool,
     ) -> Answer:
         request_id = message.get("id")
         if message.get("method") == "initialize":
@@ -208,9 +284,10 @@ class FakeMCP:
             return Answer(HTTPStatus.ACCEPTED, "accepted")
         method = message.get("method")
         if method == "tools/list":
-            return _result(request_id, {"tools": TOOLS})
+            return _result(request_id, {"tools": _tools(catalog)})
         if method == "tools/call":
-            return _call(request_id, message.get("params") or {}, modern=False)
+            params = message.get("params") or {}
+            return _call(request_id, params, modern=False, catalog=catalog)
         return _error(request_id, METHOD_NOT_FOUND, f"Method not found: {method}")
 
     def _end_session(self, era: str, key: str, headers: Mapping[str, str]) -> Answer:
@@ -253,6 +330,7 @@ class FakeMCP:
             "protocol_version": headers.get("mcp-protocol-version"),
             "status": None if answer.hang_up else int(answer.status),
             "outcome": answer.outcome,
+            "bytes": len(answer.data),
         }
         with self._lock:
             self._calls.append(call)
@@ -282,7 +360,9 @@ class FakeMCP:
         return Answer(HTTPStatus.OK, "listed", {"calls": self.calls(key)})
 
 
-def _modern(message: dict[str, Any], headers: Mapping[str, str]) -> Answer:
+def _modern(
+    message: dict[str, Any], headers: Mapping[str, str], catalog: bool
+) -> Answer:
     request_id = message.get("id")
     if "id" not in message:
         return Answer(HTTPStatus.ACCEPTED, "accepted")
@@ -325,9 +405,9 @@ def _modern(message: dict[str, Any], headers: Mapping[str, str]) -> Answer:
             ),
         )
     if method == "tools/list":
-        return _result(request_id, _modern_result({"tools": TOOLS}))
+        return _result(request_id, _modern_result({"tools": _tools(catalog)}))
     if method == "tools/call":
-        return _call(request_id, params, modern=True)
+        return _call(request_id, params, modern=True, catalog=catalog)
     return _error(
         request_id,
         METHOD_NOT_FOUND,
@@ -351,7 +431,9 @@ def _header_mismatch(
     return None
 
 
-def _call(request_id: Any, params: dict[str, Any], *, modern: bool) -> Answer:
+def _call(
+    request_id: Any, params: dict[str, Any], *, modern: bool, catalog: bool
+) -> Answer:
     name = params.get("name")
     arguments = params.get("arguments")
     arguments = arguments if isinstance(arguments, dict) else {}
@@ -370,7 +452,51 @@ def _call(request_id: Any, params: dict[str, Any], *, modern: bool) -> Answer:
         return Answer(HTTPStatus.SERVICE_UNAVAILABLE, "unavailable", text=UNAVAILABLE)
     if name == "hang_up":
         return Answer(HTTPStatus.OK, "hung up", hang_up=True)
+    if catalog and name == PROJECTS_TOOL:
+        projects = json.dumps({"projects": PROJECTS})
+        return _tool_result(request_id, projects, False, modern)
+    if catalog and any(tool["name"] == name for tool in catalog_tools()):
+        return _tool_result(request_id, f"ran {name}", False, modern)
     return _tool_result(request_id, f"Unknown tool: {name}", True, modern)
+
+
+def _tools(catalog: bool) -> list[dict[str, Any]]:
+    return catalog_tools() if catalog else TOOLS
+
+
+@cache
+def catalog_tools() -> list[dict[str, Any]]:
+    """The 275 tools a ``catalog-`` key lists, the same on every call."""
+    names = [
+        f"{family}_{noun}" for family in CATALOG_FAMILIES for noun in CATALOG_NOUNS
+    ]
+    names = names[: CATALOG_SIZE - len(TOOLS) - 1]
+    names.insert(PROJECTS_POSITION - len(TOOLS) - 1, PROJECTS_TOOL)
+    return TOOLS + [_catalog_tool(name) for name in names]
+
+
+def _catalog_tool(name: str) -> dict[str, Any]:
+    description = f"{name.replace('_', ' ').capitalize()} for the account. "
+    description += _FILLER * (70 if name == LONG_DESCRIPTION_TOOL else 16)
+    schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            argument: {"type": "string", "description": _FILLER}
+            for argument in ("workspace_id", "cursor", "limit", "fields")
+        },
+    }
+    if name == LARGE_SCHEMA_TOOL:
+        schema["properties"]["operations"] = {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    f"setting_{index}": {"type": "string", "description": _FILLER}
+                    for index in range(270)
+                },
+            },
+        }
+    return {"name": name, "description": description, "inputSchema": schema}
 
 
 def _tool_result(request_id: Any, text: str, is_error: bool, modern: bool) -> Answer:

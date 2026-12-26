@@ -572,22 +572,25 @@ trusts its host the way an operator trusts a server on their own network
 (`TRUST_ENDPOINTS_FOR_REQUESTS`), so a workflow or AutoPilot reaches it.
 `mcp-client.ts` has the helpers:
 
-- `fakeMCPServer(era, { secure })` gives a server no other test uses: its
-  URL, plain http for a workflow, https for AutoPilot, which reaches an MCP
-  server only over https. A person types that URL; give the chat's script a
-  `$from_user_text` read for it.
+- `fakeMCPServer(era, { secure, catalog })` gives a server no other test
+  uses: its URL, plain http for a workflow, https for AutoPilot, which
+  reaches an MCP server only over https. A person types that URL; give the
+  chat's script a `$from_user_text` read for it. With `catalog` it lists 275
+  tools, as many and as large as Higgsfield's, `list_projects` among them.
 - `sentToServer(server)` lists what the platform sent it, a request an entry
   (`server/discover`, `tools/call add`); `oneConnection(era, ...requests)` is
   what one connection of the client sends that era's server around them.
-  `fakeMCPCalls(server)` has each request's arguments, session, TLS and how
-  the fake answered.
+  `fakeMCPCalls(server)` has each request's arguments, session, TLS, how
+  the fake answered and the size of its answer.
 - `addMCPTool(page, server, tool)` adds the MCP Tool block in the builder
   through its connect dialog; `runInBuilder` runs the saved workflow and reads
   its steps back; `expectNodeShows` checks a node's status and output.
 
 `mcp-client-journey.spec.ts` runs a tool from a workflow on each era, a tool
-error and a server going down mid-run, and asks AutoPilot to run one, which
-waits for the person's approval first. They skip against a deployed app.
+error and a server going down mid-run, asks AutoPilot to run one, which
+waits for the person's approval first, and has AutoPilot search a 275-tool
+server for a tool past the first 100 and run it. They skip against a
+deployed app.
 
 ### Projects: `hosted` and `selfhost`
 

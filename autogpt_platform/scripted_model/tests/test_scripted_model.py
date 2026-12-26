@@ -29,7 +29,7 @@ from graphiti_core.prompts.models import Message
 from pydantic import BaseModel, Field
 from scripted_model import messages as messages_dialect
 from scripted_model import server as scripted_server
-from scripted_model.journal import fingerprint
+from scripted_model.journal import MAX_RESULT_CHARS, fingerprint
 from scripted_model.planner import Reply
 from scripted_model.responses import ResponseError
 from scripted_model.responses import response as structured_response
@@ -176,6 +176,36 @@ def test_messages_follow_the_script_through_a_tool_round(scripted_model):
         {"what": "find_library_agent result", "ok": True, "detail": "matched"}
     ]
     assert first_entry["completed"] and second_entry["completed"]
+
+
+def test_the_journal_keeps_a_long_tool_results_start_and_its_whole_length(
+    scripted_model,
+):
+    scripted_model.add_script("lookup", LOOKUP)
+    client = _anthropic(scripted_model)
+    messages = [
+        {"role": "user", "content": "Any haiku agent? [[script:lookup#long-result]]"}
+    ]
+    first = _stream(client, messages)
+    result = "No agents match 'haiku'. " * 2000
+    messages += [
+        {"role": "assistant", "content": [b.model_dump() for b in first.content]},
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": first.content[1].id,
+                    "content": result,
+                }
+            ],
+        },
+    ]
+    _stream(client, messages)
+
+    [journaled] = scripted_model.journal(nonce="long-result")[1]["tool_results"]
+    assert journaled["chars"] == len(result) > MAX_RESULT_CHARS
+    assert journaled["content"] == result[:MAX_RESULT_CHARS]
 
 
 def test_chat_completions_follow_the_script_and_bill_like_openrouter(
