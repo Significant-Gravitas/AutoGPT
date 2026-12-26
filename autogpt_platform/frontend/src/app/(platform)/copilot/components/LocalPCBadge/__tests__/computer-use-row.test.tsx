@@ -78,53 +78,46 @@ beforeEach(() => {
   );
 });
 
-test.each<[ComputerUseStands, string, boolean]>([
-  [{ how: "asks" }, "Maya asks first.", false],
+test.each<[ComputerUseStands, string]>([
+  [{ how: "asks" }, "Maya asks first."],
   [
-    { how: "asks", reach: "expert" },
+    { how: "asks", can_stop: true },
     "Maya asks first, except for actions you allowed before.",
-    true,
   ],
-  [{ how: "allowed", reach: "chat" }, "Allowed in this chat.", true],
+  [{ how: "allowed", scope: "chat", can_stop: true }, "Allowed in this chat."],
   [
-    { how: "allowed", reach: "expert" },
+    { how: "allowed", scope: "expert", can_stop: true },
     "Allowed in every chat with Maya on this computer.",
-    true,
   ],
   [
-    { how: "allowed", reach: "team" },
+    { how: "allowed", scope: "team", can_stop: true },
     "Allowed in every chat on this computer.",
-    true,
   ],
   [
-    { how: "judged", reach: "chat" },
+    { how: "judged", scope: "chat", can_stop: true },
     "Otto decides when to ask, in this chat.",
-    true,
   ],
   [
-    { how: "judged", reach: "expert" },
+    { how: "judged", scope: "expert", can_stop: true },
     "Otto decides when to ask, in every chat with Maya on this computer.",
-    true,
   ],
-  [
-    { how: "unsupervised", reach: "team" },
-    "This chat is Unsupervised, so Maya doesn't ask.",
-    false,
-  ],
-])("says how computer use goes: %o", async (stands, line, canStop) => {
+  // In an Unsupervised chat, where there is nothing to stop.
+  [{ how: "judged", scope: "chat" }, "Otto decides when to ask, in this chat."],
+  [{ how: "unsupervised" }, "This chat is Unsupervised, so Maya doesn't ask."],
+])("says how computer use goes: %o", async (stands, line) => {
   serve(stands);
 
   await openDetails("Maya");
 
   expect(await screen.findByText(line)).toBeDefined();
   expect(screen.queryByRole("button", { name: "Stop allowing" }) !== null).toBe(
-    canStop,
+    !!stands.can_stop,
   );
   expect(screen.queryByRole("button", { name: "Allow…" })).toBeNull();
 });
 
 test("calls Otto by his name in his own chats", async () => {
-  serve({ how: "allowed", reach: "expert" });
+  serve({ how: "allowed", scope: "expert", can_stop: true });
 
   await openDetails();
 
@@ -146,7 +139,7 @@ test("says nothing where the computer offers no computer use", async () => {
 
 test("stops it, and says that a running action finishes first", async () => {
   const stopped: string[] = [];
-  serve({ how: "allowed", reach: "expert" });
+  serve({ how: "allowed", scope: "expert", can_stop: true });
   server.use(
     http.delete(CONSENT_URL, ({ params }) => {
       stopped.push(String(params.sessionId));
@@ -174,7 +167,7 @@ test("stops it, and says that a running action finishes first", async () => {
 
 test("stops it while the computer is off", async () => {
   serve(
-    { how: "allowed", reach: "chat" },
+    { how: "allowed", scope: "chat", can_stop: true },
     { kind: "none", computer_use_consent: "pending" },
   );
   server.use(
@@ -193,7 +186,7 @@ test("stops it while the computer is off", async () => {
 });
 
 test("says that it is still allowed when it could not be stopped", async () => {
-  serve({ how: "allowed", reach: "chat" });
+  serve({ how: "allowed", scope: "chat", can_stop: true });
   server.use(
     http.delete(CONSENT_URL, () => new HttpResponse(null, { status: 503 })),
   );
@@ -210,11 +203,31 @@ test("says that it is still allowed when it could not be stopped", async () => {
   expect(screen.getByRole("button", { name: "Stop allowing" })).toBeDefined();
 });
 
+test("reads again what stands when it could not be stopped", async () => {
+  serve({ how: "allowed", scope: "chat", can_stop: true });
+  server.use(
+    http.delete(CONSENT_URL, () => {
+      serve({ how: "unsupervised" });
+      return new HttpResponse(null, { status: 409 });
+    }),
+  );
+  const user = await openDetails();
+
+  await user.click(
+    await screen.findByRole("button", { name: "Stop allowing" }),
+  );
+
+  expect(
+    await screen.findByText("This chat is Unsupervised, so Otto doesn't ask."),
+  ).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Stop allowing" })).toBeNull();
+});
+
 test("after a no to the pop-up, opens it again to allow", async () => {
   serve({ how: "refused" }, { ...CONNECTED, computer_use_consent: "denied" });
   server.use(
     getPostExperimentalSetSessionComputerUseConsentMockHandler200(() => {
-      serve({ how: "allowed", reach: "chat" });
+      serve({ how: "allowed", scope: "chat", can_stop: true });
       return { computer_use_consent: "approved" };
     }),
   );
@@ -274,4 +287,36 @@ test("a second no to the pop-up closes it and is not sent again", async () => {
     expect(screen.queryByRole("button", { name: "Not this time" })).toBeNull(),
   );
   expect(answers).toBe(0);
+});
+
+test("a no to the pop-up is sent where the one before no longer counts", async () => {
+  const answers: unknown[] = [];
+  const later = { ...CONNECTED, computer_use_tools: ["click"] };
+  serve({ how: "refused" }, { ...CONNECTED, computer_use_consent: "denied" });
+  server.use(
+    http.post(CONSENT_URL, async ({ request }) => {
+      const { approved } = (await request.json()) as { approved: boolean };
+      answers.push(approved);
+      const state = approved ? "pending" : "denied";
+      serve({ how: "asks" }, { ...later, computer_use_consent: state });
+      return approved
+        ? HttpResponse.json({ detail: "The scope changed" }, { status: 409 })
+        : HttpResponse.json({ computer_use_consent: state });
+    }),
+  );
+  const user = await openDetails();
+  await user.click(await screen.findByRole("button", { name: "Allow…" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Allow for this session" }),
+  );
+  await waitFor(() => expect(answers).toEqual([true]));
+
+  await user.click(
+    await screen.findByRole("button", { name: "Not this time" }),
+  );
+
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Not this time" })).toBeNull(),
+  );
+  expect(answers).toEqual([true, false]);
 });

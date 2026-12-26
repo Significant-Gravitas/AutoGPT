@@ -20,6 +20,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
@@ -128,6 +129,13 @@ def approved_for(subject_key: str) -> bool:
     if verdict.decision.approved:
         return verdict.decision.approved_subject == subject_key
     return verdict.subject is not None and verdict.subject.key == subject_key
+
+
+def approved_at() -> datetime | None:
+    """When the user approved exactly the non-registry call now running, on its card.
+    None where something else let it run."""
+    verdict = _RUNNING.get()
+    return verdict.decision.approved_at if verdict is not None else None
 
 
 async def release_non_registry_read(

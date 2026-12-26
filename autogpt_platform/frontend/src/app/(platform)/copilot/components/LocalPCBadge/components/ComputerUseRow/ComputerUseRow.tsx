@@ -4,7 +4,7 @@ import type { ComputerUseStands } from "@/app/api/__generated__/models/computerU
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { PopoverClose } from "@/components/molecules/Popover/Popover";
-import { canStopAllowing, describeComputerUse } from "./helpers";
+import { describeComputerUse } from "./helpers";
 import { useComputerUseRow } from "./useComputerUseRow";
 
 interface Props {
@@ -31,7 +31,7 @@ export function ComputerUseRow({ sessionID, stands, who, onAllow }: Props) {
           {describeComputerUse(stands, who)}
         </Text>
       </div>
-      {canStopAllowing(stands) ? (
+      {stands.can_stop ? (
         <Button
           type="button"
           variant="secondary"

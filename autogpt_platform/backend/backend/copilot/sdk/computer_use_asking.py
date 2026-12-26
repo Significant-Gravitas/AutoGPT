@@ -28,13 +28,15 @@ from pydantic import BaseModel, ConfigDict
 from backend.api.features.local_executor.consent import (
     ComputerUseConsent,
     ComputerUseStands,
+    approval_on_record,
     get_computer_use_consent,
     set_computer_use_consent,
 )
 from backend.copilot import gate
 from backend.copilot.context import get_execution_context
 from backend.copilot.gate import chat_rules
-from backend.copilot.gate.mcp_seam import CallRefused
+from backend.copilot.gate.mcp_seam import CallRefused, approved_at
+from backend.copilot.gate.review import APPROVAL_TTL
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk.computer_use_approval import Computer, Place, use_key
 from backend.copilot.sdk.computer_use_policy import ComputerUseScope
@@ -47,6 +49,7 @@ from backend.util.cache import cached
 
 logger = logging.getLogger(__name__)
 
+_STOPPED_KEY = "copilot:local-pc:stopped:"
 _ASKED_ABOUT_KEY = "copilot:local-pc:asked-about:"
 # Longer than a yes can last: the gate keeps a card for 30 days, and an answer to it
 # then lasts as long as its rules do.
@@ -111,40 +114,41 @@ class _AskedAbout(BaseModel):
 async def how_it_stands(
     user_id: str, session: ChatSession, asking: Asking, *, offered: bool
 ) -> ComputerUseStands | None:
-    """What the chat's page says of computer use, and how much of a yes "Stop
-    allowing" would take back. *offered*: the computer is connected and offers it.
-    Where it isn't, there is only a yes on a card to speak of."""
+    """What the chat's page says of computer use, and whether "Stop allowing" has a yes
+    to take back. *offered*: the computer is connected and offers it. Where it isn't,
+    there is only such a yes to speak of."""
     if not asking.on_a_card:
+        if asking.consent == "approved" or (
+            not offered and await approval_on_record(session.session_id, user_id)
+        ):
+            return ComputerUseStands(how="allowed", scope="chat", can_stop=True)
         if not offered:
             return None
-        if asking.consent == "approved":
-            return ComputerUseStands(how="allowed", reach="chat")
         return ComputerUseStands(
             how="refused" if asking.consent == "denied" else "asks"
         )
-    place = _place_of_the_chat(session)
-    subjects = _subjects(await _asked_about(user_id, place), place)
-    reach = await _yes_reaches(user_id, session, subjects)
-    if not offered and reach is None:
+    place, can_stop = _place_of_the_chat(session), False
+    if not _asks_nothing(session):
+        subjects = _subjects(await _asked_about(user_id, place), place)
+        can_stop = await _yes_reaches(user_id, session, subjects) is not None
+    if not offered and not can_stop:
         return None
-    hit = await chat_rules.rule_for(
-        session.session_id,
-        use_key(place),
-        user_id,
-        session.expert_id,
-        this_chat_only=session.metadata.team_expert,
-    )
-    if hit is None:
-        unasked = gate.resolve_mode(session) == "unsupervised"
-        return ComputerUseStands(how="unsupervised" if unasked else "asks", reach=reach)
-    if hit.rule == "allow":
-        return ComputerUseStands(how="allowed", reach=reach)
+    on_use = (session.session_id, use_key(place), user_id, session.expert_id)
+    this_chat_only = session.metadata.team_expert
+    hit = await chat_rules.rule_for(*on_use, this_chat_only=this_chat_only)
+    rule = hit.rule if hit else None
+    if _asks_nothing(session) and rule in (None, "allow"):
+        return ComputerUseStands(how="unsupervised")
+    if rule not in ("allow", "judge"):
+        return ComputerUseStands(how="asks", can_stop=can_stop)
     return ComputerUseStands(
-        how="judged" if hit.rule == "judge" else "asks", reach=reach
+        how="allowed" if rule == "allow" else "judged",
+        scope=await chat_rules.rule_reaches(*on_use, this_chat_only=this_chat_only),
+        can_stop=can_stop,
     )
 
 
-async def stop_allowing(user_id: str, session: ChatSession) -> None:
+async def stop_allowing(user_id: str, session: ChatSession) -> bool:
     """Take back what the user allowed on this computer, so that the next call asks:
     in this chat, or in every chat that a yes given from now on reaches. The clipboard
     and calls that reach the disk end with it. A call that is already running finishes.
@@ -153,7 +157,10 @@ async def stop_allowing(user_id: str, session: ChatSession) -> None:
     The pop-up's becomes a no: it opens by itself on anything but an answer, so it
     would ask again the moment it was stopped.
 
-    Raises where it can't be done, as the user is told that it was."""
+    False, with nothing taken back, in a chat that would not ask then either. Raises
+    where it can't be done. Only on True is the user told that it was."""
+    if _asks_nothing(session) and await asks_on_a_card(user_id, session):
+        return False
     place = _place_of_the_chat(session)
     asked_about = await _asked_about(user_id, place)
     subjects = _subjects(asked_about, place)
@@ -167,11 +174,67 @@ async def stop_allowing(user_id: str, session: ChatSession) -> None:
             for one in asked_about
             if reach == "team" or one.expert_id == session.expert_id
         }
-    for session_id, expert_id in chats:
-        await chat_rules.take_back(
-            session_id, subjects, user_id, expert_id, up_to=reach
-        )
+    await _note_the_stop(user_id, session, place, reach)
+    await chat_rules.take_back(chats, subjects, user_id, up_to=reach)
     await set_computer_use_consent(session.session_id, user_id, approved=False)
+    return True
+
+
+async def taken_back(
+    user_id: str, session: ChatSession, place: Place, called: str
+) -> str | None:
+    """What the call now running is answered with where the user approved it on its card
+    and pressed "Stop allowing" before it started, as while other cards of the chat
+    waited. None where it may run. *called* is the tool Otto named."""
+    given = approved_at()
+    if given is None:
+        return None
+    try:
+        redis = await get_redis_async()
+        stops = await redis.hmget(
+            _stopped_key(user_id, place), list(_covering(session).values())
+        )
+    except Exception:
+        logger.warning(
+            f"Could not read whether it was stopped in {session.session_id}",
+            exc_info=True,
+        )
+        return could_not_be_checked(called)
+    if all(stop is None or float(stop) <= given.timestamp() for stop in stops):
+        return None
+    return (
+        f"`{called}` did not run: the user approved it, then pressed Stop allowing for "
+        "computer use before it started. If the task still needs it, make the call "
+        "again: it asks them anew."
+    )
+
+
+async def _note_the_stop(
+    user_id: str, session: ChatSession, place: Place, reach: chat_rules.Scope
+) -> None:
+    """Keep when it was, for as long as a call that was approved before can still start
+    (:func:`taken_back`)."""
+    key = _stopped_key(user_id, place)
+    pipeline = (await get_redis_async()).pipeline(transaction=True)
+    pipeline.hset(key, _covering(session)[reach], str(time()))
+    pipeline.expire(key, APPROVAL_TTL)
+    await pipeline.execute()
+
+
+def _covering(session: ChatSession) -> dict[chat_rules.Scope, str]:
+    """What a stop is kept under that covers this chat, by how far it reaches."""
+    return {
+        "chat": f"chat:{session.session_id}",
+        "expert": f"expert:{session.expert_id or ''}",
+        "team": "team",
+    }
+
+
+def _asks_nothing(session: ChatSession) -> bool:
+    """An Unsupervised chat, where a card would ask: a call runs without a yes too.
+    Taking one back changes nothing there, or lets more run, since one kind of yes has
+    the supervisor look first."""
+    return gate.resolve_mode(session) == "unsupervised"
 
 
 def _place_of_the_chat(session: ChatSession) -> Place:
@@ -254,8 +317,15 @@ async def _asked_about(user_id: str, place: Place) -> list[_AskedAbout]:
 
 
 def _asked_about_key(user_id: str, place: Place) -> str:
-    where = f"{place.machine_id}@{place.organization_id or ''}"
-    return f"{_ASKED_ABOUT_KEY}{user_id}:{where}"
+    return f"{_ASKED_ABOUT_KEY}{user_id}:{_where(place)}"
+
+
+def _stopped_key(user_id: str, place: Place) -> str:
+    return f"{_STOPPED_KEY}{user_id}:{_where(place)}"
+
+
+def _where(place: Place) -> str:
+    return f"{place.machine_id}@{place.organization_id or ''}"
 
 
 def not_what_was_approved(called: str) -> str:

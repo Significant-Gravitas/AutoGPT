@@ -89,6 +89,7 @@ async def what_was_answered_goes_with_the_test(
         (held, "_key"),
         (consent, "_consent_key"),
         (computer_use_asking, "_asked_about_key"),
+        (computer_use_asking, "_stopped_key"),
     ):
         monkeypatch.setattr(module, name, record(vars(module)[name]))
     yield
@@ -194,7 +195,7 @@ async def test_stop_allowing_ends_a_yes_for_this_chat_or_for_every_chat(
         await (await _turn(me, one, computer)).call(SEE)
         await _approve(api, await _card(api, one, me.headers()), me.headers())
         await _turn(me, one, computer)
-    yes_here = {"how": "allowed", "reach": "chat"}
+    yes_here = {"how": "allowed", "scope": "chat", "can_stop": True}
     assert (await _status(api, chat, me.headers()))["computer_use_stands"] == yes_here
 
     refused = await _stop_allowing(api, chat, somebody_else.headers())
@@ -202,7 +203,7 @@ async def test_stop_allowing_ends_a_yes_for_this_chat_or_for_every_chat(
     assert not held_for_a_card(await (await _turn(me, chat, computer)).call(CLICK))
     assert (await _stop_allowing(api, chat, me.headers())).status_code == 204
 
-    asks = {"how": "asks", "reach": None}
+    asks = {"how": "asks", "scope": None, "can_stop": False}
     assert (await _status(api, chat, me.headers()))["computer_use_stands"] == asks
     assert held_for_a_card(await (await _turn(me, chat, computer)).call(CLICK))
     assert not held_for_a_card(await (await _turn(me, other, computer)).call(CLICK))
@@ -212,8 +213,9 @@ async def test_stop_allowing_ends_a_yes_for_this_chat_or_for_every_chat(
     rule = {"chat_rule": "allow", "chat_rule_scope": "expert"}
     await _approve(api, card, me.headers(), **rule)
     await _turn(me, chat, computer)
+    yes_everywhere = yes_here | {"scope": "expert"}
     status = await _status(api, other, me.headers())
-    assert status["computer_use_stands"] == {"how": "allowed", "reach": "expert"}
+    assert status["computer_use_stands"] == yes_everywhere
     assert (await _stop_allowing(api, other, me.headers())).status_code == 204
 
     for one in (chat, other, await _chat(me, me.org_id, me.team_id)):

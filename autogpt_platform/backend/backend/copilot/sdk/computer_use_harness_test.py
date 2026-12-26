@@ -340,11 +340,11 @@ class Scene:
         """What the web page reads every few seconds."""
         return await routes.get_session_executor(chat.session_id, USER)
 
-    async def stands(self, chat: ChatSession) -> tuple[str, str | None] | None:
-        """What the page says of computer use in the chat: how it goes, and how
-        far the yes reaches that "Stop allowing" takes back."""
+    async def stands(self, chat: ChatSession) -> tuple[str, str | None, bool] | None:
+        """What the page says of computer use in the chat: how it goes, how far that
+        holds, and whether it has "Stop allowing"."""
         stands = (await self.status(chat)).computer_use_stands
-        return (stands.how, stands.reach) if stands else None
+        return (stands.how, stands.scope, stands.can_stop) if stands else None
 
     async def stop_allowing(self, chat: ChatSession) -> None:
         """Press the page's "Stop allowing"."""

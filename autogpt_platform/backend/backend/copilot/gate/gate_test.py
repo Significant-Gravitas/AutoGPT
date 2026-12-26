@@ -71,7 +71,9 @@ def _session(
 
 
 def _row(status: ReviewStatus, payload: dict | None = None) -> SimpleNamespace:
-    return SimpleNamespace(status=status, payload=payload or {})
+    return SimpleNamespace(
+        status=status, payload=payload or {}, reviewed_at=datetime.now(UTC)
+    )
 
 
 @pytest.fixture
@@ -465,7 +467,7 @@ async def test_approval_is_bound_to_these_arguments(gate_on, clean_session_state
         ({}, None),
     ],
 )
-async def test_an_approval_says_what_its_card_was_about(
+async def test_an_approval_says_what_its_card_was_about_and_when_it_was_given(
     gate_on, clean_session_state, payload, named
 ):
     """Not what the call would act on now, which nobody approved."""
@@ -479,6 +481,7 @@ async def test_an_approval_says_what_its_card_was_about(
             "local_pc_computer", {}, "u", _session(), subject_of=subject_of
         )
     assert (decision.approved, decision.approved_subject) == (True, named)
+    assert decision.approved_at == card.reviewed_at
     subject_of.assert_not_awaited()
 
 

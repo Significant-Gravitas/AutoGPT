@@ -1745,7 +1745,9 @@ def creds():
 def _approve_only(review_id: str):
     async def find(rid, user_id, session_id):
         if rid == review_id:
-            return SimpleNamespace(status=ReviewStatus.APPROVED, payload={})
+            return SimpleNamespace(
+                status=ReviewStatus.APPROVED, payload={}, reviewed_at=datetime.now(UTC)
+            )
         return None
 
     return AsyncMock(side_effect=find)

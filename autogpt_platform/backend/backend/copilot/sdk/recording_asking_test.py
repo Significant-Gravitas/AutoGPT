@@ -92,6 +92,20 @@ async def test_a_yes_on_its_card_is_found_by_a_stop_from_another_chat(scene: Sce
     assert held_for_a_card(await dry_run(await scene.turn(first)))
 
 
+async def test_one_approved_before_a_stop_does_not_start_after_it(scene: Scene):
+    chat = scene.chat()
+    await dry_run(await scene.turn(chat))
+    await scene.answer()
+
+    await scene.stop_allowing(chat)
+    turn = await scene.turn(chat)
+
+    (late,) = turn.delivered
+    assert "`dry_run_skill` did not run" in late.content
+    assert "then pressed Stop allowing" in late.content
+    assert typed(scene) == []
+
+
 async def test_nobody_is_asked_for_a_yes_that_nothing_could_take_back(
     scene: Scene, monkeypatch: pytest.MonkeyPatch
 ):

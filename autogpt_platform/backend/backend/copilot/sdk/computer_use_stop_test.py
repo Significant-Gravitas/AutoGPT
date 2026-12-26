@@ -29,6 +29,8 @@ from backend.copilot.sdk.computer_use_harness_test import (
 )
 
 WIDER = ["expert", "team"]
+# What the page says of a chat that has nothing to stop.
+ASKS = ("asks", None, False)
 
 
 @pytest_asyncio.fixture
@@ -84,6 +86,89 @@ class TestWhereACardAsks:
         await scene.answer(cards=2)
         assert not await asks(scene, chat)
 
+    async def test_a_call_approved_before_it_does_not_start_after_it(
+        self, scene: Scene
+    ):
+        """An approved call can wait an hour for its turn, as while the chat's other
+        cards have no answer."""
+        chat = scene.chat()
+        await (await scene.turn(chat)).call(SEE)
+        await scene.answer()
+
+        await scene.stop_allowing(chat)
+        turn = await scene.turn(chat)
+
+        (late,) = turn.delivered
+        assert "then pressed Stop allowing" in late.content
+        assert scene.sent() == []
+        # Asked again and approved again, it runs.
+        assert await asks(scene, chat, SEE)
+        await scene.answer()
+        await scene.turn(chat)
+        assert [tool for tool, _ in scene.sent()] == ["get_window_state"]
+
+    @pytest.mark.parametrize(
+        "scope, stopped", [("chat", False), ("expert", True), ("team", True)]
+    )
+    async def test_nor_does_one_approved_in_another_chat_that_the_stop_reaches(
+        self, scene: Scene, scope, stopped: bool
+    ):
+        chat = await allow_from_now_on(scene, scope, id="session-2")
+        waiting = scene.chat()
+        await (await scene.turn(waiting)).call(PASTE)
+        await scene.answer(for_one_call=True)
+
+        await scene.stop_allowing(chat)
+        await scene.turn(waiting)
+
+        ran = [tool for tool, _ in scene.sent()]
+        assert ran == ["get_window_state"] + ([] if stopped else ["clipboard_read"])
+
+    async def test_nor_one_that_cannot_be_told_from_it(
+        self, scene: Scene, monkeypatch: pytest.MonkeyPatch
+    ):
+        chat = scene.chat()
+        await (await scene.turn(chat)).call(SEE)
+        await scene.answer()
+        monkeypatch.setattr(
+            computer_use_asking,
+            "get_redis_async",
+            AsyncMock(side_effect=ConnectionError("out of reach")),
+        )
+
+        turn = await scene.turn(chat)
+
+        (late,) = turn.delivered
+        assert "could not be checked just now" in late.content
+        assert scene.sent() == []
+
+    async def test_one_that_failed_halfway_is_finished_by_the_next(
+        self, scene: Scene, monkeypatch: pytest.MonkeyPatch
+    ):
+        """From a chat that has no yes of its own, so that only the one for every
+        chat leads to the others."""
+        with_its_own = await allowed(scene, id="session-0")
+        given_in = await allow_from_now_on(scene, "team")
+        chat = scene.chat(id="session-2")
+        delete, done = chat_rules.string_compare_and_set, []
+
+        async def gives_up(*args: Any, **kwargs: Any) -> bool:
+            if done:
+                raise ConnectionError("out of reach")
+            done.append(args)
+            return await delete(*args, **kwargs)
+
+        with monkeypatch.context() as broken:
+            broken.setattr(chat_rules, "string_compare_and_set", gives_up)
+            with pytest.raises(fastapi.HTTPException):
+                await scene.stop_allowing(chat)
+        assert await scene.stands(chat) == ("allowed", "team", True)
+
+        await scene.stop_allowing(chat)
+
+        for one in (chat, given_in, with_its_own):
+            assert await asks(scene, one)
+
     async def test_a_yes_for_another_chat_stands(self, scene: Scene):
         chat, other = await allowed(scene), await allowed(scene, id="session-2")
 
@@ -105,7 +190,7 @@ class TestWhereACardAsks:
 
         for one in (chat, given_in, with_its_own, scene.chat(id="session-3")):
             assert await asks(scene, one)
-            assert await scene.stands(one) == ("asks", None)
+            assert await scene.stands(one) == ASKS
 
     @pytest.mark.parametrize("scope, ends", [("expert", False), ("team", True)])
     async def test_whose_chats_it_ends_in(self, scene: Scene, scope, ends: bool):
@@ -243,6 +328,19 @@ class TestWhereThePopUpAsks:
         await scene.answer_the_popup(chat, allow=True)
         assert (await (await scene.turn(chat)).call(SEE))["isError"] is False
 
+    async def test_its_yes_is_taken_back_in_an_unsupervised_chat_too(
+        self, scene: Scene
+    ):
+        """The pop-up asks whatever the chat's mode."""
+        scene.approvals = False
+        chat = scene.chat("unsupervised")
+        await scene.answer_the_popup(chat, allow=True)
+
+        await scene.stop_allowing(chat)
+
+        assert await scene.stands(chat) == ("refused", None, False)
+        assert "local_pc_computer" not in (await scene.turn(chat)).tools
+
     async def test_a_yes_for_another_chat_stands(self, scene: Scene):
         scene.approvals = False
         chat, other = scene.chat(), scene.chat(id="session-2")
@@ -285,15 +383,15 @@ class TestApprovalsSwitchedAfterwards:
 class TestWhatThePageSays:
     async def test_it_follows_a_yes_and_its_end(self, scene: Scene):
         chat = scene.chat()
-        assert await scene.stands(chat) == ("asks", None)
+        assert await scene.stands(chat) == ASKS
         await (await scene.turn(chat)).call(SEE)
-        assert await scene.stands(chat) == ("asks", None)
+        assert await scene.stands(chat) == ASKS
 
         await scene.answer()
-        assert await scene.stands(chat) == ("allowed", "chat")
+        assert await scene.stands(chat) == ("allowed", "chat", True)
 
         await scene.stop_allowing(chat)
-        assert await scene.stands(chat) == ("asks", None)
+        assert await scene.stands(chat) == ASKS
 
     @pytest.mark.parametrize("scope", ["chat", *WIDER])
     @pytest.mark.parametrize("rule, how", [("allow", "allowed"), ("judge", "judged")])
@@ -305,32 +403,58 @@ class TestWhatThePageSays:
         await scene.answer(rule=rule, scope=scope)
 
         # In the chat it was given in, where it is that chat's own yes as well.
-        assert await scene.stands(chat) == (how, scope)
+        assert await scene.stands(chat) == (how, scope, True)
         elsewhere = await scene.stands(scene.chat(id="session-2"))
-        assert elsewhere == (("asks", None) if scope == "chat" else (how, scope))
+        assert elsewhere == (ASKS if scope == "chat" else (how, scope, True))
 
     async def test_a_script_allowed_from_now_on_can_be_taken_back_by_itself(
         self, scene: Scene
     ):
         chat = await allow_from_now_on(scene, "expert", SCRIPT)
-        assert await scene.stands(chat) == ("asks", "expert")
+        assert await scene.stands(chat) == ("asks", None, True)
 
         await scene.stop_allowing(chat)
 
-        assert await scene.stands(chat) == ("asks", None)
+        assert await scene.stands(chat) == ASKS
 
     async def test_unsupervised_asks_nothing_until_the_person_says_no(
         self, scene: Scene
     ):
         chat = scene.chat("unsupervised")
-        assert await scene.stands(chat) == ("unsupervised", None)
+        assert await scene.stands(chat) == ("unsupervised", None, False)
 
         key = computer_use_asking.use_key(
             computer_use_asking.place_of(scene.computer.machine_id, chat)
         )
         await chat_rules.set_ask(chat.session_id, key, USER, None)
 
-        assert await scene.stands(chat) == ("asks", None)
+        assert await scene.stands(chat) == ASKS
+
+    @pytest.mark.parametrize("scope", ["chat", *WIDER])
+    @pytest.mark.parametrize(
+        "rule, how", [("allow", "unsupervised"), ("judge", "judged")]
+    )
+    async def test_a_yes_from_before_the_chat_was_unsupervised(
+        self, scene: Scene, scope, rule, how
+    ):
+        """Without it the next call would run all the same, or run without the
+        supervisor's look. So there is nothing to stop, and a page from before the
+        switch is not told that it was."""
+        chat = scene.chat()
+        await (await scene.turn(chat)).call(SEE)
+        await scene.answer(rule=rule, scope=scope)
+        before = await scene.stands(chat)
+
+        chat.metadata.autopilot_mode = "unsupervised"
+
+        holds = scope if rule == "judge" else None
+        assert await scene.stands(chat) == (how, holds, False)
+        with pytest.raises(fastapi.HTTPException) as told:
+            await scene.stop_allowing(chat)
+        assert told.value.status_code == 409
+        # It counts again once the chat asks again, and can be stopped then.
+        chat.metadata.autopilot_mode = "auto"
+        assert await scene.stands(chat) == before
 
     async def test_while_the_computer_is_off_it_says_only_what_can_be_taken_back(
         self, scene: Scene
@@ -338,17 +462,46 @@ class TestWhatThePageSays:
         chat, other = await allowed(scene), scene.chat(id="session-2")
         scene.online = False
 
-        assert await scene.stands(chat) == ("allowed", "chat")
+        assert await scene.stands(chat) == ("allowed", "chat", True)
         assert await scene.stands(other) is None
+
+    async def test_so_it_does_of_the_popups_yes(self, scene: Scene):
+        scene.approvals = False
+        chat = scene.chat()
+        await scene.answer_the_popup(chat, allow=True)
+        scene.online = False
+        assert await scene.stands(chat) == ("allowed", "chat", True)
+
+        await scene.stop_allowing(chat)
+
+        assert await scene.stands(chat) is None
+        scene.online = True
+        assert "local_pc_computer" not in (await scene.turn(chat)).tools
+
+    async def test_the_line_is_about_computer_use_and_the_stop_about_all_of_it(
+        self, scene: Scene
+    ):
+        """Seeing the screen is allowed in this chat, the clipboard in every one."""
+        chat = await allowed(scene)
+        await (await scene.turn(chat)).call(PASTE)
+        await scene.answer(rule="allow", scope="team")
+        other = scene.chat(id="session-2")
+        assert await scene.stands(chat) == ("allowed", "chat", True)
+        assert await scene.stands(other) == ("asks", None, True)
+
+        await scene.stop_allowing(chat)
+
+        assert await scene.stands(chat) == await scene.stands(other) == ASKS
+        assert await asks(scene, other, PASTE)
 
     async def test_the_popups_answers(self, scene: Scene):
         scene.approvals = False
         chat = scene.chat()
-        assert await scene.stands(chat) == ("asks", None)
+        assert await scene.stands(chat) == ASKS
         await scene.answer_the_popup(chat, allow=True)
-        assert await scene.stands(chat) == ("allowed", "chat")
+        assert await scene.stands(chat) == ("allowed", "chat", True)
         await scene.stop_allowing(chat)
-        assert await scene.stands(chat) == ("refused", None)
+        assert await scene.stands(chat) == ("refused", None, False)
         scene.online = False
         assert await scene.stands(chat) is None
 

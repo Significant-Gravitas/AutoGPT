@@ -279,8 +279,8 @@ async def stop_allowing_computer_use(
     user_id: Annotated[str, Security(auth.get_user_id)],
 ) -> None:
     """Take back what the caller allowed on this chat's computer, so that Otto asks
-    again. Open whatever the rollout or the computer says: a yes can always be taken
-    back."""
+    again. Open whatever the rollout or the computer says. An Unsupervised chat asks
+    nothing either way, so there it answers 409."""
     session = await _require_owned_session(session_id, user_id)
     if session.metadata.execution_target.kind != "local":
         raise HTTPException(
@@ -288,7 +288,7 @@ async def stop_allowing_computer_use(
             detail="This chat doesn't run on a computer of yours.",
         )
     try:
-        await stop_allowing(user_id, _as_the_gate_reads_it(session))
+        stopped = await stop_allowing(user_id, _as_the_gate_reads_it(session))
     except Exception as exc:
         logger.exception(
             "Could not take back computer use in session %s", session_id[:12]
@@ -297,6 +297,11 @@ async def stop_allowing_computer_use(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Could not stop it just now. Try again.",
         ) from exc
+    if not stopped:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This chat is Unsupervised, so nothing in it asks.",
+        )
 
 
 @router.post(

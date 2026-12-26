@@ -9,12 +9,17 @@ import { useRef } from "react";
 export function useComputerUseRow(sessionID: string) {
   const queryClient = useQueryClient();
   const lineRef = useRef<HTMLDivElement>(null);
+
+  function readAgain() {
+    return queryClient.invalidateQueries({
+      queryKey: getGetExperimentalGetSessionExecutorQueryKey(sessionID),
+    });
+  }
+
   const { mutate, isPending } = useDeleteExperimentalStopAllowingComputerUse({
     mutation: {
       onSuccess: async () => {
-        await queryClient.invalidateQueries({
-          queryKey: getGetExperimentalGetSessionExecutorQueryKey(sessionID),
-        });
+        await readAgain();
         // The button is gone with the yes, so what it changed is read instead.
         lineRef.current?.focus();
         toast({
@@ -23,6 +28,7 @@ export function useComputerUseRow(sessionID: string) {
         });
       },
       onError: () => {
+        void readAgain();
         toast({
           variant: "destructive",
           title: "Could not stop computer use",

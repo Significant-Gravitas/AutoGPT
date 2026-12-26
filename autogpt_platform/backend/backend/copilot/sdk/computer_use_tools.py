@@ -49,6 +49,7 @@ from backend.copilot.sdk.computer_use_asking import (
     not_what_was_approved,
     note_what_may_be_allowed,
     place_of,
+    taken_back,
 )
 from backend.copilot.sdk.computer_use_policy import (
     LOCAL_PC_COMPUTER_TOOL,
@@ -116,7 +117,7 @@ async def _h_computer(args: dict[str, Any]) -> dict[str, Any]:
     try:
         spec = tool_spec(await computer.tools(_guard=guard), call.tool)
         used = used_approval_arguments(spec, call.arguments)
-        refusal = _unapproved(call, used)
+        refusal = await _unapproved(call, used)
         if refusal is not None:
             return refusal
         result = await computer.call(
@@ -168,7 +169,7 @@ async def computer_use_subject(args: dict[str, Any]) -> Subject | None:
     return subject
 
 
-def _unapproved(call: _Call, used: list[str]) -> dict[str, Any] | None:
+async def _unapproved(call: _Call, used: list[str]) -> dict[str, Any] | None:
     """The MCP error for a call that nothing approved as what it is now, by the
     computer's tool list as it reads now; None for one that may run. That list
     can change while a card waits, as when the app there is updated: a call asked
@@ -189,9 +190,10 @@ def _unapproved(call: _Call, used: list[str]) -> dict[str, Any] | None:
             "user what you wanted to do, or do the task without it.",
             details,
         )
-    if approved_for(key):
-        return None
-    return err("APPROVAL_REQUIRED", not_what_was_approved(call.tool), details)
+    if not approved_for(key):
+        return err("APPROVAL_REQUIRED", not_what_was_approved(call.tool), details)
+    stopped = await taken_back(use.user_id, use.session, place, call.tool)
+    return err("APPROVAL_REQUIRED", stopped, details) if stopped else None
 
 
 def _too_long(call: _Call) -> dict[str, Any]:

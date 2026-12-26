@@ -109,8 +109,8 @@ export function LocalPCComputerUseConsent({
   }
 
   function refuse() {
-    // The answer on record is a no already.
-    if (isReopened) onReopenedDone?.();
+    // Opened again and closed, the no on record stands.
+    if (executor?.computer_use_consent === "denied") onReopenedDone?.();
     else decide(false);
   }
 

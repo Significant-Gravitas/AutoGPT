@@ -20,6 +20,7 @@ a run into a question, never the reverse.
 
 import logging
 import uuid
+from datetime import datetime
 from functools import partial
 from typing import Any, Awaitable, Callable, Literal, TypeVar
 
@@ -124,6 +125,8 @@ class Decision(BaseModel):
     approved: bool = False
     # What that card said the call acts on, which may have changed since.
     approved_subject: str | None = None
+    # When they did, which can be long before the call runs.
+    approved_at: datetime | None = None
     # An active gate reached a verdict on this call: a card, a rule, the mode
     # or the supervisor. Nothing downstream asks again.
     decided: bool = False
@@ -386,6 +389,7 @@ async def _approved(
         approved=True,
         decided=True,
         approved_subject=review_store.subject_key(card),
+        approved_at=card.reviewed_at or card.updated_at or card.created_at,
     )
 
 

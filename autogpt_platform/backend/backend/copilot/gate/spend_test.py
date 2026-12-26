@@ -252,7 +252,9 @@ async def test_the_approval_runs_next_turn_and_buys_the_chat_one_more_dollar(
         await admit_turn(turn_2, user_id="user-1")
         _enter(turn_2)
     gate.find_review.return_value = SimpleNamespace(
-        status=ReviewStatus.APPROVED, payload={"spend": {}}
+        status=ReviewStatus.APPROVED,
+        payload={"spend": {}},
+        reviewed_at=datetime.now(UTC),
     )
     assert (await _check(_PAID)).allowed
     assert (await chat.snapshot(_ledger_id()))["ceiling"] == 2 * 10**6
@@ -290,7 +292,7 @@ async def test_a_money_card_the_fold_spent_buys_the_chat_one_more_dollar(gate, c
 async def test_an_approval_of_any_other_card_raises_nothing(gate, chat):
     await _open(chat, ceiling=0)
     gate.find_review.return_value = SimpleNamespace(
-        status=ReviewStatus.APPROVED, payload={}
+        status=ReviewStatus.APPROVED, payload={}, reviewed_at=datetime.now(UTC)
     )
     assert (await _check(_SEND)).allowed
     assert (await chat.snapshot(_ledger_id()))["ceiling"] == 0

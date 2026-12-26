@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Iterable
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -28,9 +28,12 @@ class ComputerUseStands(BaseModel):
     # approval system's supervisor decides whether to ask. "unsupervised": the chat's
     # mode asks nothing. "refused": the user said no in Local PC's own pop-up.
     how: Literal["asks", "allowed", "judged", "unsupervised", "refused"]
-    # How far the yes reaches that "Stop allowing" takes back: this chat, every chat
-    # with this expert (or with Otto), or every Expert. None where there is none.
-    reach: Literal["chat", "expert", "team"] | None = None
+    # How far "allowed" and "judged" hold: in this chat, in every chat with this expert
+    # (or with Otto), or with every Expert.
+    scope: Literal["chat", "expert", "team"] | None = None
+    # "Stop allowing" has a yes to take back: this one, or one to the clipboard or to a
+    # call that reaches the disk. Never where the chat would not ask without it either.
+    can_stop: bool = False
 
 
 _CONSENT_KEY_PREFIX = "copilot:local-executor:computer-use-consent:"
@@ -49,20 +52,7 @@ async def get_computer_use_consent(
     computer-use driver release, and the tools it offers."""
     if not user_id:
         return "pending"
-    try:
-        value = await (await get_redis_async()).get(_consent_key(session_id, user_id))
-        if isinstance(value, bytes):
-            value = value.decode("utf-8")
-        record = json.loads(value) if isinstance(value, str) else None
-    except Exception:
-        logger.exception(
-            "Failed to read Local PC computer-use consent for session %s",
-            session_id[:12],
-        )
-        return "pending"
-
-    if not isinstance(record, dict):
-        return "pending"
+    record = await _answer_on_record(session_id, user_id)
     state = record.get("state")
     if state == "denied":
         return "denied"
@@ -80,6 +70,13 @@ async def get_computer_use_consent(
     ):
         return "pending"
     return "approved"
+
+
+async def approval_on_record(session_id: str, user_id: str) -> bool:
+    """Whether the last answer is a yes, whatever the computer offers by now, if it is
+    connected at all. Only to say that there is one to take back: what may run goes by
+    :func:`get_computer_use_consent`."""
+    return (await _answer_on_record(session_id, user_id)).get("state") == "approved"
 
 
 async def set_computer_use_consent(
@@ -112,6 +109,22 @@ async def set_computer_use_consent(
     redis = await get_redis_async()
     await redis.setex(_consent_key(session_id, user_id), _CONSENT_TTL_SECONDS, record)
     return state
+
+
+async def _answer_on_record(session_id: str, user_id: str) -> dict[str, Any]:
+    """Empty where there is none, or it can't be read."""
+    try:
+        value = await (await get_redis_async()).get(_consent_key(session_id, user_id))
+        if isinstance(value, bytes):
+            value = value.decode("utf-8")
+        record = json.loads(value) if isinstance(value, str) else None
+    except Exception:
+        logger.exception(
+            "Failed to read Local PC computer-use consent for session %s",
+            session_id[:12],
+        )
+        return {}
+    return record if isinstance(record, dict) else {}
 
 
 def _consent_key(session_id: str, user_id: str) -> str:

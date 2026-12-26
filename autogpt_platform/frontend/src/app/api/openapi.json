@@ -7441,7 +7441,7 @@
       "delete": {
         "tags": ["experimental", "local-executor", "copilot"],
         "summary": "Stop Allowing Computer Use",
-        "description": "Take back what the caller allowed on this chat's computer, so that Otto asks\nagain. Open whatever the rollout or the computer says: a yes can always be taken\nback.",
+        "description": "Take back what the caller allowed on this chat's computer, so that Otto asks\nagain. Open whatever the rollout or the computer says. An Unsupervised chat asks\nnothing either way, so there it answers 409.",
         "operationId": "deleteExperimentalStopAllowingComputerUse",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -28403,12 +28403,17 @@
             "enum": ["asks", "allowed", "judged", "unsupervised", "refused"],
             "title": "How"
           },
-          "reach": {
+          "scope": {
             "anyOf": [
               { "type": "string", "enum": ["chat", "expert", "team"] },
               { "type": "null" }
             ],
-            "title": "Reach"
+            "title": "Scope"
+          },
+          "can_stop": {
+            "type": "boolean",
+            "title": "Can Stop",
+            "default": false
           }
         },
         "type": "object",

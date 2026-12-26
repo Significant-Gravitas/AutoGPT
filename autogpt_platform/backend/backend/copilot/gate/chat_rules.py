@@ -23,6 +23,7 @@ from backend.copilot.constants import AUTOPILOT_NAME
 from backend.copilot.gate.review import subject_key
 from backend.copilot.model import ChatSessionInfo, get_chat_session_metadata
 from backend.data.redis_client import get_redis_async
+from backend.data.redis_helpers import string_compare_and_set
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +128,26 @@ async def take_back_allow(
         await set_rule(session_id, user_id, rule_key, "judge")
 
 
+class _Stored(BaseModel):
+    """A rule as it is on record."""
+
+    model_config = ConfigDict(frozen=True)
+
+    key: str
+    scope: Scope
+    value: str
+
+    @property
+    def rule(self) -> ChatRule:
+        # A wider one is followed by the day it was given.
+        return _RULES.get(self.value.partition(" ")[0], "ask")
+
+    @property
+    def is_yes(self) -> bool:
+        """The user's own, or theirs to the supervisor's judgement."""
+        return self.rule != "ask"
+
+
 async def yes_reaches(
     session_id: str,
     rule_keys: Collection[str],
@@ -139,48 +160,72 @@ async def yes_reaches(
     widest scope one is on record at, None where every one of them asks. Raises where
     that can't be read."""
     up_to: Scope = "chat" if this_chat_only else "team"
-    yeses = await _yeses(session_id, rule_keys, user_id, expert_id, up_to)
-    return max(yeses.values(), key=_SCOPES.index, default=None)
+    stored = await _stored([(session_id, expert_id)], rule_keys, user_id, up_to)
+    return next((one.scope for one in reversed(stored) if one.is_yes), None)
 
 
-async def take_back(
+async def rule_reaches(
     session_id: str,
-    rule_keys: Collection[str],
+    rule_key: str,
     user_id: str,
     expert_id: str | None,
     *,
-    up_to: Scope,
-) -> None:
-    """Take back the user's yes on these subjects, in this chat and at the wider scopes
-    *up_to* that one: a call then asks as if they had never answered. They declined
-    nothing (`set_ask`), so no ``ask`` is left, and one on record stays. Raises where it
-    can't be done, as they are told that it was."""
-    redis = await get_redis_async()
-    for key in await _yeses(session_id, rule_keys, user_id, expert_id, up_to):
-        await redis.delete(key)
+    this_chat_only: bool = False,
+) -> Scope | None:
+    """How far the rule this chat goes by on the subject holds in the user's other chats:
+    to the widest one that says the same, short of one that says otherwise. None without
+    a rule. Raises where that can't be read."""
+    up_to: Scope = "chat" if this_chat_only else "team"
+    reach: Scope | None = None
+    rule: ChatRule | None = None
+    for one in await _stored([(session_id, expert_id)], [rule_key], user_id, up_to):
+        if rule not in (None, one.rule):
+            break
+        rule, reach = one.rule, one.scope
+    return reach
 
 
-async def _yeses(
-    session_id: str,
+async def take_back(
+    chats: Collection[tuple[str, str | None]],
     rule_keys: Collection[str],
     user_id: str,
-    expert_id: str | None,
+    *,
     up_to: Scope,
-) -> dict[str, Scope]:
-    """The rules that let one of these subjects go by, on the user's word or on the
-    supervisor's, by their key."""
+) -> None:
+    """Take back the user's yes on these subjects in *chats*, each named by its id and its
+    Expert's, and at the wider scopes *up_to* that one: a call then asks as if they had
+    never answered. They declined nothing (`set_ask`), so no ``ask`` is left, and one on
+    record stays, one given just now included.
+
+    The widest go last. What is left after a try that failed halfway is then found by
+    them again. Raises where it can't be done, as the user is told that it was."""
+    redis = await get_redis_async()
+    for one in await _stored(chats, rule_keys, user_id, up_to):
+        if one.is_yes:
+            await string_compare_and_set(redis, one.key, expected=one.value, new=None)
+
+
+async def _stored(
+    chats: Collection[tuple[str, str | None]],
+    rule_keys: Collection[str],
+    user_id: str,
+    up_to: Scope,
+) -> list[_Stored]:
+    """The rules on record for these subjects, the narrowest first."""
     asked: dict[str, Scope] = {}
     for rule_key in rule_keys:
-        asked[_key(session_id, user_id, rule_key)] = "chat"
-        for scope in _WIDER[: _SCOPES.index(up_to)]:
-            asked[_scoped_key(scope, user_id, expert_id, rule_key)] = scope
+        for session_id, expert_id in chats:
+            asked[_key(session_id, user_id, rule_key)] = "chat"
+            for scope in _WIDER[: _SCOPES.index(up_to)]:
+                asked[_scoped_key(scope, user_id, expert_id, rule_key)] = scope
     redis = await get_redis_async()
-    stored = await redis.mget_nonatomic(list(asked))
-    return {
-        key: scope
-        for (key, scope), raw in zip(asked.items(), stored)
-        if raw is not None and _text(raw).partition(" ")[0] in ("allow", "judge")
-    }
+    values = await redis.mget_nonatomic(list(asked))
+    found = [
+        _Stored(key=key, scope=scope, value=_text(value))
+        for (key, scope), value in zip(asked.items(), values)
+        if value is not None
+    ]
+    return sorted(found, key=lambda one: _SCOPES.index(one.scope))
 
 
 async def set_rule(

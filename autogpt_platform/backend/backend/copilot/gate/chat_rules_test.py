@@ -22,8 +22,12 @@ class _Redis:
     async def setex(self, key: str, ttl: int, value: str) -> None:
         self.data[key] = value
 
-    async def delete(self, key: str) -> None:
+    async def eval(self, _script: str, _keys: int, key: str, *args: str) -> int:
+        """As `string_compare_and_set` deletes: only what still reads as expected."""
+        if self.data.get(key) != args[0]:
+            return 0
         del self.data[key]
+        return 1
 
     async def get(self, key: str) -> str | None:
         return self.data.get(key)
@@ -252,13 +256,88 @@ async def test_a_yes_is_taken_back_up_to_the_scope_it_is_asked_for(redis, up_to)
     keys = {"mcp:h/t", "declined", "never-asked"}
     assert await chat_rules.yes_reaches("s", keys, "u", "frankie") == "team"
 
-    await chat_rules.take_back("s", keys, "u", "frankie", up_to=up_to)
+    await chat_rules.take_back([("s", "frankie")], keys, "u", up_to=up_to)
 
     left = {"chat": "team", "expert": "team", "team": None}[up_to]
     assert await chat_rules.yes_reaches("s", keys, "u", "frankie") == left
     in_this_chat = {"chat": "judge", "expert": "allow", "team": None}[up_to]
     assert await _rule("s", "mcp:h/t", "frankie") == in_this_chat
     assert await _rule("s", "declined", "frankie") == "ask"
+
+
+async def test_a_yes_is_taken_back_in_each_chat_it_is_asked_for(redis):
+    for chat in ("s", "s2", "s3"):
+        await chat_rules.set_rule(chat, "u", "mcp:h/t", "allow")
+    await chat_rules.set_scoped_rule("expert", "u", "maria", "mcp:h/t", "allow")
+
+    chats = [("s", "frankie"), ("s2", "maria")]
+    await chat_rules.take_back(chats, ["mcp:h/t"], "u", up_to="team")
+
+    assert await _rule("s", "mcp:h/t", "frankie") is None
+    assert await _rule("s2", "mcp:h/t", "maria") is None
+    assert await _rule("s3", "mcp:h/t") == "allow"
+
+
+async def test_the_widest_yes_goes_last(redis, monkeypatch):
+    """What a try that failed halfway left is found by it."""
+    for scope in SCOPES:
+        await _set(scope, "allow")
+    left = []
+    delete = redis.eval
+
+    async def watched(*args):
+        done = await delete(*args)
+        left.append(await chat_rules.yes_reaches("s", ["mcp:h/t"], "u", "frankie"))
+        return done
+
+    monkeypatch.setattr(redis, "eval", watched)
+    await chat_rules.take_back([("s", "frankie")], ["mcp:h/t"], "u", up_to="team")
+
+    assert left == ["team", "team", None]
+
+
+async def test_a_no_given_while_a_yes_is_taken_back_stays(redis, monkeypatch):
+    await _set("chat", "allow")
+    read = redis.mget_nonatomic
+
+    async def then_declined(keys):
+        found = await read(keys)
+        await chat_rules.set_ask("s", "mcp:h/t", "u", "frankie")
+        return found
+
+    with monkeypatch.context() as meanwhile:
+        meanwhile.setattr(redis, "mget_nonatomic", then_declined)
+        await chat_rules.take_back([("s", "frankie")], ["mcp:h/t"], "u", up_to="team")
+
+    assert await _rule("s", "mcp:h/t", "frankie") == "ask"
+
+
+@pytest.mark.parametrize(
+    "chat, expert, team, reaches",
+    [
+        ("allow", None, None, "chat"),
+        ("allow", "allow", None, "expert"),
+        ("allow", None, "allow", "team"),
+        (None, "judge", "judge", "team"),
+        # The user's other chats with the Expert go by its rule, which differs.
+        ("allow", "judge", "allow", "chat"),
+        ("judge", "judge", "allow", "expert"),
+        (None, None, None, None),
+    ],
+)
+async def test_how_far_the_rule_a_chat_goes_by_holds(
+    redis, chat, expert, team, reaches
+):
+    for scope, rule in (("chat", chat), ("expert", expert), ("team", team)):
+        if rule is not None:
+            await _set(scope, rule)
+
+    assert await chat_rules.rule_reaches("s", "mcp:h/t", "u", "frankie") == reaches
+    here = "chat" if chat else None
+    only_here = await chat_rules.rule_reaches(
+        "s", "mcp:h/t", "u", "frankie", this_chat_only=True
+    )
+    assert only_here == here
 
 
 async def test_how_far_a_yes_reaches_leaves_out_what_does_not_count_here(redis):
@@ -311,7 +390,7 @@ async def test_the_narrowest_rule_decides_on_a_real_cluster():
         hit = await chat_rules.rule_for(chat, key, user, "frankie")
         assert hit is not None and (hit.rule, hit.scope) == ("ask", "chat")
 
-        await chat_rules.take_back(chat, [key], user, "frankie", up_to="team")
+        await chat_rules.take_back([(chat, "frankie")], [key], user, up_to="team")
         assert await chat_rules.yes_reaches(chat, [key], user, "frankie") is None
         hit = await chat_rules.rule_for(chat, key, user, "frankie")
         assert hit is not None and hit.rule == "ask"
