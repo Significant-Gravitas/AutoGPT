@@ -134,6 +134,7 @@
 * [Google Gmail](block-integrations/google/gmail.md)
 * [Google Maps Platform Docs](block-integrations/google/maps_platform_docs.md)
 * [Google Sheets](block-integrations/google/sheets.md)
+* [Gusto Payrolls](block-integrations/gusto/payrolls.md)
 * [Hacker News Items](block-integrations/hacker_news/items.md)
 * [Hacker News Search](block-integrations/hacker_news/search.md)
 * [Hacker News Stories](block-integrations/hacker_news/stories.md)

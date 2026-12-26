@@ -30,6 +30,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `found.png` | [Found site icon](https://found.com/apple-touch-icon.png), linked from [found.com](https://found.com); resized to 128x128 and rounded to match the other logos |
 | `givebutter.png` | [Givebutter site icon](https://cdn.prod.website-files.com/612f5131b9c94ecd0fe9c722/612f5131b9c94e1aafe9cb21_gb-ico.png), linked from [givebutter.com](https://givebutter.com); resized to 128x128 to match the other logos |
 | `godaddy.png` | [GoDaddy developer brand icon](https://developer.godaddy.com/images/brand/apple-touch-icon.png), linked from [developer.godaddy.com](https://developer.godaddy.com); resized to 128x128 to match the other logos |
+| `gusto.png`       | [Gusto Mobile app icon](https://apps.apple.com/app/id1478804271), 256x256 from the App Store; rounded to match the other logos                                                  |
 | `harvest.png` | [Harvest site icon](https://www.getharvest.com/hubfs/apple-touch-icon.png), linked from [www.getharvest.com](https://www.getharvest.com); resized to 128x128 and rounded to match the other logos |
 | `heygen.png`      | [HeyGen app icon](https://app.heygen.com/apple-touch-icon.png), linked from [app.heygen.com](https://app.heygen.com)                                                            |
 | `highlevel.png` | [HighLevel GitHub organization avatar](https://github.com/GoHighLevel.png), linked from [github.com](https://github.com/GoHighLevel); resized to 128x128 and rounded to match the other logos |
