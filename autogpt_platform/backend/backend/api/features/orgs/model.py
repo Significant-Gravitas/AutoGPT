@@ -1,5 +1,6 @@
 """Pydantic request/response models for organization management."""
 
+import json
 from datetime import datetime
 from email.utils import getaddresses
 from typing import Literal
@@ -16,6 +17,7 @@ from backend.util.text_limits import (
     IDText,
 )
 
+from .computers import MembersComputers, members_computers
 from .team_model import TeamResponse
 
 
@@ -50,6 +52,20 @@ class UpdateOrgRequest(BaseModel):
     # Organization.settings["memory"]["holdBuffer"] — the exact key
     # copilot/graphiti/tiers.hold_buffer_enabled reads.
     memory_hold_buffer: bool | None = None
+    members_computers_allowed: bool | None = Field(
+        default=None,
+        description=(
+            "Whether members may use their own computers in this team "
+            "organization's chats. Left out, it stays as it is."
+        ),
+    )
+    members_screens_allowed: bool | None = Field(
+        default=None,
+        description=(
+            "Whether Otto may see and control the screens of members' computers "
+            "there. Left out, it stays as it is."
+        ),
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -71,6 +87,31 @@ class UpdateOrgData(BaseModel):
     description: str | None = None
     avatar_url: str | None = None
     memory_hold_buffer: bool | None = None
+    members_computers_allowed: bool | None = None
+    members_screens_allowed: bool | None = None
+
+    @property
+    def about_computers(self) -> bool:
+        """Whether it changes what members may do with their own computers."""
+        return (
+            self.members_computers_allowed is not None
+            or self.members_screens_allowed is not None
+        )
+
+
+def settings_dict(settings: object) -> dict:
+    """An Organization.settings value as a dict of the caller's own.
+
+    The column can hold a parsed dict or the raw JSON-string form; anything
+    unrecognized collapses to an empty dict so a read-modify-write never
+    clobbers on malformed input (it just rebuilds from empty).
+    """
+    if isinstance(settings, str):
+        try:
+            settings = json.loads(settings)
+        except json.JSONDecodeError:
+            return {}
+    return dict(settings) if isinstance(settings, dict) else {}
 
 
 def _hold_buffer_from_settings(settings) -> bool:
@@ -79,19 +120,9 @@ def _hold_buffer_from_settings(settings) -> bool:
     Mirrors ``copilot/graphiti/tiers.hold_buffer_enabled`` exactly (same key
     path, same default) so the API surfaces the value the shared-write
     governance path actually enforces. Any missing/malformed setting → True
-    (the safer, review-gated default). Handles both a parsed dict and the raw
-    JSON-string form the settings column can hold.
+    (the safer, review-gated default).
     """
-    if isinstance(settings, str):
-        import json
-
-        try:
-            settings = json.loads(settings)
-        except (json.JSONDecodeError, TypeError):
-            return True
-    if not isinstance(settings, dict):
-        return True
-    memory = settings.get("memory")
+    memory = settings_dict(settings).get("memory")
     if not isinstance(memory, dict):
         return True
     return bool(memory.get("holdBuffer", True))
@@ -117,9 +148,29 @@ class OrgResponse(BaseModel):
     created_at: datetime
     # Reflects Organization.settings["memory"]["holdBuffer"]; True when absent.
     memory_hold_buffer: bool = True
+    members_computers_allowed: bool = Field(
+        default=True,
+        description=(
+            "Whether members may use their own computers in this organization's "
+            "chats. A personal organization always allows it."
+        ),
+    )
+    members_screens_allowed: bool = Field(
+        default=True,
+        description=(
+            "Whether Otto may see and control the screens of members' computers "
+            "there. Never while members_computers_allowed is false."
+        ),
+    )
 
     @staticmethod
     def from_db(org, member_count: int) -> "OrgResponse":
+        settings = getattr(org, "settings", None)
+        computers = (
+            MembersComputers()
+            if org.isPersonal
+            else members_computers(settings_dict(settings))
+        )
         return OrgResponse(
             id=org.id,
             name=org.name,
@@ -129,9 +180,9 @@ class OrgResponse(BaseModel):
             is_personal=org.isPersonal,
             member_count=member_count,
             created_at=org.createdAt,
-            memory_hold_buffer=_hold_buffer_from_settings(
-                getattr(org, "settings", None)
-            ),
+            memory_hold_buffer=_hold_buffer_from_settings(settings),
+            members_computers_allowed=computers.computers,
+            members_screens_allowed=computers.screens,
         )
 
 

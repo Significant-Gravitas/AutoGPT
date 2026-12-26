@@ -50,6 +50,7 @@ from backend.api.features.library.triggers import (
 )
 from backend.api.features.onboarding_dump import db as onboarding_dump_db
 from backend.api.features.orgs.db import (
+    get_org_computers,
     get_shared_memory_hold_buffer,
     get_shared_memory_org_access,
     get_user_default_team,
@@ -890,6 +891,7 @@ class DatabaseManager(AppService):
     get_shared_memory_org_access = _(get_shared_memory_org_access)
     list_shared_memory_team_access = _(list_shared_memory_team_access)
     get_shared_memory_hold_buffer = _(get_shared_memory_hold_buffer)
+    get_org_computers = _(get_org_computers)
     resolve_member_tenancy = _(resolve_member_tenancy)
 
     find_server_link_owner = _(platform_linking_db.find_server_link_owner)
@@ -1630,6 +1632,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_shared_memory_org_access = d.get_shared_memory_org_access
     list_shared_memory_team_access = d.list_shared_memory_team_access
     get_shared_memory_hold_buffer = d.get_shared_memory_hold_buffer
+    get_org_computers = d.get_org_computers
     resolve_member_tenancy = d.resolve_member_tenancy
     find_user_link_owner = d.find_user_link_owner
     resolve_server_link = d.resolve_server_link
