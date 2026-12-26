@@ -2,6 +2,18 @@
 
 This guide provides context for coding agents when updating the **autogpt_platform** folder.
 
+## Codex instruction budget
+
+This repository intentionally keeps detailed guidance in stacked `AGENTS.md` files, and the longest root-to-leaf chain is about 104 KiB (106 KB). OpenAI Codex concatenates those files for the current directory and truncates the combined instructions at `project_doc_max_bytes = 32768` (32 KiB) by default, which silently drops nested subdirectory rules.
+
+This repository sets the limit in `.codex/config.toml` for trusted Codex projects. When using Codex in this repository, raise the limit in `~/.codex/config.toml` as well if the project is untrusted or your session does not load project config. Put `project_doc_max_bytes` at the root of the file, before any `[table]` headers (appending it after a table such as `[mcp_servers.autogpt-docs]` makes it a key of that table instead):
+
+```toml
+project_doc_max_bytes = 131072
+```
+
+Restart Codex or start a new session after changing the setting; running sessions keep the old limit. This covers nested chains under `autogpt_platform/backend/backend/copilot/graphiti/`, `.claude/skills/vercel-react-best-practices/`, `autogpt_platform/frontend/src/tests/`, and `local_executor/`.
+
 ## Linear tickets (core team)
 
 For the AutoGPT core team, whose agents reach our Linear workspace through the Linear MCP server (`https://mcp.linear.app/mcp`). Outside contributors: skip this section and link the GitHub issue your PR addresses instead.
