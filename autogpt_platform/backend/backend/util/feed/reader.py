@@ -145,7 +145,9 @@ def _parts(
 
 
 def _read_whole(head: bytes, utf8: bytes, start: int) -> dict[str, Any]:
-    if len(utf8) - start + _declared_text(head, utf8) > MAX_PARSED_BYTES:
+    size = len(utf8) - start
+    # Counting goes over the feed once for every entity, so a small one only
+    if size > MAX_PARSED_BYTES or size + _declared_text(head, utf8) > MAX_PARSED_BYTES:
         raise FeedTooLargeError
     # A stream, because feedparser opens a bytes or str value as a file. The line
     # break keeps its search for an encoding, on the first line, off the feed.
@@ -156,11 +158,12 @@ def _read_whole(head: bytes, utf8: bytes, start: int) -> dict[str, Any]:
 
 
 def _declared_text(head: bytes, utf8: bytes) -> int:
-    """The length of what feedparser puts in place of the entities *head* declares.
+    """The bytes of what feedparser puts in place of the entities *head* declares.
     It leaves out those that use another one."""
     _, _, entities = replace_doctype(head + b"<a")
     return sum(
-        utf8.count(f"&{name};".encode()) * len(text) for name, text in entities.items()
+        utf8.count(f"&{name};".encode()) * len(text.encode())
+        for name, text in entities.items()
     )
 
 

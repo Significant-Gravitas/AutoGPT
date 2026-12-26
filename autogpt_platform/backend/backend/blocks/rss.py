@@ -22,7 +22,7 @@ from backend.util.request import (
     ResponseTooLargeError,
 )
 
-# The largest found in a survey of 221 feeds was 87.5 MB, a podcast of 12,685 episodes.
+# Room for the largest real feeds seen, around 90 MB: podcasts of 12,000 episodes.
 MAX_FEED_SIZE = 100 * 1024 * 1024
 # A site can be down for a moment, so a continuous read goes on past this many
 # failed polls in a row. The next one ends it.

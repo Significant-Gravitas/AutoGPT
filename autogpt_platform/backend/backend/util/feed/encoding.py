@@ -2,6 +2,7 @@
 does, but in time that stays linear in its size."""
 
 import codecs
+import io
 import re
 from collections.abc import Iterator
 
@@ -66,8 +67,10 @@ def to_utf8(content: bytes, start: int, encoding: str) -> bytes | None:
     try:
         # Python also has codecs that aren't for text, and refuses them only here
         "<".encode(encoding)
-        text = codecs.iterdecode(_chunks(content, start), encoding)
-        return b"".join(piece.encode() for piece in text)
+        utf8 = io.BytesIO()
+        for piece in codecs.iterdecode(_chunks(content, start), encoding):
+            utf8.write(piece.encode())
+        return utf8.getvalue()
     except (UnicodeError, LookupError):
         return None
 

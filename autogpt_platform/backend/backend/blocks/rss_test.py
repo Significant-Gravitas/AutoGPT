@@ -1,6 +1,6 @@
 import asyncio
 import socket
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import ANY, AsyncMock, call, patch
 
 import feedparser
@@ -88,7 +88,10 @@ async def test_run_once_does_not_sleep(monkeypatch, has_entries, polling_rate):
         if has_entries
         else [("entries", [])]
     )
-    parse_feed.assert_awaited_once_with(input_data.rss_url, ANY)
+    [(url, since)] = [call.args for call in parse_feed.await_args_list]
+    assert url == input_data.rss_url
+    window = timedelta(minutes=input_data.time_period)
+    assert abs(published - window - since) < timedelta(minutes=5)
     sleep.assert_not_called()
 
 

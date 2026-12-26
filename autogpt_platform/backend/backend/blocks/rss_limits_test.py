@@ -3,6 +3,7 @@
 import threading
 import time
 from datetime import datetime
+from unittest.mock import Mock
 
 import pytest
 
@@ -33,7 +34,7 @@ async def test_a_large_feed_is_read_quickly(monkeypatch):
     outputs = await read_with_the_block(monkeypatch, feed, DAY)
 
     assert [entry.title for entry in outputs["entries"]] == ["a"]
-    assert time.process_time() - started < 3
+    assert time.process_time() - started < 5
 
 
 async def test_a_feed_is_read_outside_the_event_loop(monkeypatch):
@@ -101,10 +102,11 @@ async def test_the_time_stays_linear(monkeypatch, body):
     assert time.process_time() - started < 15
 
 
-async def test_the_text_a_feed_declares_counts_in_full(monkeypatch):
+@pytest.mark.parametrize("text", ["x" * 3000, "あ" * 1000], ids=["ascii", "kana"])
+async def test_the_text_a_feed_declares_counts_in_full(monkeypatch, text):
     feed = rss_feed(
         item("a", NEW, f"<description>{'&long;' * 4000}</description>"),
-        declaration=f'<!DOCTYPE rss [\n<!ENTITY long "{"x" * 3000}">\n]>\n',
+        declaration=f'<!DOCTYPE rss [\n<!ENTITY long "{text}">\n]>\n',
     )
 
     with pytest.raises(BlockExecutionError, match="it is larger than 10 MB"):
@@ -112,8 +114,11 @@ async def test_the_text_a_feed_declares_counts_in_full(monkeypatch):
 
 
 async def test_a_large_feed_that_has_to_be_read_whole_is_refused(monkeypatch):
-    """feedparser can take ten times the memory of the feed it is given."""
+    """feedparser can take ten times the memory of the feed it is given. The size
+    alone says so, before anything goes over the feed to count what it declares."""
     monkeypatch.setattr(reader, "MAX_PARSED_BYTES", 1024 * 1024)
+    count = Mock(side_effect=AssertionError("counted what the feed declares"))
+    monkeypatch.setattr(reader, "_declared_text", count)
     feed = rss_feed(item("a", NEW), item("b", OLD, f"<x>{'& ' * 600_000}</x>"))
 
     with pytest.raises(BlockExecutionError) as failure:

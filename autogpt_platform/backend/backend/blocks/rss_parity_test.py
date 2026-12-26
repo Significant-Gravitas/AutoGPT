@@ -2,6 +2,7 @@
 like, that has to say the same as feedparser reading all of it."""
 
 import io
+import logging
 from datetime import datetime
 
 import feedparser
@@ -105,7 +106,7 @@ async def assert_reads_like_feedparser(
     for minutes in (DAY, EVERYTHING):
         caplog.clear()
         outputs = await read_with_the_block(monkeypatch, body, minutes)
-        warnings = caplog.messages.copy()
+        warnings = warnings_in(caplog)
 
         caplog.clear()
         monkeypatch.setattr(rss, "read_feed", read_with_feedparser_alone)
@@ -113,10 +114,19 @@ async def assert_reads_like_feedparser(
         monkeypatch.setattr(rss, "read_feed", read_feed)
 
         assert outputs == expected
-        assert warnings == caplog.messages
+        assert warnings == warnings_in(caplog)
         if minutes == DAY and titles is not None:
             assert [entry.title for entry in outputs["entries"]] == titles
         assert expected["entries"]
+
+
+def warnings_in(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """Without the test server's access log, which says at which second it was asked."""
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno >= logging.WARNING
+    ]
 
 
 def read_with_feedparser_alone(content: bytes, since: datetime | None):
