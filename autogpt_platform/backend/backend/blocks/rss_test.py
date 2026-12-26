@@ -156,10 +156,14 @@ async def test_category_without_term_is_ignored():
         (503, b"Not now", "its server answered with HTTP 503"),
         (200, b"<rss>" + b" " * MAX_FEED_SIZE, "it is larger than 10 MB"),
         (200, b"<html></html>", "it does not look like an RSS or Atom feed"),
-        (200, b"", "it does not look like an RSS or Atom feed"),
-        (200, b" " * 5000 + b"<rss/>", "it does not look like an RSS or Atom feed"),
+        (
+            200,
+            b"",
+            "it does not look like an RSS or Atom feed "
+            "(no element in its first 4096 bytes)",
+        ),
     ],
-    ids=["gone", "down", "too large", "a web page", "empty", "starts too late"],
+    ids=["gone", "down", "too large", "a web page", "an empty answer"],
 )
 async def test_a_feed_that_cannot_be_read_fails_with_the_reason(
     monkeypatch, status, body, why

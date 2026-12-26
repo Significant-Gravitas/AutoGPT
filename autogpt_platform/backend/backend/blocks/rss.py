@@ -143,7 +143,10 @@ class ReadRSSFeedBlock(Block):
             # parser scans; no headers, as feedparser itself uses for a stream.
             utf8 = convert_to_utf8({}, response.content, {})
             if not _preamble_is_short(utf8):
-                raise ValueError(NOT_A_FEED)
+                raise ValueError(
+                    f"{NOT_A_FEED} (no element in its first "
+                    f"{MAX_FEED_PREAMBLE_BYTES} bytes)"
+                )
             # A stream, because feedparser opens a bytes or str value as a file
             feed = feedparser.parse(io.BytesIO(utf8))
             # A web page parses as well, into a feed of no known kind
