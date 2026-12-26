@@ -28,6 +28,7 @@ from backend.executor.scheduler import GraphExecutionJobInfo
 from backend.usecases.sample import create_test_graph
 from backend.util.background import _background_tasks
 from backend.util.clients import get_scheduler_client
+from backend.util.exceptions import ConflictError
 from backend.util.test import SpinTestServer
 
 # New Year's midnight: no schedule fires while a test runs.
@@ -217,6 +218,13 @@ async def test_a_schedule_letting_go_paused_without_the_mark_stays_paused(
     """Only marked schedules resume on re-hire. One the expert was let go
     with, but paused by the same unmarked call a user's pause makes, can't
     be told apart from the user's, so it stays paused."""
+    library_agent = await prisma.models.LibraryAgent.prisma().find_first(
+        where={"userId": hire.owner_id, "agentGraphId": hire.graph_id}
+    )
+    assert library_agent is not None
+    installed = await experts_db.install_workflow(
+        hire.owner_id, hire.expert_id, library_agent_id=library_agent.id
+    )
     first = await _schedule(hire, "Morning report")
     second = await _schedule(hire, "Weekly digest")
     # Let go with its schedules paused unmarked.
@@ -235,3 +243,25 @@ async def test_a_schedule_letting_go_paused_without_the_mark_stays_paused(
 
     back = await _schedules(hire)
     assert not back[first].next_run_time and not back[second].next_run_time
+
+    # Only an explicit choice brings one of the unmarked schedules back.
+    expert = await experts_db.get_expert(hire.owner_id, hire.expert_id)
+    assert expert is not None
+    await scheduling.resume_expert_workflow_schedule(
+        hire.owner_id, expert, installed.id, back[first]
+    )
+    chosen = await _schedules(hire)
+    assert chosen[first].next_run_time and not chosen[second].next_run_time
+
+    # Even a stale Team page cannot start a job after removal or mistakenly
+    # authorize it against a fresh installation of the same library workflow.
+    await experts_db.remove_workflow(hire.owner_id, hire.expert_id, installed.id)
+    await experts_db.install_workflow(
+        hire.owner_id, hire.expert_id, library_agent_id=library_agent.id
+    )
+    with pytest.raises(ConflictError):
+        await scheduling.resume_expert_workflow_schedule(
+            hire.owner_id, expert, installed.id, back[second]
+        )
+    remaining = await _schedules(hire)
+    assert not remaining[first].next_run_time and not remaining[second].next_run_time

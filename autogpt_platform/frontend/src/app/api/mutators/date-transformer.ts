@@ -17,6 +17,7 @@ const USER_PAYLOAD_KEYS = new Set([
   "input_data",
   "output_data",
   "credential_inputs",
+  "input_credentials",
   "nodes_input_masks",
   "input_default",
   "payload",
@@ -27,6 +28,7 @@ const USER_PAYLOAD_KEYS = new Set([
 // Text a person typed, which may happen to look like a time.
 const TEXT_KEYS = new Set([
   "name",
+  "agent_name",
   "description",
   "note",
   "reference",

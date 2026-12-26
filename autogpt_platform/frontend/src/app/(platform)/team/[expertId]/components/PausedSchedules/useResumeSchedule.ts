@@ -1,0 +1,48 @@
+import {
+  getGetExpertQueryKey,
+  useResumeExpertWorkflowSchedule,
+} from "@/app/api/__generated__/endpoints/experts/experts";
+import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
+import { useToast } from "@/components/molecules/Toast/use-toast";
+import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
+import { useQueryClient } from "@tanstack/react-query";
+
+export function useResumeSchedule(
+  expertID: string,
+  workflowID: string | undefined,
+  schedule: GraphExecutionJobInfo,
+  name: string,
+) {
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
+  const { mutate, isPending } = useResumeExpertWorkflowSchedule({
+    mutation: {
+      onError: () => {
+        toast({
+          title: `Could not resume ${name}`,
+          description: "Please try again.",
+          variant: "destructive",
+        });
+      },
+      onSettled: () =>
+        Promise.all([
+          invalidateAllScheduleQueries(queryClient, schedule.graph_id),
+          queryClient.invalidateQueries({
+            queryKey: getGetExpertQueryKey(expertID),
+          }),
+        ]),
+    },
+  });
+
+  function resume() {
+    if (!workflowID) return;
+    mutate({
+      expertId: expertID,
+      scheduleId: schedule.id,
+      params: { workflow_id: workflowID },
+      data: schedule,
+    });
+  }
+
+  return { resume, isPending };
+}

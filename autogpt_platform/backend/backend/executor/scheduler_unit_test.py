@@ -2253,18 +2253,29 @@ def test_add_graph_schedule_pins_expert_to_personal_tenancy():
         return_value=("personal-org", "personal-team")
     )
     call_count = 0
+    # Chat scheduled the graph with no installation on the expert, so the
+    # snapshot before validation and the one under the lock agree (empty).
+    installation_snapshots = iter([set(), set()])
 
     def fake_run_async(coro, *args, **kwargs):
         nonlocal call_count
+        if getattr(coro, "__name__", None) == "_installed_workflows":
+            coro.close()
+            return next(installation_snapshots)
         call_count += 1
         if call_count == 1:
             return asyncio.run(coro)
         coro.close()
         return None
 
+    # The lock's own acquisition against Redis is covered by
+    # scheduler_archive_mark_test; here it is a boundary.
+    creation_lock = MagicMock()
+
     with (
         patch(f"{_SCHEDULER_PATH}.experts_db", return_value=expert_store),
         patch(f"{_SCHEDULER_PATH}.run_async", side_effect=fake_run_async),
+        patch(f"{_SCHEDULER_PATH}.workflow_creation_lock", creation_lock),
         patch.object(scheduler, "_persist_schedule", return_value=job) as persist,
     ):
         info = scheduler.add_graph_execution_schedule(
@@ -2283,6 +2294,9 @@ def test_add_graph_schedule_pins_expert_to_personal_tenancy():
     expert_store.resolve_private_expert_tenancy.assert_awaited_once_with(
         "owner-1", "expert-1"
     )
+    creation_lock.assert_called_once_with("owner-1", "expert-1")
+    creation_lock.return_value.__enter__.assert_called_once()
+    assert next(installation_snapshots, None) is None
     job_args = persist.call_args.kwargs["job_args"]
     assert job_args.organization_id == "personal-org"
     assert job_args.team_id == "personal-team"

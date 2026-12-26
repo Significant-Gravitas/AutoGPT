@@ -341,7 +341,7 @@ export function getExpertSchedules(
     .filter(
       (schedule) =>
         schedule.expert_id === expert.id ||
-        workflowScheduleIds.has(schedule.id),
+        (schedule.expert_id == null && workflowScheduleIds.has(schedule.id)),
     )
     .sort((a, b) => nextRunMs(a) - nextRunMs(b));
 }

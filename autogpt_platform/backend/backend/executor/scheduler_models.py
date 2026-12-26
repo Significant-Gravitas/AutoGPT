@@ -8,6 +8,8 @@ scheduler job implementations at import time.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Union
 
@@ -54,6 +56,9 @@ class GraphExecutionJobArgs(BaseModel):
     # every execution this schedule fires. Optional for backward compat
     # with rows persisted before expert attribution.
     expert_id: str | None = None
+    # Generated only on creation. Reusing a deleted job's request ID does
+    # not authorize an old resume against a replacement with the same inputs.
+    generation: str | None = None
     # True while the job is paused only because its expert was let go: set
     # when the archive pauses a running job, and re-hiring resumes exactly
     # the jobs carrying it. Any other pause or resume clears it, so one the
@@ -189,6 +194,8 @@ class GraphExecutionJobInfo(GraphExecutionJobArgs):
     # Why the schedule skips its runs, and since when, while its page should
     # say so: always read from ``runs_skipped``, which no client sees.
     skipped_runs: SkippedRunsView | None = None
+    # A browser cannot echo arbitrary workflow inputs losslessly.
+    input_revision: str | None = None
 
     @model_validator(mode="after")
     def _show_skipped_runs(self) -> "GraphExecutionJobInfo":
@@ -199,8 +206,16 @@ class GraphExecutionJobInfo(GraphExecutionJobArgs):
     def from_db(
         job_args: GraphExecutionJobArgs, job_obj: "JobObj"
     ) -> "GraphExecutionJobInfo":
+        revision = None
+        if job_args.expert_id:
+            inputs = job_args.model_dump(mode="json", include={"input_data"})
+            revision = hashlib.sha256(
+                json.dumps(inputs, sort_keys=True).encode()
+            ).hexdigest()
         return GraphExecutionJobInfo(
-            **_job_info_fields(job_obj), **job_args.model_dump()
+            **_job_info_fields(job_obj),
+            **job_args.model_dump(),
+            input_revision=revision,
         )
 
 
