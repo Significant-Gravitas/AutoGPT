@@ -13,10 +13,11 @@ only the row of the attempt the payment names, as the activation is
 """
 
 import logging
+from datetime import datetime
 
 from prisma.models import CreditTransaction
 
-from backend.data.db import execute_raw_with_schema
+from backend.data.db import execute_raw_with_schema, query_raw_with_schema
 from backend.data.stripe_client import stripe_dict
 from backend.data.top_up_payment import (
     ATTEMPT_ID_METADATA,
@@ -28,6 +29,15 @@ from backend.data.top_up_payment import (
 from backend.util.json import dumps
 
 logger = logging.getLogger(__name__)
+
+
+async def database_time() -> datetime:
+    """Now, by the clock that dates the ledger's rows."""
+    [row] = await query_raw_with_schema(
+        "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC',"
+        " 'YYYY-MM-DD\"T\"HH24:MI:SS.USZ') AS now"
+    )
+    return datetime.fromisoformat(row["now"])
 
 
 async def close_unactivated_top_up(top_up: UnactivatedTopUp, closed_by: str) -> bool:

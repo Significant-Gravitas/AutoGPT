@@ -9,9 +9,12 @@ import stripe
 from prometheus_client import REGISTRY
 
 from backend.data.stripe_client import (
+    CallDeadline,
+    StripeNotAsked,
     api_base_override,
     stripe_call,
     stripe_call_timeout,
+    stripe_calls_end_by,
     stripe_dict,
     stripe_list_items,
 )
@@ -91,6 +94,27 @@ async def test_timeout_is_bounded_and_counted():
     assert "exceeded 0.05s" in str(info.value)
     assert info.value.should_retry is False
     assert _n("Subscription", "retrieve", "timeout") == before + 1
+
+
+@pytest.mark.asyncio
+async def test_a_call_gets_only_the_time_left():
+    """On a clock that stands still, so no pause here uses the time up."""
+    with stripe_calls_end_by(CallDeadline(0.05, least=0.01, clock=lambda: 0.0)):
+        with pytest.raises(stripe.APIConnectionError) as cut_off:
+            await stripe_call(_Fake.retrieve_async, "sub_1")
+    assert not isinstance(cut_off.value, StripeNotAsked)
+
+
+@pytest.mark.asyncio
+async def test_a_call_with_too_little_time_left_is_never_made():
+    asked = AsyncMock()
+    with stripe_calls_end_by(CallDeadline(1.0, least=3.0, clock=lambda: 0.0)):
+        with pytest.raises(StripeNotAsked):
+            await stripe_call(asked)
+    asked.assert_not_called()
+
+    await stripe_call(asked)
+    asked.assert_awaited_once()
 
 
 @pytest.mark.asyncio

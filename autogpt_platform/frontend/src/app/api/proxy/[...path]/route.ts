@@ -69,6 +69,7 @@ const FORWARDED_REQUEST_HEADERS: ReadonlyArray<string> = [
   "x-datafast-visitor-id",
   "x-datafast-session-id",
   "x-posthog-session-id",
+  "idempotency-key",
   // Org/team tenancy context — the backend validates membership server-side,
   // so forwarding these is scoping, not trust.
   "x-org-id",

@@ -21,12 +21,14 @@ removal of the thing that justified it.
 """
 
 import ast
+import importlib
 import importlib.util
 import inspect
 import sys
 import textwrap
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -47,6 +49,10 @@ from backend.data.credit import UserCreditBase, get_credit_model
 from backend.data.model import AutoTopUpConfig, TransactionHistory
 from backend.data.org_credit import OrgCreditModel
 from backend.data.spend_view import SpendView
+
+# `UserCredit` imports it when first asked to finish a paid top-up, and the walk
+# below follows only what is loaded.
+importlib.import_module("backend.data.top_up_reconciliation")
 
 # The real application, not a locally-mounted subset: a private app carries only
 # the routers someone remembered to include, so a /credits route that moves to
@@ -225,6 +231,9 @@ def credit_stubs(mocker: pytest_mock.MockFixture) -> CreditStubs:
     model.top_up_intent = AsyncMock(return_value="https://checkout.example.com/s")
     model.top_up_refund = AsyncMock(return_value=500)
     model.top_up_credits = AsyncMock(return_value=None)
+    model.finish_paid_top_ups = AsyncMock(return_value=None)
+    model.topped_up_since = AsyncMock(return_value=False)
+    model.awaits_confirmation = AsyncMock(return_value=False)
     model.fulfill_checkout = AsyncMock(return_value=None)
     model.create_billing_portal_session = AsyncMock(
         return_value="https://billing.example.com/portal"
@@ -241,6 +250,11 @@ def credit_stubs(mocker: pytest_mock.MockFixture) -> CreditStubs:
     mocker.patch(
         "backend.api.features.billing.credits.routes.refuse_closed_account",
         new_callable=AsyncMock,
+    )
+    # And for the time, to tell what was credited since the save came in.
+    mocker.patch(
+        "backend.api.features.billing.credits.routes.database_time",
+        AsyncMock(return_value=datetime.now(timezone.utc)),
     )
     return CreditStubs(
         get_credit_model=mocker.patch(

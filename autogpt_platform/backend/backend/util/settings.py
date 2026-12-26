@@ -398,6 +398,14 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default=False,
         description="If user credit system is enabled or not",
     )
+    auto_top_up_save_seconds: float = Field(
+        default=25,
+        gt=0,
+        description="How long saving the auto top-up settings may take, waiting "
+        "for another save and charging the card included. Shorter than the "
+        "frontend proxy waits for an answer (30 s), so nobody is told it failed "
+        "after their card was charged.",
+    )
     enable_platform_payment: bool = Field(
         default=False,
         description="Whether the platform is paid for: an account without a plan "
