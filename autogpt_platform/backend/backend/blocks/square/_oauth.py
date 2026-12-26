@@ -16,7 +16,10 @@ from urllib.parse import urlencode
 from aiohttp import ClientError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from backend.integrations.oauth.refresh_failure import OAuthTokenRequestError
+from backend.integrations.oauth.refresh_failure import (
+    OAuthTokenRequestError,
+    reconnect_required,
+)
 from backend.sdk import (
     BaseOAuthHandler,
     OAuth2Credentials,
@@ -125,6 +128,9 @@ class SquareOAuthHandler(BaseOAuthHandler):
         expires_at = credentials.access_token_expires_at
         if expires_at is None or expires_at - time() >= RENEW_WITH_SECONDS_LEFT:
             return False
+        if reconnect_required(credentials):
+            # The platform asks for a reconnect only once a refresh is due.
+            return True
         put_off = time() < credentials.metadata.get(_RENEW_AFTER, 0)
         return not (put_off and _still_works(credentials))
 

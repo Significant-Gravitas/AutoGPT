@@ -52,8 +52,9 @@ class SquareFindCustomersBlock(Block):
             default="",
             description=(
                 "All or part of a person's or company's name. Square can't search "
-                "by name, so one run looks through about 2,000 customers: if it "
-                "finds nobody but has_more is true, run it again with next_cursor"
+                "by name, so each run looks through up to 2,000 customers. While "
+                "has_more is true there may be more matches, even if none came "
+                "back: run it again with next_cursor"
             ),
         )
         email: str = SchemaField(default="", description="All or part of an email")

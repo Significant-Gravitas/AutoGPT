@@ -148,7 +148,7 @@ class XeroFindBillsBlock(Block):
     ) -> BlockOutput:
         today = (
             await self.organisation_date(credentials)
-            if input_data.status == "overdue"
+            if input_data.status == "overdue" and not input_data.bill_number.strip()
             else None
         )
         bills = await self.find_bills(credentials, bill_params(input_data, today))

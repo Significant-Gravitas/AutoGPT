@@ -59,9 +59,9 @@ _MAY_BE_CREATED = (
     "Xero may have created this invoice. Check Find Xero Invoices before "
     "creating it again."
 )
-# Xero names a time zone as Windows does, in capitals without the spaces, e.g.
-# NEWZEALANDSTANDARDTIME.
-_ZONES = {name.replace(" ", "").upper(): zone for name, zone in win_tz.items()}
+# Xero names a time zone as Windows does, in capitals and without spaces or
+# punctuation: "W. Europe Standard Time" is WEUROPESTANDARDTIME.
+_ZONES = {re.sub(r"\W", "", name).upper(): zone for name, zone in win_tz.items()}
 _MS_DATE = re.compile(r"/Date\((-?\d+)([+-]\d{4})?\)/")
 
 
@@ -407,7 +407,7 @@ class XeroOrganisation(_Entity):
 
     def date_at(self, moment: datetime) -> date:
         """The organisation's date then; the UTC one if its zone is unknown."""
-        zone = _ZONES.get(self.timezone.replace(" ", "").upper(), "UTC")
+        zone = _ZONES.get(re.sub(r"\W", "", self.timezone).upper(), "UTC")
         return moment.astimezone(ZoneInfo(zone)).date()
 
 

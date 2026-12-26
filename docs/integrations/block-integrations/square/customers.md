@@ -67,7 +67,7 @@ Searches Square by email or phone, and matches names itself because Square's API
 |-------|-------------|------|----------|
 | page_size | About how many to return at once | int | No |
 | cursor | next_cursor from the last run, for the next page. Keep the other inputs the same, and use it within five minutes | str | No |
-| name | All or part of a person's or company's name. Square can't search by name, so one run looks through about 2,000 customers: if it finds nobody but has_more is true, run it again with next_cursor | str | No |
+| name | All or part of a person's or company's name. Square can't search by name, so each run looks through up to 2,000 customers. While has_more is true there may be more matches, even if none came back: run it again with next_cursor | str | No |
 | email | All or part of an email | str | No |
 | phone | A phone number, or some of its digits in a row | str | No |
 

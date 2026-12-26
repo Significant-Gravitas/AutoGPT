@@ -170,7 +170,7 @@ class XeroFindInvoicesBlock(Block):
     ) -> BlockOutput:
         today = (
             await self.organisation_date(credentials)
-            if input_data.status == "overdue"
+            if input_data.status == "overdue" and not input_data.invoice_number.strip()
             else None
         )
         invoices = await self.find_invoices(

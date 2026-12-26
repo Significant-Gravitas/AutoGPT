@@ -234,6 +234,7 @@ async def test_the_base_currency_is_read_from_the_organisation():
         ("EASTERNSTANDARDTIME", date(2026, 11, 27)),
         ("NEWZEALANDSTANDARDTIME", date(2026, 11, 28)),
         ("Eastern Standard Time", date(2026, 11, 27)),
+        ("UTC08", date(2026, 11, 27)),
         ("SOMEWHERENEW", date(2026, 11, 28)),
         ("", date(2026, 11, 28)),
     ],
@@ -242,6 +243,23 @@ def test_the_date_is_the_one_where_the_organisation_is(zone: str, today: date):
     organisation = XeroOrganisation.model_validate({"Timezone": zone})
 
     moment = datetime(2026, 11, 28, 3, tzinfo=timezone.utc)
+    assert organisation.date_at(moment) == today
+
+
+@pytest.mark.parametrize(
+    "zone, today",
+    [
+        # 23:30 UTC on 28 November.
+        ("WEUROPESTANDARDTIME", date(2026, 11, 29)),
+        ("WAUSTRALIASTANDARDTIME", date(2026, 11, 29)),
+        ("CENAUSTRALIASTANDARDTIME", date(2026, 11, 29)),
+        ("CENTRALSTANDARDTIMEMEXICO", date(2026, 11, 28)),
+    ],
+)
+def test_a_zone_whose_windows_name_has_punctuation_is_known(zone: str, today: date):
+    organisation = XeroOrganisation.model_validate({"Timezone": zone})
+
+    moment = datetime(2026, 11, 28, 23, 30, tzinfo=timezone.utc)
     assert organisation.date_at(moment) == today
 
 
@@ -277,6 +295,22 @@ async def test_other_statuses_do_not_ask_for_the_organisations_date(status: str)
     http.request = AsyncMock(return_value=_response(200, {"Invoices": []}))
     with patch.object(XeroClient, "raw_requests", return_value=http):
         await _outputs(XeroFindInvoicesBlock, status=status)
+
+    assert http.request.await_count == 1
+
+
+@pytest.mark.parametrize(
+    "block, number",
+    [
+        (XeroFindInvoicesBlock, {"invoice_number": "INV-0042"}),
+        (XeroFindBillsBlock, {"bill_number": "B-7"}),
+    ],
+)
+async def test_a_number_is_looked_up_without_the_organisations_date(block, number):
+    http = Mock()
+    http.request = AsyncMock(return_value=_response(200, {"Invoices": []}))
+    with patch.object(XeroClient, "raw_requests", return_value=http):
+        await _outputs(block, status="overdue", **number)
 
     assert http.request.await_count == 1
 
