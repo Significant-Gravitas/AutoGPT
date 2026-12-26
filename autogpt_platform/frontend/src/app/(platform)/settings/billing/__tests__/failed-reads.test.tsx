@@ -113,7 +113,7 @@ it.each([401, 403, 429, 500, 502, 503, 504])(
   },
 );
 
-it("keeps the plan to pick when the trial status of an account with no plan fails", async () => {
+it("keeps the plan card but sells nothing when the trial status of an account with no plan fails", async () => {
   server.use(
     failing("credits/trial", 500),
     plan("NO_TIER"),
@@ -127,6 +127,8 @@ it("keeps the plan to pick when the trial status of an account with no plan fail
   expect(
     screen.getByText("Pick a plan to continue using AutoGPT."),
   ).toBeDefined();
+  expect(screen.queryByRole("button", { name: /^Start Pro/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "Try Again" })).toBeDefined();
 });
 
 it("reads a failing plan once more when a checkout return shows the trial's plan choices, not in a loop", async () => {

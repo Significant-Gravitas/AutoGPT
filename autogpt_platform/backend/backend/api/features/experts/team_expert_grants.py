@@ -13,13 +13,12 @@ import prisma.models
 from backend.api.features.experts.team_expert_models import (
     TeamExpertConnection,
     TeamExpertConnectionList,
-    TeamExpertPermissions,
 )
 from backend.api.features.experts.team_expert_writes import (
     EXPERT_NOT_FOUND,
     changing_team_experts,
 )
-from backend.api.features.experts.team_experts import team_standing
+from backend.api.features.experts.team_experts import permissions_of, team_standing
 from backend.data.expert_access import ExpertAccess, team_experts_where
 from backend.data.shared_credentials import to_shared_credential
 from backend.data.team_expert_connections import ConnectionPlace, granted_rows
@@ -58,7 +57,7 @@ async def list_connections(
             for row in rows
             if (shared := to_shared_credential(row))
         ],
-        permissions=TeamExpertPermissions.of(standing),
+        permissions=await permissions_of(user_id, standing),
     )
 
 
@@ -117,6 +116,8 @@ async def revoke_connection(
         NotAuthorizedError: *user_id* may not manage the team's experts.
     """
     async with changing_team_experts(user_id, organization_id, team_id) as change:
+        # So the expert isn't archived, hired again and given it anew in between.
+        await change.lock_team()
         await change.expert(expert_id)
         taken = await change.tx.expertcredential.delete_many(
             where={"expertId": expert_id, "credentialId": credential_id}

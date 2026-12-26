@@ -135,6 +135,8 @@ class ExecutionContext(BaseModel):
     dry_run: bool = False  # When True, blocks are LLM-simulated, no real execution
 
     # User settings
+    # As stored on the profile, "not-set" included, so a block with a time zone
+    # of its own can tell that from UTC. Whoever reads it handles both.
     user_timezone: str = "UTC"
 
     # Execution hierarchy
@@ -209,7 +211,8 @@ NodesInputMasks = Mapping[str, NodeInputMask]
 VALID_STATUS_TRANSITIONS = {
     ExecutionStatus.QUEUED: [
         ExecutionStatus.INCOMPLETE,
-        ExecutionStatus.TERMINATED,  # For resuming halted execution
+        # A step's only: `_write_graph_execution_stats` leaves it out for a run.
+        ExecutionStatus.TERMINATED,
         ExecutionStatus.REVIEW,  # For resuming after review
     ],
     ExecutionStatus.RUNNING: [
@@ -354,6 +357,13 @@ class GraphExecutionMeta(BaseDbModel):
             )
 
     stats: Stats | None
+
+    def stats_to_write(self) -> GraphExecutionStats:
+        """The run's stats for a write that replaces them. `Stats` alone doesn't know
+        that it was a dry run, which only this keeps."""
+        stats = self.stats.to_db() if self.stats else GraphExecutionStats()
+        stats.is_dry_run = self.is_dry_run
+        return stats
 
     @staticmethod
     def from_db(_graph_exec: AgentGraphExecution):
@@ -1715,6 +1725,8 @@ async def update_graph_execution_stats(
     update_tenancy: bool = False,
     organization_id: str | None = None,
     team_id: str | None = None,
+    human_in_the_loop_safe_mode: bool | None = None,
+    only_from: ExecutionStatus | None = None,
 ) -> GraphExecution | None:
     """Update a graph_exec's status and/or stats.
 
@@ -1734,6 +1746,10 @@ async def update_graph_execution_stats(
     Set `cascade_running_children=False` only if you have a specific
     reason to leave child rows untouched (e.g. resume flows or
     speculative writes that will be reconciled separately).
+
+    `human_in_the_loop_safe_mode` is what the run is first queued with
+    (`get_started_safe_mode`). With `only_from`, nothing is written unless the
+    run is still in that status.
     """
     if not await _write_graph_execution_stats(
         graph_exec_id,
@@ -1743,6 +1759,8 @@ async def update_graph_execution_stats(
         update_tenancy,
         organization_id,
         team_id,
+        human_in_the_loop_safe_mode,
+        only_from,
     ):
         return None
     graph_exec = await AgentGraphExecution.prisma().find_unique_or_raise(
@@ -1763,6 +1781,24 @@ async def update_graph_execution_status(
     return await _write_graph_execution_stats(graph_exec_id, status)
 
 
+async def get_started_safe_mode(user_id: str, execution_id: str) -> bool | None:
+    """Whether *user_id*'s run was first queued with the human-in-the-loop safe mode
+    on; None when it hasn't been, or was before runs kept it.
+
+    Raises:
+        NotFoundError: the user has no such run.
+    """
+    rows = await query_raw_with_schema(
+        'SELECT "humanInTheLoopSafeMode" AS "on" '
+        'FROM {schema_prefix}"AgentGraphExecution" WHERE "id" = $1 AND "userId" = $2',
+        execution_id,
+        user_id,
+    )
+    if not rows:
+        raise NotFoundError(f"Workflow run #{execution_id} not found.")
+    return rows[0]["on"]
+
+
 async def _write_graph_execution_stats(
     graph_exec_id: str,
     status: ExecutionStatus | None = None,
@@ -1771,8 +1807,12 @@ async def _write_graph_execution_stats(
     update_tenancy: bool = False,
     organization_id: str | None = None,
     team_id: str | None = None,
+    human_in_the_loop_safe_mode: bool | None = None,
+    only_from: ExecutionStatus | None = None,
 ) -> bool:
-    if not status and not stats and not update_tenancy:
+    if not (
+        status or stats or update_tenancy or human_in_the_loop_safe_mode is not None
+    ):
         raise ValueError(
             f"Must provide either status or stats to update for execution {graph_exec_id}"
         )
@@ -1784,6 +1824,9 @@ async def _write_graph_execution_stats(
             raise ValueError("organization_id is required when updating tenancy")
         update_data["organizationId"] = organization_id
         update_data["teamId"] = team_id
+
+    if human_in_the_loop_safe_mode is not None:
+        update_data["humanInTheLoopSafeMode"] = human_in_the_loop_safe_mode
 
     if stats:
         stats_dict = stats.model_dump()
@@ -1800,7 +1843,14 @@ async def _write_graph_execution_stats(
     where_clause: AgentGraphExecutionWhereInput = {"id": graph_exec_id}
 
     if status:
-        if allowed_from := VALID_STATUS_TRANSITIONS.get(status, []):
+        allowed_from = VALID_STATUS_TRANSITIONS.get(status, [])
+        if status == ExecutionStatus.QUEUED:
+            # Somebody stopped it, so an answer that comes in meanwhile, or the
+            # check for answered runs, doesn't start it again. Its steps may be.
+            allowed_from = [
+                each for each in allowed_from if each != ExecutionStatus.TERMINATED
+            ]
+        if allowed_from:
             # Add OR clause to check if current status is one of the allowed source statuses
             where_clause["AND"] = [
                 {"id": graph_exec_id},
@@ -1811,6 +1861,8 @@ async def _write_graph_execution_stats(
                 f"Status {status} cannot be set via update for execution {graph_exec_id}. "
                 f"This status can only be set at creation or is not a valid target status."
             )
+    if only_from:
+        where_clause["executionStatus"] = only_from
 
     updated_count = await AgentGraphExecution.prisma().update_many(
         where=where_clause,
@@ -2256,6 +2308,11 @@ class NodeExecutionEntry(BaseModel):
     # The node is queued only to fail on an input it can't use, so it isn't
     # billed. In-memory only; a restart derives it again from the inputs.
     input_error: Optional[str] = Field(default=None, exclude=True)
+    # An Orchestrator's tool node only: its merged input, without the run's
+    # input masks. Stored as the node is marked RUNNING, as a queued node's is
+    # when it is queued, so a run that picks the node up after a restart gives
+    # it, and prices, the same input. In-memory only.
+    input_to_store: Optional[BlockInput] = Field(default=None, exclude=True)
 
 
 class ExecutionQueue(Generic[T]):

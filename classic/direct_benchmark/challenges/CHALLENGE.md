@@ -34,9 +34,7 @@ Example:
     "should_not_contain": ["New York", "Los Angeles", "San Francisco"],
     "files": [".txt"],
     "eval": {
-      "type": "llm" or "file" or "python",
-      "scoring": "percentage" or "scale" or "binary", // only if the type is llm
-      "template": "rubric" or "reference" or "custom" // only if the type is llm
+      "type": "file" or "python" or "pytest"
     }
   },
   "info": {
@@ -49,7 +47,7 @@ Example:
 
 ## Evals
 
-This is the method of evaluation for a challenge.
+This is the method of evaluation for a challenge. A challenge that has nothing to check can't be passed.
 
 ### file
 
@@ -57,15 +55,11 @@ This is the default method of evaluation. It will compare the files specified in
 
 ### python
 
-This runs a python function in the specified "files" which captures the print statements to be scored using the "should_contain" and "should_not_contain" ground truths.
+This runs the Python files specified in "files", usually a test.py from custom_python. They have to exit without an error.
 
-### llm
+### pytest
 
-This uses a language model to evaluate the answer.
-
-- There are 3 different templates - "rubric", "reference", and "custom". "rubric" will evaluate based on a rubric you provide in the "answer" field. "reference" will evaluate based on the ideal reference response in "answer". "custom" will not use any predefined scoring method, the prompt will be what you put in "answer".
-- The "scoring" field is used to determine how to score the answer. "percentage" will assign a percentage out of 100. "scale" will score the answer 1-10. "binary" will score the answer based on whether the answer is correct or not.
-- You can still use the "should_contain" and "should_not_contain" fields to directly match the answer along with the llm eval.
+This runs pytest in the workspace. All tests have to pass.
 
 ## Add files to challenges:
 
@@ -75,7 +69,7 @@ This folder contains all the files you want the agent to have in its workspace B
 
 ### artifacts_out
 
-This folder contains all the files you would like the agent to generate, kept as a reference solution. The `direct_benchmark` harness doesn't read it.
+This folder contains all the files you would like the agent to generate, kept as a reference solution. The `direct_benchmark` harness doesn't read it, but a unit test checks that it passes the challenge.
 
 ### custom_python
 

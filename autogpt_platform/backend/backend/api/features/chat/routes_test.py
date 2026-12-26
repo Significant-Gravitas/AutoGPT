@@ -56,6 +56,7 @@ from backend.copilot.model import (
     ChatSession,
     ChatSessionGroup,
     ChatSessionInfo,
+    ChatSessionMetadata,
     SessionIdConflictError,
 )
 from backend.copilot.offers import EntitlementUnavailable
@@ -446,6 +447,7 @@ def _mock_stream_internals(
         archived_at=None,
         is_multiplayer=False,
     )
+    mock_session.metadata.team_expert = False
     mock_session.metadata.llm_auth_provider = llm_auth_provider
     mock_session.metadata.llm_credential_id = (
         "cred-codex" if llm_auth_provider == "codex" else None
@@ -4001,10 +4003,13 @@ def _mock_get_expert(
     """Mock experts_db.get_expert at the chat routes import site, and what a
     team's expert answers to an id it doesn't find, where the chat service
     asks."""
+    from backend.api.features.experts.team_experts import TeamExpertChatRefused
+
     mocker.patch(
-        "backend.copilot.chats.start.team_experts.chat_refusal",
+        "backend.copilot.chats.team_expert.team_experts.team_expert_for_chat",
         new_callable=AsyncMock,
-        return_value=refusal,
+        return_value=None,
+        side_effect=TeamExpertChatRefused(refusal) if refusal else None,
     )
     return mocker.patch(
         "backend.api.features.chat.routes.experts_db.get_expert",
@@ -4350,6 +4355,7 @@ def _mock_stream_queue_internals(
     )
     if session_exists:
         mock_session = mocker.MagicMock()
+        mock_session.metadata.team_expert = False
         mock_session.id = "sess-1"
         mock_session.expert_id = None
         # A chat in the user's personal organization.
@@ -4509,6 +4515,7 @@ def test_queue_pending_message_allows_an_active_expert_session(
     mock_session = _mock_stream_queue_internals(mocker)
     assert mock_session is not None
     mock_session.expert_id = "expert-active"
+    mock_session.metadata.team_expert = False
     active_check = mocker.patch(
         "backend.api.features.chat.routes.experts_db.owns_active_expert",
         new_callable=AsyncMock,
@@ -4532,6 +4539,7 @@ def test_queue_pending_message_rejects_an_archived_expert_session(
     mock_session = _mock_stream_queue_internals(mocker)
     assert mock_session is not None
     mock_session.expert_id = "expert-archived"
+    mock_session.metadata.team_expert = False
     active_check = mocker.patch(
         "backend.api.features.chat.routes.experts_db.owns_active_expert",
         new_callable=AsyncMock,
@@ -4931,7 +4939,7 @@ def _make_session_info(
 ):
     """Build a minimal ChatSessionInfo-like mock, by default in the org and
     team of the request context ``mock_jwt_user`` gives every test."""
-    from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata
+    from backend.copilot.model import ChatSessionInfo
 
     return ChatSessionInfo(
         session_id=session_id,
@@ -5410,7 +5418,10 @@ def test_delete_session_kills_sandbox_in_background(
     assert response.status_code == 204
     forget.assert_awaited_once_with("sess-1", "sb-1")
     kill.assert_called_once_with(
-        "sess-1", "test-e2b-key", user_id=TEST_USER_ID, sandbox_id="sb-1"
+        chat_routes.SandboxOwner(kind="session", id="sess-1"),
+        "test-e2b-key",
+        user_id=TEST_USER_ID,
+        sandbox_id="sb-1",
     )
     kill.assert_not_awaited()
     spawn.assert_called_once()
@@ -5440,9 +5451,11 @@ def test_delete_local_session_only_cleans_up_after_deletion(
         chat_routes, "delete_chat_session", AsyncMock(return_value=deleted)
     )
 
+    machine = SimpleNamespace(connection_id="connection-1")
+
     async def presence_after_delete(*args, **kwargs):
         delete.assert_awaited_once()
-        return None
+        return machine
 
     presence = mocker.patch.object(
         chat_routes,
@@ -5461,12 +5474,59 @@ def test_delete_local_session_only_cleans_up_after_deletion(
     assert response.status_code == (204 if deleted else 404)
     manager.get_or_create_shim_for_session.assert_not_called()
     if deleted:
-        detach.assert_awaited_once_with(None, "sess-1")
+        detach.assert_awaited_once_with(machine, "sess-1")
         manager.close_existing_session.assert_awaited_once_with("sess-1")
     else:
         presence.assert_not_awaited()
         detach.assert_not_awaited()
         manager.close_existing_session.assert_not_awaited()
+
+
+def test_delete_session_detaches_and_closes_every_folder(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    session = _make_session_info()
+    session.metadata.execution_target = chat_routes.LocalExecutionTargetMetadata(
+        machine_id="machine-1",
+        directory_ref="directory-1",
+        allowed_root="/workspace",
+        root_fingerprint="a" * 64,
+        root_grant="grant-1",
+    )
+    session.metadata.local_folders = [
+        chat_routes.LocalFolderGrant(
+            folder_id=folder_id,
+            directory_ref=f"directory-{folder_id}",
+            allowed_root=f"/other-{folder_id}",
+            root_fingerprint="b" * 64,
+            root_grant=f"grant-{folder_id}",
+        )
+        for folder_id in ("f1", "f2")
+    ]
+    mocker.patch.object(
+        chat_routes, "get_chat_session_metadata", AsyncMock(return_value=session)
+    )
+    mocker.patch.object(
+        chat_routes, "delete_chat_session", AsyncMock(return_value=True)
+    )
+    machine = SimpleNamespace(connection_id="connection-1")
+    mocker.patch.object(
+        chat_routes, "get_machine_presence", AsyncMock(return_value=machine)
+    )
+    detach = mocker.patch.object(chat_routes, "detach_machine_session", AsyncMock())
+    manager = MagicMock()
+    manager.close_existing_session = AsyncMock()
+    mocker.patch.object(chat_routes, "get_shim_manager", return_value=manager)
+    mocker.patch.dict("os.environ", {"CHAT_USE_E2B_SANDBOX": "false"})
+
+    response = client.delete("/sessions/sess-1")
+
+    assert response.status_code == 204
+    expected = ["sess-1", "sess-1-f1", "sess-1-f2"]
+    assert [call.args[1] for call in detach.await_args_list] == expected
+    assert [
+        call.args[0] for call in manager.close_existing_session.await_args_list
+    ] == (expected)
 
 
 def _mock_validate_session(
@@ -5501,7 +5561,7 @@ def test_cancel_session_no_active_task(mocker: pytest_mock.MockerFixture) -> Non
     mock_registry.get_active_session = AsyncMock(return_value=(None, None))
     mocker.patch("backend.api.features.chat.routes.stream_registry", mock_registry)
     # No orphan release: metadata returns idle, so the age gate yields False.
-    from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata
+    from backend.copilot.model import ChatSessionInfo
 
     now = datetime.now(UTC)
     metadata = mocker.patch(
@@ -5545,7 +5605,7 @@ def test_cancel_session_releases_orphan_running(
     mock_registry = MagicMock()
     mock_registry.get_active_session = AsyncMock(return_value=(None, None))
     mocker.patch("backend.api.features.chat.routes.stream_registry", mock_registry)
-    from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata
+    from backend.copilot.model import ChatSessionInfo
 
     # Session has been running for ~1 hour — past the 30s threshold.
     stale = datetime.now(UTC) - timedelta(hours=1)
@@ -5599,7 +5659,7 @@ def test_cancel_session_skips_orphan_release_within_race_window(
     mock_registry = MagicMock()
     mock_registry.get_active_session = AsyncMock(return_value=(None, None))
     mocker.patch("backend.api.features.chat.routes.stream_registry", mock_registry)
-    from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata
+    from backend.copilot.model import ChatSessionInfo
 
     fresh = datetime.now(UTC) - timedelta(seconds=1)
     metadata = mocker.patch(
@@ -6417,6 +6477,7 @@ def test_disconnect_stream_returns_204_and_awaits_registry(
     mock_session = MagicMock(
         organization_id="test-org", team_id="test-team", is_multiplayer=False
     )
+    mock_session.metadata.team_expert = False
     mocker.patch(
         "backend.copilot.chats.sessions.get_chat_session_metadata",
         new_callable=AsyncMock,
@@ -6627,6 +6688,7 @@ def test_get_session_of_a_reset_experts_chat_says_it_was_removed(
     page, _ = _make_paginated_messages(mocker)
     page.session.archived_at = datetime.now(UTC)
     page.session.expert_id = "expert-1"
+    page.session.metadata.team_expert = False
     find = mocker.patch(
         "backend.api.features.chat.removed_chat.prisma.models.Expert.prisma"
     )
@@ -6686,6 +6748,7 @@ def test_get_session_serves_history_for_an_archived_expert_session(
     """
     page, _ = _make_paginated_messages(mocker)
     page.session.expert_id = "expert-archived"
+    page.session.metadata.team_expert = False
     mocker.patch(
         "backend.api.features.chat.routes.stream_registry.get_active_session",
         new_callable=AsyncMock,
@@ -6711,7 +6774,7 @@ def test_get_session_releases_orphan_when_redis_empty_and_db_running(
     the race-window threshold AND has no live Redis stream is an orphan
     (executor crashed mid-turn).  Opening the chat must force-release
     the slot so the sidebar's green dot stops showing."""
-    from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata
+    from backend.copilot.model import ChatSessionInfo
 
     stale = datetime.now(UTC) - timedelta(hours=1)
     page, _ = _make_paginated_messages(mocker)
@@ -7300,7 +7363,13 @@ def test_local_pc_expert_kickoff_rejects_before_session_creation(
 
 def _session_like(expert_id: str | None):
     return MagicMock(
-        session_id="sess-1", user_id="u1", expert_id=expert_id, archived_at=None
+        session_id="sess-1",
+        user_id="u1",
+        expert_id=expert_id,
+        box_expert_id=expert_id,
+        box_teams_expert_id=None,
+        metadata=ChatSessionMetadata(),
+        archived_at=None,
     )
 
 
@@ -7511,7 +7580,14 @@ def test_start_session_desktop_is_refused_for_an_archived_experts_chat(
 
 def _session_in_request_scope() -> MagicMock:
     """A chat session in the org and team the request acts in."""
-    return MagicMock(organization_id="test-org", team_id="test-team", expert_id=None)
+    return MagicMock(
+        organization_id="test-org",
+        team_id="test-team",
+        expert_id=None,
+        box_expert_id=None,
+        box_teams_expert_id=None,
+        metadata=ChatSessionMetadata(),
+    )
 
 
 def _manager_scoped_to(store: MagicMock) -> MagicMock:
@@ -7817,6 +7893,9 @@ def test_create_session_replay_keeps_the_mode_it_was_created_with(
     mock_chat_db.create_chat_session = AsyncMock(side_effect=_persist)
     mocker.patch("backend.copilot.model.experts_db", return_value=mock_experts_db)
     mocker.patch("backend.copilot.model.chat_db", return_value=mock_chat_db)
+    mocker.patch(
+        "backend.copilot.model.team_expert_actor", AsyncMock(return_value=None)
+    )
     mocker.patch("backend.copilot.model.get_chat_session", side_effect=_get)
     mocker.patch(
         "backend.copilot.model.cache_chat_session",

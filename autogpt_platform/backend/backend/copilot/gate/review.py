@@ -48,6 +48,9 @@ CARD_ARGUMENT_CHARS = _MAX_ARG_CHARS
 GATE_NODE_PREFIX = f"{COPILOT_NODE_PREFIX}gate-"
 # Where a held call's card carries the generation of the park that opened it.
 HELD_GENERATION = "held_generation"
+# Where a card carries why a command asks that does again what the user rejected
+# (``declined.Repeat``).
+REPEAT = "repeat"
 
 ReasonKind = Literal["mode", "subject", "supervisor", "rule", "spend", "content"]
 
@@ -100,6 +103,8 @@ class GateReviewPayload(BaseModel):
     decided_by: DecidedBy | None = None
     # The rules this card can set on its subject, a bare tool included.
     chat_rules_allowed: list[Literal["allow", "judge"]] = []
+    # The card's main button is "Approve for this chat", and sends that rule.
+    approve_covers_chat: bool = False
     headline: Headline
     # A money card's estimate, spend so far and ceiling.
     spend: dict[str, int] | None = None
@@ -155,6 +160,7 @@ def review_payload(
     turn: int = 0,
     references: list[Reference] | None = None,
     workflow: WorkflowStep | None = None,
+    offer_rules: bool = True,
 ) -> dict[str, Any]:
     """The subject is kept as decided when the card opened: what the user saw,
     not a recomputation over a tree that may have moved since."""
@@ -164,6 +170,9 @@ def review_payload(
         args = block_input if isinstance(block_input, dict) else {}
     redacted = _redact_secret_keys(args)
     shown = _clip_all(redacted, _MAX_ARG_CHARS)
+    offered = (
+        _rules_offered(tool_name, subject, spend, reason_kind) if offer_rules else []
+    )
     return GateReviewPayload(
         tool=tool_name,
         arguments=shown,
@@ -181,9 +190,13 @@ def review_payload(
         reason=" ".join(reason.split())[:300],
         reason_kind=reason_kind,
         decided_by=decided_by,
-        chat_rules_allowed=_rules_offered(tool_name, subject, spend, reason_kind),
+        chat_rules_allowed=offered,
         headline=_headline(tool_name, args, subject, references),
         spend=spend,
+        # By the rule "allow", so only where the card offers it.
+        approve_covers_chat=(
+            subject is not None and subject.approve_covers_chat and "allow" in offered
+        ),
         workflow=workflow,
         preview=subject.preview if subject is not None else None,
     ).model_dump()
@@ -205,6 +218,22 @@ def _headline(
 def is_spend_card(review: PendingHumanReviewModel) -> bool:
     """The card asked because the turn was over its spend ceiling."""
     return isinstance(review.payload, dict) and review.payload.get(_SPEND) is not None
+
+
+def subject_key(review: PendingHumanReviewModel) -> str | None:
+    """What the card said its call acts on, as it was when the card opened."""
+    payload = review.payload if isinstance(review.payload, dict) else {}
+    subject = payload.get("subject")
+    key = subject.get("key") if isinstance(subject, dict) else None
+    return key if isinstance(key, str) else None
+
+
+def approve_covers_chat(review: PendingHumanReviewModel) -> bool:
+    """The card's main button is the user's yes for the rest of the chat."""
+    return (
+        isinstance(review.payload, dict)
+        and review.payload.get("approve_covers_chat") is True
+    )
 
 
 async def find_decision(
@@ -295,9 +324,11 @@ async def open_review(
     tool_call_id: str = "",
     decided_by: DecidedBy | None = None,
     generation: str | None = None,
+    repeat: dict[str, Any] | None = None,
 ) -> Headline | None:
     """Park the call for approval; the card's headline, or None if nothing was
-    recorded. ``generation`` is stamped on a new card, as its held call has it."""
+    recorded. ``generation`` is stamped on a new card, as its held call has it, and so is
+    ``repeat`` (``REPEAT``)."""
     try:
         references = await resolve_references(tool_name, args, user_id, session)
         payload = review_payload(
@@ -312,6 +343,9 @@ async def open_review(
             tool_call_id=tool_call_id,
             turn=turn_of(session),
             references=references,
+            # How much a team's expert may do is for whoever manages it to say. And a
+            # repeat asks under any rule, so none that its card could set answers it.
+            offer_rules=not session.metadata.team_expert and repeat is None,
         )
     except Exception:
         logger.warning(
@@ -323,6 +357,8 @@ async def open_review(
     headline = Headline.model_validate(payload["headline"])
     if generation is not None:
         payload[HELD_GENERATION] = generation
+    if repeat is not None:
+        payload[REPEAT] = repeat
     if not await open_review_row(review_id, user_id, session, payload, headline.text):
         return None
     return headline
@@ -358,6 +394,13 @@ async def open_review_row(
 
 def turn_of(session: ChatSession) -> int:
     return sum(1 for m in session.messages if m.role == "user")
+
+
+def card_headline(review: PendingHumanReviewModel) -> Headline | None:
+    """What a card is headed with; None on a row from before cards had one."""
+    payload = review.payload if isinstance(review.payload, dict) else {}
+    headline = payload.get("headline")
+    return Headline.model_validate(headline) if headline else None
 
 
 def payload_headline(payload: dict[str, Any]) -> str:

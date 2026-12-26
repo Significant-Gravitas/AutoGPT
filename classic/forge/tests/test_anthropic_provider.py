@@ -607,7 +607,9 @@ class TestAnthropicTokenLimits:
     def test_all_models_have_expected_context(self, provider):
         for name, info in ANTHROPIC_CHAT_MODELS.items():
             assert info.max_tokens in (
+                70000,
                 200000,
+                700000,
                 1000000,
             ), f"{name} has unexpected context size {info.max_tokens}"
 
@@ -626,6 +628,13 @@ class TestAnthropicTokenCounting:
             AnthropicModelName.CLAUDE4_SONNET_v1,
         )
         assert long > short
+
+    def test_tokenizer_agrees_with_count_tokens(self, provider):
+        """Text too long for one request is split using the tokenizer."""
+        model = AnthropicModelName.CLAUDE_HAIKU
+        text = "hello world this is a test"
+        tokens = provider.get_tokenizer(model).encode(text)
+        assert len(tokens) == provider.count_tokens(text, model)
 
     def test_count_message_tokens_returns_positive(self, provider):
         msg = ChatMessage.user("hello world")

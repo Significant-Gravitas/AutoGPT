@@ -408,6 +408,19 @@ def experts_db():
     return experts_db
 
 
+def team_expert_chats_db():
+    if db.is_connected():
+        from backend.api.features.experts import team_expert_chats as _chats_db
+
+        chats_db = _chats_db
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        chats_db = get_database_manager_async_client()
+
+    return chats_db
+
+
 def expert_kickoff_db():
     if db.is_connected():
         from backend.api.features.experts import kickoff as _kickoff

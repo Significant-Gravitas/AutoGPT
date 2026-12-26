@@ -114,6 +114,11 @@ def acting_team_expert() -> TeamExpertActor | None:
     return _team_expert.get()
 
 
+def acting_team_expert_id() -> str | None:
+    actor = acting_team_expert()
+    return actor.expert_id if actor else None
+
+
 @contextmanager
 def acting_as(actor: TeamExpertActor | None) -> Iterator[None]:
     """The work inside is *actor*'s. None changes nothing, so a scope entered

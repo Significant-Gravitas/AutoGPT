@@ -177,7 +177,9 @@ async def rebuild_first_turn_context(
         ),
     )
     try:
-        understanding = await fetch_business_understanding(user_id)
+        understanding = await fetch_business_understanding(
+            None if session.metadata.team_expert else user_id
+        )
         session_ctx, skills, expert_blocks = await reads.results()
     finally:
         reads.close()

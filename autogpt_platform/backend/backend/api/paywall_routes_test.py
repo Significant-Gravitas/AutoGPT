@@ -141,7 +141,8 @@ OPEN_WHILE_PAYWALLED = {
     "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/members/{uid}",
     # A team sees, changes and stops the experts it has. Hiring, raising,
     # adding a workflow or a connection and resuming check the
-    # organization's plan.
+    # organization's plan. The approval mode is only what new chats start on:
+    # nothing acts on it until a message, and each message checks the plan.
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts",
     "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}",
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}",
@@ -149,6 +150,7 @@ OPEN_WHILE_PAYWALLED = {
     "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/budget",
     "GET /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/connections",
     "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/connections/{credential_id}",
+    "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/mode",
     "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/pause",
     "PATCH /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/profile",
     "DELETE /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/workflows/{workflow_id}",
@@ -359,6 +361,7 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/workspace/storage/usage",
     # Stopping, deleting or revoking.
     "DELETE /api/chat/sessions/{session_id}",
+    "DELETE /api/chat/sessions/{session_id}/folders/{folder_id}",
     "DELETE /api/chat/sessions/{session_id}/at-reset/{kind}",
     "POST /api/chat/sessions/{session_id}/cancel",
     "DELETE /api/chat/sessions/{session_id}/share",

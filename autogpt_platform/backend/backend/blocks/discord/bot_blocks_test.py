@@ -3,6 +3,7 @@
 attachment ReadDiscordMessagesBlock adds to the message."""
 
 import asyncio
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -11,6 +12,7 @@ import pytest
 from aiohttp import web
 from pydantic import SecretStr
 
+from backend.api.features.store.exceptions import VirusDetectedError
 from backend.blocks.discord.bot_blocks import (
     MAX_TEXT_ATTACHMENT_BYTES,
     TEST_CREDENTIALS,
@@ -343,6 +345,109 @@ async def _read_message_with_attachment(
     return dict(outputs)["message_content"]
 
 
+async def _attach(mocker, file: str, filename: str = "", scan=None):
+    """Send *file* and return the block's result, the scan and the channel."""
+    channel = MagicMock()
+    channel.send = AsyncMock(return_value=SimpleNamespace(id=99))
+    _patch_client(mocker, channel)
+    scan = mocker.patch(
+        "backend.blocks.discord.bot_blocks.scan_content_safe", scan or AsyncMock()
+    )
+    result = await SendDiscordFileBlock().send_file(
+        token="tok",
+        channel_identifier="123",
+        server_name=None,
+        file=MediaFileType(file),
+        filename=filename,
+        message_content="",
+        execution_context=ExecutionContext(user_id="u1", graph_exec_id="g1"),
+    )
+    _FakeClient.instances[-1].close.assert_awaited()
+    return result, scan, channel.send
+
+
+def _patch_download(mocker, content: bytes):
+    mocker.patch(
+        "backend.blocks.discord.bot_blocks.Requests",
+        return_value=MagicMock(
+            get=AsyncMock(return_value=SimpleNamespace(content=content))
+        ),
+    )
+
+
+_DATA_URI = "data:text/plain;charset=utf-8;base64,SGVsbG8="
+_LINK = "https://example.com/report.csv"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "file, filename, scanned_as",
+    [
+        (_DATA_URI, "", "file.txt"),
+        (_LINK, "", "report.csv"),
+        # The name goes into the scanner's log lines.
+        (_DATA_URI, "a\nb.txt", "a_b.txt"),
+    ],
+)
+async def test_an_attachment_is_scanned_and_sent(
+    mocker, file: str, filename: str, scanned_as: str
+):
+    _patch_download(mocker, b"Hello")
+
+    result, scan, send = await _attach(mocker, file, filename)
+
+    assert result["status"] == "File sent successfully"
+    scan.assert_awaited_once_with(b"Hello", filename=scanned_as)
+    assert send.await_args.kwargs["file"].filename == scanned_as
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("file", [_DATA_URI, _LINK], ids=["data-uri", "link"])
+async def test_an_attachment_the_scan_refuses_is_not_sent(mocker, file: str):
+    _patch_download(mocker, b"Hello")
+    refuses = AsyncMock(side_effect=VirusDetectedError("Eicar"))
+
+    result, _, send = await _attach(mocker, file, scan=refuses)
+
+    assert result["status"].startswith("Error sending file: ")
+    assert "message_id" not in result
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("file", [_DATA_URI, _LINK], ids=["data-uri", "link"])
+async def test_an_attachment_over_the_size_limit_is_not_sent(mocker, file: str):
+    _patch_download(mocker, b"Hello")
+    mocker.patch("backend.blocks.discord.bot_blocks.MAX_FILE_SIZE_BYTES", 4)
+
+    result, scan, send = await _attach(mocker, file)
+
+    assert "File too large" in result["status"]
+    scan.assert_not_awaited()
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "link",
+    [
+        "http://127.0.0.1/secret",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[::1]/secret",
+        "http://10.0.0.1/secret",
+    ],
+)
+async def test_a_link_to_an_internal_address_is_refused(mocker, link: str):
+    connect = mocker.patch("backend.util.request.aiohttp.ClientSession")
+
+    result, _, send = await _attach(mocker, link)
+
+    # An IPv6 literal is refused as a host name, before its address is looked at.
+    assert re.search("blocked or private IP|unsupported characters", result["status"])
+    connect.assert_not_called()
+    send.assert_not_awaited()
+
+
 _TOKEN = "refused-token"
 
 # Every discord.Client the module creates, reached through the method that starts it.
@@ -423,6 +528,7 @@ async def _send_file(mocker, filename: str) -> tuple[dict, str, discord.File]:
     channel.id = 987654321098765432
     channel.send = AsyncMock(return_value=MagicMock(id=123456789012345678))
     _patch_client(mocker, channel)
+    mocker.patch("backend.blocks.discord.bot_blocks.scan_content_safe", AsyncMock())
     file_cls = mocker.patch(
         "backend.blocks.discord.bot_blocks.discord.File", wraps=discord.File
     )
