@@ -28,6 +28,7 @@ from backend.copilot.model import ChatSession
 
 from . import Decision, check_action, refusal_message
 from .content import Image
+from .headline import Headline
 from .reads import release_held_read, screen_read
 from .subject import Subject
 
@@ -103,7 +104,12 @@ async def gate_non_registry_tool(
 
     if decision.allowed:
         return None, Verdict(decision=decision, subject=next(iter(resolved), None))
-    return _error(tool_name, decision.reason, decision.review_id, session), None
+    return (
+        _error(
+            tool_name, decision.reason, decision.review_id, session, decision.headline
+        ),
+        None,
+    )
 
 
 @contextmanager
@@ -205,6 +211,7 @@ def _error(
     reason: str,
     review_id: str | None,
     session: ChatSession,
+    headline: Headline | None = None,
 ) -> dict[str, Any]:
     payload = {
         "type": "approval_required",
@@ -215,4 +222,7 @@ def _error(
     }
     if review_id:
         payload["review_id"] = review_id
+    if headline is not None:
+        # The chat's row then reads as the card does, as a registry tool's has it.
+        payload |= {"ask": headline.ask, "object": headline.object}
     return {"content": [{"type": "text", "text": json.dumps(payload)}], "isError": True}

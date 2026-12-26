@@ -10,10 +10,7 @@ from autogpt_libs import auth
 from fastapi import APIRouter, Depends, HTTPException, Security, status
 from pydantic import ValidationError
 
-from backend.api.features.local_executor.consent import (
-    get_computer_use_consent,
-    set_computer_use_consent,
-)
+from backend.api.features.local_executor.consent import set_computer_use_consent
 from backend.api.features.local_executor.gating import (
     is_computer_use_enabled,
     is_local_executor_enabled,
@@ -42,9 +39,11 @@ from backend.api.features.local_executor.websocket import router as websocket_ro
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import (
     CHAT_STATUS_RUNNING,
+    ChatSession,
     ChatSessionInfo,
     get_chat_session_metadata,
 )
+from backend.copilot.sdk.computer_use_asking import how_it_asks
 from backend.copilot.sdk.computer_use_policy import computer_use_scope
 from backend.copilot.sdk.recording_tools import (
     RecordingStateUnavailable,
@@ -186,18 +185,22 @@ async def get_session_executor(
     # Outside the computer-use rollout the machine shows no computer use, so
     # the consent dialog never opens.
     computer = hello if await is_computer_use_enabled(user_id) else None
-    consent = await get_computer_use_consent(
-        session_id,
+    asking = await how_it_asks(
         user_id,
-        machine_id=hello.machine_id if hello else None,
-        driver=_computer_use_driver_label(computer),
-        tools=_grantable_computer_use_tools(computer),
+        # The gate reads the chat's metadata, never its messages.
+        ChatSession(**session.model_dump(), messages=[]),
+        computer_use_scope(computer) if computer is not None else None,
     )
     if hello is None:
-        return ExecutorStatus(kind="none", computer_use_consent=consent)
+        return ExecutorStatus(
+            kind="none",
+            computer_use_consent=asking.consent,
+            computer_use_asks_on_a_card=asking.on_a_card,
+        )
     return ExecutorStatus(
         kind="shim",
-        computer_use_consent=consent,
+        computer_use_consent=asking.consent,
+        computer_use_asks_on_a_card=asking.on_a_card,
         platform=hello.platform or None,
         arch=hello.arch or None,
         allowed_root=hello.allowed_root or None,

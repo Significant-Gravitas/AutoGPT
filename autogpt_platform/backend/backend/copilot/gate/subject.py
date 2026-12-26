@@ -49,6 +49,9 @@ class Subject(BaseModel):
     # What a block will create or change in a connected account, in the
     # user's words, which the card shows in place of the raw inputs.
     preview: ChangePreview | None = None
+    # A plain Approve covers the subject for the rest of the chat, not this
+    # one call: the card's button says so, and the answer sets the chat's rule.
+    approve_covers_chat: bool = False
 
 
 # A schema lookup, ``validate_only``, a dry run, or a trigger workflow's details:

@@ -25,6 +25,11 @@ from backend.copilot.gate.review import (
     review_payload,
 )
 from backend.copilot.gate.subject import block_subject, workflow_subject
+from backend.copilot.sdk.computer_use_approval import (
+    Computer,
+    Place,
+    computer_subject,
+)
 from backend.data.graph import GraphModel, NodeModel
 
 FIXTURE = (
@@ -148,11 +153,34 @@ _BLOCKS: list[tuple[str, Any, dict[str, Any]]] = [
 ]
 
 
+# Calls Otto makes on a connected computer: story, the driver's tool and its
+# arguments, the one that reaches the disk with what it does there, and the
+# team whose organization the chat is in.
+_COMPUTER_CALLS: list[tuple[str, str, dict[str, Any], dict[str, str], str]] = [
+    ("Computer Use", "get_window_state", {"pid": 4821, "window_id": 12}, {}, ""),
+    ("Computer Use In A Team", "click", {"element_token": "s1:4"}, {}, "Acme"),
+    ("Computer Use Clipboard", "clipboard_write", {"text": "INV-2044"}, {}, ""),
+    (
+        "Computer Use Script",
+        "run_script",
+        {
+            "script": 'const app = await cua.getApp("Calculator");\nreturn app.query({});'
+        },
+        {
+            "script": "runs this script, which drives apps, can start any program "
+            "and can save a screenshot to any file"
+        },
+        "",
+    ),
+]
+
+
 def build_cards() -> list[dict[str, Any]]:
     cards = [_block_card(*entry) for entry in _BLOCKS]
     cards.append(_workflow_card())
     cards.append(_sandbox_command_card())
     cards.append(_workflow_step_card())
+    cards += [_computer_card(*entry) for entry in _COMPUTER_CALLS]
     return json.loads(json.dumps(cards, default=str))
 
 
@@ -268,6 +296,25 @@ def _sandbox_command_card() -> dict[str, Any]:
     args = {"command": _COMMAND, "timeout": 60}
     row = _row("bash_exec", args, None, _SUPERVISOR_WRITE, "supervisor")
     return {"story": "Sandbox Command", "review": row, "schema": None}
+
+
+def _computer_card(
+    story: str, tool: str, arguments: dict[str, Any], reaches: dict[str, str], team: str
+) -> dict[str, Any]:
+    computer = Computer(
+        place=Place(machine_id="machine-1", organization_id="org-1"),
+        name="OFFICE-PC",
+        team=team,
+    )
+    subject = computer_subject(
+        tool, arguments, {"approval_arguments": reaches}, computer
+    )
+    call = {"tool": tool, "arguments": arguments}
+    return {
+        "story": story,
+        "review": _row("local_pc_computer", call, subject),
+        "schema": None,
+    }
 
 
 def _row(

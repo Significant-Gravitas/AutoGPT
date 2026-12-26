@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from backend.copilot.gate import Decision
+from backend.copilot.gate.headline import Headline
 from backend.copilot.gate.mcp_seam import (
     Verdict,
     approved_for,
@@ -30,9 +31,18 @@ async def test_a_crashing_gate_refuses_rather_than_runs():
     assert decision is None
 
 
-async def test_a_parked_call_mounts_the_approval_card():
+@pytest.mark.parametrize(
+    "headline, row",
+    [
+        (Headline(ask="Write a file", object="a"), ("Write a file", "a")),
+        (None, (None, None)),
+    ],
+)
+async def test_a_parked_call_mounts_the_approval_card(headline, row):
     session = ChatSession.new(user_id="u1", dry_run=False)
-    parked = Decision(allowed=False, reason="needs you", review_id="r1")
+    parked = Decision(
+        allowed=False, reason="needs you", review_id="r1", headline=headline
+    )
     with patch(_CHECK, new=AsyncMock(return_value=parked)):
         result, decision = await gate_non_registry_tool(
             "write_file", {"path": "a"}, "u1", session
@@ -41,6 +51,8 @@ async def test_a_parked_call_mounts_the_approval_card():
     payload = json.loads(result["content"][0]["text"])
     assert payload["type"] == "approval_required"
     assert payload["review_id"] == "r1"
+    # The chat's row reads as the card is headed.
+    assert (payload.get("ask"), payload.get("object")) == row
 
 
 async def test_an_allowed_call_proceeds_with_the_gates_decision():

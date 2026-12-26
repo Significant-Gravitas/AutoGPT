@@ -262,6 +262,29 @@ def test_a_hubspot_lookup_runs_and_a_change_asks(tool, verdict, says_unknown):
     assert subject.irreversible is (tool == "manage_social_posts")
 
 
+@pytest.mark.parametrize(
+    "changed, held_with, covers_chat",
+    [
+        ({}, {}, True),
+        ({"schedules": True}, {}, True),
+        ({"approve_covers_chat": False}, {}, False),
+        # No "allow" to set for the chat, so an Approve is for the one call.
+        ({}, {"offer_rules": False}, False),
+        ({}, {"reason_kind": "content"}, False),
+        ({}, {"spend": {"estimate": 1, "spent": 2, "ceiling": 3, "unit": 4}}, False),
+        ({"effect": Effect.READ}, {}, False),
+    ],
+)
+def test_an_approve_covers_the_chat_only_where_the_card_offers_that_rule(
+    changed, held_with, covers_chat
+):
+    subject = Subject(
+        key="pc:use", name="It", effect=Effect.EXTERNAL, approve_covers_chat=True
+    ).model_copy(update=changed)
+    payload = review_payload("local_pc_computer", {}, subject, **held_with)
+    assert payload["approve_covers_chat"] is covers_chat
+
+
 def test_a_schedule_card_offers_no_judge_rule():
     """The gate ignores a judge rule on a schedule, so its card must not offer one."""
     schedule = Subject(

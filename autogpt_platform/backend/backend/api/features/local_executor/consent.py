@@ -1,4 +1,7 @@
-"""Server-side per-session consent for Local PC computer use."""
+"""The answer to Local PC's own computer-use pop-up, kept per session.
+
+It counts only in a chat that asks there and not on the approval system's card:
+read it through ``copilot/sdk/computer_use_asking``, which says which it is."""
 
 from __future__ import annotations
 
@@ -60,23 +63,6 @@ async def get_computer_use_consent(
     ):
         return "pending"
     return "approved"
-
-
-async def is_computer_use_approved(
-    session_id: str,
-    user_id: str | None,
-    *,
-    machine_id: str | None = None,
-    driver: str | None = None,
-    tools: Iterable[str] | None = None,
-) -> bool:
-    """Return whether this session may expose Local PC computer-use tools."""
-    return (
-        await get_computer_use_consent(
-            session_id, user_id, machine_id=machine_id, driver=driver, tools=tools
-        )
-        == "approved"
-    )
 
 
 async def set_computer_use_consent(

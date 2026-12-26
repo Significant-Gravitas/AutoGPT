@@ -18,6 +18,7 @@ from backend.copilot.db import get_chat_session_metadata
 from backend.copilot.gate.chat_rules import set_answer_rules as set_chat_rules
 from backend.copilot.gate.held import subject_keys as held_subject_keys
 from backend.copilot.gate.held import wake as wake_for_held_calls
+from backend.copilot.gate.review import approve_covers_chat
 from backend.copilot.gate.workflow import (
     close_step_cards,
     finish_step_cards,
@@ -43,7 +44,7 @@ from backend.data.user import get_user_by_id
 from backend.data.workspace import get_or_create_workspace
 from backend.executor.utils import add_graph_execution
 
-from .model import ReviewItem
+from .model import PendingHumanReviewModel, ReviewItem
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,7 @@ async def process_reviews(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Review(s) not found: {', '.join(sorted(missing_ids))}",
         )
+    reviews = [_as_its_card_means(r, reviews_map[r.node_exec_id]) for r in reviews]
 
     graph_exec_id, chat_session_id = _one_scope(reviews_map.values(), graph_exec_id)
     if chat_session_id is not None:
@@ -211,6 +213,15 @@ async def process_reviews(
         auto_approval_failed_count=failed,
         awaiting_other_cards=awaiting_other_cards,
     )
+
+
+def _as_its_card_means(answer: ReviewItem, card: PendingHumanReviewModel) -> ReviewItem:
+    """The answer with the rule a plain Approve of this card sets, where its
+    yes is for the rest of the chat. Decided here, so the chat, Home and the
+    mobile app mean the same by it; a rule picked from the menu stands."""
+    if not answer.approved or answer.chat_rule or not approve_covers_chat(card):
+        return answer
+    return answer.model_copy(update={"chat_rule": "allow", "chat_rule_scope": "chat"})
 
 
 def _one_scope(

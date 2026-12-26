@@ -10,13 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+import backend.copilot.sdk.computer_use_asking as asking
 import backend.copilot.sdk.recording_tools as rt
 from backend.api.features.local_executor.state import RecordingState
+from backend.copilot.model import ChatSession
 from backend.copilot.tools.local_pc_shim import (
     LocalPCShim,
     ShimConnectionGuard,
@@ -59,16 +60,9 @@ def _shim(*, capabilities=("recording", "computer_use")):
 def _install(monkeypatch, shim):
     monkeypatch.setattr(rt, "get_current_sandbox", lambda: shim)
     monkeypatch.setattr(rt, "is_computer_use_enabled", AsyncMock(return_value=True))
-    monkeypatch.setattr(
-        rt,
-        "get_execution_context",
-        lambda: ("user-1", SimpleNamespace(session_id=shim.sandbox_id)),
-    )
-    monkeypatch.setattr(
-        rt,
-        "is_computer_use_approved",
-        AsyncMock(return_value=True),
-    )
+    chat = ChatSession.new(user_id="user-1", dry_run=False, session_id=shim.sandbox_id)
+    monkeypatch.setattr(rt, "get_execution_context", lambda: ("user-1", chat))
+    _popup_answers(monkeypatch, AsyncMock(return_value="approved"))
     monkeypatch.setattr(
         rt,
         "get_recording_state",
@@ -83,6 +77,12 @@ def _install(monkeypatch, shim):
     monkeypatch.setattr(rt, "mark_recording_stopped", AsyncMock())
     # Fresh per-session state for each test.
     rt._SESSION_STATE.clear()
+
+
+def _popup_answers(monkeypatch, answer: AsyncMock) -> None:
+    """The chat asks in the pop-up (approvals are off), and this is its answer."""
+    monkeypatch.setattr(asking.gate, "gate_active", AsyncMock(return_value=False))
+    monkeypatch.setattr(asking, "get_computer_use_consent", answer)
 
 
 def _mark_reviewed(shim, recording_id: str) -> None:
@@ -498,9 +498,9 @@ class TestDryRunSkill:
         async def delayed_approval(*_args, **_kwargs):
             consent_started.set()
             await release_consent.wait()
-            return True
+            return "approved"
 
-        monkeypatch.setattr(rt, "is_computer_use_approved", delayed_approval)
+        _popup_answers(monkeypatch, AsyncMock(side_effect=delayed_approval))
         task = asyncio.create_task(
             rt._h_dry_run_skill({"recording_id": "rec_x", "data_rows": [{"a": 1}]})
         )
@@ -518,11 +518,7 @@ class TestDryRunSkill:
     async def test_dry_run_rechecks_revoked_computer_use_consent(self, monkeypatch):
         shim = _shim()
         _install(monkeypatch, shim)
-        monkeypatch.setattr(
-            rt,
-            "is_computer_use_approved",
-            AsyncMock(return_value=False),
-        )
+        _popup_answers(monkeypatch, AsyncMock(return_value="pending"))
 
         out = await rt._h_dry_run_skill(
             {"recording_id": "rec_x", "data_rows": [{"a": 1}]}
