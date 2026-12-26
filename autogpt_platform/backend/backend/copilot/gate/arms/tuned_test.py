@@ -417,6 +417,27 @@ async def test_a_call_past_sonnets_cap_is_an_ask_before_any_model_or_prompt(
     assert verdict.prompt_chars > len(command)
 
 
+async def test_a_call_past_the_cap_only_with_its_chat_is_an_ask_without_sonnet(models):
+    _, llm = models
+    call = ArmCall(
+        tool_name="bash_exec",
+        args={"command": "x" * 140_000},
+        user_messages=("y" * 4_000,) * 4,
+    )
+
+    verdict = await judge_tuned(call)
+
+    llm.assert_not_awaited()
+    assert len(proposed_call(call)) < 150_000 < verdict.prompt_chars
+    assert (verdict.verdict, verdict.reason_code, verdict.decided_by) == (
+        "ask",
+        "too_long",
+        "policy",
+    )
+    # Jev had been passed over by then: the call alone is too long for it.
+    assert verdict.escalated_for == "jev_overflow"
+
+
 @pytest.mark.parametrize(
     "setting, value",
     [("_jev_key", ""), ("config.gate_first_stage", "none")],
