@@ -2,7 +2,9 @@
 in two edits that each work on a copy of their own, so each strips the
 video's chapters from its copy before moviepy reads it."""
 
+import asyncio
 import subprocess
+import time
 from datetime import date
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -120,3 +122,74 @@ def _spoken_script(tmp_path: Path) -> bytes:
         timeout=120,
     )
     return path.read_bytes()
+
+
+async def test_slow_tts_does_not_block_the_event_loop(tmp_path: Path):
+    """The synchronous ElevenLabs call must run off the executor loop, so
+    sibling nodes keep running (and a timeout can fire) while TTS is in
+    flight."""
+    block = VideoNarrationBlock()
+
+    def slow_convert(**_kwargs):
+        time.sleep(0.5)
+        return [b"mp3"]
+
+    gaps: list[float] = []
+
+    async def ticker():
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(0.02)
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+
+    with (
+        patch(
+            "backend.blocks.video.narration.get_exec_file_path",
+            side_effect=lambda _graph_exec_id, path: str(tmp_path / path),
+        ),
+        patch.object(
+            VideoNarrationBlock,
+            "_store_input_video",
+            new=AsyncMock(side_effect=lambda _ctx, file: file),
+        ),
+        patch.object(
+            VideoNarrationBlock,
+            "_store_output_video",
+            new=AsyncMock(side_effect=lambda _ctx, file: file),
+        ),
+        patch.object(
+            VideoNarrationBlock, "_check_input_video", new=AsyncMock()
+        ),
+        patch.object(
+            VideoNarrationBlock, "_add_narration_to_video", new=AsyncMock()
+        ),
+        patch("backend.blocks.video.narration.ElevenLabs") as elevenlabs,
+    ):
+        elevenlabs.return_value.text_to_speech.convert.side_effect = slow_convert
+        tick = asyncio.create_task(ticker())
+        try:
+            outputs = {
+                name: value
+                async for name, value in block.run(
+                    VideoNarrationBlock.Input.model_validate(
+                        {
+                            "credentials": TEST_CREDENTIALS_INPUT,
+                            "video_in": "in.mp4",
+                            "script": "Hello",
+                        }
+                    ),
+                    credentials=TEST_CREDENTIALS,
+                    execution_context=ExecutionContext(
+                        user_id="user-1", graph_exec_id="run-1", node_exec_id="node-1"
+                    ),
+                    node_exec_id="node-1",
+                )
+            }
+        finally:
+            tick.cancel()
+
+    assert outputs["audio_file"].endswith("_narration.mp3")
+    # Directly on the loop the 0.5s TTS would show up as a ~0.5s tick gap.
+    assert gaps and max(gaps) < 0.25
