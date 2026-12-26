@@ -74,6 +74,7 @@ _ASKED_AGAIN = {
     "ScopeLocksBusyError",
     "RedisError",
     "WebhookSetupUnavailableError",
+    "ScheduledChatBusyError",
     "ExpertHireUnavailableError",
 }
 
