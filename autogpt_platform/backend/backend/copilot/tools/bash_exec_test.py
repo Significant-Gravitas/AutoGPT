@@ -433,41 +433,44 @@ class TestBashExecE2BTokenInjection:
         get_redis = AsyncMock(return_value=redis)
         if unavailable:
             get_redis.side_effect = ConnectionError()
-        with (
-            patch(
-                f"{module}.selected_credentials", new=AsyncMock(return_value=selected)
-            ),
-            patch(f"{module}.box_pinned", AsyncMock(return_value=True)),
-            patch(
-                f"{module}.placeholder_grants",
-                new=AsyncMock(return_value={"github": "work"}),
-            ),
-            patch.object(integration_creds, "get_redis_async", new=get_redis),
-            patch(
-                f"{module}.get_github_user_git_identity",
-                new=AsyncMock(return_value=None),
-            ) as identity,
-        ):
-            result = await _make_tool()._execute_on_e2b(
-                sandbox,
-                "git status",
-                10,
-                "session",
-                _USER,
-                required_scopes={"github": frozenset({"repo", "workflow"})},
+        try:
+            with (
+                patch(
+                    f"{module}.selected_credentials",
+                    new=AsyncMock(return_value=selected),
+                ),
+                patch(f"{module}.box_pinned", AsyncMock(return_value=True)),
+                patch(
+                    f"{module}.placeholder_grants",
+                    new=AsyncMock(return_value={"github": "work"}),
+                ),
+                patch.object(integration_creds, "get_redis_async", new=get_redis),
+                patch(
+                    f"{module}.get_github_user_git_identity",
+                    new=AsyncMock(return_value=None),
+                ) as identity,
+            ):
+                result = await _make_tool()._execute_on_e2b(
+                    sandbox,
+                    "git status",
+                    10,
+                    "session",
+                    _USER,
+                    required_scopes={"github": frozenset({"repo", "workflow"})},
+                )
+            assert isinstance(result, BashExecResponse)
+            assert result.stderr == "command failed"
+            assert result.exit_code == 1
+            assert ("choose the GitHub account" in result.message) == (
+                not allowed and not unavailable
             )
-        assert isinstance(result, BashExecResponse)
-        assert result.stderr == "command failed"
-        assert result.exit_code == 1
-        assert ("choose the GitHub account" in result.message) == (
-            not allowed and not unavailable
-        )
-        assert ("temporarily unavailable" in result.message) == unavailable
-        expected = {existing} if existing else set()
-        if allowed:
-            expected.add("work")
-        assert await redis.smembers(key) == expected
-        await redis.aclose()
+            assert ("temporarily unavailable" in result.message) == unavailable
+            expected = {existing} if existing else set()
+            if allowed:
+                expected.add("work")
+            assert await redis.smembers(key) == expected
+        finally:
+            await redis.aclose()
         env = sandbox.commands.run.call_args[1]["envs"]
         if allowed:
             identity.assert_awaited_once_with(
