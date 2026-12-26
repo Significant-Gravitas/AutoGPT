@@ -79,7 +79,7 @@ def record_answer(
     user_id: str, card: PendingHumanReviewModel, rule: ChatRule | None
 ) -> None:
     """One card that its person approved or rejected. Not a workflow step's: the gate did
-    not decide on that."""
+    not decide on that. ``rule`` is what they chose for later calls, kept or not."""
     node_exec_id = card.node_exec_id
     if not node_exec_id.startswith(GATE_NODE_PREFIX):
         return
@@ -102,7 +102,7 @@ def record_answer(
             "answer": (
                 "approved" if card.status == ReviewStatus.APPROVED else "rejected"
             ),
-            "rule_set": rule,
+            "rule_chosen": rule,
             "reason_kind": payload.reason_kind,
             "judge": payload.judge,
             "reason_code": payload.reason_code,
@@ -111,6 +111,9 @@ def record_answer(
             "wait_s": max(0, round(waited.total_seconds())) if waited else None,
         },
         source=SOURCE,
+        # Two answers at the same moment can both find the card waiting.
+        dedup_key=f"{node_exec_id}:{card.created_at.isoformat()}",
+        timestamp=answered_at,
     )
 
 

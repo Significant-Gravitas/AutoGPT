@@ -282,7 +282,7 @@ async def test_an_answered_card_is_recorded_with_the_judge_that_asked(
         "tool_name": "bash_exec",
         "tool_call_id": "call-1",
         "answer": answer,
-        "rule_set": rule,
+        "rule_chosen": rule,
         "reason_kind": "check",
         "judge": "tuned",
         "reason_code": "table",
@@ -290,6 +290,30 @@ async def test_an_answered_card_is_recorded_with_the_judge_that_asked(
         "effect": "shell",
         "wait_s": 90,
     }
+
+
+async def test_two_answers_at_the_same_moment_are_one_to_posthog():
+    """Both can find the card still waiting. It drops the second of two events that have
+    the same key and time. A card opened again for the same call is another."""
+    chat = TunedChat("control")
+    with playing(chat):
+        await chat.tell()
+        [card] = chat.waiting()
+        card.status = ReviewStatus.APPROVED
+        answered_at = _answered(card).reviewed_at
+        for _ in range(2):
+            record_answer("user-1", card, None)
+        card.created_at += timedelta(hours=1)
+        record_answer("user-1", _answered(card), None)
+
+    first, second, reopened = [
+        (call.kwargs["dedup_key"], call.kwargs["timestamp"])
+        for call in chat.capture.call_args_list
+        if call.args[1] == _ANSWERED
+    ]
+    assert first == second
+    assert first[1] == answered_at
+    assert first[0] != reopened[0]
 
 
 @pytest.mark.parametrize(
@@ -370,5 +394,5 @@ async def test_an_answer_counts_once_wherever_it_is_given(mocker, answer, sent_b
     await answer(card)
 
     sent = [call.args[2] for call in capture.call_args_list]
-    recorded = [_said(event, "answer", "rule_set") for event in sent]
+    recorded = [_said(event, "answer", "rule_chosen") for event in sent]
     assert recorded == ([] if sent_before else [("approved", "allow")])

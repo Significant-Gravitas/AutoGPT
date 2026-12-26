@@ -217,8 +217,9 @@ async def test_without_an_answer_a_card_says_that_nobody_checked(break_it):
         chat.hangs()
     elif break_it == "cut":
         chat.shell.files.cut = True
-    with playing(chat), patch.object(deciding, "DEADLINE_S", 0.05):
-        async with asyncio.timeout(10):
+    deadline_s = 0.05 if break_it == "hangs" else 60.0
+    with playing(chat), patch.object(deciding, "DEADLINE_S", deadline_s):
+        async with asyncio.timeout(60):
             if break_it == "raises":
                 with patch.object(deciding, "judged", AsyncMock(side_effect=OSError)):
                     await chat.tell()
@@ -427,14 +428,30 @@ async def test_a_judge_that_gives_no_answer_holds_calls_up_for_less_each_time():
     waits = []
     for _ in range(4):
         waits.append(pace.deadline_s())
-        pace.note(no_answer)
+        pace.note(no_answer, waits[-1])
     assert waits == [10.0, 10.0, 10.0, 3.0]
 
     # Once a minute one call waits the whole time: it may only have become slow.
     clock.at += 61
     assert [pace.deadline_s(), pace.deadline_s()] == [10.0, 3.0]
-    pace.note(_verdict("table", decided_by="llm"))
+    pace.note(_verdict("table", decided_by="llm"), 10.0)
     assert pace.deadline_s() == 10.0
+
+
+async def test_the_turn_to_wait_the_whole_time_is_for_a_call_that_sonnet_is_asked_about():
+    """Most calls never get to Sonnet, and would use it up."""
+    pace = deciding._Pace(clock := _Now())
+    for _ in range(3):
+        pace.note(_verdict("timeout"), 10.0)
+    clock.at += 61
+    by_jev = _verdict("table", decided_by="jev")
+
+    assert pace.deadline_s() == 10.0
+    pace.note(by_jev, 10.0)
+    assert [pace.deadline_s(), pace.deadline_s()] == [10.0, 3.0]
+    # One that was to wait the short time gives no turn away.
+    pace.note(by_jev, 3.0)
+    assert pace.deadline_s() == 3.0
 
 
 @pytest.mark.parametrize(
@@ -444,9 +461,9 @@ async def test_a_judge_that_gives_no_answer_holds_calls_up_for_less_each_time():
 def test_only_what_sonnet_does_tells_whether_it_is_answering(code, decided_by):
     pace = deciding._Pace(_Now())
     for _ in range(3):
-        pace.note(_verdict("judge_outage", decided_by="policy"))
+        pace.note(_verdict("judge_outage", decided_by="policy"), pace.deadline_s())
 
-    pace.note(_verdict(code, decided_by=decided_by))
+    pace.note(_verdict(code, decided_by=decided_by), 3.0)
 
     assert pace.deadline_s() == 3.0
 

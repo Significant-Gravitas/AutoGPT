@@ -165,7 +165,7 @@ async def _in_time(call: ArmCall, deadline_s: float) -> Judged:
     except Exception:
         logger.warning(f"The tuned judge failed on {call.tool_name}", exc_info=True)
         return Judged(verdict=ArmVerdict(verdict="error", reason_code="judge_failed"))
-    _pace.note(answer.verdict)
+    _pace.note(answer.verdict, deadline_s)
     return answer
 
 
@@ -213,12 +213,15 @@ class _Pace:
         self._full_at = now
         return DEADLINE_S
 
-    def note(self, verdict: ArmVerdict) -> None:
-        """Counts what Sonnet did, which most calls do not need."""
+    def note(self, verdict: ArmVerdict, deadline_s: float) -> None:
+        """What Sonnet did, which most calls do not get to: one of those gives its turn to
+        wait the whole time to the next."""
         if verdict.decided_by == "llm":
             self._missed = 0
         elif verdict.reason_code in ("timeout", "judge_outage"):
             self._missed += 1
+        elif deadline_s == DEADLINE_S:
+            self._full_at = self._clock() - _FULL_EVERY_S
 
 
 _pace = _Pace()
