@@ -593,6 +593,22 @@
     }
   },
   {
+    "name": "mcp_companycam",
+    "display_name": "CompanyCam",
+    "description": "Find CompanyCam job-site photos and projects, fill in checklists, assign crew tasks, and handle CompanyCam proposals and invoices.",
+    "mcp_server": {
+      "server_url": "https://api.companycam.com/public_api/mcp",
+      "documentation_url": "https://developers.companycam.com/mcp",
+      "setup_instructions": "Sign in to CompanyCam on a Core, Crew or Scale plan; Restricted users can't connect. Sign-in covers reading and changing your account. For read-only access, paste a read-only personal access token from Integrations → Access Tokens instead. An Admin or Manager must allow sending proposals and invoices under Integrations → CompanyCam MCP. Those emails reach customers directly, and assigning a task or project notifies that person.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "icon_id": "companycam"
+    }
+  },
+  {
     "name": "mcp_companyenrich",
     "display_name": "CompanyEnrich",
     "description": "Enrich company profiles, search companies and people, find lookalikes, and look up people by email.",

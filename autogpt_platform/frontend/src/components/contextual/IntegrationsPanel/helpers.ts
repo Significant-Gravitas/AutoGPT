@@ -74,6 +74,7 @@ const MCP_DISPLAY_NAMES = new Map([
   ["mcp_azure_cosmos_db", "Azure Cosmos DB"],
   ["mcp_cal_com", "Cal.com"],
   ["mcp_clickup", "ClickUp"],
+  ["mcp_companycam", "CompanyCam"],
   ["mcp_companyenrich", "CompanyEnrich"],
   ["mcp_context_dev", "Context.dev"],
   ["mcp_customer_io", "Customer.io (US)"],
