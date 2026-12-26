@@ -27,7 +27,7 @@ from backend.api.features.experts.models import (
     Expert,
     ExpertSetupStatus,
 )
-from backend.copilot import after_turn, budget_gate, stream_registry
+from backend.copilot import after_turn, budget_gate, stream_registry, turn_save
 from backend.copilot.ai_spans import current_span_id
 from backend.copilot.background_task import BACKGROUND_TIMEOUT_MESSAGE
 from backend.copilot.constants import EMPTY_COMPLETION_NOTICE, STREAM_INCOMPLETE_MARKER
@@ -738,6 +738,27 @@ class TestExecuteAsyncAclose:
         mark.assert_awaited_once()
         refresh.assert_not_awaited()
 
+    @contextmanager
+    def _captured_notifiers(self) -> Iterator[list[asyncio.Task]]:
+        """Collect the post-save notifier tasks so a test awaits each one
+        instead of hoping a single loop turn lets it finish."""
+        spawned: list[asyncio.Task] = []
+        spawn = turn_save.spawn_background_task
+
+        def capture(coro, *, name: str) -> asyncio.Task:
+            task = spawn(coro, name=name)
+            spawned.append(task)
+            return task
+
+        with patch.object(turn_save, "spawn_background_task", side_effect=capture):
+            yield spawned
+
+    @staticmethod
+    def _stopped_turn_meta(meta: dict[str, str]) -> AsyncMock:
+        redis = AsyncMock()
+        redis.hgetall.side_effect = lambda *_: dict(meta)
+        return redis
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("cancelled", "current_turn", "status", "should_refresh"),
@@ -765,20 +786,17 @@ class TestExecuteAsyncAclose:
                 await write_then_notify(
                     save(), engine.call_args.kwargs["on_turn_saved"]
                 )
-                # Let the background callback run before completion.
-                await asyncio.sleep(0)
+                # The notifier finishes before completion reads the flag.
+                await asyncio.gather(*spawned)
                 await super().aclose()
 
         published = SavingStream(events=[MagicMock()])
         cancel = threading.Event()
         if cancelled:
             cancel.set()
-        redis = AsyncMock()
-        redis.hgetall.return_value = {
-            "turn_id": current_turn,
-            "user_id": "user-1",
-            "status": status,
-        }
+        redis = self._stopped_turn_meta(
+            {"turn_id": current_turn, "user_id": "user-1", "status": status}
+        )
         patches = self._patches(published)
         with (
             patches[0],
@@ -786,6 +804,7 @@ class TestExecuteAsyncAclose:
             patches[2],
             patches[3] as mark,
             patches[4],
+            self._captured_notifiers() as spawned,
             patch.object(stream_registry, "get_redis_async", return_value=redis),
             patch.object(stream_registry, "publish_chunk") as chunk,
             patch.object(
@@ -800,6 +819,7 @@ class TestExecuteAsyncAclose:
             )
 
         assert published.aclose_called
+        assert len(spawned) == 1 and spawned[0].done()
         # The processor publishes its setup status before it starts the engine.
         chunk.assert_awaited_once()
         assert isinstance(chunk.await_args.args[1], StreamStatus)
