@@ -305,3 +305,15 @@ def test_an_external_sign_in_completes_on_the_states_server(
     stored = create.await_args.args[1]
     assert stored.metadata[SERVER_METADATA_KEY] == "acme.example.test"
     assert resp.json()["username"] == "agent (acme.example.test)"
+
+
+def test_disallowed_callback_detail_is_a_string():
+    resp = client.post(
+        "/integrations/github/oauth/initiate",
+        json={"callback_url": "https://evil.example/cb"},
+    )
+
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert isinstance(detail, str)
+    assert "Callback URL origin is not allowed" in detail

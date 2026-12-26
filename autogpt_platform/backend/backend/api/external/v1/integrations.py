@@ -437,7 +437,7 @@ async def initiate_oauth(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
                 f"Callback URL origin is not allowed. "
-                f"Allowed origins: {settings.config.external_oauth_callback_origins}",
+                f"Allowed origins: {settings.config.external_oauth_callback_origins}"
             ),
         )
 
