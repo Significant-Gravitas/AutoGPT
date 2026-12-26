@@ -31,6 +31,8 @@ READ_A, READ_B, READ_C = (
     AssistantFunctionCall(name="read_file", arguments={"filename": f"{name}.txt"})
     for name in "abc"
 )
+LIST = AssistantFunctionCall(name="list_folder", arguments={"folder": "missing"})
+WRITE = AssistantFunctionCall(name="write_file", arguments={"filename": "a.txt"})
 SUCCESS = ActionSuccessResult(outputs="line 1\nline 2")
 FAILURE = ActionErrorResult.from_exception(FileNotFoundError("No such file"))
 
@@ -97,6 +99,25 @@ def test_results_survive_saving_and_loading_the_history():
     result = loaded[0].result
     assert isinstance(result, ActionSuccessResult) and result.calls
     assert [str(call) for call in result.calls] == [str(SUCCESS), str(FAILURE)]
+
+
+def test_results_that_older_versions_saved_can_still_be_told_apart():
+    history = EpisodicActionHistory[ActionProposal]()
+    history.register_action(propose(READ_A, LIST, WRITE))
+    outputs = {"read_file": "Hello", "_errors": ["list_folder: No such folder"]}
+    history.register_result(ActionSuccessResult(outputs=outputs))
+
+    loaded = EpisodicActionHistory[ActionProposal].model_validate_json(
+        history.model_dump_json()
+    )
+
+    assert loaded[0].result
+    results = messages_after(loaded[0].action, loaded[0].result)
+    assert [(m.content, getattr(m, "is_error")) for m in results] == [
+        ("Hello", False),
+        ("list_folder: No such folder", True),
+        ("No result returned", True),
+    ]
 
 
 def test_the_history_shows_every_command():
