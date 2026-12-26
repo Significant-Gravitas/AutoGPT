@@ -1309,6 +1309,10 @@ class CoPilotProcessor:
             turn.engine_started(engine)
 
             async def publish_stopped_refresh() -> bool:
+                # Every send path waits for a marker the first attempt missed,
+                # so a reader told the turn is saved finds it marked.
+                if stopped_reply is not None:
+                    await stopped_reply.retry_missed_marker()
                 return await stream_registry.notify_stopped_turn_saved(
                     entry.session_id, entry.turn_id
                 )
