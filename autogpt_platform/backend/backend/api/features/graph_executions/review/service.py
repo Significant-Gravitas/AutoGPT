@@ -432,7 +432,7 @@ async def _resume(
         UserBannedError,
         UserPaywalledError,
     ) as e:
-        logger.warning(f"Execution {graph_exec_id} can't be resumed now: {e}")
+        logger.info(f"Execution {graph_exec_id} can't be resumed now: {e}")
     except Exception as e:
         logger.error(f"Failed to resume execution {graph_exec_id}: {e}")
 
@@ -449,7 +449,7 @@ async def resume_answered_runs() -> None:
         answered_within=PICK_UP_WITHIN,
         limit=PICK_UPS_AT_ONCE,
     ):
-        logger.warning(f"Execution {run.id} was answered but not resumed")
+        logger.info(f"Execution {run.id} was answered but not resumed")
         if run.has_step_left:
             await _resume(
                 run.user_id,

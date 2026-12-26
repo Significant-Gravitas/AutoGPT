@@ -285,8 +285,22 @@ async def test_a_run_whose_lookup_fails_is_resumed_later_and_once(
     assert await _status(nested) == AgentExecutionStatus.REVIEW
 
     await _switch(api, scene, scene.inner, True)
-    await asyncio.gather(*(review_service.resume_answered_runs() for _ in range(3)))
-    await review_service.resume_answered_runs()
+    # All three have read that it waits before any of them queues it.
+    all_read, write = asyncio.Barrier(3), execution_db.update_graph_execution_stats
+
+    async def together(**update: Any) -> Any:
+        if update["graph_exec_id"] == nested.graph_exec_id:
+            async with asyncio.timeout(30):
+                await all_read.wait()
+        return await write(**update)
+
+    with monkeypatch.context() as raced:
+        queueing = AsyncMock(side_effect=together)
+        raced.setattr(execution_db, "update_graph_execution_stats", queueing)
+        await asyncio.gather(*(review_service.resume_answered_runs() for _ in range(3)))
+    tried = [call.kwargs["graph_exec_id"] for call in queueing.await_args_list]
+    assert tried.count(nested.graph_exec_id) == 3
+    assert not await _is_found(nested)
     [resumed] = queue.of(nested)
     assert _asks(resumed) is True
 
@@ -301,8 +315,13 @@ async def test_the_check_leaves_other_runs_alone(
 ) -> None:
     run = await _start(api, scene, queue)
     await _answered_in_vain(api, scene, run, monkeypatch)
-    ago = {"just answered": timedelta(0), "long ago": timedelta(days=8)}
-    await _answered_before(run, ago.get(why, timedelta(minutes=5)))
+    await _answered_before(run, timedelta(minutes=5))
+    assert await _is_found(run)
+
+    if why == "just answered":
+        await _answered_before(run, timedelta(0))
+    if why == "long ago":
+        await _answered_before(run, timedelta(days=8))
     if why == "one waits":
         await _pause(scene, run)
     if why == "deleted":
@@ -310,6 +329,7 @@ async def test_the_check_leaves_other_runs_alone(
             where={"id": run.graph_exec_id}, data={"isDeleted": True}
         )
 
+    assert not await _is_found(run)
     await review_service.resume_answered_runs()
 
     assert not queue.of(run)
@@ -371,6 +391,7 @@ async def test_a_run_somebody_stops_isnt_started_again(
             await stopping
     await _answered_before(run, timedelta(minutes=5))
 
+    assert not await _is_found(run)
     if stop == "fails halfway":
         await review_service.resume_answered_runs()
     else:
@@ -548,6 +569,16 @@ async def _answered_before(run: GraphExecutionEntry, ago: timedelta) -> None:
         where={"graphExecId": run.graph_exec_id},
         data={"reviewedAt": datetime.now(timezone.utc) - ago},
     )
+
+
+async def _is_found(run: GraphExecutionEntry) -> bool:
+    """By the query of the regular check, whatever is done with it then."""
+    found = await get_answered_runs_not_resumed(
+        answered_for=review_service.PICK_UP_AFTER,
+        answered_within=review_service.PICK_UP_WITHIN,
+        limit=10_000,
+    )
+    return run.graph_exec_id in [each.id for each in found]
 
 
 async def _status(run: GraphExecutionEntry) -> AgentExecutionStatus:

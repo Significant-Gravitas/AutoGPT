@@ -211,7 +211,8 @@ NodesInputMasks = Mapping[str, NodeInputMask]
 VALID_STATUS_TRANSITIONS = {
     ExecutionStatus.QUEUED: [
         ExecutionStatus.INCOMPLETE,
-        ExecutionStatus.TERMINATED,  # For resuming halted execution
+        # A step's only: `_write_graph_execution_stats` leaves it out for a run.
+        ExecutionStatus.TERMINATED,
         ExecutionStatus.REVIEW,  # For resuming after review
     ],
     ExecutionStatus.RUNNING: [
