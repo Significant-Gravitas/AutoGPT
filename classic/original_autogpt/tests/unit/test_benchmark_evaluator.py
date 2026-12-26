@@ -75,6 +75,26 @@ def test_a_missing_file_does_not_pass() -> None:
     assert not grade(challenge).success
 
 
+@pytest.mark.parametrize("name", ["AnswerQuestionCsv", "AnswerQuestionCombineCsv"])
+@pytest.mark.parametrize(
+    "answer, passes",
+    [
+        ("1861.55", True),
+        ("The total is **$1,861.55**.", True),
+        ("1861", True),
+        ("1862", True),
+        ("18610", False),
+        ("11,861.55", False),
+        ("I don't know", False),
+    ],
+)
+def test_the_total_of_a_csv_can_have_any_number_format(
+    name: str, answer: str, passes: bool
+) -> None:
+    for path in ("output.txt", "answers/output.txt"):
+        assert grade(CHALLENGES[name], **{path: answer}).success == passes
+
+
 @pytest.mark.parametrize(
     "report",
     [
