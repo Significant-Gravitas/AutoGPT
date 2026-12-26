@@ -26,7 +26,6 @@ from backend.util.request import (
     HTTPServerError,
     Requests,
     ResponseTooLargeError,
-    UnresolvableHostError,
 )
 
 MAX_FEED_SIZE = 10 * 1024 * 1024
@@ -233,15 +232,13 @@ def _unreadable(url: str, e: Exception, why: str) -> ValueError:
 def _why_not_loaded(e: Exception) -> str:
     """The reason for the user and for Otto. It leaves out what only the log may
     say: the response body an HTTP error quotes, which the feed's server wrote,
-    and the internal IP address that a refused host resolved to."""
+    and whether a host was refused or never found, which can be internal."""
     match e:
         case ResponseTooLargeError():
             return f"it is larger than {MAX_FEED_SIZE // 1024**2} MB"
         case HTTPClientError() | HTTPServerError():
             return f"its server answered with HTTP {e.status_code}"
-        case UnresolvableHostError():
-            return "its site could not be found"
         case ValueError():
-            return "its address is not valid or not allowed"
+            return "its address could not be found or is not allowed"
         case _:
             return f"the request failed ({type(e).__name__})"

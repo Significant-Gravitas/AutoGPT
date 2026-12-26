@@ -175,19 +175,17 @@ async def test_a_feed_that_cannot_be_read_fails_with_the_reason(
 
 
 @pytest.mark.parametrize(
-    ("url", "why"),
-    [
-        ("http://localhost/feed.xml", "its address is not valid or not allowed"),
-        ("not an address", "its address is not valid or not allowed"),
-        ("http://feed.invalid/feed.xml", "its site could not be found"),
-    ],
+    "url",
+    ["http://localhost/feed.xml", "http://feed.invalid/feed.xml", "not an address"],
 )
-async def test_an_address_that_cannot_be_read_fails_with_the_reason(caplog, url, why):
-    """What a host resolved to is for the log alone: it can be internal."""
+async def test_an_address_that_cannot_be_used_fails_with_one_reason(caplog, url):
+    """Whether a host is refused or unknown, and what it resolved to, is for the
+    log alone: it can be internal."""
     with caplog.at_level("WARNING"), pytest.raises(ValueError) as failure:
         await ReadRSSFeedBlock.parse_feed(url)
 
-    assert str(failure.value) == f"Could not read the feed: {why}"
+    reason = "its address could not be found or is not allowed"
+    assert str(failure.value) == f"Could not read the feed: {reason}"
     assert url in caplog.text
 
 
