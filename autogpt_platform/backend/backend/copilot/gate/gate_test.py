@@ -396,7 +396,7 @@ async def test_a_supervisor_ask_parks_the_call(gate_on, clean_session_state):
     assert not decision.allowed
     assert decision.review_id
     assert decision.reason == "out of scope"
-    assert row.await_args.kwargs["decided_by"] == "jev+llm"
+    assert row.await_args.kwargs["judgement"].decided_by == "jev+llm"
     assert row.await_args.kwargs["reason_kind"] == "supervisor"
 
 

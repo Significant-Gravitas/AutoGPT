@@ -53,6 +53,12 @@ class Flag(str, Enum):
     # True or the variant "enforce" enforces; the variant "shadow" judges every
     # call and records it, holding nothing (``copilot/gate/action_shadow.py``).
     COPILOT_AUTO_MODE = "copilot-auto-mode"
+    # Which judge decides a call for that gate where it enforces: ``control``, or
+    # off, is the gate's own and ``tuned`` the one in ``copilot/gate/arms``. An
+    # experiment, read only for a call that a judge decides
+    # (``copilot/gate/deciding.py``). It goes, with the gate's own judge, once
+    # everyone has ``tuned``.
+    COPILOT_GATE_JUDGE = "copilot-gate-judge"
     # The prompt-injection check on outside reads (``copilot/gate/reads.py``):
     # true or "enforce" holds a flagged read for the user; "shadow" judges every
     # read and records the verdict, holding nothing. Off when missing.
@@ -200,7 +206,9 @@ class Flag(str, Enum):
 # sends the billed `$feature_flag_called` event, which is how an experiment counts
 # exposure. A server-assigned arm (`data/experiments.py`) is not listed: the
 # browser reports its exposure, consent-gated.
-EXPERIMENT_FLAGS: frozenset[str] = frozenset({Flag.CHAT_CONNECTION_UPSELL.value})
+EXPERIMENT_FLAGS: frozenset[str] = frozenset(
+    {Flag.CHAT_CONNECTION_UPSELL.value, Flag.COPILOT_GATE_JUDGE.value}
+)
 
 
 def initialize_feature_flags() -> None:

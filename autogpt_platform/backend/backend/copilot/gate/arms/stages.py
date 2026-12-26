@@ -20,7 +20,7 @@ from backend.util.settings import Settings
 
 from .prompt import ArmCall, Prompt, render
 from .rubric import JEV_QUESTIONS, JEV_RUBRIC, LLM_RUBRIC, VOUCHED
-from .table import Answer, answer_for, parse_answer
+from .table import Answer, answer_for, parse_answer, parse_reason
 from .verdict import LlmFailure
 
 logger = logging.getLogger(__name__)
@@ -61,6 +61,8 @@ class SecondStage(BaseModel):
     """Sonnet's answer, or why there is none."""
 
     answer: Answer | None = None
+    # Why, in its own words.
+    reason: str = ""
     failure: LlmFailure | None = None
     usage: Usage = Usage()
     calls: int = 1
@@ -209,7 +211,7 @@ def _read(response: Any) -> SecondStage:
         return SecondStage(failure="refusal", usage=usage)
     text = (choice.message.content or "") if choice else ""
     if (answer := parse_answer(text)) is not None:
-        return SecondStage(answer=answer, usage=usage)
+        return SecondStage(answer=answer, reason=parse_reason(text), usage=usage)
     failure: LlmFailure = "unparsed" if text.strip() else "empty"
     logger.warning(f"Tuned shadow judge: the LLM's answer was {failure}")
     return SecondStage(failure=failure, usage=usage)

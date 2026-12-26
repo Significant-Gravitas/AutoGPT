@@ -16,6 +16,7 @@ from backend.api.features.chat.removed_chat import chat_removed_error
 from backend.copilot.constants import parse_node_id_from_exec_id
 from backend.copilot.db import get_chat_session_metadata
 from backend.copilot.gate.chat_rules import set_answer_rules as set_chat_rules
+from backend.copilot.gate.decision_events import record_answer
 from backend.copilot.gate.held import subject_keys as held_subject_keys
 from backend.copilot.gate.held import wake as wake_for_held_calls
 from backend.copilot.gate.workflow import (
@@ -134,6 +135,12 @@ async def process_reviews(
             for review in reviews
         },
     )
+
+    rules = {review.node_exec_id: review.chat_rule for review in reviews}
+    for node_exec_id, card in updated_reviews.items():
+        # An answer sent twice counts once.
+        if reviews_map[node_exec_id].status == ReviewStatus.WAITING:
+            record_answer(user_id, card, rules[node_exec_id])
 
     failed = await _record_auto_approvals(
         user_id,

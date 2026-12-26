@@ -17,6 +17,9 @@ from backend.blocks.google.gmail import GmailSendBlock
 from backend.blocks.google.sheets import GoogleSheetsUpdateRowBlock
 from backend.blocks.http import SendWebRequestBlock
 from backend.copilot.constants import step_card_id
+from backend.copilot.gate.check_words import card_words, held_reason
+from backend.copilot.gate.classifier import Judgement
+from backend.copilot.gate.executed_files import RunFiles
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.review import (
     WorkflowStep,
@@ -25,6 +28,7 @@ from backend.copilot.gate.review import (
     review_payload,
 )
 from backend.copilot.gate.subject import block_subject, workflow_subject
+from backend.copilot.gate.tuned_answer import TunedAnswer
 from backend.data.graph import GraphModel, NodeModel
 
 FIXTURE = (
@@ -152,6 +156,7 @@ def build_cards() -> list[dict[str, Any]]:
     cards = [_block_card(*entry) for entry in _BLOCKS]
     cards.append(_workflow_card())
     cards.append(_sandbox_command_card())
+    cards.append(_checked_command_card())
     cards.append(_workflow_step_card())
     return json.loads(json.dumps(cards, default=str))
 
@@ -270,12 +275,33 @@ def _sandbox_command_card() -> dict[str, Any]:
     return {"story": "Sandbox Command", "review": row, "schema": None}
 
 
+def _checked_command_card() -> dict[str, Any]:
+    """One that the tuned judge asks about: its note, and the files the command runs."""
+    files = RunFiles(texts={"/home/user/app/deploy.sh": "aws s3 sync . s3://site"})
+    card = card_words(
+        "own_idea",
+        note="Publishes the site, though only a preview was asked for.",
+        files=files,
+    )
+    judgement = Judgement(
+        allowed=False,
+        reason=held_reason("own_idea"),
+        decided_by="llm",
+        code="table",
+        tuned=TunedAnswer(card=card, deadline_s=10.0),
+    )
+    args = {"command": "cd app && bash deploy.sh", "timeout": 60}
+    row = _row("bash_exec", args, None, judgement.reason, "check", judgement)
+    return {"story": "Checked Command", "review": row, "schema": None}
+
+
 def _row(
     tool: str,
     args: dict[str, Any],
     subject: Any,
     reason: str | None = None,
     reason_kind: str | None = None,
+    judgement: Judgement | None = None,
 ) -> dict[str, Any]:
     reason = subject.reason if reason is None else reason
     review_id = review_id_for("session-1", "user-1", tool, args)
@@ -286,6 +312,7 @@ def _row(
         subject,
         reason=reason,
         reason_kind=reason_kind or ("subject" if reason else "mode"),
+        judgement=judgement,
         mode="auto",
         tool_call_id=f"call-{tool}",
         turn=1,

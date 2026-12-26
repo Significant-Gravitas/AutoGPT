@@ -18,6 +18,7 @@ from backend.data.db_accessors import review_db
 from backend.util.clients import get_scheduler_client
 
 from . import chat_rules, held
+from .decision_events import record_answer
 from .review import payload_headline
 
 logger = logging.getLogger(__name__)
@@ -104,6 +105,8 @@ async def answer(
     except Exception:
         logger.warning(f"Channel answer to {review_id} failed", exc_info=True)
         return "failed"
+    for card in answered.values():
+        record_answer(user_id, card, rule)
     if keys:
         try:
             await chat_rules.set_answer_rules(
@@ -175,6 +178,8 @@ def _reason_line(payload: dict[str, Any]) -> str | None:
         return None
     if kind == "supervisor":
         return f"Not sure this is safe: {reason}"
+    if kind == "check":
+        return "\n".join([reason, *(payload.get("details") or [])])
     if kind in ("subject", "rule"):
         return reason
     if kind == "spend":

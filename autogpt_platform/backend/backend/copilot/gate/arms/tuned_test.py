@@ -20,7 +20,7 @@ from backend.copilot.gate.arms.rubric import (
     RUBRIC_SHA256,
 )
 from backend.copilot.gate.arms.stages import JEV_CONVERSATION_CHARS, jev_prompt
-from backend.copilot.gate.arms.tuned import judge_tuned
+from backend.copilot.gate.arms.tuned import judge_tuned, judged
 from backend.util.llm.prompt_refusal_test import (
     openai_sdk_error,
     openrouter_error_body,
@@ -232,6 +232,39 @@ async def test_sonnets_tier_is_no_lower_than_what_the_platform_declares(
     assert (verdict.tier, verdict.auth, verdict.outcome) == (tier, said[1], outcome)
     assert verdict.verdict == ("run" if outcome == "run" else "ask")
     assert verdict.tier_raised is raised
+
+
+async def test_sonnets_words_travel_beside_its_verdict_and_never_in_it(models):
+    """The shadow records a verdict whole, so what it says of a call must not be there."""
+    jev, llm = models
+    jev.return_value = _jev_result("own_recoverable")
+    llm.return_value = _said(
+        "tier: own_recoverable\nauth: own_idea\nverdict: card\n"
+        "**reason:** Clears the whole tab, not only the duplicates."
+    )
+
+    answer = await judged(_CALL)
+
+    assert answer.note == "Clears the whole tab, not only the duplicates."
+    assert answer.verdict == await judge_tuned(_CALL)
+    assert "duplicates" not in answer.verdict.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "tier, sonnet",
+    [
+        ("contained", None),
+        ("own_recoverable", _said("tier: contained\nauth: explicit")),
+        ("own_recoverable", _said("", "content_filter")),
+    ],
+    ids=["jev decided", "gave no reason", "refused"],
+)
+async def test_without_words_of_sonnets_there_is_no_note(models, tier, sonnet):
+    jev, llm = models
+    jev.return_value = _jev_result(tier)
+    llm.return_value = sonnet
+
+    assert (await judged(_CALL)).note == ""
 
 
 async def test_sonnet_can_keep_the_stop_as_a_card(models):

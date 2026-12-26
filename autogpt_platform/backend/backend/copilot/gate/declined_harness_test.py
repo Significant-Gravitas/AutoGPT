@@ -197,6 +197,9 @@ class _Redis:
     async def mget_nonatomic(self, keys: list[str]) -> list[str | None]:
         return [self.strings.get(key) for key in keys]
 
+    async def hget(self, key: str, field: str) -> str | None:
+        return self.hashes.get(key, {}).get(field)
+
     async def hgetall(self, key: str) -> dict[str, str]:
         found = dict(self.hashes.get(key, {}))
         await self.let_others(key)

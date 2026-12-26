@@ -30,7 +30,8 @@ from backend.copilot.model import ChatSession
 from backend.copilot.sharing.redaction import _redact_secret_keys
 from backend.data.db_accessors import review_db
 
-from .classifier import DecidedBy
+from .check_words import CUT_SHORT, CardWords
+from .classifier import DecidedBy, Judgement
 from .headline import Headline, headline_for
 from .policy import DEFAULT_MODE, PARKABLE, effect_for, is_irreversible
 from .references import Reference, listed_ids, resolve_references
@@ -52,7 +53,11 @@ HELD_GENERATION = "held_generation"
 # (``declined.Repeat``).
 REPEAT = "repeat"
 
-ReasonKind = Literal["mode", "subject", "supervisor", "rule", "spend", "content"]
+# ``supervisor`` is the gate's own judge and ``check`` the tuned one, whose reasons are
+# whole sentences to the person.
+ReasonKind = Literal[
+    "mode", "subject", "supervisor", "check", "rule", "spend", "content"
+]
 
 
 class Subject(BaseModel):
@@ -101,6 +106,12 @@ class GateReviewPayload(BaseModel):
     reason_kind: ReasonKind = "mode"
     # Which supervisor stage decided a ``supervisor`` card.
     decided_by: DecidedBy | None = None
+    # The judge that asks, where one does, and its code for why: for the events.
+    judge: Literal["own", "tuned"] | None = None
+    reason_code: str = ""
+    # The tuned judge's own words, and the lines under its reason, which quote them.
+    check_note: str = ""
+    details: list[str] = []
     # The rules this card can set on its subject, a bare tool included.
     chat_rules_allowed: list[Literal["allow", "judge"]] = []
     headline: Headline
@@ -152,7 +163,7 @@ def review_payload(
     *,
     reason: str = "",
     reason_kind: ReasonKind = "mode",
-    decided_by: DecidedBy | None = None,
+    judgement: Judgement | None = None,
     mode: str | None = None,
     tool_call_id: str = "",
     turn: int = 0,
@@ -168,10 +179,12 @@ def review_payload(
         args = block_input if isinstance(block_input, dict) else {}
     redacted = _redact_secret_keys(args)
     shown = _clip_all(redacted, _MAX_ARG_CHARS)
+    clipped = [key for key in shown if shown[key] is not redacted[key]]
+    words = _judges_words(judgement, reason)
     return GateReviewPayload(
         tool=tool_name,
         arguments=shown,
-        clipped=[key for key in shown if shown[key] is not redacted[key]],
+        clipped=clipped,
         fields=_field_labels(tool_name, shown),
         references=references or [],
         reference_totals={
@@ -182,26 +195,45 @@ def review_payload(
         turn=turn,
         mode=mode,
         subject=_payload_subject(tool_name, args, subject),
-        reason=" ".join(reason.split())[:300],
+        reason=" ".join(words.reason.split())[:300],
         reason_kind=reason_kind,
-        decided_by=decided_by,
+        decided_by=judgement.decided_by if judgement else None,
+        judge=_judge_of(judgement),
+        reason_code=judgement.code if judgement else "",
+        check_note=words.note,
+        details=[
+            *words.details,
+            *([CUT_SHORT] if clipped and reason_kind == "check" else []),
+        ],
         chat_rules_allowed=(
             _rules_offered(tool_name, subject, spend, reason_kind)
             if offer_rules
             else []
         ),
-        headline=_headline(tool_name, args, subject, references),
+        headline=headline_of(tool_name, args, subject, references),
         spend=spend,
         workflow=workflow,
         preview=subject.preview if subject is not None else None,
     ).model_dump()
 
 
-def _headline(
+def _judge_of(judgement: Judgement | None) -> Literal["own", "tuned"] | None:
+    if judgement is None:
+        return None
+    return "tuned" if judgement.tuned else "own"
+
+
+def _judges_words(judgement: Judgement | None, reason: str) -> CardWords:
+    """The tuned judge words its reason for the person and for the assistant apart."""
+    answer = judgement.tuned if judgement else None
+    return answer.card if answer and answer.card else CardWords(reason=reason)
+
+
+def headline_of(
     tool_name: str,
     args: dict[str, Any],
     subject: "GateSubject | None",
-    references: list[Reference] | None,
+    references: list[Reference] | None = None,
 ) -> Headline:
     if subject is None:
         return headline_for(tool_name, args, references)
@@ -301,7 +333,7 @@ async def open_review(
     spend: dict[str, int] | None = None,
     reason_kind: ReasonKind = "mode",
     tool_call_id: str = "",
-    decided_by: DecidedBy | None = None,
+    judgement: Judgement | None = None,
     generation: str | None = None,
     repeat: dict[str, Any] | None = None,
 ) -> Headline | None:
@@ -317,7 +349,7 @@ async def open_review(
             spend,
             reason=reason,
             reason_kind=reason_kind,
-            decided_by=decided_by,
+            judgement=judgement,
             mode=session.metadata.autopilot_mode or DEFAULT_MODE,
             tool_call_id=tool_call_id,
             turn=turn_of(session),

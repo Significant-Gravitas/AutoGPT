@@ -275,4 +275,3 @@ def arm_version(name: str) -> str:
         str(arm.deadline_s),
     ]
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:12]
-

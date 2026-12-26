@@ -23,6 +23,7 @@ from backend.util.llm.providers import call_provider_openai_compat_sync
 
 from . import jev
 from .judged_rubric import judged
+from .tuned_answer import TunedAnswer
 
 logger = logging.getLogger(__name__)
 config = ChatConfig()
@@ -65,6 +66,10 @@ class Judgement(BaseModel):
     # The Jev model whose verdict counted; None when no Jev verdict did.
     jev_model: str | None = None
     llm_calls: int = 0
+    # How long the call waited for it, where it counts.
+    judge_ms: int = 0
+    # The tuned judge's, where that one decides (``deciding``).
+    tuned: TunedAnswer | None = None
 
 
 async def supervise(

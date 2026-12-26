@@ -15,10 +15,12 @@ Ordering is the design, cheapest and most certain first:
 5. otherwise the mode's verdict for that effect: run, ask, or the supervisor
 
 The supervisor is last because it is the least trusted step: it can only turn
-a run into a question, never the reverse.
+a run into a question, never the reverse. ``deciding`` picks which judge that is.
+The tuned one can also send the call back to the assistant with no question.
 """
 
 import logging
+import time
 import uuid
 from functools import partial
 from typing import Any, Awaitable, Callable, Literal, TypeVar
@@ -30,16 +32,27 @@ from backend.api.features.graph_executions.review.model import PendingHumanRevie
 from backend.copilot.context import get_current_envelope
 from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
 from backend.copilot.model import ChatSession, chat_of_origin
+from backend.copilot.stopped_call import Stopped
 from backend.copilot.tree import raise_ceiling, spent_past_ceiling
 from backend.copilot.trial_cost_context import capture_cost_context
 from backend.platform_linking.models import Platform
 from backend.util.feature_flag import Flag, get_flag_variant, read_as_boolean
 
-from . import action_shadow, chat_rules, declined, held, repeat
+from . import (
+    action_shadow,
+    chat_rules,
+    deciding,
+    decision_events,
+    declined,
+    held,
+    repeat,
+)
 from . import review as review_store
 from . import shadow_arms
+from .arms.call import judged_call
 from .card_approval import approved_on_card
-from .classifier import DecidedBy, Judgement, supervise
+from .check_words import stopped_message
+from .classifier import Judgement, supervise
 from .executed_files import RunFiles
 from .file_finder import shortened
 from .headline import Headline
@@ -56,8 +69,10 @@ from .policy import (
     strictest_mode,
     verdict_for_effect,
 )
+from .shadow_copy import rows_before
 from .spent_approval import FoldPass, passing, take_pass, unmatched, use
 from .subject import Subject
+from .tuned_answer import TunedAnswer
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -125,6 +140,8 @@ class Decision(BaseModel):
     # An active gate reached a verdict on this call: a card, a rule, the mode
     # or the supervisor. Nothing downstream asks again.
     decided: bool = False
+    # The tuned judge sent it back with no card, and why.
+    stopped: Stopped | None = None
 
 
 class Ruling(BaseModel):
@@ -139,8 +156,13 @@ class Ruling(BaseModel):
     by: Literal["rule", "mode", "supervisor"] = "mode"
     # Set where the command does again what the user rejected, or may.
     repeat: declined.Repeat | None = None
-    decided_by: DecidedBy | None = None
+    # The judge's answer, where one decided.
+    judgement: Judgement | None = None
     spend: dict[str, int] | None = None
+
+    @property
+    def tuned(self) -> TunedAnswer | None:
+        return self.judgement.tuned if self.judgement else None
 
 
 ALLOW = Decision(allowed=True)
@@ -277,6 +299,7 @@ async def check_action(
     if _never_gated(tool_name):
         return ALLOW
 
+    started = time.monotonic()
     session_id = session.session_id
     review_id = review_store.review_id_for(session_id, user_id, tool_name, args)
 
@@ -328,9 +351,22 @@ async def check_action(
         )
 
     files_of = _once(context_of) if context_of is not None else None
-    judge = partial(
+    own = partial(
         _supervisor_judgement, tool_name, args, session, subject, effect, files_of
     )
+
+    tuned = partial(
+        _tuned_judgement,
+        tool_name,
+        args,
+        session,
+        subject,
+        effect,
+        files_of,
+        tool_call_id,
+        review_id,
+    )
+    judge = partial(deciding.judgement, user_id, own, tuned)
     ruling = await rule_on(
         session,
         user_id,
@@ -341,8 +377,30 @@ async def check_action(
         over_ceiling,
         repeat_of=_repeat_check(session, user_id, tool_name, rule_key, args, files_of),
     )
+    record = partial(
+        decision_events.record_decision,
+        user_id,
+        session,
+        tool_name=tool_name,
+        tool_call_id=tool_call_id,
+        mode=resolve_mode(session),
+        effect=effect,
+        subject=subject,
+        ruled=_ruled(ruling),
+        judgement=ruling.judgement,
+        gate_ms=round((time.monotonic() - started) * 1000),
+    )
     if ruling.run:
+        record("run")
         return DECIDED
+    if ruling.tuned is not None and ruling.tuned.stopped is not None:
+        record("refuse")
+        return Decision(
+            allowed=False,
+            reason=ruling.reason,
+            stopped=ruling.tuned.stopped,
+            headline=review_store.headline_of(tool_name, args, subject),
+        )
     call = held.HeldCall(
         review_id=review_id,
         tool_name=tool_name,
@@ -354,17 +412,9 @@ async def check_action(
         cost_context=await capture_cost_context(user_id),
         generation=held.card_generation(),
     )
-    return await _park(
-        call,
-        user_id,
-        session,
-        ruling.reason,
-        ruling.reason_kind,
-        subject,
-        ruling.decided_by,
-        ruling.spend,
-        ruling.repeat,
-    )
+    decision = await _park(call, user_id, session, subject, ruling)
+    record("card" if decision.review_id else "error")
+    return decision
 
 
 async def _settle(
@@ -459,13 +509,13 @@ async def rule_on(
     judgement = await judge()
     # Only an ask carries the supervisor's words onto a card.
     if judgement.allowed:
-        return Ruling(run=True, by="supervisor")
+        return Ruling(run=True, by="supervisor", judgement=judgement)
     return Ruling(
         run=False,
         reason=judgement.reason,
-        reason_kind="supervisor",
+        reason_kind="check" if judgement.tuned else "supervisor",
         by="supervisor",
-        decided_by=judgement.decided_by,
+        judgement=judgement,
     )
 
 
@@ -526,6 +576,30 @@ async def _supervisor_judgement(
         ),
         outward_judged=outward_judged,
     )
+
+
+async def _tuned_judgement(
+    tool_name: str,
+    args: dict[str, Any],
+    session: ChatSession,
+    subject: Subject | None,
+    effect: Effect,
+    context_of: Callable[[], Awaitable[RunFiles | None]] | None,
+    tool_call_id: str,
+    review_id: str,
+) -> Judgement:
+    """The tuned judge's, on what ``shadow_arms`` shows it of the same call."""
+    files = await context_of() if context_of is not None else None
+    call = judged_call(
+        tool_name=tool_name,
+        args=_judged_args(args, files, None),
+        user_messages=_typed_messages(session),
+        rows=rows_before(session.messages, tool_name, tool_call_id),
+        subject=subject,
+        effect=effect,
+        files=files,
+    )
+    return await deciding.tuned_judgement(session.session_id, review_id, call, files)
 
 
 def _repeat_check(
@@ -690,28 +764,28 @@ async def _shadow_finding(
     }
     judgement = judged[0] if judged else None
     verdicts: dict[AutopilotMode, action_shadow.ModeVerdict] = {
-        mode: action_shadow.mode_verdict(
-            run=ruling.run,
-            by=ruling.by,
-            reason_kind=ruling.reason_kind,
-            judgement=judgement,
-            code=ruling.repeat.code if ruling.repeat else None,
-        )
-        for mode, ruling in rulings.items()
+        mode: _ruled(ruling) for mode, ruling in rulings.items()
     }
     return action_shadow.finding(effect, subject, verdicts, judgement)
+
+
+def _ruled(ruling: Ruling) -> action_shadow.ModeVerdict:
+    """A ruling in the words of the events."""
+    return action_shadow.mode_verdict(
+        run=ruling.run,
+        by=ruling.by,
+        reason_kind=ruling.reason_kind,
+        judgement=ruling.judgement,
+        code=ruling.repeat.code if ruling.repeat else None,
+    )
 
 
 async def _park(
     call: held.HeldCall,
     user_id: str,
     session: ChatSession,
-    reason: str,
-    reason_kind: review_store.ReasonKind,
     subject: Subject | None,
-    decided_by: DecidedBy | None,
-    spend: dict[str, int] | None = None,
-    again: declined.Repeat | None = None,
+    ruling: Ruling,
 ) -> Decision:
     """Cards queue per chat: the call is kept so its answer can finish it,
     under the generation stamped on the card it opens. If an identical call's
@@ -724,14 +798,14 @@ async def _park(
         session,
         call.tool_name,
         call.args,
-        reason,
+        ruling.reason,
         subject,
-        spend=spend,
-        reason_kind=reason_kind,
+        spend=ruling.spend,
+        reason_kind=ruling.reason_kind,
         tool_call_id=call.tool_call_id,
-        decided_by=decided_by,
+        judgement=ruling.judgement,
         generation=call.generation,
-        repeat=again.model_dump(mode="json") if again else None,
+        repeat=(ruling.repeat.model_dump(mode="json") if ruling.repeat else None),
     )
     if headline is None:
         await held.forget(session.session_id, call)
@@ -739,12 +813,19 @@ async def _park(
     if not await held.kept_for_its_card(user_id, session.session_id, call):
         return Decision(allowed=False, reason=_ALREADY_HELD, review_id=call.review_id)
     return Decision(
-        allowed=False, reason=reason, review_id=call.review_id, headline=headline
+        allowed=False,
+        reason=ruling.reason,
+        review_id=call.review_id,
+        headline=headline,
     )
 
 
-def refusal_message(reason: str, review_id: str | None) -> str:
+def refusal_message(
+    reason: str, review_id: str | None, stopped: Stopped | None = None
+) -> str:
     """What the model reads instead of a result."""
+    if stopped is not None:
+        return stopped_message(stopped)
     if review_id is None:
         return (
             f"Nothing ran. {reason} Tell the user what you wanted to do and why, "
