@@ -7,12 +7,17 @@ notes. Two posts in the team's **#eng-general** Discord channel close those
 gaps:
 
 - **The rollout sheet**, run by hand before a release: which feature flags
-  aren't on for everyone, since when, and which pull requests in the release
-  touch each one. The release lead pastes it into the release-notes agent
-  under GitHub's generated notes, after a line `--- rollout sheet ---`.
-- **The weekly shipped digest**, posted every Thursday at 09:17 UTC: the
-  releases of the last seven days, with their Highlights as published, and
-  every flag whose audience changed.
+  aren't on for everyone, and which pull requests in the release touch each
+  one. The release lead pastes it into the release-notes agent.
+- **The weekly shipped digest**, posted every Thursday at 09:17 UTC: what the
+  releases of the last seven days led with, and every flag whose audience
+  changed.
+
+Each is one short message, so that people read it. A line with nothing to say
+is left out, and the details stay in PostHog and the release notes. Each posts
+under its own name, "Rollout sheet" or "Weekly digest", so Discord sets it
+apart from the message before and shows when it came. Both are silent: the
+channel shows as unread, and nobody gets a notification.
 
 Both come from `.github/workflows/platform-release-rollout.yml`, which runs
 `.github/workflows/scripts/release_rollout.py` on `master`. No model is
@@ -27,11 +32,21 @@ history. Feature flags themselves are described in
 2. Choose `mode` **sheet** and `target` **production**. Set `from_tag` to the
    last release's tag, such as `autogpt-platform-beta-v0.12.2`, and `to` to
    `dev` (or `master`, or another release tag).
-3. The sheet appears in #eng-general as one or more code blocks, numbered
-   `[sheet 1/2]`, `[sheet 2/2]`. Copy them in order. The short sections come
-   first and the long "Not on for everyone" list last, so a sheet that passes
-   Discord's 12-message cap loses the end of that list first. A final line
-   says how many lines were cut.
+3. The sheet appears in #eng-general. Copy it with Discord's **Copy Text**,
+   which keeps the Markdown: right-click the message on a computer, or press
+   and hold it on a phone. One message is the rule. If a sheet ever takes more,
+   each ends with its number, such as "1 of 2": copy them all, in order.
+4. Paste it into the release-notes agent under GitHub's generated notes, with
+   one line before it and one after. **Don't leave out the last line**: without
+   it, the agent can list a beta feature without saying that it's in beta. It is
+   for the agent, so it isn't in the post.
+
+   ```text
+   --- rollout sheet ---
+   (the sheet)
+
+   This sheet names flags by key only. A change belongs to a flag when its title is plainly about the feature the key names, whether or not the flag lists its PR.
+   ```
 
 Runs that post to the same channel wait for each other, so a sheet's messages
 never mix with the weekly digest's. The whole run waits, so a sheet is
@@ -51,74 +66,80 @@ python -m pip install pyyaml requests
 python -m unittest discover -s .github/workflows/scripts -p "test_release_rollout.py"
 ```
 
+The only text from outside in a post is the digest's titles, which come from
+the release notes. They are escaped, so they show as written. Nothing in a post
+pings anyone, and links show no preview.
+
 ## What the sheet says
+
+```markdown
+## v0.12.2 to dev
+-# production, at 1a2b3c4d5e
+**Now on for everyone:** `new-search` (#101)
+**Beta:** `theme-editor` (#104, #107), `voice-notes`
+**Off:** `old-import`
+```
 
 Each flag gets one audience, decided by fixed rules on its PostHog
 definition:
 
-| Audience | Means | Words in the sheet |
+| Audience | Means | In the sheet |
 |---|---|---|
-| everyone | switched on, with a condition that matches every user at 100% | not listed, unless it was switched on for everyone since the last release |
-| gradual rollout | switched on; the widest condition matching every user is below 100% | `gradual rollout: N% of users` |
-| beta | switched on; every condition needs a property or cohort, and not only the employees cohort | `beta: selected users only` |
-| internal | switched on; every condition needs the employees cohort | `internal: employees only` |
-| off | switched off or archived, whatever its conditions say, or no condition can match | `off` |
-| config | the flag carries a value (a payload, variants, remote configuration), or the code reads it as a value | counted, never listed |
-| unknown | anything the rules don't cover, such as a condition on another flag or on the deployment, a flag evaluated only in some contexts or that stops at its first matching condition, a flag changed while the sheet was being read, or a flag the code reads that PostHog doesn't define | listed under "Unknown, check by hand" with the reason and the pull requests that mention it |
+| everyone | switched on, with a condition that matches every user at 100% | not listed, unless it was switched on for everyone since the last release: then under "Now on for everyone" |
+| gradual rollout | switched on; the widest condition matching every user is below 100% | "N% of users" |
+| beta | switched on; every condition needs a property or cohort, and not only the employees cohort | "Beta" |
+| internal | switched on; every condition needs the employees cohort | "Internal" |
+| off | switched off or archived, whatever its conditions say, or no condition can match | "Off" |
+| config | the flag carries a value (a payload, variants, remote configuration), or the code reads it as a value | not listed |
+| unknown | anything the rules don't cover, such as a condition on another flag or on the deployment, a flag evaluated only in some contexts or that stops at its first matching condition, a flag changed while the sheet was being read, or a flag the code reads that PostHog doesn't define | under "Check by hand", with the reason |
 
 Every doubt lands in **unknown**, because calling a restricted feature
-"everyone" would announce something users can't get. The notes agent never
-writes about config or unknown flags. Archived flags are read too, and count
-as off. A rollout percentage shows one decimal, and never reads as 0% while it
-reaches anyone or as 100% while it leaves anyone out.
+"everyone" would announce something users can't get. Archived flags are read
+too, and count as off. A flag that goes from unknown to everyone, for example by
+leaving an experiment, counts as now on for everyone. A rollout percentage shows
+one decimal, and never reads as 0% while it reaches anyone or as 100% while it
+leaves anyone out.
 
-- **Since when** comes from PostHog's audit trail: the newest change that
-  moved the flag into its current audience. Creating the flag in PostHog
-  counts, because before that the code ran on its default. When the trail has
-  no such change, the sheet says "since before" the earliest date the trail
-  confirms. When it meets a change it can't undo, such as linking the flag to
-  an experiment or an early-access feature, it says "since" that day "or
-  earlier".
-- **Which pull requests** belong to a flag, strongest first:
-  - **introduced**: the pull request that first declared the key, as an enum
-    member set to it or an expert's `access_flag` naming it. A comment that
-    quotes the key doesn't count, nor does a longer key such as
-    `new-checkout-v2`, and a bare `null` names no key;
-  - **touched**: a pull request in the range whose diff adds or removes the
-    key, its `Flag`, `FrontendFlag` or `Experiment` member, or an expert's
-    `access_flag` line naming it;
-  - **cited**: a pull request number in the flag's PostHog description.
-- **What it can't see**: a pull request that works inside a gated feature
-  without touching the gate. The sheet's header tells the notes agent so: a
-  change belongs to a flag when its code mentions the flag, and also when it
-  is plainly about the feature the flag's description names. Finding no flag
-  for a change doesn't prove it is live: when the agent can't tell, it lists
-  the change in its "Flag check" output for the lead to confirm instead of
-  calling it live.
-- "Defined in PostHog, no code reads it" lists flags the code no longer
-  declares, candidates for the [Tuesday audit](feature-flag-audit-prompt.md).
+The numbers after a flag are the pull requests in the range that touch it:
+their diff adds or removes the key, its `Flag`, `FrontendFlag` or `Experiment`
+member, or an expert's `access_flag` line naming it. The flags with any come
+first in their group. A flag now on for everyone also names the pull request
+that first declared it, which says what the feature is even when an earlier
+release carried it. A comment that quotes the key doesn't declare it, nor does
+a longer key such as `new-checkout-v2`, and a bare `null` names no key.
+
+**What it can't see** is a pull request that works inside a gated feature
+without touching the gate. That is why flags with no pull requests are listed
+too, and why the agent is told to go by the feature's name. Finding no flag for
+a change doesn't prove it is live, so read the agent's "Flag check" before you
+publish, and look a flag up in PostHog when its key doesn't say what it is for.
 
 ## The weekly digest
 
-Posted every Thursday morning, after Wednesday's release. It holds:
+```markdown
+## Shipped 3 Dec to 10 Dec
+[v0.12.3](https://github.com/Significant-Gravitas/AutoGPT/releases/tag/autogpt-platform-beta-v0.12.3), 61 PRs
+- Resize your sidebar
+- More AI models and blocks
+**Flag changes:**
+- `new-search`: beta → **everyone**
+**Not on for everyone yet:** `theme-editor` (beta)
+```
 
-- each release of the last seven days, with its number of pull requests and
-  its Highlights as published;
-- every flag whose audience changed during the week, under "Turned on for
-  everyone", "Turned off", "Audience changed" or "Changed and changed back"
-  (it ended the week where it started), each with its description and the day
-  of its last change of audience. "Audience changed" also holds a flag the
-  code reads that was deleted from PostHog during the week, as now running on
-  its code default, and one created switched off, which turned off nothing
-  PostHog knew of;
-- the flags in the week's releases not known to be on for everyone when the
-  week ended, each with its pull requests: restricted ones with their
-  audience, and doubtful ones as unknown or on their code default, so no
-  release pull request behind a gate drops out of sight. It's left out in a
-  week with no release;
-- counts of targeting edits that didn't change a flag's audience, of config
-  changes, of flags the code reads that PostHog doesn't define (they run on
-  their code default), of unknown flags, and of flags no code reads.
+Posted every Thursday morning, after Wednesday's release:
+
+- **What shipped**: the bold start of each bullet under the release notes'
+  Highlights or, when they have none, under "In this release". Work in progress
+  is left out. It shows five at most, each release's first before any other's
+  second, as the notes put what matters most first.
+- **Flag changes**: each audience a flag had during the week, the last one in
+  bold. "new" is a flag created that week, which ran on its code default until
+  then. A flag the code reads that was deleted from PostHog is listed as such.
+  "can't tell" is a flag that changed while PostHog was being read, that was
+  linked to an experiment or an early-access feature during the week, that was
+  edited and stayed unknown, or that was deleted after the week ended.
+- **Not on for everyone yet**: the flags that pull requests in the week's
+  releases touch, with who has each one as the digest is posted.
 
 The week runs from one Thursday at 09:17 UTC, the schedule's time, to the
 next, whenever the job actually starts. A late run neither drops a change nor
@@ -128,10 +149,7 @@ reports it twice, and a run by hand covers the last full week. A change at
 A production digest reads the flags declared by the code on `master`, which is
 what production runs; a test digest reads `dev`'s. Each release's pull
 requests run from the release published before it, so a tag that was never
-published doesn't cut the range short. A flag changed while the job was
-reading PostHog is listed as unknown, and the next week's digest has the
-change. So is a flag deleted after the week ended: it still existed at the
-week's end, with an audience the deletion doesn't record.
+published doesn't cut the range short.
 
 It announces nothing publicly. A feature switched on between releases reaches
 users' notes through the next release's Highlights, which a person reads
@@ -195,8 +213,7 @@ employees-only flag as beta.
 | PostHog doesn't trust the job when it reads the flag list | The same, and the line names the project, repository and environment to add a trusted workload for |
 | PostHog's token runs out mid-run | Trades a fresh OIDC token for a new one and carries on. A run gets at most five tokens, the first included |
 | PostHog rate-limits the token trade | Waits as long as PostHog's `Retry-After` says, up to a minute in all, then fails as above |
-| The audit trail can't be read | Posts anyway, with a first line saying so, and warns. The sheet says "since unknown" for every date; the digest says changes of audience weren't read, rather than listing none. If PostHog stopped trusting the job during the read, the warning in the run's log names the project, repository and environment |
-| The trail stops short of the range | Posts, with a first line saying how far back it reaches. The digest then shows no changes of audience, as each would start the week from the wrong audience. If the trail doesn't reach the week's end either, its release list says who has each flag as read, and says so |
+| The audit trail can't be read, or not back to the start of the range | Posts anyway and says so: the sheet that flags turned on since the last release may be missing, the digest that flag changes couldn't be read. When PostHog refused, the warning in the run's log says why |
 | Discord refuses or doesn't answer | Stops and fails; the run's log says how many messages went out |
 
 The job's log and summary hold only fixed text, counts, tags and dates. The
@@ -209,5 +226,5 @@ a week. Re-running every job collects them again: a sheet then reads its
 range's tip afresh, and a digest covers the last full week as of the re-run.
 After a week only that second way works, so a digest can't be posted again for
 a week that has already passed.
-A sheet's first line names the commit its facts were collected at, such as
-`.. dev at 1a2b3c4d5e`, so a sheet posted again still says which tip it covers.
+The line under a sheet's title names the commit its facts were collected at,
+such as "at 1a2b3c4d5e", so a sheet posted again still says which tip it covers.

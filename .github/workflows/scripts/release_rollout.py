@@ -4,16 +4,19 @@
 jobs. With ROLLOUT_STEP=collect it reads only the repository and GitHub's
 release list and writes a facts file; that job holds only a read-only GitHub
 token. With ROLLOUT_STEP=report it reads the facts file and PostHog's flags,
-builds the text and posts it to a team Discord channel as code blocks; that
-job runs no git command. No PostHog key is stored anywhere: the report job
+builds the text and posts it to a team Discord channel as Markdown; that job
+runs no git command. No PostHog key is stored anywhere: the report job
 trades its GitHub OIDC token for a PostHog token that lasts minutes
 (PostHog's workload identity).
 
 - The rollout sheet (ROLLOUT_MODE=sheet) says which flags are not on for
-  everyone, since when, and which pull requests in a release range touch
-  each one. The release lead pastes it under GitHub's generated notes.
+  everyone, and which pull requests in a release range touch each one. The
+  release lead pastes it under GitHub's generated notes.
 - The weekly digest (ROLLOUT_MODE=digest) says what shipped in the last seven
-  days: the releases, and every flag whose audience changed.
+  days: what each release led with, and every flag whose audience changed.
+
+Each is one short message, as people read it on a phone: names and numbers, and
+no line that has nothing to say.
 
 Python's standard library only. Nothing taken from PostHog, a pull request or
 the release notes is printed to the log. Runbook: docs/engineering/release-rollout.md
@@ -24,21 +27,23 @@ from __future__ import annotations
 import ast
 import dataclasses
 import datetime
+import itertools
 import json
 import os
 import re
 import subprocess
 import sys
+import textwrap
 import time
 import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Callable, Iterator, Mapping
+from typing import Callable, Mapping
 
 REPOSITORY = "Significant-Gravitas/AutoGPT"
-RELEASE_URL = f"https://github.com/{REPOSITORY}/releases/tag/"
+RELEASES_URL = f"https://github.com/{REPOSITORY}/releases"
 GITHUB_API = "https://api.github.com"
 POSTHOG_HOST = "https://eu.posthog.com"
 DISCORD_API = "https://discord.com/api/v10"
@@ -72,16 +77,18 @@ EMPLOYEE_COHORTS = {117338: frozenset({272761}), 281733: frozenset()}
 TAG_RE = re.compile(r"autogpt-platform-(?:beta-)?v([0-9]+)\.([0-9]+)\.([0-9]+)")
 KEY_RE = re.compile(r"[A-Za-z0-9_-]{1,400}")
 PR_RE = re.compile(r"\s*\(#([0-9]{1,7})\)\s*$")
-CITED_RE = re.compile(r"#([0-9]{3,6})\b")
-TICKET_RE = re.compile(r"\b(?:SECRT|OPEN|SEC)-[0-9]+\b,?\s*")
 WEBHOOK_RE = re.compile(
     r"https://discord\.com/api/(?:v[0-9]{1,2}/)?webhooks/([0-9]{17,20})/([A-Za-z0-9_-]{20,100})"
 )
 RUN_ID_RE = re.compile(r"[0-9]{1,20}")
 COMMIT_RE = re.compile(r"[0-9a-f]{7,40}")
+# The bold start of a bullet in the release notes, which says what it is about.
+LEAD_RE = re.compile(r"\s*[-*] +\*\*(.+?)\*\*")
 
 STEPS = ("collect", "report")
-MODES = ("sheet", "digest")
+# What each mode posts as. Discord starts a new block, with the time, for a new
+# name, so two posts never run together.
+MODES = {"sheet": "Rollout sheet", "digest": "Weekly digest"}
 TO_REFS = {"dev": "refs/remotes/origin/dev", "master": "refs/remotes/origin/master"}
 
 BACKEND = "autogpt_platform/backend/backend"
@@ -101,7 +108,6 @@ ACCESS_FLAG = re.compile(r"""^( *)(["']?)access_flag\2\s*:\s*(.*?)\s*$""")
 BARE_NULLS = ("null", "~")  # YAML's null, as the roster reader takes it
 
 FACTS_VERSION = 1
-SHEET_HORIZON = datetime.timedelta(days=120)
 DIGEST_WINDOW = datetime.timedelta(days=7)
 # The week ends at the schedule's own time, Thursday 09:17 UTC (weekday 3,
 # Monday being 0), as the workflow's cron "17 9 * * 4". A run that starts
@@ -119,11 +125,14 @@ TRIES = 3
 RETRY_WAIT = 2.0
 RATE_LIMIT_TRIES = 3
 RATE_LIMIT_BUDGET = 60.0
-MESSAGE_BUDGET = 1900
-MAX_MESSAGES = 12
-DESCRIPTION_CHARS = 300
+MESSAGE_BUDGET = 1900  # of Discord's 2,000, to leave room for the part number
+# Discord's message flags: no preview under a link, and no notification for
+# anyone: the channel only shows as unread.
+SUPPRESS_EMBEDS = 1 << 2
+SUPPRESS_NOTIFICATIONS = 1 << 12
 PR_LIST_CAP = 15
-HIGHLIGHTS_CHARS = 1500
+MAX_TITLES = 5
+TITLE_CHARS = 80
 USER_AGENT = f"DiscordBot (https://github.com/{REPOSITORY}, 1)"
 API_USER_AGENT = "autogpt-release-rollout"
 
@@ -139,7 +148,8 @@ RESTORED_FIELDS = (
 )
 # Read by the class rules, but an entry's "before" can't put them back.
 UNRESTORED_FIELDS = ("experiment_set", "features")
-TRAIL_UNREAD = "The audit trail could not be read; dates and changes are not shown."
+# Who a flag can be limited to, in the sheet's order.
+LIMITED = ("percent", "beta", "employees", "off")
 
 
 class RolloutError(Exception):
@@ -661,31 +671,24 @@ def digest_cutoff(now: datetime.datetime) -> datetime.datetime:
 
 
 def highlights(body: str) -> list[str]:
-    """The release notes' Highlights section, as published, cut at a line end."""
-    lines = body.replace("\r\n", "\n").split("\n")
-    start = next(
-        (
-            i
-            for i, line in enumerate(lines)
-            if re.match(r"^##\s", line) and "highlights" in line.lower()
-        ),
-        None,
-    )
-    if start is None:
-        return []
-    kept: list[str] = []
-    size = 0
-    for line in lines[start + 1 :]:
-        if re.match(r"^##\s", line) or line.strip() == "---":
-            break
-        text = clean(line).rstrip()
-        if not text.strip():
-            continue
-        if size + len(text) + 1 > HIGHLIGHTS_CHARS:
-            break
-        kept.append(text)
-        size += len(text) + 1
-    return kept
+    """What a release leads with: the bold start of each bullet under its notes'
+    Highlights or, when they have none, under "In this release". What follows a
+    "Work in progress" line isn't for everyone yet, so it is left out."""
+    for wanted in ("highlights", "in this release"):
+        titles, reading = [], False
+        for line in body.splitlines():
+            if re.match(r"##\s", line) or line.strip() == "---":
+                reading = wanted in line.lower()
+            elif re.match(r"\W*work in progress", line, re.IGNORECASE):
+                reading = False
+            elif reading and (lead := LEAD_RE.match(line)):
+                title = textwrap.shorten(
+                    clean(lead[1]).rstrip(" .:"), TITLE_CHARS, placeholder=" …"
+                )
+                titles.append(title)
+        if titles:
+            return titles
+    return []
 
 
 def collect(
@@ -782,7 +785,6 @@ def collect(
 class FlagDef:
     id: int
     key: str
-    description: str
     state: dict  # the fields the class rules read
 
 
@@ -807,10 +809,10 @@ class Entry:
 
 @dataclasses.dataclass
 class Trail:
+    """The flags' audit trail, and whether it goes back as far as it was asked to."""
+
     entries: list[Entry]
-    reaches: datetime.datetime | None  # the oldest moment it is complete from
-    read: bool = True
-    complete: bool = True  # False when the page limit stopped it short of the horizon
+    whole: bool = True
 
 
 class WorkloadToken:
@@ -1035,11 +1037,10 @@ class PostHog:
                     entries.setdefault(entry.id, entry)
                     oldest = entry.at if oldest is None else min(oldest, entry.at)
             if oldest is not None and oldest < horizon:
-                return Trail(list(entries.values()), horizon)
+                return Trail(list(entries.values()))
             if not results or not data.get("next"):
-                # The whole trail: complete back to its oldest entry.
-                return Trail(list(entries.values()), oldest)
-        return Trail(list(entries.values()), oldest, complete=False)
+                return Trail(list(entries.values()))
+        return Trail(list(entries.values()), whole=False)
 
 
 def _flag_def(item) -> FlagDef | None:
@@ -1057,8 +1058,7 @@ def _flag_def(item) -> FlagDef | None:
         # and stops at the second, so no field is read that replay ignores.
         for name in (*RESTORED_FIELDS, *UNRESTORED_FIELDS)
     }
-    description = item.get("name") if isinstance(item.get("name"), str) else ""
-    return FlagDef(id=item["id"], key=item["key"], description=description, state=state)
+    return FlagDef(id=item["id"], key=item["key"], state=state)
 
 
 def _entry(item) -> Entry | None:
@@ -1113,24 +1113,20 @@ class Audience:
     reason: str = dataclasses.field(default="", compare=False)
 
     def who(self) -> str:
-        return {
-            "everyone": "everyone",
-            "percent": f"gradual rollout: {_percent_text(self.percent)} of users",
-            "beta": "beta: selected users only",
-            "employees": "internal: employees only",
-            "off": "off",
-            "config": "config",
-            "unknown": "unknown",
-        }[self.kind]
+        if self is UNDEFINED:
+            return "not in PostHog"
+        if self.kind == "percent":
+            return f"{_percent_text(self.percent)} of users"
+        return "internal" if self.kind == "employees" else self.kind
 
 
 UNDEFINED = Audience(
     "unknown",
-    reason="the code reads it and this project doesn't define it, so it runs on its code default",
+    reason="not in PostHog, so it runs on its code default",
 )
 CHANGED_DURING_READ = Audience(
     "unknown",
-    reason="it was changed while this was being read, so run it again",
+    reason="it changed while this was being read, so run it again",
 )
 
 
@@ -1260,12 +1256,10 @@ def _has_cohort(group: dict, cohorts: frozenset[int]) -> bool:
 
 @dataclasses.dataclass
 class Change:
-    """A flag's audience now, and what the audit trail says about it."""
+    """A flag's audience now, and when that last changed, if the trail says."""
 
     now: Audience
-    since: str  # "since 2026-12-05", "since before 2026-08-09" or "since unknown"
-    changed_at: datetime.datetime | None = None
-    before: Audience | None = None
+    at: datetime.datetime | None = None
 
 
 def history(
@@ -1275,48 +1269,25 @@ def history(
     cohorts: frozenset[int],
     read_at: datetime.datetime,
 ) -> Change:
-    """Since when *flag* has had its current audience, walking the trail back.
-    *read_at* is when the flag list began to be read; a change after it may or
-    may not be in the list, so the flag is unknown."""
+    """When *flag* got its current audience, walking the trail back. *read_at* is
+    when the flag list began to be read; a change after it may or may not be in
+    the list, so the flag is unknown."""
     state = dict(flag.state)
     now = classify(flag.key, state, config_keys, cohorts)
-    if not trail.read:
-        return Change(now, "since unknown")
     entries = _entries_for(flag, trail)
     if _changed_after(entries, read_at):
-        return Change(CHANGED_DURING_READ, "since unknown")
+        return Change(CHANGED_DURING_READ)
     for entry in entries:
-        if entry.activity == "created":
-            # Before it existed in PostHog, the code ran on its default.
-            return Change(now, f"since {_day(entry.at)}", entry.at, UNDEFINED)
-        if entry.opaque:
-            return Change(now, f"since {_day(entry.at)} or earlier")
+        # Before PostHog had the flag, the code ran on its default. Before an
+        # entry that can't be undone, such as leaving an experiment, who had the
+        # flag was unknown.
+        if entry.activity == "created" or entry.opaque:
+            return Change(now, entry.at)
         for field, before in entry.changes:
             state[field] = before
-        earlier = classify(flag.key, state, config_keys, cohorts)
-        if earlier != now:
-            return Change(now, f"since {_day(entry.at)}", entry.at, earlier)
-    if trail.reaches is None:
-        return Change(now, "since unknown")
-    return Change(now, f"since before {_day(trail.reaches)}")
-
-
-def edited_since(flag: FlagDef, trail: Trail, since: datetime.datetime) -> bool:
-    """Whether the trail shows *flag*'s targeting or value changing after *since*."""
-    return any(
-        entry.at >= since and entry.edits_targeting
-        for entry in _entries_for(flag, trail)
-    )
-
-
-@dataclasses.dataclass
-class Week:
-    start: Audience
-    end: Audience
-    # Each change of audience as (at, from, to), newest first.
-    moves: list[tuple[datetime.datetime, Audience, Audience]]
-    edits: int  # entries in the window that changed what the class rules read
-    readable: bool = True
+        if classify(flag.key, state, config_keys, cohorts) != now:
+            return Change(now, entry.at)
+    return Change(now)
 
 
 def week(
@@ -1327,44 +1298,35 @@ def week(
     read_at: datetime.datetime,
     config_keys: set[str],
     cohorts: frozenset[int],
-) -> Week:
-    """A flag's audience at *start* and at *end*, each change of audience between,
-    newest first, and how many edits there were. The week holds *start* and
-    stops short of *end*, so the next week starts at the same moment without
-    counting it twice. Entries from *end* to *read_at*, when the flag list began
-    to be read, are undone without being counted. A change after *read_at* may
-    or may not be in the list, so the week can't be told."""
+) -> list[Audience] | None:
+    """Each audience a flag had from *start* to *end*, oldest first, or None when
+    that can't be told. The week holds *start* and stops short of *end*, so the
+    next week starts at the same moment without counting it twice. Entries from
+    *end* to *read_at*, when the flag list began to be read, are undone without
+    being counted. A change after *read_at* may or may not be in the list."""
     state = dict(flag.state)
-    audience = classify(flag.key, state, config_keys, cohorts)
     entries = _entries_for(flag, trail)
     if _changed_after(entries, read_at):
-        return Week(audience, audience, [], 0, readable=False)
-    at_end: Audience | None = None
-    moves: list[tuple[datetime.datetime, Audience, Audience]] = []
-    edits = 0
+        return None
+    stops = [classify(flag.key, state, config_keys, cohorts)]  # newest first
     for entry in entries:
         if entry.at < start:
             break
-        in_window = entry.at < end
-        if in_window and at_end is None:
-            at_end = audience
-        if entry.activity == "created":
-            if in_window:
-                edits += 1
-                moves.append((entry.at, UNDEFINED, audience))
-            audience = UNDEFINED
-            break
-        if entry.opaque:
-            return Week(audience, at_end or audience, [], 0, readable=False)
+        created = entry.activity == "created"
+        if entry.opaque and not created:
+            return None
         for field, before in entry.changes:
             state[field] = before
-        earlier = classify(flag.key, state, config_keys, cohorts)
-        if in_window and entry.changes:
-            edits += 1
-            if earlier != audience:
-                moves.append((entry.at, earlier, audience))
-        audience = earlier
-    return Week(audience, audience if at_end is None else at_end, moves, edits)
+        earlier = (
+            UNDEFINED if created else classify(flag.key, state, config_keys, cohorts)
+        )
+        if entry.at >= end:
+            stops = [earlier]
+        elif created or earlier != stops[-1]:
+            stops.append(earlier)
+        elif entry.changes and earlier.kind == "unknown":
+            return None  # edited, and the rules can't say who that reached
+    return stops[::-1]
 
 
 def _entries_for(flag: FlagDef, trail: Trail) -> list[Entry]:
@@ -1376,47 +1338,50 @@ def _entries_for(flag: FlagDef, trail: Trail) -> list[Entry]:
 
 
 def _changed_after(entries: list[Entry], read_at: datetime.datetime) -> bool:
-    return any(entry.at > read_at and entry.edits_targeting for entry in entries)
+    return any(
+        entry.at > read_at and (entry.edits_targeting or entry.deleted)
+        for entry in entries
+    )
 
 
 # --- The text -----------------------------------------------------------------
 
 
+# Each post is Discord Markdown: a line for each thing worth saying, and none for
+# what isn't. PostHog and the release notes have the rest.
+
+
 def clean(text: str) -> str:
-    """Outside-written text made inert for a code block: no control or format
-    characters, no backticks, no mentions, no angle brackets."""
+    """Outside-written text without control or format characters, backticks,
+    mentions or angle brackets."""
     text = "".join(
         ch
         for ch in text.replace("\t", " ")
         if ch == "\n" or unicodedata.category(ch) not in ("Cc", "Cf", "Co", "Cs")
     )
-    return text.replace("`", "").replace("@", "(at)").replace("<", "").replace(">", "")
-
-
-def one_line(text: str, limit: int) -> str:
-    text = " ".join(clean(text).split())
-    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
-
-
-def describe(flag: FlagDef | None) -> str:
-    text = TICKET_RE.sub("", flag.description if flag else "").strip()
-    return one_line(text, DESCRIPTION_CHARS) if text else "(no description)"
-
-
-def cited(flag: FlagDef | None) -> list[int]:
-    return sorted(
-        {int(number) for number in CITED_RE.findall(flag.description if flag else "")}
+    # A zero-width space after each @, so none of them names anyone.
+    return (
+        text.replace("`", "").replace("@", "@\u200b").replace("<", "").replace(">", "")
     )
 
 
-def pr_list(numbers: list, suffix: Callable[[int], str] = lambda number: "") -> str:
-    numbers = list(numbers)
-    if not numbers:
-        return "none"
-    shown = [f"#{number}{suffix(number)}" for number in numbers[:PR_LIST_CAP]]
+def inert(text: str) -> str:
+    """One clean line with Discord's Markdown switched off, so that a release's
+    notes can't open a heading, a list, a link or bold text in the digest."""
+    text = re.sub(r"([\\*_~|\[\]])", r"\\\1", text)
+    # Discord links a bare address too, unless a zero-width space parts it.
+    text = text.replace("://", ":\u200b//")
+    # What opens a heading or a list, only at the start of a line.
+    text = re.sub(r"^([#+-])", r"\\\1", text)
+    return re.sub(r"^(\d+)(?=\.\s)", r"\1\\", text)
+
+
+def pr_list(numbers: list[int]) -> str:
+    """The pull requests in brackets, or nothing when there are none."""
+    shown = [f"#{number}" for number in numbers[:PR_LIST_CAP]]
     if len(numbers) > PR_LIST_CAP:
         shown.append(f"+{len(numbers) - PR_LIST_CAP} more")
-    return ", ".join(shown)
+    return f" ({', '.join(shown)})" if shown else ""
 
 
 @dataclasses.dataclass
@@ -1436,306 +1401,122 @@ class Context:
     def config_keys(self) -> set[str]:
         return set(self.facts["config"])
 
-    def unread_by_code(self) -> list[str]:
-        declared = set(self.declared)
-        # PostHog's keys are posted too, so they must be keys and nothing more.
-        return sorted(
-            key for key in self.flags if key not in declared and KEY_RE.fullmatch(key)
-        )
 
-    def head(self) -> list[str]:
-        if not self.trail.read:
-            return [TRAIL_UNREAD]
-        if not self.trail.complete and self.trail.reaches is not None:
-            return [
-                f"The audit trail could be read back to {_day(self.trail.reaches)} only; earlier changes are not shown."
-            ]
-        return []
-
-
-def sheet_text(ctx: Context) -> str:
+def sheet_lines(ctx: Context) -> list[str]:
     facts = ctx.facts
-    commits = facts["commits"]
-    touched: dict[str, list[int]] = {}
-    introduced_here: dict[str, set[int]] = {}
-    for commit in commits:
-        for key in commit["touched"]:
-            touched.setdefault(key, []).append(commit["pr"])
-        for key in commit["introduced"]:
-            touched.setdefault(key, []).append(commit["pr"])
-            introduced_here.setdefault(key, set()).add(commit["pr"])
     since_release = _parse_time(facts["from_date"])
-    restricted, turned_on, unknown = [], [], []
-    config = 0
-    config_changes = 0
-
-    def mentions(key: str, prs: list[int]) -> str:
-        return "PRs in this release whose code mentions it: " + pr_list(
-            prs,
-            lambda number: (
-                " (introduced)"
-                if number in introduced_here.get(key, ())
-                else " (touched)"
-            ),
-        )
-
+    now_on, by_hand = [], []
+    limited: dict[Audience, list[tuple[bool, str, str]]] = {}
     for key in ctx.declared:
         flag = ctx.flags.get(key)
-        prs = sorted(set(touched.get(key, [])))
-        if flag is None:
-            unknown.append(
-                f"- {key} | {describe(None)} | {UNDEFINED.reason} | {mentions(key, prs)}"
-            )
-            continue
-        change = history(flag, ctx.trail, ctx.config_keys, ctx.cohorts, ctx.now)
+        change = (
+            history(flag, ctx.trail, ctx.config_keys, ctx.cohorts, ctx.now)
+            if flag
+            else Change(UNDEFINED)
+        )
         audience = change.now
-        if audience.kind == "config":
-            config += 1
-            config_changes += edited_since(flag, ctx.trail, since_release)
-            continue
+        prs = _prs(key, facts["commits"])
         if audience.kind == "unknown":
-            unknown.append(
-                f"- {key} | {describe(flag)} | {audience.reason} | {mentions(key, prs)}"
-            )
-            continue
-        if audience.kind == "everyone":
-            if (
-                change.changed_at
-                and change.changed_at >= since_release
-                and change.before
-            ):
-                turned_on.append(
-                    f"- {key} | everyone {change.since}, was {_was(change.before)} | {describe(flag)} | "
-                    f"shipped in {pr_list(_shipped(key, prs, facts))}"
-                )
-            continue
-        parts = [
-            f"- {key}",
-            audience.who(),
-            change.since,
-            describe(flag),
-            mentions(key, prs),
-        ]
-        if facts["introduced"].get(key):
-            parts.append(f"introduced by #{facts['introduced'][key]}")
-        if cited(flag):
-            parts.append(f"cited: {pr_list(cited(flag))}")
-        restricted.append(" | ".join(parts))
-    for key in ctx.unread_by_code():
-        flag = ctx.flags[key]
-        if classify(key, flag.state, ctx.config_keys, ctx.cohorts).kind == "config":
-            config += 1
+            by_hand.append(f"- `{key}`: {audience.reason}{pr_list(prs)}")
+        elif audience.kind == "everyone":
+            if change.at and change.at >= since_release:
+                # The pull request that introduced it says what it is, even
+                # when an earlier release carried it.
+                first = facts["introduced"].get(key)
+                now_on.append(f"`{key}`{pr_list(sorted({first, *prs} - {None}))}")
+        elif audience.kind != "config":
+            limited.setdefault(audience, []).append((not prs, key, pr_list(prs)))
+    to = facts["to"] if facts["to"] in TO_REFS else _version(facts["to"])
     to_commit = facts.get("to_commit")
     at = (
-        f" at {to_commit}"
+        f", at {to_commit}"
         if isinstance(to_commit, str) and COMMIT_RE.fullmatch(to_commit)
         else ""
     )
-    lines = ctx.head() + [
-        f"Rollout sheet: {facts['from_tag']} .. {facts['to']}{at}, {ctx.where}, read {ctx.now:%Y-%m-%d %H:%M} UTC",
-        f"The {ctx.where} feature flags that are not on for everyone, read from PostHog and the code. "
-        "A change belongs to one of them when its code mentions the flag, and also when it is plainly "
-        "about the feature the flag's description names, even if its code never mentions the flag. "
-        "Finding no flag for a change doesn't prove it is live for everyone: when you can't tell "
-        "whether a change belongs to one of them, list it in your Flag check for the release lead "
-        "to confirm instead of calling it live.",
-        "",
-        # The long list goes last: past the message cap the end is cut, and
-        # the sections the release lead must act on are the short ones.
-        f"Turned on for everyone since {facts['from_tag']} ({since_release:%Y-%m-%d}):",
-        *(turned_on or ["- none"]),
-        "Unknown, check by hand:",
-        *(unknown or ["- none"]),
-        f"Defined in PostHog, no code reads it: {', '.join(ctx.unread_by_code()) or 'none'}",
-        f"Config flags: {config} (not listed). Config changes since {facts['from_tag']}: {config_changes}.",
-        "Not on for everyone:",
-        *(restricted or ["- none"]),
-    ]
-    return "\n".join(lines)
+    last = _version(facts["from_tag"])
+    lines = [f"## {last} to {to}", f"-# {ctx.where}{at}"]
+    if not ctx.trail.whole:
+        lines.append(
+            f"**PostHog's history couldn't be read in full, so flags turned on since {last} may be missing.**"
+        )
+    if now_on:
+        lines.append(f"**Now on for everyone:** {', '.join(now_on)}")
+    if by_hand:
+        lines += ["**Check by hand:**", *by_hand]
+    for audience in sorted(limited, key=lambda a: (LIMITED.index(a.kind), -a.percent)):
+        # The flags this release's pull requests touch come first.
+        flags = [f"`{key}`{prs}" for _, key, prs in sorted(limited[audience])]
+        lines.append(f"**{audience.who().capitalize()}:** {', '.join(flags)}")
+    if not by_hand and not limited:
+        lines.append("Every feature flag is on for everyone.")
+    return lines
 
 
-def _route(span: Week) -> str:
-    """Each audience a flag had through the week, oldest first."""
-    stops = [span.moves[-1][1]] + [to for _, _, to in reversed(span.moves)]
-    return " to ".join(_was(stop) for stop in stops)
+def _route(stops: list[Audience]) -> str:
+    """Each audience a flag had through the week, the last one in bold."""
+    first, *rest = ("new" if stop is UNDEFINED else stop.who() for stop in stops)
+    return " → ".join([first, *rest[:-1], f"**{rest[-1]}**"])
 
 
-def _was(before: Audience) -> str:
-    if before is UNDEFINED:
-        return "not defined in PostHog, so on its code default"
-    return before.who()
-
-
-def _shipped(key: str, prs: list[int], facts: dict) -> list[int]:
-    first = facts["introduced"].get(key)
-    return sorted(set(prs) | ({first} if first else set()))
-
-
-def digest_text(ctx: Context) -> str:
+def digest_lines(ctx: Context) -> list[str]:
     facts = ctx.facts
     start = _parse_time(facts["window_start"])
     end = _parse_time(facts["window_end"])
-    lines = ctx.head() + [f"Shipped, {_short(start)} to {_short(end)}", ""]
     releases = facts["releases"]
-    if not releases:
-        lines.append("Released: nothing this week.")
-    for release in releases:
-        version = ".".join(str(part) for part in parse_tag(release["tag"]))
-        when = _parse_time(release["published_at"])
-        lines.append(
-            f"Released: AutoGPT Platform v{version} on {_long(when)}, {len(release['commits'])} PRs. "
-            f"Notes: {RELEASE_URL}{release['tag']}"
-        )
-        if release["highlights"]:
-            lines.append("  Its Highlights, as published:")
-            lines.extend(f"  {line}" for line in release["highlights"])
-    on, off, changed, back, edited = [], [], [], [], []
-    config_changes = 0
-    undefined = [key for key in ctx.declared if key not in ctx.flags]
-    unknown = []
-    spans: dict[str, Week] = {}
-    for key in ctx.declared:
-        flag = ctx.flags.get(key)
-        if flag is None:
-            if _deleted_in(key, ctx.trail, end):
-                # Deleted after the week ended, so it was still defined then,
-                # with an audience the deletion's entry doesn't hold.
-                undefined.remove(key)
-                unknown.append(key)
-                continue
-            deleted = _deleted_in(key, ctx.trail, start, end)
-            if deleted:
-                changed.append(
-                    f"- {key}: deleted from PostHog on {_long(deleted)}, so it now runs on its code default."
-                )
-            continue
-        span = week(flag, ctx.trail, start, end, ctx.now, ctx.config_keys, ctx.cohorts)
-        spans[key] = span
-        if span.end is UNDEFINED:
-            continue  # created after the window closed: next week's
-        if not span.readable or span.end.kind == "unknown":
-            unknown.append(key)
-            continue
-        if span.end.kind == "config":
-            config_changes += bool(span.edits)
-            continue
-        if not span.moves:
-            if span.edits:
-                edited.append(key)
-            continue
-        when = _long(span.moves[0][0])
-        times = (
-            f", {len(span.moves)} changes of audience" if len(span.moves) > 1 else ""
-        )
-        if span.start == span.end:
-            back.append(f"- {key}: {_route(span)}, last on {when}. {describe(flag)}")
-        elif span.end.kind == "everyone":
-            shipped = pr_list(_shipped(key, _release_prs(key, releases), facts))
-            on.append(
-                f"- {key} on {when} (was {_was(span.start)}{times}). {describe(flag)} Shipped in {shipped}."
-            )
-        elif span.end.kind == "off" and span.moves[0][1] is not UNDEFINED:
-            # Its last change turned it off. A flag created off this week
-            # turned nothing off that PostHog knew of, so it goes with the
-            # other changes, from its code default.
-            off.append(
-                f"- {key} on {when} (was {_was(span.start)}{times}). {describe(flag)}"
-            )
-        else:
-            changed.append(
-                f"- {key}: {_was(span.start)} to {span.end.who()} on {when}{times}. {describe(flag)}"
-            )
-    read = ctx.trail.read
-    reaches = ctx.trail.reaches
-    # The week's end is replayed from the trail's newest entries. When they
-    # don't reach back to it, a replay could stop at a passing audience, so
-    # the list says who has each flag as read instead.
-    as_read_now = not read or (
-        not ctx.trail.complete and (reaches is None or reaches > end)
-    )
-    restricted = []
-    prs_in_releases = set()
-    for key in ctx.declared:
-        prs = _release_prs(key, releases)
-        if not prs:
-            continue
-        # Who had it when the week ended, not when it was read. Every flag not
-        # known to be on for everyone is listed, a doubtful one as such, so
-        # no release PR behind it drops out of sight.
-        span = spans.get(key)
-        flag = ctx.flags.get(key)
-        if as_read_now:
-            now = (
-                classify(key, flag.state, ctx.config_keys, ctx.cohorts)
-                if flag
-                else UNDEFINED
-            )
-            if now.kind in ("everyone", "config"):
-                continue
-            who = _was(now)
-        elif span is None:
-            # Not in PostHog now: unknown if it was deleted after the week
-            # ended, and otherwise on its code default.
-            who = "unknown" if key in unknown else _was(UNDEFINED)
-        elif not span.readable:
-            who = "unknown"
-        elif span.end is UNDEFINED:
-            who = _was(UNDEFINED)
-        elif span.end.kind in ("everyone", "config"):
-            continue
-        else:
-            who = span.end.who()
-        restricted.append(f"- {key} | {who} | {pr_list(prs)}")
-        prs_in_releases.update(prs)
-    which = "this release" if len(releases) == 1 else "these releases"
-    unread = ctx.unread_by_code()
-    # A trail cut short by the page limit misses the week's first changes, so
-    # its rows would start the week from the wrong audience.
-    full = read and ctx.trail.complete
-    if full:
-        changes = [
-            "Turned on for everyone:",
-            *(on or ["- none"]),
-            "Turned off:",
-            *(off or ["- none"]),
-            "Audience changed:",
-            *(changed or ["- none"]),
-            "Changed and changed back:",
-            *(back or ["- none"]),
-        ]
-    elif not read:
-        # Without the trail every week would look quiet, so say so instead.
-        changes = [
-            "Changes of audience: not shown, as the audit trail could not be read."
-        ]
-    else:
-        changes = [
-            "Changes of audience: not shown, as the audit trail reaches back only to "
-            f"{_day(reaches) if reaches else 'an unknown day'}, after the week began."
-        ]
-    in_releases = []
+    commits = [commit for release in releases for commit in release["commits"]]
+    lines = [f"## Shipped {_short(start)} to {_short(end)}"]
     if releases:
-        when = ", as read now" if as_read_now else ""
-        in_releases = [
-            f"In {which} but not known to be on for everyone{when}: {len(restricted)} flags, {len(prs_in_releases)} PRs",
-            *restricted,
-        ]
-    lines += [
-        "",
-        *changes,
-        "",
-        *in_releases,
-        *(
-            [f"Targeting edited without a class change: {len(edited)}{_keys(edited)}"]
-            if full
-            else []
-        ),
-        f"Config changes: {config_changes if full else 'not counted'}. "
-        f"Not defined in PostHog, so on their code default: {len(undefined)}{_keys(undefined)}. "
-        f"Unknown: {len(unknown)}{_keys(sorted(set(unknown)))}.",
-        f"Defined in PostHog, no code reads it: {len(unread)}{_keys(unread)}",
-    ]
-    return "\n".join(lines)
+        tag = releases[0]["tag"]
+        what = (
+            f"[{_version(tag)}]({RELEASES_URL}/tag/{tag})"
+            if len(releases) == 1
+            else f"[{len(releases)} releases]({RELEASES_URL})"
+        )
+        merged = len({commit["pr"] for commit in commits})
+        lines.append(f"{what}, {merged} PR{'' if merged == 1 else 's'}")
+    else:
+        lines.append("No releases.")
+    # Notes put what matters most first, so take each release's first title, the
+    # newest release's before the others', then each one's second, and so on.
+    led_with = itertools.zip_longest(*(r["highlights"] for r in reversed(releases)))
+    titles = [title for row in led_with for title in row if title]
+    lines += [f"- {inert(title)}" for title in titles[:MAX_TITLES]]
+    if len(titles) > MAX_TITLES:
+        lines.append(f"- and {len(titles) - MAX_TITLES} more")
+    changed, unclear, waiting = [], [], []
+    for key in ctx.declared:
+        flag = ctx.flags.get(key)
+        if flag:
+            # history() says unknown for a flag that changed during the read.
+            now = history(flag, ctx.trail, ctx.config_keys, ctx.cohorts, ctx.now).now
+            stops = week(
+                flag, ctx.trail, start, end, ctx.now, ctx.config_keys, ctx.cohorts
+            )
+            if stops is None:
+                unclear.append(f"`{key}`")
+            elif len(stops) > 1 and stops[-1].kind != "config":
+                changed.append(f"- `{key}`: {_route(stops)}")
+        else:
+            now = UNDEFINED
+            if _deleted_in(key, ctx.trail, end):
+                # Deleted since the week ended: what it was then isn't recorded.
+                unclear.append(f"`{key}`")
+            elif _deleted_in(key, ctx.trail, start, end):
+                changed.append(f"- `{key}`: deleted from PostHog")
+        if now.kind not in ("everyone", "config") and _prs(key, commits):
+            waiting.append(f"`{key}` ({now.who()})")
+    if not ctx.trail.whole:
+        # Without all of it a week would look quiet, or start from the wrong audience.
+        lines.append("**Flag changes:** couldn't be read")
+    elif changed or unclear:
+        lines += ["**Flag changes:**", *changed]
+        if unclear:
+            lines.append(f"- can't tell: {', '.join(unclear)}")
+    else:
+        lines.append("**Flag changes:** none")
+    if waiting:
+        lines.append(f"**Not on for everyone yet:** {', '.join(waiting)}")
+    return lines
 
 
 def _deleted_in(
@@ -1743,36 +1524,32 @@ def _deleted_in(
     trail: Trail,
     start: datetime.datetime,
     end: datetime.datetime | None = None,
-) -> datetime.datetime | None:
-    """When a flag named *key* was last deleted from *start* on, and before
-    *end* when given. A deleted flag leaves PostHog's list, but its entries
-    keep the key."""
-    return max(
-        (
-            entry.at
-            for entry in trail.entries
-            if entry.deleted
-            and entry.name == key
-            and start <= entry.at
-            and (end is None or entry.at < end)
-        ),
-        default=None,
+) -> bool:
+    """Whether a flag named *key* was deleted from *start* on, and before *end*
+    when given. A deleted flag leaves PostHog's list, but its entries keep the
+    key."""
+    return any(
+        entry.deleted
+        and entry.name == key
+        and start <= entry.at
+        and (end is None or entry.at < end)
+        for entry in trail.entries
     )
 
 
-def _release_prs(key: str, releases: list[dict]) -> list[int]:
+def _prs(key: str, commits: list[dict]) -> list[int]:
+    """The pull requests among *commits* whose code names the flag."""
     return sorted(
         {
             commit["pr"]
-            for release in releases
-            for commit in release["commits"]
+            for commit in commits
             if key in commit["touched"] or key in commit["introduced"]
         }
     )
 
 
-def _keys(keys: list[str]) -> str:
-    return f" ({', '.join(keys)})" if keys else ""
+def _version(tag: str) -> str:
+    return "v" + ".".join(str(part) for part in parse_tag(tag))
 
 
 # --- Discord --------------------------------------------------------------------
@@ -1782,79 +1559,35 @@ def utf16_len(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-def messages(text: str, label: str) -> list[str]:
-    """The text as code blocks under Discord's cap, cut at line ends, and inside
-    a line only when it is longer than a message."""
-    header_room = utf16_len(f"[{label} {MAX_MESSAGES}/{MAX_MESSAGES}]\n")
-    room = MESSAGE_BUDGET - utf16_len("```\n") - utf16_len("\n```") - header_room
-    lines = text.split("\n")
-    # Each piece of text with the number of the line it came from.
-    groups: list[list[tuple[int, str]]] = []
-    current: list[tuple[int, str]] = []
-    size = 0
-    for index, line in enumerate(lines):
-        for piece in _pieces(line, room):
-            # A full piece fills a message alone: with its line end it is
-            # one unit over the room, so whatever comes next starts anew.
-            add = utf16_len(piece) + 1
-            if current and size + add > room:
-                groups.append(current)
-                current, size = [], 0
-            current.append((index, piece))
-            size += add
-            # The message being filled is past the cap: everything from here
-            # on is cut, so stop splitting it.
-            if len(groups) + 1 > MAX_MESSAGES:
-                break
-        if len(groups) + 1 > MAX_MESSAGES:
-            break
-    if current:
-        groups.append(current)
-    if len(groups) > MAX_MESSAGES:
-        last = groups[MAX_MESSAGES - 1]
-        first_cut = groups[MAX_MESSAGES][0][0]
-        while last and (
-            sum(utf16_len(piece) + 1 for _, piece in last)
-            + utf16_len(_cut_notice(len(lines) - first_cut))
-            + 1
-            > room
-        ):
-            first_cut = last.pop()[0]
-        last.append((first_cut, _cut_notice(len(lines) - first_cut)))
-        groups = groups[:MAX_MESSAGES]
-    total = len(groups)
-    return [
-        f"```\n[{label} {number}/{total}]\n"
-        + "\n".join(piece for _, piece in group)
-        + "\n```"
-        for number, group in enumerate(groups, 1)
-    ]
-
-
-def _pieces(line: str, room: int) -> Iterator[str]:
-    """*line* in pieces of at most *room* UTF-16 units, one at a time, measured
-    in one pass and never cut inside a character. The caller stops asking once
-    the messages are full, so the rest of a long line is never cut up."""
-    if utf16_len(line) <= room:
-        yield line
-        return
-    start, size = 0, 0
-    for index, char in enumerate(line):
-        units = 2 if ord(char) > 0xFFFF else 1
-        if size + units > room:
-            yield line[start:index]
-            start, size = index, 0
-        size += units
-    yield line[start:]
-
-
-def _cut_notice(lines: int) -> str:
-    """How many lines, counting one shown only in part, didn't fit."""
-    return f"Cut: {lines} more lines"
+def messages(lines: list[str]) -> list[str]:
+    """The lines as messages under Discord's cap, cut at line ends. A usual post
+    fits in one with room to spare. When it doesn't, each says which part it is."""
+    posts = [""]
+    for line in lines:
+        parts = [line]
+        if utf16_len(line) > MESSAGE_BUDGET:
+            # A list goes on under its label. Half the cap in characters fits
+            # even if each one counts as two.
+            label = re.match(r"(\*\*.+?:\*\* )?", line)[0]
+            parts = textwrap.wrap(
+                line,
+                MESSAGE_BUDGET // 2,
+                subsequent_indent=label,
+                break_on_hyphens=False,
+            )
+        for part in parts:
+            longer = f"{posts[-1]}\n{part}".strip("\n")
+            if utf16_len(longer) <= MESSAGE_BUDGET:
+                posts[-1] = longer
+            else:
+                posts.append(part)
+    if len(posts) == 1:
+        return posts
+    return [f"{post}\n-# {n} of {len(posts)}" for n, post in enumerate(posts, 1)]
 
 
 class Webhook:
-    def __init__(self, url: str, transport: Transport, sleep):
+    def __init__(self, url: str, name: str, transport: Transport, sleep):
         match = WEBHOOK_RE.fullmatch(url)
         if not match:
             raise RolloutError(
@@ -1862,6 +1595,7 @@ class Webhook:
             )
         self.token = match.group(2)
         self.url = f"{DISCORD_API}/webhooks/{match.group(1)}/{match.group(2)}?wait=true"
+        self.name = name
         self.transport = transport
         self.sleep = sleep
 
@@ -1870,7 +1604,12 @@ class Webhook:
 
     def send(self, content: str) -> None:
         body = json.dumps(
-            {"content": content, "allowed_mentions": {"parse": []}}
+            {
+                "username": self.name,
+                "content": content,
+                "allowed_mentions": {"parse": []},
+                "flags": SUPPRESS_EMBEDS | SUPPRESS_NOTIFICATIONS,
+            }
         ).encode()
         headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
         waited = 0.0
@@ -1921,7 +1660,7 @@ def report(
             f"::notice::{environment} has no DISCORD_ROLLOUT_WEBHOOK_URL secret, so nothing was read or posted."
         )
         return 0
-    webhook = Webhook(webhook_url, transport, sleep)
+    webhook = Webhook(webhook_url, MODES[mode], transport, sleep)
     webhook.mask(out)
     # The first read trades for the token, so a refusal is posted like any
     # other failure to read the flag list.
@@ -1931,25 +1670,16 @@ def report(
         flags = {flag.key: flag for flag in posthog.flags()}
     except RolloutError as error:
         out(f"::error::{error}")
-        webhook.send(
-            f"```\nThe {mode} could not be built: {error} Run: {run_link(env)}\n```"
-        )
+        webhook.send(f"**The {mode} could not be built.** {error} Run: {run_link(env)}")
         return 1
-    # A sheet reads back at least to its range's start, so a flag switched on
-    # for everyone since then is never missed for lack of trail.
-    horizon = (
-        min(now - SHEET_HORIZON, _parse_time(facts["from_date"]))
-        if mode == "sheet"
-        else _parse_time(facts["window_start"])
-    )
+    since = facts["from_date"] if mode == "sheet" else facts["window_start"]
     try:
-        trail = posthog.activity(horizon)
+        trail = posthog.activity(_parse_time(since))
     except RolloutError as error:
-        out(f"::warning::{error} {TRAIL_UNREAD}")
-        trail = Trail([], None, read=False)
+        out(f"::warning::{error} The post says that flag changes couldn't be read.")
+        trail = Trail([], whole=False)
     ctx = Context(facts, flags, trail, where, EMPLOYEE_COHORTS[project_id], now)
-    text = sheet_text(ctx) if mode == "sheet" else digest_text(ctx)
-    posts = messages(text, mode)
+    posts = messages(sheet_lines(ctx) if mode == "sheet" else digest_lines(ctx))
     for number, content in enumerate(posts, 1):
         try:
             webhook.send(content)
@@ -2003,16 +1733,8 @@ def _iso(value: datetime.datetime) -> str:
     return value.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _day(value: datetime.datetime) -> str:
-    return value.strftime("%Y-%m-%d")
-
-
 def _short(value: datetime.datetime) -> str:
     return f"{value.day} {value:%b}"
-
-
-def _long(value: datetime.datetime) -> str:
-    return f"{value:%a} {value.day} {value:%b}"
 
 
 def run(
