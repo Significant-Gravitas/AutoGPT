@@ -53,7 +53,8 @@ async def account_path(api: CallRailAPI, account: str) -> str:
         for one in reply.accounts
         if not wanted or one.name.strip().casefold() == wanted.casefold()
     ]
-    if len(matches) == 1 and (wanted or reply.total_records == 1):
+    listed_all = reply.total_records <= len(reply.accounts)
+    if len(matches) == 1 and listed_all:
         return f"/a/{matches[0].id}"
     if not reply.accounts:
         raise ValueError("This API key does not reach any CallRail account.")
@@ -61,9 +62,13 @@ async def account_path(api: CallRailAPI, account: str) -> str:
         "This API key reaches several CallRail accounts."
         if not wanted
         else (
-            f"Several CallRail accounts are named {wanted!r}."
-            if matches
-            else f"This API key reaches no CallRail account named {wanted!r}."
+            "This API key reaches too many CallRail accounts to pick one by name."
+            if not listed_all
+            else (
+                f"Several CallRail accounts are named {wanted!r}."
+                if matches
+                else f"This API key reaches no CallRail account named {wanted!r}."
+            )
         )
     )
     raise ValueError(

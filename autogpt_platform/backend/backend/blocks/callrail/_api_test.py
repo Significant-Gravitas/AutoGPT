@@ -191,6 +191,14 @@ async def test_an_unclear_account_is_never_guessed(account, names, problem):
     assert ACCOUNT_ID in str(refused.value) and OTHER_ACCOUNT_ID in str(refused.value)
 
 
+async def test_a_name_is_not_trusted_when_not_every_account_was_listed():
+    """Another account with that name could be among the rest."""
+    with fake_callrail() as callrail:
+        callrail.on("GET /a.json", accounts(("North", ACCOUNT_ID), total=251))
+        with pytest.raises(BlockExecutionError, match="too many CallRail accounts"):
+            await run(CallRailFindCompaniesBlock(), account="North")
+
+
 async def test_one_listed_account_out_of_more_is_not_taken_for_the_only_one():
     with fake_callrail() as callrail:
         callrail.on("GET /a.json", accounts(("North", ACCOUNT_ID), total=2))
