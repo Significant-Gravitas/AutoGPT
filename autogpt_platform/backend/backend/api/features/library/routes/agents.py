@@ -5,12 +5,14 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Security, st
 from fastapi.responses import Response
 
 import backend.api.features.library._get_many as get_many
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.api.live_auth import live_dependency, requires_live_resource_permission
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.onboarding import OnboardingStep, complete_onboarding_step
-from backend.util.models import MAX_PAGE, MAX_PAGE_SIZE
+from backend.util.models import MAX_PAGE, MAX_PAGE_SIZE, GraphVersion
 
 from .. import db as library_db
 from .. import model as library_model
+from .live import require_live_library_create, require_live_library_delete
 
 router = APIRouter(
     prefix="/agents",
@@ -26,11 +28,9 @@ router = APIRouter(
 )
 async def list_library_agents(
     user_id: str = Security(autogpt_auth_lib.get_user_id),
-    ctx: autogpt_auth_lib.RequestContext = Security(
-        autogpt_auth_lib.requires_resource_permission(
-            autogpt_auth_lib.OrgAction.VIEW_RESOURCES,
-            autogpt_auth_lib.TeamAction.VIEW_AGENTS,
-        )
+    ctx: autogpt_auth_lib.RequestContext = requires_live_resource_permission(
+        autogpt_auth_lib.OrgAction.VIEW_RESOURCES,
+        autogpt_auth_lib.TeamAction.VIEW_AGENTS,
     ),
     search_term: Optional[str] = Query(
         None, description="Search term to filter agents"
@@ -80,6 +80,7 @@ async def list_library_agents(
         include_root_only=include_root_only,
         is_hidden=is_hidden,
         organization_id=getattr(ctx, "org_id", None),
+        team_id_restriction=ctx.team_id,
     )
 
 
@@ -89,6 +90,10 @@ async def list_library_agents(
 )
 async def list_favorite_library_agents(
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = requires_live_resource_permission(
+        autogpt_auth_lib.OrgAction.VIEW_RESOURCES,
+        autogpt_auth_lib.TeamAction.VIEW_AGENTS,
+    ),
     search_term: Optional[str] = Query(
         None, description="Search term to filter favorite agents"
     ),
@@ -113,6 +118,8 @@ async def list_favorite_library_agents(
         search_term=search_term,
         page=page,
         page_size=page_size,
+        organization_id=ctx.org_id,
+        team_id_restriction=ctx.team_id,
     )
 
 
@@ -125,29 +132,57 @@ async def get_library_agents_by_ids(
         description="Library agent IDs; unknown or inaccessible ones are omitted",
     ),
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = requires_live_resource_permission(
+        autogpt_auth_lib.OrgAction.VIEW_RESOURCES,
+        autogpt_auth_lib.TeamAction.VIEW_AGENTS,
+    ),
 ) -> list[library_model.LibraryAgent]:
     """
     Get several library agents at once, as `GET /agents/{id}` would return each.
     """
-    return await get_many.get_library_agents_by_ids(ids=ids, user_id=user_id)
+    return await get_many.get_library_agents_by_ids(
+        ids=ids,
+        user_id=user_id,
+        organization_id=ctx.org_id,
+        team_id_restriction=ctx.team_id,
+    )
 
 
 @router.get("/{library_agent_id}", summary="Get Library Agent")
 async def get_library_agent(
     library_agent_id: str,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = requires_live_resource_permission(
+        autogpt_auth_lib.OrgAction.VIEW_RESOURCES,
+        autogpt_auth_lib.TeamAction.VIEW_AGENTS,
+    ),
 ) -> library_model.LibraryAgent:
-    return await library_db.get_library_agent(id=library_agent_id, user_id=user_id)
+    return await library_db.get_library_agent(
+        id=library_agent_id,
+        user_id=user_id,
+        organization_id=ctx.org_id,
+        team_id_restriction=ctx.team_id,
+    )
 
 
 @router.get("/by-graph/{graph_id}")
 async def get_library_agent_by_graph_id(
     graph_id: str,
-    version: Optional[int] = Query(default=None),
+    version: Optional[GraphVersion] = Query(default=None),
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = requires_live_resource_permission(
+        autogpt_auth_lib.OrgAction.VIEW_RESOURCES,
+        autogpt_auth_lib.TeamAction.VIEW_AGENTS,
+    ),
 ) -> library_model.LibraryAgent:
     library_agent = await library_db.get_library_agent_by_graph_id(
-        user_id, graph_id, version
+        user_id,
+        graph_id,
+        version,
+        organization_id=ctx.org_id,
+        team_id_restriction=ctx.team_id,
+        include_granted=True,
+        exact_scope=True,
     )
     if not library_agent:
         raise HTTPException(
@@ -166,20 +201,30 @@ async def get_library_agent_by_graph_id(
 async def get_library_agent_by_store_listing_version_id(
     store_listing_version_id: str,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = requires_live_resource_permission(
+        autogpt_auth_lib.OrgAction.VIEW_RESOURCES,
+        autogpt_auth_lib.TeamAction.VIEW_AGENTS,
+    ),
 ) -> library_model.LibraryAgent | None:
     """
     Get Library Agent from Store Listing Version ID.
     """
     return await library_db.get_library_agent_by_store_version_id(
-        store_listing_version_id, user_id
+        store_listing_version_id,
+        user_id,
+        organization_id=ctx.org_id,
+        team_id_restriction=ctx.team_id,
     )
 
 
 @router.post(
     "",
-    dependencies=[Depends(enforce_payment_paywall)],
     summary="Add Marketplace Agent",
     status_code=status.HTTP_201_CREATED,
+    dependencies=[
+        Depends(enforce_payment_paywall),
+        live_dependency(require_live_library_create),
+    ],
 )
 async def add_marketplace_agent_to_library(
     store_listing_version_id: str = Body(embed=True),
@@ -187,6 +232,12 @@ async def add_marketplace_agent_to_library(
         default="marketplace", embed=True
     ),
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = Security(
+        autogpt_auth_lib.requires_resource_permission(
+            autogpt_auth_lib.OrgAction.CREATE_RESOURCES,
+            autogpt_auth_lib.TeamAction.CREATE_AGENTS,
+        )
+    ),
 ) -> library_model.LibraryAgent:
     """
     Add an agent from the marketplace to the user's library.
@@ -194,6 +245,8 @@ async def add_marketplace_agent_to_library(
     agent = await library_db.add_store_agent_to_library(
         store_listing_version_id=store_listing_version_id,
         user_id=user_id,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
     )
     if source != "onboarding":
         await complete_onboarding_step(user_id, OnboardingStep.MARKETPLACE_ADD_AGENT)
@@ -203,11 +256,18 @@ async def add_marketplace_agent_to_library(
 @router.patch(
     "/{library_agent_id}",
     summary="Update Library Agent",
+    dependencies=[live_dependency(require_live_library_create)],
 )
 async def update_library_agent(
     library_agent_id: str,
     payload: library_model.LibraryAgentUpdateRequest,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = Security(
+        autogpt_auth_lib.requires_resource_permission(
+            autogpt_auth_lib.OrgAction.CREATE_RESOURCES,
+            autogpt_auth_lib.TeamAction.CREATE_AGENTS,
+        )
+    ),
 ) -> library_model.LibraryAgent:
     """
     Update the library agent with the given fields.
@@ -222,22 +282,34 @@ async def update_library_agent(
         is_hidden=payload.is_hidden,
         settings=payload.settings,
         folder_id=payload.folder_id,
+        organization_id=ctx.org_id,
+        team_id_restriction=ctx.team_id,
     )
 
 
 @router.delete(
     "/{library_agent_id}",
     summary="Delete Library Agent",
+    dependencies=[live_dependency(require_live_library_delete)],
 )
 async def delete_library_agent(
     library_agent_id: str,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = Security(
+        autogpt_auth_lib.requires_resource_permission(
+            autogpt_auth_lib.OrgAction.CREATE_RESOURCES,
+            autogpt_auth_lib.TeamAction.DELETE_AGENTS,
+        )
+    ),
 ) -> Response:
     """
     Soft-delete the specified library agent.
     """
     await library_db.delete_library_agent(
-        library_agent_id=library_agent_id, user_id=user_id
+        library_agent_id=library_agent_id,
+        user_id=user_id,
+        organization_id=ctx.org_id,
+        team_id_restriction=ctx.team_id,
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -245,20 +317,33 @@ async def delete_library_agent(
 @router.post(
     "/{library_agent_id}/fork",
     summary="Fork Library Agent",
-    dependencies=[Depends(enforce_payment_paywall)],
+    dependencies=[
+        Depends(enforce_payment_paywall),
+        live_dependency(require_live_library_create),
+    ],
 )
 async def fork_library_agent(
     library_agent_id: str,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = Security(
+        autogpt_auth_lib.requires_resource_permission(
+            autogpt_auth_lib.OrgAction.CREATE_RESOURCES,
+            autogpt_auth_lib.TeamAction.CREATE_AGENTS,
+        )
+    ),
 ) -> library_model.LibraryAgent:
     # `library_db.fork_library_agent` activates the forked graph (validates
     # node credentials) after the fork's own DB write. A GraphActivationError
     # raised by that activation propagates to the app-level handler in
     # rest_api.py and becomes a 400. Making the save itself atomic is a
     # follow-up.
+    #
+    # Stamp the fork with the caller's membership-verified active tenancy.
     return await library_db.fork_library_agent(
         library_agent_id=library_agent_id,
         user_id=user_id,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
     )
 
 
@@ -272,9 +357,16 @@ async def fork_library_agent(
 async def list_trigger_agents(
     library_agent_id: str,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = requires_live_resource_permission(
+        autogpt_auth_lib.OrgAction.VIEW_RESOURCES,
+        autogpt_auth_lib.TeamAction.VIEW_AGENTS,
+    ),
 ) -> list[library_model.LibraryAgent]:
     """List trigger agents linked to the given parent agent."""
     return await library_db.list_trigger_agents(
         user_id=user_id,
         library_agent_id=library_agent_id,
+        organization_id=ctx.org_id,
+        team_id=ctx.team_id,
+        enforce_scope=True,
     )

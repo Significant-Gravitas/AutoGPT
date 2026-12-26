@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Annotated, List, Self
 import prisma.enums
 import pydantic
 
-from backend.util.models import Pagination
+from backend.util.models import MAX_GRAPH_VERSION, Pagination
 from backend.util.text_limits import (
     MAX_CRON_LENGTH,
     MAX_DESCRIPTION_LENGTH,
@@ -64,6 +64,8 @@ class MyUnpublishedAgent(pydantic.BaseModel):
     description: str
     last_edited: datetime.datetime
     recommended_schedule_cron: str | None = None
+    organization_id: str | None = None
+    team_id: str | None = None
 
 
 class MyUnpublishedAgentsResponse(pydantic.BaseModel):
@@ -260,6 +262,10 @@ class StoreSubmission(pydantic.BaseModel):
     review_count: int = 0
     review_avg_rating: float = 0.0
 
+    # Exact source tenancy used by creator row actions.
+    organization_id: str | None = None
+    team_id: str | None = None
+
     @classmethod
     def from_db(cls, _sub: "prisma.models.StoreSubmission") -> Self:
         """Construct from the StoreSubmission Prisma view."""
@@ -288,6 +294,8 @@ class StoreSubmission(pydantic.BaseModel):
             run_count=_sub.run_count,
             review_count=_sub.review_count,
             review_avg_rating=_sub.review_avg_rating,
+            organization_id=_sub.organization_id,
+            team_id=_sub.team_id,
         )
 
     @classmethod
@@ -320,6 +328,8 @@ class StoreSubmission(pydantic.BaseModel):
             reviewed_at=_lv.reviewedAt,
             reviewer_id=_lv.reviewerId,
             review_comments=_lv.reviewComments,
+            organization_id=_lv.organizationId,
+            team_id=_lv.teamId,
         )
 
 
@@ -378,7 +388,10 @@ class StoreSubmissionRequest(pydantic.BaseModel):
         description="Graph ID cannot be empty",
     )
     graph_version: int = pydantic.Field(
-        ..., gt=0, description="Graph version must be greater than 0"
+        ...,
+        gt=0,
+        le=MAX_GRAPH_VERSION,
+        description="Graph version must be greater than 0",
     )
     slug: str = pydantic.Field(..., max_length=MAX_NAME_LENGTH)
     name: str = pydantic.Field(..., max_length=MAX_NAME_LENGTH)

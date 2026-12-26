@@ -12,7 +12,7 @@ from pydantic import BaseModel
 Route = Literal["anthropic", "openrouter", "ollama", "codex", "graph"]
 CacheTtl = Literal["5m", "1h"]
 
-SONNET = "claude-sonnet-5-5"
+SONNET = "claude-sonnet-5-6"
 KIMI = "moonshotai/kimi-k2.6"
 
 
@@ -51,7 +51,7 @@ ANTHROPIC_PRICES: dict[str, Price] = {
     ),
 }
 
-# The bundled CLI's own copy (CLI 2.1.337), which the platform charges where
+# The bundled CLI's own copy (CLI 2.1.354), which the platform charges where
 # no provider reports a cost. A bundled CLI that prices these calls
 # differently fails every row charged from this copy.
 CLI_ESTIMATE_PRICES: dict[str, Price] = {

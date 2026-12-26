@@ -246,7 +246,7 @@ class TestSdkModelVendorCompatibility:
             # aux check.
             aux_api_key="or-aux-key",
         )
-        assert cfg.thinking_standard_model == "anthropic/claude-sonnet-5-5"
+        assert cfg.thinking_standard_model == "anthropic/claude-sonnet-5-6"
 
     def test_openrouter_with_kimi_override_succeeds(self):
         """Kimi slug round-trips cleanly when OpenRouter is on — exercised
@@ -593,7 +593,7 @@ class TestLocalAuxModels:
     def test_cloud_transport_does_not_inherit(self):
         """Cloud transports leave the per-field cloud defaults alone — an
         operator might genuinely want gpt-4o-mini for titles even though
-        their primary model is anthropic/claude-sonnet-5-5."""
+        their primary model is anthropic/claude-sonnet-5-6."""
         cfg = ChatConfig(
             use_openrouter=True,
             api_key="or-key",
@@ -601,7 +601,7 @@ class TestLocalAuxModels:
         )
         assert cfg.title_model == "anthropic/claude-haiku-5.5"
         assert cfg.simulation_model == "google/gemini-2.5-flash-lite"
-        assert cfg.fast_advanced_model == "anthropic/claude-opus-5-5"
+        assert cfg.fast_advanced_model == "anthropic/claude-opus-5-6"
 
 
 class TestLocalRequirementsValidator:
@@ -1189,17 +1189,28 @@ class TestHostMatches:
         assert _host_matches("https://API.ANTHROPIC.COM/", "anthropic.com")
 
 
-class TestLangfusePromptCacheTTL:
+class TestSystemPromptCacheTTL:
     def test_default_is_five_minutes(self):
         # Read the field default, not an instance: backend/.env can set
-        # CHAT_LANGFUSE_PROMPT_CACHE_TTL and mask it.
-        assert ChatConfig.model_fields["langfuse_prompt_cache_ttl"].default == 300
+        # CHAT_SYSTEM_PROMPT_CACHE_TTL and mask it.
+        assert ChatConfig.model_fields["system_prompt_cache_ttl"].default == 300
 
     def test_a_negative_ttl_is_rejected(self):
-        # A negative TTL would skip our revalidation and expire the SDK entry
-        # at once, which is the unbounded staleness this field exists to avoid.
-        with pytest.raises(ValidationError, match="langfuse_prompt_cache_ttl"):
-            ChatConfig(langfuse_prompt_cache_ttl=-1)
+        # A negative TTL would make every turn serve the cached copy forever,
+        # which is the unbounded staleness this field exists to avoid.
+        with pytest.raises(ValidationError, match="system_prompt_cache_ttl"):
+            ChatConfig(system_prompt_cache_ttl=-1)
+
+    @pytest.mark.parametrize(
+        "env_var", ["CHAT_SYSTEM_PROMPT_CACHE_TTL", "CHAT_LANGFUSE_PROMPT_CACHE_TTL"]
+    )
+    def test_is_read_from_the_new_and_the_legacy_env_var(
+        self, monkeypatch: pytest.MonkeyPatch, env_var: str
+    ) -> None:
+        monkeypatch.delenv("CHAT_SYSTEM_PROMPT_CACHE_TTL", raising=False)
+        monkeypatch.delenv("CHAT_LANGFUSE_PROMPT_CACHE_TTL", raising=False)
+        monkeypatch.setenv(env_var, "60")
+        assert ChatConfig(_env_file=None).system_prompt_cache_ttl == 60
 
 
 class TestPosthogBuiltinToolSpans:

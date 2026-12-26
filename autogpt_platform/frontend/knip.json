@@ -17,7 +17,20 @@
     "scripts/ds/text-variants.ts",
     "scripts/ds/button-variants.ts",
     "scripts/ds/component-catalog.ts",
-    "scripts/screenshot-pages.ts"
+    "scripts/screenshot-pages.ts",
+    "scripts/refresh-disposable-email-domains.mjs",
+    "scripts/vendor-notion-avatar.mjs",
+    "next.config.d.mts",
+    "playwright.journeys.config.ts",
+    "vite.tooltip.config.ts",
+    "src/playwright/tooltip/main.tsx",
+    "src/playwright/expert-header/main.tsx",
+    "src/playwright/library-phone/main.tsx",
+    "src/playwright/phone-onboarding/main.tsx",
+    ".storybook/mocks/*.ts",
+    "src/app/tailwind-grammar.css",
+    "public/gtag.js",
+    "public/push-sw.js"
   ],
   "ignoreDependencies": [
     "@opentelemetry/instrumentation",

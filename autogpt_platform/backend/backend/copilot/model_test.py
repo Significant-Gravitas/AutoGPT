@@ -1,6 +1,8 @@
 import asyncio
 from contextlib import asynccontextmanager
-from typing import cast
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -14,23 +16,30 @@ from openai.types.chat.chat_completion_message_tool_call_param import (
     ChatCompletionMessageToolCallParam,
     Function,
 )
+from prisma.enums import OwnerType
+from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import Expert
 from pytest_mock import MockerFixture
 
+from backend.copilot import db as chat_db
 from backend.copilot import model as chat_model
 from backend.copilot.constants import COPILOT_ERROR_PREFIX, COPILOT_SYSTEM_PREFIX
 from backend.copilot.continuation import KEEP_GOING_NOTE
+from backend.copilot.shared_copy import share_as_copy
 from backend.data.redis_client import get_redis_async
-from backend.util.exceptions import NotFoundError, RedisError
+from backend.util.exceptions import DatabaseError, NotFoundError, RedisError
 
 from .db import add_chat_messages_batch
 from .model import (
     INTERVIEW_STAGE_CLOSED,
     ONBOARDING_INTERVIEW_KIND,
+    ChatDeletedError,
     ChatMessage,
     ChatSession,
+    ChatSessionInfo,
     ChatSessionMetadata,
     LocalExecutionTargetMetadata,
+    LocalFolderGrant,
     PublicChatSessionMetadata,
     Usage,
     _get_session_from_db,
@@ -69,6 +78,16 @@ messages = [
         tool_call_id="t123",
     ),
 ]
+
+
+@asynccontextmanager
+async def _acquired_session_lock(*_args, **_kwargs):
+    yield True
+
+
+@asynccontextmanager
+async def _allowed_live_access(*_args, **_kwargs):
+    yield True
 
 
 def test_legacy_session_metadata_defaults_to_cloud_execution() -> None:
@@ -120,6 +139,8 @@ def test_public_local_session_metadata_redacts_restore_credentials() -> None:
         "machine_id": "machine-1",
         "allowed_root": "/workspace",
         "revision": 2,
+        # A chat with one folder lists one.
+        "folders": [{"folder_id": "f0", "allowed_root": "/workspace"}],
     }
     assert public["llm_auth_provider"] == "codex"
     assert public["llm_credential_id"] == "credential-1"
@@ -130,6 +151,39 @@ def test_public_local_session_metadata_redacts_restore_credentials() -> None:
     assert "root_grant" not in serialized
     assert "root_fingerprint" not in serialized
     assert "directory_ref" not in serialized
+
+
+def test_public_metadata_lists_every_folder_and_never_a_grant() -> None:
+    metadata = ChatSessionMetadata(
+        execution_target=LocalExecutionTargetMetadata(
+            machine_id="machine-1",
+            directory_ref="directory-1",
+            allowed_root="/workspace",
+            root_fingerprint="a" * 64,
+            root_grant="grant-1",
+        ),
+        local_folders=[
+            LocalFolderGrant(
+                folder_id="f1",
+                directory_ref="directory-2",
+                allowed_root="/other",
+                root_fingerprint="b" * 64,
+                root_grant="grant-2",
+            )
+        ],
+    )
+
+    public = PublicChatSessionMetadata.from_internal(metadata).model_dump()
+
+    assert public["execution_target"]["folders"] == [
+        {"folder_id": "f0", "allowed_root": "/workspace"},
+        {"folder_id": "f1", "allowed_root": "/other"},
+    ]
+    assert "grant" not in str(public)
+
+
+def test_a_session_saved_before_folders_existed_has_none() -> None:
+    assert ChatSessionMetadata().local_folders == []
 
 
 def test_public_session_metadata_carries_the_interview_stage() -> None:
@@ -233,7 +287,7 @@ async def test_update_session_llm_route_fails_before_writing_without_lock(
 @pytest.mark.asyncio(loop_scope="session")
 async def test_chatsession_serialization_deserialization():
     s = ChatSession.new(user_id="abc123", dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
     s.usage = [Usage(prompt_tokens=100, completion_tokens=200, total_tokens=300)]
     serialized = s.model_dump_json()
     s2 = ChatSession.model_validate_json(serialized)
@@ -244,7 +298,7 @@ async def test_chatsession_serialization_deserialization():
 async def test_chatsession_redis_storage(setup_test_user, test_user_id):
 
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
 
     s = await upsert_chat_session(s)
 
@@ -264,7 +318,7 @@ async def test_upsert_preserves_pinned_set_concurrently(setup_test_user, test_us
     from .model import update_session_pinned
 
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
     s = await upsert_chat_session(s)
 
     # Pin out-of-band (writes both DB and cache), as the PATCH route does.
@@ -288,7 +342,7 @@ async def test_upsert_keeps_an_approval_mode_changed_mid_turn(
     from .model import update_session_autopilot_mode
 
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
     s = await upsert_chat_session(s)
     s.metadata.autopilot_mode = "unsupervised"
 
@@ -305,6 +359,34 @@ async def test_upsert_keeps_an_approval_mode_changed_mid_turn(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_folder_removed_mid_turn_stays_removed_when_the_turn_ends(
+    setup_test_user, test_user_id
+):
+    s = ChatSession.new(
+        test_user_id,
+        dry_run=False,
+        execution_target=_local_pc_chat().metadata.execution_target,
+    )
+    s.messages = [message.model_copy() for message in messages]
+    s = await upsert_chat_session(s)
+    change = chat_model.update_session_local_folders
+    assert await change(s.session_id, test_user_id, lambda _: [_folder("f1")])
+    turn = await get_chat_session(s.session_id, test_user_id)
+    assert turn is not None
+    assert [f.folder_id for f in turn.metadata.local_folders] == ["f1"]
+
+    assert await change(s.session_id, test_user_id, lambda _: []) == []
+    await upsert_chat_session(turn)
+
+    cached = await get_chat_session(s.session_id, test_user_id)
+    await invalidate_session_cache(s.session_id)
+    stored = await get_chat_session(s.session_id, test_user_id)
+    for chat in (cached, stored):
+        assert chat is not None
+        assert chat.metadata.local_folders == []
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_mode_whose_cache_write_failed_is_not_undone_by_a_stale_turn(
     setup_test_user, test_user_id
 ):
@@ -313,7 +395,7 @@ async def test_a_mode_whose_cache_write_failed_is_not_undone_by_a_stale_turn(
     from .model import update_session_autopilot_mode
 
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
     s = await upsert_chat_session(s)
     s.metadata.autopilot_mode = "unsupervised"
 
@@ -342,7 +424,7 @@ async def test_an_unreadable_stored_mode_leaves_the_cache_empty(
     from .model import _get_session_from_cache
 
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
     s = await upsert_chat_session(s)
     await invalidate_session_cache(s.session_id)
 
@@ -362,7 +444,7 @@ async def test_chatsession_redis_storage_user_id_mismatch(
 ):
 
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages
+    s.messages = [message.model_copy() for message in messages]
     s = await upsert_chat_session(s)
 
     s2 = await get_chat_session(s.session_id, "different_user_id")
@@ -377,7 +459,8 @@ async def test_chatsession_db_storage(setup_test_user, test_user_id):
 
     # Create session with messages including assistant message
     s = ChatSession.new(user_id=test_user_id, dry_run=False)
-    s.messages = messages  # Contains user, assistant, and tool messages
+    # Contains user, assistant, and tool messages
+    s.messages = [message.model_copy() for message in messages]
     assert s.session_id is not None, "Session id is not set"
     # Upsert to save to both cache and DB
     s = await upsert_chat_session(s)
@@ -436,6 +519,100 @@ async def test_a_chats_messages_sent_one_at_a_time_are_all_saved(
     assert [(m.role, m.content, m.sequence) for m in saved.messages] == [
         (role, content, sequence) for sequence, (role, content) in enumerate(sent)
     ]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_chat_deleted_while_its_reply_stops_stays_deleted(
+    setup_test_user, test_user_id
+):
+    """The delete can go ahead once a slow Stop is reported as done, before the
+    reply's final save."""
+    session = await create_chat_session(test_user_id, dry_run=False)
+    chat_id = session.session_id
+    await append_and_save_message(chat_id, ChatMessage(role="user", content="first"))
+    reply = await get_chat_session(chat_id)
+    assert reply is not None
+    assert await delete_chat_session(chat_id, test_user_id)
+
+    reply.messages.append(ChatMessage(role="assistant", content="partial"))
+    await upsert_chat_session(reply)
+    # A turn that asks for a new scope has no chat to run in.
+    with pytest.raises(ChatDeletedError):
+        await upsert_chat_session(reply, persist_tenancy=True)
+
+    assert await get_chat_session(chat_id) is None
+    assert await _get_session_from_db(chat_id) is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("failing", ["create_chat_session", "add_chat_messages_batch"])
+async def test_a_new_chat_whose_first_save_failed_is_saved_by_the_next(
+    failing, setup_test_user, test_user_id, mocker: MockerFixture
+):
+    """Before its row was made, or between that and its messages."""
+    chat = ChatSession.new(test_user_id, dry_run=False)
+    chat.messages = [ChatMessage(role="user", content="first")]
+    broken = mocker.patch.object(chat_db, failing, side_effect=RuntimeError("down"))
+    with pytest.raises(DatabaseError):
+        await upsert_chat_session(chat)
+    mocker.stop(broken)
+
+    await upsert_chat_session(chat)
+
+    assert await _saved_contents(chat.session_id) == ["first"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_copied_chat_takes_replies_after_its_source_is_deleted(
+    setup_test_user, test_user_id
+):
+    source = await create_chat_session(test_user_id, dry_run=False)
+    await append_and_save_message(
+        source.session_id, ChatMessage(role="user", content="first")
+    )
+    stored = await chat_db.get_chat_session_metadata(source.session_id)
+    assert stored is not None
+    copy_id = await share_as_copy(stored, test_user_id, [], "all", None)
+    assert await delete_chat_session(source.session_id, test_user_id)
+
+    copy = await get_chat_session(copy_id)
+    assert copy is not None
+    copy.messages.append(ChatMessage(role="assistant", content="reply"))
+    await upsert_chat_session(copy)
+
+    assert await _saved_contents(copy_id) == ["first", "reply"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_reply_is_not_dropped_when_its_chat_is_only_hard_to_see(
+    setup_test_user, test_user_id, mocker: MockerFixture
+):
+    """A save finds none of the chat's messages. A failed lookup of the chat is
+    an error, not a deleted chat."""
+    session = await create_chat_session(test_user_id, dry_run=False)
+    chat_id = session.session_id
+    await append_and_save_message(chat_id, ChatMessage(role="user", content="first"))
+    reply = await get_chat_session(chat_id)
+    assert reply is not None
+    reply.messages.append(ChatMessage(role="assistant", content="reply"))
+    await PrismaChatMessage.prisma().delete_many(where={"sessionId": chat_id})
+
+    broken = mocker.patch.object(
+        chat_db, "get_chat_session_metadata", side_effect=RuntimeError("down")
+    )
+    with pytest.raises(DatabaseError):
+        await upsert_chat_session(reply)
+    mocker.stop(broken)
+
+    await upsert_chat_session(reply)
+
+    assert await _saved_contents(chat_id) == ["first", "reply"]
+
+
+async def _saved_contents(session_id: str) -> list[str | None]:
+    saved = await _get_session_from_db(session_id)
+    assert saved is not None
+    return [message.content for message in saved.messages]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -1197,18 +1374,18 @@ async def test_append_and_save_message_appends_new_message(
 
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("saved", [1, 2])
-@pytest.mark.parametrize("local", [True, False])
 async def test_a_follow_up_message_is_saved_without_rereading_the_session(
-    mocker: MockerFixture, saved: int, local: bool
+    mocker: MockerFixture, saved: int
 ) -> None:
-    """Existing chats keep local atomic saves and the older RPC contract."""
+    """An existing chat's new message is saved in one write, the session's
+    fields with it."""
     session = _make_session_with_messages(
         *(
             ChatMessage(role=role, content=f"message {n}", sequence=n)
             for n, role in zip(range(saved), ["user", "assistant"])
         )
     )
-    db = _stub_save_path(mocker, session, next_sequence=saved, local=local)
+    db = _stub_save_path(mocker, session, next_sequence=saved)
 
     result = await append_and_save_message(
         session.session_id, ChatMessage(role="user", content="second message")
@@ -1217,15 +1394,11 @@ async def test_a_follow_up_message_is_saved_without_rereading_the_session(
     assert result is not None
     db.get_chat_session_metadata.assert_not_awaited()
     db.create_chat_session.assert_not_awaited()
+    db.update_chat_session.assert_not_awaited()
     [insert] = db.add_chat_messages_batch.await_args_list
-    if local:
-        db.update_chat_session.assert_not_awaited()
-        fields = insert.kwargs["session_fields"]
-        assert fields.credentials == session.credentials
-        assert fields.successful_agent_runs == session.successful_agent_runs
-    else:
-        db.update_chat_session.assert_awaited_once()
-        assert insert.kwargs["session_fields"] is None
+    fields = insert.kwargs["session_fields"]
+    assert fields.credentials == session.credentials
+    assert fields.successful_agent_runs == session.successful_agent_runs
     assert insert.kwargs["start_sequence"] == saved
     assert [m["content"] for m in insert.kwargs["messages"]] == ["second message"]
 
@@ -1323,7 +1496,6 @@ def _stub_save_path(
     *,
     next_sequence: int,
     row_exists: bool = True,
-    local: bool = True,
 ):
     """The session lock, cache and database behind ``append_and_save_message``;
     its ``_save_session_to_db`` runs for real against the returned database."""
@@ -1355,7 +1527,6 @@ def _stub_save_path(
         add_chat_messages_batch=mocker.AsyncMock(return_value=next_sequence),
     )
     mocker.patch("backend.copilot.model.chat_db", return_value=db)
-    mocker.patch("backend.copilot.model.chat_db_is_local", return_value=local)
     return db
 
 
@@ -1662,7 +1833,11 @@ async def test_save_session_to_db_creates_new_row_with_expert_scope(
     )
     mock_db = mocker.MagicMock()
     mock_db.get_chat_session_metadata = mocker.AsyncMock(return_value=None)
-    mock_db.create_chat_session = mocker.AsyncMock()
+    mock_db.create_chat_session = mocker.AsyncMock(
+        return_value=mocker.MagicMock(
+            organization_id="personal-org", team_id="personal-team"
+        )
+    )
     mock_db.update_chat_session = mocker.AsyncMock()
     mock_db.add_chat_messages_batch = mocker.AsyncMock(return_value=0)
     mocker.patch("backend.copilot.model.chat_db", return_value=mock_db)
@@ -1670,6 +1845,11 @@ async def test_save_session_to_db_creates_new_row_with_expert_scope(
     await _save_session_to_db(session, existing_message_count=0)
 
     assert mock_db.create_chat_session.await_args.kwargs["expert_id"] == "expert-1"
+    # The new row's tenancy is the session's from here on.
+    assert (session.organization_id, session.team_id) == (
+        "personal-org",
+        "personal-team",
+    )
     update = mock_db.update_chat_session.await_args.kwargs
     assert "organization_id" not in update
     assert "team_id" not in update
@@ -1707,6 +1887,25 @@ async def test_save_session_to_db_persists_rehomed_tenancy_and_credentials(
     assert update["update_tenancy"] is True
 
 
+def _stored_as_asked(**create: object) -> ChatSessionInfo:
+    """What the database's create answers: the chat, stored as it was asked
+    for (`backend.copilot.db.create_chat_session`)."""
+    now = datetime.now(UTC)
+    return ChatSessionInfo.model_validate(
+        {
+            "session_id": create["session_id"],
+            "user_id": create["user_id"],
+            "usage": [],
+            "started_at": now,
+            "updated_at": now,
+            "metadata": create.get("metadata") or ChatSessionMetadata(),
+            "organization_id": create.get("organization_id"),
+            "team_id": create.get("team_id"),
+            "expert_id": create.get("expert_id"),
+        }
+    )
+
+
 @pytest.mark.asyncio(loop_scope="session")
 async def test_create_expert_session_forces_personal_tenancy(
     mocker: MockerFixture,
@@ -1717,9 +1916,7 @@ async def test_create_expert_session_forces_personal_tenancy(
     )
     mock_experts_db.get_autopilot_mode = mocker.AsyncMock(return_value=None)
     mock_chat_db = mocker.MagicMock()
-    mock_chat_db.create_chat_session = mocker.AsyncMock(
-        return_value=mocker.MagicMock(expert_id="expert-1")
-    )
+    mock_chat_db.create_chat_session = mocker.AsyncMock(side_effect=_stored_as_asked)
     mocker.patch("backend.copilot.model.experts_db", return_value=mock_experts_db)
     mocker.patch("backend.copilot.model.chat_db", return_value=mock_chat_db)
     mocker.patch(
@@ -1784,7 +1981,7 @@ async def test_create_autopilot_session_keeps_caller_tenancy(
     mock_experts_db = mocker.MagicMock()
     mock_experts_db.resolve_private_expert_tenancy = mocker.AsyncMock()
     mock_chat_db = mocker.MagicMock()
-    mock_chat_db.create_chat_session = mocker.AsyncMock()
+    mock_chat_db.create_chat_session = mocker.AsyncMock(side_effect=_stored_as_asked)
     mocker.patch("backend.copilot.model.experts_db", return_value=mock_experts_db)
     mocker.patch("backend.copilot.model.chat_db", return_value=mock_chat_db)
     mocker.patch(
@@ -1806,6 +2003,38 @@ async def test_create_autopilot_session_keeps_caller_tenancy(
     )
     assert mock_chat_db.create_chat_session.await_args.kwargs["team_id"] == (
         "caller-team"
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_session_made_without_an_org_takes_its_rows_org_and_team(
+    mocker: MockerFixture,
+) -> None:
+    """The row is written with the personal org when the caller names none,
+    and the session takes it from the row. Kept as None, a background
+    subtask's scope check refused the chat it was launched from."""
+
+    def stored_in_the_personal_org(**create: object) -> ChatSessionInfo:
+        # The row as the writer stores it, in the personal org.
+        return _stored_as_asked(
+            **{**create, "organization_id": "personal-org", "team_id": "personal-team"}
+        )
+
+    mock_chat_db = mocker.MagicMock()
+    mock_chat_db.create_chat_session = mocker.AsyncMock(
+        side_effect=stored_in_the_personal_org
+    )
+    mocker.patch("backend.copilot.model.chat_db", return_value=mock_chat_db)
+    mocker.patch(
+        "backend.copilot.model.cache_chat_session", new_callable=mocker.AsyncMock
+    )
+
+    session = await create_chat_session("owner-1", dry_run=False)
+
+    assert mock_chat_db.create_chat_session.await_args.kwargs["organization_id"] is None
+    assert (session.organization_id, session.team_id) == (
+        "personal-org",
+        "personal-team",
     )
 
 
@@ -2070,6 +2299,44 @@ async def test_get_or_create_expert_kickoff_session_recovers_create_race(
 
 
 @pytest.mark.asyncio
+async def test_a_kickoff_that_raced_one_with_other_settings_adopts_it(
+    mocker: MockerFixture,
+) -> None:
+    """Two browsers start one expert's kickoff at once, with different
+    settings: the one that lands second is refused on the id, and adopts the
+    kickoff the first made, keeping that one's settings."""
+    from .model import (
+        SessionIdConflictError,
+        expert_kickoff_session_id,
+        get_or_create_expert_kickoff_session,
+    )
+
+    existing = ChatSession.new("user-a", dry_run=True, expert_id="expert-a")
+    existing.session_id = expert_kickoff_session_id("user-a", "expert-a")
+    mocker.patch(
+        "backend.copilot.model.get_chat_session",
+        new_callable=mocker.AsyncMock,
+        side_effect=[None, existing],
+    )
+    mocker.patch(
+        "backend.copilot.model.get_user_sessions",
+        new_callable=mocker.AsyncMock,
+        return_value=([], 0),
+    )
+    mocker.patch(
+        "backend.copilot.model.create_chat_session",
+        new_callable=mocker.AsyncMock,
+        side_effect=SessionIdConflictError(existing.session_id),
+    )
+
+    result = await get_or_create_expert_kickoff_session(
+        "user-a", "expert-a", dry_run=False
+    )
+
+    assert result is existing
+
+
+@pytest.mark.asyncio
 async def test_get_or_create_expert_kickoff_session_reraises_real_db_failure(
     mocker: MockerFixture,
 ) -> None:
@@ -2175,6 +2442,8 @@ async def test_get_or_create_builder_session_returns_existing_when_owned(
     existing_session.session_id = "sess-existing"
     library_agent = mocker.MagicMock(
         id="lib-1",
+        organization_id=None,
+        team_id=None,
         settings=mocker.MagicMock(builder_chat_session_id="sess-existing"),
     )
     library_db_mock = mocker.MagicMock(
@@ -2208,6 +2477,8 @@ async def test_get_or_create_builder_session_writes_pointer_on_create(
     so the next call resumes the same chat."""
     library_agent = mocker.MagicMock(
         id="lib-1",
+        organization_id=None,
+        team_id=None,
         settings=mocker.MagicMock(builder_chat_session_id=None),
     )
     library_db_mock = mocker.MagicMock(
@@ -2215,6 +2486,7 @@ async def test_get_or_create_builder_session_writes_pointer_on_create(
         update_library_agent=mocker.AsyncMock(),
     )
     mocker.patch("backend.copilot.model.library_db", return_value=library_db_mock)
+    mocker.patch("backend.copilot.model._get_session_lock", _acquired_session_lock)
     mocker.patch(
         "backend.copilot.model.get_chat_session",
         new_callable=mocker.AsyncMock,
@@ -2246,6 +2518,8 @@ async def test_get_or_create_builder_session_creates_on_the_picked_mode(
     """A builder session opened with an explicit mode is created on it."""
     library_agent = mocker.MagicMock(
         id="lib-1",
+        organization_id=None,
+        team_id=None,
         settings=mocker.MagicMock(builder_chat_session_id=None),
     )
     library_db_mock = mocker.MagicMock(
@@ -2279,6 +2553,8 @@ async def test_get_or_create_builder_session_recreates_when_pointer_stale(
     fall through to creating a fresh session and updating the pointer."""
     library_agent = mocker.MagicMock(
         id="lib-1",
+        organization_id=None,
+        team_id=None,
         settings=mocker.MagicMock(builder_chat_session_id="sess-gone"),
     )
     library_db_mock = mocker.MagicMock(
@@ -2286,6 +2562,7 @@ async def test_get_or_create_builder_session_recreates_when_pointer_stale(
         update_library_agent=mocker.AsyncMock(),
     )
     mocker.patch("backend.copilot.model.library_db", return_value=library_db_mock)
+    mocker.patch("backend.copilot.model._get_session_lock", _acquired_session_lock)
     mocker.patch(
         "backend.copilot.model.get_chat_session",
         new_callable=mocker.AsyncMock,
@@ -2304,6 +2581,183 @@ async def test_get_or_create_builder_session_recreates_when_pointer_stale(
     assert result is new_session
     create_mock.assert_awaited_once()
     library_db_mock.update_library_agent.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_builder_session_rejects_library_agent_from_another_team(
+    mocker: MockerFixture,
+) -> None:
+    library_agent = mocker.MagicMock(
+        id="lib-other",
+        organization_id="org-1",
+        team_id="team-2",
+        settings=mocker.MagicMock(builder_chat_session_id=None),
+    )
+    library_db_mock = mocker.MagicMock(
+        get_library_agent_by_graph_id=mocker.AsyncMock(return_value=library_agent),
+        update_library_agent=mocker.AsyncMock(),
+    )
+    mocker.patch("backend.copilot.model.library_db", return_value=library_db_mock)
+    mocker.patch(
+        "backend.copilot.model.has_live_resource_access",
+        new=mocker.AsyncMock(return_value=True),
+    )
+    create = mocker.patch(
+        "backend.copilot.model.create_chat_session", new_callable=mocker.AsyncMock
+    )
+
+    with pytest.raises(NotFoundError):
+        await get_or_create_builder_session(
+            "u1", "graph-1", organization_id="org-1", team_id="team-1"
+        )
+
+    create.assert_not_awaited()
+    library_db_mock.update_library_agent.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_builder_session_replaces_cross_team_pointer(
+    mocker: MockerFixture,
+) -> None:
+    library_agent = mocker.MagicMock(
+        id="lib-1",
+        organization_id="org-1",
+        team_id="team-1",
+        settings=mocker.MagicMock(builder_chat_session_id="sess-other"),
+    )
+    library_db_mock = mocker.MagicMock(
+        get_library_agent_by_graph_id=mocker.AsyncMock(return_value=library_agent),
+        update_library_agent=mocker.AsyncMock(),
+    )
+    other = ChatSession.new(
+        "u1",
+        dry_run=False,
+        builder_graph_id="graph-1",
+        organization_id="org-1",
+        team_id="team-2",
+    )
+    other.session_id = "sess-other"
+    fresh = ChatSession.new(
+        "u1",
+        dry_run=False,
+        builder_graph_id="graph-1",
+        organization_id="org-1",
+        team_id="team-1",
+    )
+    fresh.session_id = "sess-fresh"
+    mocker.patch("backend.copilot.model.library_db", return_value=library_db_mock)
+    mocker.patch("backend.copilot.model._get_session_lock", _acquired_session_lock)
+    mocker.patch(
+        "backend.copilot.model.live_resource_access_barrier", _allowed_live_access
+    )
+    mocker.patch(
+        "backend.copilot.model.has_live_resource_access",
+        new=mocker.AsyncMock(return_value=True),
+    )
+    mocker.patch(
+        "backend.copilot.model.get_chat_session",
+        new=mocker.AsyncMock(return_value=other),
+    )
+    create = mocker.patch(
+        "backend.copilot.model.create_chat_session",
+        new=mocker.AsyncMock(return_value=fresh),
+    )
+
+    result = await get_or_create_builder_session(
+        "u1", "graph-1", organization_id="org-1", team_id="team-1"
+    )
+
+    assert result is fresh
+    create.assert_awaited_once()
+    settings = library_db_mock.update_library_agent.await_args.kwargs["settings"]
+    assert settings.builder_chat_session_id == "sess-fresh"
+
+
+@pytest.mark.asyncio
+async def test_builder_session_on_a_teams_entry_is_each_members_own(
+    mocker: MockerFixture,
+) -> None:
+    """A team's library entry is shared by its members, so it points at no
+    one's builder chat: each member's newest one for the workflow is found
+    among their own chats, and a new one is never written onto the entry."""
+    library_agent = mocker.MagicMock(
+        id="lib-team",
+        organization_id="org-1",
+        team_id="team-1",
+        owner_type=OwnerType.TEAM,
+        settings=mocker.MagicMock(builder_chat_session_id="sess-teammate"),
+    )
+    library_db_mock = mocker.MagicMock(
+        get_library_agent_by_graph_id=mocker.AsyncMock(return_value=library_agent),
+        update_library_agent=mocker.AsyncMock(),
+    )
+    chat_db_mock = mocker.MagicMock(
+        get_builder_session_id=mocker.AsyncMock(return_value=None)
+    )
+    mine = ChatSession.new(
+        "u1",
+        dry_run=False,
+        builder_graph_id="graph-1",
+        organization_id="org-1",
+        team_id="team-1",
+    )
+    mine.session_id = "sess-mine"
+    mocker.patch("backend.copilot.model.library_db", return_value=library_db_mock)
+    mocker.patch("backend.copilot.model.chat_db", return_value=chat_db_mock)
+    mocker.patch("backend.copilot.model._get_session_lock", _acquired_session_lock)
+    mocker.patch(
+        "backend.copilot.model.live_resource_access_barrier", _allowed_live_access
+    )
+    mocker.patch(
+        "backend.copilot.model.has_live_resource_access",
+        new=mocker.AsyncMock(return_value=True),
+    )
+    get_session = mocker.patch(
+        "backend.copilot.model.get_chat_session",
+        new=mocker.AsyncMock(return_value=mine),
+    )
+    create = mocker.patch(
+        "backend.copilot.model.create_chat_session",
+        new=mocker.AsyncMock(return_value=mine),
+    )
+
+    created = await get_or_create_builder_session(
+        "u1", "graph-1", organization_id="org-1", team_id="team-1"
+    )
+    chat_db_mock.get_builder_session_id.return_value = "sess-mine"
+    resumed = await get_or_create_builder_session(
+        "u1", "graph-1", organization_id="org-1", team_id="team-1"
+    )
+
+    assert created is mine and resumed is mine
+    create.assert_awaited_once()
+    get_session.assert_awaited_once_with("sess-mine", "u1")
+    chat_db_mock.get_builder_session_id.assert_awaited_with(
+        "u1", "graph-1", "org-1", "team-1"
+    )
+    library_db_mock.update_library_agent.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_builder_session_rejects_revoked_scope_before_lookup(
+    mocker: MockerFixture,
+) -> None:
+    library_db_mock = mocker.MagicMock(
+        get_library_agent_by_graph_id=mocker.AsyncMock(),
+        update_library_agent=mocker.AsyncMock(),
+    )
+    mocker.patch("backend.copilot.model.library_db", return_value=library_db_mock)
+    mocker.patch(
+        "backend.copilot.model.has_live_resource_access",
+        new=mocker.AsyncMock(return_value=False),
+    )
+
+    with pytest.raises(NotFoundError):
+        await get_or_create_builder_session(
+            "u1", "graph-1", organization_id="org-1", team_id="team-1"
+        )
+
+    library_db_mock.get_library_agent_by_graph_id.assert_not_awaited()
 
 
 def test_chat_message_from_db_round_trips_created_at() -> None:
@@ -2399,6 +2853,7 @@ def test_chat_session_org_team_roundtrip_from_db():
         sharedAt=None,
         autoShareExecutions=False,
         isPinned=False,
+        isMultiplayer=False,
         visibility=ResourceVisibility.PRIVATE,
         organizationId="org-1",
         teamId="team-1",
@@ -2559,6 +3014,7 @@ async def test_save_session_to_db_backfills_stamps_on_flushed_rows(
         llm_auth_provider=None,
         llm_credential_id=None,
         trace_id=None,
+        add_metadata=None,
     )
     assert flushed.stamps_pending_save is False
 
@@ -3015,7 +3471,9 @@ async def test_delete_chat_session_returns_before_cleanup_finishes(
     release.set()
     await asyncio.wait_for(asyncio.gather(*spawn.spy_return_list), 1)
     delete_embedding.assert_awaited_once_with("sess-1", "user-1")
-    close_browser.assert_awaited_once_with("sess-1", user_id="user-1")
+    close_browser.assert_awaited_once_with(
+        "sess-1", user_id="user-1", deleted_session_scope=(None, None)
+    )
 
 
 @pytest.mark.asyncio
@@ -3043,9 +3501,7 @@ def _mock_session_creation(
     )
     mock_experts_db.get_autopilot_mode = mocker.AsyncMock(return_value=expert_default)
     mock_chat_db = mocker.MagicMock()
-    mock_chat_db.create_chat_session = mocker.AsyncMock(
-        side_effect=lambda **kwargs: mocker.MagicMock(expert_id=kwargs.get("expert_id"))
-    )
+    mock_chat_db.create_chat_session = mocker.AsyncMock(side_effect=_stored_as_asked)
     mocker.patch("backend.copilot.model.experts_db", return_value=mock_experts_db)
     mocker.patch("backend.copilot.model.chat_db", return_value=mock_chat_db)
     mocker.patch(
@@ -3176,3 +3632,180 @@ async def test_an_inherited_mode_is_stored_as_is_without_the_flag_or_a_lookup(
     assert session.metadata.autopilot_mode == "ask_first"
     flag.assert_not_awaited()
     mock_experts_db.get_autopilot_mode.assert_not_awaited()
+
+
+def _folder(folder_id: str) -> LocalFolderGrant:
+    return LocalFolderGrant(
+        folder_id=folder_id,
+        directory_ref=f"directory-{folder_id}",
+        allowed_root=f"/work/{folder_id}",
+        root_fingerprint="c" * 64,
+        root_grant=f"grant-{folder_id}",
+    )
+
+
+def _local_pc_chat() -> ChatSession:
+    return ChatSession.new(
+        "user-1",
+        dry_run=False,
+        execution_target=LocalExecutionTargetMetadata(
+            machine_id="machine-1",
+            directory_ref="dir-1",
+            allowed_root="/work/one",
+            root_fingerprint="a" * 64,
+            root_grant="grant-1",
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_cache_fill_that_overlapped_a_folder_add_does_not_keep_the_old_list(
+    mocker: MockerFixture,
+) -> None:
+    """The fill read the database before the add committed and wrote the cache
+    after the add looked for an entry. The list is read again, and the stale
+    entry is dropped."""
+    session = _local_pc_chat()
+    added = _folder("f1")
+    mocker.patch.object(
+        chat_model, "chat_db"
+    ).return_value.get_chat_session_metadata = mocker.AsyncMock(
+        return_value=SimpleNamespace(
+            metadata=ChatSessionMetadata(local_folders=[added])
+        )
+    )
+    invalidate = mocker.patch.object(
+        chat_model, "invalidate_session_cache", new=mocker.AsyncMock()
+    )
+
+    settled = await chat_model._settle_folders_after_cache_fill(session)
+
+    assert settled.metadata.local_folders == [added]
+    invalidate.assert_awaited_once_with(session.session_id)
+
+
+@pytest.mark.asyncio
+async def test_a_chat_with_no_computer_is_not_read_twice(
+    mocker: MockerFixture,
+) -> None:
+    read = mocker.patch.object(chat_model, "chat_db")
+    session = chat_model.ChatSession.new("user-1", dry_run=False)
+
+    assert await chat_model._settle_folders_after_cache_fill(session) is session
+    read.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_cache_fill_with_the_current_folders_is_left_alone(
+    mocker: MockerFixture,
+) -> None:
+    session = _local_pc_chat()
+    mocker.patch.object(
+        chat_model, "chat_db"
+    ).return_value.get_chat_session_metadata = mocker.AsyncMock(
+        return_value=SimpleNamespace(metadata=ChatSessionMetadata())
+    )
+    invalidate = mocker.patch.object(
+        chat_model, "invalidate_session_cache", new=mocker.AsyncMock()
+    )
+
+    assert await chat_model._settle_folders_after_cache_fill(session) is session
+    invalidate.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_each_save_mints_its_own_ids_for_messages_without_one(
+    mocker: MockerFixture,
+) -> None:
+    """A message with no id of its own is sent under an id minted for that
+    save, never kept on it: saved again after a failed save, it goes under
+    another. A batch's resend is told by its ids alone
+    (`add_chat_messages_batch`), so a later save under the same ids would be
+    answered as the failed one's resend, and save nothing."""
+    session = ChatSession.new(user_id="user-1", dry_run=False)
+    message = ChatMessage(role="user", content="hi")
+    session.messages = [message]
+    db = mocker.MagicMock(
+        get_chat_session_metadata=mocker.AsyncMock(return_value=mocker.MagicMock()),
+        update_chat_session=mocker.AsyncMock(),
+        add_chat_messages_batch=mocker.AsyncMock(
+            side_effect=[RuntimeError("the save failed"), 0]
+        ),
+    )
+    mocker.patch("backend.copilot.model.chat_db", return_value=db)
+
+    with pytest.raises(RuntimeError, match="the save failed"):
+        await _save_session_to_db(session, 0)
+    await _save_session_to_db(session, 0)
+
+    sent = [
+        call.kwargs["messages"][0]["id"]
+        for call in db.add_chat_messages_batch.await_args_list
+    ]
+    assert len(sent) == 2 and None not in sent
+    assert sent[0] != sent[1]
+    assert message.id is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("refused", ["tool calls", "stamps"])
+async def test_a_refused_back_fill_leaves_its_message_pending(
+    mocker: MockerFixture, refused: str
+) -> None:
+    """A message saved mid-turn gets its tool calls and stamps back-filled
+    by a later save. One the database manager refuses, the workspace's
+    access gone, leaves the message's flag set, so a save once access is back
+    tries again; the other, answered, clears its own."""
+    from backend.data.scoped_writes import ScopedWriteRefused
+
+    session = ChatSession.new(user_id="user-1", dry_run=False)
+    message = ChatMessage(role="assistant", content="hi", sequence=0)
+    message.tool_calls = [{"id": "call-1", "type": "function"}]
+    message.tool_calls_pending_save = True
+    message.stamps_pending_save = True
+    session.messages = [message]
+
+    def answered(write: str) -> Any:
+        if write == refused:
+            return mocker.AsyncMock(
+                side_effect=ScopedWriteRefused("workspace_access_revoked")
+            )
+        return mocker.AsyncMock(return_value=True)
+
+    db = mocker.MagicMock(
+        get_chat_session_metadata=mocker.AsyncMock(return_value=mocker.MagicMock()),
+        update_chat_session=mocker.AsyncMock(),
+        update_chat_message_tool_calls=answered("tool calls"),
+        update_chat_message_stamps=answered("stamps"),
+    )
+    mocker.patch("backend.copilot.model.chat_db", return_value=db)
+
+    await _save_session_to_db(session, 1)
+
+    assert {
+        "tool calls": message.tool_calls_pending_save,
+        "stamps": message.stamps_pending_save,
+    } == {"tool calls": refused == "tool calls", "stamps": refused == "stamps"}
+
+
+@pytest.mark.asyncio
+async def test_folder_notice_cache_write_needs_the_session_lock(
+    mocker: MockerFixture,
+) -> None:
+    @asynccontextmanager
+    async def unavailable_lock(_session_id: str):
+        yield False
+
+    db = mocker.MagicMock()
+    db.update_chat_session_folder_notice_roots = mocker.AsyncMock()
+    mocker.patch("backend.copilot.model.chat_db", return_value=db)
+    mocker.patch("backend.copilot.model._get_session_lock", new=unavailable_lock)
+    evict = mocker.patch(
+        "backend.copilot.model.invalidate_session_cache", mocker.AsyncMock()
+    )
+
+    with pytest.raises(RedisError, match="folder-notice"):
+        await chat_model.record_folder_notice_roots("session-1", "user-1", ["/work"])
+
+    db.update_chat_session_folder_notice_roots.assert_not_awaited()
+    evict.assert_awaited_once_with("session-1")

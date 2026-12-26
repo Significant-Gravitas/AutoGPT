@@ -167,6 +167,8 @@ OPENAI_TEST_MODELS = [
     OpenAIModelName.GPT5_PRO,
     OpenAIModelName.GPT5_3_PRO,
     OpenAIModelName.GPT5_4_PRO,
+    OpenAIModelName.GPT6_2_SOL,
+    OpenAIModelName.GPT6_LUNA,
 ]
 
 
@@ -361,6 +363,7 @@ class TestOpenAIMultiOperationSequence:
             model_val.startswith("o1")
             or model_val.startswith("o3")
             or model_val.startswith("o4")
+            or model_val.startswith("gpt-6")
             or model_val.startswith("gpt-5")
             or model_val.startswith("gpt-4.1")
             or model_val.startswith("gpt-4o")
@@ -388,6 +391,7 @@ ANTHROPIC_TEST_MODELS = [
     AnthropicModelName.CLAUDE4_OPUS_v1,
     AnthropicModelName.CLAUDE4_5_OPUS_v1,
     AnthropicModelName.CLAUDE4_6_OPUS_v1,
+    AnthropicModelName.CLAUDE5_6_SONNET_v1,
 ]
 
 

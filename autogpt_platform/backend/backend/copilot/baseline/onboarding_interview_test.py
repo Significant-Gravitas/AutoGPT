@@ -2,12 +2,9 @@
 
 import asyncio
 import json
-from contextlib import asynccontextmanager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
-import httpx
-import openai
 import pytest
 from openai.types.chat import ChatCompletionChunk
 from pydantic import BaseModel, ConfigDict
@@ -19,9 +16,6 @@ from backend.copilot.baseline.reasoning import thinking_off_extra_body
 from backend.copilot.baseline.service_cancellation_test import baseline_io
 from backend.copilot.config import CopilotLLMModel
 from backend.copilot.constants import EMPTY_COMPLETION_NOTICE
-from backend.copilot.executor import utils as executor_utils
-from backend.copilot.expert_kickoff import is_hidden_chat_message
-from backend.copilot.markers import is_error_marker
 from backend.copilot.model import (
     INTERVIEW_STAGE_CLOSED,
     ONBOARDING_INTERVIEW_KIND,
@@ -32,10 +26,9 @@ from backend.copilot.model_router import ResolvedModel
 from backend.copilot.onboarding_interview import (
     INTERVIEW_STATE_TAG,
     ONBOARDING_INTERVIEW_KICKOFF_MESSAGE,
+    ONBOARDING_INTERVIEW_OPENING,
     get_onboarding_interview_supplement,
-    onboarding_interview_kickoff_message_id,
     onboarding_interview_kickoff_metadata,
-    user_has_spoken,
 )
 from backend.copilot.pending_messages import PendingMessage
 from backend.copilot.prompting import get_graphiti_supplement
@@ -49,6 +42,11 @@ from backend.copilot.tools import ask_question, end_interview
 from backend.data.llm_registry.llm_models import strip_anthropic_vendor_prefix
 
 __all__ = ["baseline_io"]
+
+# A turn still makes a database call the helpers below don't stub. The server
+# connects this process's client; without it the call goes to the database
+# manager over RPC, which nothing runs, and each turn waits out its 10 s.
+pytestmark = pytest.mark.usefixtures("server")
 
 _SUPPLEMENT = get_onboarding_interview_supplement(ONBOARDING_INTERVIEW_KIND)
 
@@ -131,99 +129,36 @@ async def _run_turn(
     return Sent(request=provider.await_args.kwargs)
 
 
-def _key_refused() -> openai.AuthenticationError:
-    """The provider refusing the platform's key, as an invalid one is."""
-    request = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
-    return openai.AuthenticationError(
-        "Invalid API key", response=httpx.Response(401, request=request), body=None
-    )
-
-
-async def _dispatched_again(mocker, session: ChatSession) -> dict[str, Any]:
-    """The start dispatching the kickoff again, as it does once the kickoff's
-    turn failed; what the executor is handed."""
-
-    @asynccontextmanager
-    async def admitted(*_args, **_kwargs):
-        yield MagicMock(admitted=True)
-
-    dispatch = AsyncMock()
-    mocker.patch(
-        "backend.copilot.db.chat_message_has_assistant_reply",
-        AsyncMock(return_value=True),
-    )
-    mocker.patch.object(
-        onboarding_interview,
-        "_stored_messages",
-        AsyncMock(return_value=list(session.messages)),
-    )
-    mocker.patch.object(executor_utils, "acquire_turn_slot", admitted)
-    mocker.patch.object(executor_utils, "dispatch_turn", dispatch)
-
-    assert await onboarding_interview.kick_off_onboarding_interview(session)
-    return dispatch.await_args.kwargs
-
-
 @pytest.mark.asyncio
-async def test_a_kickoff_dispatched_again_after_its_turn_failed_stays_hidden_and_stored_once(
-    monkeypatch: pytest.MonkeyPatch, mocker, baseline_io: list[ChatSession]
+async def test_the_first_answer_reaches_the_model_with_what_the_kickoff_knows(
+    monkeypatch: pytest.MonkeyPatch, baseline_io: list[ChatSession]
 ) -> None:
-    """The kickoff's turn fails at the provider, which writes an error row
-    after it, and the start dispatches the kickoff again. The person's chat
-    holds one kickoff, hidden, and none of its text as their words."""
-    for name in ("build_budget_ctx", "build_session_context", "build_skills_context"):
-        monkeypatch.setattr(service, name, AsyncMock(return_value=""))
-
-    async def inject(_understanding, _message, _session_id, rows, **_kwargs):
-        # As the real one does: the first turn's context goes in front of the
-        # first user row, which is stored that way.
-        first = next(row for row in rows if row.role == "user")
-        first.content = (
-            f"<session_context>\nNew chat.\n</session_context>\n\n{first.content}"
-        )
-        return first.content
-
+    """The server wrote the kickoff, with the person's context, and Otto's
+    question, and no turn ran for them. The first answer is a later turn: it
+    reads the context from the kickoff and adds none of its own."""
+    inject = AsyncMock()
     monkeypatch.setattr(service, "inject_user_context", inject)
-    session = ChatSession.new("user-1", dry_run=False)
-    session.metadata.kind = ONBOARDING_INTERVIEW_KIND
-    session.title = "Onboarding interview"
+    session = _session(ONBOARDING_INTERVIEW_KIND)
+    context = "<user_context>\nRole: Founder\n</user_context>\n\n"
     session.messages = [
         ChatMessage(
-            id=onboarding_interview_kickoff_message_id(
-                session.user_id, session.session_id
-            ),
             role="user",
-            content=ONBOARDING_INTERVIEW_KICKOFF_MESSAGE,
+            content=context + ONBOARDING_INTERVIEW_KICKOFF_MESSAGE,
             metadata=onboarding_interview_kickoff_metadata(),
-        )
+        ),
+        ChatMessage(role="assistant", content=ONBOARDING_INTERVIEW_OPENING),
     ]
-    await _run_turn(
-        monkeypatch,
-        session,
-        message=ONBOARDING_INTERVIEW_KICKOFF_MESSAGE,
-        message_metadata=onboarding_interview_kickoff_metadata(),
-        provider=AsyncMock(side_effect=_key_refused()),
-    )
-    assert is_error_marker(session.messages[-1])
 
-    dispatched = await _dispatched_again(mocker, session)
-    await _run_turn(
-        monkeypatch,
-        session,
-        message=dispatched["message"],
-        message_metadata=dispatched.get("message_metadata"),
-    )
+    sent = await _run_turn(monkeypatch, session)
 
-    kickoffs = [
-        m
-        for m in session.messages
-        if m.role == "user"
-        and (m.content or "").endswith(ONBOARDING_INTERVIEW_KICKOFF_MESSAGE)
-    ]
-    assert len(kickoffs) == 1
-    assert is_hidden_chat_message(kickoffs[0].metadata)
-    assert not user_has_spoken(session)
-    assert interview_transcript(session.messages) == ""
+    _, kickoff, opening, answer = sent.request["messages"]
+    assert _text(kickoff["content"]) == context + ONBOARDING_INTERVIEW_KICKOFF_MESSAGE
+    assert _text(opening["content"]) == ONBOARDING_INTERVIEW_OPENING
+    assert _text(answer["content"]).endswith("I run a bakery.")
+    inject.assert_not_awaited()
+    # No skill index opens an interview, so there is none to report drift from.
+    service.build_skills_update_notice.assert_not_awaited()
+    assert interview_transcript(session.messages) == "I run a bakery."
 
 
 @pytest.mark.asyncio

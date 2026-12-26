@@ -255,9 +255,10 @@ def test_the_record_is_the_model_of_the_input_it_was_read_from(on_day):
 async def test_a_run_parked_for_review_records_no_model_and_the_resume_resolves_afresh(
     on_day,
 ):
-    """Parked before midnight, a run calls no provider and records no model.
-    Resumed after midnight, the run that resumes makes the swap: it calls the
-    fallback and records it, never the model the parked run would have run."""
+    """Held by its review before midnight, a resumed step calls no provider and
+    records no model. Resumed again after midnight, the run that goes ahead
+    makes the swap: it calls the fallback and records it, never the model the
+    held run would have run."""
     asked: list[str] = []
 
     async def provider_call(*, llm_model: LLMModel, prompt: list, **kwargs):
@@ -285,7 +286,10 @@ async def test_a_run_parked_for_review_records_no_model_and_the_resume_resolves_
         return [
             output
             async for output in block.execute(
-                data, credentials=openai_credentials, execution_context=context
+                data,
+                credentials=openai_credentials,
+                execution_context=context,
+                resumed_from_review=True,
             )
         ]
 

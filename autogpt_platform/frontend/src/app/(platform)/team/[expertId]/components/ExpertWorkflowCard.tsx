@@ -15,13 +15,14 @@ import { useState } from "react";
 import { ExpertCover } from "../../components/ExpertTeamCard/components/ExpertCover";
 import { ExpertWorkflowActions } from "./ExpertWorkflowActions";
 import { ExpertWorkflowRunButton } from "./ExpertWorkflowRunButton";
-import { useExpertWorkflowCard } from "./useExpertWorkflowCard";
+import { NOT_LOADED, useExpertWorkflowCard } from "./useExpertWorkflowCard";
 import { WorkflowChain } from "./WorkflowChain";
 import { WorkflowCredentialStack } from "./WorkflowCredentialStack";
 
 interface Props {
   workflow: ExpertWorkflowRef;
   libraryAgent: LibraryAgent | undefined;
+  isLibraryLoaded: boolean;
   expertId?: string;
   coverColor: string | undefined;
   onAsk?: (prompt: string) => void;
@@ -30,12 +31,14 @@ interface Props {
 export function ExpertWorkflowCard({
   workflow,
   libraryAgent,
+  isLibraryLoaded,
   expertId,
   coverColor,
   onAsk,
 }: Props) {
   const {
     name,
+    isLeftOut,
     runCount,
     isTriggerWorkflow,
     status,
@@ -49,6 +52,7 @@ export function ExpertWorkflowCard({
   } = useExpertWorkflowCard({
     workflow,
     libraryAgent,
+    isLibraryLoaded,
     expertId,
   });
   const [hasImageError, setHasImageError] = useState(false);
@@ -152,6 +156,10 @@ export function ExpertWorkflowCard({
               />
             </span>
           </div>
+        ) : isLeftOut ? (
+          <Text variant="small" tone="muted" className="mt-3">
+            {NOT_LOADED}
+          </Text>
         ) : null}
       </div>
     </div>

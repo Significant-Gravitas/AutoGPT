@@ -286,12 +286,14 @@ async def restore_machine_session(
 async def detach_machine_session(
     presence: RelayPresence,
     session_id: str,
+    *,
+    timeout: float = 5.0,
 ) -> None:
     await machine_rpc(
         presence,
         "DETACH_SESSION",
         {"session_id": session_id},
-        timeout=5.0,
+        timeout=timeout,
     )
 
 

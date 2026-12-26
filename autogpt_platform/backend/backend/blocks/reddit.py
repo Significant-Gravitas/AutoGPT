@@ -300,7 +300,6 @@ class PostRedditCommentBlock(Block):
             test_mock={
                 "reply_post": lambda creds, post_id, comment: "dummy_comment_id"
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -387,7 +386,6 @@ class CreateRedditPostBlock(Block):
                     "https://reddit.com/r/test/comments/abc123/test_post/",
                 )
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -1627,7 +1625,6 @@ class ReplyToRedditCommentBlock(Block):
             test_mock={
                 "reply_to_comment": lambda creds, comment_id, reply_text: "new_reply_id"
             },
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL_JUDGED,
         )
 
@@ -1874,7 +1871,6 @@ class SendRedditMessageBlock(Block):
                 ("username", "testuser"),
             ],
             test_mock={"send_message": lambda creds, username, subject, message: True},
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
@@ -2088,7 +2084,6 @@ class DeleteRedditPostBlock(Block):
                 ("post_id", "abc123"),
             ],
             test_mock={"delete_post": lambda creds, post_id: True},
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
@@ -2148,7 +2143,6 @@ class DeleteRedditCommentBlock(Block):
                 ("comment_id", "xyz789"),
             ],
             test_mock={"delete_comment": lambda creds, comment_id: True},
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 

@@ -14,7 +14,11 @@ from backend.util.exceptions import NotFoundError
 def _transaction_losing_the_insert():
     tx = SimpleNamespace(
         expert=SimpleNamespace(
-            find_first=AsyncMock(return_value=SimpleNamespace(id="expert-1"))
+            find_first=AsyncMock(
+                return_value=SimpleNamespace(
+                    id="expert-1", organizationId="business-org", teamId="default-team"
+                )
+            )
         ),
         expertworkflow=SimpleNamespace(
             create=AsyncMock(side_effect=prisma.errors.UniqueViolationError({}))
@@ -32,15 +36,20 @@ def _transaction_losing_the_insert():
 async def _marketplace_install_race(existing: object | None):
     """Marketplace install where a concurrent raise already made the row."""
     workflow_client = SimpleNamespace(find_first=AsyncMock(return_value=existing))
+    version_client = SimpleNamespace(
+        find_unique=AsyncMock(
+            return_value=SimpleNamespace(agentGraphId="agent-graph-1")
+        )
+    )
+
+    @asynccontextmanager
+    async def allow_attachment(*_args, **_kwargs):
+        yield
+
     with (
+        patch.object(raise_attachments, "resolve_skill_registry_scope", AsyncMock()),
         patch.object(
             raise_attachments, "transaction", _transaction_losing_the_insert()
-        ),
-        patch.object(
-            raise_attachments,
-            "resolve_default_tenancy",
-            new_callable=AsyncMock,
-            return_value=("org-1", "team-1"),
         ),
         patch.object(
             raise_attachments.library_db,
@@ -57,6 +66,16 @@ async def _marketplace_install_race(existing: object | None):
         patch.object(
             prisma.models.ExpertWorkflow, "prisma", return_value=workflow_client
         ),
+        patch.object(
+            prisma.models.StoreListingVersion,
+            "prisma",
+            return_value=version_client,
+        ),
+        patch.object(
+            raise_attachments,
+            "agent_graph_attachment_barrier",
+            allow_attachment,
+        ),
     ):
         yield workflow_client, add_to_library
 
@@ -70,13 +89,14 @@ async def test_install_marketplace_workflow_accepts_concurrent_winner():
         )
 
     workflow_client.find_first.assert_awaited_once()
-    # The tenancy is resolved before the transaction, so it has to be handed in.
+    # The workflow is installed in the expert's own organization and team, read
+    # in the install's transaction, and handed in.
     assert (
         add.await_args.kwargs["organization_id"],
         add.await_args.kwargs["team_id"],
     ) == (
-        "org-1",
-        "team-1",
+        "business-org",
+        "default-team",
     )
 
 

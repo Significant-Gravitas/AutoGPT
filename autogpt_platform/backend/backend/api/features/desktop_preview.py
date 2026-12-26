@@ -7,12 +7,22 @@ from fastapi import APIRouter, HTTPException, Query, Response, Security
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
-from backend.util.desktop_preview import resolve_preview_link
+from backend.copilot.chats.sessions import get_chat_for_its_computer
+from backend.util.desktop_preview import (
+    DesktopPreview,
+    resolve_preview_link,
+    stream_is_current,
+)
+from backend.util.exceptions import NotFoundError
 
 router = APIRouter()
 
 # The stream URL carries the desktop's password: no cache or referrer keeps it.
 _PRIVATE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+# The frontend page a link lands on once its stream has stopped: it says the
+# screen is off and how to turn it back on.
+SCREEN_OFF_PAGE = "/desktop-screen-off"
 
 
 class DesktopPreviewStream(BaseModel):
@@ -32,11 +42,13 @@ async def open_desktop_preview(
 
     The stream URL carries the desktop's password, so it is only ever
     disclosed here, to the user the token was issued to, and marked
-    ``no-store`` so no cache or referrer keeps a copy.
+    ``no-store`` so no cache or referrer keeps a copy.  A link whose stream
+    has stopped goes to a page saying so instead: its URL would wake the
+    paused box with nothing to show.
     """
-    return RedirectResponse(
-        _owned_stream_url(user_id, token), status_code=307, headers=_PRIVATE_HEADERS
-    )
+    preview = await _owned_preview(user_id, token)
+    target = preview.url if await stream_is_current(preview) else SCREEN_OFF_PAGE
+    return RedirectResponse(target, status_code=307, headers=_PRIVATE_HEADERS)
 
 
 @router.get(
@@ -55,13 +67,20 @@ async def get_desktop_preview_stream(
     redirect to the stream's host, so the app reads the URL here instead
     and opens it without one.
     """
-    url = _owned_stream_url(user_id, token)
-    response.headers.update(_PRIVATE_HEADERS)
-    return DesktopPreviewStream(url=url)
-
-
-def _owned_stream_url(user_id: str, token: str) -> str:
-    url = resolve_preview_link(user_id, token)
-    if not url:
+    preview = await _owned_preview(user_id, token)
+    if not await stream_is_current(preview):
         raise HTTPException(status_code=404, detail="Preview unavailable")
-    return url
+    response.headers.update(_PRIVATE_HEADERS)
+    return DesktopPreviewStream(url=preview.url)
+
+
+async def _owned_preview(user_id: str, token: str) -> DesktopPreview:
+    preview = resolve_preview_link(user_id, token)
+    if preview is None:
+        raise HTTPException(status_code=404, detail="Preview unavailable")
+    if preview.team_chat:
+        try:
+            await get_chat_for_its_computer(preview.team_chat, user_id)
+        except NotFoundError as gone:
+            raise HTTPException(status_code=404, detail="Preview unavailable") from gone
+    return preview

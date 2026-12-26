@@ -10,6 +10,7 @@ accepts ``user_id="me"`` and resolves to the caller's user id via
 ``X-Act-As-User-Id`` header for cross-user inspection).
 """
 
+import asyncio
 import logging
 import uuid as _uuid
 from datetime import datetime
@@ -38,8 +39,14 @@ from backend.copilot.dream.ratification import RatificationResult
 from backend.copilot.dream.schemas import DreamPassResult
 from backend.copilot.dream.store import read_dream_pass, read_user_passes
 from backend.copilot.graphiti.falkordb_driver import open_driver
+from backend.copilot.graphiti.health import (
+    probe_database,
+    probe_embedder,
+    probe_llm,
+)
 from backend.copilot.graphiti.recall import live_fact_predicate
 from backend.copilot.graphiti.scope import MemoryScope
+from backend.copilot.graphiti.scope_resolution import resolve_memory_scope
 from backend.data.dream_pass_models import DreamPassRecord
 from backend.util.clients import get_scheduler_client
 from backend.util.url_redaction import redact_url
@@ -56,6 +63,21 @@ router = APIRouter(
 # ---------------------------------------------------------------------------
 # Response models
 # ---------------------------------------------------------------------------
+
+
+class MemoryHealthCheck(BaseModel):
+    """One thing memory needs, and whether it works."""
+
+    name: str
+    ok: bool
+    message: str | None = None
+
+
+class MemoryHealthResponse(BaseModel):
+    """Whether memory can save and search right now."""
+
+    healthy: bool
+    checks: list[MemoryHealthCheck]
 
 
 class MemoryOverview(BaseModel):
@@ -209,7 +231,7 @@ async def _resolve_memory_scope(user_id: str, expert_id: str | None) -> MemorySc
         raise HTTPException(status_code=404, detail="Expert not found")
 
     try:
-        return MemoryScope.for_expert(user_id, expert.id)
+        return await resolve_memory_scope(user_id, expert.id, expert.organization_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -390,6 +412,42 @@ async def _get_memory_overview_impl(
         mentions_edges=mentions,
         communities=communities,
     )
+
+
+@router.get("/health", response_model=MemoryHealthResponse)
+async def get_memory_health(
+    refresh: Annotated[bool, Query()] = False,
+) -> MemoryHealthResponse:
+    """Can memory work? Checks the database, the embeddings key (with one
+    tiny real request, cached for a minute) and the extraction key.
+
+    The keys are read from this process's settings; the copilot executor
+    that runs memory is configured from the same environment. ``refresh``
+    skips the cached probe results so an explicit recheck asks again.
+    """
+    database_problem, embedder, extractor = await asyncio.gather(
+        probe_database(),
+        probe_embedder(force=refresh),
+        probe_llm(force=refresh),
+    )
+    checks = [
+        MemoryHealthCheck(
+            name="Memory database",
+            ok=database_problem is None,
+            message=database_problem,
+        ),
+        MemoryHealthCheck(
+            name="Embeddings (search and saving)",
+            ok=embedder.status == "ok",
+            message=embedder.message,
+        ),
+        MemoryHealthCheck(
+            name="Fact extraction",
+            ok=extractor.status == "ok",
+            message=extractor.message,
+        ),
+    ]
+    return MemoryHealthResponse(healthy=all(c.ok for c in checks), checks=checks)
 
 
 @router.get("/{user_id}/overview", response_model=MemoryOverview)
@@ -789,6 +847,11 @@ async def _get_graph_impl(
     driver = open_driver(memory_scope)
     nodes: list[GraphNode] = []
     edges: list[GraphEdge] = []
+    # FalkorDB scans membership lists linearly, and one list of 10,000 UUIDs
+    # runs past its one-second read limit on a large graph. Bucket by internal
+    # node ID to keep each lookup small, but compare UUIDs because IDs can be
+    # reused.
+    node_uuid_buckets: list[list[str]] = [[] for _ in range(256)]
     truncated = False
 
     try:
@@ -799,6 +862,7 @@ async def _get_graph_impl(
                 f"""
                 MATCH (n:{label} {{group_id: $g}})
                 RETURN n.uuid AS uuid,
+                       id(n) AS node_id,
                        n.name AS name,
                        n.summary AS summary,
                        toString(n.hard_deleted_at) AS hard_deleted_at,
@@ -823,9 +887,11 @@ async def _get_graph_impl(
                     if lbl not in {"Entity", "Episodic", "Community", "Node"}:
                         custom_type = lbl
                         break
+                uuid = str(r.get("uuid", ""))
+                node_uuid_buckets[r["node_id"] % len(node_uuid_buckets)].append(uuid)
                 nodes.append(
                     GraphNode(
-                        uuid=str(r.get("uuid", "")),
+                        uuid=uuid,
                         label=label,
                         type=custom_type,
                         name=r.get("name"),
@@ -854,6 +920,8 @@ async def _get_graph_impl(
         result = await driver.execute_query(
             f"""
             MATCH (src)-[e:{edge_label_filter} {{group_id: $g}}]->(tgt)
+            WHERE src.uuid IN $node_uuid_buckets[id(src) % size($node_uuid_buckets)]
+              AND tgt.uuid IN $node_uuid_buckets[id(tgt) % size($node_uuid_buckets)]
             RETURN e.uuid AS uuid,
                    type(e) AS label,
                    src.uuid AS source,
@@ -866,6 +934,7 @@ async def _get_graph_impl(
             """,
             g=group_id,
             limit=edge_limit + 1,
+            node_uuid_buckets=node_uuid_buckets,
         )
         rows = result[0] if result else []
         for r in rows:
@@ -1413,7 +1482,7 @@ async def rebuild_communities(
         raise HTTPException(
             status_code=500,
             detail=(
-                f"Community rebuild scheduling failed: " f"{type(exc).__name__}: {exc}"
+                f"Community rebuild scheduling failed: {type(exc).__name__}: {exc}"
             ),
         )
 

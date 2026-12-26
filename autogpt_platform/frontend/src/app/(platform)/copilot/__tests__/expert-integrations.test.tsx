@@ -168,4 +168,16 @@ describe("expert integrations in the chat controls", () => {
     expect(within(header).queryByRole("img", { name: "LinkedIn" })).toBeNull();
     expect(within(header).queryByRole("button")).toBeNull();
   });
+
+  it("names an expert with no role or job title by name alone", async () => {
+    render(
+      <ThreadHeader
+        expertIdentity={{ ...mariaIdentity, role: "", jobTitle: null }}
+      />,
+    );
+
+    const header = await screen.findByTestId("expert-thread-header");
+    expect(within(header).getByLabelText(mariaIdentity.name)).toBeDefined();
+    expect(within(header).queryByLabelText(/null/)).toBeNull();
+  });
 });

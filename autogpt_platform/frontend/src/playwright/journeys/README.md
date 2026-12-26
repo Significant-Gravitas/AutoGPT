@@ -519,6 +519,50 @@ They skip against a deployed app, whose email is real.
 `email-journey.spec.ts` checks a password reset and a Marketplace review's
 email this way.
 
+### Reading analytics: the fake PostHog and a stand-in Cookiebot
+
+`docker-compose.journeys.yml` points the backend's PostHog client at the
+scripted model too (its "Fake PostHog" section, `POSTHOG_HOST`), so every
+event the backend sends stays in it. `fake-posthog.ts` reads it:
+
+- `receivedEvents(userID)` lists the person's events in the order PostHog
+  received them; `propertySet(events, property)` is what their `$set`s gave a
+  person property, in order, and `waitForEvents(userID, event)` waits for one.
+- `untilReceived(page, userID)` waits until everything the backend sent for
+  the person so far has arrived: it asks for the account again
+  (`POST /api/auth/user`), which sends the person's tier after anything queued
+  before it. An absence ("nothing was recorded") is checked after it, so it
+  isn't an event still on its way.
+- `expectLastMarketingConsent(page, userID, expected)` is the
+  `marketing_consent` check below.
+
+The browser's PostHog is `analytics-capture.ts`. `captureAnalytics(context)`
+forces analytics on, as for a visitor who allowed it; with
+`{ consent: "cookiebot" }` the browser follows the visitor's Cookiebot answer
+instead, so a journey reads what is sent for each answer. Each captured event
+has the `timestamp` the browser captured it at.
+
+Cookiebot is a third party (`consent.cookiebot.com/uc.js`), so a journey
+stands it in with `cookiebot-stub.ts`. `installCookiebot(context, baseURL)` turns
+the consent manager on for that context alone (a Playwright build reads a
+domain group id from the `autogpt-pw-cookiebot` cookie,
+`services/consent/pw-cookiebot.ts`; other builds never do) and answers uc.js
+with a stand-in that keeps its contract: the `CookieConsent` cookie, `-1` for a
+visitor outside every region (`outsideRegions: true`), `window.Cookiebot`
+with `hasResponse` and `renew()`, its events, and asking again over an answer
+stored under an older banner version (`askAgain()`, from the next page load).
+`answerBanner(page, answer)` answers its banner as a person would,
+`expectAnsweredOutsideRegions(page)` waits for the `-1` a visitor outside every
+region gets with no banner, and `openCookieSettings(page)` reopens it from
+Settings, Account.
+
+`marketing-consent-journey.spec.ts` sweeps every consent state over every way
+in (sign-up with the form, through the email link and from an OAuth sign-up's
+landing, sign-in, and every change of answer while signed in), and checks that
+the last `marketing_consent` PostHog received is the answer's, that
+`signup_completed` carries it, and that the browser sent PostHog nothing
+unless statistics was allowed. They skip against a deployed app.
+
 ### Calling an MCP server: the fake MCP server
 
 The scripted model is also an MCP server (its "Fake MCP server" section) that
@@ -591,12 +635,6 @@ PLAYWRIGHT_BASE_URL=https://autogpt-pr-<N>.vercel.app \
   listings, which stay on that stack. The role is taken back at teardown, but
   tokens already issued keep it until they expire, within an hour
   (`admin-role.ts`). Without the variable, that journey skips.
-- The organizations journey makes its team organizations in the stack's
-  database too, because creating one through the app stays off until
-  `SHOW_ORG_SETTINGS` is on (`organizations.ts`). Without
-  `PLAYWRIGHT_JOURNEY_DATABASE_URL` (or `DATABASE_URL`), its switching,
-  members and links tests skip; the tests that check creating one is refused
-  still run.
 
 ## In CI
 
@@ -670,17 +708,31 @@ allows. Flag values live in `hosted-flags.json`, read by both sides:
   one cached frontend image; build-time `NEXT_PUBLIC_FORCE_FLAG_*` would mean
   a second, uncached Next.js build on every run.
 
+Organizations stay off for every journey user, as in production, and
+`hosted-flags.json` leaves `SHOW_ORG_SETTINGS` out on purpose: any
+`FORCE_FLAG_SHOW_ORG_SETTINGS`, `false` included, decides for every account
+and switches off the admin grants. The organizations journey turns them on
+for its own people with a grant through the admin API, as an admin does for a
+customer, plus a `SHOW_ORG_SETTINGS` flag override for their browsers
+(`organizations.ts`). The same admin then sets an active plan for each team
+organization the journey makes (`setTeamPlan`), as for a customer who bought
+one: without it, saving a workflow there is refused (402) and nobody can be
+invited. Without `PLAYWRIGHT_JOURNEY_DATABASE_URL` it can't make the admin,
+so those tests skip; the test that checks organizations stay off still runs,
+unless the backend already has them on for the account (an existing
+`PLAYWRIGHT_JOURNEY_EMAIL` account's grant), when it skips too.
+
 Differences from hosted that are still open:
 
-| Area               | Journeys leg                                                                                                                                                                                                                              | Hosted                                                                         |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| Payments           | `ENABLE_PLATFORM_PAYMENT` **on**; most journey users get a paid tier without Stripe. Plans and credit top-ups go through the fake Stripe's checkout, billing portal and webhooks; trials and paid plan changes (Pro to Max) stay untested | On, with Stripe: NO_TIER users get a 402 until they subscribe or start a trial |
-| Node execution fee | 1 credit per node (`EXECUTION_COST_COUNT_THRESHOLD=1`), so a run's cost is visible                                                                                                                                                        | 1 credit per 100 node executions                                               |
-| Copilot            | The scripted model: the real engine (Claude Agent SDK), tools, persistence, streaming and cost, with scripted model turns. Memory (Graphiti) calls fail, so turns run without memory                                                      | Real models                                                                    |
-| Flag source        | Fixed values from `hosted-flags.json`; plan prices from the fake Stripe's catalogue; other JSON flags (model routing, tier limits) at code defaults                                                                                       | PostHog with targeting                                                         |
-| `BEHAVE_AS`        | `LOCAL` on both sides; the frontend's is build time                                                                                                                                                                                       | `CLOUD`                                                                        |
-| Pods               | One `executor`, one `copilot_executor`                                                                                                                                                                                                    | Many                                                                           |
-| Frontend runtime   | Next.js standalone server in Docker                                                                                                                                                                                                       | Vercel (body size limits, edge routing)                                        |
-| External services  | No OAuth providers or E2B; Stripe, Postmark and an MCP server are fakes in the scripted model, whose host is the one internal host trusted; ClamAV, Redis, RabbitMQ and FalkorDB are real                                                 | Real                                                                           |
-| LLM keys           | None; blocks that need platform credentials fail. Anthropic clients point at the scripted model, so a block run with the user's own Anthropic key reaches it                                                                              | Platform keys                                                                  |
-| Origin             | `http://localhost:3000`                                                                                                                                                                                                                   | HTTPS                                                                          |
+| Area               | Journeys leg                                                                                                                                                                                                                                               | Hosted                                                                         |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Payments           | `ENABLE_PLATFORM_PAYMENT` **on**; most journey users get a paid tier without Stripe. Plans and credit top-ups go through the fake Stripe's checkout, billing portal and webhooks; trials and paid plan changes (Pro to Max) stay untested                  | On, with Stripe: NO_TIER users get a 402 until they subscribe or start a trial |
+| Node execution fee | 1 credit per node (`EXECUTION_COST_COUNT_THRESHOLD=1`), so a run's cost is visible                                                                                                                                                                         | 1 credit per 100 node executions                                               |
+| Copilot            | The scripted model: the real engine (Claude Agent SDK), tools, persistence, streaming and cost, with scripted model turns. Memory (Graphiti) calls fail, so turns run without memory                                                                       | Real models                                                                    |
+| Flag source        | Fixed values from `hosted-flags.json`; plan prices from the fake Stripe's catalogue; other JSON flags (model routing, tier limits) at code defaults                                                                                                        | PostHog with targeting                                                         |
+| `BEHAVE_AS`        | `LOCAL` on both sides; the frontend's is build time                                                                                                                                                                                                        | `CLOUD`                                                                        |
+| Pods               | One `executor`, one `copilot_executor`                                                                                                                                                                                                                     | Many                                                                           |
+| Frontend runtime   | Next.js standalone server in Docker                                                                                                                                                                                                                        | Vercel (body size limits, edge routing)                                        |
+| External services  | No OAuth providers or E2B; Stripe, Postmark, PostHog (the backend's) and an MCP server are fakes in the scripted model, whose host is the one internal host trusted; Cookiebot is a stand-in in the browser; ClamAV, Redis, RabbitMQ and FalkorDB are real | Real                                                                           |
+| LLM keys           | None; blocks that need platform credentials fail. Anthropic clients point at the scripted model, so a block run with the user's own Anthropic key reaches it                                                                                               | Platform keys                                                                  |
+| Origin             | `http://localhost:3000`                                                                                                                                                                                                                                    | HTTPS                                                                          |

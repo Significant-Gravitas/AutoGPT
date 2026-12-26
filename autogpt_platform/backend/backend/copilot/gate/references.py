@@ -15,8 +15,12 @@ from backend.copilot.context import get_workspace_manager
 from backend.copilot.model import ChatSession, get_chat_session_metadata
 from backend.data.db_accessors import experts_db, library_db, store_db
 from backend.data.redis_client import get_redis_async
-from backend.executor.scheduler import GraphExecutionJobInfo
+from backend.executor.scheduler_models import GraphExecutionJobInfo
 from backend.integrations.creds_manager import IntegrationCredentialsManager
+from backend.integrations.expert_connections import (
+    TeamExpertConnections,
+    team_expert_actor,
+)
 from backend.util.clients import get_scheduler_client
 
 logger = logging.getLogger(__name__)
@@ -181,7 +185,9 @@ async def _resolve(ref: Reference, call: _Call) -> Reference:
 
 
 async def _library_folder(folder_id: str, call: _Call) -> _Found | None:
-    folder = await library_db().get_folder(folder_id, call.user_id)
+    folder = await _users_folder(folder_id, call)
+    if folder is None:
+        return None
     parent = await _parent_folder(folder.parent_id, call) if folder.parent_id else None
     return _Found(
         kind="Library folder",
@@ -280,7 +286,10 @@ async def _chat_session(session_id: str, call: _Call) -> _Found | None:
 
 async def _expert(expert_id: str, call: _Call) -> _Found | None:
     expert = await experts_db().get_expert(
-        call.user_id, expert_id, include_workflows=False
+        call.user_id,
+        expert_id,
+        include_workflows=False,
+        organization_id=call.session.organization_id,
     )
     return _teammate(expert) if expert else None
 
@@ -289,7 +298,7 @@ async def _expert_or_name(reference: str, call: _Call) -> _Found | None:
     # Lazy: the tools package imports the gate.
     from backend.copilot.tools.expert_delegation import resolve_target_expert
 
-    expert = await resolve_target_expert(call.user_id, reference)
+    expert = await resolve_target_expert(call.user_id, reference, call.session)
     return _teammate(expert) if expert else None
 
 
@@ -303,6 +312,9 @@ async def _expert_workflow(workflow_id: str, call: _Call) -> _Found | None:
 
 
 async def _credential(credential_id: str, call: _Call) -> _Found | None:
+    actor = await team_expert_actor(call.user_id, call.session.expert_id)
+    if actor is not None:
+        return await _team_connection(TeamExpertConnections(actor), credential_id)
     creds = await IntegrationCredentialsManager().store.get_creds_by_id(
         call.user_id, credential_id
     )
@@ -316,10 +328,29 @@ async def _credential(credential_id: str, call: _Call) -> _Found | None:
     )
 
 
+async def _team_connection(
+    connections: TeamExpertConnections, credential_id: str
+) -> _Found | None:
+    """The team's or the organization's, said as theirs: whoever approves the
+    call isn't lending an account of their own."""
+    shared = await connections.granted(credential_id)
+    if shared is None:
+        return None
+    creds = shared.credentials
+    owner = "Team" if shared.team_id else "Organization"
+    return _Found(
+        kind=f"{owner} connection",
+        name=creds.title or str(creds.provider),
+        meta=[str(creds.provider), creds.type.replace("_", " ")],
+    )
+
+
 async def _routine(routine_id: str, call: _Call) -> _Found | None:
     # get_routine is unscoped, so the owner's own listing is the lookup.
     expert_id = call.args.get("expert_id") or call.session.expert_id
-    routines = await experts_db().list_routines(call.user_id, expert_id)
+    routines = await experts_db().list_routines(
+        call.user_id, expert_id, organization_id=call.session.organization_id
+    )
     routine = next((r for r in routines if r.id == routine_id), None)
     if routine is None:
         return None
@@ -462,10 +493,25 @@ def _team_href(expert_id: str) -> str:
 
 async def _parent_folder(parent_id: str, call: _Call) -> LibraryFolder | None:
     try:
-        return await library_db().get_folder(parent_id, call.user_id)
+        return await _users_folder(parent_id, call)
     except Exception:
         # The folder itself resolved; a missing parent only drops the line.
         return None
+
+
+async def _users_folder(folder_id: str, call: _Call) -> LibraryFolder | None:
+    """The caller's own folder, read in the org and team it lives in: the
+    folder a held call names can be in any of their workspaces."""
+    scope = await library_db().get_folder_scope(folder_id, call.user_id)
+    if scope is None:
+        return None
+    organization_id, team_id = scope
+    return await library_db().get_folder(
+        folder_id,
+        call.user_id,
+        organization_id=organization_id,
+        team_id_restriction=team_id,
+    )
 
 
 def _agent(agent: LibraryAgent) -> _Found:
