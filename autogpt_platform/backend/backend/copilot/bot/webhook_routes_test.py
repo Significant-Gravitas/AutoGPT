@@ -15,6 +15,7 @@ from .webhook_routes import (
 _SLACK_CFG = "backend.copilot.bot.webhook_routes.slack_config"
 _TELEGRAM_CFG = "backend.copilot.bot.webhook_routes.telegram_config"
 _TEAMS_CFG = "backend.copilot.bot.webhook_routes.teams_config"
+_ROUTES_LOGGER = "backend.copilot.bot.webhook_routes"
 
 
 def test_build_webhook_adapters_empty_without_creds():
@@ -102,6 +103,7 @@ async def test_one_failing_adapter_startup_never_stops_the_others(caplog):
         await run_webhook_adapter_startup([failing, healthy])
 
     healthy.on_startup.assert_awaited_once()
-    assert [r.getMessage() for r in caplog.records] == [
+    # Only this module's records: a task another test left running can log here too.
+    assert [m for name, _, m in caplog.record_tuples if name == _ROUTES_LOGGER] == [
         "Startup of the telegram webhook adapter failed"
     ]
