@@ -497,6 +497,24 @@ async def test_on_the_persons_own_computer_the_gates_own_judge_decides():
     chat.flag.assert_not_awaited()
 
 
+@pytest.mark.parametrize("known_by", ["the message", "the chat"])
+async def test_in_a_chat_another_gave_work_to_the_gates_own_judge_decides(known_by):
+    """The task there is the assistant's wording, which the tuned judge is not told. The
+    person's own messages since change nothing about that."""
+    chat = TunedChat()
+    if known_by == "the message":
+        sender = {"from_session_id": "session-0"}
+        task = ChatMessage(role="user", content="Ship the app.", metadata=sender)
+        chat.messages = [task, ChatMessage(role="user", content="how is it going?")]
+    else:
+        chat.metadata.delegated_by_session_id = "session-0"
+    with playing(chat):
+        told = await chat.tell()
+
+    assert (told["reason"], chat.asked) == (WHY, 0)
+    chat.flag.assert_not_awaited()
+
+
 async def test_the_shadow_never_asks_whom_the_person_is_served(mocker):
     """Else everyone in shadow mode would count as having seen an arm."""
     mocker.patch(f"{_GATE}.action_shadow.judge_later", AsyncMock())

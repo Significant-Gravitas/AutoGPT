@@ -360,7 +360,7 @@ async def check_action(
         tool_call_id,
         review_id,
     )
-    judge = partial(deciding.judgement, user_id, own, tuned)
+    judge = partial(deciding.judgement, user_id, session, own, tuned)
     ruling = await rule_on(
         session,
         user_id,

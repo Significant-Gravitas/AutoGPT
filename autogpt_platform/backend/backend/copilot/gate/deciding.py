@@ -58,24 +58,34 @@ _ASKS_WITHOUT_AN_ANSWER: dict[str, Asks] = {
 
 async def judgement(
     user_id: str,
+    session: ChatSession,
     own: Callable[[], Awaitable[Judgement]],
     tuned: Callable[[], Awaitable[Judgement]],
 ) -> Judgement:
     """The answer of the judge that decides this person's calls. The gate's own does
     wherever the flag says anything but "tuned", or could not be read."""
     started = time.monotonic()
-    answer = await (tuned if await _is_served_the_tuned(user_id) else own)()
+    answer = await (tuned if await _is_served_the_tuned(user_id, session) else own)()
     judge_ms = round((time.monotonic() - started) * 1000)
     return answer.model_copy(update={"judge_ms": judge_ms})
 
 
-async def _is_served_the_tuned(user_id: str) -> bool:
-    """Nobody is where commands run on the person's own computer: the tuned judge is not
-    told so, nor shown the scripts there, and would take it for the sandbox."""
-    if is_local_pc_executor(get_current_sandbox()):
+async def _is_served_the_tuned(user_id: str, session: ChatSession) -> bool:
+    """Nobody is in two kinds of chat, for the tuned judge is not told yet what sets them
+    apart: where commands run on the person's own computer, and where another chat gave
+    the work."""
+    if is_local_pc_executor(get_current_sandbox()) or _works_for_another(session):
         return False
     served = await get_flag_variant(Flag.COPILOT_GATE_JUDGE, user_id)
     return served is True or served == TUNED
+
+
+def _works_for_another(session: ChatSession) -> bool:
+    """The chat was opened to do a task of another's, or was sent a message by one."""
+    return session.metadata.delegated_by_session_id is not None or any(
+        message.role == "user" and (message.metadata or {}).get("from_session_id")
+        for message in session.messages
+    )
 
 
 async def tuned_judgement(

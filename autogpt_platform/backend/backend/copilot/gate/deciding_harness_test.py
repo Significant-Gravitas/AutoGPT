@@ -50,6 +50,7 @@ class TunedChat(Chat):
         self.capture = MagicMock()
         # What the person typed, and what the assistant did since.
         self.messages = [ChatMessage(role="user", content="get the app ready")]
+        self.metadata = ChatSessionMetadata(origin="interactive", autopilot_mode="auto")
 
     def stand_ins(self) -> dict[str, Any]:
         on = PropertyMock(return_value=True)
@@ -103,7 +104,7 @@ class TunedChat(Chat):
             usage=[],
             started_at=datetime.now(UTC),
             updated_at=datetime.now(UTC),
-            metadata=ChatSessionMetadata(origin="interactive", autopilot_mode="auto"),
+            metadata=self.metadata,
             messages=list(self.messages),
         )
 
