@@ -26,6 +26,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `drata.png` | [Drata developer portal icon](https://developers.drata.com/icons/icon-256x256.png), linked from [developers.drata.com](https://developers.drata.com); resized to 128x128 and rounded to match the other logos |
 | `elevenlabs.png`  | [ElevenLabs app icon](https://elevenlabs.io/apple-icon.png)                                                                                                                      |
 | `evernote.png` | [Evernote site icon](https://evernote.com/images/evernote-logo-ios.png), linked from [evernote.com](https://evernote.com); resized to 128x128 and rounded to match the other logos |
+| `famulor.png`     | [Famulor app icon](https://www.famulor.io/images/famulor-fav.png), linked from [famulor.io](https://www.famulor.io)                                                             |
 | `fieldcamp.png` | [FieldCamp favicon](https://docs.fieldcamp.ai/favicon.svg), linked from [docs.fieldcamp.ai](https://docs.fieldcamp.ai); rendered from SVG at 128x128 |
 | `found.png` | [Found site icon](https://found.com/apple-touch-icon.png), linked from [found.com](https://found.com); resized to 128x128 and rounded to match the other logos |
 | `givebutter.png` | [Givebutter site icon](https://cdn.prod.website-files.com/612f5131b9c94ecd0fe9c722/612f5131b9c94e1aafe9cb21_gb-ico.png), linked from [givebutter.com](https://givebutter.com); resized to 128x128 to match the other logos |

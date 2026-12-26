@@ -574,6 +574,10 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Agent Mail Update Message](block-integrations/agent_mail/messages.md#agent-mail-update-message) | Add or remove labels on an email message |
 | [Baas Bot Join Meeting](block-integrations/baas/bots.md#baas-bot-join-meeting) | Deploy a bot to join and record a meeting |
 | [Baas Bot Leave Meeting](block-integrations/baas/bots.md#baas-bot-leave-meeting) | Remove a bot from an ongoing meeting |
+| [Famulor Get Call](block-integrations/famulor/calls.md#famulor-get-call) | Gets a Famulor call with its status, AI summary and transcript |
+| [Famulor List Assistants](block-integrations/famulor/assistants.md#famulor-list-assistants) | Lists the AI voice assistants in your Famulor workspace, so a workflow can pick one to start calls with |
+| [Famulor List Calls](block-integrations/famulor/calls.md#famulor-list-calls) | Lists Famulor calls, newest first, filtered by assistant, status, direction or time |
+| [Famulor Make Call](block-integrations/famulor/calls.md#famulor-make-call) | Starts an outbound phone call in which a Famulor AI voice assistant talks to the person at the given number |
 | [Gmail Add Label](block-integrations/google/gmail.md#gmail-add-label) | A block that adds a label to a specific email message in Gmail, creating the label if it doesn't exist |
 | [Gmail Create Draft](block-integrations/google/gmail.md#gmail-create-draft) | Create draft emails in Gmail with automatic HTML detection and proper text formatting |
 | [Gmail Draft Reply](block-integrations/google/gmail.md#gmail-draft-reply) | Create draft replies to Gmail threads with automatic HTML detection and proper text formatting |

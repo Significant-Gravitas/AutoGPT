@@ -107,6 +107,8 @@
 * [Exa Websets Webhook Attempts](block-integrations/exa/websets_webhook_attempts.md)
 * [Exa Websets Webhooks](block-integrations/exa/websets_webhooks.md)
 * [Fal AI Video Generator](block-integrations/fal/ai_video_generator.md)
+* [Famulor Assistants](block-integrations/famulor/assistants.md)
+* [Famulor Calls](block-integrations/famulor/calls.md)
 * [Firecrawl Alexandria](block-integrations/firecrawl/alexandria.md)
 * [Firecrawl Crawl](block-integrations/firecrawl/crawl.md)
 * [Firecrawl Extract](block-integrations/firecrawl/extract.md)
