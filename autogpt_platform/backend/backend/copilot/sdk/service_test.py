@@ -212,6 +212,7 @@ class TestExecutorSetup:
                 "user-1",
                 chat_config,
                 self._local_target(),
+                organization_id=None,
             )
 
         assert result is None
@@ -238,7 +239,11 @@ class TestExecutorSetup:
             ) as create_e2b,
         ):
             result = await _setup_local_pc_executor(
-                "session-1", "user-1", chat_config, self._local_target()
+                "session-1",
+                "user-1",
+                chat_config,
+                self._local_target(),
+                organization_id=None,
             )
 
         assert result is None
@@ -295,7 +300,11 @@ class TestExecutorSetup:
             ),
         ):
             result = await _setup_local_pc_executor(
-                "session-1", "user-1", chat_config, self._local_target()
+                "session-1",
+                "user-1",
+                chat_config,
+                self._local_target(),
+                organization_id=None,
             )
 
         if changed_binding:
@@ -367,7 +376,11 @@ class TestExecutorSetup:
             patch.object(LocalPCShim, "for_session", for_session),
         ):
             result = await _setup_local_pc_executor(
-                "session-1", "user-1", chat_config, self._local_target()
+                "session-1",
+                "user-1",
+                chat_config,
+                self._local_target(),
+                organization_id=None,
             )
 
         assert result is None
@@ -401,7 +414,11 @@ class TestExecutorSetup:
             ) as detach,
         ):
             result = await _setup_local_pc_executor(
-                "session-1", "user-1", chat_config, self._local_target()
+                "session-1",
+                "user-1",
+                chat_config,
+                self._local_target(),
+                organization_id=None,
             )
 
         assert result is None
@@ -458,7 +475,11 @@ class TestExecutorSetup:
             ),
         ):
             result = await _setup_local_pc_executor(
-                "session-1", "user-1", chat_config, self._local_target()
+                "session-1",
+                "user-1",
+                chat_config,
+                self._local_target(),
+                organization_id=None,
             )
 
         assert result is restored_shim
