@@ -17,6 +17,7 @@ from backend.blocks.mcp.helpers import (
     server_host,
 )
 from backend.blocks.mcp.protocol import ERROR_INVALID_PARAMS, ERROR_METHOD_NOT_FOUND
+from backend.copilot.capabilities.gateways import gateway_note
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk.file_ref import (
     FILE_REF_PREFIX,
@@ -597,13 +598,16 @@ class RunMCPToolTool(BaseTool):
                     match.input_schema, ERROR_SCHEMA_MAX_CHARS
                 )
                 return f" Input schema for '{tool_name}': {schema_json}", schema_json
-            return await asyncio.to_thread(
+            hint, listed = await asyncio.to_thread(
                 unknown_tool_hint,
                 tools,
                 tool_name,
                 capability_id,
                 client.tools_list_partial,
             )
+            # A gateway's own list never names the tools behind it, so calling
+            # one of those by its id lands here.
+            return hint + gateway_note(client.server_url, capability_id), listed
         except Exception:
             # Best-effort — a failed hint lookup must not mask the original
             # tool error.

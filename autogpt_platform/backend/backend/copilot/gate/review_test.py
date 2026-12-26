@@ -230,6 +230,7 @@ def test_a_parked_card_offers_both_rules(tool, subject, kind):
         ("tools_run", Verdict.ASK),
         ("image_generate", Verdict.ASK),
         ("jev_tool_search", Verdict.ASK),
+        ("document_ocr", Verdict.ASK),
         # Free lookups run without a card.
         ("models_search", Verdict.RUN),
         ("ping", Verdict.RUN),

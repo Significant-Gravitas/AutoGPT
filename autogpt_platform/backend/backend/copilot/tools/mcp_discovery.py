@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from backend.blocks.mcp.client import MCPTool
 from backend.blocks.mcp.helpers import server_host
+from backend.copilot.capabilities.gateways import gateway_note
 from backend.copilot.capabilities.mcp_tool_search import rank_tools
 
 from .mcp_discovery_messages import (
@@ -87,10 +88,15 @@ async def discovery_response(
         return await _one_tool(tools, lookup, server_url, session_id, partial)
     searchable = _searchable(tools)
     if lookup.query.strip():
-        return await _search(tools, searchable, lookup, server_url, session_id, partial)
-    if len(tools) > DISCOVERY_MAX_TOOLS:
-        return _names(tools, searchable, lookup, server_url, session_id, partial)
-    return _listing(tools, searchable, lookup, server_url, session_id, partial)
+        found = await _search(
+            tools, searchable, lookup, server_url, session_id, partial
+        )
+    elif len(tools) > DISCOVERY_MAX_TOOLS:
+        found = _names(tools, searchable, lookup, server_url, session_id, partial)
+    else:
+        found = _listing(tools, searchable, lookup, server_url, session_id, partial)
+    found.message += gateway_note(server_url, lookup.capability_id or server_url)
+    return found
 
 
 def unknown_tool_hint(
@@ -212,9 +218,11 @@ async def _one_tool(
     name, capability_id = _labels(lookup, server_url)
     match = next((t for t in tools if t.name == lookup.tool), None)
     if match is None:
-        return await asyncio.to_thread(
+        missing = await asyncio.to_thread(
             _no_such_tool, tools, lookup.tool, name, capability_id, session_id, partial
         )
+        missing.message += gateway_note(server_url, capability_id)
+        return missing
     message = one_tool_message(lookup.tool, name, capability_id) + query_set_aside(
         lookup.query
     )

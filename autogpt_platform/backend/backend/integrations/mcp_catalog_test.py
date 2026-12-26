@@ -147,7 +147,7 @@ def test_aimlapi_catalog_entry_is_filed_under_the_aiml_api_provider():
     )
 
 
-# Every tool the server listed on 2026-11-12. The billed ones charge the user's
+# Every tool the server listed on 2026-12-26. The billed ones charge the user's
 # AI/ML API balance, so the effect map must make each of them ask first.
 AIMLAPI_FREE_TOOLS = [
     "account_balance",
@@ -166,11 +166,15 @@ AIMLAPI_FREE_TOOLS = [
 ]
 AIMLAPI_BILLED_TOOLS = [
     "audio_generate",
+    "document_ocr",
     "embeddings_create",
+    "image_edit",
     "image_generate",
     "jev_model_search",
     "jev_tool_search",
     "llm_chat",
+    "speech_generate",
+    "speech_transcribe",
     "tools_run",
     "video_generate",
 ]
@@ -191,6 +195,31 @@ def test_aimlapi_effect_map_names_exactly_the_published_tools():
     assert sorted(effects.read) == AIMLAPI_FREE_TOOLS
     assert sorted(effects.external) == AIMLAPI_BILLED_TOOLS
     assert effects.irreversible == []
+
+
+GATEWAYS = [entry for entry in get_mcp_catalog() if entry.mcp_server.gateway]
+
+
+@pytest.mark.parametrize("entry", GATEWAYS, ids=lambda entry: entry.name)
+def test_a_gateways_steps_name_tools_its_effect_map_knows(entry: MCPCatalogEntry):
+    gateway = entry.mcp_server.gateway
+    assert gateway is not None and entry.mcp_server.server_url is not None
+    if gateway.steps is None:
+        return
+    effects = [
+        mcp_tool_effect(entry.mcp_server.server_url, step.tool)
+        for step in (gateway.steps.search, gateway.steps.inspect, gateway.steps.run)
+    ]
+    # Every step is mapped, and running a tool is never taken for a lookup.
+    assert None not in effects
+    assert effects[1:] == ["read", "external"]
+
+
+def test_aimlapi_is_a_gateway_with_steps_and_its_catalog_reply_leaves_them_out():
+    entry = get_mcp_catalog_entry_for_url("https://mcp.aimlapi.com/mcp")
+    assert entry is not None
+    assert entry.mcp_server.gateway is not None and entry.mcp_server.gateway.steps
+    assert not {"gateway", "aliases"} & set(entry.mcp_server.model_dump())
 
 
 # Every tool the server listed on 2026-11-18 to a caller with a valid key.
