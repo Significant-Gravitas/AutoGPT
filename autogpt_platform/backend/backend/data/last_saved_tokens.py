@@ -24,16 +24,15 @@ async def last_saved_tokens(
     organization_id: str | None,
     provider: str,
     credential_ids: Collection[str],
-) -> dict[str, str]:
+) -> dict[str, str | None]:
     """Connection id to token as last saved, for those of *credential_ids* that are
     *provider*'s and in *organization_id*, or without one in *user_id*'s personal
     organization: whoever owns the connection now, and whether or not it still is
     one. *credential_ids* must be what the backend recorded a box was given, and the
     organization what it recorded for that box, never what a caller asks for.
 
-    One that can't be read is left out, with an error in the log: nobody can say what
-    to remove, and the box's other connections go on working. So is one with nothing
-    saved any more.
+    None for one that can't be read, with an error in the log: nobody can say what to
+    remove. One with nothing saved any more is left out.
     """
     organization_ids = (
         [organization_id] if organization_id else await personal_org_ids(user_id)
@@ -45,7 +44,7 @@ async def last_saved_tokens(
         }
     )
     cryptor = JSONCryptor()
-    tokens: dict[str, str] = {}
+    tokens: dict[str, str | None] = {}
     for row in rows:
         if canonical_provider(row.provider) != provider or not row.encryptedPayload:
             continue
@@ -58,6 +57,7 @@ async def last_saved_tokens(
                 f"Connection #{row.id} can't be read, so its token can't be removed "
                 f"from what a box gets back: {type(e).__name__}"
             )
+            tokens[row.id] = None
             continue
         if token := bare_token(saved):
             tokens[row.id] = token

@@ -181,11 +181,12 @@ and provider, the ids of every connection the box was given (ids only, for 30 da
 after the box was last used). For those that give no token now, because they were
 disconnected, given to a team, taken from the expert or can't be refreshed, it sends
 the last saved value as `scrub_only`: the proxy removes it from what comes back and
-never puts it in. One whose saved value can't be read is logged and left out. A token
-that a refresh or a new sign-in replaced isn't stored any more, so a provider joins
-the proxy only if its old token stops working then. An hour after a new sign-in the
-backend asks the provider to revoke it (`REVOKES_ONE_TOKEN`), unless another active
-connection of the person holds the same one. That is an attempt, made once: the
+never puts it in. One whose saved value can't be read is logged and left out while
+another login works; if none does, the answer is `incomplete`. A token that a refresh
+or a new sign-in replaced isn't stored any more, so a provider joins the proxy only if
+its old token stops working then. An hour after a new sign-in the backend asks the
+provider to revoke it (`REVOKES_ONE_TOKEN`), unless another active connection of the
+person holds the same one, or can't be read. That is an attempt, made once: the
 sign-in counts even if the provider refuses, takes too long, or the backend restarts
 within the hour. The old token may then still work, though nothing here stores it,
 until somebody revokes it at the provider (the backend logs a warning). At a refresh

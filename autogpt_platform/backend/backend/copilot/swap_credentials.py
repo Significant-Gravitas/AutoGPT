@@ -152,7 +152,8 @@ async def resolve_swap_credential(
     failed, it expired or was disconnected, it belongs to a team by now, the expert no
     longer has it) is not swapped in, and its token as last saved comes along in
     ``scrub_only`` (``last_saved_tokens``).  If those can't be read, the answer has
-    the values that work and says it is ``incomplete``.  When no login gives a token
+    the values that work and says it is ``incomplete``.  It says so too if a single one
+    can't be read and no login works; beside one that works, that one is only logged.  When no login gives a token
     either, it raises ``ProviderTokenUnavailable``.
     """
     entry = SUPPORTED_PROVIDERS.get(name)
@@ -214,9 +215,11 @@ async def resolve_swap_credential(
     incomplete = False
     if without := given - values.keys() - scrub_only.keys():
         try:
-            scrub_only |= await last_saved_tokens(
-                user_id, organization_id, name, without
-            )
+            saved = await last_saved_tokens(user_id, organization_id, name, without)
+            scrub_only |= {id: token for id, token in saved.items() if token}
+            # One unreadable row doesn't stop a login that works. Without one, there
+            # is nothing to keep working.
+            incomplete = not values and None in saved.values()
         except Exception as exc:
             logger.warning(
                 f"Could not read the saved {name} tokens that answers to a box of user "
@@ -230,7 +233,7 @@ async def resolve_swap_credential(
         if not values:
             raise failed[min(unknown)]
         incomplete = True
-    if not values and not scrub_only:
+    if not (values or scrub_only or incomplete):
         return None
     return SwapCredential(
         name=name,

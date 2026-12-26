@@ -712,7 +712,8 @@ async def get_near_expiry_oauth_credentials(
 
 async def token_in_use(user_id: str, provider: str, token: str) -> bool:
     """Whether an active connection of *provider* that *user_id* has, or made, holds
-    *token*: in any organization, and also once it was given to a team."""
+    *token*, or can't be read and so may: in any organization, and also once it was
+    given to a team."""
     rows = await prisma.integrationcredential.find_many(
         where={
             "status": "active",
@@ -731,9 +732,9 @@ async def token_in_use(user_id: str, provider: str, token: str) -> bool:
                 cryptor.decrypt(row.encryptedPayload)
             )
         except Exception:
-            # Nothing can use one that can't be read.
-            logger.error(f"Corrupt credential row {row.id}; skipping")
-            continue
+            # A cache may still hand out its token.
+            logger.error(f"Corrupt credential row {row.id}; it may hold the token")
+            return True
         if bare_token(saved) == token:
             return True
     return False
