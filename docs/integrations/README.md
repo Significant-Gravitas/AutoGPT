@@ -111,6 +111,12 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | [Airtable Webhook Trigger](block-integrations/airtable/triggers.md#airtable-webhook-trigger) | Starts a flow whenever Airtable emits a webhook event |
 | [Baas Bot Delete Recording](block-integrations/baas/bots.md#baas-bot-delete-recording) | Permanently delete a meeting's recorded data |
 | [Baas Bot Fetch Meeting Data](block-integrations/baas/bots.md#baas-bot-fetch-meeting-data) | Retrieve recorded meeting data |
+| [Call Rail Call Summary](block-integrations/callrail/call_summary.md#call-rail-call-summary) | Count a period's calls by marketing source, campaign, keyword or another group: answered, missed, first-time callers, average length and good leads |
+| [Call Rail Find Calls](block-integrations/callrail/calls.md#call-rail-find-calls) | Find the calls a business got or made in a period, by company, tracker, marketing source or whether anyone answered |
+| [Call Rail Find Companies](block-integrations/callrail/companies.md#call-rail-find-companies) | Find the companies in a CallRail account |
+| [Call Rail Find Form Submissions](block-integrations/callrail/forms.md#call-rail-find-form-submissions) | Find the website forms people sent in a period, with their answers, marketing source, lead status and value |
+| [Call Rail Find Trackers](block-integrations/callrail/companies.md#call-rail-find-trackers) | Find a CallRail account's trackers: the phone numbers shown in each ad, listing or website, and the phone they ring |
+| [Call Rail Get Call](block-integrations/callrail/calls.md#call-rail-get-call) | Get one CallRail call: who called, what marketing brought them, how it was scored, and optionally its transcript and a link to the recording |
 | [Create Dictionary](block-integrations/data.md#create-dictionary) | Creates a dictionary with the specified key-value pairs |
 | [Create List](block-integrations/data.md#create-list) | Creates a list with the specified values |
 | [Data For Seo Keyword Suggestions](block-integrations/dataforseo/keyword_suggestions.md#data-for-seo-keyword-suggestions) | Get keyword suggestions from DataForSEO Labs Google API |
@@ -835,6 +841,8 @@ Below is a comprehensive list of all available blocks, categorized by their prim
 | Block Name | Description |
 |------------|-------------|
 | [Add Lead To Campaign](block-integrations/smartlead/campaign.md#add-lead-to-campaign) | Add a lead to a campaign in SmartLead |
+| [Call Rail Mark Call As Spam](block-integrations/callrail/call_updates.md#call-rail-mark-call-as-spam) | Mark a CallRail call as spam |
+| [Call Rail Update Call](block-integrations/callrail/call_updates.md#call-rail-update-call) | Add a note or tags to a CallRail call, or set its lead status or value |
 | [Company Enrichment](block-integrations/dataforb2b/enrich.md#company-enrichment) | Look up and enrich a company using DataForB2B's B2B database — firmographics, headcount/size, industry, domain and social profiles from a company domain, name or LinkedIn URL |
 | [Company Search](block-integrations/dataforb2b/search.md#company-search) | Search companies and accounts by structured filters — industry, headcount/size, location, funding, keywords — using DataForB2B's database |
 | [Create Campaign](block-integrations/smartlead/campaign.md#create-campaign) | Create a campaign in SmartLead |
