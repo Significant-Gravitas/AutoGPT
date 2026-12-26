@@ -80,11 +80,18 @@ WEBHOOK_RE = re.compile(
 RUN_ID_RE = re.compile(r"[0-9]{1,20}")
 COMMIT_RE = re.compile(r"[0-9a-f]{7,40}")
 HEADING_RE = re.compile(r"^#{1,6}\s+(.*)$")
-# A link or image whose text hides its address, as [text](address).
-MASKED_LINK_RE = re.compile(r"!?\[([^\]\n]*)\]\([^)\n]*\)")
+# A link or image whose text hides its address, as [text](address). The address
+# may hold parentheses, one level deep. The text holds no "[", so a long run of
+# them isn't read again from each one.
+MASKED_LINK_RE = re.compile(
+    r"(?<!\\)!?\[((?:\\.|[^\[\]\\\n])*)\]\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)"
+)
+OPEN_BRACKET_RE = re.compile(r"(?<!\\)\\*\[")
 # What Discord reads as Markdown inside a line, or a web address, which it links
-# as it stands: a backslash in one would break it.
-MARKDOWN_RE = re.compile(r"https?://\S+|[\\*_~|\[\]]")
+# as it stands: a backslash in one would break it. An address here starts with a
+# letter or digit and holds no square bracket or backslash, so none of those is
+# ever left as it was: a link needs a "[" to hide its address behind its text.
+MARKDOWN_RE = re.compile(r"(https?://[a-z0-9][^\s\\\[\]]*)|[\\*_~|\[\]]", re.IGNORECASE)
 
 STEPS = ("collect", "report")
 MODES = ("sheet", "digest")
@@ -687,7 +694,10 @@ def highlights(body: str) -> list[str]:
     for line in lines[start + 1 :]:
         if re.match(r"^##\s", line) or line.strip() == "---":
             break
-        text = MASKED_LINK_RE.sub(r"\1", clean(line)).replace("[", "\\[").rstrip()
+        text = MASKED_LINK_RE.sub(r"\1", clean(line)).rstrip()
+        # One backslash before each "[" left, however many it had: two would
+        # show as one, and leave the bracket free to open a link.
+        text = OPEN_BRACKET_RE.sub(r"\\[", text)
         text = HEADING_RE.sub(lambda m: f"**{m[1].replace('**', '')}**", text)
         if not text.strip():
             continue
@@ -1415,10 +1425,11 @@ def inert(text: str) -> str:
     """One clean line with Discord's Markdown switched off, so that a flag's
     description can't open a heading, a list, a link or bold text."""
     text = MARKDOWN_RE.sub(
-        lambda match: match[0] if match[0].startswith("http") else f"\\{match[0]}",
-        text,
+        lambda match: match[0] if match[1] else f"\\{match[0]}", text
     )
-    return re.sub(r"^([#+-])", r"\\\1", text)
+    # What opens a heading or a list, only at the start of a line.
+    text = re.sub(r"^([#+-])", r"\\\1", text)
+    return re.sub(r"^(\d+)(?=\.\s)", r"\1\\", text)
 
 
 def one_line(text: str, limit: int) -> str:
@@ -1463,7 +1474,8 @@ def section(heading: str, entries: list[str]) -> list[str]:
 
 
 def labelled(label: str, entries: list[str]) -> list[str]:
-    """As section(), under a bold label, which says none on its own line."""
+    """As section(), under a bold label. With no entries, the label's own line
+    says none."""
     if not entries:
         return [f"**{label}:** none"]
     return [f"**{label}:**\n{entries[0]}", *entries[1:]]
@@ -1851,41 +1863,53 @@ def utf16_len(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
+@dataclasses.dataclass
+class Row:
+    """A line of a post, or a piece of one too long for a message."""
+
+    text: str
+    line: int  # its number in the whole post
+    # The line its block starts at, or its own when no message holds the block.
+    together: int
+    need: int  # the room to ask for before starting it
+
+
 def messages(blocks: list[str], title: str) -> list[str]:
-    """The blocks as messages under Discord's cap. A block moves whole to the
-    next message when it fits one. A longer one is cut at line ends, and inside
-    a line only when that line is longer than a message."""
+    """The blocks as messages under Discord's cap. A block that fits one message
+    is never parted: it moves to the next one whole, and past the last one it is
+    cut whole. A longer one is cut at line ends, and inside a line only when
+    that line is longer than a message."""
     room = MESSAGE_BUDGET - utf16_len(_part(title, MAX_MESSAGES, MAX_MESSAGES))
     lines = sum(block.count("\n") + 1 for block in blocks)
-    # Each piece of text with the number of the line it came from.
-    groups: list[list[tuple[int, str]]] = []
-    current: list[tuple[int, str]] = []
+    groups: list[list[Row]] = []
+    current: list[Row] = []
     size = 0
-    for index, piece, need in _rows(blocks, room):
-        if current and size + need > room:
+    for row in _rows(blocks, room):
+        if current and size + row.need > room:
             groups.append(current)
             current, size = [], 0
-        current.append((index, piece))
-        size += utf16_len(piece) + 1
+        current.append(row)
+        size += utf16_len(row.text) + 1
         # The message being filled is past the cap: everything from here on is
         # cut, so stop splitting it.
         if len(groups) == MAX_MESSAGES:
             break
     if current:
         groups.append(current)
+    bodies = ["\n".join(row.text for row in group) for group in groups]
     if len(groups) > MAX_MESSAGES:
         last = groups[MAX_MESSAGES - 1]
-        first_cut = groups[MAX_MESSAGES][0][0]
+        first_cut = groups[MAX_MESSAGES][0].line
         while last and (
-            sum(utf16_len(piece) + 1 for _, piece in last)
+            sum(utf16_len(row.text) + 1 for row in last)
             + utf16_len(_cut_notice(lines - first_cut))
             + 1
             > room
         ):
-            first_cut = last.pop()[0]
-        last.append((first_cut, _cut_notice(lines - first_cut)))
-        groups = groups[:MAX_MESSAGES]
-    bodies = ["\n".join(piece for _, piece in group) for group in groups]
+            first_cut = last[-1].together
+            last = [row for row in last if row.line < first_cut]
+        kept = [row.text for row in last] + [_cut_notice(lines - first_cut)]
+        bodies[MAX_MESSAGES - 1 :] = ["\n".join(kept)]
     if len(bodies) == 1:
         return bodies
     return [
@@ -1899,19 +1923,21 @@ def _part(title: str, number: int, total: int) -> str:
     return f"-# {title}, part {number} of {total}\n"
 
 
-def _rows(blocks: list[str], room: int) -> Iterator[tuple[int, str, int]]:
-    """Each line's number, its text in pieces that fit a message, and the room to
-    ask for: with a block's first line, the whole block's, when it fits one. A
-    piece that fills a message alone is one unit over the room with its line
-    end, so whatever comes next starts anew."""
-    index = 0
+def _rows(blocks: list[str], room: int) -> Iterator[Row]:
+    """Each line, in pieces that fit a message. The first line of a block that
+    fits one asks for the whole block's room. A piece that fills a message alone
+    is one unit over the room with its line end, so whatever comes next starts
+    anew."""
+    line = 0
     for block in blocks:
+        start = line
         whole = utf16_len(block) + 1
-        for number, line in enumerate(block.split("\n")):
-            for piece in _pieces(line, room):
-                keep = number == 0 and whole <= room
-                yield index, piece, whole if keep else utf16_len(piece) + 1
-            index += 1
+        fits = whole <= room
+        for text in block.split("\n"):
+            for piece in _pieces(text, room):
+                need = whole if fits and line == start else utf16_len(piece) + 1
+                yield Row(piece, line, start if fits else line, need)
+            line += 1
 
 
 def _pieces(line: str, room: int) -> Iterator[str]:

@@ -12,11 +12,13 @@ import json
 import math
 import os
 import pathlib
+import random
 import re
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 import urllib.parse
 from unittest import mock
@@ -1222,6 +1224,34 @@ class TestCollect(RepoCase):
 
                 self.assertEqual(code, 0)
                 self.assertEqual("beta-flag" in facts["declared"], has_beta)
+
+
+class TestHighlights(unittest.TestCase):
+    def shown(self, line):
+        return "\n".join(rr.highlights(f"## ✨ Highlights\n{line}\n"))
+
+    def test_a_link_keeps_its_text_and_never_hides_an_address(self):
+        for line, expected in {
+            "- [API](https://x.example/Feature_(design)) is new": "- API is new",
+            "- **[Bold](https://x.example)** and ![a picture](https://x.example/a.png)": "- **Bold** and a picture",
+            r"- [foo\]bar](https://x.example) is new": r"- foo\]bar is new",
+            r"- \[plain\] brackets [x]": r"- \[plain\] brackets \[x]",
+            # None of these is a link once posted, so each address is in sight.
+            r"- \[as text](https://x.example)": r"- \[as text](https://x.example)",
+            r"- \[foo\]bar](https://x.example)": r"- \[foo\]bar](https://x.example)",
+            r"- \\[foo](https://x.example)": r"- \[foo](https://x.example)",
+            "- [a [b] c](https://x.example)": r"- \[a \[b] c](https://x.example)",
+        }.items():
+            with self.subTest(line=line):
+                self.assertEqual(self.shown(line), expected)
+
+    def test_a_very_long_line_is_read_once_not_again_from_each_bracket(self):
+        for piece in ("[", "\\", "\\[", "![", "](", "[a](", "[a](b", "[a](b(c)"):
+            started = time.monotonic()
+            self.shown(f"- {piece * 100_000}"[:100_000])
+
+            # Milliseconds. Reading on from each bracket takes half a minute.
+            self.assertLess(time.monotonic() - started, 5, piece)
 
 
 class TestMatching(RepoCase):
@@ -2685,6 +2715,24 @@ class TestMessages(unittest.TestCase):
             self.assertTrue(body.startswith("- `flag-"))
             self.assertTrue(body.endswith("  - PRs: none"))
 
+    def test_past_the_cap_a_flag_is_cut_whole(self):
+        # Of these sizes, some leave the last message room for a flag, but not
+        # for the line that says how much was cut.
+        for size in range(60, 400, 7):
+            with self.subTest(size=size):
+                flags = [
+                    rr.bullet(f"`flag-{n}`, **off**", "x" * size, "PRs: none")
+                    for n in range(400)
+                ]
+
+                posts = rr.messages(flags, "Rollout sheet")
+                kept, notice = "\n".join(self.bodies(posts)).rsplit("\n", 1)
+                whole = kept.count("- `flag-")
+
+                self.assertEqual(len(posts), rr.MAX_MESSAGES)
+                self.assertEqual(kept, "\n".join(flags[:whole]))
+                self.assertEqual(notice, f"Cut: {3 * (400 - whole)} more lines")
+
     def test_a_heading_stays_with_the_first_thing_under_it(self):
         # "### Two" alone would still fit the first message.
         blocks = rr.section("One", ["a" * 1850]) + rr.section("Two", ["- first", "- b"])
@@ -2764,7 +2812,13 @@ class TestMessages(unittest.TestCase):
         for text, shown in {
             "**bold** _it_ ~~no~~ ||hidden||": "\\*\\*bold\\*\\* \\_it\\_ \\~\\~no\\~\\~ \\|\\|hidden\\|\\|",
             "[our site](https://x.example/a_b*c)": "\\[our site\\](https://x.example/a_b*c)",
+            "HTTPS://X.example/a_b_c, a_b": "HTTPS://X.example/a_b_c, a\\_b",
+            # An address behind text would be hidden, so its brackets show.
+            "http://[ here http://](https://x.example/a)": "http://\\[ here http://\\](https://x.example/a)",
+            "https://x.example/a\\[b](https://x.example)": "https://x.example/a\\\\\\[b\\](https://x.example)",
             "# not a heading": "\\# not a heading",
+            "1. not a list": "1\\. not a list",
+            "2.5 times, 3. no": "2.5 times, 3. no",
             "- not a list": "\\- not a list",
             "-# not small print": "\\-# not small print",
             "a \\ b": "a \\\\ b",
@@ -2772,6 +2826,18 @@ class TestMessages(unittest.TestCase):
         }.items():
             with self.subTest(text=text):
                 self.assertEqual(rr.inert(text), shown)
+
+    def test_no_outside_text_leaves_a_bracket_that_could_open_a_link(self):
+        pieces = ["[", "]", "(", ")", "\\", "!", "http://", "https://x.example/a_b"]
+        pieces += [" ", "a", "1.", "#", "*", "_"]
+        pick = random.Random(18697)
+        # A "[" after no backslash, or after an even number of them.
+        live = re.compile(r"(?<!\\)(?:\\\\)*\[")
+        for _ in range(20_000):
+            text = "".join(pick.choices(pieces, k=pick.randint(1, 14)))
+            highlight = "\n".join(rr.highlights(f"## Highlights\n{text}\n"))
+            self.assertNotRegex(rr.inert(rr.one_line(text, 300)), live, text)
+            self.assertNotRegex(highlight, live, text)
 
 
 # --- The workflow -------------------------------------------------------------------
