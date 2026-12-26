@@ -1,5 +1,6 @@
 """The daily report, driven against seeded accounts, request counts written by
-the real counter and the paywall's own check of who has a plan."""
+the real counter and the paywall's own check of who has a plan, made as each
+request is counted."""
 
 import random
 from datetime import UTC, date, datetime, time, timedelta
@@ -8,11 +9,13 @@ from uuid import uuid4
 
 import pytest
 from prisma.enums import AuthIPEventKind, SubscriptionTier
-from prisma.models import AuthIPEvent, AuthUser, User
+from prisma.models import AuthIPEvent, AuthUser, SubscriptionTrial, User
 
 from backend.data import api_activity, auth_ip_events
 from backend.data.redis_client import HOST, PORT
+from backend.data.subscription_trial_config import AcceptedTrialOffer
 from backend.monitoring import no_plan_activity_monitor as monitor
+from backend.util.json import SafeJson
 from backend.util.metrics import DiscordChannel
 from backend.util.test import SpinTestServer
 from backend.util.testing import is_tcp_port_reachable
@@ -173,6 +176,66 @@ async def test_a_larger_group_of_paying_accounts_does_not_hide_a_no_plan_one(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_an_account_whose_trial_ended_overnight_is_not_listed_for_its_day(
+    account, clock, alerts
+):
+    trialing = await account(SubscriptionTier.TRIAL)
+    await _start_trial(trialing)
+    # Three accounts on one IP, but only two of them without a plan that day.
+    pair = [await account(NO_PLAN) for _ in range(2)]
+    for user_id in [trialing, *pair]:
+        await _ip_event(user_id, SHARED_IP, clock.at(9))
+    await _requests(trialing, internal=600)
+    await SubscriptionTrial.prisma().update(
+        where={"userId": trialing},
+        data={"endsAt": datetime.now(UTC) - timedelta(minutes=1)},
+    )
+
+    clock.at(0, day_offset=1)
+    await monitor.report_no_plan_api_activity()
+
+    alerts.assert_not_called()
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_account_is_listed_with_the_requests_it_made_without_a_plan(
+    account, clock, alerts
+):
+    subscriber = await account(NO_PLAN)
+    await _requests(subscriber, internal=400, external=100)
+    await User.prisma().update(
+        where={"id": subscriber}, data={"subscriptionTier": PAYING}
+    )
+    # The counter reuses a plan read for minutes; these requests come after that.
+    api_activity._is_paywalled.cache_delete(subscriber)
+    await _requests(subscriber, internal=300)
+
+    clock.at(0, day_offset=1)
+    await monitor.report_no_plan_api_activity()
+
+    alerts.assert_called_once()
+    message = alerts.call_args.args[0]
+    assert f"`{subscriber}`: 500 requests (400 internal, 100 external)" in message
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_requests_made_before_a_plan_ended_are_not_listed(account, clock, alerts):
+    lapsed = await account(PAYING)
+    await _requests(lapsed, internal=600)
+    await User.prisma().update(where={"id": lapsed}, data={"subscriptionTier": NO_PLAN})
+    # As above: these requests come after the plan read has expired.
+    api_activity._is_paywalled.cache_delete(lapsed)
+    await _requests(lapsed, internal=400, external=100)
+
+    clock.at(0, day_offset=1)
+    await monitor.report_no_plan_api_activity()
+
+    alerts.assert_called_once()
+    message = alerts.call_args.args[0]
+    assert f"`{lapsed}`: 500 requests (400 internal, 100 external)" in message
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_sends_nothing_when_nothing_crosses_a_threshold(account, clock, alerts):
     below = await account(NO_PLAN)
     pair = [await account(NO_PLAN) for _ in range(2)]
@@ -224,6 +287,39 @@ async def _requests(user_id: str, internal: int = 0, external: int = 0) -> None:
     for _ in range(external):
         api_activity.record_api_request(user_id, "external")
     await api_activity.flush()
+
+
+async def _start_trial(user_id: str) -> None:
+    """A card-verified trial running until an hour from now, by the real clock
+    the paywall reads it with."""
+    offer = AcceptedTrialOffer(
+        version="no-plan-report",
+        new_users_from=datetime(2026, 9, 1, tzinfo=UTC),
+        duration_days=7,
+        tier="PRO",
+        billing_cycle="monthly",
+        daily_cost_limit=250_000,
+        weekly_cost_limit=1_000_000,
+        total_cost_limit=1_000_000,
+        onboarding_credit_amount=0,
+        price_id="price_no_plan_report",
+        unit_amount=2000,
+        currency="usd",
+    )
+    now = datetime.now(UTC)
+    await SubscriptionTrial.prisma().create(
+        data={
+            "userId": user_id,
+            "offer": SafeJson(offer.model_dump(mode="json")),
+            "stripeCustomerId": "cus_no_plan_report",
+            "checkoutSuccessUrl": "https://example.test/ok",
+            "checkoutCancelUrl": "https://example.test/cancel",
+            "status": "trialing",
+            "cardVerifiedAt": now,
+            "startedAt": now,
+            "endsAt": now + timedelta(hours=1),
+        }
+    )
 
 
 async def _ip_event(user_id: str, ip: str, at: datetime) -> None:
