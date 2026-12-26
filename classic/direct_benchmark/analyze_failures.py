@@ -594,7 +594,7 @@ class FailureAnalyzer:
             elif cmd == "patterns":
                 self.print_pattern_analysis()
             elif cmd.startswith("strategy "):
-                strategy = line.split(" ", 1)[1]
+                strategy = cmd.split(" ", 1)[1]
                 if strategy in self.strategies:
                     self.print_failed_tests(strategy)
                 else:
@@ -603,16 +603,15 @@ class FailureAnalyzer:
                 test_name = line.split(" ", 1)[1]
                 self.compare_test(test_name)
             elif cmd.startswith("step "):
-                parts = line.split()
-                if len(parts) >= 4 and parts[3].isdigit():
-                    strategy = parts[1]
-                    test_name = parts[2]
-                    step_num = int(parts[3])
-                    self._show_step_detail(strategy, test_name, step_num)
-                else:
+                try:
+                    _, strategy, test_name, number = line.split()[:4]
+                    step_num = int(number)
+                except ValueError:
                     self.console.print(
                         "[red]Usage: step <strategy> <test> <step_num>[/red]"
                     )
+                else:
+                    self._show_step_detail(strategy.lower(), test_name, step_num)
             elif cmd == "list tests":
                 self._list_tests()
             elif cmd == "list strategies":

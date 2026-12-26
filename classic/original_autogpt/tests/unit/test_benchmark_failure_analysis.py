@@ -134,7 +134,13 @@ def test_interactive_mode_finds_tests_by_name(tmp_path, monkeypatch, capsys):
     analyzer = FailureAnalyzer(tmp_path, use_llm=False)
     analyzer.strategies["one_shot"] = analyzer.parse_report("one_shot", path)
     commands = iter(
-        ["STRATEGY one_shot", "test ReadFile", "step one_shot ReadFile 1", "Quit"]
+        [
+            "STRATEGY One_Shot",
+            "test ReadFile",
+            "step One_Shot ReadFile 1",
+            "step one_shot ReadFile first",
+            "Quit",
+        ]
     )
     monkeypatch.setattr("analyze_failures.Prompt.ask", lambda _: next(commands))
 
@@ -144,4 +150,5 @@ def test_interactive_mode_finds_tests_by_name(tmp_path, monkeypatch, capsys):
     assert "ReadFile (attempt 1)" in output and "ReadFile (attempt 2)" in output
     assert "Comparing: ReadFile" in output
     assert "Step 1 Details" in output
+    assert "Usage: step" in output
     assert "not found" not in output and "Unknown" not in output
