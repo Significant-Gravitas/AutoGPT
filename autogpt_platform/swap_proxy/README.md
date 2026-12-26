@@ -183,15 +183,17 @@ disconnected, given to a team, taken from the expert or can't be refreshed, it s
 the last saved value as `scrub_only`: the proxy removes it from what comes back and
 never puts it in. One whose saved value can't be read is logged and left out. A token
 that a refresh or a new sign-in replaced isn't stored any more, so a provider joins
-the proxy only if its old token stops working then. At a new sign-in the backend
-asks the provider to revoke it (`REVOKES_ONE_TOKEN`). That is an attempt: the
-sign-in counts even if the provider refuses or takes too long. The old token may then
-still work, though nothing here stores it, until somebody revokes it at the provider
-(the backend logs a warning). At a refresh the provider has to end it: check that
-live before a provider joins, and before GitHub's sign-ins start to expire (a GitHub
-App, or an OAuth app switched to expiring tokens). Sign in, refresh, and ask with the
-old token: it has to answer `401`. GitHub's tokens don't expire today, so none is
-refreshed; its documentation says a refresh ends the old one.
+the proxy only if its old token stops working then. An hour after a new sign-in the
+backend asks the provider to revoke it (`REVOKES_ONE_TOKEN`), unless another active
+connection of the person holds the same one. That is an attempt, made once: the
+sign-in counts even if the provider refuses, takes too long, or the backend restarts
+within the hour. The old token may then still work, though nothing here stores it,
+until somebody revokes it at the provider (the backend logs a warning). At a refresh
+the provider has to end it: check that live before a provider joins, and before
+GitHub's sign-ins start to expire (a GitHub App, or an OAuth app switched to expiring
+tokens). Sign in, refresh, and ask with the old token: it has to answer `401`. The
+tokens of a GitHub OAuth app without expiring tokens are never refreshed; for the
+others GitHub's documentation says a refresh ends the old one.
 
 Without the proxy (`E2B_EGRESS_PROXY_ADDRESS` empty) commands get the real
 tokens as before, and the box's own environment gets nothing. Emptying the

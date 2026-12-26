@@ -34,6 +34,7 @@ from backend.integrations.oauth.refresh_failure import (
     reconnect_required,
 )
 from backend.integrations.providers import ProviderName
+from backend.util.background import _background_tasks
 
 app = fastapi.FastAPI()
 app.include_router(router)
@@ -208,19 +209,38 @@ def _ended(revoke: AsyncMock) -> list[str]:
     ]
 
 
+async def _revokes_done() -> None:
+    """Every replaced token's revoke has run, or been cancelled."""
+    tasks = [t for t in _background_tasks if t.get_name().startswith("revoke-replaced")]
+    await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 5)
+
+
+@pytest.fixture
+def in_use(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Whether another connection holds the replaced token, asked with no wait."""
+    asked = AsyncMock(return_value=False)
+    monkeypatch.setattr(router_module, "token_in_use", asked)
+    monkeypatch.setattr(router_module, "REVOKE_REPLACED_AFTER_SECONDS", 0)
+    return asked
+
+
 async def _sign_in_again(
-    monkeypatch: pytest.MonkeyPatch, revoke: AsyncMock, provider: str = "github"
+    monkeypatch: pytest.MonkeyPatch,
+    revoke: AsyncMock,
+    provider: str = "github",
+    given: str = "new",
 ) -> OAuth2Credentials:
     manager = FakeCredsManager([_with_token("old", provider)])
     monkeypatch.setattr(router_module, "creds_manager", manager)
     monkeypatch.setattr(router_module, "revoke_provider_tokens", revoke)
     await _merge_or_create_credential(
-        "user-1", ProviderName(provider), _with_token("new", provider), None
+        "user-1", ProviderName(provider), _with_token(given, provider), None
     )
     return manager.creds["gh-1"]
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("in_use")
 @pytest.mark.parametrize(
     "provider, ended", [("github", ["old"]), ("google", []), ("linear", [])]
 )
@@ -231,12 +251,73 @@ async def test_signing_in_again_ends_the_old_token_where_that_spares_the_new_one
     revoke = AsyncMock(return_value=True)
 
     stored = await _sign_in_again(monkeypatch, revoke, provider)
+    await _revokes_done()
 
     assert stored.access_token.get_secret_value() == "new"
     assert _ended(revoke) == ended
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("in_use")
+async def test_the_same_token_again_is_never_ended(monkeypatch: pytest.MonkeyPatch):
+    """Ending "the old one" would end the new sign-in."""
+    revoke = AsyncMock(return_value=True)
+
+    stored = await _sign_in_again(monkeypatch, revoke, given="old")
+    await _revokes_done()
+
+    assert stored.access_token.get_secret_value() == "old"
+    revoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_token_another_connection_holds_is_not_ended(
+    monkeypatch: pytest.MonkeyPatch, in_use: AsyncMock
+):
+    in_use.return_value = True
+    revoke = AsyncMock(return_value=True)
+
+    await _sign_in_again(monkeypatch, revoke)
+    await _revokes_done()
+
+    in_use.assert_awaited_once_with("user-1", "github", "old")
+    revoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_token_is_not_ended_when_nobody_can_say_who_holds_it(
+    monkeypatch: pytest.MonkeyPatch, in_use: AsyncMock
+):
+    in_use.side_effect = ConnectionError()
+    revoke = AsyncMock(return_value=True)
+
+    await _sign_in_again(monkeypatch, revoke)
+    await _revokes_done()
+
+    revoke.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_replaced_token_works_on_for_a_while_and_a_restart_says_so(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """The sign-in doesn't wait for it, and what read the old token goes on."""
+    revoke = AsyncMock(return_value=True)
+
+    await _sign_in_again(monkeypatch, revoke)
+    [task] = [t for t in _background_tasks if t.get_name() == "revoke-replaced-gh-1"]
+    await asyncio.sleep(0)
+    task.cancel()
+    await _revokes_done()
+
+    assert router_module.REVOKE_REPLACED_AFTER_SECONDS >= 600
+    revoke.assert_not_awaited()
+    assert "Did not revoke the github token" in caplog.text
+    assert "old" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("in_use")
 async def test_two_sign_ins_at_once_end_every_token_but_the_last(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -263,12 +344,14 @@ async def test_two_sign_ins_at_once_end_every_token_but_the_last(
                 for value in ("first", "second")
             )
         )
+    await _revokes_done()
 
     kept = manager.creds["gh-1"].access_token.get_secret_value()
     assert sorted([*_ended(revoke), kept]) == ["first", "old", "second"]
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("in_use")
 @pytest.mark.parametrize("how", ["refuses", "never answers"])
 async def test_signing_in_again_counts_when_the_old_token_cant_be_ended(
     monkeypatch: pytest.MonkeyPatch, how: str
@@ -282,6 +365,7 @@ async def test_signing_in_again_counts_when_the_old_token_cant_be_ended(
     monkeypatch.setattr(router_module, "REVOKE_REPLACED_SECONDS", 0.01)
 
     stored = await _sign_in_again(monkeypatch, AsyncMock(side_effect=revoke))
+    await _revokes_done()
 
     assert stored.access_token.get_secret_value() == "new"
 

@@ -338,6 +338,7 @@ class Backend:
     def __init__(self, values: dict[str, str], scrub_only: dict[str, str]):
         self.values, self.scrub_only = values, scrub_only
         self.incomplete = False
+        self.sources: list[BackendCredentialSource] = []
 
     def take_away(self, name: str) -> None:
         self.scrub_only[name] = self.values.pop(name)
@@ -360,7 +361,13 @@ class Backend:
             )
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
-        return BackendCredentialSource("http://backend", client)
+        source = BackendCredentialSource("http://backend", client)
+        self.sources.append(source)
+        return source
+
+    async def close(self) -> None:
+        for source in self.sources:
+            await source.aclose()
 
 
 @pytest.mark.parametrize("since", ["the same proxy", "another proxy"])
@@ -415,6 +422,7 @@ async def test_a_login_taken_away_between_two_requests_is_removed_and_not_sent(
     finally:
         for proxy in proxies:
             await proxy.stop()
+        await backend.close()
         await upstream.stop()
 
 
@@ -441,6 +449,7 @@ async def test_a_write_whose_answer_is_withheld_says_it_may_have_gone_through(tm
         )
     finally:
         await proxy.stop()
+        await backend.close()
         await upstream.stop()
     # It was sent, once, with the login that works.
     [sent] = upstream.seen
@@ -474,6 +483,7 @@ async def test_a_withheld_answer_that_never_ends_is_hung_up_on(tmp_path, unendin
         await asyncio.wait_for(upstream.hung_up.wait(), timeout=5)
     finally:
         await proxy.stop()
+        await backend.close()
         await upstream.stop()
     assert len(upstream.seen) == 1
     assert raw == b""

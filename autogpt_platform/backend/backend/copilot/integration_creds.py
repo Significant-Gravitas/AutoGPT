@@ -77,8 +77,8 @@ _GRANT_SCRIPT = (
     'redis.call("expire", KEYS[2], ARGV[3]) '
     "return 1"
 )
-# Restart both clocks. The grants go into the list first, for a box given them before
-# the list existed.
+# Restart both clocks. The grants go into the list first: a grant is always in it, also
+# one made by a backend that kept no list.
 _RENEW_SCRIPT = (
     'redis.call("sunionstore", KEYS[2], KEYS[2], KEYS[1]) '
     'redis.call("expire", KEYS[1], ARGV[1]) '

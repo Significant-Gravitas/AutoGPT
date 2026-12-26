@@ -4,6 +4,7 @@ go into the box's requests, and what is only removed from what comes back. End t
 through the web app's routes, the service's own app, Postgres and Redis; only the
 provider is faked."""
 
+import asyncio
 import logging
 import time
 import uuid
@@ -14,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 import pytest_asyncio
+from prisma.enums import CredentialOwnerType
 from pydantic import BaseModel, SecretStr
 
 from backend.api.features.integrations import router
@@ -28,6 +30,7 @@ from backend.data.redis_client import get_redis_async
 from backend.integrations import creds_manager
 from backend.integrations.credential_scope import credential_scope
 from backend.util import e2b_network, service_auth
+from backend.util.background import _background_tasks
 from backend.util.settings import Settings
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -434,9 +437,54 @@ async def test_a_login_nobody_can_read_doesnt_stop_the_other(
     assert len(reported) == (1 if saved else 0)
 
 
+async def _same_token_in(box: Box, place: str) -> None:
+    """Another login of the person's with the sign-in's token."""
+    if place == "no other login":
+        return
+    other = OAuth2Credentials(
+        provider="github",
+        username="another",
+        access_token=SecretStr("SECRET-SIGN-IN"),
+        scopes=["repo"],
+    )
+    with credential_scope(None if place == "their own organization" else box.org_id):
+        await creds_manager.IntegrationCredentialsManager().create(box.user_id, other)
+    if place == "a team":
+        await prisma.integrationcredential.update(
+            where={"id": other.id},
+            data={
+                "ownerType": CredentialOwnerType.TEAM,
+                "ownerId": box.team_id,
+                "teamId": box.team_id,
+            },
+        )
+    if place == "a disconnected login":
+        await prisma.integrationcredential.update(
+            where={"id": other.id}, data={"status": "revoked"}
+        )
+
+
+@pytest.mark.parametrize(
+    "place, ended",
+    [
+        ("no other login", True),
+        ("a disconnected login", True),
+        ("their own organization", False),
+        ("a team", False),
+    ],
+)
 async def test_signing_in_again_ends_the_token_it_replaces(
-    api: httpx.AsyncClient, service: httpx.AsyncClient, box: Box, provider: Provider
+    api: httpx.AsyncClient,
+    service: httpx.AsyncClient,
+    box: Box,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+    place: str,
+    ended: bool,
 ) -> None:
+    """Unless another login that works holds the same one."""
+    monkeypatch.setattr(router, "REVOKE_REPLACED_AFTER_SECONDS", 0)
+    await _same_token_in(box, place)
     provider.exchange.return_value = OAuth2Credentials(
         provider="github",
         username="octocat",
@@ -459,7 +507,9 @@ async def test_signing_in_again_ends_the_token_it_replaces(
     assert done.status_code == 200, done.text
     assert done.json()["id"] == box.sign_in
 
-    assert provider.revoked() == ["SECRET-SIGN-IN"]
+    revokes = f"revoke-replaced-{box.sign_in}"
+    await asyncio.gather(*(t for t in _background_tasks if t.get_name() == revokes))
+    assert provider.revoked() == (["SECRET-SIGN-IN"] if ended else [])
     answer = await _answer(service, box)
     assert answer["values"] == {box.sign_in: "SECRET-NEW", box.key: "SECRET-KEY"}
 

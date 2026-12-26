@@ -42,6 +42,7 @@ from backend.data.model import (
     User,
     UserIntegrations,
     UserMetadata,
+    bare_token,
 )
 from backend.data.notifications import (
     AudienceAction,
@@ -54,6 +55,7 @@ from backend.data.product_mail_audience import product_mail_audience_where
 from backend.data.profile import ensure_profile
 from backend.data.subscription_trial import get_subscription_trial
 from backend.data.tenancy import has_live_resource_access
+from backend.integrations.providers import canonical_provider
 from backend.notifications.audience_enrichment import points_at_excluded_country
 from backend.notifications.posthog_audience import set_account_properties
 from backend.notifications.queue import queue_audience_change
@@ -706,6 +708,35 @@ async def get_near_expiry_oauth_credentials(
             candidates.append((row.ownerId, row.organizationId, credential))
 
     return candidates
+
+
+async def token_in_use(user_id: str, provider: str, token: str) -> bool:
+    """Whether an active connection of *provider* that *user_id* has, or made, holds
+    *token*: in any organization, and also once it was given to a team."""
+    rows = await prisma.integrationcredential.find_many(
+        where={
+            "status": "active",
+            "OR": [
+                {"createdByUserId": user_id},
+                {"ownerType": CredentialOwnerType.USER, "ownerId": user_id},
+            ],
+        }
+    )
+    cryptor = JSONCryptor()
+    for row in rows:
+        if canonical_provider(row.provider) != provider:
+            continue
+        try:
+            saved = CREDENTIALS_ADAPTER.validate_python(
+                cryptor.decrypt(row.encryptedPayload)
+            )
+        except Exception:
+            # Nothing can use one that can't be read.
+            logger.error(f"Corrupt credential row {row.id}; skipping")
+            continue
+        if bare_token(saved) == token:
+            return True
+    return False
 
 
 async def set_user_credentials(

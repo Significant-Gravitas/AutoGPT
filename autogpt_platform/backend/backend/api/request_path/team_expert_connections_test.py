@@ -144,6 +144,8 @@ def organizations_on(monkeypatch: pytest.MonkeyPatch, no_schedules: None) -> Non
     )
     # What a test cached isn't another's.
     integration_creds._invalidate_all_provider_caches()
+    # Nor is what one gave to the box whose id they share.
+    monkeypatch.setattr(swap_credentials, "given_to_box", AsyncMock(return_value=set()))
 
 
 @pytest.fixture

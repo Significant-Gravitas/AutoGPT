@@ -861,7 +861,6 @@ class TestPlaceholders:
         assert placeholder_env({})["GH_TOKEN"] == ""
 
     @pytest.mark.asyncio(loop_scope="session")
-    @pytest.mark.asyncio(loop_scope="session")
     async def test_a_token_cached_without_its_id_is_looked_up_again(self):
         _token_cache[(_USER, _PROVIDER, None, frozenset(), None, None)] = "tok-older"
         manager = self._manager([self.older])
