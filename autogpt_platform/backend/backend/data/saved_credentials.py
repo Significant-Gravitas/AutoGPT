@@ -15,7 +15,10 @@ def read_saved_credentials(
     row: IntegrationCredential, cryptor: JSONCryptor
 ) -> tuple[Credentials | None, str]:
     """None when the row can't be read, and why not: with the fields that failed,
-    never what was in them, which the error's own text can quote."""
+    never what was in them, which the error's own text can quote. None with no reason
+    when nothing is saved in it any more."""
+    if not row.encryptedPayload:
+        return None, ""
     data = cryptor.decrypt(row.encryptedPayload)
     if not data:
         return None, "it can't be decrypted"
@@ -35,10 +38,9 @@ def saved_tokens(
     login that has no token."""
     cryptor = JSONCryptor()
     for row in rows:
-        if canonical_provider(row.provider) != provider or not row.encryptedPayload:
+        if canonical_provider(row.provider) != provider:
             continue
         saved, why_not = read_saved_credentials(row, cryptor)
-        if saved is None:
-            yield row.id, None, why_not
-        elif token := bare_token(saved):
-            yield row.id, token, ""
+        token = bare_token(saved) if saved else None
+        if token or why_not:
+            yield row.id, token, why_not

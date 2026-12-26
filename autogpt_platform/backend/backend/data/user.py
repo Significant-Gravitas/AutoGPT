@@ -677,17 +677,18 @@ async def get_user_credentials(
 def _readable(
     rows: list[IntegrationCredential],
 ) -> Iterator[tuple[IntegrationCredential, Credentials]]:
-    """Those of *rows* that can be read; the others are logged."""
+    """Those of *rows* that can be read. The others are logged, but for one with
+    nothing saved any more."""
     cryptor = JSONCryptor()
     for row in rows:
         saved, why_not = read_saved_credentials(row, cryptor)
-        if saved is None:
+        if saved is not None:
+            yield row, saved
+        elif why_not:
             logger.error(
                 f"Corrupt credential row {row.id} for user {row.ownerId}; "
                 f"skipping: {why_not}"
             )
-        else:
-            yield row, saved
 
 
 async def get_near_expiry_oauth_credentials(
@@ -820,8 +821,8 @@ async def set_user_credentials(
         for row in existing_rows:
             if row.id in incoming_ids or row.status != "active":
                 continue
-            saved, why_not = read_saved_credentials(row, cryptor)
-            if saved is None and not _meant_to_go(row, removed_id, replaced_provider):
+            _, why_not = read_saved_credentials(row, cryptor)
+            if why_not and not _meant_to_go(row, removed_id, replaced_provider):
                 logger.warning(
                     f"Kept credential row {row.id} of user {user_id} while others "
                     f"were saved, as it can't be read: {why_not}"
