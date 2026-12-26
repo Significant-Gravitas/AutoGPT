@@ -76,6 +76,9 @@ class Ask(BaseModel):
     own_only: bool = False
     # The lowest version the route has ever taken.
     lowest: int = -(2**31)
+    # It acts on an expert's paused schedule, which the desk has none of, so
+    # it is asked only to refuse a version, never to work with one.
+    refuses_only: bool = False
 
 
 @pytest.fixture(autouse=True)
@@ -274,6 +277,19 @@ def _asks(desk: Desk) -> list[Ask]:
             route="PUT /api/graphs/{graph_id}",
             body={**graph, "id": desk.graph_id, "forked_from_version": VERSION},
         ),
+        Ask(
+            route="POST /api/experts/{expert_id}/schedules/{schedule_id}/resume",
+            params={"workflow_id": "no-such-workflow"},
+            body={
+                **schedule,
+                "id": "no-such-schedule",
+                "user_id": desk.user_id,
+                "graph_id": desk.graph_id,
+                "input_data": {},
+                "next_run_time": "",
+            },
+            refuses_only=True,
+        ),
     ]
 
 
@@ -305,6 +321,7 @@ async def test_a_workflow_works_at_the_version_it_was_saved_at(
         f"{ask.route}: {answer.status_code} {answer.text[:200]}"
         for ask in _asks(desk)
         if version >= ask.lowest
+        and not ask.refuses_only
         and not (ask.own_only and desk.in_a_company)
         and not (answer := await _send(site, desk, ask, version)).is_success
     ]
@@ -390,6 +407,8 @@ async def _send(
         org_id=desk.org_id,
         version=version,
         graph_version=version,
+        expert_id="no-such-expert",
+        schedule_id="no-such-schedule",
     )
     return await site.request(
         method,

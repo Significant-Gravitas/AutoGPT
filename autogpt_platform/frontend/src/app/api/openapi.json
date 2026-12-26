@@ -10834,6 +10834,9 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "402": {
+            "description": "The plan of the organization the expert is in"
+          },
           "404": { "description": "Expert or schedule not found" },
           "409": { "description": "The expert's schedules are paused" },
           "422": {

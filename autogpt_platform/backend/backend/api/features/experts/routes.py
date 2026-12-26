@@ -793,10 +793,10 @@ async def get_expert_detach_preview(
 
 @router.post(
     "/{expert_id}/schedules/{schedule_id}/resume",
-    dependencies=[Depends(enforce_payment_paywall)],
     operation_id="resume_expert_workflow_schedule",
     status_code=204,
     responses={
+        402: {"description": "The plan of the organization the expert is in"},
         404: {"description": "Expert or schedule not found"},
         409: {"description": "The expert's schedules are paused"},
     },
@@ -807,8 +807,10 @@ async def resume_expert_workflow_schedule(
     workflow_id: str,
     schedule: GraphExecutionJobInfo,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: RequestContext = Security(get_request_context),
 ) -> None:
     """Resume one paused workflow without resetting the expert's budget."""
+    await expert_paid_for(user_id, expert_id, ctx)
     expert = await experts_db.get_expert(user_id, expert_id)
     if expert is None or expert.is_archived:
         raise fastapi.HTTPException(status_code=404, detail="Expert not found")
