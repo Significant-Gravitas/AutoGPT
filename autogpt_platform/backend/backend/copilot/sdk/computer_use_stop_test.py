@@ -1,6 +1,7 @@
 """Taking computer use back: what the chat's page says of it, and what its "Stop
 allowing" does. Played as a person meets it (``computer_use_harness_test``)."""
 
+import asyncio
 import time
 from collections.abc import AsyncIterator
 from typing import Any
@@ -30,6 +31,7 @@ from backend.copilot.sdk.computer_use_harness_test import (
 )
 
 WIDER = ["expert", "team"]
+_HANG_SECONDS = 30
 # What the page says of a chat that has nothing to stop.
 ASKS = ("asks", None, False)
 
@@ -575,6 +577,42 @@ async def test_a_call_that_is_being_taken_up_does_not_start_after_a_stop(
 
     scene.computer.computer.tools.side_effect = then_stopped
     answer = await turn.call(CLICK)
+
+    assert "pressed Stop allowing" in read(answer)["error"]
+    assert scene.sent() == ran
+
+
+@pytest.mark.parametrize("approvals", [True, False])
+async def test_a_call_let_run_while_the_yes_is_going_does_not_start_after_the_stop(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch, approvals: bool
+):
+    """The yes still counts when the call is made. Then the computer is busy until the
+    stop is done."""
+    scene.approvals = approvals
+    chat = await allowed(scene) if approvals else scene.chat()
+    await scene.answer_the_popup(chat, allow=True)
+    turn, ran = await scene.turn(chat), scene.sent()
+    calls: list[asyncio.Task[dict[str, Any]]] = []
+    let_run, stopped = asyncio.Event(), asyncio.Event()
+    take_back, send = chat_rules.take_back, scene.computer.computer.call.side_effect
+
+    async def with_a_call_before_it(*args: Any, **kwargs: Any) -> None:
+        calls.append(asyncio.create_task(turn.call(CLICK)))
+        await asyncio.wait_for(let_run.wait(), _HANG_SECONDS)
+        await take_back(*args, **kwargs)
+
+    async def once_there_is_room(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        let_run.set()
+        await stopped.wait()
+        return await send(*args, **kwargs)
+
+    monkeypatch.setattr(chat_rules, "take_back", with_a_call_before_it)
+    scene.computer.computer.call.side_effect = once_there_is_room
+    try:
+        await scene.stop_allowing(chat)
+    finally:
+        stopped.set()
+        (answer,) = await asyncio.gather(*calls)
 
     assert "pressed Stop allowing" in read(answer)["error"]
     assert scene.sent() == ran

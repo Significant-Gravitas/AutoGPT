@@ -182,10 +182,11 @@ async def stop_allowing(user_id: str, session: ChatSession) -> bool:
         }
     if on_a_card:
         await set_computer_use_consent(session.session_id, user_id, approved=False)
-    await _note_the_stop(user_id, session, place, reach)
     await chat_rules.take_back(chats, subjects, user_id, up_to=reach)
     if not on_a_card:
         await set_computer_use_consent(session.session_id, user_id, approved=False)
+    # Once the yes is gone, so that a call it let run until then is from before the stop.
+    await _note_the_stop(user_id, session, place, reach)
     return True
 
 

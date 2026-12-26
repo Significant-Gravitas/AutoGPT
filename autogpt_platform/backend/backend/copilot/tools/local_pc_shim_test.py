@@ -1001,17 +1001,16 @@ class TestComputerProxy:
         call = asyncio.create_task(
             shim.computer.call("click", {}, before_send=last_word)
         )
-        for _ in range(10):
-            # It gets as far as it can.
-            await asyncio.sleep(0)
-        last_word.assert_not_awaited()
-        shim._update_pending_capacity(1, source="test")
+        try:
+            for _ in range(10):
+                # It gets as far as it can.
+                await asyncio.sleep(0)
+            last_word.assert_not_awaited()
+        finally:
+            shim._update_pending_capacity(1, source="test")
+            (outcome,) = await asyncio.gather(call, return_exceptions=True)
 
-        if goes:
-            await call
-        else:
-            with pytest.raises(ShimComputerUseError, match="They stopped it"):
-                await call
+        assert outcome is ended if not goes else outcome == {}
         last_word.assert_awaited_once()
         assert shim._rpc.await_count == int(goes)
 
