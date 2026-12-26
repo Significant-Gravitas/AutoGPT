@@ -1,0 +1,48 @@
+---
+description: Publish draft Deputy shifts and tell staff.
+layout:
+  description:
+    visible: false
+---
+
+# Deputy Publish Shifts
+<!-- MANUAL: file_description -->
+Publish draft shifts in Deputy, which shows them to staff and notifies them.
+<!-- END MANUAL -->
+
+## Deputy Publish Shifts
+
+### What it is
+Publish draft shifts in Deputy: staff can see them from then on, open ones can be claimed, and Deputy notifies people the way you choose. If Deputy finds a problem, nothing is published.
+
+### How it works
+<!-- MANUAL: how_it_works -->
+Looks up the shifts first: if any can't be found, nothing is published, and those already published are left alone. It then asks Deputy to publish the rest and notify staff in the way chosen; text messages can cost the business extra. If Deputy finds a problem with the shifts, its reasons are in the error and nothing is published.
+
+Deputy publishes in the background, so the block looks again for up to about 15 seconds. Shifts it saw published are in `published_ids`; the others are in `unconfirmed_ids`, to check in Deputy before trying again.
+<!-- END MANUAL -->
+
+### Inputs
+
+| Input | Description | Type | Required |
+|-------|-------------|------|----------|
+| shift_ids | The shifts to publish, up to 100 | List[int] | Yes |
+| notify | How Deputy tells staff. Text messages can cost the business extra. none still makes the shifts visible | "email_and_push" \| "sms" \| "sms_email_and_push" \| "none" | No |
+
+### Outputs
+
+| Output | Description | Type |
+|--------|-------------|------|
+| error | Error message if the operation failed | str |
+| published_ids | Shifts this run published, confirmed in Deputy | List[int] |
+| unconfirmed_ids | Shifts Deputy accepted but had not finished publishing. Check Deputy before publishing them again | List[int] |
+| already_published_ids | Shifts left alone because staff could already see them | List[int] |
+
+### Possible use case
+<!-- MANUAL: use_case -->
+**Approve, Then Publish**: Draft the week, let a manager approve it, and publish on their yes.
+
+**Last-Minute Cover**: Publish an open shift so that staff can claim it right away.
+<!-- END MANUAL -->
+
+---

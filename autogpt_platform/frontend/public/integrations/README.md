@@ -23,6 +23,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `datadog.png`     | [Datadog app icon](https://corp.dd-static.net/img/favicons/apple-touch-icon.png), linked from [datadoghq.com](https://www.datadoghq.com); rounded to match the other logos
 | `dataforb2b.png`  | [DataForB2B favicon](https://dataforb2b.ai/asset/favicon-192x192.png)                                                                                                            |
 | `deel.png` | [Deel site icon](https://www.deel.com/apple-icon.png?apple-icon.2wthf3hgqrqps.png), linked from [www.deel.com](https://www.deel.com); resized to 128x128 and rounded to match the other logos |
+| `deputy.png` | [Deputy site icon](https://www.deputy.com/apple-touch-icon.png), linked from [www.deputy.com](https://www.deputy.com); resized to 128x128 to match the other logos |
 | `drata.png` | [Drata developer portal icon](https://developers.drata.com/icons/icon-256x256.png), linked from [developers.drata.com](https://developers.drata.com); resized to 128x128 and rounded to match the other logos |
 | `elevenlabs.png`  | [ElevenLabs app icon](https://elevenlabs.io/apple-icon.png)                                                                                                                      |
 | `evernote.png` | [Evernote site icon](https://evernote.com/images/evernote-logo-ios.png), linked from [evernote.com](https://evernote.com); resized to 128x128 and rounded to match the other logos |
