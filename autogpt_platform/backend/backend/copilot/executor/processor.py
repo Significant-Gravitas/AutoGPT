@@ -1470,8 +1470,9 @@ class CoPilotProcessor:
                 turn_saved = save_tracker is not None and save_tracker.saved
                 if stopped_refresh is not None:
                     stopped_refresh.report(turn_saved)
+                completion_sent = False
                 try:
-                    await deferred.finish(
+                    completion_sent = await deferred.finish(
                         stream_registry.mark_session_completed(
                             entry.session_id,
                             error_message=error_msg,
@@ -1490,6 +1491,11 @@ class CoPilotProcessor:
                 except Exception as mark_err:
                     log.error(f"Failed to mark session completed: {mark_err}")
                 finally:
+                    # A completion that went out carries the flag. One that
+                    # did not (Stop's timeout had already failed the turn)
+                    # told nobody, so the refresh still has to.
+                    if stopped_refresh is not None and completion_sent is not True:
+                        stopped_refresh.report(False)
                     # A save that landed after the completion read its flag
                     # found the turn still running, so nothing went out yet.
                     if (
