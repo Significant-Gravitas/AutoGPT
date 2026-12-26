@@ -66,12 +66,16 @@ export function LocalPCBadge({
             ? "Local PC disconnected"
             : "Local PC";
 
+  // Where Otto asks on a card in the chat, this is nobody's answer.
+  const consent = executor?.computer_use_asks_on_a_card
+    ? null
+    : executor?.computer_use_consent;
   const consentLabel =
-    executor?.computer_use_consent === "approved"
+    consent === "approved"
       ? "Computer control allowed for this session"
-      : executor?.computer_use_consent === "denied"
+      : consent === "denied"
         ? "Computer control denied for this session"
-        : executor?.computer_use_consent === "pending"
+        : consent === "pending"
           ? "Computer control awaiting your decision"
           : null;
 
