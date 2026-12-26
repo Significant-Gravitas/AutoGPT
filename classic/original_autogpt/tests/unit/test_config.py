@@ -5,6 +5,7 @@ for the AI and ensures it behaves as a singleton.
 
 import asyncio
 import os
+from pathlib import Path
 from typing import Any
 from unittest import mock
 
@@ -22,8 +23,11 @@ from openai.pagination import AsyncPage
 from openai.types import Model
 from pydantic import SecretStr
 
-from forge.llm.providers import CHAT_MODELS
+from forge.llm.providers import CHAT_MODELS, ModelName, MultiProvider
 from forge.llm.providers.anthropic import AnthropicModelName
+from forge.llm.providers.groq import GroqModelName
+from forge.llm.providers.llamafile import LlamafileModelName
+from forge.llm.providers.openai import OpenAIModelName
 
 
 def test_initial_values(config: AppConfig) -> None:
@@ -60,6 +64,71 @@ async def test_fallback_to_gpt3_if_gpt4_not_available(
 
     assert config.fast_llm == GPT_3_MODEL
     assert config.smart_llm == GPT_3_MODEL
+
+
+@pytest.mark.parametrize(
+    "model, replacement",
+    [
+        (OpenAIModelName.GPT4_TURBO, OpenAIModelName.GPT6_2_SOL),
+        (OpenAIModelName.O3, OpenAIModelName.GPT6_1_TERRA),
+        (OpenAIModelName.GPT3_ROLLING, OpenAIModelName.GPT6_LUNA),
+        (LlamafileModelName.MISTRAL_7B_INSTRUCT, OpenAIModelName.GPT6_LUNA),
+    ],
+)
+async def test_a_model_that_is_gone_is_replaced_by_one_that_costs_no_more(
+    config: AppConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    model: ModelName,
+    replacement: OpenAIModelName,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    current = [info for name, info in CHAT_MODELS.items() if name.startswith("gpt-6")]
+    monkeypatch.setattr(
+        MultiProvider, "get_available_chat_models", mock.AsyncMock(return_value=current)
+    )
+    config.smart_llm = model
+
+    await apply_overrides_to_config(config)
+
+    assert config.smart_llm == replacement
+    assert f"Setting smart_llm to {replacement.value}." in caplog.text
+
+
+GPT = (GPT_4_MODEL, GPT_3_MODEL)
+CLAUDE = (AnthropicModelName.CLAUDE_SONNET, AnthropicModelName.CLAUDE_HAIKU)
+GROQ = (GroqModelName.GPT_OSS_120B, GroqModelName.GPT_OSS_20B)
+
+
+@pytest.mark.parametrize(
+    "env, models",
+    [
+        ({}, GPT),
+        ({"OPENAI_API_KEY": "x", "ANTHROPIC_API_KEY": "x", "GROQ_API_KEY": "x"}, GPT),
+        ({"ANTHROPIC_API_KEY": "x", "GROQ_API_KEY": "x"}, CLAUDE),
+        ({"ANTHROPIC_AUTH_TOKEN": "x"}, CLAUDE),
+        ({"GROQ_API_KEY": "x"}, GROQ),
+        (
+            {"ANTHROPIC_API_KEY": "x", "SMART_LLM": "claude-opus-5-6"},
+            (AnthropicModelName.CLAUDE_OPUS, AnthropicModelName.CLAUDE_HAIKU),
+        ),
+    ],
+)
+def test_the_default_models_depend_on_the_api_keys(
+    env: dict[str, str],
+    models: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    for name in ("OPENAI", "ANTHROPIC", "GROQ"):
+        monkeypatch.delenv(f"{name}_API_KEY", raising=False)
+    for name in ("ANTHROPIC_AUTH_TOKEN", "SMART_LLM", "FAST_LLM"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    config = ConfigBuilder.build_config_from_env(workspace=tmp_path)
+
+    assert (config.smart_llm, config.fast_llm) == models
 
 
 @pytest.mark.asyncio
