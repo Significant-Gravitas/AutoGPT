@@ -11,6 +11,7 @@ from backend.blocks import llm
 from backend.data.llm_registry.llm_models import LLMModel
 from backend.util.llm.prompt_refusal import PROMPT_REFUSED_MESSAGE, PromptRefusedError
 from backend.util.llm.provider_billing import PROVIDER_UNAVAILABLE_MESSAGE
+from backend.util.llm.providers import SMALL_CALL_REASONING_FLOOR
 
 
 @pytest.mark.parametrize(
@@ -111,11 +112,12 @@ async def test_invalid_model_guidance_does_not_echo_provider_payload():
     assert "https://developers.openai.com/api/docs/models" in message
 
 
-@pytest.mark.parametrize("max_tokens", [1, 2, None])
+@pytest.mark.parametrize("max_tokens", [1, 2, 600, None])
 async def test_context_retry_keeps_outgoing_token_budget_positive(
     max_tokens: int | None,
 ):
-    model = LLMModel.CLAUDE_4_5_HAIKU
+    # Thinks by default, so a first cap of 512 or less goes out at the floor.
+    model = LLMModel.CLAUDE_5_5_OPUS
     _, data, requests, message = await _run_error(
         400,
         {
@@ -132,9 +134,55 @@ async def test_context_retry_keeps_outgoing_token_budget_positive(
     expected = [max_tokens or model.max_output_tokens]
     for _ in range(4):
         expected.append(max(1, int(expected[-1] * 0.85)))
-    assert [r["max_tokens"] for r in requests] == expected
+    # A cap of 512 or less goes out at the small-call floor, so a model that
+    # reasons has room to answer. Once the provider says the reply didn't fit,
+    # each retry sends 15% less than the attempt before: the floor neither
+    # undoes the cut nor shrinks it to the tiny cap asked for.
+    sent = {
+        1: [SMALL_CALL_REASONING_FLOOR, 1740, 1479, 1257, 1068],
+        2: [SMALL_CALL_REASONING_FLOOR, 1740, 1479, 1257, 1068],
+        600: [600, 510, 433, 368, 312],
+    }.get(max_tokens, expected)
+    assert [r["max_tokens"] for r in requests] == sent
     assert data.max_tokens == max(1, int(expected[-1] * 0.85))
     assert "update the block's model configuration" not in message
+
+
+_CONTEXT_EXCEEDED = {
+    "error": {
+        "type": "invalid_request_error",
+        "message": "This model's maximum context length was exceeded",
+    }
+}
+
+
+@pytest.mark.parametrize("max_tokens", [1, 600, None])
+async def test_context_retry_for_a_model_that_keeps_its_cap(max_tokens: int | None):
+    # Doesn't think unless asked, so a small cap goes out as it is.
+    model = LLMModel.CLAUDE_4_5_HAIKU
+    _, data, requests, _ = await _run_error(
+        400, _CONTEXT_EXCEEDED, model, max_tokens=max_tokens, retry=5
+    )
+
+    expected = [max_tokens or model.max_output_tokens]
+    for _ in range(4):
+        expected.append(max(1, int(expected[-1] * 0.85)))
+    assert [r["max_tokens"] for r in requests] == expected
+    assert data.max_tokens == max(1, int(expected[-1] * 0.85))
+
+
+async def test_context_retry_shrinks_a_floor_the_window_clamped():
+    # Only 300 tokens are left beside the prompt, so the floor goes out at 300,
+    # and each retry must still send less than the one before.
+    model = LLMModel.CLAUDE_5_5_OPUS
+    with patch.object(
+        llm, "estimate_token_count", return_value=model.context_window - 300
+    ):
+        _, _, requests, _ = await _run_error(
+            400, _CONTEXT_EXCEEDED, model, max_tokens=16, retry=5
+        )
+
+    assert [r["max_tokens"] for r in requests] == [300, 255, 216, 183, 155]
 
 
 async def test_model_failure_preserves_spend_from_an_earlier_attempt():

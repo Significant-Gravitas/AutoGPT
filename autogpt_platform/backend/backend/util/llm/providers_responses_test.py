@@ -45,7 +45,7 @@ async def test_responses_serializes_function_strictness(
     assert payload["store"] is False
     assert payload["include"] == ["reasoning.encrypted_content"]
     assert payload["parallel_tool_calls"] is False
-    assert payload["max_output_tokens"] == 32
+    assert payload["max_output_tokens"] == 1024
     assert "temperature" not in payload
     if execution_mode == "flex":
         assert payload["service_tier"] == "flex"
@@ -85,7 +85,7 @@ async def _call_responses(tools, execution_mode="sync"):
         model="gpt-4.1",
         api_key="test-not-a-real-key",
         messages=[{"role": "user", "content": "Search"}],
-        max_tokens=32,
+        max_tokens=1024,
         tools=tools,
         parallel_tool_calls=False,
         execution_mode=execution_mode,

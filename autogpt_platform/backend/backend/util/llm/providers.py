@@ -36,6 +36,7 @@ import binascii
 import functools
 import json as json_module
 import logging
+import re
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Any, Literal, cast
@@ -154,8 +155,33 @@ OPENAI_LEAST_REASONING_EFFORT: dict[str, str] = {
     "gpt-6.1-sol": "low",
     "gpt-6.2-sol": "low",
 }
-# A small call on a model that still reasons at its least effort is capped at
-# no less than this, so the reasoning leaves room for the answer.
+# OpenAI models that don't reason, or whose effort defaults to ``none``: a small
+# call keeps the cap it asked for, natively and as ``openai/...`` on OpenRouter.
+# Optional, like every entry: one left out gets the floor. Named without the
+# date, so a dated snapshot matches too.
+_OPENAI_NOT_REASONING_BY_DEFAULT = frozenset(
+    {
+        "gpt-4o",
+        "gpt-4o-mini",
+        "gpt-4.1",
+        "gpt-4.1-mini",
+        "gpt-4.1-nano",
+        "gpt-5-chat-latest",
+        "gpt-5.2",
+        "gpt-5.4",
+        "gpt-5.4-mini",
+    }
+)
+_OPENAI_DATE_SUFFIX_RE = re.compile(r"-\d{4}-\d{2}-\d{2}$")
+# A small call on a model that may still reason is capped at no less than this,
+# so the reasoning leaves room for the answer. That covers every model on the
+# OpenAI, Anthropic and OpenRouter paths except the ones a table below lists as
+# not reasoning (by default, or once a small call turns it off), so a new model
+# needs no entry. Entries are optional: they ask a model to reason less, or let
+# one that doesn't reason keep the cap it asked for. Each path marks a model
+# that doesn't reason by default its own way: ``_OPENAI_NOT_REASONING_BY_DEFAULT``
+# on OpenAI, a ``{}`` entry in ``_ANTHROPIC_LEAST_THINKING`` on Anthropic, and
+# ``_REASONING_NOT_BY_DEFAULT`` in ``_OPENROUTER_LEAST_REASONING_EFFORT``.
 SMALL_CALL_REASONING_FLOOR = 2048
 # Not OpenRouter efforts, two more ways a small call can reason least:
 # ``_REASONING_OFF`` sends ``reasoning.enabled: false``, for a model whose
@@ -164,8 +190,11 @@ SMALL_CALL_REASONING_FLOOR = 2048
 # and takes no effort level, so only the floor applies.
 _REASONING_OFF = "off"
 _REASONING_DEFAULT = "default"
-# OpenRouter models that reason by default, and the least reasoning a small call
-# asks each for. Start from the model's ``reasoning`` in OpenRouter's models API
+# A model that doesn't reason unless asked: sent nothing, and keeps its cap.
+_REASONING_NOT_BY_DEFAULT = "not_by_default"
+# OpenRouter models and the least reasoning a small call asks each for, or
+# ``_REASONING_NOT_BY_DEFAULT`` for one that doesn't reason unless asked. Start
+# from the model's ``reasoning`` in OpenRouter's models API
 # (``mandatory``, ``supported_efforts``): ``none`` or ``_REASONING_OFF`` where
 # reasoning is optional, else its lowest effort, or ``_REASONING_DEFAULT`` when
 # it lists none. Then confirm it with a live call: that list can name an effort
@@ -173,10 +202,10 @@ _REASONING_DEFAULT = "default"
 # Their reasoning counts against ``max_tokens``, so a short call can spend its
 # whole cap on it and answer nothing. A model that still reasons (anything but
 # ``none`` and ``_REASONING_OFF``) gets a small call capped at no less than
-# ``SMALL_CALL_REASONING_FLOOR``. Claude 5 is handled by its family prefix
-# instead (reasoning off). ``providers_test`` fails when an enabled OpenRouter
-# model is neither here nor in its list of models that don't reason by default.
-# Read and checked live on 2026-12-03 with AI Condition's 16-token call.
+# ``SMALL_CALL_REASONING_FLOOR``, like any model with no entry. Claude 5 is
+# handled by its family prefix instead (reasoning off), and Claude 4.x and the
+# OpenAI models that don't reason by the native tables. Read and checked live on
+# 2026-12-03 with AI Condition's 16-token call.
 _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
     # Reasoning is mandatory; ``low`` is the lowest effort each takes.
     "google/gemini-3.1-pro-preview": "low",
@@ -255,14 +284,46 @@ _OPENROUTER_LEAST_REASONING_EFFORT: dict[str, str] = {
     "z-ai/glm-5": _REASONING_OFF,
     "z-ai/glm-5-turbo": _REASONING_OFF,
     "z-ai/glm-5v-turbo": _REASONING_OFF,
+    # Don't reason unless asked: OpenRouter's models API doesn't flag reasoning
+    # as on by default for them (Gemini 3 Flash Preview, and Mistral Medium 3.5
+    # and Small 2603, list a default effort, but not as on), and a 16-token AI
+    # Condition call spent no tokens on it (read 2026-12-03). They keep the cap
+    # they asked for.
+    "amazon/nova-lite-v1": _REASONING_NOT_BY_DEFAULT,
+    "amazon/nova-micro-v1": _REASONING_NOT_BY_DEFAULT,
+    "amazon/nova-pro-v1": _REASONING_NOT_BY_DEFAULT,
+    "cohere/command-a-03-2025": _REASONING_NOT_BY_DEFAULT,
+    "deepseek/deepseek-chat": _REASONING_NOT_BY_DEFAULT,
+    "google/gemini-2.5-flash-lite": _REASONING_NOT_BY_DEFAULT,
+    "google/gemini-3-flash-preview": _REASONING_NOT_BY_DEFAULT,
+    "google/gemma-4-31b-it": _REASONING_NOT_BY_DEFAULT,
+    "gryphe/mythomax-l2-13b": _REASONING_NOT_BY_DEFAULT,
+    # No longer served on OpenRouter (404 on 2026-12-03).
+    "inception/mercury-2.5": _REASONING_NOT_BY_DEFAULT,
+    "meta-llama/llama-4-maverick": _REASONING_NOT_BY_DEFAULT,
+    "meta-llama/llama-4-scout": _REASONING_NOT_BY_DEFAULT,
+    "microsoft/phi-4": _REASONING_NOT_BY_DEFAULT,
+    "mistralai/codestral-2508": _REASONING_NOT_BY_DEFAULT,
+    "mistralai/ministral-14b-2512": _REASONING_NOT_BY_DEFAULT,
+    "mistralai/ministral-3b-2512": _REASONING_NOT_BY_DEFAULT,
+    "mistralai/ministral-8b-2512": _REASONING_NOT_BY_DEFAULT,
+    "mistralai/mistral-large-2512": _REASONING_NOT_BY_DEFAULT,
+    "mistralai/mistral-medium-3-5": _REASONING_NOT_BY_DEFAULT,
+    "mistralai/mistral-small-2603": _REASONING_NOT_BY_DEFAULT,
+    "perplexity/sonar": _REASONING_NOT_BY_DEFAULT,
+    "perplexity/sonar-pro": _REASONING_NOT_BY_DEFAULT,
+    "qwen/qwen3-coder": _REASONING_NOT_BY_DEFAULT,
+    # No longer served on OpenRouter (404 on 2026-12-03).
+    "unbiased/pareto": _REASONING_NOT_BY_DEFAULT,
+    "x-ai/grok-4.20": _REASONING_NOT_BY_DEFAULT,
 }
 # Native Anthropic models that think before they answer when a request leaves
 # out ``thinking``, and the least thinking a small call asks each for, from
 # Anthropic's thinking and effort pages on 2026-12-09
 # (platform.claude.com/docs/en/build-with-claude/thinking and .../effort). Their
 # thinking counts against ``max_tokens``, so a short call can think its whole
-# cap away and answer nothing. Claude Opus 4.x and Sonnet 4.x don't think unless
-# asked, so they are left out.
+# cap away and answer nothing. Claude 4.x doesn't think unless asked, so it is
+# listed to keep its cap, natively and on OpenRouter.
 _ANTHROPIC_LEAST_THINKING: dict[str, dict[str, Any]] = {
     # ``disabled`` returns a 400; ``between_tools`` turns up-front thinking off.
     "claude-sonnet-5-5": {"thinking": {"type": "between_tools"}},
@@ -282,6 +343,18 @@ _ANTHROPIC_LEAST_THINKING: dict[str, dict[str, Any]] = {
     # Thinking can't be turned off (``_ANTHROPIC_ALWAYS_THINKS``).
     "claude-opus-5-6": {"output_config": {"effort": "low"}},
     "claude-sonnet-5-6": {"output_config": {"effort": "low"}},
+    # Don't think unless asked: sent nothing, and they keep the cap they asked
+    # for.
+    "claude-haiku-4-5": {},
+    "claude-sonnet-4-5": {},
+    "claude-sonnet-4-6": {},
+    "claude-opus-4-5": {},
+    "claude-opus-4-6": {},
+    "claude-opus-4-7": {},
+    "claude-opus-4-8": {},
+    "claude-sonnet-4": {},
+    "claude-opus-4": {},
+    "claude-opus-4-1": {},
 }
 # Claude models whose thinking can't be turned off: Anthropic answers 400 to
 # ``between_tools`` and OpenRouter to ``enabled: false``. A 16-token call to
@@ -1547,10 +1620,10 @@ def small_call_reasoning(
     Claude 5, or asks for low effort where Claude always thinks. On a model in
     ``_OPENROUTER_LEAST_REASONING_EFFORT`` it asks for
     that model's least reasoning (an effort, reasoning off, or the model's
-    default), and a model that still reasons at it is also capped at no less
-    than ``SMALL_CALL_REASONING_FLOOR``, or ``ceiling`` (the room left in the
-    context window) when that is lower. Any other call goes as it is, keeping
-    the model's own reasoning.
+    default). Any other model keeps its own reasoning. A model that may still
+    reason is capped at no less than ``SMALL_CALL_REASONING_FLOOR``, or
+    ``ceiling`` (the room left in the context window) when that is lower, so a
+    model with no entry still has room to answer. Bigger calls go as they are.
     """
     if max_tokens > NO_REASONING_MAX_TOKENS:
         return {}, max_tokens
@@ -1561,8 +1634,13 @@ def small_call_reasoning(
     if strip_anthropic_vendor_prefix(model).startswith(CLAUDE_5_FAMILY_PREFIXES):
         return {"reasoning": {"enabled": False}}, max_tokens
     # A routing variant (``:nitro``, ``:free``) reasons like the model itself.
-    effort = _OPENROUTER_LEAST_REASONING_EFFORT.get(model.split(":", 1)[0])
+    base = model.split(":", 1)[0]
+    effort = _OPENROUTER_LEAST_REASONING_EFFORT.get(base)
+    if effort is None and _keeps_small_cap_natively(base):
+        effort = _REASONING_NOT_BY_DEFAULT
     if effort is None:
+        return {}, max(max_tokens, _reasoning_floor(ceiling))
+    if effort == _REASONING_NOT_BY_DEFAULT:
         return {}, max_tokens
     if effort == _REASONING_OFF:
         return {"reasoning": {"enabled": False}}, max_tokens
@@ -1571,6 +1649,20 @@ def small_call_reasoning(
     if effort == _REASONING_DEFAULT:
         return {}, max_tokens
     return {"reasoning": {"effort": effort}}, max_tokens
+
+
+def _keeps_small_cap_natively(model: str) -> bool:
+    """Whether an OpenRouter Claude or OpenAI model is one the native tables
+    list as not reasoning unless asked."""
+    if model.startswith("openai/"):
+        return _openai_base_name(model.removeprefix("openai/")) in (
+            _OPENAI_NOT_REASONING_BY_DEFAULT
+        )
+    return _ANTHROPIC_LEAST_THINKING.get(_native_anthropic_slug(model)) == {}
+
+
+def _openai_base_name(model: str) -> str:
+    return _OPENAI_DATE_SUFFIX_RE.sub("", model)
 
 
 def _is_small_always_thinking_call(model: str, max_tokens: int) -> bool:
@@ -1595,14 +1687,20 @@ def small_call_openai_reasoning(
     """``reasoning`` and ``max_output_tokens`` for a native OpenAI call.
 
     A call capped at ``NO_REASONING_MAX_TOKENS`` or less, on a model in
-    ``OPENAI_LEAST_REASONING_EFFORT``, asks for that model's least effort. A
-    model that still reasons at it is also capped at no less than
-    ``SMALL_CALL_REASONING_FLOOR``, or ``ceiling`` when that is lower. Any
-    other call goes as it is.
+    ``OPENAI_LEAST_REASONING_EFFORT``, asks for that model's least effort; any
+    other model keeps its own. A model that may still reason is capped at no
+    less than ``SMALL_CALL_REASONING_FLOOR``, or ``ceiling`` when that is
+    lower, so a model with no entry still has room to answer. Bigger calls go
+    as they are.
     """
-    effort = OPENAI_LEAST_REASONING_EFFORT.get(model)
-    if effort is None or max_tokens > NO_REASONING_MAX_TOKENS:
+    if max_tokens > NO_REASONING_MAX_TOKENS:
         return None, max_tokens
+    name = _openai_base_name(model)
+    if name in _OPENAI_NOT_REASONING_BY_DEFAULT:
+        return None, max_tokens
+    effort = OPENAI_LEAST_REASONING_EFFORT.get(name)
+    if effort is None:
+        return None, max(max_tokens, _reasoning_floor(ceiling))
     if effort != "none":
         max_tokens = max(max_tokens, _reasoning_floor(ceiling))
     # The API takes ``none``; this SDK's ``ReasoningEffort`` predates it.
@@ -1616,14 +1714,17 @@ def small_call_anthropic_thinking(
 
     A call capped at ``NO_REASONING_MAX_TOKENS`` or less, on a model in
     ``_ANTHROPIC_LEAST_THINKING``, asks for that model's least thinking: off
-    where the model allows it, else its least effort. A model that still thinks
-    at it is also capped at no less than ``SMALL_CALL_REASONING_FLOOR``, or
-    ``ceiling`` when that is lower. Any other call goes as it is.
+    where the model allows it, else its least effort; any other model keeps its
+    own. A model that may still think is capped at no less than
+    ``SMALL_CALL_REASONING_FLOOR``, or ``ceiling`` when that is lower, so a
+    model with no entry still has room to answer. Bigger calls go as they are.
     """
+    if max_tokens > NO_REASONING_MAX_TOKENS:
+        return {}, max_tokens
     native = strip_anthropic_vendor_prefix(model).replace(".", "-")
     least = _ANTHROPIC_LEAST_THINKING.get(MODEL_DATE_SUFFIX_RE.sub("", native))
-    if least is None or max_tokens > NO_REASONING_MAX_TOKENS:
-        return {}, max_tokens
+    if least is None:
+        return {}, max(max_tokens, _reasoning_floor(ceiling))
     if "output_config" in least:
         max_tokens = max(max_tokens, _reasoning_floor(ceiling))
     return least, max_tokens
