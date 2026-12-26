@@ -521,6 +521,7 @@ class _ChatStore:
         monkeypatch.setattr(model, "get_chat_session", _get_chat_session)
         monkeypatch.setattr(model, "_get_session_lock", self._locked)
         monkeypatch.setattr(model, "_get_session_from_cache", self._read_cache)
+        monkeypatch.setattr(model, "_get_session_from_db", self._read_saved)
         monkeypatch.setattr(model, "cache_chat_session", self._cache)
         monkeypatch.setattr(
             stopped_reply,
@@ -553,6 +554,11 @@ class _ChatStore:
 
     async def _read_cache(self, _session_id: str) -> ChatSession:
         return self.cached.model_copy(deep=True)
+
+    async def _read_saved(self, _session_id: str) -> ChatSession:
+        saved = self.cached.model_copy(deep=True)
+        saved.messages = [row.model_copy() for row in self.rows]
+        return saved
 
     async def _cache(self, chat: ChatSession) -> None:
         self.cached = chat.model_copy(deep=True)
