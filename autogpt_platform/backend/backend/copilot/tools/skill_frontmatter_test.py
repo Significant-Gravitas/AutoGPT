@@ -9,6 +9,7 @@ from backend.copilot.tools.skills import (
     parse_skill_markdown,
     render_skill_markdown,
 )
+from backend.util.yaml_test_helpers import MALFORMED_YAML_SCALARS
 
 
 def _skill_md(frontmatter: str) -> str:
@@ -108,6 +109,7 @@ def test_a_value_used_twice_renders_without_aliases_and_reads_back() -> None:
     assert parsed.extra == {"metadata": shared, "compatibility": shared}
 
 
+@pytest.mark.parametrize("malformed_yaml_scalar", MALFORMED_YAML_SCALARS)
 def test_malformed_yaml_scalar_in_frontmatter(malformed_yaml_scalar: str) -> None:
     with pytest.raises(yaml.YAMLError, match=r"SKILL\.md frontmatter"):
         load_skill_frontmatter(malformed_yaml_scalar)
