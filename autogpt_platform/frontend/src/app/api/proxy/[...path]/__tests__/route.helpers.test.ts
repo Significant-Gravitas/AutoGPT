@@ -1159,6 +1159,41 @@ describe("watchResponseStart", () => {
     expect(watch.signal.aborted).toBe(true);
   });
 
+  it("gives the onboarding profile save the full backend-hop budget", () => {
+    const timeout = getResponseStartTimeoutMs(
+      ["api", "onboarding", "profile"],
+      "POST",
+    );
+    expect(timeout).toBe(290_000);
+    const watch = watchResponseStart(null, timeout);
+
+    vi.advanceTimersByTime(ACCOUNT_DELETION_RESPONSE_START_TIMEOUT_MS);
+    expect(watch.signal.aborted).toBe(false);
+
+    vi.advanceTimersByTime(
+      timeout - ACCOUNT_DELETION_RESPONSE_START_TIMEOUT_MS,
+    );
+    expect(watch.signal.aborted).toBe(true);
+  });
+
+  it("keeps the standard budget for other onboarding profile methods and paths", () => {
+    expect(
+      getResponseStartTimeoutMs(["api", "onboarding", "profile"], "GET"),
+    ).toBe(RESPONSE_START_TIMEOUT_MS);
+    expect(
+      getResponseStartTimeoutMs(["api", "onboarding", "profile"], "PATCH"),
+    ).toBe(RESPONSE_START_TIMEOUT_MS);
+    expect(
+      getResponseStartTimeoutMs(
+        ["api", "onboarding", "profile", "extra"],
+        "POST",
+      ),
+    ).toBe(RESPONSE_START_TIMEOUT_MS);
+    expect(
+      getResponseStartTimeoutMs(["api", "onboarding", "profiles"], "POST"),
+    ).toBe(RESPONSE_START_TIMEOUT_MS);
+  });
+
   it("keeps the standard budget for the exit feedback and other methods", () => {
     expect(
       getResponseStartTimeoutMs(

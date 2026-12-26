@@ -398,6 +398,13 @@ export const CODEX_LOGIN_RESPONSE_START_TIMEOUT_MS = 120_000;
 // cap, plus the Stripe calls. Giving up earlier shows an error for an account
 // the backend still closes.
 export const ACCOUNT_DELETION_RESPONSE_START_TIMEOUT_MS = 180_000;
+// Saving the onboarding profile can synchronously run an LLM extraction of the
+// business understanding. With CHAT_USE_LOCAL=true that extraction is allowed
+// to take up to `local_request_timeout_s` (30 minutes by default) because a
+// local model can take minutes, well past the standard 30 s budget. Give it the
+// full backend-hop ceiling (matching BACKEND_FETCH_TIMEOUT_MS in route.ts) so a
+// slow local model is not cut off by the proxy before the backend gives up.
+export const ONBOARDING_PROFILE_RESPONSE_START_TIMEOUT_MS = 290_000;
 
 export function getResponseStartTimeoutMs(
   path: string[],
@@ -418,6 +425,9 @@ export function getResponseStartTimeoutMs(
   }
   if (method === "POST" && path.join("/") === "api/account/deletion") {
     return ACCOUNT_DELETION_RESPONSE_START_TIMEOUT_MS;
+  }
+  if (method === "POST" && path.join("/") === "api/onboarding/profile") {
+    return ONBOARDING_PROFILE_RESPONSE_START_TIMEOUT_MS;
   }
   return RESPONSE_START_TIMEOUT_MS;
 }
