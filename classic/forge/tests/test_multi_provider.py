@@ -50,7 +50,9 @@ class TestChatModelsRegistry:
 
         settings = GroqProvider.default_settings.model_copy(deep=True)
         settings.credentials = GroqCredentials(api_key=SecretStr("gsk_test"))
-        await GroqProvider(settings=settings)._client.close()
+        provider = GroqProvider(settings=settings)
+        assert provider.count_tokens("Hello world", GroqModelName.GPT_OSS_120B) == 2
+        await provider._client.close()
 
     def test_gpt5_models_registered(self):
         assert OpenAIModelName.GPT5 in CHAT_MODELS
