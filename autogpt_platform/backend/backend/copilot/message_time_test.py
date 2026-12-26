@@ -12,7 +12,7 @@ import pytest
 
 from backend.copilot.baseline import service as baseline
 from backend.copilot.baseline.service_cancellation_test import baseline_io
-from backend.copilot.graphiti import ingest
+from backend.copilot.graphiti import context_refresh, ingest
 from backend.copilot.graphiti.scope import MemoryScope
 from backend.copilot.message_time import when_written
 from backend.copilot.model import ChatMessage, ChatSession, ChatSessionMetadata
@@ -71,8 +71,12 @@ def test_a_turn_told_no_time_takes_the_moment_it_is_asked(
 
 @pytest.fixture
 def remembered(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[dict[str, Any]]]:
-    """What reaches the memory graph's queue, from the real hand-over on."""
+    """What reaches the memory graph's queue, from the real hand-over on. Nothing
+    is recalled for these turns, which would ask the graph and a model service."""
     episodes: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        context_refresh, "refresh_warm_context", AsyncMock(return_value=None)
+    )
 
     async def enqueue(_scope: MemoryScope, payload: dict[str, Any]) -> bool:
         episodes.append(payload)
@@ -111,9 +115,10 @@ async def _baseline_turn(
     *,
     arrived_at: float,
     waiting: PendingMessage | None = None,
+    folds: bool = True,
 ) -> datetime:
-    """Run a turn whose start finds ``waiting`` queued; returns when it called
-    the model."""
+    """Run a turn whose start finds ``waiting`` queued, and puts it back unless
+    it ``folds``; returns when it called the model."""
     stream = MagicMock()
     stream.__aiter__.return_value = []
     stream.close = AsyncMock()
@@ -138,7 +143,7 @@ async def _baseline_turn(
         AsyncMock(side_effect=lambda *_, **__: next(drains, [])),
     )
     monkeypatch.setattr(
-        baseline, "persist_pending_as_user_rows", AsyncMock(return_value=True)
+        baseline, "persist_pending_as_user_rows", AsyncMock(return_value=folds)
     )
     # ``baseline_io`` stubs the hand-over these tests are about.
     monkeypatch.setattr(
@@ -253,6 +258,22 @@ async def test_messages_folded_into_one_are_dated_by_the_last(
     [(words, date)] = _dates(remembered)
     assert MESSAGE in words and "And hers too." in words
     assert date == dated
+
+
+@pytest.mark.asyncio
+async def test_a_message_left_for_the_next_turn_does_not_date_this_one(
+    monkeypatch: pytest.MonkeyPatch,
+    baseline_io: list[ChatSession],
+    remembered: list[dict[str, Any]],
+) -> None:
+    await _baseline_turn(
+        monkeypatch,
+        arrived_at=SENT.timestamp(),
+        waiting=_pending(FOLLOW_UP_SENT),
+        folds=False,
+    )
+
+    assert _dates(remembered) == [(f"Ana: {MESSAGE}", SENT)]
 
 
 @pytest.mark.asyncio
