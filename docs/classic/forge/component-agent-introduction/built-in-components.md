@@ -159,7 +159,7 @@ It is possible to use your own self-hosted Stable Diffusion WebUI with AutoGPT. 
 | ------------------------- | ------------------------------------------------------------- | --------------------------------------- | --------------------------------- |
 | `image_provider`          | Image generation provider                                     | `"dalle" \| "huggingface" \| "sdwebui"` | `"dalle"`                         |
 | `dalle_model`             | OpenAI image model used with `dalle`                          | `str`                                   | `"gpt-image-2.6-flare"`           |
-| `huggingface_image_model` | Hugging Face image model, see [available models](https://huggingface.co/models?pipeline_tag=text-to-image) | `str` | `"CompVis/stable-diffusion-v1-4"` |
+| `huggingface_image_model` | Hugging Face image model, see [available models](https://huggingface.co/models?pipeline_tag=text-to-image&inference_provider=hf-inference) | `str` | `"stabilityai/stable-diffusion-3-medium-diffusers"` |
 | `huggingface_api_token`   | Hugging Face API token, *ENV:* `HUGGINGFACE_API_TOKEN`        | `str`                                   | `None`                            |
 | `sd_webui_url`            | URL to self-hosted Stable Diffusion WebUI                     | `str`                                   | `"http://localhost:7860"`         |
 | `sd_webui_auth`           | Basic auth for Stable Diffusion WebUI, *ENV:* `SD_WEBUI_AUTH` | `str` of format `{username}:{password}` | `None`                            |

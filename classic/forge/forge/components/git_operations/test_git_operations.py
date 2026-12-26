@@ -14,8 +14,70 @@ def mock_clone_from(mocker):
 
 
 @pytest.fixture
-def git_ops_component():
-    return GitOperationsComponent()
+def git_ops_component(storage: FileStorage):
+    return GitOperationsComponent(storage)
+
+
+@pytest.fixture
+def repo(storage: FileStorage) -> Repo:
+    """A new repository in the workspace, with a file and a remote"""
+    Repo.init(storage.get_path("remote.git"), bare=True)
+    repo = Repo.init(storage.get_path("project"))
+    repo.create_remote("origin", str(storage.get_path("remote.git")))
+    storage.get_path("project/a.txt").write_text("Hello")
+    return repo
+
+
+def test_from_a_new_repository_to_a_push(
+    git_ops_component: GitOperationsComponent, repo: Repo
+):
+    git = git_ops_component
+
+    assert "a.txt" in git.git_status("project")
+    assert git.git_log("project") == "No commits found"
+    with pytest.raises(CommandExecutionError, match="no staged changes"):
+        git.git_commit("Nothing", "project")
+
+    git.git_add(["."], "project")
+    git.git_commit("Add a file", "project")
+    git.git_checkout("feature", "project", create_branch=True)
+    git.git_branch("project", "other")
+    git.git_push("project")
+
+    assert "working tree clean" in git.git_status("project")
+    assert git.git_log("project", oneline=True).endswith("Add a file")
+    assert git.git_branch("project").splitlines()[0] == "* feature"
+    assert Repo(repo.remote().url).commit("feature") == repo.head.commit
+
+
+def test_a_push_that_the_remote_rejects_is_an_error(
+    git_ops_component: GitOperationsComponent, repo: Repo
+):
+    git_ops_component.git_add(["."], "project")
+    git_ops_component.git_commit("Add a file", "project")
+    git_ops_component.git_push("project")
+    # The remote now has a commit that is not in the history of the next one
+    repo.index.commit("Start over", parent_commits=[])
+
+    with pytest.raises(CommandExecutionError, match="Failed to push"):
+        git_ops_component.git_push("project")
+
+
+def test_repositories_outside_of_the_workspace_are_left_alone(
+    git_ops_component: GitOperationsComponent,
+    storage: FileStorage,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    around = Repo.init(storage.root.parent)
+    monkeypatch.chdir(around.working_dir)
+
+    for path in (None, "missing"):
+        with pytest.raises(CommandExecutionError, match="not in a git repository"):
+            git_ops_component.git_status(path)
+
+    # Unless that is what the workspace was opened for, like a folder of a project
+    git_ops_component = GitOperationsComponent(storage, search_parents=True)
+    assert "No commits yet" in git_ops_component.git_status()
 
 
 def test_clone_auto_gpt_repository(

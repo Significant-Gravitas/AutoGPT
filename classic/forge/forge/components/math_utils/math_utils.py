@@ -21,6 +21,17 @@ class MathUtilsConfiguration(BaseModel):
     pass  # No configuration needed for now
 
 
+def power(base: float, exponent: float) -> float:
+    """Raise a number to a power, unless the result has thousands of digits."""
+    if (
+        isinstance(base, int)
+        and isinstance(exponent, int)
+        and base.bit_length() * exponent > 10_000
+    ):
+        raise OverflowError
+    return base**exponent
+
+
 class SafeEvaluator(ast.NodeVisitor):
     """Safe evaluator for mathematical expressions."""
 
@@ -32,7 +43,7 @@ class SafeEvaluator(ast.NodeVisitor):
         ast.Div: operator.truediv,
         ast.FloorDiv: operator.floordiv,
         ast.Mod: operator.mod,
-        ast.Pow: operator.pow,
+        ast.Pow: power,
         ast.USub: operator.neg,
         ast.UAdd: operator.pos,
     }
@@ -54,7 +65,7 @@ class SafeEvaluator(ast.NodeVisitor):
         "exp": math.exp,
         "floor": math.floor,
         "ceil": math.ceil,
-        "pow": pow,
+        "pow": power,
     }
 
     # Allowed constants
@@ -97,6 +108,8 @@ class SafeEvaluator(ast.NodeVisitor):
             )
         left = self.visit(node.left)
         right = self.visit(node.right)
+        if isinstance(left, (list, tuple)) or isinstance(right, (list, tuple)):
+            raise CommandExecutionError("Only numbers can be calculated with")
         return self.OPERATORS[type(node.op)](left, right)
 
     def visit_UnaryOp(self, node: ast.UnaryOp) -> float:

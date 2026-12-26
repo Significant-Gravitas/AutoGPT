@@ -2,13 +2,14 @@ from pathlib import Path
 from typing import Iterator, Optional
 from urllib.parse import urlparse
 
-from git.exc import GitCommandError, InvalidGitRepositoryError
+from git.exc import GitCommandError, InvalidGitRepositoryError, NoSuchPathError
 from git.repo import Repo
 from pydantic import BaseModel, SecretStr
 
 from forge.agent.components import ConfigurableComponent
 from forge.agent.protocols import CommandProvider
 from forge.command import Command, command
+from forge.file_storage import FileStorage
 from forge.models.config import UserConfigurable
 from forge.models.json_schema import JSONSchema
 from forge.utils.exceptions import CommandExecutionError
@@ -29,8 +30,21 @@ class GitOperationsComponent(
 
     config_class = GitOperationsConfiguration
 
-    def __init__(self, config: Optional[GitOperationsConfiguration] = None):
+    def __init__(
+        self,
+        workspace: FileStorage,
+        config: Optional[GitOperationsConfiguration] = None,
+        search_parents: bool = False,
+    ):
+        """
+        Args:
+            workspace: The storage that paths are relative to
+            config: Credentials for GitHub
+            search_parents: Whether to use a repository that the workspace is a part of
+        """
         ConfigurableComponent.__init__(self, config)
+        self.workspace = workspace
+        self.search_parents = search_parents
         # Clone repository needs credentials, but other git operations work without
         self._enabled = True
 
@@ -53,21 +67,25 @@ class GitOperationsComponent(
         """Get a Repo object for the given path.
 
         Args:
-            repo_path: Path to the repository, or None for current directory
+            repo_path: Path in the workspace, or None for the workspace itself
 
         Returns:
             Repo: The git repository object
 
         Raises:
-            CommandExecutionError: If the path is not a git repository
+            CommandExecutionError: If the path is not in a git repository
         """
-        path = Path(repo_path) if repo_path else Path.cwd()
+        path = self.workspace.get_path(repo_path or ".")
         try:
-            return Repo(path, search_parent_directories=True)
-        except InvalidGitRepositoryError:
-            raise CommandExecutionError(
-                f"'{path}' is not a git repository (or any parent up to mount point)"
-            )
+            repo = Repo(path, search_parent_directories=True)
+        except (InvalidGitRepositoryError, NoSuchPathError):
+            repo = None
+        if not repo or not (
+            self.search_parents
+            or Path(repo.working_dir).is_relative_to(self.workspace.root.resolve())
+        ):
+            raise CommandExecutionError(f"'{path}' is not in a git repository")
+        return repo
 
     @command(
         parameters={
@@ -114,7 +132,9 @@ class GitOperationsComponent(
             split_url
         )
         try:
-            Repo.clone_from(url=auth_repo_url, to_path=clone_path)
+            Repo.clone_from(
+                url=auth_repo_url, to_path=self.workspace.get_path(clone_path)
+            )
         except Exception as e:
             raise CommandExecutionError(f"Could not clone repo: {e}")
 
@@ -126,7 +146,7 @@ class GitOperationsComponent(
         {
             "repo_path": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Path to the repository (default: current directory)",
+                description="Path to the repository (default: workspace root)",
                 required=False,
             ),
         },
@@ -141,42 +161,10 @@ class GitOperationsComponent(
             str: Status information
         """
         repo = self._get_repo(repo_path)
-
-        # Get the current branch
         try:
-            branch = repo.active_branch.name
-        except TypeError:
-            branch = "HEAD detached"
-
-        # Get status information
-        staged = [item.a_path for item in repo.index.diff("HEAD")]
-        unstaged = [item.a_path for item in repo.index.diff(None)]
-        untracked = repo.untracked_files
-
-        lines = [f"On branch {branch}", ""]
-
-        if staged:
-            lines.append("Changes to be committed:")
-            for file in staged:
-                lines.append(f"  modified: {file}")
-            lines.append("")
-
-        if unstaged:
-            lines.append("Changes not staged for commit:")
-            for file in unstaged:
-                lines.append(f"  modified: {file}")
-            lines.append("")
-
-        if untracked:
-            lines.append("Untracked files:")
-            for file in untracked:
-                lines.append(f"  {file}")
-            lines.append("")
-
-        if not staged and not unstaged and not untracked:
-            lines.append("nothing to commit, working tree clean")
-
-        return "\n".join(lines)
+            return repo.git.status()
+        except GitCommandError as e:
+            raise CommandExecutionError(f"Failed to get status: {e}")
 
     @command(
         ["git_add", "stage_files"],
@@ -190,7 +178,7 @@ class GitOperationsComponent(
             ),
             "repo_path": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Path to the repository (default: current directory)",
+                description="Path to the repository (default: workspace root)",
                 required=False,
             ),
         },
@@ -228,7 +216,7 @@ class GitOperationsComponent(
             ),
             "repo_path": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Path to the repository (default: current directory)",
+                description="Path to the repository (default: workspace root)",
                 required=False,
             ),
         },
@@ -246,7 +234,7 @@ class GitOperationsComponent(
         repo = self._get_repo(repo_path)
 
         # Check if there are staged changes
-        if not repo.index.diff("HEAD"):
+        if not repo.git.diff("--cached", "--name-only"):
             raise CommandExecutionError("Nothing to commit (no staged changes)")
 
         try:
@@ -261,7 +249,7 @@ class GitOperationsComponent(
         {
             "repo_path": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Path to the repository (default: current directory)",
+                description="Path to the repository (default: workspace root)",
                 required=False,
             ),
             "remote": JSONSchema(
@@ -301,9 +289,7 @@ class GitOperationsComponent(
             raise CommandExecutionError("Cannot push from detached HEAD state")
 
         try:
-            push_info = repo.remote(remote).push(branch)
-            if push_info:
-                return f"Pushed {branch} to {remote}"
+            repo.remote(remote).push(branch).raise_if_error()
             return f"Pushed {branch} to {remote}"
         except GitCommandError as e:
             raise CommandExecutionError(f"Failed to push: {e}")
@@ -314,7 +300,7 @@ class GitOperationsComponent(
         {
             "repo_path": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Path to the repository (default: current directory)",
+                description="Path to the repository (default: workspace root)",
                 required=False,
             ),
             "remote": JSONSchema(
@@ -367,7 +353,7 @@ class GitOperationsComponent(
         {
             "repo_path": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Path to the repository (default: current directory)",
+                description="Path to the repository (default: workspace root)",
                 required=False,
             ),
             "staged": JSONSchema(
@@ -423,7 +409,7 @@ class GitOperationsComponent(
         {
             "repo_path": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Path to the repository (default: current directory)",
+                description="Path to the repository (default: workspace root)",
                 required=False,
             ),
             "name": JSONSchema(
@@ -472,7 +458,7 @@ class GitOperationsComponent(
                 return f"Deleted branch '{name}'"
             else:
                 # Create branch
-                repo.create_head(name)
+                repo.git.branch(name)
                 return f"Created branch '{name}'"
 
         except GitCommandError as e:
@@ -489,7 +475,7 @@ class GitOperationsComponent(
             ),
             "repo_path": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Path to the repository (default: current directory)",
+                description="Path to the repository (default: workspace root)",
                 required=False,
             ),
             "create_branch": JSONSchema(
@@ -520,8 +506,7 @@ class GitOperationsComponent(
         try:
             if create_branch:
                 # Create and checkout new branch
-                new_branch = repo.create_head(target)
-                new_branch.checkout()
+                repo.git.checkout("-b", target)
                 return f"Switched to new branch '{target}'"
             else:
                 # Checkout existing branch or commit
@@ -537,7 +522,7 @@ class GitOperationsComponent(
         {
             "repo_path": JSONSchema(
                 type=JSONSchema.Type.STRING,
-                description="Path to the repository (default: current directory)",
+                description="Path to the repository (default: workspace root)",
                 required=False,
             ),
             "max_count": JSONSchema(
@@ -570,10 +555,11 @@ class GitOperationsComponent(
         """
         repo = self._get_repo(repo_path)
 
+        if not repo.head.is_valid():
+            return "No commits found"
+
         try:
             commits = list(repo.iter_commits(max_count=max_count))
-            if not commits:
-                return "No commits found"
 
             lines = []
             for commit in commits:

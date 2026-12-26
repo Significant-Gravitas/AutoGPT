@@ -199,7 +199,9 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
                 docker_container_name=f"{settings.agent_id}_sandbox"
             ),
         )
-        self.git_ops = GitOperationsComponent()
+        self.git_ops = GitOperationsComponent(
+            self.file_manager.workspace, search_parents=cli_mode
+        )
         self.image_gen = ImageGeneratorComponent(self.file_manager.workspace)
         self.web_search = WebSearchComponent()
         self.web_browser = WebPlaywrightComponent(
