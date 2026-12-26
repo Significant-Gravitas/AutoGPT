@@ -122,6 +122,8 @@ class Decision(BaseModel):
     headline: Headline | None = None
     # The user approved this exact call on a card, so nothing downstream asks again.
     approved: bool = False
+    # What that card said the call acts on, which may have changed since.
+    approved_subject: str | None = None
     # An active gate reached a verdict on this call: a card, a rule, the mode
     # or the supervisor. Nothing downstream asks again.
     decided: bool = False
@@ -284,8 +286,7 @@ async def check_action(
     if review is not None and review.status == ReviewStatus.APPROVED:
         # Raises when the spend fails; the tool then refuses, so nothing runs.
         if await review_store.consume(review, user_id):
-            await _settle(review, user_id, session)
-            return Decision(allowed=True, approved=True, decided=True)
+            return await _approved(review, user_id, session)
         # Lost the race for the card: an identical call spent it. Rarely the
         # card lapsed and another reader discarded it between this read and
         # the spend, so nothing ran on it; this call must not run either way.
@@ -372,13 +373,20 @@ async def check_action(
     )
 
 
-async def _settle(
+async def _approved(
     card: PendingHumanReviewModel, user_id: str, session: ChatSession
-) -> None:
-    """What spending an approval also grants, whatever then becomes of its call."""
+) -> Decision:
+    """The call runs on this card, now spent. What spending it also grants is given
+    here, whatever then becomes of the call."""
     if review_store.is_spend_card(card):
         await raise_ceiling(CEILING_UNIT_MICRODOLLARS)
     await declined.approve(session.session_id, user_id, card)
+    return Decision(
+        allowed=True,
+        approved=True,
+        decided=True,
+        approved_subject=review_store.subject_key(card),
+    )
 
 
 async def _on_fold_pass(
@@ -393,8 +401,7 @@ async def _on_fold_pass(
         return Decision(allowed=False, reason=refusal)
     if not active:
         return ALLOW
-    await _settle(fold_pass.card, user_id, session)
-    return Decision(allowed=True, approved=True, decided=True)
+    return await _approved(fold_pass.card, user_id, session)
 
 
 async def rule_on(

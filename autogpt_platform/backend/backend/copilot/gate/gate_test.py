@@ -457,6 +457,31 @@ async def test_approval_is_bound_to_these_arguments(gate_on, clean_session_state
     assert other.await_args.args[0] != reviewed_id
 
 
+@pytest.mark.parametrize(
+    "payload, named",
+    [
+        ({"subject": {"key": "disk:a"}}, "disk:a"),
+        ({"subject": {"name": "a card of no subject"}}, None),
+        ({}, None),
+    ],
+)
+async def test_an_approval_says_what_its_card_was_about(
+    gate_on, clean_session_state, payload, named
+):
+    """Not what the call would act on now, which nobody approved."""
+    subject_of = AsyncMock()
+    card = _row(ReviewStatus.APPROVED, payload)
+    with (
+        patch(f"{_GATE}.review_store.find_review", AsyncMock(return_value=card)),
+        patch(f"{_GATE}.review_store.consume", AsyncMock(return_value=True)),
+    ):
+        decision = await check_action(
+            "local_pc_computer", {}, "u", _session(), subject_of=subject_of
+        )
+    assert (decision.approved, decision.approved_subject) == (True, named)
+    subject_of.assert_not_awaited()
+
+
 async def test_a_lost_consume_race_does_not_execute(gate_on, clean_session_state):
     with (
         patch(

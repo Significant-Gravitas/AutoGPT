@@ -10,7 +10,7 @@ import fastapi
 import pytest
 import pytest_asyncio
 
-from backend.copilot.gate import chat_rules
+from backend.copilot.gate import chat_rules, held
 from backend.copilot.gate.classifier import Judgement
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk import computer_use_asking
@@ -410,7 +410,7 @@ def test_what_was_asked_about_is_kept_longer_than_any_answer_to_it():
     """A stop finds a yes by it. An answer can come as late as its card waits,
     and then lasts as long as a rule does."""
     assert computer_use_asking._ASKED_ABOUT_TTL_SECONDS > (
-        computer_use_asking._ASKED_TTL_SECONDS + chat_rules._TTL_SECONDS
+        held._TTL_SECONDS + chat_rules._TTL_SECONDS
     )
 
 

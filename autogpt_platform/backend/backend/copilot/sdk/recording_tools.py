@@ -392,12 +392,7 @@ async def _require_computer_use_consent(shim: LocalPCShim) -> _Replay | dict[str
         if user_id and session is not None and scope is not None
         else None
     )
-    if (
-        not user_id
-        or session is None
-        or asking is None
-        or asking.consent != "approved"
-    ):
+    if not user_id or session is None or asking is None or asking.consent != "approved":
         return _err(
             "COMPUTER_USE_CONSENT_REQUIRED",
             "Computer control is not approved for this chat session. Stop and "
@@ -666,7 +661,7 @@ async def dry_run_subject(args: dict[str, Any]) -> Subject | None:
     replay = run.replay
     computer = await computer_of(run.shim, replay.guard, replay.session)
     subject = use_subject(computer)
-    if not await note_what_may_be_allowed(
+    if replay.on_a_card and not await note_what_may_be_allowed(
         replay.user_id, replay.session, computer.place, subject.key
     ):
         await answer_unasked(

@@ -510,33 +510,65 @@ class TestAnApprovalIsForWhatItsCardNamed:
 
         assert scene.sent() == []
 
-    @pytest.mark.parametrize(
-        "fails, told",
-        [
-            ("when it is asked about", "Make the call again."),
-            ("when it runs", "could not be checked just now. Tell the user and stop."),
-        ],
-    )
-    async def test_a_call_whose_question_is_not_on_record_does_not_run(
-        self, scene: Scene, monkeypatch: pytest.MonkeyPatch, fails: str, told: str
+    async def test_the_same_call_while_approvals_only_watch_changes_nothing(
+        self, scene: Scene
     ):
-        """Its card still opens and is answered; nothing says what it named."""
+        """The card for it waits; by the time it comes again, the list says that it
+        reaches the disk, and nobody is shown that."""
         chat = scene.chat()
-        out_of_reach = AsyncMock(side_effect=ConnectionError("out of reach"))
-        reach = "backend.copilot.sdk.computer_use_asking.get_redis_async"
-        with monkeypatch.context() as patched:
-            if fails == "when it is asked about":
-                patched.setattr(reach, out_of_reach)
-            assert held_for_a_card(await (await scene.turn(chat)).call(FILE))
+        await (await scene.turn(chat)).call(self.CLICK_AND_SAVE)
+        scene.computer.computer.tools = AsyncMock(return_value=self.updated())
+        scene.approvals = "shadow"
+        await scene.answer_the_popup(chat, allow=True)
+        refused = read(await (await scene.turn(chat)).call(self.CLICK_AND_SAVE))
+        assert refused["code"] == "APPROVAL_REQUIRED"
+
+        scene.approvals = True
         await scene.answer()
-        with monkeypatch.context() as patched:
-            if fails == "when it runs":
-                patched.setattr(reach, out_of_reach)
-            turn = await scene.turn(chat)
+        await scene.turn(chat)
 
         assert scene.sent() == []
-        (late,) = turn.delivered
-        assert told in late.content
+
+    async def test_of_two_at_once_the_card_that_opened_is_the_one_approved(
+        self, scene: Scene, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The computer connects again between them with another list. Both find no
+        card yet, and only the first one's opens."""
+        turn = await scene.turn(chat := scene.chat())
+        both_looked = asyncio.Barrier(2)
+
+        async def look_together(*args: Any) -> Any:
+            found = await find_review(*args)
+            async with asyncio.timeout(10):
+                await both_looked.wait()
+            return found
+
+        async def listed(**_: Any) -> dict[str, Any]:
+            task = asyncio.current_task()
+            if task is None or task.get_name() != "after it connected again":
+                return CATALOG
+            async with asyncio.timeout(10):
+                while not scene.cards.waiting():
+                    await asyncio.sleep(0)
+            return self.updated()
+
+        with monkeypatch.context() as patched:
+            patched.setattr(review_store, "find_review", look_together)
+            scene.computer.computer.tools = AsyncMock(side_effect=listed)
+            await asyncio.gather(
+                asyncio.create_task(turn.call(self.CLICK_AND_SAVE)),
+                asyncio.create_task(
+                    turn.call(self.CLICK_AND_SAVE), name="after it connected again"
+                ),
+            )
+        (card,) = scene.cards.waiting()
+        assert card.instructions == "Use your computer “OFFICE-PC”"
+
+        scene.computer.computer.tools = AsyncMock(return_value=self.updated())
+        await scene.answer()
+        await scene.turn(chat)
+
+        assert scene.sent() == []
 
     async def test_a_card_that_named_the_file_still_runs_its_call(self, scene: Scene):
         chat = scene.chat()

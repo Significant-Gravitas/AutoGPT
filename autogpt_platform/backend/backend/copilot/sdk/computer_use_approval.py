@@ -24,9 +24,9 @@ Each is keyed to the :class:`Place` the call runs in, so a rule on it counts
 for one computer, in one organization, and for no other.
 
 The handler sends an argument to the shim as approved only when the gate
-decided on that call's own subject or the user approved the exact call on a
-card for it (``mcp_seam.approved_for``, ``computer_use_asking.was_asked_as``),
-and the shim refuses it otherwise.
+decided on that call's own subject, or the user approved the exact call on a
+card that named it (``mcp_seam.approved_for``), and the shim refuses it
+otherwise.
 """
 
 from typing import Any

@@ -662,6 +662,7 @@ def test_executor_status_includes_server_side_consent() -> None:
         "kind": "none",
         "computer_use_consent": "denied",
         "computer_use_asks_on_a_card": False,
+        "computer_use_stands": None,
         "platform": None,
         "arch": None,
         "allowed_root": None,

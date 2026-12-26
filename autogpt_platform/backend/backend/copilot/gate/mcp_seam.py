@@ -118,15 +118,15 @@ def running_under(verdict: Verdict | None) -> Iterator[None]:
 
 def approved_for(subject_key: str) -> bool:
     """Whether the non-registry call now running proceeds on the user's word
-    for ``subject_key``: their approval of exactly this call on a card, or a
-    verdict the gate reached on that subject (their rule, or the chat's
-    mode). False where the gate is off or cannot ask, and where it decided on
-    another subject."""
+    for ``subject_key``: their approval of exactly this call on a card that named
+    it, or a verdict the gate reached on that subject (their rule, or the chat's
+    mode). False where the gate is off or cannot ask, and where either was about
+    another subject: what a call acts on can change while its card waits."""
     verdict = _RUNNING.get()
     if verdict is None or not verdict.decision.decided:
         return False
     if verdict.decision.approved:
-        return True
+        return verdict.decision.approved_subject == subject_key
     return verdict.subject is not None and verdict.subject.key == subject_key
 
 

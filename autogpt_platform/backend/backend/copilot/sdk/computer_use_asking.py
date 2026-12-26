@@ -35,13 +35,9 @@ from backend.copilot import gate
 from backend.copilot.context import get_execution_context
 from backend.copilot.gate import chat_rules
 from backend.copilot.gate.mcp_seam import CallRefused
-from backend.copilot.gate.review import review_id_for
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk.computer_use_approval import Computer, Place, use_key
-from backend.copilot.sdk.computer_use_policy import (
-    LOCAL_PC_COMPUTER_TOOL,
-    ComputerUseScope,
-)
+from backend.copilot.sdk.computer_use_policy import ComputerUseScope
 from backend.copilot.tools.local_pc_shim import LocalPCShim, ShimConnectionGuard
 from backend.data.db_accessors import org_plan_db
 from backend.data.entitlement import team_org_snapshot
@@ -50,12 +46,9 @@ from backend.util.cache import cached
 
 logger = logging.getLogger(__name__)
 
-_ASKED_KEY = "copilot:local-pc:asked:"
-# As long as the gate keeps the call that a card holds.
-_ASKED_TTL_SECONDS = 30 * 24 * 60 * 60
 _ASKED_ABOUT_KEY = "copilot:local-pc:asked-about:"
-# Longer than a yes can last: its card waits that long for an answer, which then
-# lasts as long as one of the gate's rules does.
+# Longer than a yes can last: the gate keeps a card for 30 days, and an answer to it
+# then lasts as long as its rules do.
 _ASKED_ABOUT_TTL_SECONDS = 150 * 24 * 60 * 60
 _TEAM_NAME_SECONDS = 5 * 60
 
@@ -118,7 +111,9 @@ async def how_it_stands(
             return None
         if asking.consent == "approved":
             return ComputerUseStands(how="allowed", reach="chat")
-        return ComputerUseStands(how="refused" if asking.consent == "denied" else "asks")
+        return ComputerUseStands(
+            how="refused" if asking.consent == "denied" else "asks"
+        )
     place = _place_of_the_chat(session)
     subjects = _subjects(await _asked_about(user_id, place), place)
     reach = await _yes_reaches(user_id, session, subjects)
@@ -136,7 +131,9 @@ async def how_it_stands(
         return ComputerUseStands(how="unsupervised" if unasked else "asks", reach=reach)
     if hit.rule == "allow":
         return ComputerUseStands(how="allowed", reach=reach)
-    return ComputerUseStands(how="judged" if hit.rule == "judge" else "asks", reach=reach)
+    return ComputerUseStands(
+        how="judged" if hit.rule == "judge" else "asks", reach=reach
+    )
 
 
 async def stop_allowing(user_id: str, session: ChatSession) -> None:
@@ -216,47 +213,12 @@ async def computer_of(
     )
 
 
-async def note_what_is_asked(
-    user_id: str,
-    session: ChatSession,
-    args: dict[str, Any],
-    place: Place,
-    subject_key: str,
-) -> bool:
-    """Keep what the gate is asked about this very call as. False where that can't
-    be done: nobody is to be asked then.
-
-    An approval is for the exact call. What that call is, only the computer's
-    list of tools says, and the list can change while a card waits (the app
-    there is updated): a call asked about as computer use could come to reach
-    the disk. So a call that is the clipboard's or reaches the disk runs only
-    as the subject it was last asked about as (:func:`was_asked_as`), and one
-    asked about as computer use forgets what it was asked about as before."""
-    if not await note_what_may_be_allowed(user_id, session, place, subject_key):
-        return False
-    try:
-        redis = await get_redis_async()
-        key = _asked_key(user_id, session, args)
-        if subject_key == use_key(place):
-            await redis.delete(key)
-        else:
-            await redis.set(key, subject_key, ex=_ASKED_TTL_SECONDS)
-        return True
-    except Exception:
-        logger.warning(
-            f"Could not keep what a computer-use call of {session.session_id} "
-            "was asked about",
-            exc_info=True,
-        )
-        return False
-
-
 async def note_what_may_be_allowed(
     user_id: str, session: ChatSession, place: Place, subject_key: str
 ) -> bool:
-    """Keep that the user is asked about this subject in this chat, by which
-    :func:`stop_allowing` finds a yes to it. False where that can't be done: a yes
-    that nothing could take back is not to be asked for."""
+    """Keep that a card asks the user about this subject in this chat, by which
+    :func:`stop_allowing` finds a yes to it. False where that can't be done: they are
+    not to be asked for a yes that nothing could take back."""
     asked = _AskedAbout(
         session_id=session.session_id,
         expert_id=session.expert_id,
@@ -289,24 +251,6 @@ def _asked_about_key(user_id: str, place: Place) -> str:
     return f"{_ASKED_ABOUT_KEY}{user_id}:{where}"
 
 
-async def was_asked_as(
-    user_id: str, session: ChatSession, args: dict[str, Any], subject_key: str
-) -> bool | None:
-    """Whether this very call was last asked about as *subject_key*, None where
-    that cannot be read."""
-    try:
-        redis = await get_redis_async()
-        asked = await redis.get(_asked_key(user_id, session, args))
-    except Exception:
-        logger.warning(
-            f"Could not read what a computer-use call of {session.session_id} "
-            "was asked about",
-            exc_info=True,
-        )
-        return None
-    return (asked.decode() if isinstance(asked, bytes) else asked) == subject_key
-
-
 def not_what_was_approved(called: str) -> str:
     """What a call the gate's word does not cover is answered with, in a chat
     where a card asks: the gate ruled on what the call was when it was asked
@@ -318,19 +262,12 @@ def not_what_was_approved(called: str) -> str:
 
 
 def could_not_be_checked(called: str) -> str:
-    """What it is answered with where that cannot be read. Not "make it again":
-    the user would be asked again, and the call refused again."""
+    """What a call is answered with where nobody can be asked about it just now. Not
+    "make it again", which would end the same way."""
     return (
-        f"`{called}` did not run: what the user approved could not be checked "
-        "just now. Tell the user and stop."
+        f"`{called}` did not run: approvals could not be checked just now. Tell the "
+        "user and stop."
     )
-
-
-def _asked_key(user_id: str, session: ChatSession, args: dict[str, Any]) -> str:
-    # The id of the call's own card: the chat, the user, the tool and the exact
-    # arguments.
-    card = review_id_for(session.session_id, user_id, LOCAL_PC_COMPUTER_TOOL, args)
-    return f"{_ASKED_KEY}{card}"
 
 
 async def _team_shown(organization_id: str | None) -> str:
