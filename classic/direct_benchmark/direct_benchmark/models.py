@@ -95,6 +95,12 @@ MODEL_PRESETS: dict[str, ModelConfig] = {
         smart_llm="gpt-6.3-astra",
         fast_llm="gpt-6.2-sol",
     ),
+    # Groq configuration
+    "groq": ModelConfig(
+        name="groq",
+        smart_llm="openai/gpt-oss-120b",
+        fast_llm="openai/gpt-oss-20b",
+    ),
     # Claude effort configurations
     "claude-low": ModelConfig(
         name="claude-low",
