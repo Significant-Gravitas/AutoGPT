@@ -159,12 +159,11 @@ async def test_category_without_term_is_ignored():
     [
         (404, b"Not here", "its server answered with HTTP 404"),
         (503, b"Not now", "its server answered with HTTP 503"),
-        (200, b"<rss>" + b" " * MAX_FEED_SIZE, "it is larger than 10 MB"),
         (200, b"<html></html>", "it is not a valid RSS or Atom feed"),
         (200, b"", "it is not a valid RSS or Atom feed"),
         (200, INVALID_CHARACTER.encode(), "it is not a valid RSS or Atom feed"),
     ],
-    ids=["gone", "down", "too large", "a web page", "empty", "invalid character"],
+    ids=["gone", "down", "a web page", "empty", "invalid character"],
 )
 async def test_a_feed_that_cannot_be_read_fails_with_the_reason(
     monkeypatch, status, body, why
@@ -174,6 +173,27 @@ async def test_a_feed_that_cannot_be_read_fails_with_the_reason(
 
     assert outputs == []
     assert str(error) == f"Could not read the feed: {why}"
+
+
+async def test_a_feed_over_the_limit_fails_before_it_is_downloaded(monkeypatch):
+    async def answer(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse()
+        response.content_length = MAX_FEED_SIZE + 1
+        await response.prepare(request)
+        return response
+
+    app = web.Application()
+    app.router.add_get("/feed.xml", answer)
+    runner, base = await serve(app)
+    trust_endpoints(monkeypatch, "127.0.0.1")
+
+    try:
+        with pytest.raises(ValueError) as failure:
+            await ReadRSSFeedBlock.parse_feed(f"{base}/feed.xml")
+    finally:
+        await runner.cleanup()
+
+    assert str(failure.value) == "Could not read the feed: it is larger than 100 MB"
 
 
 @pytest.mark.parametrize(

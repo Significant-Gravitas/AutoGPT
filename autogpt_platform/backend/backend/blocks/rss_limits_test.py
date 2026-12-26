@@ -28,7 +28,6 @@ async def test_a_large_feed_is_read_quickly(monkeypatch):
     old = [item(f"old{n}", OLD, notes) for n in range(3000)]
     feed = rss_feed(item("a", NEW, notes), *old).encode()
     assert len(feed) > 20 * 1024 * 1024
-    monkeypatch.setattr(rss, "MAX_FEED_SIZE", 2 * len(feed))
 
     started = time.process_time()
     outputs = await read_with_the_block(monkeypatch, feed, DAY)
@@ -100,6 +99,16 @@ async def test_the_time_stays_linear(monkeypatch, body):
 
     assert outputs["entries"] == []
     assert time.process_time() - started < 15
+
+
+async def test_the_text_a_feed_declares_counts_in_full(monkeypatch):
+    feed = rss_feed(
+        item("a", NEW, f"<description>{'&long;' * 4000}</description>"),
+        declaration=f'<!DOCTYPE rss [\n<!ENTITY long "{"x" * 3000}">\n]>\n',
+    )
+
+    with pytest.raises(BlockExecutionError, match="it is larger than 10 MB"):
+        await read_with_the_block(monkeypatch, feed.encode(), DAY)
 
 
 async def test_a_large_feed_that_has_to_be_read_whole_is_refused(monkeypatch):
