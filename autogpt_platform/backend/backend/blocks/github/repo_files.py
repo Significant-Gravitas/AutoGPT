@@ -94,7 +94,15 @@ class GithubReadFileBlock(Block):
         if data["type"] != "file":
             raise TypeError("Not a file")
 
-        return data["content"], data["size"]
+        size = data["size"]
+        if data["encoding"] == "none":
+            response = await api.get(f"{repo_url}/git/blobs/{data['sha']}")
+            data = response.json()
+
+        if size and not data["content"]:
+            raise ValueError("GitHub returned no content for a non-empty file")
+
+        return data["content"], size
 
     async def run(
         self,
