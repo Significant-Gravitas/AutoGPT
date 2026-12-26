@@ -149,7 +149,7 @@ async def resolve_swap_credential(
     refresh failed, it expired, the expert no longer has it) is not swapped in, but
     an earlier request of the box may have carried it: its token as last saved
     comes along in ``scrub_only``.  If that can't be read, the answer says it is
-    ``incomplete``.  One that was disconnected since is in neither.
+    ``incomplete``.
     """
     entry = SUPPORTED_PROVIDERS.get(name)
     if entry is None or not _host_is_bound(host, _bound_hosts(entry)):
