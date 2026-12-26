@@ -695,15 +695,15 @@ async def run_interaction_loop(
                 try:
                     action_proposal = await agent.propose_action()
                 except InvalidAgentResponseError as e:
-                    logger.warning(f"The agent's thoughts could not be parsed: {e}")
+                    logger.warning(f"The model gave no usable reply: {e}")
                     consecutive_failures += 1
                     if consecutive_failures >= 3:
                         logger.error(
-                            "The agent failed to output valid thoughts"
+                            "The model gave no usable reply"
                             f" {consecutive_failures} times in a row. Terminating..."
                         )
                         raise AgentTerminated(
-                            "The agent failed to output valid thoughts"
+                            "The model gave no usable reply"
                             f" {consecutive_failures} times in a row."
                         )
                     continue
