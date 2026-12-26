@@ -24447,6 +24447,7 @@
               }
             }
           },
+          "400": { "description": "Validation error" },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
@@ -24538,6 +24539,7 @@
       "patch": {
         "tags": ["workspace"],
         "summary": "Update workspace folder",
+        "description": "Rename a folder, change or clear its icon, and/or move it.\n\nSending ``parent_id: null`` moves the folder to the workspace root, and\nsending ``icon: null`` clears its icon; leaving either field out keeps its\ncurrent value. Move and rename are applied together or not at all, and the\nnew name is checked for a clash against the destination.",
         "operationId": "updateWorkspaceFolder",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [

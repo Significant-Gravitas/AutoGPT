@@ -404,3 +404,53 @@ async def test_the_file_count_answers_each_folder_filter_as_the_listing_does(
         assert await count_workspace_files(workspace, **filters) == len(listed), case
 
     assert found == expected
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_creating_past_the_workspace_folder_cap_is_refused(
+    server: SpinTestServer,
+):
+    workspace = await _workspace()
+    await UserWorkspaceFolder.prisma().create_many(
+        data=[
+            {"name": f"Folder {i}", "workspaceId": workspace}
+            for i in range(workspace_folder.MAX_FOLDERS_PER_WORKSPACE)
+        ]
+    )
+
+    with pytest.raises(FolderValidationError, match="at most 1,000 folders"):
+        await create_folder(workspace, "Overflow")
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_folders_cannot_be_created_or_moved_deeper_than_max_depth(
+    server: SpinTestServer,
+):
+    workspace = await _workspace()
+    chain: list[str] = []
+    for i in range(workspace_folder.MAX_FOLDER_DEPTH):
+        parent_id = chain[-1] if chain else None
+        chain.append(
+            (await create_folder(workspace, f"Level {i}", parent_id=parent_id)).id
+        )
+
+    with pytest.raises(FolderValidationError, match="nested more than 32 levels"):
+        await create_folder(workspace, "TooDeep", parent_id=chain[-1])
+
+    other = await create_folder(workspace, "Other")
+    await create_folder(workspace, "Child", parent_id=other.id)
+    with pytest.raises(FolderValidationError, match="nested more than 32 levels"):
+        await move_folder(other.id, workspace, chain[-2])
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_updating_folder_can_preserve_and_clear_icon(server: SpinTestServer):
+    workspace = await _workspace()
+    folder = await create_folder(workspace, "Reports", icon="star")
+    assert folder.icon == "star"
+
+    renamed = await apply_folder_update(folder.id, workspace, name="Invoices")
+    assert renamed.icon == "star"
+
+    cleared = await apply_folder_update(folder.id, workspace, icon=None)
+    assert cleared.icon is None

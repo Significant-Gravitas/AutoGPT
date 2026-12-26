@@ -3,9 +3,23 @@ from datetime import datetime, timezone
 
 import pytest
 
-from backend.api.features.library.exceptions import FolderAlreadyExistsError
+from backend.api.features.library.exceptions import (
+    FolderAlreadyExistsError,
+    FolderValidationError,
+)
 from backend.data import workspace_folder as wf
 from backend.util.exceptions import NotFoundError
+from backend.util.text_limits import MAX_NAME_LENGTH
+
+
+def _patch_tx(mocker):
+    @asynccontextmanager
+    async def _fake_tx(*args, **kwargs):
+        tx = mocker.MagicMock()
+        tx.execute_raw = mocker.AsyncMock()
+        yield tx
+
+    mocker.patch.object(wf, "transaction", _fake_tx)
 
 
 def _folder_record(**overrides):
@@ -96,7 +110,9 @@ async def test_delete_folder_reparents_files_then_soft_deletes(mocker):
 async def test_create_folder_rejects_duplicate_root_name(mocker):
     """Duplicate root-level names are rejected in-app (NULL parentId defeats
     the DB unique constraint)."""
+    _patch_tx(mocker)
     folder_prisma = mocker.MagicMock()
+    folder_prisma.count = mocker.AsyncMock(return_value=0)
     folder_prisma.find_first = mocker.AsyncMock(return_value=_folder_record())
     folder_prisma.create = mocker.AsyncMock()
     mocker.patch.object(
@@ -122,6 +138,7 @@ async def test_create_folder_rejects_duplicate_root_name(mocker):
 @pytest.mark.asyncio
 async def test_update_folder_rejects_duplicate_root_name(mocker):
     """Renaming onto an existing root-level name is rejected, excluding self."""
+    _patch_tx(mocker)
     mocker.patch.object(
         wf, "_get_folder_record", mocker.AsyncMock(return_value=_folder_record())
     )
@@ -144,6 +161,7 @@ async def test_update_folder_rejects_duplicate_root_name(mocker):
 async def test_update_folder_raises_when_concurrently_deleted(mocker):
     """A folder soft-deleted between the ownership check and the write must
     surface NotFoundError, not a false 200 on a logically-deleted row."""
+    _patch_tx(mocker)
     mocker.patch.object(
         wf, "_get_folder_record", mocker.AsyncMock(return_value=_folder_record())
     )
@@ -254,6 +272,7 @@ def _tree(*records):
 async def test_move_folder_refuses_a_move_into_its_own_subtree(mocker):
     """The guard walks the destination's ancestors; without it the subtree is
     detached from the root and nothing can list it again."""
+    _patch_tx(mocker)
     parent = _folder_record(id="parent", name="Parent")
     child = _folder_record(id="child", name="Child", parentId="parent")
     grandchild = _folder_record(id="grandchild", name="Grandchild", parentId="child")
@@ -287,6 +306,7 @@ async def test_move_folder_refuses_a_move_into_its_own_subtree(mocker):
 
 @pytest.mark.asyncio
 async def test_move_folder_to_root_clears_the_parent(mocker):
+    _patch_tx(mocker)
     child = _folder_record(id="child", name="Child", parentId="parent")
 
     folder_prisma = mocker.MagicMock()
@@ -365,7 +385,11 @@ async def test_delete_folder_takes_the_whole_subtree(mocker):
 
 @pytest.mark.asyncio
 async def test_create_folder_scopes_the_name_clash_to_the_parent(mocker):
+    _patch_tx(mocker)
+    parent_rec = _folder_record(id="parent")
     folder_prisma = mocker.MagicMock()
+    folder_prisma.count = mocker.AsyncMock(return_value=1)
+    folder_prisma.find_many = mocker.AsyncMock(return_value=[parent_rec])
     folder_prisma.find_first = mocker.AsyncMock(return_value=None)
     folder_prisma.create = mocker.AsyncMock(
         return_value=_folder_record(id="new", parentId="parent")
@@ -376,7 +400,7 @@ async def test_create_folder_scopes_the_name_clash_to_the_parent(mocker):
     mocker.patch.object(
         wf,
         "_get_folder_record",
-        mocker.AsyncMock(return_value=_folder_record(id="parent")),
+        mocker.AsyncMock(return_value=parent_rec),
     )
 
     created = await wf.create_folder("ws-001", "Reports", parent_id="parent")
@@ -386,3 +410,158 @@ async def test_create_folder_scopes_the_name_clash_to_the_parent(mocker):
     assert kwargs["where"]["parentId"] == "parent"
     _, kwargs = folder_prisma.create.call_args
     assert kwargs["data"]["Parent"] == {"connect": {"id": "parent"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_name", ["", "   ", "\t\n", "x" * (MAX_NAME_LENGTH + 1)])
+async def test_create_and_update_reject_invalid_names_before_db(mocker, bad_name: str):
+    tx = mocker.patch.object(wf, "transaction")
+
+    with pytest.raises(FolderValidationError):
+        await wf.create_folder("ws-001", bad_name)
+    with pytest.raises(FolderValidationError):
+        await wf.apply_folder_update("fld-1", "ws-001", name=bad_name)
+
+    tx.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_create_and_update_trim_surrounding_whitespace(mocker):
+    _patch_tx(mocker)
+    folder_prisma = mocker.MagicMock()
+    folder_prisma.count = mocker.AsyncMock(return_value=0)
+    folder_prisma.find_first = mocker.AsyncMock(return_value=None)
+    folder_prisma.create = mocker.AsyncMock(
+        return_value=_folder_record(id="fld-1", name="Reports")
+    )
+    folder_prisma.update_many = mocker.AsyncMock(return_value=1)
+    mocker.patch.object(
+        wf.UserWorkspaceFolder, "prisma", mocker.MagicMock(return_value=folder_prisma)
+    )
+    mocker.patch.object(
+        wf, "_get_folder_record", mocker.AsyncMock(return_value=_folder_record())
+    )
+    mocker.patch.object(
+        wf, "get_folder", mocker.AsyncMock(return_value=_folder_record(name="Renamed"))
+    )
+
+    await wf.create_folder("ws-001", "  Reports  ")
+    _, create_kwargs = folder_prisma.create.call_args
+    assert create_kwargs["data"]["name"] == "Reports"
+
+    await wf.apply_folder_update("fld-1", "ws-001", name="  Renamed  ")
+    _, update_kwargs = folder_prisma.update_many.call_args
+    assert update_kwargs["data"] == {"name": "Renamed"}
+
+
+@pytest.mark.asyncio
+async def test_create_folder_rejects_when_at_workspace_folder_cap(mocker):
+    _patch_tx(mocker)
+    folder_prisma = mocker.MagicMock()
+    folder_prisma.count = mocker.AsyncMock(return_value=wf.MAX_FOLDERS_PER_WORKSPACE)
+    folder_prisma.create = mocker.AsyncMock()
+    mocker.patch.object(
+        wf.UserWorkspaceFolder, "prisma", mocker.MagicMock(return_value=folder_prisma)
+    )
+
+    with pytest.raises(FolderValidationError, match="at most 1,000 folders"):
+        await wf.create_folder(
+            "ws-001", "OneTooMany", organization_id="org-1", team_id="team-1"
+        )
+
+    folder_prisma.count.assert_awaited_once_with(
+        where={"workspaceId": "ws-001", "isDeleted": False}
+    )
+    folder_prisma.create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_create_folder_rejects_nesting_deeper_than_max_depth(mocker):
+    _patch_tx(mocker)
+    chain = [
+        _folder_record(
+            id=f"f{i}",
+            name=f"Level {i}",
+            parentId=f"f{i - 1}" if i > 0 else None,
+        )
+        for i in range(wf.MAX_FOLDER_DEPTH)
+    ]
+    folder_prisma = mocker.MagicMock()
+    folder_prisma.find_many = mocker.AsyncMock(return_value=chain)
+    folder_prisma.create = mocker.AsyncMock()
+    mocker.patch.object(
+        wf.UserWorkspaceFolder, "prisma", mocker.MagicMock(return_value=folder_prisma)
+    )
+    mocker.patch.object(
+        wf, "_get_folder_record", mocker.AsyncMock(return_value=chain[-1])
+    )
+
+    with pytest.raises(FolderValidationError, match="nested more than 32 levels"):
+        await wf.create_folder("ws-001", "TooDeep", parent_id=chain[-1].id)
+
+    folder_prisma.create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_move_folder_rejects_subtree_pushing_past_max_depth(mocker):
+    _patch_tx(mocker)
+    chain = [
+        _folder_record(
+            id=f"d{i}",
+            name=f"Depth {i}",
+            parentId=f"d{i - 1}" if i > 0 else None,
+        )
+        for i in range(wf.MAX_FOLDER_DEPTH - 1)
+    ]
+    other = _folder_record(id="other", name="Other")
+    child = _folder_record(id="child", name="Child", parentId="other")
+    all_folders = chain + [other, child]
+
+    folder_prisma = mocker.MagicMock()
+    folder_prisma.find_many = mocker.AsyncMock(return_value=all_folders)
+    folder_prisma.update_many = mocker.AsyncMock(return_value=1)
+    mocker.patch.object(
+        wf.UserWorkspaceFolder, "prisma", mocker.MagicMock(return_value=folder_prisma)
+    )
+    by_id = {f.id: f for f in all_folders}
+    mocker.patch.object(
+        wf,
+        "_get_folder_record",
+        mocker.AsyncMock(side_effect=lambda fid, ws, client, **scope: by_id[fid]),
+    )
+
+    with pytest.raises(FolderValidationError, match="nested more than 32 levels"):
+        await wf.move_folder("other", "ws-001", chain[-1].id)
+
+    folder_prisma.update_many.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_apply_folder_update_preserves_sets_and_clears_icon(mocker):
+    _patch_tx(mocker)
+    folder_prisma = mocker.MagicMock()
+    folder_prisma.find_first = mocker.AsyncMock(return_value=None)
+    folder_prisma.update_many = mocker.AsyncMock(return_value=1)
+    mocker.patch.object(
+        wf.UserWorkspaceFolder, "prisma", mocker.MagicMock(return_value=folder_prisma)
+    )
+    mocker.patch.object(
+        wf,
+        "_get_folder_record",
+        mocker.AsyncMock(return_value=_folder_record(icon="star")),
+    )
+    mocker.patch.object(
+        wf, "get_folder", mocker.AsyncMock(return_value=_folder_record())
+    )
+
+    await wf.apply_folder_update("fld-1", "ws-001", name="Renamed")
+    _, kwargs = folder_prisma.update_many.call_args
+    assert kwargs["data"] == {"name": "Renamed"}
+
+    await wf.apply_folder_update("fld-1", "ws-001", icon=None)
+    _, kwargs = folder_prisma.update_many.call_args
+    assert kwargs["data"] == {"icon": None}
+
+    await wf.apply_folder_update("fld-1", "ws-001", icon="folder")
+    _, kwargs = folder_prisma.update_many.call_args
+    assert kwargs["data"] == {"icon": "folder"}

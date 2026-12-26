@@ -29,16 +29,53 @@ from backend.data.workspace import (
 )
 from backend.data.workspace_scope import resolve_expert_workspace_scope
 from backend.util.exceptions import NotFoundError
+from backend.util.text_limits import MAX_NAME_LENGTH
 
 logger = logging.getLogger(__name__)
 
+MAX_FOLDER_DEPTH = 32
+MAX_FOLDERS_PER_WORKSPACE = 1_000
+FOLDER_LIMIT_HIT = "Workspace folder limit reached"
+
 
 class _Unchanged:
-    """``parent_id`` absent from a PATCH: leave the folder where it is."""
+    """Nullable field absent from a PATCH: leave the stored value as it is."""
 
 
 UNCHANGED = _Unchanged()
 ParentChange = Optional[str] | _Unchanged
+IconChange = Optional[str] | _Unchanged
+
+
+def _validate_folder_name(name: str) -> str:
+    trimmed = name.strip()
+    if not trimmed:
+        raise FolderValidationError("Folder name cannot be blank")
+    if len(trimmed) > MAX_NAME_LENGTH:
+        raise FolderValidationError(
+            f"Folder name cannot exceed {MAX_NAME_LENGTH} characters"
+        )
+    return trimmed
+
+
+def _validate_folder_icon(icon: Optional[str]) -> None:
+    if icon is not None and len(icon) > MAX_NAME_LENGTH:
+        raise FolderValidationError(
+            f"Folder icon cannot exceed {MAX_NAME_LENGTH} characters"
+        )
+
+
+def _log_limit_hit(workspace_id: str, limit: str, measured: int, cap: int) -> None:
+    """Report a workspace folder limit hit using a fixed message for Sentry grouping."""
+    logger.error(
+        FOLDER_LIMIT_HIT,
+        extra={
+            "workspace_id": workspace_id,
+            "limit": limit,
+            "measured": measured,
+            "cap": cap,
+        },
+    )
 
 
 class WorkspaceFolder(pydantic.BaseModel):
@@ -220,12 +257,15 @@ async def create_folder(
     :class:`NotFoundError` rather than a foreign-key error: ``parentId`` is
     written directly and the FK only checks that the row exists.
 
-    Creating under a parent takes the workspace's hierarchy lock, because a
-    check against a live parent and an insert under it must not straddle a
-    delete of that parent's subtree.
+    Takes the workspace's hierarchy lock so the folder count limit, parent
+    depth limit, and parent liveness check serialize with sibling creates,
+    moves, and subtree deletes.
     """
+    validated_name = _validate_folder_name(name)
+    _validate_folder_icon(icon)
+
     create_data: dict = {
-        "name": name,
+        "name": validated_name,
         "Workspace": {"connect": {"id": workspace_id}},
         **_scope_where(organization_id, team_id),
         "scopeKey": workspace_scope_key(organization_id, team_id),
@@ -236,8 +276,8 @@ async def create_folder(
         create_data["Parent"] = {"connect": {"id": parent_id}}
 
     async with transaction() as tx:
+        await _lock_workspace_hierarchy(tx, workspace_id)
         if parent_id is not None:
-            await _lock_workspace_hierarchy(tx, workspace_id)
             await _get_folder_record(
                 parent_id,
                 workspace_id,
@@ -245,10 +285,48 @@ async def create_folder(
                 team_id=team_id,
                 client=tx,
             )
+            parent_depth = len(
+                await _ancestor_ids(
+                    tx,
+                    workspace_id,
+                    parent_id,
+                    organization_id=organization_id,
+                    team_id=team_id,
+                )
+            )
+            if parent_depth >= MAX_FOLDER_DEPTH:
+                _log_limit_hit(
+                    workspace_id,
+                    "folder_depth",
+                    parent_depth + 1,
+                    MAX_FOLDER_DEPTH,
+                )
+                raise FolderValidationError(
+                    f"Folders cannot be nested more than {MAX_FOLDER_DEPTH} levels deep"
+                )
+
+        live_folders = await UserWorkspaceFolder.prisma(tx).count(
+            where={
+                "workspaceId": workspace_id,
+                "isDeleted": False,
+            }
+        )
+        if live_folders >= MAX_FOLDERS_PER_WORKSPACE:
+            _log_limit_hit(
+                workspace_id,
+                "folder_count",
+                live_folders,
+                MAX_FOLDERS_PER_WORKSPACE,
+            )
+            raise FolderValidationError(
+                f"You can have at most {MAX_FOLDERS_PER_WORKSPACE:,} folders. "
+                "Delete the ones you no longer need to make room."
+            )
+
         if await _name_taken(
             tx,
             workspace_id,
-            name,
+            validated_name,
             parent_id,
             organization_id=organization_id,
             team_id=team_id,
@@ -296,7 +374,7 @@ async def update_folder(
     folder_id: str,
     workspace_id: str,
     name: Optional[str] = None,
-    icon: Optional[str] = None,
+    icon: IconChange = UNCHANGED,
     organization_id: str | None = None,
     team_id: str | None = None,
 ) -> WorkspaceFolder:
@@ -333,7 +411,7 @@ async def apply_folder_update(
     workspace_id: str,
     parent_id: ParentChange = UNCHANGED,
     name: Optional[str] = None,
-    icon: Optional[str] = None,
+    icon: IconChange = UNCHANGED,
     organization_id: str | None = None,
     team_id: str | None = None,
 ) -> WorkspaceFolder:
@@ -346,15 +424,21 @@ async def apply_folder_update(
     be unique.
 
     A folder cannot move into its own subtree, which would detach it from the
-    root. A workspace's moves are serialized, because two of them checking at
-    once would each pass and then make the other's folder its parent.
+    root, or push any folder in its subtree deeper than ``MAX_FOLDER_DEPTH``.
+    A workspace's moves are serialized, because two of them checking at once
+    would each pass and then make the other's folder its parent.
 
-    *parent_id* left at ``UNCHANGED`` keeps the folder where it is; ``None``
-    moves it to the workspace root.
+    *parent_id* and *icon* left at ``UNCHANGED`` keep their stored values;
+    ``None`` moves the folder to the workspace root or clears the icon.
     """
+    validated_name = _validate_folder_name(name) if name is not None else None
     moving = not isinstance(parent_id, _Unchanged)
+    updating_icon = not isinstance(icon, _Unchanged)
+    if updating_icon:
+        _validate_folder_icon(None if isinstance(icon, _Unchanged) else icon)
+
     async with transaction() as tx:
-        if moving or name is not None:
+        if moving or validated_name is not None:
             await _lock_workspace_hierarchy(tx, workspace_id)
 
         folder = await _get_folder_record(
@@ -374,21 +458,39 @@ async def apply_folder_update(
                 team_id=team_id,
                 client=tx,
             )
-            if folder_id in await _ancestor_ids(
+            ancestors = await _ancestor_ids(
                 tx,
                 workspace_id,
                 destination,
                 organization_id=organization_id,
                 team_id=team_id,
-            ):
+            )
+            if folder_id in ancestors:
                 raise FolderValidationError(
                     "A folder cannot be moved into itself or one of its subfolders"
                 )
+            subtree_height = await _subtree_height(
+                tx,
+                workspace_id,
+                folder_id,
+                organization_id=organization_id,
+                team_id=team_id,
+            )
+            if len(ancestors) + subtree_height > MAX_FOLDER_DEPTH:
+                _log_limit_hit(
+                    workspace_id,
+                    "folder_depth",
+                    len(ancestors) + subtree_height,
+                    MAX_FOLDER_DEPTH,
+                )
+                raise FolderValidationError(
+                    f"Folders cannot be nested more than {MAX_FOLDER_DEPTH} levels deep"
+                )
 
-        if (moving or name is not None) and await _name_taken(
+        if (moving or validated_name is not None) and await _name_taken(
             tx,
             workspace_id,
-            folder.name if name is None else name,
+            folder.name if validated_name is None else validated_name,
             destination,
             folder_id,
             organization_id=organization_id,
@@ -399,9 +501,9 @@ async def apply_folder_update(
         data: dict = {}
         if moving:
             data["parentId"] = destination
-        if name is not None:
-            data["name"] = name
-        if icon is not None:
+        if validated_name is not None:
+            data["name"] = validated_name
+        if updating_icon:
             data["icon"] = icon
 
         if data:
@@ -474,6 +576,44 @@ async def _ancestor_ids(
         chain.append(current)
         current = by_id[current].parentId
     return chain
+
+
+async def _subtree_height(
+    tx: Prisma,
+    workspace_id: str,
+    folder_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+) -> int:
+    """Depth of the subtree rooted at *folder_id*, itself included.
+
+    Walked level by level on *tx* with a cycle guard so corrupted loops cannot
+    hang.
+    """
+    children_map: dict[str, list[str]] = {}
+    for folder in await UserWorkspaceFolder.prisma(tx).find_many(
+        where={
+            "workspaceId": workspace_id,
+            "isDeleted": False,
+            **_scope_where(organization_id, team_id),
+        },
+    ):
+        if folder.parentId:
+            children_map.setdefault(folder.parentId, []).append(folder.id)
+
+    height = 0
+    level = [folder_id]
+    seen = {folder_id}
+    while level:
+        height += 1
+        level = [
+            child
+            for parent in level
+            for child in children_map.get(parent, [])
+            if child not in seen
+        ]
+        seen.update(level)
+    return height
 
 
 async def delete_folder(
