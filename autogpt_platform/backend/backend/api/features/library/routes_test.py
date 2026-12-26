@@ -14,6 +14,7 @@ from pytest_snapshot.plugin import Snapshot
 
 from backend.api.rest_api import app as rest_app
 from backend.data.entitlement import enforce_payment_paywall
+from backend.data.execution import GraphExecutionMeta
 from backend.data.onboarding_steps import OnboardingStep
 from backend.util.exceptions import (
     ExpertRunPausedError,
@@ -163,7 +164,9 @@ def test_execute_rejects_a_new_preset_override_for_saved_step_keys(
         f"{routes}.db.get_preset",
         new_callable=AsyncMock,
         return_value=_team_preset(
-            credentials={"llm": {"id": "new", "provider": "openai", "type": "api_key"}}
+            organization_id="test-org",
+            team_id="test-team",
+            credentials={"llm": {"id": "new", "provider": "openai", "type": "api_key"}},
         ),
     )
     mocker.patch(f"{routes}.require_role_where_resource_lives", new_callable=AsyncMock)
@@ -188,7 +191,7 @@ def test_execute_paused_expert_preserves_the_pause_reason(
     mocker.patch(
         f"{routes}.db.get_preset",
         new_callable=AsyncMock,
-        return_value=_team_preset(organization_id=None, team_id=None),
+        return_value=_team_preset(organization_id="test-org", team_id="test-team"),
     )
     mocker.patch(f"{routes}.require_role_where_resource_lives", new_callable=AsyncMock)
     message = "The expert has reached its weekly budget."
@@ -923,13 +926,6 @@ def test_a_preset_outside_the_requested_scope_is_not_found_and_not_run(
     hold it, untagged ones included, it is not found, and nothing runs in the
     request's scope instead."""
     app.dependency_overrides[enforce_payment_paywall] = lambda: None
-    preset = _team_preset(
-        organization_id=None,
-        team_id=None,
-        credentials={
-            "search": {"id": "saved", "provider": "firecrawl", "type": "api_key"}
-        },
-    )
     mocker.patch(
         "backend.api.features.library.routes.presets.db.get_preset",
         new_callable=AsyncMock,
@@ -944,7 +940,7 @@ def test_a_preset_outside_the_requested_scope_is_not_found_and_not_run(
         new_callable=AsyncMock,
     )
 
-    response = client.post("/presets/p-1/execute", json=body)
+    response = client.post("/presets/p-1/execute", json={})
 
     assert response.status_code == 404, response.text
     role_check.assert_not_awaited()
@@ -977,6 +973,20 @@ def test_executing_a_preset_in_the_request_scope_runs_with_its_stored_keys(
     add = mocker.patch(
         "backend.api.features.library.routes.presets.add_graph_execution",
         new_callable=AsyncMock,
+        return_value=GraphExecutionMeta.model_validate(
+            {
+                "id": "run-1",
+                "user_id": "test-user-id",
+                "graph_id": "graph-1",
+                "graph_version": 1,
+                "inputs": {},
+                "credential_inputs": None,
+                "nodes_input_masks": None,
+                "preset_id": "p-1",
+                "status": "QUEUED",
+                "stats": None,
+            }
+        ),
     )
 
     response = client.post("/presets/p-1/execute", json=body)
