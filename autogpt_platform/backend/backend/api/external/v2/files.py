@@ -13,6 +13,7 @@ from starlette import status
 
 from backend.api.features.workspace.routes import create_file_download_response
 from backend.api.features.workspace.service import store_workspace_upload
+from backend.api.utils.address_text import AddressText
 from backend.copilot.tools.skills import invalidate_skills_index_for_path
 from backend.data.workspace import (
     count_workspace_files,
@@ -90,7 +91,7 @@ async def list_files(
     operation_id="getWorkspaceFileInfo",
 )
 async def get_file(
-    file_id: str,
+    file_id: AddressText,
     auth: TenantContext = Security(require_permission(APIKeyPermission.READ_FILES)),
 ) -> WorkspaceFileInfo:
     """Get metadata for a specific file in the user's workspace."""
@@ -128,7 +129,7 @@ async def get_file(
     status_code=status.HTTP_204_NO_CONTENT,
 )
 async def delete_file(
-    file_id: str,
+    file_id: AddressText,
     auth: TenantContext = Security(require_permission(APIKeyPermission.WRITE_FILES)),
 ) -> None:
     """Delete a file from the user's workspace, with its stored content."""
@@ -224,7 +225,7 @@ async def upload_file(
     operation_id="getWorkspaceFileDownload",
 )
 async def download_file(
-    file_id: str,
+    file_id: AddressText,
     auth: TenantContext = Security(require_permission(APIKeyPermission.READ_FILES)),
 ) -> Response:
     """Download a file from the user's workspace."""
