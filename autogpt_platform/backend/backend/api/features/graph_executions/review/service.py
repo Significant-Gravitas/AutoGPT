@@ -491,7 +491,11 @@ async def _end_unfinished(run: AnsweredRun) -> None:
     stats = stored.stats.to_db() if stored.stats else GraphExecutionStats()
     stats.error = stats.error or "This run couldn't go on after its last answer."
     ended = await update_graph_execution_stats(
-        graph_exec_id=run.id, status=ExecutionStatus.TERMINATED, stats=stats
+        graph_exec_id=run.id,
+        status=ExecutionStatus.TERMINATED,
+        stats=stats,
+        # Never one that has just gone on.
+        only_from=ExecutionStatus.REVIEW,
     )
     if ended is not None:
         await get_async_execution_event_bus().publish(ended)

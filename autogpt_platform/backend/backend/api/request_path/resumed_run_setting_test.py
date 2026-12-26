@@ -450,11 +450,13 @@ async def test_a_picked_run_is_left_alone_if_that_changed_before_its_turn(
     assert await _status(run) == AgentExecutionStatus.REVIEW
 
 
-async def test_a_half_ended_run_is_ended(
+@pytest.mark.parametrize("goes_on", [False, True])
+async def test_a_half_ended_run_is_ended_unless_it_just_went_on(
     api: httpx.AsyncClient,
     scene: Scene,
     queue: Queue,
     monkeypatch: pytest.MonkeyPatch,
+    goes_on: bool,
 ) -> None:
     """Its steps were. Queued again, it would finish without the answered one."""
     run = await _start(api, scene, queue)
@@ -466,12 +468,26 @@ async def test_a_half_ended_run_is_ended(
     )
     events = MagicMock(publish=AsyncMock())
     monkeypatch.setattr(review_service, "get_async_execution_event_bus", lambda: events)
+    read, running = review_service.get_graph_execution, AgentExecutionStatus.RUNNING
 
+    async def then_goes_on(**asked: Any) -> Any:
+        stored = await read(**asked)
+        if goes_on and asked["execution_id"] == run.graph_exec_id:
+            await prisma.agentgraphexecution.update(
+                where={"id": run.graph_exec_id}, data={"executionStatus": running}
+            )
+        return stored
+
+    monkeypatch.setattr(review_service, "get_graph_execution", then_goes_on)
     await review_service.resume_answered_runs()
     await review_service.resume_answered_runs()
 
     assert not queue.of(run)
     told = [call.args[0] for call in events.publish.await_args_list]
+    if goes_on:
+        assert run.graph_exec_id not in [each.id for each in told]
+        assert await _status(run) == running
+        return
     [ended] = [each for each in told if each.id == run.graph_exec_id]
     assert ended.status == AgentExecutionStatus.TERMINATED
     assert "couldn't go on after its last answer" in ended.stats.error

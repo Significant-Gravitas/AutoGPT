@@ -1719,6 +1719,7 @@ async def update_graph_execution_stats(
     organization_id: str | None = None,
     team_id: str | None = None,
     human_in_the_loop_safe_mode: bool | None = None,
+    only_from: ExecutionStatus | None = None,
 ) -> GraphExecution | None:
     """Update a graph_exec's status and/or stats.
 
@@ -1740,7 +1741,8 @@ async def update_graph_execution_stats(
     speculative writes that will be reconciled separately).
 
     `human_in_the_loop_safe_mode` is what the run is first queued with
-    (`get_started_safe_mode`).
+    (`get_started_safe_mode`). With `only_from`, nothing is written unless the
+    run is still in that status.
     """
     if not await _write_graph_execution_stats(
         graph_exec_id,
@@ -1751,6 +1753,7 @@ async def update_graph_execution_stats(
         organization_id,
         team_id,
         human_in_the_loop_safe_mode,
+        only_from,
     ):
         return None
     graph_exec = await AgentGraphExecution.prisma().find_unique_or_raise(
@@ -1798,6 +1801,7 @@ async def _write_graph_execution_stats(
     organization_id: str | None = None,
     team_id: str | None = None,
     human_in_the_loop_safe_mode: bool | None = None,
+    only_from: ExecutionStatus | None = None,
 ) -> bool:
     if not (
         status or stats or update_tenancy or human_in_the_loop_safe_mode is not None
@@ -1850,6 +1854,8 @@ async def _write_graph_execution_stats(
                 f"Status {status} cannot be set via update for execution {graph_exec_id}. "
                 f"This status can only be set at creation or is not a valid target status."
             )
+    if only_from:
+        where_clause["executionStatus"] = only_from
 
     updated_count = await AgentGraphExecution.prisma().update_many(
         where=where_clause,
