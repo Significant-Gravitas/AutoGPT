@@ -2181,6 +2181,7 @@ async def _add_graph_execution(
     is_new_execution = graph_exec_id is None
     files_session_id = _files_chat(execution_context, trigger, trigger_ref)
     nesting: list[GraphExecutionMeta | None] = []
+    started_safe_mode: bool | None = None
     context_expert_id = execution_context.expert_id if execution_context else None
     if expert_id is not None and context_expert_id not in (None, expert_id):
         raise ValueError(
@@ -2237,6 +2238,9 @@ async def _add_graph_execution(
             files_session_id = _files_chat(
                 None, started.trigger_source, started.trigger_ref
             )
+        # Whether it asked when it started. A read that fails stops the resume: a
+        # run never goes on without asking because of an error.
+        started_safe_mode = await edb.get_started_safe_mode(user_id, graph_exec.id)
 
         if graph_id != graph_exec.graph_id:
             raise ValueError(
@@ -2384,7 +2388,9 @@ async def _add_graph_execution(
             # since the run around this one started.
             if acting_team_expert() is not None:
                 if parent_exec_id is None:
-                    await _refuse_workflow_not_given(user_id, expert_id, graph_id)
+                    graph_version = await _version_given(
+                        user_id, expert_id, graph_id, graph_version
+                    )
                 if spends:
                     await _refuse_unapproved_spend(user_id, expert_id)
 
@@ -2636,6 +2642,12 @@ async def _add_graph_execution(
             update={"human_in_the_loop_safe_mode": settings.human_in_the_loop_safe_mode}
         )
 
+    if started_safe_mode:
+        # After that: a run that asked when it started goes on asking.
+        execution_context = execution_context.model_copy(
+            update={"human_in_the_loop_safe_mode": True}
+        )
+
     if nesting:
         execution_context = await _keep_nesting_safe_modes(
             execution_context, nesting, user_id, gdb
@@ -2670,6 +2682,12 @@ async def _add_graph_execution(
         # when update_tenancy=True with no organization_id, which would
         # fail the whole requeue — the exact case the admin fallback serves.
         persist_tenancy = expert_id is not None and organization_id is not None
+        # Kept from the first time it is queued.
+        safe_mode_to_keep = (
+            execution_context.human_in_the_loop_safe_mode
+            if started_safe_mode is None
+            else None
+        )
         if admin_requeue:
             # QUEUED is not a valid source for the QUEUED compare-and-set the
             # other branch makes, so admin recovery publishes directly
@@ -2687,12 +2705,13 @@ async def _add_graph_execution(
                     f"Execution #{graph_exec.id} was not requeued: it is "
                     f"{current.status if current else 'gone'}, not QUEUED"
                 )
-            if persist_tenancy:
+            if persist_tenancy or safe_mode_to_keep is not None:
                 await edb.update_graph_execution_stats(
                     graph_exec_id=graph_exec.id,
-                    update_tenancy=True,
-                    organization_id=organization_id,
-                    team_id=team_id,
+                    update_tenancy=persist_tenancy,
+                    organization_id=organization_id if persist_tenancy else None,
+                    team_id=team_id if persist_tenancy else None,
+                    human_in_the_loop_safe_mode=safe_mode_to_keep,
                 )
         else:
             # Update execution status to QUEUED BEFORE publishing to prevent race condition
@@ -2703,6 +2722,7 @@ async def _add_graph_execution(
                 update_tenancy=persist_tenancy,
                 organization_id=organization_id if persist_tenancy else None,
                 team_id=team_id if persist_tenancy else None,
+                human_in_the_loop_safe_mode=safe_mode_to_keep,
             )
 
             # Verify the status update succeeded (prevents duplicate queueing in race conditions)
@@ -2837,9 +2857,9 @@ async def _keep_nesting_safe_modes(
     user_id: str,
     gdb,
 ) -> ExecutionContext:
-    """A sub-graph run starts under the safe mode of the run that nested it,
-    so a resumed one keeps the nesting runs' mode as a floor over its own
-    graph's setting. When a parent run is gone, the mode stays on."""
+    """A sub-graph run starts under the safe mode of the run that nested it, so a
+    resumed one also asks when the setting is on now for a run it is nested in, read
+    where that run is. When a parent run is gone, the mode stays on."""
     hitl = execution_context.human_in_the_loop_safe_mode
     for parent in nesting:
         if hitl:
@@ -2847,30 +2867,37 @@ async def _keep_nesting_safe_modes(
         if parent is None:
             hitl = True
             break
-        settings = (
-            await _run_settings(gdb, user_id, parent)
-            if acting_team_expert() is not None
-            else await gdb.get_graph_settings(
-                user_id=user_id,
-                graph_id=parent.graph_id,
-                graph_version=parent.graph_version,
-            )
-        )
+        settings = await _run_settings(gdb, user_id, parent)
         hitl = hitl or settings.human_in_the_loop_safe_mode
     return execution_context.model_copy(update={"human_in_the_loop_safe_mode": hitl})
 
 
-async def _refuse_workflow_not_given(
-    user_id: str, expert_id: str, graph_id: str
-) -> None:
-    """A team's expert starts only the workflows its team gave it, whoever asks. The
-    ones inside a workflow come with it."""
-    expert = await team_expert_chats_db().team_expert_with_workflows(user_id, expert_id)
-    given = {workflow.graph_id for workflow in expert.workflows} if expert else set()
-    if graph_id not in given:
+async def _version_given(
+    user_id: str, expert_id: str, graph_id: str, graph_version: int | None
+) -> int:
+    """The version of the workflow a team's expert starts. It starts only what its
+    team gave it, whoever asks: the member it works for may run other versions, as
+    themselves. The workflows inside a workflow come with it.
+
+    Raises:
+        GraphNotAccessibleError: the team didn't give it this workflow, or not in
+            *graph_version*.
+    """
+    given = await team_expert_chats_db().versions_given_to_team_expert(
+        user_id, expert_id, graph_id
+    )
+    if not given:
         raise GraphNotAccessibleError(
             f"Workflow #{graph_id} is not one of those the expert's team gave it"
         )
+    if graph_version is None:
+        return given[-1]
+    if graph_version not in given:
+        raise GraphNotAccessibleError(
+            f"Version {graph_version} of workflow #{graph_id} is not the one the "
+            "expert's team gave it"
+        )
+    return graph_version
 
 
 async def _refuse_unapproved_spend(user_id: str, expert_id: str) -> None:

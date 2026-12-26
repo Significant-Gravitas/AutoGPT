@@ -46,6 +46,25 @@ async def team_expert_with_workflows(user_id: str, expert_id: str) -> Expert | N
     return to_model(row) if row else None
 
 
+async def versions_given_to_team_expert(
+    user_id: str, expert_id: str, graph_id: str
+) -> list[int]:
+    """The versions of the workflow the team's expert runs: those of the entries its
+    team gave it. None when it has no such workflow, or *user_id* may not work with
+    the expert."""
+    rows = await prisma.expertworkflow.find_many(
+        where={
+            "expertId": expert_id,
+            "Expert": {"is": team_expert_at_work_where(user_id)},
+            "LibraryAgent": {"is": {"agentGraphId": graph_id, "isDeleted": False}},
+        },
+        include={"LibraryAgent": True},
+    )
+    return sorted(
+        {row.LibraryAgent.agentGraphVersion for row in rows if row.LibraryAgent}
+    )
+
+
 async def team_expert_autopilot_mode(
     user_id: str, expert_id: str
 ) -> AutopilotMode | None:

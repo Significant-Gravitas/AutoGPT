@@ -62,6 +62,7 @@ from backend.data import user as user_db
 from backend.data.db import prisma
 from backend.data.db_manager import DatabaseManager, DatabaseManagerAsyncClient
 from backend.data.model import APIKeyCredentials, Credentials, OAuth2Credentials
+from backend.data.redis_client import get_redis_async
 from backend.executor import manager as executor_manager
 from backend.executor import utils as executor_utils
 from backend.executor.run_credentials import read_run_credentials
@@ -151,6 +152,8 @@ def organizations_on(monkeypatch: pytest.MonkeyPatch, no_schedules: None) -> Non
     )
     # What a test cached isn't another's.
     integration_creds._invalidate_all_provider_caches()
+    # Nor is what one gave to the box whose id they share.
+    monkeypatch.setattr(swap_credentials, "given_to_box", AsyncMock(return_value=set()))
 
 
 @pytest.fixture
@@ -1339,6 +1342,59 @@ async def test_with_the_chats_off_only_the_teams_swaps_end(
 
 
 @pytest.mark.usefixtures("chats_on")
+async def test_a_chats_computer_is_cleaned_of_what_its_expert_lost_while_chats_are_on(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the box's real grants and its real list. Once the chats are off nothing is
+    answered, so the proxy withholds what it can't clean."""
+    monkeypatch.setattr(
+        swap_credentials, "given_to_box", integration_creds.given_to_box
+    )
+    swap_credentials._team_expert_chats_on.cache_clear()
+    person, sandbox_id = scene.member.user_id, f"sb-{uuid.uuid4()}"
+    box = e2b_network.ProxyCredential(username=uuid.uuid4().hex, secret="s")
+    owner = SandboxOwner(
+        kind="session",
+        id=await _chat(scene, scene.expert_id),
+        teams_expert=scene.expert_id,
+    )
+    await _grant(scene, scene.github, scene.org_github)
+    with credential_scope(scene.org_id):
+        await e2b_network._remember(
+            box, owner.egress_owner(person), sandbox_id=sandbox_id
+        )
+    for login in (scene.github, scene.org_github):
+        await integration_creds.grant_to_box(sandbox_id, {"github": login})
+
+    async def answer() -> swap_credentials.SwapCredential:
+        found = await swap_credentials.resolve_swap_credential(
+            person, "github", "api.github.com", box.username
+        )
+        assert found is not None and not found.incomplete
+        return found
+
+    before = await answer()
+    assert before.values.keys() == {scene.github, scene.org_github}
+    assert before.scrub_only == {}
+
+    await prisma.expertcredential.delete_many(where={"credentialId": scene.github})
+    since = await answer()
+    assert since.values == {scene.org_github: before.values[scene.org_github]}
+    assert since.scrub_only == {scene.github: "SECRET-TEAM"}
+
+    # The grants run out after two days, the list after thirty.
+    redis = await get_redis_async()
+    await redis.delete(integration_creds._grant_key(sandbox_id, "github"))
+    later = await answer()
+    assert (later.values, later.scrub_only) == ({}, before.values)
+
+    monkeypatch.setenv("FORCE_FLAG_COPILOT_AUTO_MODE", "false")
+    swap_credentials._team_expert_chats_on.cache_clear()
+    with pytest.raises(swap_credentials.NoLiveBox):
+        await answer()
+
+
+@pytest.mark.usefixtures("chats_on")
 @pytest.mark.parametrize("since", ["deleted", "taken by a plain chat"])
 async def test_the_proxy_swaps_nothing_for_a_chat_that_is_gone(
     scene: Scene, opened: Opened, since: str, monkeypatch: pytest.MonkeyPatch
@@ -1393,7 +1449,8 @@ async def test_the_proxy_swaps_nothing_for_a_chat_that_is_gone(
 async def test_a_swap_asks_as_often_for_two_connections_as_for_one(
     scene: Scene, worker: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """And hands out none that went while it looked up another."""
+    """And puts in none that went while it looked up another: that one is only
+    removed."""
     both = sorted([scene.github, scene.org_github])
     record = {
         "owner": f"expert:{scene.expert_id}",
@@ -1409,11 +1466,15 @@ async def test_a_swap_asks_as_often_for_two_connections_as_for_one(
         swap_credentials, "granted_to_box", AsyncMock(return_value=set(both))
     )
 
-    async def swapped() -> set[str]:
+    async def answer() -> swap_credentials.SwapCredential:
         found = await swap_credentials.resolve_swap_credential(
             scene.member.user_id, "github", "api.github.com", BOX
         )
-        return set(found.values if found else {})
+        assert found is not None
+        return found
+
+    async def swapped() -> set[str]:
+        return set((await answer()).values)
 
     await _grant(scene, scene.github)
     assert await swapped() == {scene.github}
@@ -1435,8 +1496,121 @@ async def test_a_swap_asks_as_often_for_two_connections_as_for_one(
             )
         return token
 
+    before = (await answer()).values
     monkeypatch.setattr(swap_credentials, "get_provider_token", waits)
-    assert await swapped() == {both[1]}
+    since = await answer()
+    assert since.values == {both[1]: before[both[1]]}
+    assert since.scrub_only == {both[0]: before[both[0]]}
+
+
+@pytest.mark.usefixtures("chats_on")
+@pytest.mark.parametrize("how", ["taken from the expert", "removed from the team"])
+async def test_a_login_the_expert_no_longer_has_is_removed_and_not_put_in(
+    scene: Scene, opened: Opened, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The other one it has goes on working, in the same answer."""
+    await _grant(scene, scene.github, scene.org_github)
+    record = {
+        "owner": f"expert:{scene.expert_id}",
+        "user_id": scene.member.user_id,
+        "organization_id": scene.org_id,
+        "swaps": True,
+        "sandbox_id": "sb-1",
+    }
+    given = {scene.github, scene.org_github}
+    for name, answer in (("credential_record", record), ("granted_to_box", given)):
+        monkeypatch.setattr(swap_credentials, name, AsyncMock(return_value=answer))
+
+    async def swapped() -> swap_credentials.SwapCredential:
+        found = await swap_credentials.resolve_swap_credential(
+            scene.member.user_id, "github", "api.github.com", BOX
+        )
+        assert found is not None
+        return found
+
+    before = await swapped()
+    assert before.values.keys() == given
+    assert before.scrub_only == {}
+    opened_before = opened.times
+
+    if how == "taken from the expert":
+        await prisma.expertcredential.delete_many(where={"credentialId": scene.github})
+    else:
+        await shared_credential_access.remove_shared_credential(
+            scene.github, user_id=scene.lead.user_id, organization_id=scene.org_id
+        )
+
+    since = await swapped()
+    assert since.values == {scene.org_github: before.values[scene.org_github]}
+    assert since.scrub_only == {scene.github: "SECRET-TEAM"}
+    assert not since.incomplete
+    assert opened.times == opened_before
+
+
+@pytest.mark.usefixtures("chats_on")
+async def test_a_login_whose_grant_ran_out_is_removed_and_not_put_in(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The expert still has both, and both work. The box was given one of them too
+    long ago to go on using it, and that one is still on its list."""
+    await _grant(scene, scene.github, scene.org_github)
+    record = {
+        "owner": f"expert:{scene.expert_id}",
+        "user_id": scene.member.user_id,
+        "organization_id": scene.org_id,
+        "swaps": True,
+        "sandbox_id": "sb-1",
+    }
+    for name, answer in (
+        ("credential_record", record),
+        ("granted_to_box", {scene.org_github}),
+        ("given_to_box", {scene.github, scene.org_github}),
+    ):
+        monkeypatch.setattr(swap_credentials, name, AsyncMock(return_value=answer))
+
+    found = await swap_credentials.resolve_swap_credential(
+        scene.member.user_id, "github", "api.github.com", BOX
+    )
+
+    assert found is not None
+    assert found.values.keys() == {scene.org_github}
+    assert found.scrub_only == {scene.github: "SECRET-TEAM"}
+    assert not found.incomplete
+
+
+@pytest.mark.usefixtures("chats_on")
+async def test_a_teams_login_that_cant_be_refreshed_is_named_beside_its_key(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The box may have used it before."""
+    login = await _teams_login(scene)
+    await _grant(scene, login.id, scene.github)
+    record = {
+        "owner": f"expert:{scene.expert_id}",
+        "user_id": scene.member.user_id,
+        "organization_id": scene.org_id,
+        "swaps": True,
+        "sandbox_id": "sb-1",
+    }
+    given = {login.id, scene.github}
+    for name, answer in (("credential_record", record), ("granted_to_box", given)):
+        monkeypatch.setattr(swap_credentials, name, AsyncMock(return_value=answer))
+    due = MagicMock(
+        needs_refresh=MagicMock(return_value=True),
+        refresh_tokens=AsyncMock(side_effect=ConnectionError()),
+    )
+    monkeypatch.setattr(
+        creds_manager, "_get_provider_oauth_handler", AsyncMock(return_value=due)
+    )
+
+    found = await swap_credentials.resolve_swap_credential(
+        scene.member.user_id, "github", "api.github.com", BOX
+    )
+
+    assert found is not None
+    assert found.values == {scene.github: "SECRET-TEAM"}
+    assert found.scrub_only == {login.id: login.access_token.get_secret_value()}
+    assert not found.incomplete
 
 
 # ------------------------------------------------------------ what people read

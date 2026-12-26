@@ -747,6 +747,46 @@ async def update_chat_session_autopilot_mode(
     return result > 0
 
 
+async def update_chat_session_local_folders(
+    session_id: str,
+    user_id: str,
+    folders: list[dict[str, Any]],
+    last_folder_number: int,
+) -> bool:
+    """Replace only the folders-after-the-first key and the folder-number
+    high-water mark of stored metadata, scoped to the owner."""
+    result = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "COALESCE(\"metadata\", '{{}}'::jsonb) || "
+        "jsonb_build_object('local_folders', $3::jsonb, "
+        "'last_folder_number', $4::int), "
+        '"updatedAt" = NOW() '
+        'WHERE "id" = $1 AND "userId" = $2',
+        session_id,
+        user_id,
+        dumps(folders),
+        last_folder_number,
+    )
+    return result > 0
+
+
+async def update_chat_session_folder_notice_roots(
+    session_id: str, user_id: str, roots: list[str]
+) -> bool:
+    """Remember the extra-folder roots last named in a folder-update notice."""
+    result = await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "COALESCE(\"metadata\", '{{}}'::jsonb) || "
+        "jsonb_build_object('folder_notice_roots', $3::jsonb), "
+        '"updatedAt" = NOW() '
+        'WHERE "id" = $1 AND "userId" = $2',
+        session_id,
+        user_id,
+        dumps(roots),
+    )
+    return result > 0
+
+
 # The stored stage's place in ``INTERVIEW_STAGES``: 0 for none yet, and past
 # the end for a value this code does not know, which it then never moves. Built
 # from our own constants, never from input.

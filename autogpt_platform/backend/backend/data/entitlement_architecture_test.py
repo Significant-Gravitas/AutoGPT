@@ -199,6 +199,10 @@ CHECKED_IN_THE_REQUESTS_ORGANIZATION: dict[str, str] = {
         "refuses an organization other than the one the request names, and "
         "finds the expert only there"
     ),
+    "POST /api/chat/sessions/{session_id}/folders": (
+        "finds the chat only in the organization the request names, and adds "
+        "the folder there"
+    ),
     "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/connections": (
         "refuses an organization other than the one the request names, and "
         "finds the expert only there"

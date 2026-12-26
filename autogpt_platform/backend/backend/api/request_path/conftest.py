@@ -20,6 +20,7 @@ import fastapi
 import httpx
 import pytest
 import pytest_asyncio
+import uvicorn
 from autogpt_libs.auth import get_optional_user_id, get_user_id
 from autogpt_libs.auth.dependencies import get_unbanned_jwt_payload
 from pydantic import BaseModel
@@ -31,6 +32,7 @@ from backend.api.rest_api import app
 from backend.data import graph as graph_db
 from backend.data.block import initialize_blocks
 from backend.data.db import prisma
+from backend.data.db_manager import DatabaseManager
 from backend.data.org_migration import create_personal_org
 
 USER_HEADER = "X-Test-User"
@@ -331,6 +333,33 @@ async def registered_blocks() -> None:
     finally:
         if connected_here and prisma.is_connected():
             await prisma.disconnect()
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def database_service(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    """The database service's own app on a port of its own, in this process."""
+    server = uvicorn.Server(
+        uvicorn.Config(
+            DatabaseManager().build_fastapi_app(),
+            host="127.0.0.1",
+            port=0,
+            lifespan="off",
+            log_config=None,
+        )
+    )
+    serving = asyncio.create_task(server.serve())
+    try:
+        async with asyncio.timeout(30):
+            while not server.started:
+                await asyncio.sleep(0.01)
+        port = server.servers[0].sockets[0].getsockname()[1]
+        monkeypatch.setattr(DatabaseManager, "get_host", lambda: "127.0.0.1")
+        monkeypatch.setattr(DatabaseManager, "get_port", lambda: port)
+        yield
+    finally:
+        server.should_exit = True
+        # Past the limit it is cancelled, and the test fails.
+        await asyncio.wait_for(serving, timeout=30)
 
 
 @pytest_asyncio.fixture(loop_scope="session")

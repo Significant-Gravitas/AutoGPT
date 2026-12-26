@@ -361,6 +361,7 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/workspace/storage/usage",
     # Stopping, deleting or revoking.
     "DELETE /api/chat/sessions/{session_id}",
+    "DELETE /api/chat/sessions/{session_id}/folders/{folder_id}",
     "DELETE /api/chat/sessions/{session_id}/at-reset/{kind}",
     "POST /api/chat/sessions/{session_id}/cancel",
     "DELETE /api/chat/sessions/{session_id}/share",

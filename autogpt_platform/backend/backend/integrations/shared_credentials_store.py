@@ -122,9 +122,17 @@ class SharedCredentialsStore(IntegrationCredentialsStore):
         _refuse_change()
 
     async def _set_user_integration_creds(
-        self, user_id: str, credentials: list[Credentials]
+        self,
+        user_id: str,
+        credentials: list[Credentials],
+        *,
+        removed_id: str | None = None,
+        replaced_provider: str | None = None,
     ) -> None:
         _refuse_change()
+
+    async def get_user_integrations(self, user_id: str) -> UserIntegrations:
+        return await self._get_user_integrations(user_id)
 
     async def _get_user_integrations(self, user_id: str) -> UserIntegrations:
         # Behind the integrations record's readers and writers, the sign-in

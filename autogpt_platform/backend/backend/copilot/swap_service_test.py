@@ -79,7 +79,11 @@ def test_every_database_manager_method_is_refused(client):
 
 def test_resolve_swap_credential_answers(client):
     credential = SwapCredential(
-        name="github", values={"access_token": "ghp_x"}, allowed_hosts=["github.com"]
+        name="github",
+        values={"cred-a": "ghp_a"},
+        allowed_hosts=["github.com"],
+        scrub_only={"cred-b": "ghp_b"},
+        incomplete=True,
     )
     with patch(
         "backend.copilot.swap_service.resolve_swap_credential",
@@ -95,7 +99,14 @@ def test_resolve_swap_credential_answers(client):
             },
         )
     assert response.status_code == 200
-    assert response.json() == credential.model_dump()
+    # As ``swap_proxy/swap_proxy/source_test.py`` has it.
+    assert response.json() == {
+        "name": "github",
+        "values": {"cred-a": "ghp_a"},
+        "allowed_hosts": ["github.com"],
+        "scrub_only": {"cred-b": "ghp_b"},
+        "incomplete": True,
+    }
     resolve.assert_awaited_once_with("user-1", "github", "github.com", "box-1")
 
 

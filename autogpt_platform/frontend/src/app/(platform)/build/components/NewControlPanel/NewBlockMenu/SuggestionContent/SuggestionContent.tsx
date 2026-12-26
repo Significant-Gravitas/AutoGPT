@@ -3,6 +3,7 @@ import { IntegrationChip } from "../IntegrationChip";
 import { Block } from "../Block";
 import { useSuggestionContent } from "./useSuggestionContent";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
+import { integrationIconSrc } from "@/components/molecules/IntegrationLogo/helpers";
 import { blockMenuContainerStyle } from "../style";
 import { useBlockMenuStore } from "../../../../stores/blockMenuStore";
 import { useShallow } from "zustand/react/shallow";
@@ -92,7 +93,7 @@ export const SuggestionContent = () => {
               ? suggestions.providers.map((provider, index) => (
                   <IntegrationChip
                     key={`integration-${index}`}
-                    icon_url={`/integrations/${provider}.png`}
+                    icon_url={integrationIconSrc(provider) ?? undefined}
                     name={provider}
                     onClick={() => {
                       setDefaultState(DefaultStateType.INTEGRATIONS);

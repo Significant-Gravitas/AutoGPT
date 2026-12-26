@@ -2,7 +2,7 @@
 
 import json
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -53,6 +53,27 @@ def _org_session(
         organization_id=org_id,
         team_id=team_id,
     )
+
+
+@pytest.fixture(autouse=True)
+def _memory_is_set_up():
+    """The keys memory needs are present unless a test says otherwise."""
+    ok = MagicMock(status="ok", message=None)
+    with (
+        patch(
+            "backend.copilot.tools.graphiti_store.user_setup_problem",
+            return_value=None,
+        ),
+        patch(
+            "backend.copilot.tools.graphiti_store.probe_embedder",
+            new=AsyncMock(return_value=ok),
+        ),
+        patch(
+            "backend.copilot.tools.graphiti_store.probe_llm",
+            new=AsyncMock(return_value=ok),
+        ),
+    ):
+        yield
 
 
 @pytest.fixture(autouse=True)

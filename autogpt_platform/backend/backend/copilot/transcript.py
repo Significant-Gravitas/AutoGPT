@@ -136,7 +136,8 @@ class TranscriptDownload:
 
 
 # Storage prefix for the CLI's native session JSONL files (for cross-pod --resume).
-_CLI_SESSION_STORAGE_PREFIX = "cli-sessions"
+# The daily sweep of deleted chats' files (`session_file_sweep.py`) lists it.
+CLI_SESSION_STORAGE_PREFIX = "cli-sessions"
 
 
 # ---------------------------------------------------------------------------
@@ -1052,7 +1053,7 @@ def _cli_session_storage_path_parts(
 ) -> tuple[str, str, str]:
     """Return (workspace_id, file_id, filename) for a CLI session file in storage."""
     return (
-        _CLI_SESSION_STORAGE_PREFIX,
+        CLI_SESSION_STORAGE_PREFIX,
         _sanitize_id(user_id),
         f"{_sanitize_id(session_id)}.jsonl",
     )
@@ -1061,7 +1062,7 @@ def _cli_session_storage_path_parts(
 def _cli_session_meta_path_parts(user_id: str, session_id: str) -> tuple[str, str, str]:
     """Return (workspace_id, file_id, filename) for the CLI session meta file."""
     return (
-        _CLI_SESSION_STORAGE_PREFIX,
+        CLI_SESSION_STORAGE_PREFIX,
         _sanitize_id(user_id),
         f"{_sanitize_id(session_id)}.meta.json",
     )
@@ -1493,16 +1494,21 @@ async def delete_transcript(user_id: str, session_id: str) -> None:
         _cli_session_storage_path_parts(user_id, session_id), storage
     )
     await storage.delete(cli_path)
-    logger.info("[Transcript] Deleted CLI session for session %s", session_id)
+    logger.info("[Transcript] Deleted CLI session for session %s", session_id[:12])
 
     try:
         cli_meta_path = _build_path_from_parts(
             _cli_session_meta_path_parts(user_id, session_id), storage
         )
         await storage.delete(cli_meta_path)
-        logger.info("[Transcript] Deleted CLI session meta for session %s", session_id)
+        logger.info(
+            "[Transcript] Deleted CLI session meta for session %s", session_id[:12]
+        )
     except Exception as e:
-        logger.warning("[Transcript] Failed to delete CLI session meta: %s", e)
+        # The type only: a storage error's text carries the file's name.
+        logger.warning(
+            f"[Transcript] Failed to delete CLI session meta: {type(e).__name__}"
+        )
 
 
 # ---------------------------------------------------------------------------

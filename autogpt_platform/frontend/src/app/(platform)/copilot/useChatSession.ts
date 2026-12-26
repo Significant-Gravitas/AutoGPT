@@ -67,6 +67,7 @@ import {
   rememberInterviewSession,
 } from "./components/ChatMessagesContainer/InterviewSurfaceContext";
 import { getRemovedChat } from "./helpers/removedChat";
+import { refusedLocalStart } from "./refusedLocalStart";
 import { backgroundRefreshInterval } from "./helpers/backgroundSubtasks";
 
 interface UseChatSessionOptions {
@@ -531,22 +532,18 @@ export function useChatSession({
     } catch (error) {
       if (!(error instanceof TypeError)) pendingCreateRef.current = null;
       if (isLocalTargetConflict(error) && executionTarget?.kind === "local") {
-        const message =
-          "The selected computer or folder changed. Reconnect it and choose the folder again.";
-        setNewChatExecutionTarget({
-          ...executionTarget,
-          connectionID: null,
-          browseID: null,
-          directoryRef: null,
-          displayPath: null,
-        });
-        setExecutionTargetError(message);
-        setExecutionTargetPickerOpen(true);
-        toast({
-          variant: "destructive",
-          title: "Local PC connection changed",
-          description: message,
-        });
+        const { title, message, target } = await refusedLocalStart(
+          error,
+          executionTarget,
+        );
+        // Unless they chose something else meanwhile.
+        const { newChatExecutionTarget } = useCopilotUIStore.getState();
+        if (newChatExecutionTarget === executionTarget) {
+          setNewChatExecutionTarget(target);
+          setExecutionTargetError(message);
+          if (!target.directoryRef) setExecutionTargetPickerOpen(true);
+        }
+        toast({ variant: "destructive", title, description: message });
         throw new ReportedSendError(message);
       }
       // The caller owns the one toast for this failure (see
@@ -764,6 +761,15 @@ function sessionExecutionTargetRequest(
     expected_connection_id: target.connectionID,
     browse_id: target.browseID,
     directory_ref: target.directoryRef,
+    // Left out when there are none, so a one-folder chat asks as before.
+    ...(target.extraFolders?.length
+      ? {
+          extra_directories: target.extraFolders.map((folder) => ({
+            browse_id: folder.browseID,
+            directory_ref: folder.directoryRef,
+          })),
+        }
+      : {}),
   };
 }
 
@@ -775,6 +781,11 @@ function readSessionExecutionTarget(metadata?: PublicChatSessionMetadata) {
     kind: "local" as const,
     machine_id: target.machine_id,
     allowed_root: target.allowed_root,
+    // The first folder first. A chat from before folders were added has no
+    // list, and reads as a list of one.
+    folders: target.folders?.length
+      ? target.folders
+      : [{ folder_id: "f0", allowed_root: target.allowed_root }],
   };
 }
 
@@ -782,7 +793,7 @@ function readSessionExecutionTarget(metadata?: PublicChatSessionMetadata) {
 // fresh one, so the chosen computer and folder still stand.
 const SESSION_ID_IN_USE = "Session id already in use";
 
-function isLocalTargetConflict(error: unknown) {
+function isLocalTargetConflict(error: unknown): error is ApiError {
   return (
     error instanceof ApiError &&
     error.status === 409 &&

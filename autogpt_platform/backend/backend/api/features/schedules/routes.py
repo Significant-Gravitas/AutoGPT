@@ -14,6 +14,7 @@ from starlette.status import (
 )
 
 from backend.api.features.experts import experts_db
+from backend.api.features.graphs.run_access import runs_as_an_owner
 from backend.api.features.library import db as library_db
 from backend.api.features.schedule_visibility import visible_graph_schedules
 from backend.api.features.schedules.model import (
@@ -32,7 +33,6 @@ from backend.data import graph as graph_db
 from backend.data.entitlement import enforce_entitlement, enforce_payment_paywall
 from backend.data.grants import resolve_graph_grant
 from backend.data.onboarding import OnboardingStep, complete_onboarding_step
-from backend.data.personal_scope import canonical_personal_scope
 from backend.data.tenancy import (
     get_user_team_ids,
     live_resource_access_barrier,
@@ -184,15 +184,9 @@ async def create_graph_execution_schedule(
         team_id_restriction=resolved_team_id,
         exact_scope=True,
     )
-    authorized_scope = library_agent is not None
-    if (
-        not authorized_scope
-        and graph.user_id == user_id
-        and graph.organization_id == ctx.org_id
-    ):
-        _, request_team = await canonical_personal_scope(ctx.org_id, resolved_team_id)
-        if graph.team_id == request_team:
-            authorized_scope = True
+    authorized_scope = library_agent is not None or await runs_as_an_owner(
+        graph, user_id, ctx.org_id, resolved_team_id
+    )
     if not authorized_scope and resolved_team_id is not None:
         grant = await resolve_graph_grant(
             user_id,

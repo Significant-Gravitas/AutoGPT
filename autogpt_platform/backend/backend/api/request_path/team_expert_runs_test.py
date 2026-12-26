@@ -79,7 +79,7 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 MIGRATION = (
     Path(__file__).parents[3]
-    / "migrations/20261223140000_show_team_experts_workflows/migration.sql"
+    / "migrations/20261226140000_show_team_experts_workflows/migration.sql"
 )
 
 # In the middle of its day, its week and its 5-hour window.
@@ -402,6 +402,59 @@ async def test_it_runs_the_version_the_team_gave_it(
     assert answer["type"] == "execution_started", answer
     assert (await _only_run(scene)).agentGraphVersion == 1
     assert queue.entries[0].graph_version == 1
+
+
+async def test_the_version_the_team_gave_holds_where_a_run_is_added(
+    api: httpx.AsyncClient, scene: Scene, queue: Queue
+) -> None:
+    """The team made the workflow itself, so its members may run any version of it,
+    as themselves. The expert follows its entry, before and after a change."""
+    made = await api.post(
+        "/api/graphs",
+        json={"graph": _steps(), "source": "builder"},
+        headers=scene.headers(scene.admin),
+    )
+    assert made.status_code == 200, made.text
+    ours = made.json()["id"]
+    entry = await db.libraryagent.find_first_or_raise(where={"agentGraphId": ours})
+    given = await api.post(
+        scene.path("/workflows"),
+        json={"library_agent_id": entry.id},
+        headers=scene.headers(scene.admin),
+    )
+    assert given.status_code == 200, given.text
+    saved = await api.put(
+        f"/api/graphs/{ours}",
+        json={**_steps(), "id": ours, "version": 2},
+        headers=scene.headers(scene.admin),
+    )
+    assert saved.status_code == 200, saved.text
+
+    async def start(version: int | None, expert_id: str | None) -> int:
+        await execution_utils.add_graph_execution(
+            graph_id=ours,
+            graph_version=version,
+            user_id=scene.member.user_id,
+            organization_id=scene.org_id,
+            team_id=scene.squad,
+            expert_id=expert_id,
+        )
+        return queue.entries[-1].graph_version
+
+    async def refused(version: int) -> None:
+        with pytest.raises(GraphNotAccessibleError, match=f"Version {version} of"):
+            await start(version, scene.expert_id)
+
+    for gave, other in ((1, 2), (2, 1)):
+        await db.libraryagent.update_many(
+            where={"agentGraphId": ours, "userId": None},
+            data={"agentGraphVersion": gave},
+        )
+        # The member, as themselves: either one.
+        assert [await start(v, None) for v in (1, 2)] == [1, 2]
+        # The expert: the one its team gave, also when nobody names one.
+        assert [await start(v, scene.expert_id) for v in (gave, None)] == [gave, gave]
+        await refused(other)
 
 
 async def test_nested_it_is_the_version_the_team_gave_too(

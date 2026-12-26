@@ -1729,6 +1729,7 @@ async def update_graph_execution_stats(
     update_tenancy: bool = False,
     organization_id: str | None = None,
     team_id: str | None = None,
+    human_in_the_loop_safe_mode: bool | None = None,
 ) -> GraphExecution | None:
     """Update a graph_exec's status and/or stats.
 
@@ -1748,6 +1749,9 @@ async def update_graph_execution_stats(
     Set `cascade_running_children=False` only if you have a specific
     reason to leave child rows untouched (e.g. resume flows or
     speculative writes that will be reconciled separately).
+
+    `human_in_the_loop_safe_mode` is what the run is first queued with
+    (`get_started_safe_mode`).
     """
     if not await _write_graph_execution_stats(
         graph_exec_id,
@@ -1757,6 +1761,7 @@ async def update_graph_execution_stats(
         update_tenancy,
         organization_id,
         team_id,
+        human_in_the_loop_safe_mode,
     ):
         return None
     graph_exec = await AgentGraphExecution.prisma().find_unique_or_raise(
@@ -1777,6 +1782,24 @@ async def update_graph_execution_status(
     return await _write_graph_execution_stats(graph_exec_id, status)
 
 
+async def get_started_safe_mode(user_id: str, execution_id: str) -> bool | None:
+    """Whether *user_id*'s run was first queued with the human-in-the-loop safe mode
+    on; None when it hasn't been, or was before runs kept it.
+
+    Raises:
+        NotFoundError: the user has no such run.
+    """
+    rows = await query_raw_with_schema(
+        'SELECT "humanInTheLoopSafeMode" AS "on" '
+        'FROM {schema_prefix}"AgentGraphExecution" WHERE "id" = $1 AND "userId" = $2',
+        execution_id,
+        user_id,
+    )
+    if not rows:
+        raise NotFoundError(f"Workflow run #{execution_id} not found.")
+    return rows[0]["on"]
+
+
 async def _write_graph_execution_stats(
     graph_exec_id: str,
     status: ExecutionStatus | None = None,
@@ -1785,8 +1808,11 @@ async def _write_graph_execution_stats(
     update_tenancy: bool = False,
     organization_id: str | None = None,
     team_id: str | None = None,
+    human_in_the_loop_safe_mode: bool | None = None,
 ) -> bool:
-    if not status and not stats and not update_tenancy:
+    if not (
+        status or stats or update_tenancy or human_in_the_loop_safe_mode is not None
+    ):
         raise ValueError(
             f"Must provide either status or stats to update for execution {graph_exec_id}"
         )
@@ -1798,6 +1824,9 @@ async def _write_graph_execution_stats(
             raise ValueError("organization_id is required when updating tenancy")
         update_data["organizationId"] = organization_id
         update_data["teamId"] = team_id
+
+    if human_in_the_loop_safe_mode is not None:
+        update_data["humanInTheLoopSafeMode"] = human_in_the_loop_safe_mode
 
     if stats:
         stats_dict = stats.model_dump()

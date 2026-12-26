@@ -680,10 +680,19 @@ class TestGraph:
         forget emptied shows only when it was emptied."""
         stamp = "2026-09-26T12:00:00+00:00"
         driver = _driver_returning(
-            [{"uuid": "alice", "name": "Alice", "summary": "", "all_labels": []}],
+            [
+                {
+                    "uuid": "alice",
+                    "node_id": 0,
+                    "name": "Alice",
+                    "summary": "",
+                    "all_labels": [],
+                }
+            ],
             [
                 {
                     "uuid": "ep1",
+                    "node_id": 1,
                     "name": "conversation_s1",
                     "summary": None,
                     "hard_deleted_at": stamp,
@@ -709,8 +718,14 @@ class TestGraph:
         assert "coalesce(e.fact_redacted, e.fact) AS fact" in edge_query
 
     @staticmethod
-    def _node(uuid: str) -> dict:
-        return {"uuid": uuid, "name": uuid, "summary": "", "all_labels": ["Entity"]}
+    def _node(uuid: str, node_id: int = 0) -> dict:
+        return {
+            "uuid": uuid,
+            "node_id": node_id,
+            "name": uuid,
+            "summary": "",
+            "all_labels": ["Entity"],
+        }
 
     @staticmethod
     def _edge(uuid: str, source: str, target: str) -> dict:
@@ -763,6 +778,54 @@ class TestGraph:
         body = resp.json()
         assert [n["uuid"] for n in body["nodes"]] == ["a", "b"]
         assert body["truncated"] is True
+
+    def test_edge_limit_counts_only_connections_between_visible_nodes(self) -> None:
+        nodes = [self._node("a", 5), self._node("b", 6), self._node("c", 261)]
+        node_ids = {node["uuid"]: node["node_id"] for node in nodes}
+        edges = [
+            self._edge("hidden-target-1", "a", "c"),
+            self._edge("hidden-source-1", "c", "a"),
+            self._edge("hidden-target-2", "a", "c"),
+            self._edge("hidden-source-2", "c", "a"),
+            self._edge("visible", "b", "a"),
+        ]
+
+        async def query(cypher: str, *, limit: int, **params):
+            if "MATCH (n:Entity" in cypher:
+                return nodes[:limit], [], None
+
+            visible_edges = edges
+            if "node_uuid_buckets" in params:
+                buckets = params["node_uuid_buckets"]
+                for endpoint, key in [("src", "source"), ("tgt", "target")]:
+                    predicate = (
+                        f"{endpoint}.uuid IN "
+                        f"$node_uuid_buckets[id({endpoint}) % size($node_uuid_buckets)]"
+                    )
+                    if predicate in cypher:
+                        assert cypher.index(predicate) < cypher.index("LIMIT")
+                        visible_edges = [
+                            edge
+                            for edge in visible_edges
+                            if edge[key] in buckets[node_ids[edge[key]] % len(buckets)]
+                        ]
+
+            return visible_edges[:limit], [], None
+
+        driver = AsyncMock()
+        driver.execute_query.side_effect = query
+        with patch(f"{_MOCK_MODULE}.open_driver", return_value=driver):
+            resp = client.get(
+                "/admin/memory/abc/graph?node_limit=2&edge_limit=1"
+                "&include_communities=false"
+            )
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert [n["uuid"] for n in body["nodes"]] == ["a", "b"]
+        assert [e["uuid"] for e in body["edges"]] == ["visible"]
+        assert body["truncated"] is True
+        assert all("node_id" not in node for node in body["nodes"])
 
     def test_edge_beyond_limit_truncates(self) -> None:
         driver = _driver_returning(
@@ -1287,3 +1350,69 @@ class TestAdminGating:
             assert resp.status_code == 403, path
         resp = client.post("/admin/memory/abc/communities/rebuild")
         assert resp.status_code == 403
+
+
+class TestMemoryHealth:
+    """``GET /admin/memory/health``: can memory save and search right now."""
+
+    @staticmethod
+    def _probe(status: str, message: str | None = None) -> MagicMock:
+        return MagicMock(status=status, message=message)
+
+    def _get(self, *, database=None, embedder=None, llm=None):
+        embedder = embedder or self._probe("ok")
+        extractor = llm if llm is not None else self._probe("ok")
+        if isinstance(extractor, str):
+            extractor = self._probe("missing_key", extractor)
+        with (
+            patch(f"{_MOCK_MODULE}.probe_database", AsyncMock(return_value=database)),
+            patch(f"{_MOCK_MODULE}.probe_embedder", AsyncMock(return_value=embedder)),
+            patch(f"{_MOCK_MODULE}.probe_llm", AsyncMock(return_value=extractor)),
+        ):
+            return client.get("/admin/memory/health")
+
+    def test_everything_working_is_healthy(self):
+        response = self._get()
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["healthy"] is True
+        assert [c["ok"] for c in body["checks"]] == [True, True, True]
+
+    def test_a_missing_embeddings_key_is_unhealthy_and_named(self):
+        response = self._get(embedder=self._probe("missing_key", "Set OPENAI_API_KEY"))
+
+        body = response.json()
+        assert body["healthy"] is False
+        embeddings = next(c for c in body["checks"] if c["name"].startswith("Embed"))
+        assert embeddings == {
+            "name": embeddings["name"],
+            "ok": False,
+            "message": "Set OPENAI_API_KEY",
+        }
+
+    def test_a_down_database_is_unhealthy(self):
+        body = self._get(database="FalkorDB did not answer").json()
+
+        assert body["healthy"] is False
+        assert body["checks"][0]["message"] == "FalkorDB did not answer"
+
+    def test_a_missing_extraction_key_is_unhealthy(self):
+        body = self._get(llm="Set OPEN_ROUTER_API_KEY").json()
+
+        assert body["healthy"] is False
+        assert body["checks"][2]["message"] == "Set OPEN_ROUTER_API_KEY"
+
+    def test_refresh_asks_the_probes_to_skip_their_cache(self):
+        embedder = AsyncMock(return_value=self._probe("ok"))
+        extractor = AsyncMock(return_value=self._probe("ok"))
+        with (
+            patch(f"{_MOCK_MODULE}.probe_database", AsyncMock(return_value=None)),
+            patch(f"{_MOCK_MODULE}.probe_embedder", embedder),
+            patch(f"{_MOCK_MODULE}.probe_llm", extractor),
+        ):
+            response = client.get("/admin/memory/health?refresh=true")
+
+        assert response.status_code == 200
+        embedder.assert_awaited_once_with(force=True)
+        extractor.assert_awaited_once_with(force=True)

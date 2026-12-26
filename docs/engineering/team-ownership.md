@@ -269,7 +269,9 @@ sits in the General team and is still theirs alone. `ownerType` decides.
   - The page shows it, and a link to its screen, good for a day, opens, only while
     the person may go on with the chat. Closing one that is open already when they leave comes with SECRT-4360.
   - The swap proxy and the box's set-up learn the expert from the chat
-    (`chat_actor`).
+    (`chat_actor`). A key the expert no longer has isn't put into a request, once the
+    proxy has let go of the answer it holds (up to 15 seconds), and is still removed
+    from what the computer gets back.
   - It neither reads nor feeds anybody's memory, and learns no skill. Nor is it
     told what the person told Otto about themselves, or which experts and chat
     platforms are theirs.
@@ -314,8 +316,7 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     **Enforcing approvals for people who use organizations therefore opens these
     chats to them.** An older worker has none of these checks, so first the
     database manager, the copilot and graph executors and the credential swap
-    service all run this release. **Also first SECRT-4345** where the swap proxy is
-    on: a key the expert no longer has is still removed from answers. With either
+    service all run this release. With either
     switched off, no new chat, no new message and no waiting turn starts; a turn
     that is running may finish, without what an approval could have been asked for,
     but its shell loses the team's connections, within a minute or two.
