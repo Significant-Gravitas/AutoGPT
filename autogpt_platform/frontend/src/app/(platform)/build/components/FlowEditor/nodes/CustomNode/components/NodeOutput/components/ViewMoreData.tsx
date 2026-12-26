@@ -120,6 +120,8 @@ export const ViewMoreData = ({
                       size="icon-2xs"
                       shape="pill"
                       onClick={() => copyExecutionId(result.node_exec_id)}
+                      aria-label="Copy execution ID"
+                      withTooltip={false}
                     >
                       <Icon icon={Copy01Icon} size={14} />
                     </Button>
@@ -179,6 +181,12 @@ export const ViewMoreData = ({
                                     size="icon-sm"
                                     shape="pill"
                                     tone="base"
+                                    aria-label={
+                                      dataType === "input"
+                                        ? "Copy input"
+                                        : "Copy output"
+                                    }
+                                    withTooltip={false}
                                     onClick={() =>
                                       handleCopy(
                                         `${result.node_exec_id}-${key}`,
