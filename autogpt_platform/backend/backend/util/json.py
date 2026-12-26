@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from copy import deepcopy
 from enum import Enum
 from threading import Lock
-from typing import TYPE_CHECKING, Any, Type, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Type, TypeAlias, TypeVar, overload
 
 import jsonschema
 import jsonschema.exceptions
@@ -201,6 +201,118 @@ def loads(
     if target_type:
         return type_match(parsed, target_type)
     return parsed
+
+
+MIN_STORABLE_INT = -(2**63)
+MAX_STORABLE_INT = 2**64 - 1
+# Every whole number of up to 18 digits fits in 64 bits.
+_LONG_DIGIT_RUN = re.compile(r"\d{19}")
+
+
+# One JSON token; whitespace between tokens is skipped. Only run on text
+# orjson already accepted, so nothing else can appear. The string part is
+# unrolled so it stays linear even on an unclosed string.
+_JSON_TOKEN = re.compile(
+    r'"[^"\\]*(?:\\.[^"\\]*)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[{}\[\],:]|true|false|null'
+)
+# A path from a frame down to a number, as nested pairs: putting a step in
+# front shares the rest instead of copying it.
+_Path: TypeAlias = "tuple[str | int, _Path] | None"
+# Where a number starts in the text, and its path.
+_Found = tuple[int, _Path]
+
+
+class _Frame:
+    """An open container met while scanning: its current key or index, and
+    the earliest out-of-range number under each of its slots so far."""
+
+    __slots__ = ("at", "found", "in_dict")
+
+    def __init__(self, in_dict: bool):
+        self.in_dict = in_dict
+        self.at: str | int = "" if in_dict else 0
+        self.found: dict[str | int, _Found] = {}
+
+    def record(self, start: int, below: _Path) -> None:
+        # Nothing replaces a list item, so a list keeps only its first; a
+        # dict keeps one per key, since a later duplicate key drops it.
+        if self.in_dict or not self.found:
+            self.found[self.at] = (start, (self.at, below))
+
+
+def whole_number_past_64_bits(text: str, parsed: Any) -> str | None:
+    """Where in ``text`` a whole number outside the 64-bit range sits, or
+    ``None`` if it holds none. ``parsed`` is ``loads(text)``.
+
+    orjson turns such a number into a lossy float, and block outputs cannot
+    hold it as an int. ``""`` means the whole document.
+    """
+    if not _LONG_DIGIT_RUN.search(text) or not _holds_a_float(parsed):
+        return None
+    # Scan the tokens rather than reparse: the stdlib parser gives up on
+    # nesting orjson accepts. One frame per open container, each holding at
+    # most one number per slot, so memory follows the text, not the count
+    # of numbers times the depth. A number stays pending under its key until
+    # the document ends, since a later duplicate key replaces it.
+    frames: list[_Frame] = []
+    expecting_key = False
+    for match in _JSON_TOKEN.finditer(text):
+        token = match.group()
+        first = token[0]
+        if first in "{[":
+            frames.append(_Frame(in_dict=first == "{"))
+            expecting_key = first == "{"
+        elif first in "}]":
+            expecting_key = False
+            closed = frames.pop()
+            if not closed.found:
+                continue
+            start, below = min(closed.found.values())
+            if not frames:
+                return _format_error_path(_steps(below))
+            frames[-1].record(start, below)
+        elif first == ",":
+            frame = frames[-1]
+            if isinstance(frame.at, int):
+                frame.at += 1
+            else:
+                expecting_key = True
+        elif first == '"':
+            if expecting_key:
+                frame = frames[-1]
+                frame.at = json.loads(token) if "\\" in token else token[1:-1]
+                frame.found.pop(frame.at, None)
+                expecting_key = False
+        elif len(token) >= 19 and token.lstrip("-").isdigit():
+            # orjson refuses numbers past a double's range (~309 digits),
+            # so this stays well inside Python's int digit limit.
+            if MIN_STORABLE_INT <= int(token) <= MAX_STORABLE_INT:
+                continue
+            if not frames:
+                return ""
+            frames[-1].record(match.start(), None)
+    return None
+
+
+def _steps(path: _Path) -> list[str | int]:
+    steps: list[str | int] = []
+    while path is not None:
+        step, path = path
+        steps.append(step)
+    return steps
+
+
+def _holds_a_float(data: Any) -> bool:
+    pending = [data]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, float):
+            return True
+        if isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return False
 
 
 _SchemaTypeFingerprint = tuple[tuple[int, type[Any]], ...]
