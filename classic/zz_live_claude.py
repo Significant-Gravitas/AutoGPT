@@ -231,7 +231,7 @@ def attempt(job: tuple[str, str, str, Path]) -> dict:
     )
     try:
         run = subprocess.run(
-            [str(BIN / "autogpt"), "run", "--continuous", "--continuous-limit", "12"]
+            [str(BIN / "autogpt"), "run", "--continuous", "--continuous-limit", "30"]
             + ["--skip-reprompt", "--skip-news"],
             input=prompt + "\n" + "\n" * 5,
             cwd=folder,
@@ -281,10 +281,12 @@ def main() -> None:
     parser.add_argument("--strategies", default=",".join(STRATEGIES))
     parser.add_argument("--tasks", default="file")
     parser.add_argument("--workers", type=int, default=5)
+    parser.add_argument("--repeat", type=int, default=1)
     args = parser.parse_args()
     base = Path(mkdtemp(prefix="live-"))
     jobs = [
-        (args.model, s, t, base / f"{s}-{t}")
+        (args.model, s, t, base / f"{s}-{t}-{i}")
+        for i in range(args.repeat)
         for t in args.tasks.split(",")
         for s in args.strategies.split(",")
     ]

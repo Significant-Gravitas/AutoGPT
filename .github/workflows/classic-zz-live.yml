@@ -25,13 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - model: gpt-6-luna
-            tasks: file,choose
-            strategies: one_shot,plan_execute,rewoo,reflexion,tree_of_thoughts,lats,multi_agent_debate
-          - model: gpt-6.2-sol
-            tasks: file
-            strategies: plan_execute
+        variant: [old, new]
     defaults:
       run:
         shell: bash
@@ -49,10 +43,12 @@ jobs:
           key: poetry-${{ runner.os }}-${{ hashFiles('classic/poetry.lock') }}
       - run: curl -sSL https://install.python-poetry.org | python3 -
       - run: poetry install
+      - name: Use the old prompt
+        if: matrix.variant == 'old'
+        run: |
+          git fetch -q --depth 1 origin 399609cc935ac1df07c6cd206b966bdd33c74c62
+          git checkout 399609cc935ac1df07c6cd206b966bdd33c74c62 -- original_autogpt/autogpt/agents/prompt_strategies/plan_execute.py
       - name: Run the strategies
-        run: poetry run python zz_live_claude.py "$MODEL" --tasks "$TASKS" --strategies "$STRATEGIES" --workers 5
+        run: poetry run python zz_live_claude.py gpt-6-luna --tasks choose --strategies plan_execute --repeat 8 --workers 8
         env:
-          MODEL: ${{ matrix.model }}
-          TASKS: ${{ matrix.tasks }}
-          STRATEGIES: ${{ matrix.strategies }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
