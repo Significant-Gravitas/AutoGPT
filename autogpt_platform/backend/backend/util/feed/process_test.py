@@ -2,11 +2,10 @@
 
 import asyncio
 import json
+import math
 import signal
 import subprocess
 import sys
-import threading
-import time
 from datetime import datetime, timezone
 from unittest.mock import Mock
 
@@ -14,7 +13,11 @@ import pytest
 
 from backend.blocks.test.rss_feeds import NEW, OLD, item, rss_feed
 from backend.util.feed import process
-from backend.util.feed.process import FeedTooSlowError, read_feed_in_process
+from backend.util.feed.process import (
+    FeedReaderStoppedError,
+    FeedTooSlowError,
+    read_feed_in_process,
+)
 from backend.util.feed.reader import FeedTooLargeError, read_feed
 
 TAGS = "<category>News</category><category>日本語</category>"
@@ -32,26 +35,26 @@ async def test_it_answers_what_the_reader_does(since: datetime | None) -> None:
 
 
 async def test_a_read_that_does_not_end_is_stopped(monkeypatch) -> None:
-    """And nothing else here waits for it."""
     monkeypatch.setattr(process, "READ_SECONDS", 1)
     monkeypatch.setattr(process, "_program", lambda: "while True: pass")
-    ticks = 0
 
-    async def tick() -> None:
-        nonlocal ticks
-        while True:
-            await asyncio.sleep(0.01)
-            ticks += 1
+    with pytest.raises(FeedTooSlowError, match="longer than 1 seconds to read"):
+        await read_feed_in_process(b"")
 
-    ticking = asyncio.create_task(tick())
-    try:
-        with pytest.raises(FeedTooSlowError, match="longer than 1 seconds to read"):
-            await read_feed_in_process(b"")
-    finally:
-        ticking.cancel()
-        await asyncio.gather(ticking, return_exceptions=True)
 
-    assert ticks >= 5
+async def test_other_work_goes_on_while_a_feed_is_read(monkeypatch, tmp_path) -> None:
+    """This reader ends only after the event loop has done something else."""
+    done = tmp_path / "done"
+    waits = (
+        f"import os, time\nwhile not os.path.exists({str(done)!r}): time.sleep(0.01)"
+    )
+    monkeypatch.setattr(process, "_program", lambda: f"{waits}\nprint('{{}}')")
+
+    reading = asyncio.create_task(read_feed_in_process(b""))
+    await asyncio.sleep(0)
+    done.touch()
+
+    assert await reading == {}
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no alarm")
@@ -65,14 +68,54 @@ def test_a_reader_that_is_left_alone_ends_by_itself(monkeypatch) -> None:
         assert reader.wait(timeout=30) == -signal.SIGALRM
 
 
+async def test_a_read_nobody_waits_for_any_more_is_ended(monkeypatch) -> None:
+    started: list[subprocess.Popen[bytes]] = []
+
+    class Noted(subprocess.Popen):
+        def __init__(self, *given, **more):
+            super().__init__(*given, **more)
+            started.append(self)
+
+    monkeypatch.setattr(process.subprocess, "Popen", Noted)
+    monkeypatch.setattr(process, "READ_SECONDS", 600)
+    monkeypatch.setattr(process, "_program", lambda: "while True: pass")
+
+    reading = asyncio.create_task(read_feed_in_process(b""))
+    async with asyncio.timeout(30):
+        while not started:
+            await asyncio.sleep(0.01)
+    reading.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reading
+
+    [reader] = started
+    try:
+        assert await asyncio.to_thread(reader.wait, 60) != 0
+    finally:
+        reader.kill()
+
+
+def test_a_read_cancelled_before_it_starts_never_does(monkeypatch) -> None:
+    start = Mock()
+    monkeypatch.setattr(process.subprocess, "Popen", start)
+    reader = process._Reader(FEED, None)
+
+    reader.stop()
+
+    with pytest.raises(FeedReaderStoppedError):
+        reader.read()
+    start.assert_not_called()
+
+
 @pytest.mark.parametrize(("size", "seconds"), [(0, 10), (MB // 2, 10.5), (50 * MB, 60)])
 async def test_a_larger_feed_gets_more_time(monkeypatch, size, seconds) -> None:
-    run = Mock(return_value=subprocess.CompletedProcess([], 0, b"{}", b""))
-    monkeypatch.setattr(process.subprocess, "run", run)
+    """The process is told when to end by itself, a little after its limit."""
+    says_when = "import json, sys; print(json.dumps({'ends': int(sys.argv[2])}))"
+    monkeypatch.setattr(process, "_program", lambda: says_when)
 
-    await read_feed_in_process(bytes(size))
+    answer = await read_feed_in_process(bytes(size))
 
-    assert run.call_args.kwargs["timeout"] == pytest.approx(seconds)
+    assert answer["ends"] == math.ceil(seconds) + process._LEFT_ALONE_SECONDS
 
 
 async def test_what_the_reader_refuses_is_refused_the_same() -> None:
@@ -90,7 +133,7 @@ async def test_a_reader_that_breaks_says_how(monkeypatch) -> None:
     monkeypatch.setattr(process, "_program", lambda: "raise MemoryError('no room')")
 
     with pytest.raises(
-        RuntimeError, match="(?s)exited with 1: .*MemoryError: no room$"
+        FeedReaderStoppedError, match="(?s)^Exit code 1: .*MemoryError: no room$"
     ):
         await read_feed_in_process(FEED)
 
@@ -105,21 +148,18 @@ async def test_the_process_is_given_none_of_our_keys(monkeypatch) -> None:
     assert "SOME_API_KEY" not in names
 
 
-async def test_only_so_many_are_read_at_once(monkeypatch) -> None:
-    lock, reading, most = threading.Lock(), 0, 0
+async def test_only_so_many_are_read_at_once(monkeypatch, tmp_path) -> None:
+    """Each of these readers says how many there are while it runs."""
+    counts = f"""
+import json, os, time
+mine = os.path.join({str(tmp_path)!r}, str(os.getpid()))
+open(mine, "w").close()
+time.sleep(0.2)
+print(json.dumps({{"reading": len(os.listdir({str(tmp_path)!r}))}}))
+os.remove(mine)
+"""
+    monkeypatch.setattr(process, "_program", lambda: counts)
 
-    def run(*_, **__) -> subprocess.CompletedProcess[bytes]:
-        nonlocal reading, most
-        with lock:
-            reading += 1
-            most = max(most, reading)
-        time.sleep(0.1)
-        with lock:
-            reading -= 1
-        return subprocess.CompletedProcess([], 0, b"{}", b"")
+    feeds = await asyncio.gather(*(read_feed_in_process(b"") for _ in range(12)))
 
-    monkeypatch.setattr(process.subprocess, "run", run)
-
-    await asyncio.gather(*(read_feed_in_process(b"") for _ in range(12)))
-
-    assert most <= process.MAX_READERS
+    assert max(feed["reading"] for feed in feeds) <= process.MAX_READERS

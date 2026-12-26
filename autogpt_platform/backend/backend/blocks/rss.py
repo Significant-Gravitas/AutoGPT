@@ -14,7 +14,11 @@ from backend.blocks._base import (
     BlockSchemaOutput,
 )
 from backend.data.model import SchemaField
-from backend.util.feed.process import FeedTooSlowError, read_feed_in_process
+from backend.util.feed.process import (
+    FeedReaderStoppedError,
+    FeedTooSlowError,
+    read_feed_in_process,
+)
 from backend.util.feed.reader import FeedTooLargeError
 from backend.util.request import (
     HTTPClientError,
@@ -139,10 +143,10 @@ class ReadRSSFeedBlock(Block):
             return await read_feed_in_process(response.content, since)
         except (FeedTooLargeError, FeedTooSlowError) as e:
             raise _unreadable(url, e, str(e)) from e
+        except FeedReaderStoppedError as e:
+            raise _unreadable(url, e, "its reader stopped unexpectedly") from e
         except ValueError as e:
             raise _unreadable(url, e, "it is not a valid RSS or Atom feed") from e
-        except Exception as e:
-            raise _unreadable(url, e, "its reader stopped unexpectedly") from e
 
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:
         keep_going = True

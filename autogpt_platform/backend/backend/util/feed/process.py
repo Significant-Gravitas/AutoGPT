@@ -13,6 +13,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any
@@ -42,39 +43,71 @@ class FeedTooSlowError(ValueError):
         super().__init__(f"it took longer than {seconds:.0f} seconds to read")
 
 
+class FeedReaderStoppedError(RuntimeError):
+    """The process ended without an answer, killed or broken."""
+
+
 async def read_feed_in_process(
     content: bytes, since: datetime | None = None
 ) -> dict[str, Any]:
     """What ``read_feed`` returns, with the dates of entries as lists.
 
-    Raises what ``read_feed`` does, and a ``FeedTooSlowError`` when the time is up."""
-    return await asyncio.get_running_loop().run_in_executor(
-        _waiting, _read_in_process, content, since
-    )
-
-
-def _read_in_process(content: bytes, since: datetime | None) -> dict[str, Any]:
-    seconds = READ_SECONDS + READ_SECONDS_PER_MB * len(content) / 1024**2
+    Raises what ``read_feed`` does, a ``FeedTooSlowError`` when the time is up, and a
+    ``FeedReaderStoppedError``. A process that can't be started is an ``OSError``."""
+    reader = _Reader(content, since)
     try:
-        done = subprocess.run(
-            _command(since, seconds),
-            input=content,
-            capture_output=True,
-            timeout=seconds,
-            # None of our keys. Windows can't start Python without this one
-            env={k: v for k, v in os.environ.items() if k.upper() == "SYSTEMROOT"},
-            check=False,
-        )
-    except subprocess.TimeoutExpired as e:
-        raise FeedTooSlowError(seconds) from e
-    if done.returncode == 0:
-        return json.loads(done.stdout)
-    if done.returncode == _EXIT_TOO_LARGE:
+        return await asyncio.get_running_loop().run_in_executor(_waiting, reader.read)
+    finally:
+        reader.stop()
+
+
+class _Reader:
+    """One read: its process, and a way to end it when nobody waits for it any more."""
+
+    def __init__(self, content: bytes, since: datetime | None):
+        self._content = content
+        self._since = since
+        self._starting = threading.Lock()
+        self._stopped = False
+        self._process: subprocess.Popen[bytes] | None = None
+
+    def read(self) -> dict[str, Any]:
+        seconds = READ_SECONDS + READ_SECONDS_PER_MB * len(self._content) / 1024**2
+        with self._starting:
+            if self._stopped:
+                raise FeedReaderStoppedError("Nobody waits for it any more")
+            self._process = subprocess.Popen(
+                _command(self._since, seconds),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                # None of our keys. Windows can't start Python without this one
+                env={k: v for k, v in os.environ.items() if k.upper() == "SYSTEMROOT"},
+            )
+        with self._process as process:
+            try:
+                answer, error = process.communicate(self._content, timeout=seconds)
+            except subprocess.TimeoutExpired as e:
+                process.kill()
+                raise FeedTooSlowError(seconds) from e
+        return _answer(process.returncode, answer, error)
+
+    def stop(self) -> None:
+        with self._starting:
+            self._stopped = True
+            if self._process is not None:
+                self._process.kill()  # Does nothing to one that has ended
+
+
+def _answer(exit_code: int, answer: bytes, error: bytes) -> dict[str, Any]:
+    if exit_code == 0:
+        return json.loads(answer)
+    if exit_code == _EXIT_TOO_LARGE:
         raise FeedTooLargeError
-    reason = done.stderr[-_MAX_REASON_BYTES:].decode("utf-8", "replace").strip()
-    if done.returncode == _EXIT_NOT_A_FEED:
+    reason = error[-_MAX_REASON_BYTES:].decode("utf-8", "replace").strip()
+    if exit_code == _EXIT_NOT_A_FEED:
         raise ValueError(reason)
-    raise RuntimeError(f"Feed reader exited with {done.returncode}: {reason}")
+    raise FeedReaderStoppedError(f"Exit code {exit_code}: {reason}")
 
 
 def _command(since: datetime | None, seconds: float) -> list[str]:
