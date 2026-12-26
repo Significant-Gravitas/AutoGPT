@@ -1,12 +1,13 @@
 import { withRoleAccess } from "@/lib/withRoleAccess";
 import { Suspense } from "react";
-import type { SubmissionStatus } from "@/app/api/__generated__/models/submissionStatus";
 import { AdminAgentsDataTable } from "./components/AdminAgentsDataTable";
 import { AdminSkillSubmissions } from "./components/AdminSkillSubmissions";
+import { parseAdminMarketplaceSearchParams } from "./helpers";
 
 type MarketplaceAdminPageSearchParams = {
   page?: string;
-  status?: SubmissionStatus;
+  // Raw query value; validated against SubmissionStatus before use.
+  status?: string;
   search?: string;
 };
 
@@ -15,8 +16,7 @@ async function AdminMarketplaceDashboard({
 }: {
   searchParams: MarketplaceAdminPageSearchParams;
 }) {
-  const page = searchParams.page ? Number.parseInt(searchParams.page) : 1;
-  const status = searchParams.status;
+  const { page, status } = parseAdminMarketplaceSearchParams(searchParams);
   const search = searchParams.search;
 
   return (
