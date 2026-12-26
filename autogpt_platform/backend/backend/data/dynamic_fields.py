@@ -9,6 +9,7 @@ Dynamic fields allow graphs to connect complex data structures using special del
 
 import copy
 import json
+from collections.abc import Iterable
 from typing import Any
 
 from backend.util.mock import MockObject
@@ -247,9 +248,9 @@ def assert_safe_pin_name(name: str, *, is_output: bool = False) -> None:
     Raise ValueError if a (possibly flattened) pin name encodes an unsafe
     dynamic path. Called where a pin name is stored so one never persists, and
     a backstop for the use-site guards in `_assign`/`parse_execution_output`.
-    At save time the padding budget covers this input pin alone. At execution
-    the merge counts list growth across the node's whole input. Output
-    selectors read existing slots.
+    At save time use `assert_safe_node_input_pins` for a node's full set of
+    input pins so the shared list-padding budget matches `merge_execution_input`.
+    Output selectors read existing slots.
     """
     delim, pos = _next_delim(name)
     if delim is None:
@@ -268,6 +269,22 @@ def assert_safe_pin_name(name: str, *, is_output: bool = False) -> None:
                     padding.spend(index + 1)
                 except ValueError as exc:
                     raise ValueError(f"{exc} in pin name {name!r}") from exc
+
+
+def assert_safe_node_input_pins(pin_names: Iterable[str]) -> None:
+    """
+    Validate all input pin names belonging to a single node under one shared
+    list-padding budget, matching `merge_execution_input` at execution time.
+
+    Each pin is checked with `assert_safe_pin_name` first so single-pin errors
+    keep naming the offending pin, then `merge_execution_input` is dry-run over
+    the node's full pin set so save-time and runtime padding budgets agree by
+    construction.
+    """
+    names = list(pin_names)
+    for name in names:
+        assert_safe_pin_name(name)
+    merge_execution_input(dict.fromkeys(names))
 
 
 def _next_delim(s: str) -> tuple[str | None, int]:
