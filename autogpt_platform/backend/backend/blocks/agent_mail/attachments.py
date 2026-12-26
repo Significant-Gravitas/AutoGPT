@@ -11,6 +11,8 @@ then use these blocks to retrieve the file content as base64.
 
 import base64
 
+import httpx
+
 from backend.sdk import (
     APIKeyCredentials,
     Block,
@@ -26,7 +28,40 @@ from backend.sdk import (
 from ._config import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT, _client, agent_mail
 
 
-class AgentMailGetMessageAttachmentBlock(Block):
+class _AttachmentResolver:
+    """Turn an AgentMail ``get_attachment`` result into raw bytes.
+
+    The pinned ``agentmail`` SDK returns an ``AttachmentResponse`` model
+    carrying metadata and a signed ``download_url``; it does not return the
+    file content itself. Bytes/str results are still accepted so older SDK
+    shapes keep working.
+    """
+
+    @staticmethod
+    async def download_attachment(download_url: str) -> bytes:
+        if not download_url.startswith("https://"):
+            raise ValueError("Attachment download_url must be an https URL")
+        async with httpx.AsyncClient(follow_redirects=True, timeout=60) as client:
+            response = await client.get(download_url)
+            response.raise_for_status()
+            return response.content
+
+    async def resolve_attachment_content(self, data) -> bytes:
+        if isinstance(data, bytes):
+            return data
+        if isinstance(data, str):
+            return data.encode("utf-8")
+        download_url = (
+            data.get("download_url")
+            if isinstance(data, dict)
+            else getattr(data, "download_url", None)
+        )
+        if download_url:
+            return await self.download_attachment(download_url)
+        raise TypeError(f"Unexpected attachment data type: {type(data).__name__}")
+
+
+class AgentMailGetMessageAttachmentBlock(Block, _AttachmentResolver):
     """
     Download a file attachment from a specific email message.
 
@@ -77,7 +112,15 @@ class AgentMailGetMessageAttachmentBlock(Block):
                 ("attachment_id", "test-attach"),
             ],
             test_mock={
-                "get_attachment": lambda *a, **kw: b"test",
+                # The real SDK returns an AttachmentResponse with a signed
+                # download_url, not raw bytes.
+                "get_attachment": lambda *a, **kw: {
+                    "attachment_id": "test-attach",
+                    "filename": "test.txt",
+                    "content_type": "text/plain",
+                    "download_url": "https://example.com/test-attach",
+                },
+                "download_attachment": lambda *a, **kw: b"test",
             },
             effect=BlockEffect.READ,
         )
@@ -106,14 +149,8 @@ class AgentMailGetMessageAttachmentBlock(Block):
                 message_id=input_data.message_id,
                 attachment_id=input_data.attachment_id,
             )
-            if isinstance(data, bytes):
-                encoded = base64.b64encode(data).decode()
-            elif isinstance(data, str):
-                encoded = base64.b64encode(data.encode("utf-8")).decode()
-            else:
-                raise TypeError(
-                    f"Unexpected attachment data type: {type(data).__name__}"
-                )
+            content = await self.resolve_attachment_content(data)
+            encoded = base64.b64encode(content).decode()
 
             yield "content_base64", encoded
             yield "attachment_id", input_data.attachment_id
@@ -121,7 +158,7 @@ class AgentMailGetMessageAttachmentBlock(Block):
             yield "error", str(e)
 
 
-class AgentMailGetThreadAttachmentBlock(Block):
+class AgentMailGetThreadAttachmentBlock(Block, _AttachmentResolver):
     """
     Download a file attachment from a conversation thread.
 
@@ -170,7 +207,15 @@ class AgentMailGetThreadAttachmentBlock(Block):
                 ("attachment_id", "test-attach"),
             ],
             test_mock={
-                "get_attachment": lambda *a, **kw: b"test",
+                # The real SDK returns an AttachmentResponse with a signed
+                # download_url, not raw bytes.
+                "get_attachment": lambda *a, **kw: {
+                    "attachment_id": "test-attach",
+                    "filename": "test.txt",
+                    "content_type": "text/plain",
+                    "download_url": "https://example.com/test-attach",
+                },
+                "download_attachment": lambda *a, **kw: b"test",
             },
             effect=BlockEffect.READ,
         )
@@ -199,14 +244,8 @@ class AgentMailGetThreadAttachmentBlock(Block):
                 thread_id=input_data.thread_id,
                 attachment_id=input_data.attachment_id,
             )
-            if isinstance(data, bytes):
-                encoded = base64.b64encode(data).decode()
-            elif isinstance(data, str):
-                encoded = base64.b64encode(data.encode("utf-8")).decode()
-            else:
-                raise TypeError(
-                    f"Unexpected attachment data type: {type(data).__name__}"
-                )
+            content = await self.resolve_attachment_content(data)
+            encoded = base64.b64encode(content).decode()
 
             yield "content_base64", encoded
             yield "attachment_id", input_data.attachment_id
