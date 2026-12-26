@@ -148,6 +148,10 @@ async def start_trial(trial: TrialState) -> str:
     )
 
 
+async def stored_row(trial: TrialState) -> SubscriptionTrial:
+    return await SubscriptionTrial.prisma().find_unique_or_raise(where={"id": trial.id})
+
+
 async def stored(trial: TrialState) -> TrialState:
     current = await get_subscription_trial(trial.user_id)
     assert current is not None
@@ -163,6 +167,12 @@ async def test_another_card_starts_the_trial_a_prepaid_one_could_not(
     refused = await stored(enrollment)
     assert refused.rejection_reason == TrialRejectionReason.PREPAID_CARD
     assert refused.can_start and not refused.active
+
+    # Stripe reports the cancellation too. Its place is kept from the refusal,
+    # not from the last time anyone heard about it.
+    row = await stored_row(enrollment)
+    await customer.report(customer.subscriptions[0])
+    assert await stored_row(enrollment) == row
 
     second = await start_trial(enrollment)
     assert second != first and second == customer.checkouts[-1]["url"]

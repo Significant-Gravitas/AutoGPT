@@ -62,7 +62,10 @@ async def _reconcile_locked(
         or snapshot.metadata.get("user_id") != trial.user_id
     ):
         raise ValueError("Stripe trial ownership does not match the enrollment")
-    if snapshot.metadata.get("trial_checkout_attempt") != str(trial.checkout_attempt):
+    attempt = snapshot.metadata.get("trial_checkout_attempt")
+    if attempt != str(trial.checkout_attempt) or trial.refused_before_start:
+        # Nothing more to record of an attempt that was replaced, or whose card
+        # was refused: a write would restart that trial's hold on its seat.
         user = await tx.user.find_unique_or_raise(where={"id": trial.user_id})
         return raw, user.subscriptionTier
     if trial.subscription_id and trial.subscription_id != snapshot.id:

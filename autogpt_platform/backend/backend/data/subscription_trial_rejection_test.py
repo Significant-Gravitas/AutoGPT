@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from prisma.enums import SubscriptionTier
@@ -124,31 +124,27 @@ async def test_a_prepaid_card_ends_the_trial(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("saved_before", [True, False])
-async def test_a_card_refused_at_the_start_leaves_the_trial_unused_on_replay(
-    trial, subscription, boundaries, refuses_prepaid, saved_before
+async def test_a_card_refused_at_the_start_is_not_written_down_again(
+    trial, subscription, boundaries, refuses_prepaid
 ):
-    """Stripe reports the cancellation again after the refusal is saved, and is
-    the only record of it when that save was lost."""
-    if saved_before:
-        trial = trial.model_copy(
-            update={
-                "status": "canceled",
-                "subscription_id": "sub_1",
-                "rejection_reason": "prepaid_card",
-            }
-        )
-    subscription.update(
-        status="canceled",
-        cancellation_details={"comment": "autogpt_trial:prepaid_card"},
+    """Stripe reports the cancellation too, and the page can confirm the trial
+    again. A write would restart the time its place is kept for."""
+    refused = trial.model_copy(
+        update={
+            "status": "canceled",
+            "subscription_id": "sub_1",
+            "rejection_reason": "prepaid_card",
+        }
     )
-    await fulfillment._reconcile_locked(trial, "sub_1", boundaries)
-    saved = boundaries.subscriptiontrial.update.await_args.kwargs["data"]
-    assert (saved["status"], saved["rejectionReason"], saved["consumedAt"]) == (
-        "canceled",
-        "prepaid_card",
-        None,
+    subscription.update(status="canceled")
+    boundaries.user.find_unique_or_raise = AsyncMock(
+        return_value=MagicMock(subscriptionTier=SubscriptionTier.PRO)
     )
+    result = await fulfillment._reconcile_locked(refused, "sub_1", boundaries)
+    # The plan they have since bought is left alone as well.
+    assert result == (subscription, SubscriptionTier.PRO)
+    boundaries.subscriptiontrial.update.assert_not_awaited()
+    boundaries.user.update_many.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -203,18 +199,20 @@ async def test_a_cancel_pending_trial_keeps_access_on_a_prepaid_card(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason,used", [("intro_offer_already_used", True), ("prepaid_card", False)]
+)
 async def test_reconciliation_recovers_rejection_from_stripe(
-    trial, subscription, boundaries
+    trial, subscription, boundaries, reason, used
 ):
     subscription.update(
         status="canceled",
-        cancellation_details={"comment": "autogpt_trial:intro_offer_already_used"},
+        cancellation_details={"comment": f"autogpt_trial:{reason}"},
     )
     await fulfillment._reconcile_locked(trial, "sub_1", boundaries)
-    assert (
-        boundaries.subscriptiontrial.update.await_args.kwargs["data"]["rejectionReason"]
-        == "intro_offer_already_used"
-    )
+    saved = boundaries.subscriptiontrial.update.await_args.kwargs["data"]
+    assert saved["rejectionReason"] == reason
+    assert (saved["consumedAt"] is not None) is used
 
 
 @pytest.mark.asyncio
