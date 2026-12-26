@@ -51,8 +51,6 @@ export interface ApprovalItem {
   reader: string;
   spend: ApprovalSpend | null;
   chatRulesAllowed: ChatRule[];
-  /** The main button is a yes for the rest of the chat, not for this one call. */
-  approveCoversChat: boolean;
   headline: { ask: string; object: string | null };
   headlineKeys: string[];
   preview: { tables: PreviewTable[]; covers: string[] } | null;
@@ -123,7 +121,6 @@ export function toApprovalItem(review: PendingReview): ApprovalItem {
     chatRulesAllowed: asArray(payload.chat_rules_allowed).filter(
       (rule): rule is ChatRule => rule === "allow" || rule === "judge",
     ),
-    approveCoversChat: payload.approve_covers_chat === true,
     headline:
       subject.kind === "block" && !preview
         ? { ask: "Run", object: str(subject, "name") }
@@ -166,8 +163,7 @@ export function reasonLine(item: ApprovalItem): string | null {
 }
 
 export function approveLabel(item: ApprovalItem) {
-  if (isHeldRead(item)) return `Release to ${item.reader}`;
-  return item.approveCoversChat ? "Approve for this chat" : "Approve";
+  return isHeldRead(item) ? `Release to ${item.reader}` : "Approve";
 }
 
 export function rejectLabel(item: ApprovalItem) {
@@ -209,16 +205,12 @@ export function goneElsewhere(
   return previous.filter((item) => !now.has(item.key) && !answeredHere.has(item.key));
 }
 
-/** What was pressed: a rule picked from the menu, or what the main button says. */
 export function reviewAnswer(
   item: ApprovalItem,
   approved: boolean,
-  picked?: ChatRule,
-  pickedScope?: RuleScope,
+  rule?: ChatRule,
+  scope?: RuleScope,
 ): ReviewAnswer {
-  const forTheChat = item.approveCoversChat && !picked;
-  const rule = forTheChat ? "allow" : picked;
-  const scope = forTheChat ? "chat" : pickedScope;
   return {
     node_exec_id: item.reviewId,
     approved,
