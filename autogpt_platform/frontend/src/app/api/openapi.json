@@ -7438,6 +7438,41 @@
       }
     },
     "/api/copilot/sessions/{session_id}/executor/consent": {
+      "delete": {
+        "tags": ["experimental", "local-executor", "copilot"],
+        "summary": "Stop Allowing Computer Use",
+        "description": "Take back what the caller allowed on this chat's computer, so that Otto asks\nagain. Open whatever the rollout or the computer says: a yes can always be taken\nback.",
+        "operationId": "deleteExperimentalStopAllowingComputerUse",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9-]+$",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": ["experimental", "local-executor", "copilot"],
         "summary": "Set Session Computer Use Consent",
@@ -28361,6 +28396,26 @@
         "required": ["computer_use_consent"],
         "title": "ComputerUseConsentResponse"
       },
+      "ComputerUseStands": {
+        "properties": {
+          "how": {
+            "type": "string",
+            "enum": ["asks", "allowed", "judged", "unsupervised", "refused"],
+            "title": "How"
+          },
+          "reach": {
+            "anyOf": [
+              { "type": "string", "enum": ["chat", "expert", "team"] },
+              { "type": "null" }
+            ],
+            "title": "Reach"
+          }
+        },
+        "type": "object",
+        "required": ["how"],
+        "title": "ComputerUseStands",
+        "description": "How computer use goes in a chat now, by what the user answered."
+      },
       "ConfirmLinkRequest": {
         "properties": {
           "telegram_auth": {
@@ -32059,6 +32114,16 @@
             "type": "boolean",
             "title": "Computer Use Asks On A Card",
             "default": false
+          },
+          "computer_use_stands": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/ComputerUseStands" },
+              { "type": "null" }
+            ]
+          },
+          "display_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Display Name"
           },
           "platform": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],

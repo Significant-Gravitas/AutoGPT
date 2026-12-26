@@ -4,12 +4,13 @@ asks as computer use does, in whichever way the chat asks
 
 from collections.abc import AsyncIterator
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
 
 from backend.copilot.gate import Decision, check_action, mcp_seam
-from backend.copilot.sdk import recording_tools
+from backend.copilot.sdk import computer_use_asking, recording_tools
 from backend.copilot.sdk.computer_use_harness_test import (
     CLICK,
     SEE,
@@ -77,6 +78,32 @@ async def test_a_yes_to_computer_use_covers_it(scene: Scene):
 
     assert read(result)["rows_attempted"] == 2
     assert typed(scene) == ["Alice", "Bob"]
+
+
+async def test_a_yes_on_its_card_is_found_by_a_stop_from_another_chat(scene: Scene):
+    """In a chat where nothing else has asked."""
+    first = scene.chat()
+    await dry_run(await scene.turn(first))
+    await scene.answer(rule="allow", scope="expert")
+    await scene.turn(first)
+
+    await scene.stop_allowing(scene.chat(id="session-2"))
+
+    assert held_for_a_card(await dry_run(await scene.turn(first)))
+
+
+async def test_nobody_is_asked_for_a_yes_that_nothing_could_take_back(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+):
+    turn = await scene.turn(scene.chat())
+    out_of_reach = AsyncMock(side_effect=ConnectionError("out of reach"))
+    monkeypatch.setattr(computer_use_asking, "get_redis_async", out_of_reach)
+
+    refused = read(await dry_run(turn))
+
+    assert "could not be checked just now" in refused["error"]
+    assert scene.cards.rows == {}
+    assert typed(scene) == []
 
 
 async def test_an_unsupervised_chat_is_asked_nothing(scene: Scene):

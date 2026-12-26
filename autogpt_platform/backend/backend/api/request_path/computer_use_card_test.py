@@ -23,6 +23,7 @@ from backend.copilot.model import (
     create_chat_session,
     get_chat_session,
 )
+from backend.copilot.sdk import computer_use_asking
 from backend.copilot.sdk.computer_use_harness_test import (
     CLICK,
     SCRIPT,
@@ -87,6 +88,7 @@ async def what_was_answered_goes_with_the_test(
         (chat_rules, "_scoped_key"),
         (held, "_key"),
         (consent, "_consent_key"),
+        (computer_use_asking, "_asked_about_key"),
     ):
         monkeypatch.setattr(module, name, record(vars(module)[name]))
     yield
@@ -183,6 +185,41 @@ async def test_approvals_switched_on_and_off_in_the_middle_of_a_chat(
     assert [tool for tool, _ in asked_of(computer)] == ran
 
 
+async def test_stop_allowing_ends_a_yes_for_this_chat_or_for_every_chat(
+    api: httpx.AsyncClient, accounts: Accounts, computer: LocalPCShim
+) -> None:
+    me, somebody_else = await accounts.personal(), await accounts.personal()
+    chat, other = [await _chat(me, me.org_id, me.team_id) for _ in range(2)]
+    for one in (chat, other):
+        await (await _turn(me, one, computer)).call(SEE)
+        await _approve(api, await _card(api, one, me.headers()), me.headers())
+        await _turn(me, one, computer)
+    yes_here = {"how": "allowed", "reach": "chat"}
+    assert (await _status(api, chat, me.headers()))["computer_use_stands"] == yes_here
+
+    refused = await _stop_allowing(api, chat, somebody_else.headers())
+    assert refused.status_code == 404
+    assert not held_for_a_card(await (await _turn(me, chat, computer)).call(CLICK))
+    assert (await _stop_allowing(api, chat, me.headers())).status_code == 204
+
+    asks = {"how": "asks", "reach": None}
+    assert (await _status(api, chat, me.headers()))["computer_use_stands"] == asks
+    assert held_for_a_card(await (await _turn(me, chat, computer)).call(CLICK))
+    assert not held_for_a_card(await (await _turn(me, other, computer)).call(CLICK))
+
+    # This time for every chat. It is stopped from the other one.
+    card = await _card(api, chat, me.headers())
+    rule = {"chat_rule": "allow", "chat_rule_scope": "expert"}
+    await _approve(api, card, me.headers(), **rule)
+    await _turn(me, chat, computer)
+    status = await _status(api, other, me.headers())
+    assert status["computer_use_stands"] == {"how": "allowed", "reach": "expert"}
+    assert (await _stop_allowing(api, other, me.headers())).status_code == 204
+
+    for one in (chat, other, await _chat(me, me.org_id, me.team_id)):
+        assert held_for_a_card(await (await _turn(me, one, computer)).call(SEE))
+
+
 async def _chat(me: Account, org_id: str, team_id: str) -> str:
     """A new chat of *me* with Otto on OFFICE-PC, in Auto."""
     made = await create_chat_session(
@@ -216,6 +253,13 @@ async def _status(
     status = await api.get(f"/api/copilot/sessions/{chat}/executor", headers=headers)
     assert status.status_code == 200, status.text
     return status.json()
+
+
+async def _stop_allowing(
+    api: httpx.AsyncClient, chat: str, headers: Headers
+) -> httpx.Response:
+    url = f"/api/copilot/sessions/{chat}/executor/consent"
+    return await api.delete(url, headers=headers)
 
 
 def _popup_opens(status: dict[str, Any]) -> bool:

@@ -92,6 +92,8 @@ class ExecutorStatus(BaseModel):
     # What the chat's page says of computer use. None where there is nothing to
     # say: the computer isn't connected or offers none, and no yes is on record.
     computer_use_stands: ComputerUseStands | None = None
+    # What the person sees their computer called.
+    display_name: str | None = None
     platform: str | None = None
     arch: str | None = None
     allowed_root: str | None = None

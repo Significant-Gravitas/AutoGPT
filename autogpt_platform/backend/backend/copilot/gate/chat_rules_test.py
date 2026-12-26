@@ -1,6 +1,7 @@
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
+from typing import get_args
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -10,6 +11,8 @@ from backend.copilot.gate import chat_rules, held
 from backend.data import redis_client
 from backend.util.testing import is_tcp_port_reachable
 
+SCOPES = get_args(chat_rules.Scope)
+
 
 class _Redis:
     def __init__(self, data: dict[str, str] | None = None) -> None:
@@ -18,6 +21,9 @@ class _Redis:
 
     async def setex(self, key: str, ttl: int, value: str) -> None:
         self.data[key] = value
+
+    async def delete(self, key: str) -> None:
+        del self.data[key]
 
     async def get(self, key: str) -> str | None:
         return self.data.get(key)
@@ -224,6 +230,36 @@ async def test_a_rejection_writes_no_wider_rule_where_there_was_none(redis):
     assert await _rule("other-chat", "mcp:h/t", "frankie") is None
 
 
+@pytest.mark.parametrize("up_to", SCOPES)
+async def test_a_yes_is_taken_back_up_to_the_scope_it_is_asked_for(redis, up_to):
+    """And with it what the supervisor decided on their word, but not a no."""
+    for scope, rule in (("chat", "allow"), ("expert", "judge"), ("team", "allow")):
+        await _set(scope, rule)
+    await chat_rules.set_rule("s", "u", "declined", "ask")
+    keys = {"mcp:h/t", "declined", "never-asked"}
+    assert await chat_rules.yes_reaches("s", keys, "u", "frankie") == "team"
+
+    await chat_rules.take_back("s", keys, "u", "frankie", up_to=up_to)
+
+    left = {"chat": "team", "expert": "team", "team": None}[up_to]
+    assert await chat_rules.yes_reaches("s", keys, "u", "frankie") == left
+    in_this_chat = {"chat": "judge", "expert": "allow", "team": None}[up_to]
+    assert await _rule("s", "mcp:h/t", "frankie") == in_this_chat
+    assert await _rule("s", "declined", "frankie") == "ask"
+
+
+async def test_how_far_a_yes_reaches_leaves_out_what_does_not_count_here(redis):
+    await _set("expert", "allow")
+    assert await chat_rules.yes_reaches("s", ["mcp:h/t"], "u", "maria") is None
+    assert (
+        await chat_rules.yes_reaches(
+            "s", ["mcp:h/t"], "u", "frankie", this_chat_only=True
+        )
+        is None
+    )
+    assert await chat_rules.yes_reaches("s", ["mcp:h/t"], "u", "frankie") == "expert"
+
+
 async def test_every_level_is_read_in_one_call(redis):
     """The lookup sits on every gated call, so it must not pay a round trip per level."""
     await _set("team", "allow")
@@ -261,6 +297,11 @@ async def test_the_narrowest_rule_decides_on_a_real_cluster():
         await chat_rules.set_rule(chat, user, key, "ask")
         hit = await chat_rules.rule_for(chat, key, user, "frankie")
         assert hit is not None and (hit.rule, hit.scope) == ("ask", "chat")
+
+        await chat_rules.take_back(chat, [key], user, "frankie", up_to="team")
+        assert await chat_rules.yes_reaches(chat, [key], user, "frankie") is None
+        hit = await chat_rules.rule_for(chat, key, user, "frankie")
+        assert hit is not None and hit.rule == "ask"
     finally:
         redis = await redis_client.get_redis_async()
         for k in keys:

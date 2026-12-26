@@ -663,6 +663,7 @@ def test_executor_status_includes_server_side_consent() -> None:
         "computer_use_consent": "denied",
         "computer_use_asks_on_a_card": False,
         "computer_use_stands": None,
+        "display_name": None,
         "platform": None,
         "arch": None,
         "allowed_root": None,
@@ -727,6 +728,7 @@ def test_executor_status_uses_persistent_machine_when_child_is_detached() -> Non
     assert response.json()["kind"] == "shim"
     assert response.json()["allowed_root"] == "C:\\Users\\Ada\\Projects"
     assert response.json()["machine_id"] == "machine-1"
+    assert response.json()["display_name"] == "Workstation"
     assert response.json()["computer_use_tools"] == ["click"]
 
 
@@ -782,6 +784,55 @@ def test_computer_use_consent_is_owner_scoped(approved: bool, state: str) -> Non
         driver="cua-driver 0.38.0",
         tools=["click", "get_window_state"],
     )
+
+
+@pytest.mark.parametrize("in_rollout", [True, False])
+def test_a_yes_is_taken_back_by_the_chats_own_person(in_rollout: bool) -> None:
+    """Whoever gave it, and also once Local PC is turned off for them."""
+    url = "/api/copilot/sessions/session-1/executor/consent"
+    stop = AsyncMock()
+
+    async def the_callers_own(_: str, user_id: str) -> ChatSessionInfo | None:
+        chat = _owned_session()
+        return chat if chat.user_id == user_id else None
+
+    with (
+        patch(
+            "backend.api.features.local_executor.routes.get_chat_session_metadata",
+            the_callers_own,
+        ),
+        patch(
+            "backend.api.features.local_executor.routes.is_local_executor_enabled",
+            AsyncMock(return_value=in_rollout),
+        ),
+        patch("backend.api.features.local_executor.routes.stop_allowing", stop),
+    ):
+        assert _make_client("somebody-else").delete(url).status_code == 404
+        stop.assert_not_awaited()
+
+        response = _make_client().delete(url)
+
+    assert (response.status_code, response.content) == (204, b"")
+    assert stop.await_args is not None
+    user_id, chat = stop.await_args.args
+    assert (user_id, chat.session_id) == ("owner-1", "session-1")
+
+
+def test_a_chat_in_the_cloud_has_no_computer_to_stop() -> None:
+    stop = AsyncMock()
+    with (
+        patch(
+            "backend.api.features.local_executor.routes.get_chat_session_metadata",
+            AsyncMock(return_value=_cloud_owned_session()),
+        ),
+        patch("backend.api.features.local_executor.routes.stop_allowing", stop),
+    ):
+        response = _make_client().delete(
+            "/api/copilot/sessions/session-1/executor/consent"
+        )
+
+    assert response.status_code == 409
+    stop.assert_not_awaited()
 
 
 def test_computer_use_approval_requires_connected_capable_shim() -> None:

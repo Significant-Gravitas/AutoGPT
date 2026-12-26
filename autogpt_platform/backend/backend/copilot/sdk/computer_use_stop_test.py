@@ -417,17 +417,16 @@ def test_what_was_asked_about_is_kept_longer_than_any_answer_to_it():
 async def test_what_was_asked_about_long_ago_is_let_go(
     scene: Scene, monkeypatch: pytest.MonkeyPatch
 ):
-    old = scene.chat()
-    await (await scene.turn(old)).call(SEE)
-    later = time.time() + computer_use_asking._ASKED_ABOUT_TTL_SECONDS + 1
-    monkeypatch.setattr(computer_use_asking.time, "time", lambda: later)
+    """Though the person has gone on using the computer all along."""
+    start, day = time.time(), 24 * 60 * 60
+    for id, days in (("old", 0), ("in between", 100), ("new", 151)):
+        monkeypatch.setattr(time, "time", lambda: start + days * day)
+        chat = scene.chat(id=id)
+        await (await scene.turn(chat)).call(SEE)
 
-    new = scene.chat(id="session-2")
-    await (await scene.turn(new)).call(SEE)
-
-    place = computer_use_asking.place_of(scene.computer.machine_id, new)
+    place = computer_use_asking.place_of(scene.computer.machine_id, chat)
     kept = await computer_use_asking._asked_about(USER, place)
-    assert [one.session_id for one in kept] == ["session-2"]
+    assert [one.session_id for one in kept] == ["in between", "new"]
 
 
 async def test_the_judge_is_asked_nothing_by_the_page(scene: Scene):
