@@ -15,7 +15,7 @@ from autogpt_libs.auth.models import RequestContext
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
-from backend.api.utils.address_text import NO_NUL, AddressText
+from backend.api.utils.address_text import AddressText
 from backend.data.db_accessors import LiveResourceAccessRevoked, credit_db
 from backend.data.tenancy import ResourceAccess
 from backend.data.workspace import WorkspaceFile, get_or_create_workspace
@@ -82,9 +82,7 @@ class WorkspaceFolderCreateRequest(BaseModel):
     icon: str | None = Field(default=None, max_length=MAX_NAME_LENGTH)
     # None = create at the workspace root. Reject "" so it cannot bypass the
     # truthiness-based ownership check (422 instead of a foreign-key error).
-    parent_id: AddressText | None = Field(
-        default=None, min_length=1, max_length=MAX_ID_LENGTH
-    )
+    parent_id: str | None = Field(default=None, min_length=1, max_length=MAX_ID_LENGTH)
 
     _no_nul = field_validator("name", "icon", "parent_id")(_reject_nul)
 
@@ -95,20 +93,16 @@ class WorkspaceFolderUpdateRequest(BaseModel):
     # Present-but-null means "move to the root", absent means "leave where it
     # is", which a plain default cannot express — the handler reads
     # ``model_fields_set`` to tell them apart.
-    parent_id: AddressText | None = Field(
-        default=None, min_length=1, max_length=MAX_ID_LENGTH
-    )
+    parent_id: str | None = Field(default=None, min_length=1, max_length=MAX_ID_LENGTH)
 
     _no_nul = field_validator("name", "icon", "parent_id")(_reject_nul)
 
 
 class BulkMoveFilesRequest(BaseModel):
-    file_ids: list[Annotated[IDText, NO_NUL]]
+    file_ids: list[IDText]
     # None = move to root. Reject "" so it can't bypass the truthiness-based
     # ownership check and hit a foreign-key error (returns 422 instead).
-    folder_id: AddressText | None = Field(
-        default=None, min_length=1, max_length=MAX_ID_LENGTH
-    )
+    folder_id: str | None = Field(default=None, min_length=1, max_length=MAX_ID_LENGTH)
 
     _no_nul = field_validator("file_ids", "folder_id")(_reject_nul)
 

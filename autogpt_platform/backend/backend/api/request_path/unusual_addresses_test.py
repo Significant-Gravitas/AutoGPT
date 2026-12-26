@@ -128,7 +128,7 @@ async def test_an_address_with_a_nul_is_refused_and_changes_nothing(
         )
         for method, path, body in requests
     }
-    answers["upload"] = await site.post(
+    upload = await site.post(
         f"{WORKSPACE}/files/upload?session_id=x%00",
         headers=desk.headers,
         files={"file": ("other.txt", b"hello", "text/plain")},
@@ -140,6 +140,11 @@ async def test_an_address_with_a_nul_is_refused_and_changes_nothing(
         if answer.status_code != 422 or "an invisible character" not in answer.text
     }
     assert wrong == {}
+    # The apps show an upload's refusal only when it is plain text, as a 400's is.
+    assert (upload.status_code, upload.json()["detail"]) == (
+        400,
+        "Chat ID contains an invisible character that can't be saved",
+    )
     assert await _shown(site, desk) == shown
 
 
