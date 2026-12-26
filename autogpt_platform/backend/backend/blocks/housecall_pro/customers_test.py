@@ -205,6 +205,15 @@ async def test_only_the_north_american_code_can_be_left_out(given, on_file, same
     assert (saved["customer_id"] == "cus_1") is same
 
 
+async def test_a_match_by_email_among_too_many_customers_carries_the_doubt():
+    known = {**CUSTOMER, "mobile_number": None}
+    with fake_housecall_pro() as fake:
+        fake.on(CUSTOMERS, _by_page([known], count=51))
+        saved = await run(CREATE, **{**SAM, "email": CUSTOMER["email"]})
+    assert (saved["customer_id"], saved["created"]) == ("cus_1", False)
+    assert saved["may_be_duplicate"] is True
+
+
 @pytest.mark.parametrize("pages, doubt", [(50, False), (51, True)])
 async def test_a_new_customer_among_too_many_may_be_a_duplicate(pages, doubt):
     with fake_housecall_pro() as fake:

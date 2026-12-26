@@ -47,7 +47,7 @@ Each change is sent once: if Housecall Pro's reply is lost, the error says to ch
 | created | False when a customer with this email or phone was already there, and was returned instead of adding a duplicate | bool |
 | address_id | ID of the service address given, for Create Housecall Pro Job. Left out when no address is given or Housecall Pro returns none | str |
 | customer | The customer as Housecall Pro has them | HousecallProCustomer |
-| may_be_duplicate | True when there are too many customers to compare them all, so one with this as their home or work number may exist | bool |
+| may_be_duplicate | True when there are too many customers to compare them all, so another one with this as their home or work number may exist | bool |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

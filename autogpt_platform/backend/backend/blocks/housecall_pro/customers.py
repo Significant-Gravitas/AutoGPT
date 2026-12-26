@@ -270,7 +270,7 @@ class HousecallProCreateCustomerBlock(Block):
         may_be_duplicate: bool = SchemaField(
             description=(
                 "True when there are too many customers to compare them all, so "
-                "one with this as their home or work number may exist"
+                "another one with this as their home or work number may exist"
             )
         )
 
@@ -355,7 +355,7 @@ class HousecallProCreateCustomerBlock(Block):
         if saved.address_id:
             yield "address_id", saved.address_id
         yield "customer", saved.customer
-        yield "may_be_duplicate", saved.created and not saved.checked_all
+        yield "may_be_duplicate", not saved.checked_all
 
 
 async def _find_existing(
