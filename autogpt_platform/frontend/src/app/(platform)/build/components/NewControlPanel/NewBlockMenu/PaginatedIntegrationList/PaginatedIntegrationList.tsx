@@ -3,6 +3,7 @@ import { Integration } from "../Integration";
 import { InfiniteScroll } from "@/components/contextual/InfiniteScroll/InfiniteScroll";
 import { usePaginatedIntegrationList } from "./usePaginatedIntegrationList";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
+import { integrationIconSrc } from "@/components/molecules/IntegrationLogo/helpers";
 import { blockMenuContainerStyle } from "../style";
 import { useBlockMenuStore } from "../../../../stores/blockMenuStore";
 
@@ -57,7 +58,7 @@ export const PaginatedIntegrationList = () => {
         <Integration
           key={integration.name + index}
           title={integration.name}
-          icon_url={`/integrations/${integration.name}.png`}
+          icon_url={integrationIconSrc(integration.name) ?? undefined}
           description={integration.description}
           number_of_blocks={integration.integration_count}
           onClick={() => setIntegration(integration.name)}
