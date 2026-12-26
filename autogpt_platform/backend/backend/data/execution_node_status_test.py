@@ -76,17 +76,23 @@ async def test_resume_skips_terminated_drains_but_keeps_pending_steps(mocker):
     prisma = mocker.patch(
         "backend.data.execution.AgentNodeExecution.prisma"
     ).return_value
-    pending, drained = [
+    pending, interrupted, delivered = [
         MagicMock(
             executionStatus=ExecutionStatus.TERMINATED,
-            stats={"input_buffer": {"sequence": 1, "consumed": consumed}},
+            stats={
+                "input_buffer": {
+                    "sequence": 1,
+                    "consumed": consumed,
+                    "outputs_complete": complete,
+                }
+            },
         )
-        for consumed in (False, True)
+        for consumed, complete in [(False, False), (True, False), (True, True)]
     ]
-    prisma.find_many = AsyncMock(return_value=[pending, drained])
+    prisma.find_many = AsyncMock(return_value=[pending, interrupted, delivered])
     mocker.patch(
         "backend.data.execution.NodeExecutionResult.from_db",
         side_effect=lambda row: row,
     )
-    assert await get_node_executions("run", for_resume=True) == [pending]
-    assert await get_node_executions("run") == [pending, drained]
+    assert await get_node_executions("run", for_resume=True) == [pending, interrupted]
+    assert await get_node_executions("run") == [pending, interrupted, delivered]

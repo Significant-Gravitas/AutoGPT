@@ -152,7 +152,7 @@ def dispatch(client, history, reads, mocker: pytest_mock.MockFixture):
             stored_stats = update.get("stats")
             assert stored_stats is not None
             db.execute(
-                "INSERT INTO AgentNodeExecution VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO AgentNodeExecution VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
                     exec_id,
                     "run",
@@ -179,11 +179,11 @@ def dispatch(client, history, reads, mocker: pytest_mock.MockFixture):
             new=AsyncMock(return_value=(0, None)),
         )
 
-        async def execute(run, item, **inputs):
+        async def execute(run, item, *, progress=None, **inputs):
             client.upsert_execution_output.reset_mock()
             stats = await run.on_node_execution(
                 _entry(node, item, **inputs),
-                NodeExecutionProgress(),
+                progress or NodeExecutionProgress(),
                 None,
                 (GraphExecutionStats(), threading.Lock()),
             )
@@ -230,6 +230,44 @@ async def test_graph_stats_failure_after_checkpoint_does_not_block_sampling(
     assert await dispatch(run, 1) is None
     mocker.stop(patch)
     assert (await dispatch(run, 2))["sampled_data"] == [{"id": 1}, {"id": 2}]
+
+
+@pytest.mark.parametrize("interrupt_at", ["sampled_data", "sample_indices"])
+async def test_cancellation_during_output_write_replays_one_sample(
+    dispatch, client, interrupt_at
+):
+    run = _processor()
+    assert await dispatch(run, 1) == {}
+    saved = {}
+    attempts = []
+
+    async def write(*, output_id, output_name, output_data, **kwargs):
+        nonlocal interrupt_at
+        attempts.append((output_id, output_name, output_data))
+        if output_name == interrupt_at:
+            interrupt_at = None
+            raise asyncio.CancelledError
+        saved.setdefault(output_id, (output_name, output_data))
+
+    client.upsert_execution_output.side_effect = write
+    inputs = {"data": [{"id": i} for i in range(2, 12)], "sampling_method": "random"}
+    progress = NodeExecutionProgress()
+    with pytest.raises(asyncio.CancelledError):
+        await dispatch(run, 2, progress=progress, **inputs)
+    assert not progress.output
+    before = attempts.copy()
+    client.upsert_execution_output.side_effect = None
+    with pytest.raises(RuntimeError, match="checkpoint"):
+        await dispatch(run, 5)
+    client.upsert_execution_output.side_effect = write
+    resumed = _processor()
+    outputs = await dispatch(resumed, 2, progress=progress, **inputs)
+    assert attempts[len(before) : 2 * len(before)] == before
+    assert len(saved) == 2
+    assert dict(saved.values()) == outputs
+    assert [entry.data for entry in progress.output["2"]] == list(outputs.items())
+    assert outputs["sampled_data"] == [{"id": i + 1} for i in outputs["sample_indices"]]
+    assert await dispatch(_processor(), 3) == {}
 
 
 @pytest.mark.parametrize("consumed", [True, False])
@@ -335,6 +373,8 @@ def test_resume_reorders_only_the_buffered_nodes_entries():
         second,
     ]
     second.redispatched_from = ExecutionStatus.RUNNING
+    assert manager._resume_order([second, first]) == [second, first]
+    second.redispatched_from = ExecutionStatus.TERMINATED
     assert manager._resume_order([second, first]) == [second, first]
 
 

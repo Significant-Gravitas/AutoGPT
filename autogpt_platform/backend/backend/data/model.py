@@ -1125,6 +1125,7 @@ ProviderCostType = Literal[
 class InputBufferCheckpoint(BaseModel):
     sequence: int
     consumed: bool
+    outputs_complete: bool = False
 
 
 class NodeExecutionStats(BaseModel):

@@ -8,7 +8,12 @@ import uuid
 from collections import defaultdict
 from collections.abc import Coroutine
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
+from contextlib import (
+    AbstractContextManager,
+    aclosing,
+    asynccontextmanager,
+    nullcontext,
+)
 from datetime import datetime, timedelta, timezone
 from time import sleep
 from typing import (
@@ -1463,7 +1468,8 @@ def _resume_order(entries: list[NodeExecutionEntry]) -> list[NodeExecutionEntry]
         # An interrupted step had already reached the head of this node's lock.
         ordered = sorted(
             (entries[i] for i in reversed(indices)),
-            key=lambda step: step.redispatched_from != ExecutionStatus.RUNNING,
+            key=lambda step: step.redispatched_from
+            not in (ExecutionStatus.RUNNING, ExecutionStatus.TERMINATED),
         )
         for index, entry in zip(indices, ordered):
             entries[index] = entry
@@ -1775,9 +1781,9 @@ class ExecutionProcessor:
         )
         if checkpoint := execution_stats.input_buffer:
             key = node_exec.graph_exec_id, node_exec.node_id
-            # An interrupted pending input will be dispatched again on resume.
+            # An interrupted input whose outputs are incomplete is replayed.
             self.input_buffers[key].blocked = (
-                status == ExecutionStatus.TERMINATED and not checkpoint.consumed
+                status == ExecutionStatus.TERMINATED and not checkpoint.outputs_complete
             )
         await async_update_graph_execution_state(
             db_client=db_client,
@@ -1816,10 +1822,22 @@ class ExecutionProcessor:
     ) -> ExecutionStatus:
         status = ExecutionStatus.RUNNING
         outputs = 0
+        batch_outputs: list[ExecutionOutputEntry] | None = (
+            [] if _buffer_factory(node_exec) else None
+        )
 
         async def persist_output(output_name: str, output_data: Any) -> None:
             nonlocal outputs
             outputs += 1
+            # An interrupted batch resends its outputs in the same order.
+            output_id = (
+                uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"{node_exec.node_exec_id}:{outputs}:{output_name}",
+                )
+                if batch_outputs is not None
+                else uuid.uuid4()
+            )
             # Checked in its call: refused once the run's user has no access
             # where it runs. Keyed by an id minted once per output, so a
             # resend after a lost answer stores it once.
@@ -1828,35 +1846,45 @@ class ExecutionProcessor:
                     node_exec_id=node_exec.node_exec_id,
                     output_name=output_name,
                     output_data=output_data,
-                    output_id=str(uuid.uuid4()),
+                    output_id=str(output_id),
                 )
             if exec_update := await db_client.get_node_execution(
                 node_exec.node_exec_id
             ):
                 await send_async_execution_update(exec_update)
 
-            node_exec_progress.add_output(
-                ExecutionOutputEntry(
-                    node=node,
-                    node_exec_id=node_exec.node_exec_id,
-                    data=(output_name, output_data),
-                    trace_headers=output_trace_headers(outputs),
-                )
+            output = ExecutionOutputEntry(
+                node=node,
+                node_exec_id=node_exec.node_exec_id,
+                data=(output_name, output_data),
+                trace_headers=output_trace_headers(outputs),
             )
+            if batch_outputs is not None and output_name != "error":
+                batch_outputs.append(output)
+            else:
+                node_exec_progress.add_output(output)
 
         async def _drive_execution() -> None:
             # The local copies the block makes of its input files go when
             # it's done; the run's folder goes when the run is.
             with remove_staged_copies_on_exit():
-                async for output_name, output_data in execute_node(
+                stream = execute_node(
                     node=node,
                     data=node_exec,
                     execution_processor=self,
                     execution_stats=stats,
                     nodes_input_masks=nodes_input_masks,
                     nodes_to_skip=nodes_to_skip,
-                ):
-                    await persist_output(output_name, output_data)
+                )
+                async with aclosing(stream):
+                    async for output_name, output_data in stream:
+                        await persist_output(output_name, output_data)
+                # Downstream steps must not see a partial batch that can replay.
+                if batch_outputs:
+                    for output in batch_outputs:
+                        node_exec_progress.add_output(output)
+                    if stats.input_buffer:
+                        stats.input_buffer.outputs_complete = True
 
         try:
             log_metadata.info(f"Start node execution {node_exec.node_exec_id}")
@@ -2227,7 +2255,7 @@ class ExecutionProcessor:
                 # dispatched, so it must not be charged again (#15272).
                 # An interrupted step that needs to run again settled its
                 # first charge, so the redispatch is a new charge.
-                if node_exec.status in BILLED_REDISPATCH_STATUSES:
+                if node_exec.status != ExecutionStatus.QUEUED:
                     node_entry.redispatched_from = node_exec.status
                 # The in-memory input-error marker is lost on a restart, so a
                 # node queued to fail would be charged (QUEUED) or refunded a
@@ -2304,7 +2332,7 @@ class ExecutionProcessor:
                 # raise the errors handled below: the rest of the block only
                 # schedules the node, and the low-balance check catches its own.
                 try:
-                    if queued_node_exec.redispatched_from is not None:
+                    if queued_node_exec.redispatched_from in BILLED_REDISPATCH_STATUSES:
                         with _acting_for_the_run(
                             queued_node_exec.user_id,
                             queued_node_exec.execution_context,

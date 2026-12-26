@@ -122,6 +122,7 @@ class DataSamplingBlock(Block):
         input_data: Input,
         *,
         input_buffer: InputBuffer | None = None,
+        node_exec_id: str | None = None,
         **kwargs,
     ) -> BlockOutput:
         if input_data.sample_size < 0:
@@ -144,7 +145,11 @@ class DataSamplingBlock(Block):
             data_to_sample, buffer.records = buffer.records, []
 
         # Its own generator: runs on other threads cannot reseed it mid-sample.
-        rng = random.Random(input_data.random_seed)
+        seed: int | str | None = input_data.random_seed
+        if seed is None and input_buffer is not None:
+            # A replay must pair any already stored sample with the same indices.
+            seed = node_exec_id
+        rng = random.Random(seed)
 
         data_size = len(data_to_sample)
 

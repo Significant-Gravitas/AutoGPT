@@ -2200,7 +2200,7 @@ async def get_node_executions(
         # Redispatch would overwrite the boundary used by get_pending_node_inputs.
         if for_resume and row.executionStatus == ExecutionStatus.TERMINATED:
             match row.stats:
-                case {"input_buffer": {"consumed": True, "sequence": int()}}:
+                case {"input_buffer": {"consumed": True, "outputs_complete": True}}:
                     continue
         results.append(NodeExecutionResult.from_db(row))
     return results
@@ -2226,7 +2226,8 @@ async def get_pending_node_inputs(
               AND n."agentNodeId" = $3
               AND (n."executionStatus" IN ('COMPLETED', 'FAILED')
                    OR (n."executionStatus" = 'TERMINATED'
-                       AND CAST(n.stats->'input_buffer'->>'consumed' AS BOOLEAN)))
+                       AND CAST(n.stats->'input_buffer'->>'consumed' AS BOOLEAN)
+                       AND CAST(n.stats->'input_buffer'->>'outputs_complete' AS BOOLEAN)))
               AND n.stats->'input_buffer'->>'sequence' IS NOT NULL
               AND n.stats->>'cleared_inputs' IS NULL
         )
@@ -2327,10 +2328,8 @@ class NodeExecutionEntry(BaseModel):
     # row after a restart or a review, has none, so its refund leaves the
     # counters alone. Also exclude=True.
     pre_flight_spend: Optional[SpendReceipt] = Field(default=None, exclude=True)
-    # The status a REVIEW/RUNNING row had when a resumed or redelivered run
-    # dispatched it again. Its first dispatch was already charged, so this
-    # one must not be (#15272), and the status says what is still billed:
-    # see `billing.redispatch_reconcile_baseline`. Also exclude=True.
+    # The status before redispatch determines resume order. Only REVIEW and
+    # RUNNING retain a charge (see billing.redispatch_reconcile_baseline).
     redispatched_from: Optional[ExecutionStatus] = Field(default=None, exclude=True)
     # When the node was queued and by what: ``graph_start`` for a node queued
     # before this executor picked the run up (an entry node, or one left
