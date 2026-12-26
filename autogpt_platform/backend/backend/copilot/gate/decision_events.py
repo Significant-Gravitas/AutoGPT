@@ -5,6 +5,7 @@ as there: none of a call's arguments, the files it runs, the messages or a judge
 """
 
 import logging
+import time
 from typing import Any, Literal
 
 from prisma.enums import ReviewStatus
@@ -44,9 +45,10 @@ def record_decision(
     subject: Subject | None,
     ruled: ModeVerdict,
     judgement: Judgement | None,
-    gate_ms: int,
+    started: float,
 ) -> None:
-    """One call that the gate ruled on: by the person's rule, the mode, or a judge."""
+    """One call that the gate ruled on: by the person's rule, the mode, or a judge.
+    ``started``: when it reached the gate, by the monotonic clock."""
     try:
         posthog_client.capture(
             user_id,
@@ -67,7 +69,7 @@ def record_decision(
                 "verdict": decided,
                 "decided_by": ruled.decided_by,
                 "reason_code": ruled.reason_code,
-                "gate_ms": gate_ms,
+                "gate_ms": round((time.monotonic() - started) * 1000),
             },
             source=SOURCE,
         )

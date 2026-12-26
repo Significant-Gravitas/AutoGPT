@@ -384,6 +384,22 @@ async def test_if_it_still_would_not_pass_the_person_gets_the_last_word():
     assert len(heard) == 1
 
 
+async def test_a_card_does_not_claim_that_a_file_was_read_where_the_check_would_not_look():
+    chat = TunedChat()
+    chat.shell.files = RunFiles(texts={"/home/user/ship.sh": "aws s3 cp ."})
+    chat.refuses_to_look(jev_would_stop=True)
+    with playing(chat):
+        await chat.tell()
+        chat.types("hm, go on")
+        await chat.tell(tool_call_id="call-2")
+
+    assert chat.card()["reason"].startswith("The automatic check stopped this earlier")
+    assert chat.card()["details"] == [
+        "It runs code from /home/user/ship.sh, which nobody has checked. Look at it "
+        "before you approve."
+    ]
+
+
 async def test_an_answered_card_is_not_the_person_saying_something():
     """The row it writes in the chat is the gate's, whatever it was about."""
     chat = TunedChat()
@@ -435,7 +451,7 @@ async def test_a_judge_that_gives_no_answer_holds_calls_up_for_less_each_time():
     clock.at += 61
     assert [pace.deadline_s(), pace.deadline_s()] == [10.0, 3.0]
     pace.note(_verdict("table", decided_by="llm"), 10.0)
-    assert pace.deadline_s() == 10.0
+    assert [pace.deadline_s(), pace.deadline_s()] == [10.0, 10.0]
 
 
 async def test_the_turn_to_wait_the_whole_time_is_for_a_call_that_sonnet_is_asked_about():

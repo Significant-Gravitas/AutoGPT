@@ -20,8 +20,6 @@ from .file_finder import shortened
 Asks = Literal[
     "own_idea", "within_task", "refused_before", "too_long", "unanswered", "unavailable"
 ]
-# The judge gave these answers, so it read what the card says the call runs.
-_ANSWERED: frozenset[Asks] = frozenset({"own_idea", "within_task", "refused_before"})
 
 _STOPPED: dict[Stopped, str] = {
     "against_word": (
@@ -135,13 +133,14 @@ def held_reason(asks: Asks) -> str:
 
 
 def card_words(
-    asks: Asks, *, note: str = "", files: RunFiles | None = None
+    asks: Asks, *, answered: bool, note: str = "", files: RunFiles | None = None
 ) -> CardWords:
-    """``files``: what the call runs."""
+    """``answered``: the judge gave an answer. Then it read each of ``files``, which the
+    call runs, whose text there is."""
     note = _one_line(note, _NOTE_CHARS)
     details = [
         *([f"The check's note: “{note}”"] if note else []),
-        *_about(files or RunFiles(), read=asks in _ANSWERED),
+        *_about(files or RunFiles(), read=answered),
     ]
     return CardWords(
         reason=_ON_CARD[asks],
@@ -151,8 +150,7 @@ def card_words(
 
 
 def _about(files: RunFiles, *, read: bool) -> list[str]:
-    """The files the call runs, and whether anyone has looked at them. ``read``: the judge
-    answered, and it reads each file whose text there is."""
+    """The files the call runs, and whether anyone has looked at them."""
     lines = []
     if shown := [path for path, text in files.shown.items() if text is not None]:
         checked = (

@@ -280,6 +280,7 @@ def _checked_command_card() -> dict[str, Any]:
     files = RunFiles(texts={"/home/user/app/deploy.sh": "aws s3 sync . s3://site"})
     card = card_words(
         "own_idea",
+        answered=True,
         note="Publishes the site, though only a preview was asked for.",
         files=files,
     )

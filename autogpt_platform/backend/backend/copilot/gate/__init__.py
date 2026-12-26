@@ -382,7 +382,7 @@ async def check_action(
         subject=subject,
         ruled=_ruled(ruling),
         judgement=ruling.judgement,
-        gate_ms=round((time.monotonic() - started) * 1000),
+        started=started,
     )
     if ruling.run:
         record("run")

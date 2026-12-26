@@ -143,7 +143,8 @@ async def _answer(
     asks: Asks = "refused_before" if stopped is not None else _why_asked(verdict)
     # Where the platform declares more than Sonnet saw, its words speak of a milder call.
     note = "" if verdict.tier_raised else answer.note
-    card = card_words(asks, note=note, files=files)
+    answered = verdict.reason_code == "table"
+    card = card_words(asks, answered=answered, note=note, files=files)
     return _judgement(known.model_copy(update={"card": card}), held_reason(asks))
 
 

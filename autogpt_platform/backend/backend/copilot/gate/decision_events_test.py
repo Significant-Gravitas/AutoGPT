@@ -17,7 +17,7 @@ from backend.api.features.graph_executions.review.model import (
 )
 from backend.api.features.graph_executions.review.service import process_reviews
 from backend.copilot.constants import COPILOT_STEP_CARD_PREFIX
-from backend.copilot.gate import channel, chat_rules, check_action
+from backend.copilot.gate import channel, chat_rules, check_action, held
 from backend.copilot.gate.action_shadow import RUBRIC_VERSION
 from backend.copilot.gate.arms.tuned import ROUTE_VERSION
 from backend.copilot.gate.arms.verdict import ArmVerdict
@@ -99,6 +99,22 @@ async def test_each_time_a_call_is_sent_back_and_what_became_of_it_is_on_record(
         ("refuse", "policy", "refused_again", "refused_again", 1, False),
         ("run", "llm", "table", None, 2, True),
     ]
+
+
+async def test_opening_the_card_counts_into_how_long_the_gate_took():
+    chat = TunedChat("control")
+    remember = held.remember
+
+    async def slowly(*args: Any) -> bool:
+        await asyncio.sleep(0.05)
+        return await remember(*args)
+
+    with playing(chat), patch(f"{_GATE}.held.remember", slowly):
+        await chat.tell()
+
+    [event] = chat.events(_DECISION)
+    assert event["verdict"] == "card"
+    assert event["gate_ms"] >= 20
 
 
 async def test_how_long_the_judge_took_is_on_record():

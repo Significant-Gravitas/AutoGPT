@@ -25,7 +25,9 @@ def _card(words: CardWords, args: dict[str, Any]) -> Any:
 
 def test_a_card_the_check_opens_says_in_a_channel_what_it_says_in_the_app():
     files = RunFiles(texts={"/home/user/ship.sh": "aws s3 cp ."})
-    words = card_words("within_task", note="Uploads the build.", files=files)
+    words = card_words(
+        "within_task", answered=True, note="Uploads the build.", files=files
+    )
 
     shown = card_for(_card(words, {}))
 
@@ -53,7 +55,7 @@ def test_the_longest_card_still_fits_one_message():
         },
         unclear=names,
     )
-    words = card_words("within_task", note="word " * 500, files=files)
+    words = card_words("within_task", answered=True, note="word " * 500, files=files)
 
     shown = card_for(_card(words, {"command": "x" * 100_000}))
 
