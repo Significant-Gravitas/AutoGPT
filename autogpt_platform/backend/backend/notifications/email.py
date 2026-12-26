@@ -33,6 +33,7 @@ from backend.data.notifications import (
     get_delivery_stream,
     supports_list_unsubscribe,
 )
+from backend.notifications.preview_accounts import is_preview_address
 from backend.notifications.renderer import EmailUrls, RenderedEmail, build_urls, render
 from backend.util.exceptions import MissingConfigError
 from backend.util.settings import (
@@ -328,7 +329,7 @@ def _postmark_api_url() -> str:
 
 def _suppress_preview_email(user_email: str) -> bool:
     """Preview accounts have fake addresses that would damage sender reputation."""
-    if not user_email.strip().lower().endswith("@previews.agpt.co"):
+    if not is_preview_address(user_email):
         return False
     logger.info("Skipping transactional email to the preview recipient domain")
     return True
