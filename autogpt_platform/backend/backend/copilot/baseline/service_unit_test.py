@@ -4375,6 +4375,32 @@ async def test_github_guidance_only_for_a_turn_with_a_shell(interview):
 
 
 @pytest.mark.asyncio
+async def test_github_guidance_for_a_turn_with_a_cloud_sandbox():
+    """With a cloud sandbox the model is told how to use gh and connect GitHub
+    for the shell, never that the shell has no network."""
+    turn = await _run_baseline_turn(
+        _baseline_session("Clone a repository"),
+        first_block=None,
+        refresh=_refresh_nothing,
+        extra=[
+            (f"{_BASELINE}.is_onboarding_interview", dict(return_value=False)),
+            (
+                "backend.copilot.config.ChatConfig.active_e2b_api_key",
+                dict(new_callable=PropertyMock, return_value="e2b-key"),
+            ),
+            (
+                f"{_BASELINE}.get_or_create_sandbox",
+                dict(new=AsyncMock(return_value=MagicMock(name="sandbox"))),
+            ),
+        ],
+    )
+    assert "gh auth status" in turn.model_input()
+    assert '"for_shell": true' in turn.model_input()
+    assert "This shell has no network access" not in turn.model_input()
+    assert "enable a cloud sandbox" not in turn.model_input()
+
+
+@pytest.mark.asyncio
 async def test_a_command_runs_with_the_turns_sandbox_bound():
     """A user skill's package is copied into the working directory the
     model's shell uses, so the command expands with the turn's sandbox bound
