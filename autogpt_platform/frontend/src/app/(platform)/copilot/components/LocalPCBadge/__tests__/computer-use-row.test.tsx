@@ -20,6 +20,8 @@ const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 const CONSENT_URL =
   "http://localhost:3000/api/proxy/api/copilot/sessions/:sessionId/executor/consent";
 
+const NOTHING_ASKS = "This chat is Unsupervised, so nothing in it asks.";
+
 const CONNECTED: ExecutorStatus = {
   kind: "shim",
   platform: "windows",
@@ -203,12 +205,12 @@ test("says that it is still allowed when it could not be stopped", async () => {
   expect(screen.getByRole("button", { name: "Stop allowing" })).toBeDefined();
 });
 
-test("reads again what stands when it could not be stopped", async () => {
+test("says why there is nothing to stop, and reads again what stands", async () => {
   serve({ how: "allowed", scope: "chat", can_stop: true });
   server.use(
     http.delete(CONSENT_URL, () => {
       serve({ how: "unsupervised" });
-      return new HttpResponse(null, { status: 409 });
+      return HttpResponse.json({ detail: NOTHING_ASKS }, { status: 409 });
     }),
   );
   const user = await openDetails();
@@ -220,6 +222,8 @@ test("reads again what stands when it could not be stopped", async () => {
   expect(
     await screen.findByText("This chat is Unsupervised, so Otto doesn't ask."),
   ).toBeDefined();
+  expect(await screen.findByText(NOTHING_ASKS)).toBeDefined();
+  expect(screen.queryByText(/try again/i)).toBeNull();
   expect(screen.queryByRole("button", { name: "Stop allowing" })).toBeNull();
 });
 

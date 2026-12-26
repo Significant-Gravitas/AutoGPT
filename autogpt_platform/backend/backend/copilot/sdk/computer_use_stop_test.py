@@ -582,25 +582,29 @@ async def test_a_call_that_is_being_taken_up_does_not_start_after_a_stop(
 @pytest.mark.parametrize(
     "out_of_reach",
     [
-        "backend.copilot.gate.chat_rules",
-        "backend.copilot.sdk.computer_use_asking",
-        "backend.api.features.local_executor.consent",
+        "backend.copilot.gate.chat_rules.get_redis_async",
+        "backend.copilot.gate.chat_rules.string_compare_and_set",
+        "backend.copilot.sdk.computer_use_asking.get_redis_async",
+        "backend.api.features.local_executor.consent.get_redis_async",
     ],
 )
 async def test_a_stop_that_did_not_happen_says_so(
     scene: Scene, monkeypatch: pytest.MonkeyPatch, approvals: bool, out_of_reach: str
 ):
+    """That it is still allowed, which is then so: the answer that counts goes last."""
     chat = await allowed(scene)
+    await scene.answer_the_popup(chat, allow=True)
     scene.approvals = approvals
-    monkeypatch.setattr(
-        f"{out_of_reach}.get_redis_async",
-        AsyncMock(side_effect=ConnectionError("out of reach")),
-    )
 
-    with pytest.raises(fastapi.HTTPException) as told:
-        await scene.stop_allowing(chat)
+    with monkeypatch.context() as broken:
+        broken.setattr(
+            out_of_reach, AsyncMock(side_effect=ConnectionError("out of reach"))
+        )
+        with pytest.raises(fastapi.HTTPException) as told:
+            await scene.stop_allowing(chat)
 
     assert told.value.status_code == 503
+    assert await scene.stands(chat) == ("allowed", "chat", True)
 
 
 async def test_the_person_is_the_one_who_said_yes(scene: Scene):

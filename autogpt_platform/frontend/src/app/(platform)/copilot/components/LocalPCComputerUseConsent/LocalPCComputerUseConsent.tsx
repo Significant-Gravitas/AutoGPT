@@ -27,13 +27,13 @@ function consentScope(executor: LocalPCExecutorStatus | undefined) {
 interface Props {
   sessionID: string | null;
   // Opened again by the person, after a no.
-  isReopened?: boolean;
-  onReopenedDone?: () => void;
+  isReopened: boolean;
+  onReopenedDone: () => void;
 }
 
 export function LocalPCComputerUseConsent({
   sessionID,
-  isReopened = false,
+  isReopened,
   onReopenedDone,
 }: Props) {
   const { data: executor, refetch } = useLocalPCExecutor(sessionID);
@@ -67,7 +67,7 @@ export function LocalPCComputerUseConsent({
     },
     onSuccess: async (_, { submittedForSessionID }) => {
       if (submittedForSessionID === sessionID) await refetch();
-      onReopenedDone?.();
+      onReopenedDone();
     },
     onError: async (_, { submittedForSessionID }) => {
       if (submittedForSessionID === sessionID) await refetch();
@@ -110,7 +110,7 @@ export function LocalPCComputerUseConsent({
 
   function refuse() {
     // Opened again and closed, the no on record stands.
-    if (executor?.computer_use_consent === "denied") onReopenedDone?.();
+    if (executor?.computer_use_consent === "denied") onReopenedDone();
     else decide(false);
   }
 

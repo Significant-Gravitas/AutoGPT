@@ -3,6 +3,7 @@ import {
   useDeleteExperimentalStopAllowingComputerUse,
 } from "@/app/api/__generated__/endpoints/copilot/copilot";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef } from "react";
 
@@ -27,12 +28,18 @@ export function useComputerUseRow(sessionID: string) {
           description: "An action that is already running finishes first.",
         });
       },
-      onError: () => {
+      onError: (error: unknown) => {
         void readAgain();
+        // With nothing to stop, as where the chat has become Unsupervised, the
+        // server says why, and another try would end the same way.
+        const reason =
+          error instanceof ApiError && error.status === 409
+            ? error.message
+            : null;
         toast({
           variant: "destructive",
           title: "Could not stop computer use",
-          description: "It is still allowed. Try again.",
+          description: reason ?? "It is still allowed. Try again.",
         });
       },
     },

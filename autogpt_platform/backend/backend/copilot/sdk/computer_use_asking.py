@@ -158,8 +158,10 @@ async def stop_allowing(user_id: str, session: ChatSession) -> bool:
     would ask again the moment it was stopped.
 
     False, with nothing taken back, in a chat that would not ask then either. Raises
-    where it can't be done. Only on True is the user told that it was."""
-    if _asks_nothing(session) and await asks_on_a_card(user_id, session):
+    where it can't be done. The answer that counts now goes last, so that computer use
+    is still allowed then, as the user is told."""
+    on_a_card = await asks_on_a_card(user_id, session)
+    if on_a_card and _asks_nothing(session):
         return False
     place = _place_of_the_chat(session)
     asked_about = await _asked_about(user_id, place)
@@ -174,9 +176,12 @@ async def stop_allowing(user_id: str, session: ChatSession) -> bool:
             for one in asked_about
             if reach == "team" or one.expert_id == session.expert_id
         }
+    if on_a_card:
+        await set_computer_use_consent(session.session_id, user_id, approved=False)
     await _note_the_stop(user_id, session, place, reach)
     await chat_rules.take_back(chats, subjects, user_id, up_to=reach)
-    await set_computer_use_consent(session.session_id, user_id, approved=False)
+    if not on_a_card:
+        await set_computer_use_consent(session.session_id, user_id, approved=False)
     return True
 
 

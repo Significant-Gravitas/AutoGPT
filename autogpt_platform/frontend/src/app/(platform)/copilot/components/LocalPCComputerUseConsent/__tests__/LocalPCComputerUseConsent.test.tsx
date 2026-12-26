@@ -19,6 +19,16 @@ const DRIVER = "cua-driver 0.38.0";
 const READ_TOOLS = ["get_window_state", "list_windows"];
 const INPUT_TOOLS = ["click", "type_text"];
 
+function Consent() {
+  return (
+    <LocalPCComputerUseConsent
+      sessionID="test-session-id"
+      isReopened={false}
+      onReopenedDone={vi.fn()}
+    />
+  );
+}
+
 function executorStatus(overrides: Record<string, unknown> = {}) {
   return {
     kind: "shim",
@@ -89,7 +99,7 @@ describe("LocalPCComputerUseConsent", () => {
         }),
       );
 
-      render(<LocalPCComputerUseConsent sessionID="test-session-id" />);
+      render(<Consent />);
       fireEvent.click(await screen.findByRole("button", { name: buttonName }));
 
       await waitFor(() =>
@@ -137,7 +147,7 @@ describe("LocalPCComputerUseConsent", () => {
         }),
       );
 
-      render(<LocalPCComputerUseConsent sessionID="test-session-id" />);
+      render(<Consent />);
       await screen.findByRole("dialog");
       await close();
 
@@ -161,7 +171,7 @@ describe("LocalPCComputerUseConsent", () => {
       }),
     );
 
-    render(<LocalPCComputerUseConsent sessionID="test-session-id" />);
+    render(<Consent />);
     try {
       fireEvent.click(
         await screen.findByRole("button", { name: "Allow for this session" }),
@@ -188,7 +198,7 @@ describe("LocalPCComputerUseConsent", () => {
     async (consent) => {
       const requested = useExecutorHandler(consent);
 
-      render(<LocalPCComputerUseConsent sessionID="test-session-id" />);
+      render(<Consent />);
 
       await waitFor(() => expect(requested).toHaveBeenCalledOnce());
       expect(
@@ -200,7 +210,7 @@ describe("LocalPCComputerUseConsent", () => {
   test("names the driver doing the work", async () => {
     useExecutorHandler();
 
-    render(<LocalPCComputerUseConsent sessionID="test-session-id" />);
+    render(<Consent />);
 
     expect(await screen.findByText(DRIVER)).toBeDefined();
   });
@@ -213,7 +223,7 @@ describe("LocalPCComputerUseConsent", () => {
       ),
     );
 
-    render(<LocalPCComputerUseConsent sessionID="test-session-id" />);
+    render(<Consent />);
     expect(
       await screen.findByText("Otto is requesting computer access"),
     ).toBeDefined();
@@ -247,7 +257,7 @@ describe("LocalPCComputerUseConsent", () => {
       ),
     );
 
-    render(<LocalPCComputerUseConsent sessionID="test-session-id" />);
+    render(<Consent />);
     expect(await screen.findByText(/see your open apps/i)).toBeDefined();
     expect(screen.queryByText(/click, type/i)).toBeNull();
 
@@ -270,7 +280,7 @@ describe("LocalPCComputerUseConsent", () => {
       ),
     );
 
-    render(<LocalPCComputerUseConsent sessionID="test-session-id" />);
+    render(<Consent />);
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
@@ -292,7 +302,7 @@ describe("LocalPCComputerUseConsent", () => {
       ),
     );
 
-    render(<LocalPCComputerUseConsent sessionID="test-session-id" />);
+    render(<Consent />);
 
     expect(
       await screen.findByText(
@@ -333,7 +343,7 @@ describe("LocalPCComputerUseConsent", () => {
       ),
     );
 
-    render(<LocalPCComputerUseConsent sessionID="test-session-id" />);
+    render(<Consent />);
 
     expect(
       await screen.findByText(
@@ -357,7 +367,7 @@ describe("LocalPCComputerUseConsent", () => {
       ),
     );
 
-    render(<LocalPCComputerUseConsent sessionID="test-session-id" />);
+    render(<Consent />);
 
     expect(
       await screen.findByText(
@@ -379,7 +389,7 @@ describe("LocalPCComputerUseConsent", () => {
       ),
     );
 
-    render(<LocalPCComputerUseConsent sessionID="test-session-id" />);
+    render(<Consent />);
 
     expect(
       await screen.findByText(
@@ -413,7 +423,7 @@ describe("LocalPCComputerUseConsent", () => {
       }),
     );
 
-    render(<LocalPCComputerUseConsent sessionID="test-session-id" />);
+    render(<Consent />);
     fireEvent.click(
       await screen.findByRole("button", { name: "Allow for this session" }),
     );
@@ -434,7 +444,7 @@ describe("LocalPCComputerUseConsent", () => {
       ),
     );
 
-    render(<LocalPCComputerUseConsent sessionID="test-session-id" />);
+    render(<Consent />);
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
