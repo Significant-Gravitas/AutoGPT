@@ -37,8 +37,10 @@ def select_gateways(
         hit
         for hit in candidates
         if hit.connected
-        or hit.coverage >= 1
-        and (hit.coverage > best_coverage or hit.coverage >= tie_floor)
+        or (
+            hit.coverage >= 1
+            and (hit.coverage > best_coverage or hit.coverage >= tie_floor)
+        )
     ]
     kept.sort(
         key=lambda hit: (
@@ -78,6 +80,13 @@ def gateway_note(server_url: str, capability_id: str) -> str:
     a tool it does not list."""
     how = gateway_how(server_url, capability_id)
     return f" This server is a tool gateway. {how}" if how else ""
+
+
+def gateway_covers(server_url: str) -> str:
+    """The jobs the tools behind the gateway at *server_url* do, as far as
+    the catalog knows."""
+    gateway = _gateway_at(server_url)
+    return gateway.covers if gateway else ""
 
 
 def _gateway_at(server_url: str) -> MCPGateway | None:

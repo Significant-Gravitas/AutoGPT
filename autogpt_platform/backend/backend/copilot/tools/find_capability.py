@@ -5,7 +5,7 @@ import asyncio
 import logging
 from typing import Any
 
-from backend.copilot.capabilities.gateways import gateway_how
+from backend.copilot.capabilities.gateways import gateway_covers, gateway_how
 from backend.copilot.capabilities.index import SearchHit
 from backend.copilot.capabilities.mcp_connections import connected_mcp_entries
 from backend.copilot.capabilities.models import CapabilityKindName
@@ -272,6 +272,10 @@ def _listing(
     hit: SearchHit, connections: ConnectionState, linked: ChatPlatformLinks
 ) -> dict[str, Any]:
     listing = hit.entry.listing()
+    # Its purpose names the service, not the jobs behind it, so without this
+    # Otto doubts a gateway the user asked for by name.
+    if hit.entry.gateway and (covers := gateway_covers(_server_url(hit))):
+        listing["covers"] = covers
     # The bot posts only where the user linked a platform to it, which no
     # credential records: without this the model cannot tell a tool that
     # will post from one that answers "nothing is linked".  Channels need a
@@ -290,8 +294,11 @@ def _listing(
 
 def _gateway_listing(hit: SearchHit, connections: ConnectionState) -> dict[str, Any]:
     listing = _listing(hit, connections, ChatPlatformLinks())
-    server_url = hit.entry.implementations[0].ref
-    return {**listing, "how": gateway_how(server_url, hit.entry.id)}
+    return {**listing, "how": gateway_how(_server_url(hit), hit.entry.id)}
+
+
+def _server_url(hit: SearchHit) -> str:
+    return hit.entry.implementations[0].ref
 
 
 def _message(

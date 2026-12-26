@@ -181,6 +181,16 @@ async def test_an_unconnected_gateway_is_offered_with_its_connect_call(
     assert "input={'connect': true}" in found.message
 
 
+@pytest.mark.parametrize("query", ["amazon product reviews", "aiml amazon reviews"])
+async def test_otto_is_told_what_a_gateway_covers_named_or_not(
+    account: Account, query: str
+):
+    found = await _find(account.user_id, query, connected=False)
+    assert isinstance(found, CapabilityListResponse)
+    [listed] = [g for g in found.capabilities + found.gateways if g["id"] == AIMLAPI]
+    assert "Amazon and Walmart product data and reviews" in listed["covers"]
+
+
 async def test_a_turn_without_mcp_servers_is_offered_no_gateway(account: Account):
     session = make_session(account.user_id)
     denied = CopilotPermissions(tools=[MCP_GATE], tools_exclude=True)

@@ -102,7 +102,7 @@ def test_a_job_the_platform_does_offers_no_unconnected_gateway(index, query):
 )
 def test_a_gateway_asked_for_by_name_leads_the_hits(index, query, first):
     result = index.search(query, connections=WITH_AIMLAPI)
-    assert first in result.ids
+    assert result.ids[0] == first
     assert _gateway_ids(result) == []
 
 
@@ -147,10 +147,10 @@ def test_an_unconnected_gateway_has_to_fit_the_query(coverage, best, concepts, l
 
 def test_how_to_use_a_gateway_names_its_calls_or_points_at_its_own_list():
     how = gateway_how(AIMLAPI_URL, AIMLAPI)
-    assert [
-        how.index(t) for t in ("jev_tool_search", "tools_inspect", "tools_run")
-    ] == (
-        sorted(how.index(t) for t in ("jev_tool_search", "tools_inspect", "tools_run"))
+    assert (
+        how.index('"jev_tool_search"')
+        < how.index('"tools_inspect"')
+        < how.index('"tools_run"')
     )
     assert f"describe_capability(id='{COMPOSIO}')" in gateway_how(
         COMPOSIO_URL, COMPOSIO
