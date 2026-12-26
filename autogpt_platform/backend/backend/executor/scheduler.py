@@ -2930,6 +2930,16 @@ def reconcile_paid_top_ups():
     run_async(_reconcile(), timeout=TOP_UP_RECONCILE_TIMEOUT_SECONDS)
 
 
+def resume_answered_runs():
+    """Pick up runs whose last review was answered but which weren't queued again."""
+
+    async def _resume():
+        db = get_database_manager_async_client()
+        return await db.resume_answered_runs()
+
+    run_async(_resume())
+
+
 def send_trial_last_calls():
     """Queue the one-day reminder for trials set not to renew (SECRT-3324)."""
 
@@ -3712,6 +3722,17 @@ class Scheduler(AppService):
                 trigger="interval",
                 replace_existing=True,
                 seconds=config.execution_late_notification_threshold_secs,
+                jobstore=Jobstores.EXECUTION.value,
+            )
+
+            # Runs whose last answer was saved, but which weren't queued again
+            system_jobs.add_job(
+                resume_answered_runs,
+                id="resume_answered_runs",
+                trigger="interval",
+                minutes=5,
+                replace_existing=True,
+                max_instances=1,
                 jobstore=Jobstores.EXECUTION.value,
             )
 

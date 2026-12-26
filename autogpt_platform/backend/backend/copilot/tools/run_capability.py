@@ -41,7 +41,7 @@ from backend.data.activity_event import ActivityEventDraft
 from .ayrshare_managed import connect_for_block as ayrshare_connect_for_block
 from .ayrshare_managed import is_ayrshare
 from .base import ARGS_BOUND, GATE_APPROVED, GATE_DECIDED, BaseTool
-from .capability_gates import gate_denied, gate_denied_error
+from .capability_gates import call_denied, gate_denied, gate_denied_error
 from .describe_capability import (
     MCP_RUN_PARAMETERS,
     UNKNOWN_ID_HINT,
@@ -389,7 +389,7 @@ async def _describe_tool(
         return ErrorResponse(
             message=UNKNOWN_ID_HINT, session_id=session.session_id
         ).from_outside()
-    if gate_denied(name):
+    if call_denied(tool.answers_to(None)):
         return gate_denied_error(name, session.session_id, describing=True)
     return CapabilityDetailsResponse(
         message=f"{tool.description} Call again without validate_only to run.",
