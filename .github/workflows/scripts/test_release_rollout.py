@@ -1456,7 +1456,7 @@ class TestSheet(RepoCase):
         self.assertEqual(
             services.texts,
             [
-                f"## Rollout sheet\n-# v0.1.0 to dev at {tip}, production\n"
+                f"## v0.1.0 to dev\n-# production, at {tip}\n"
                 "**Now on for everyone:** `staff-expert` (#100)\n"
                 "**Check by hand:**\n"
                 "- `pricing-test`: not in PostHog, so it runs on its code default\n"
@@ -1464,9 +1464,11 @@ class TestSheet(RepoCase):
                 "**Internal:** `beta-flag` (#102)"
             ],
         )
-        # Nobody is pinged, and no link brings a preview (flag 1 << 2).
+        # Nobody is pinged or notified (flag 1 << 12), and no link brings a
+        # preview (flag 1 << 2).
+        self.assertEqual(services.posts[0]["username"], "Rollout sheet")
         self.assertEqual(services.posts[0]["allowed_mentions"], {"parse": []})
-        self.assertEqual(services.posts[0]["flags"], 4)
+        self.assertEqual(services.posts[0]["flags"], 4 + 4096)
 
     def test_nothing_private_reaches_the_channel_or_the_log(self):
         self.collect()
@@ -1506,9 +1508,8 @@ class TestSheet(RepoCase):
 
                 self.report(services)
 
-                self.assertIn(
-                    "## Rollout sheet\n-# v0.1.0 to dev, production\n",
-                    services.texts[0],
+                self.assertTrue(
+                    services.texts[0].startswith("## v0.1.0 to dev\n-# production\n")
                 )
 
     def test_paging_never_follows_posthogs_next_link(self):
@@ -1929,7 +1930,7 @@ class TestSheet(RepoCase):
 
         self.report(services, ROLLOUT_ENVIRONMENT="release-rollout-test")
 
-        self.assertRegex(services.texts[0], r"to dev at [0-9a-f]{10}, Dev project\n")
+        self.assertRegex(services.texts[0], r"\n-# Dev project, at [0-9a-f]{10}\n")
         self.assertIn(
             "**Beta:** `alpha-flag` (#101, #103), `beta-flag` (#102)", services.texts[0]
         )
@@ -2133,8 +2134,8 @@ class TestSheetLines(unittest.TestCase):
                 ],
             ),
             [
-                "## Rollout sheet",
-                "-# v0.12.3 to v0.12.4, production",
+                "## v0.12.3 to v0.12.4",
+                "-# production",
                 "**50% of users:** `a-half`, `b-half`",
                 "**5% of users:** `a-few`",
                 # A flag with pull requests in this release comes first.
@@ -2296,9 +2297,10 @@ class TestDigest(unittest.TestCase):
             "- `staff-expert`: internal → **everyone**\n"
             "**Not on for everyone yet:** `beta-flag` (beta)",
         )
-        # Nobody is pinged, and the release's link brings no preview.
+        # As the sheet, but under a name of its own.
+        self.assertEqual(services.posts[0]["username"], "Weekly digest")
         self.assertEqual(services.posts[0]["allowed_mentions"], {"parse": []})
-        self.assertEqual(services.posts[0]["flags"], 4)
+        self.assertEqual(services.posts[0]["flags"], 4 + 4096)
 
     def test_a_busy_week_shows_each_releases_first_title_before_any_second(self):
         releases = [
@@ -2564,7 +2566,7 @@ class TestMessages(unittest.TestCase):
     def test_a_line_over_the_cap_is_cut_between_flags(self):
         keys = [f"`some-long-flag-name-{n}`" for n in range(150)]
 
-        posts = rr.messages(["## Rollout sheet", f"**Off:** {', '.join(keys)}"])
+        posts = rr.messages(["## v0.1.0 to dev", f"**Off:** {', '.join(keys)}"])
 
         self.assertGreater(len(posts), 1)
         self.assert_under_the_cap(posts)

@@ -86,7 +86,9 @@ COMMIT_RE = re.compile(r"[0-9a-f]{7,40}")
 LEAD_RE = re.compile(r"\s*[-*] +\*\*(.+?)\*\*")
 
 STEPS = ("collect", "report")
-MODES = ("sheet", "digest")
+# What each mode posts as. Discord starts a new block, with the time, for a new
+# name, so two posts never run together.
+MODES = {"sheet": "Rollout sheet", "digest": "Weekly digest"}
 TO_REFS = {"dev": "refs/remotes/origin/dev", "master": "refs/remotes/origin/master"}
 
 BACKEND = "autogpt_platform/backend/backend"
@@ -124,7 +126,10 @@ RETRY_WAIT = 2.0
 RATE_LIMIT_TRIES = 3
 RATE_LIMIT_BUDGET = 60.0
 MESSAGE_BUDGET = 1900
-SUPPRESS_EMBEDS = 1 << 2  # Discord's message flag: no preview under a link
+# Discord's message flags: no preview under a link, and no notification for
+# anyone: the channel only shows as unread.
+SUPPRESS_EMBEDS = 1 << 2
+SUPPRESS_NOTIFICATIONS = 1 << 12
 PR_LIST_CAP = 15
 MAX_TITLES = 5
 TITLE_CHARS = 80
@@ -1416,10 +1421,13 @@ def sheet_lines(ctx: Context) -> list[str]:
             limited.setdefault(audience, []).append((not prs, key, pr_list(prs)))
     to = facts["to"] if facts["to"] in TO_REFS else _version(facts["to"])
     to_commit = facts.get("to_commit")
-    if isinstance(to_commit, str) and COMMIT_RE.fullmatch(to_commit):
-        to += f" at {to_commit}"
+    at = (
+        f", at {to_commit}"
+        if isinstance(to_commit, str) and COMMIT_RE.fullmatch(to_commit)
+        else ""
+    )
     last = _version(facts["from_tag"])
-    lines = ["## Rollout sheet", f"-# {last} to {to}, {ctx.where}"]
+    lines = [f"## {last} to {to}", f"-# {ctx.where}{at}"]
     if not ctx.trail.whole:
         lines.append(
             f"**PostHog's history couldn't be read in full, so flags turned on since {last} may be missing.**"
@@ -1559,7 +1567,7 @@ def messages(lines: list[str]) -> list[str]:
 
 
 class Webhook:
-    def __init__(self, url: str, transport: Transport, sleep):
+    def __init__(self, url: str, name: str, transport: Transport, sleep):
         match = WEBHOOK_RE.fullmatch(url)
         if not match:
             raise RolloutError(
@@ -1567,6 +1575,7 @@ class Webhook:
             )
         self.token = match.group(2)
         self.url = f"{DISCORD_API}/webhooks/{match.group(1)}/{match.group(2)}?wait=true"
+        self.name = name
         self.transport = transport
         self.sleep = sleep
 
@@ -1576,9 +1585,10 @@ class Webhook:
     def send(self, content: str) -> None:
         body = json.dumps(
             {
+                "username": self.name,
                 "content": content,
                 "allowed_mentions": {"parse": []},
-                "flags": SUPPRESS_EMBEDS,
+                "flags": SUPPRESS_EMBEDS | SUPPRESS_NOTIFICATIONS,
             }
         ).encode()
         headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
@@ -1630,7 +1640,7 @@ def report(
             f"::notice::{environment} has no DISCORD_ROLLOUT_WEBHOOK_URL secret, so nothing was read or posted."
         )
         return 0
-    webhook = Webhook(webhook_url, transport, sleep)
+    webhook = Webhook(webhook_url, MODES[mode], transport, sleep)
     webhook.mask(out)
     # The first read trades for the token, so a refusal is posted like any
     # other failure to read the flag list.

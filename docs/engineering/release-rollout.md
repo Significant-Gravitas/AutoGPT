@@ -14,7 +14,10 @@ gaps:
   changed.
 
 Each is one short message, so that people read it. A line with nothing to say
-is left out, and the details stay in PostHog and the release notes.
+is left out, and the details stay in PostHog and the release notes. Each posts
+under its own name, "Rollout sheet" or "Weekly digest", so Discord sets it
+apart from the message before and shows when it came. Both are silent: the
+channel shows as unread, and nobody gets a notification.
 
 Both come from `.github/workflows/platform-release-rollout.yml`, which runs
 `.github/workflows/scripts/release_rollout.py` on `master`. No model is
@@ -63,13 +66,13 @@ python -m unittest discover -s .github/workflows/scripts -p "test_release_rollou
 
 The only text from outside in a post is the digest's titles, which come from
 the release notes. They are escaped, so they show as written. Nothing in a post
-pings anyone or shows a link preview.
+pings anyone, and links show no preview.
 
 ## What the sheet says
 
 ```markdown
-## Rollout sheet
--# v0.12.2 to dev at 1a2b3c4d5e, production
+## v0.12.2 to dev
+-# production, at 1a2b3c4d5e
 **Now on for everyone:** `new-search` (#101)
 **Beta:** `theme-editor` (#104, #107), `voice-notes`
 **Off:** `old-import`
@@ -220,5 +223,4 @@ range's tip afresh, and a digest covers the last full week as of the re-run.
 After a week only that second way works, so a digest can't be posted again for
 a week that has already passed.
 The line under a sheet's title names the commit its facts were collected at,
-such as "to dev at 1a2b3c4d5e", so a sheet posted again still says which tip it
-covers.
+such as "at 1a2b3c4d5e", so a sheet posted again still says which tip it covers.
