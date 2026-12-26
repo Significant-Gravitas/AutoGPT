@@ -6,6 +6,33 @@ import pytest
 
 from backend.data import subscription_trial
 
+pytest_plugins = ("backend.data.subscription_trial_fixtures",)
+
+
+@pytest.mark.parametrize(
+    "status,reason,consumed,can_start",
+    [
+        ("checkout_pending", None, False, True),
+        ("checkout_pending", None, True, False),
+        ("trialing", None, True, False),
+        ("canceled", None, True, False),
+        ("canceled", None, False, False),
+        ("canceled", "prepaid_card", False, True),
+        ("canceled", "prepaid_card", True, False),
+        ("canceled", "intro_offer_already_used", False, False),
+        ("canceled", "card_verification_failed", False, False),
+    ],
+)
+def test_only_an_unused_trial_can_start(trial, status, reason, consumed, can_start):
+    trial = trial.model_copy(
+        update={
+            "status": status,
+            "rejection_reason": reason,
+            "consumed_at": datetime.now(UTC) if consumed else None,
+        }
+    )
+    assert trial.can_start is can_start
+
 
 @pytest.mark.asyncio
 async def test_unreadable_trial_row_is_left_out_of_the_last_call_listing(caplog):
