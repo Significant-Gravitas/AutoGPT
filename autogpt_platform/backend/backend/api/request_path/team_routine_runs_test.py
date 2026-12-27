@@ -10,19 +10,19 @@ from unittest.mock import AsyncMock
 import httpx
 import prisma.models
 import pytest
-from prisma.enums import OrgMemberStatus
+from prisma.enums import OrgMemberStatus, OwnerType, ResourceVisibility
 from pytest_mock import MockerFixture
 
 from backend.api.features.experts import team_expert_routines, team_routine_runs
 from backend.api.features.experts.team_routine_runs import (
     LATEST,
     claim_due_team_routines,
+    start_team_routine_once,
     team_routine_result,
-    team_routine_started,
     team_routine_to_run,
 )
 from backend.api.features.schedules import routes as schedule_routes
-from backend.api.request_path.conftest import Account
+from backend.api.request_path.conftest import Account, Accounts
 from backend.api.request_path.team_expert_routines_test import (
     _add,
     _change,
@@ -157,7 +157,7 @@ async def test_one_that_runs_once_waits_until_it_could_start(
     await _due(routine.id, minutes=1)
     assert routine.id in await claim_due_team_routines(ALL)
 
-    await team_routine_started(routine.id)
+    await start_team_routine_once(routine.id)
     done = await _row(routine.id)
     assert done.firedAt is not None and done.nextRunAt is None
     assert (await team_routine_to_run(routine.id)).not_now == "off"
@@ -176,11 +176,53 @@ async def test_one_that_never_could_start_is_given_up(
     assert row.firedAt is not None and row.nextRunAt is None
 
 
+async def test_each_organization_has_its_turn(
+    api: httpx.AsyncClient, scene: Scene, accounts: Accounts
+) -> None:
+    """One with many routines, due for longer, doesn't fill the minute."""
+    many = [await _on(api, scene)]
+    expert_id = str(many[0].expertId)
+    many += [await _on(api, scene, expert_id=expert_id) for _ in range(3)]
+    for place, routine in enumerate(many):
+        await _due(routine.id, minutes=60 - place)
+    other_org, other_team = await accounts.team_org(await accounts.personal())
+    theirs = await db.expert.create(
+        data={
+            "name": "Theirs",
+            "role": "",
+            "identity": "You are Theirs.",
+            "ownerType": OwnerType.TEAM,
+            "visibility": ResourceVisibility.TEAM,
+            "organizationId": other_org,
+            "teamId": other_team,
+            "Routines": {
+                "create": [
+                    {
+                        "title": "Theirs",
+                        "prompt": "Theirs.",
+                        "crons": ["0 9 * * *"],
+                        "enabledAt": datetime.now(UTC),
+                        "nextRunAt": datetime.now(UTC) - timedelta(minutes=1),
+                    }
+                ]
+            },
+        },
+        include={"Routines": True},
+    )
+    [other] = theirs.Routines or []
+
+    ours = {routine.id for routine in many}
+    first = [id for id in await claim_due_team_routines(2) if id in {*ours, other.id}]
+    assert first == [many[0].id, other.id]
+    rest = await claim_due_team_routines(ALL)
+    assert [id for id in rest if id in ours] == [routine.id for routine in many[1:]]
+
+
 async def test_starting_a_repeating_one_doesnt_end_it(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
     routine = await _on(api, scene)
-    await team_routine_started(routine.id)
+    await start_team_routine_once(routine.id)
     row = await _row(routine.id)
     assert (row.firedAt, row.nextRunAt) == (None, routine.nextRunAt)
 
@@ -430,7 +472,7 @@ async def test_the_next_run_is_handed_what_the_last_one_that_worked_wrote(
     async def handed() -> str | None:
         run = (await team_routine_to_run(routine.id)).run
         assert run is not None
-        return run.last_result
+        return run.last_result.text if run.last_result else None
 
     await ran("succeeded", "I'll look.", "Nothing new.", "[__COPILOT_SYSTEM_e3b0__] x")
     assert await handed() == "Nothing new."

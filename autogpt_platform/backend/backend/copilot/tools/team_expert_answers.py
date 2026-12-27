@@ -29,10 +29,9 @@ def note_addresses(result: ToolResponseBase) -> None:
     if isinstance(result, WebSearchResponse):
         # Not from the answer, which can repeat the words that were searched for.
         for source in result.results:
-            run.addresses.add(source.url)
+            run.found(source.url)
     elif isinstance(result, WebFetchResponse):
-        run.addresses.add(result.url)
-        run.addresses.add_from(result.content, page=result.url)
+        run.opened(result.url, result.content)
 
 
 async def answer_for_team_expert(result: ToolResponseBase) -> ToolResponseBase:

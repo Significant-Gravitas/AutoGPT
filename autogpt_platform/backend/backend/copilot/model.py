@@ -293,6 +293,10 @@ class ChatSessionMetadata(BaseModel):
     # Which of the expert's connections that run may use, as the routine said when the
     # run started.
     team_routine_connection_ids: list[str] = []
+    # Whether that run has read with a connection, or the result of a run that had
+    # (`copilot/unwatched_run.py`). False from its start, and never again once True;
+    # None where nobody kept it, which counts as having read.
+    team_routine_has_read: bool | None = None
 
     @property
     def run_connection_ids(self) -> list[str] | None:
@@ -2139,6 +2143,7 @@ async def create_chat_session(
             raise ValueError("Only a team's expert, unattended, runs a team's routine")
         session.metadata.team_routine_id = team_routine_id
         session.metadata.team_routine_connection_ids = list(team_routine_connection_ids)
+        session.metadata.team_routine_has_read = False
 
     # Create in database first - fail fast if this fails
     try:

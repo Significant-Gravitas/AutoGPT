@@ -705,7 +705,8 @@ class DatabaseManager(AppService):
     # Its runs (backend.api.features.experts.team_routine_runs).
     claim_due_team_routines = _(team_routine_runs.claim_due_team_routines)
     team_routine_to_run = _(team_routine_runs.team_routine_to_run)
-    team_routine_started = _(team_routine_runs.team_routine_started)
+    start_team_routine_once = _(team_routine_runs.start_team_routine_once)
+    team_routine_not_started = _(team_routine_runs.team_routine_not_started)
     team_routine_result = _(team_routine_runs.team_routine_result)
     list_team_expert_connections = _(
         team_expert_connections.list_team_expert_connections
@@ -1151,6 +1152,7 @@ class DatabaseManager(AppService):
     has_message_from_session = _(chat_db.has_message_from_session)
     get_user_chat_session_groups = _(chat_db.get_user_chat_session_groups)
     set_session_pending_question = _(chat_db.set_session_pending_question)
+    mark_team_routine_read = _(chat_db.mark_team_routine_read)
     clear_session_pending_question = _(chat_db.clear_session_pending_question)
     get_sessions_with_pending_question = _(chat_db.get_sessions_with_pending_question)
     get_user_session_count = _(chat_db.get_user_session_count)
@@ -1450,7 +1452,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     switch_team_routine_off = d.switch_team_routine_off
     claim_due_team_routines = d.claim_due_team_routines
     team_routine_to_run = d.team_routine_to_run
-    team_routine_started = d.team_routine_started
+    start_team_routine_once = d.start_team_routine_once
+    team_routine_not_started = d.team_routine_not_started
     team_routine_result = d.team_routine_result
     list_team_expert_connections = d.list_team_expert_connections
     get_team_expert_connection = d.get_team_expert_connection
@@ -1866,6 +1869,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     has_message_from_session = d.has_message_from_session
     get_user_chat_session_groups = d.get_user_chat_session_groups
     set_session_pending_question = d.set_session_pending_question
+    mark_team_routine_read = d.mark_team_routine_read
     clear_session_pending_question = d.clear_session_pending_question
     get_sessions_with_pending_question = d.get_sessions_with_pending_question
     get_user_session_count = d.get_user_session_count

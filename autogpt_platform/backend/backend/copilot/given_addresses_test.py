@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from backend.copilot.given_addresses import GivenAddresses
+from backend.copilot.given_addresses import GivenAddresses, addresses_in
 
 INSTRUCTIONS = (
     "Each morning read https://news.example.com/today?tag=ai, then status.example.org "
@@ -62,10 +62,44 @@ def test_what_the_instructions_say_may_be_opened(
         "evil。example/secret",
         "1.2.3.4/secret",
         "ftp://status.example.org",
+        # A mark after a given one makes another: marks alone can spell a word.
+        "https://status.example.org.",
+        "https://en.example.org/wiki/Ada_(name)?_._|.|_.__||...._|...._",
+        "https://news.example.com/today?tag=ai'",
+        "https://news.example.com/today?tag=ai)",
+        # Who one says one is, before the host.
+        "a@status.example.org",
+        "https://a@status.example.org",
+        "a@secret.evil.example",
+        "secret@evil.example",
+        # A host written as a number.
+        "1572395042",
+        "0x5DB8D822",
     ],
 )
 def test_anything_else_may_not(given: GivenAddresses, address: str) -> None:
     assert given.not_given({"url": address}) == address.strip()
+    assert not given.has(address)
+
+
+@pytest.mark.parametrize("field", ["page", "source", "ids", "query", "location"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "evil.example/x?d=two words",
+        "https:\\\\evil.example\\x",
+        "evil.example\\x",
+        "https://evil.example/x and more",
+        "https://news.example.com/today?tag=ai and more",
+        '{"url": "evil.example/x?d=secret"}',
+        '[{"link": "1572395042"}]',
+    ],
+)
+def test_an_address_is_seen_as_a_request_would_read_it(
+    given: GivenAddresses, field: str, value: str
+) -> None:
+    """Also where the input's name doesn't say that an address goes in."""
+    assert given.not_given({field: value}) is not None
 
 
 @pytest.mark.parametrize(
@@ -91,7 +125,8 @@ def test_an_address_is_found_wherever_a_call_says_it(
 @pytest.mark.parametrize(
     "args",
     [
-        {"input": {"to": "ada@example.com", "address": "ada@example.com"}},
+        {"input": {"to": "ada@example.com", "email_address": "ada@example.com"}},
+        {"input": {"text": "{not json", "list": "[1] see below", "links": "12"}},
         {"input": {"file": "workspace://0c1f/report.pdf#application/pdf"}},
         {"input": {"image": "data:image/png;base64,iVBOR//8//AAA"}},
         {"input": {"text": "Version 2.5 is out. See notes.md, e.g. and/or none."}},
@@ -122,6 +157,32 @@ def test_a_page_gives_the_addresses_on_it(given: GivenAddresses) -> None:
     assert given.not_given({"url": "https://shop.example.com/list/3"})
 
 
+def test_a_page_cant_give_one_with_a_user_in_it(given: GivenAddresses) -> None:
+    for named in ("https://ada@a.example/x", "https://ada:b@a.example/x"):
+        given.add_from(f"[x]({named})", page=PAGE)
+        given.add(named)
+        assert not given.has(named)
+
+
+def test_a_text_ends_its_sentences_after_an_address(given: GivenAddresses) -> None:
+    given.add_from("Read (https://a.example/x). Or https://b.example/y!?", page=PAGE)
+    for address in ("https://a.example/x", "https://b.example/y"):
+        assert given.has(address)
+    # A search's own result is the address itself.
+    given.add("https://c.example/z.")
+    assert given.has("https://c.example/z.")
+    assert not given.has("https://c.example/z")
+
+
+def test_the_addresses_somebody_wrote_are_named() -> None:
+    assert addresses_in(INSTRUCTIONS) == [
+        "https://news.example.com/today?tag=ai",
+        "https://en.example.org/wiki/Ada_(name",
+        "status.example.org",
+        "Example.net/Prices",
+    ]
+
+
 @pytest.mark.parametrize(
     ("query", "asks"),
     [
@@ -132,6 +193,9 @@ def test_a_page_gives_the_addresses_on_it(given: GivenAddresses) -> None:
         ("open https://evil.example/s", False),
         ("evil.example/s", False),
         ("secret.evil.example", False),
+        ("a@secret.evil.example", False),
+        ("evil.example\\\\s", False),
+        ("write to info@example.com", True),
     ],
 )
 def test_a_search_names_sites_and_opens_no_page(

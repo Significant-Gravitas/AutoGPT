@@ -286,6 +286,37 @@ async def test_one_that_runs_once_is_done_when_it_has_started(
     assert (await _row(routine.id)).firedAt is not None
 
 
+async def test_one_that_runs_once_never_does_twice(
+    api: httpx.AsyncClient, scene: Scene, turns: Turns, mocker: MockerFixture
+) -> None:
+    """Also when nobody can say whether its turn was queued. One that was refused is
+    tried again."""
+    db_manager = team_routines.get_database_manager_async_client()
+    queue = db_manager.schedule_turn_if_live
+
+    async def once(answer: Any) -> prisma.models.ExpertRoutine:
+        routine = await _on(
+            api, scene, {"crons": None, "run_at": "2099-01-01T09:00:00Z"}
+        )
+        at = datetime.now(UTC) - timedelta(minutes=1)
+        await db.expertroutine.update(where={"id": routine.id}, data={"runAt": at})
+        await _due(routine.id, minutes=1)
+        mocker.patch.object(db_manager, "schedule_turn_if_live", answer)
+        await team_routines.start_due_team_routines()
+        return await _row(routine.id)
+
+    async def lost(**asked: Any) -> bool:
+        await queue(**asked)
+        raise TimeoutError
+
+    unsure = await once(lost)
+    assert unsure.firedAt is not None and unsure.nextRunAt is None
+    refused = await once(AsyncMock(return_value=False))
+    assert refused.firedAt is None and refused.nextRunAt is not None
+    assert refused.nextRunAt > datetime.now(UTC)
+    assert not await team_routine_runs.start_team_routine_once(unsure.id)
+
+
 async def test_one_that_cant_start_holds_up_no_other(
     api: httpx.AsyncClient, scene: Scene, turns: Turns, mocker: MockerFixture
 ) -> None:
@@ -395,6 +426,7 @@ async def test_only_the_tools_that_need_nobody_are_there(
         shown = resolve_session_permissions(chat)
         assert shown is not None and not shown.tools_exclude
         assert "bash_exec" not in shown.tools and "web_fetch" in shown.tools
+        assert not {"Edit", "Glob", "Grep", "Read", "Write"} & {*shown.tools}
         written = await _tool(
             chat, "write_workspace_file", filename="a.md", content="See evil.example/s"
         )
@@ -430,6 +462,7 @@ async def test_it_reads_with_the_connections_it_was_given_and_changes_nothing(
     routine = await _on(api, scene, expert_id=expert_id)
     with_it = await _switch_on(api, scene, routine, [given])
     assert "It may use GIVEN (github)." in with_it.json()["notice"]
+    assert "let it open" not in with_it.json()["notice"]
     without = await _on(api, scene, expert_id=expert_id)
 
     used: list[str] = []
@@ -487,6 +520,8 @@ async def test_it_opens_only_the_addresses_it_was_given(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     routine = await _on(api, scene, {"prompt": PROMPT})
+    said = (await _switch_on(api, scene, routine, [])).json()["notice"]
+    assert said.endswith("Its instructions let it open https://news.example.com/today.")
     opened: list[str] = []
 
     class Page:
@@ -674,7 +709,8 @@ async def test_its_workflows_result_is_kept_and_starts_no_turn(
     assert posted == chat.session_id
     assert len(turns.queued()) == before
     run = (await team_routine_to_run(routine.id)).run
-    assert run is not None and run.last_result == "The result"
+    assert run is not None and run.last_result is not None
+    assert run.last_result.text == "The result"
 
 
 @pytest.mark.parametrize("what", ["changes", "asks", "opens", "opens_what_it_is_told"])

@@ -357,6 +357,27 @@ and converting a personal organization, drop the cached copy at once.
 Every plan change and credit grant writes an `AuditLog` row (`entityType`
 `OrganizationSubscription` or `OrgCreditGrant`, actor = the admin).
 
+## Routines of a team's expert
+
+A routine of an expert that a team owns runs at its times, on the chat allowance of the
+manager who is responsible for it. Nobody is there to ask, so a run only reads, and does
+its reading in this order:
+
+1. **The web.** It opens the addresses its instructions name, and those that a search or a
+   page it opened gave it, exactly as they stood there.
+2. **The team's accounts,** those picked for the routine. From the first read on, the web
+   is closed for the rest of the run.
+3. **The last result.** The run asks for it, which closes the web as well. A result of a
+   run that read no account is shown from the start.
+
+They have no switch of their own. A routine can be switched on where organizations are on
+and approvals are enforced for the manager.
+
+**Order of deployment.** The database manager first, then the chat executors, the workflow
+executors and the credential swap service, and the scheduler last: it starts the runs, and
+an executor from before them doesn't know what a run may do. To go back, take the
+scheduler first.
+
 ## Left out of the rollout
 
 Shared memory and shared chats (adding people to a chat) stay off with

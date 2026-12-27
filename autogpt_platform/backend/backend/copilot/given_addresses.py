@@ -4,8 +4,13 @@ What such a run reads can ask it to open an address, and an address can carry wh
 read before to whoever answers there. So it opens only those it was given word for
 word: by its instructions, by a search result, or by a page reached from those. Never
 one it put together itself, and never one that a connected account's data named.
+
+What a call says is compared whole, as it would be opened: a mark after a given address
+is already another one. Only where addresses are picked out of a text are the marks
+after them left off, since a text ends its sentences with them.
 """
 
+import json
 import re
 from collections.abc import Iterator
 from html import unescape
@@ -26,7 +31,14 @@ _LINK = re.compile(
 )
 # What can follow an address in a text without being part of it.
 _AFTER_IT = ".,;:!?)]}>*_|'\""
+# What a text begins with that a request would open whole, spaces and all.
+_BEGINS_WITH_ONE = re.compile(
+    r"(?:[a-z][a-z0-9+.-]*:)?//|(?:[\w-]+\.)+[a-z]{2,}(?::\d+)?[/?#]", re.IGNORECASE
+)
+# A host can be written as one number.
+_NUMBER = re.compile(r"0x[0-9a-f]+|\d{8,}", re.IGNORECASE)
 _EMAIL = re.compile(r"[^\s/?#@:%]+@[^\s/?#@:%]+")
+_MAIL_WORDS = frozenset({"email", "emails", "mail"})
 _WORDS = re.compile(r"[A-Z]?[a-z]+|[A-Z]+")
 _NAMES_ONE = frozenset(
     {
@@ -66,6 +78,17 @@ def names_an_address(field: str) -> bool:
     return any(word.lower() in _NAMES_ONE for word in _WORDS.findall(field))
 
 
+def _names_a_mailbox(field: str) -> bool:
+    return any(word.lower() in _MAIL_WORDS for word in _WORDS.findall(field))
+
+
+def addresses_in(text: str) -> list[str]:
+    """The addresses somebody wrote in *text*, each once, without the marks after them."""
+    found = [m.group() for m in _ON_A_PAGE.finditer(text)]
+    found += [m.group() for m in _BARE.finditer(text)]
+    return list(dict.fromkeys(one.rstrip(_AFTER_IT) for one in found))
+
+
 class GivenAddresses:
     def __init__(self) -> None:
         self._given: set[str] = set()
@@ -74,19 +97,21 @@ class GivenAddresses:
         """Every address in *text*, which is that of the page at *page*, if of one."""
         for pattern in (_ON_A_PAGE, _BARE):
             for match in pattern.finditer(text):
-                self.add(match.group())
+                for one in _ends(match.group()):
+                    self.add(one)
         if page is None:
             return
         for match in _LINK.finditer(text):
             try:
-                self.add(urljoin(page, unescape(match.group(1) or match.group(2))))
+                link = urljoin(page, unescape(match.group(1) or match.group(2)))
+                for one in _ends(link):
+                    self.add(one)
             except ValueError:
                 continue  # not an address after all
 
     def add(self, address: str) -> None:
-        for written in (address, unescape(address)):
-            for one in _ends(written):
-                self._given.update((_bare(one), _lower_host(_bare(one))))
+        for written in (address.strip(), unescape(address.strip())):
+            self._given.update((_bare(written), _lower_host(_bare(written))))
 
     def not_given(
         self, args: Any, *, own_hosts: frozenset[str] = frozenset()
@@ -94,36 +119,49 @@ class GivenAddresses:
         """The first address in a call's *args* that nothing gave and that isn't at one
         of *own_hosts*, or None."""
         for address in _addresses(args):
-            if _host(_bare(address)) not in own_hosts and not self._has(address):
+            if _host(_bare(address)) not in own_hosts and not self.has(address):
                 return address
         return None
 
     def not_given_in_query(self, query: str) -> str | None:
         """The same for a search, whose provider may open what it finds in the words.
         The name of a site alone is what people search for."""
+        query = _slashes(query)
         found = [m.group() for m in _WITH_SCHEME.finditer(query)]
-        found += [m.group() for m in _BARE.finditer(query) if _says_more(m.group())]
-        return next((a for a in found if not self._has(a)), None)
+        # A mailbox names a host as well.
+        bare = _BARE.finditer(query.replace("@", " "))
+        found += [m.group() for m in bare if _says_more(m.group())]
+        return next((a for a in found if not self.has(a)), None)
 
-    def _has(self, address: str) -> bool:
+    def has(self, address: str) -> bool:
+        """Whether *address*, as it stands there, was given."""
+        if "@" in _host(_bare(_slashes(address))):
+            return False  # who one says one is goes to the host as well
         if get_mcp_catalog_entry_for_url(address) is not None:
             return True
-        return any(_bare(one) in self._given for one in _ends(address))
+        return _bare(address.strip()) in self._given
 
 
-def _addresses(value: Any, *, named: bool = False) -> Iterator[str]:
+def _addresses(value: Any, *, field: str = "") -> Iterator[str]:
     if isinstance(value, dict):
         for key, item in value.items():
             yield from _addresses(str(key))
-            yield from _addresses(item, named=names_an_address(str(key)))
+            yield from _addresses(item, field=str(key))
     elif isinstance(value, (list, tuple, set)):
         for item in value:
-            yield from _addresses(item, named=named)
+            yield from _addresses(item, field=field)
     elif isinstance(value, str):
-        text = value.strip()
+        text = _slashes(value)
         if text.lower().startswith(_THE_PLATFORMS) and len(text.split()) == 1:
             return
-        if (named and _could_be_one(text)) or text.startswith("//"):
+        if text[:1] in ("{", "["):
+            try:
+                yield from _addresses(json.loads(text), field=field)
+            except ValueError:
+                pass  # a text after all
+        if (names_an_address(field) and _could_be_one(text, field)) or (
+            _BEGINS_WITH_ONE.match(text)
+        ):
             # Whole: what follows a space or a quote would be opened with it.
             yield text
             return
@@ -141,11 +179,22 @@ def _says_more(address: str) -> bool:
     return host != address or host.removeprefix("www.").count(".") > 1
 
 
-def _could_be_one(text: str) -> bool:
-    if not text or _EMAIL.fullmatch(text):
+def _could_be_one(text: str, field: str) -> bool:
+    if not text:
+        return False
+    if _names_a_mailbox(field) and _EMAIL.fullmatch(text):
         return False
     first = text.split()[0]
-    return not first.isascii() or any(mark in first for mark in "./:%")
+    return (
+        not first.isascii()
+        or any(mark in first for mark in "./:%@")
+        or _NUMBER.fullmatch(first) is not None
+    )
+
+
+def _slashes(text: str) -> str:
+    """*text* as a request reads it, to which a backslash is a slash."""
+    return text.strip().replace("\\", "/")
 
 
 def _ends(address: str) -> Iterator[str]:

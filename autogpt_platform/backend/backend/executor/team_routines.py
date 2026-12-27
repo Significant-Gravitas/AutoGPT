@@ -57,6 +57,8 @@ async def _start(routine_id: str) -> None:
         team_routine_id=run.routine_id,
         team_routine_connection_ids=run.connection_ids,
     )
+    if not await db.start_team_routine_once(run.routine_id):
+        return
     started = await db.schedule_turn_if_live(
         session_id=chat.session_id,
         user_id=run.user_id,
@@ -79,8 +81,7 @@ async def _start(routine_id: str) -> None:
     )
     if not started:
         logger.warning(f"Routine #{routine_id} didn't start: access just ended")
-        return
-    await db.team_routine_started(routine_id)
+        await db.team_routine_not_started(routine_id)
 
 
 async def _skipped(run: TeamRoutineRun, refusal: TurnRefusal) -> None:

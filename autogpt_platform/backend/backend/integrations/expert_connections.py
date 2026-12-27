@@ -123,6 +123,16 @@ async def granted_now(actor: TeamExpertActor) -> frozenset[str]:
     return frozenset(filter(actor.may_use, ids))
 
 
+async def own_connections() -> list[Credentials]:
+    """The connections of the team's expert at work that this work may use, without
+    the platform's own keys. None for a person, or for a person's own expert."""
+    actor = acting_team_expert()
+    if actor is None:
+        return []
+    found = await TeamExpertConnectionsStore(actor).get_all_creds(actor.user_id)
+    return [each for each in found if not _is_the_platforms(each.id)]
+
+
 async def chat_actor(
     user_id: str, session_id: str, *, box: str | None = None
 ) -> TeamExpertActor | None:
