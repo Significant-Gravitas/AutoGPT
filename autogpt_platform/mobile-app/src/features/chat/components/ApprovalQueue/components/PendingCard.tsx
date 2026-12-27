@@ -17,7 +17,7 @@ import {
 import { IrreversibleBadge } from "./IrreversibleBadge";
 
 // A small phone with its keyboard open has no more of the window for the request.
-const MOST_OF_THE_WINDOW = 0.25;
+const SHARE_OF_THE_WINDOW = 0.25;
 
 interface Props {
   item: ApprovalItem;
@@ -45,7 +45,7 @@ export function PendingCard({ item, status, failed, onOpen, onApprove, onReject 
         bounces={false}
         persistentScrollbar
         keyboardShouldPersistTaps="handled"
-        style={{ maxHeight: height * MOST_OF_THE_WINDOW }}
+        style={{ maxHeight: height * SHARE_OF_THE_WINDOW }}
       >
         <Pressable
           accessibilityRole="button"
@@ -69,13 +69,11 @@ export function PendingCard({ item, status, failed, onOpen, onApprove, onReject 
                 <Text style={styles.reason}>{words.undo}</Text>
               </View>
             ) : null}
-            {words
-              ? item.details.map((line, index) => (
-                  <Text key={index} style={styles.reason}>
-                    {line}
-                  </Text>
-                ))
-              : null}
+            {item.details.map((line, index) => (
+              <Text key={index} style={styles.reason}>
+                {line}
+              </Text>
+            ))}
             {preview ? (
               <Text style={styles.preview} numberOfLines={2}>
                 {preview}

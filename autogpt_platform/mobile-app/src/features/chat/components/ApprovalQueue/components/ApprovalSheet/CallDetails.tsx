@@ -17,6 +17,7 @@ export function CallDetails({ item }: Props) {
   const [isOpen, setIsOpen] = useState(false);
   const styles = useStyles();
   const name = codeName(item);
+  const folded = foldedRows(item);
 
   function renderLines(lines: string[]) {
     return lines.map((line, index) => (
@@ -34,7 +35,7 @@ export function CallDetails({ item }: Props) {
         : null}
       {item.plainWords ? <PlainSummary words={item.plainWords} below={codeBelow(item)} /> : null}
       <RequestDetails item={item} />
-      {item.folded.fields.length > 0 ? (
+      {folded.length > 0 ? (
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded: isOpen }}
@@ -47,7 +48,7 @@ export function CallDetails({ item }: Props) {
       {isOpen ? (
         <>
           {renderLines(item.folded.lines)}
-          <FieldRows rows={foldedRows(item)} />
+          <FieldRows rows={folded} />
         </>
       ) : null}
     </>

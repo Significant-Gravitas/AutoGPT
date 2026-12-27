@@ -29,7 +29,7 @@ const UNREAD =
   "It runs code from “remind.py”, which nobody has checked. Look at it before you approve.";
 const FOOTNOTE = "Automatic summary. It can be wrong; the exact command is below.";
 
-// As the server writes them (copilot/gate/card_fixture_test.py).
+// As the server writes them since #18778 (copilot/gate/card_fixture_test.py there).
 function card(payload: Record<string, unknown> = {}, id = "a"): ApprovalItem {
   const review: PendingReview = {
     node_exec_id: `copilot-node-gate-bash_exec:${id}`,
@@ -202,13 +202,27 @@ it("folds nothing away where the code is one with what it acts on", async () => 
   expect(screen.queryByRole("button", { name: /^Show the/ })).toBeNull();
 });
 
+it.each([
+  ["the server folds nothing", { folded: undefined }],
+  ["what it folds stands elsewhere on the card", { preview: { covers: ["command", "timeout"] } }],
+])("has no toggle where %s", async (_, payload) => {
+  await render(sheet(card(payload)));
+
+  expect(screen.getByText(WORDS.does)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /^Show the/ })).toBeNull();
+});
+
 it("shows the start of the command on the small card where nothing says what it does", async () => {
   await renderCard(withoutWords("refused"));
 
   expect(screen.getByText(/^Command: cd billing/)).toBeTruthy();
   expect(screen.queryByText(/What it does/)).toBeNull();
-  // The full request says what the check read.
-  expect(screen.queryByText(READ)).toBeNull();
+});
+
+it("says there what nobody has checked also where nothing says what it does", async () => {
+  await renderCard(card({ ...NO_WORDS, details: [UNREAD] }));
+
+  expect(screen.getByText(UNREAD)).toBeTruthy();
 });
 
 it.each([{}, { ...WORDS, does: "" }, { ...WORDS, title: 4 }])(
