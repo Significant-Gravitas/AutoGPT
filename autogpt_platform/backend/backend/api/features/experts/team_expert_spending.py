@@ -5,8 +5,10 @@ member together (`scheduling.enforce_expert_run_budget`, `spend_approval`), so
 one member's answer can't stand for the rest: these are for whoever manages the
 team's experts, and each leaves an audit row.
 
-The counters are in Redis, which no transaction takes back, so each is changed
-last: when the record or the pause can't be written, no counter has changed.
+The counters are in Redis, which no transaction takes back, so each is changed last,
+just before the commit. When the record or the pause can't be written, no counter has
+changed, and when the counter can't be, neither is written. Only a commit that fails
+after that leaves a changed counter without its record.
 """
 
 from backend.api.features.experts import scheduling

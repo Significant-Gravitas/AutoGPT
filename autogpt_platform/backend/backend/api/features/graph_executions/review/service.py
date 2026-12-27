@@ -126,18 +126,17 @@ async def process_reviews(
         await _refuse_removed_chat(user_id, chat_session_id)
     # A run still running would finish its pass with nothing waiting, the step
     # unrun; a queued or ended run is safe to answer.
-    for review in reviews_map.values():
-        step = step_of(review)
-        run = step and await get_graph_execution_meta(
-            user_id=user_id, execution_id=step.graph_exec_id
-        )
-        if run and run.status == ExecutionStatus.RUNNING:
+    steps = [step for review in reviews_map.values() if (step := step_of(review))]
+    for run_id in dict.fromkeys(step.graph_exec_id for step in steps):
+        run = await get_graph_execution_meta(user_id=user_id, execution_id=run_id)
+        if run is None:
+            continue
+        if run.status == ExecutionStatus.RUNNING:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="This workflow is still running other steps. Answer once it pauses.",
             )
-        if run:
-            await _refuse_while_stopped(user_id, run)
+        await _refuse_while_stopped(user_id, run)
     if graph_exec_id is not None:
         await _assert_awaiting_review(user_id, graph_exec_id)
 
@@ -306,8 +305,7 @@ async def _assert_awaiting_review(user_id: str, graph_exec_id: str) -> None:
 
 async def _refuse_while_stopped(user_id: str, run: GraphExecutionMeta) -> None:
     """Keep the answer from being used up while the team's expert the run is for is
-    paused or switched off: the run would be refused, and nothing would resume it
-    later."""
+    paused or switched off: the run would be refused, and the person not told."""
     if run.expert_id is None:
         return
     try:
