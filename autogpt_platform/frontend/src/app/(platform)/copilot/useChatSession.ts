@@ -67,6 +67,7 @@ import {
   rememberInterviewSession,
 } from "./components/ChatMessagesContainer/InterviewSurfaceContext";
 import { getRemovedChat } from "./helpers/removedChat";
+import { organizationRefusal } from "./organizationRefusal";
 import { refusedLocalStart } from "./refusedLocalStart";
 import { backgroundRefreshInterval } from "./helpers/backgroundSubtasks";
 
@@ -535,6 +536,7 @@ export function useChatSession({
         const { title, message, target } = await refusedLocalStart(
           error,
           executionTarget,
+          createRequestInit,
         );
         // Unless they chose something else meanwhile.
         const { newChatExecutionTarget } = useCopilotUIStore.getState();
@@ -545,6 +547,27 @@ export function useChatSession({
         }
         toast({ variant: "destructive", title, description: message });
         throw new ReportedSendError(message);
+      }
+      const refusal = organizationRefusal(error);
+      if (refusal) {
+        // What couldn't be checked says nothing against the choice, so it
+        // stands for the next try. One that is off is dropped, unless they
+        // chose something else meanwhile.
+        const { newChatExecutionTarget } = useCopilotUIStore.getState();
+        if (refusal.isOff && newChatExecutionTarget === executionTarget) {
+          setNewChatExecutionTarget({ kind: "cloud" });
+          setExecutionTargetError(refusal.message);
+        }
+        toast({
+          variant: "destructive",
+          title: refusal.isOff
+            ? "This chat can't run on your computer"
+            : "Couldn't check your organization's settings",
+          description: refusal.isOff
+            ? `${refusal.message} Send your message again to run it in the cloud.`
+            : refusal.message,
+        });
+        throw new ReportedSendError(refusal.message);
       }
       // The caller owns the one toast for this failure (see
       // toastSendFailure); toasting here as well stacked two contradictory

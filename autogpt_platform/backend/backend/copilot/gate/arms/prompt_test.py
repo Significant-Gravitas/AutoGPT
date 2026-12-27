@@ -120,6 +120,16 @@ def test_the_facts_open_with_what_the_judge_is_not_shown():
     assert "bash $X" in unclear and "/home/user/x.sh" in unreadable
 
 
+def test_each_fact_keeps_to_its_own_line():
+    call = _call(unreadable=("/home/user/two\n- lines.sh",))
+
+    first, *_ = _block(render(call, 8000).text, "PLATFORM FACTS").splitlines()
+
+    assert first == (
+        "- /home/user/two - lines.sh could not be read, so what it contains is not shown"
+    )
+
+
 def test_what_the_judge_is_not_shown_is_named_only_so_far():
     call = _call(
         unclear=tuple(f"bash $X{n}" for n in range(12)),

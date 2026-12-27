@@ -1270,6 +1270,7 @@ class TestTableBackedCredentials:
 
         from backend.data.model import APIKeyCredentials
         from backend.data.user import set_user_credentials
+        from backend.util.encryption import JSONCryptor
 
         kept = APIKeyCredentials(
             id="cred-kept", provider="github", api_key=SecretStr("sk-2"), title="GH"
@@ -1284,6 +1285,9 @@ class TestTableBackedCredentials:
         row_gone = MagicMock()
         row_gone.id = "cred-gone"
         row_gone.status = "active"
+        row_gone.encryptedPayload = JSONCryptor().encrypt(
+            kept.model_copy(update={"id": "cred-gone"}).model_dump()
+        )
 
         mock_tx = _credentials_tx(mocker)
         mock_tx.integrationcredential.find_many = AsyncMock(

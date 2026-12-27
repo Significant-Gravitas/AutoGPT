@@ -2687,17 +2687,23 @@ async def delete_chat_session(
     # Inline imports required: all tool modules import ChatSession from this
     # module, so any top-level import from tools.* would create a cycle.
     from backend.copilot.chat_session_embeddings import delete_chat_session_embedding
+    from backend.copilot.session_files import delete_session_files
 
     from .tools.agent_browser import close_browser_session
 
     # The cleanups below are best-effort and log their own failures, so they
     # run after the caller gets its answer instead of holding it up.
-    # The embedding row is user-scoped; without a user_id the filter would
-    # miss and the periodic embedder sweeps the orphan row instead.
+    # The embedding row and the session file are user-scoped; without a
+    # user_id the periodic embedder and the daily session file sweep remove
+    # them instead.
     if user_id:
         spawn_background_task(
             delete_chat_session_embedding(session_id, user_id),
             name=f"chat-embedding-delete-{session_id[:12]}",
+        )
+        spawn_background_task(
+            delete_session_files(user_id, [session_id]),
+            name=f"chat-session-file-delete-{session_id[:12]}",
         )
     spawn_background_task(
         close_browser_session(
