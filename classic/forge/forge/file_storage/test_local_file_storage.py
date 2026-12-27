@@ -252,6 +252,8 @@ async def test_protected_files(storage: LocalFileStorage):
     ):
         with pytest.raises(ValueError):
             storage.read_file(path)
+        with pytest.raises(ValueError):
+            await storage.write_file(path, "changed")
     with pytest.raises(ValueError):
         await storage.write_file("dir/secret/c.txt", "changed")
     assert set(map(str, storage.list_files("dir"))) == {"b.txt"}

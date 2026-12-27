@@ -1342,6 +1342,9 @@ class TestOwnData:
         assert own_data.includes(home / "acp")
         assert not own_data.includes(workspace / "a/SKILL.md")
 
+        monkeypatch.setattr("forge.permissions.OTHER_SETTINGS", workspace / "other")
+        assert OwnData(workspace).includes(workspace / "other/.env")
+
     def test_a_pattern_for_git(
         self, manager: CommandPermissionManager, workspace: Path
     ):

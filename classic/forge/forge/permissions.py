@@ -101,8 +101,8 @@ class OwnData:
     def __init__(self, workspace: Path):
         folder = workspace / ".autogpt"
         self._paths = locate(folder) | locate(folder / "autogpt.yaml")
-        self._agents = locate(folder / "agents")
-        self._user_data = locate(USER_DATA) | locate(OTHER_SETTINGS)
+        self._folders = locate(folder / "agents") | locate(OTHER_SETTINGS)
+        self._user_data = locate(USER_DATA)
         self._skills = locate(USER_DATA / "skills")
 
     def includes(self, path: Path) -> bool:
@@ -110,7 +110,7 @@ class OwnData:
         path = _fold(path)
         return (
             path in self._paths
-            or any(map(path.is_relative_to, self._agents))
+            or any(map(path.is_relative_to, self._folders))
             or any(map(path.is_relative_to, self._user_data))
             and not any(map(path.is_relative_to, self._skills))
         )
