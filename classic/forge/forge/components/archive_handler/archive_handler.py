@@ -124,8 +124,7 @@ class ArchiveHandlerComponent(
         for source in source_paths:
             source_path = self.workspace.get_path(source)
             for path in (source_path, *source_path.rglob("*")):
-                real_path = Path(os.path.realpath(path))
-                if path != full_output and not self.workspace.is_protected(real_path):
+                if path != full_output and not self.workspace.is_protected(path):
                     contents.append((path, source / path.relative_to(source_path)))
 
         try:
@@ -233,7 +232,7 @@ class ArchiveHandlerComponent(
             if archive_type == "zip":
                 with zipfile.ZipFile(full_archive, "r") as zf:
                     for name in zf.namelist():
-                        self._check_target(full_dest, name)
+                        self._check_name(full_dest, name)
 
                     # Check total uncompressed size
                     total_size = sum(info.file_size for info in zf.infolist())
@@ -260,7 +259,7 @@ class ArchiveHandlerComponent(
 
                 with tarfile.open(full_archive, mode) as tf:
                     for member in tf.getmembers():
-                        self._check_target(full_dest, member.name)
+                        self._check_name(full_dest, member.name)
 
                     if members:
                         for member in members:
@@ -288,16 +287,23 @@ class ArchiveHandlerComponent(
         except Exception as e:
             raise CommandExecutionError(f"Extraction failed: {e}")
 
-    def _check_target(self, destination: Path, name: str) -> None:
+    def _check_name(self, destination: Path, name: str) -> None:
         """Make sure that something in an archive may go where its name says."""
+        if ".." in Path(name).parts:
+            # Not every format resolves this in the same way
+            raise CommandExecutionError(f"Unsafe archive: there is '..' in '{name}'")
+        self._check_target(destination, name)
+
+    def _check_target(self, destination: Path, name: str) -> None:
         target = (destination / name).resolve()
         if not target.is_relative_to(destination):
             raise CommandExecutionError(
                 f"Unsafe archive: '{name}' extracts outside dest"
             )
-        if self.workspace.is_protected(target):
+        if self.workspace.is_protected(destination / name):
             raise CommandExecutionError(f"Unsafe archive: '{name}' is protected")
-        if is_in_git_folder(target.relative_to(destination)):
+        target = target.relative_to(destination)
+        if any(map(is_in_git_folder, (target, Path(name)))):
             # The permission to extract an archive doesn't say that it has this in it
             raise CommandExecutionError(
                 f"Unsafe archive: Git runs programs that are set up in '{name}'"

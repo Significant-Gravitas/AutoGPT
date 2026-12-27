@@ -43,7 +43,7 @@ class FileStorage(ABC):
     Tells which files and folders can't be used through this storage.
 
     Params:
-        Path: The full path, without links.
+        Path: The full path. This doesn't have to follow links in it.
     """
 
     @property
@@ -169,9 +169,14 @@ class FileStorage(ABC):
         """
         return self._sanitize_path(relative_path)
 
-    def is_protected(self, path: Path) -> bool:
-        """Check if a full path, without links, can't be used through this storage."""
-        return self.protected is not None and self.protected(path)
+    def is_protected(self, path: Path, follow_links: bool = True) -> bool:
+        """Check if a full path can't be used here, because of its name or a link."""
+        if not self.protected:
+            return False
+        path = Path(os.path.normpath(path))
+        return self.protected(path) or (
+            follow_links and self.protected(Path(os.path.realpath(path)))
+        )
 
     @contextmanager
     def mount(self, path: str | Path = ".") -> Generator[Path, Any, None]:
@@ -250,7 +255,7 @@ class FileStorage(ABC):
                 f"Attempted to access path '{full_path}' "
                 f"outside of storage '{self.root}'."
             )
-        if self.is_protected(full_path):
+        if self.is_protected(self.root / relative_path):
             raise ValueError(f"Attempted to access protected path '{full_path}'")
 
         return full_path

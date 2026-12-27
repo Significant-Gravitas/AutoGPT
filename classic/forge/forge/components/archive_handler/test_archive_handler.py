@@ -54,7 +54,15 @@ def test_there_and_back(
 
 @pytest.mark.parametrize(
     "name",
-    ["secret/a.txt", "x/../secret/a.txt", "../a.txt", ".git/config", "x/.GIT/hooks/a"],
+    [
+        "secret/a.txt",
+        "../a.txt",
+        ".git/config",
+        "x/.GIT/hooks/a",
+        # zipfile leaves out the dots, so it would write .git/hooks/a and secret/a.txt
+        ".git/../hooks/a",
+        "secret/../a.txt",
+    ],
 )
 @pytest.mark.parametrize("suffix", ["zip", "tar"])
 def test_extracting_what_must_not_change(
@@ -96,9 +104,35 @@ def test_extracting_through_a_link(
 ):
     """Before the link is there, the path of the file leads to a harmless place."""
     with tarfile.open(workspace / "bad.tar", "w") as archive:
-        add(archive, "x/link", tarfile.SYMTYPE, "../dir")
-        add(archive, "x/link/../secret/a.txt")
+        add(archive, "link", tarfile.SYMTYPE, ".")
+        add(archive, "link/secret/a.txt")
     with pytest.raises(CommandExecutionError, match="Unsafe archive"):
         archive_handler.extract_archive("bad.tar")
-    assert (workspace / "x/link").is_symlink()
+    assert (workspace / "link").is_symlink()
     assert (workspace / "secret/a.txt").read_text() == "secret"
+
+
+@pytest.mark.parametrize("name", [".git", "secret"])
+def test_extracting_into_a_linked_folder(
+    archive_handler: ArchiveHandlerComponent, workspace: Path, name: str
+):
+    """The link leads to a folder with another name, but the archive names this one."""
+    (workspace / "out").mkdir()
+    (workspace / "out" / name).symlink_to(workspace / "dir")
+    protected = workspace / "out/secret"
+    archive_handler.workspace.protected = lambda path: path.is_relative_to(protected)
+    with zipfile.ZipFile(workspace / "bad.zip", "w") as archive:
+        archive.writestr(f"{name}/b.txt", "changed")
+    with pytest.raises(CommandExecutionError, match="Unsafe archive"):
+        archive_handler.extract_archive("bad.zip", "out")
+    assert (workspace / "dir/b.txt").read_text() == "b"
+
+
+def test_extracting_harmless_links(
+    archive_handler: ArchiveHandlerComponent, workspace: Path
+):
+    with tarfile.open(workspace / "good.tar", "w") as archive:
+        add(archive, "tools/run", tarfile.SYMTYPE, "../run.sh")
+        add(archive, "run.sh")
+    archive_handler.extract_archive("good.tar", "out")
+    assert (workspace / "out/tools/run").read_text() == "changed"

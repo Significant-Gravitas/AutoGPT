@@ -236,10 +236,17 @@ async def test_protected_files(storage: LocalFileStorage):
     for file in ("dir/secret/a.txt", "dir/b.txt", "other/secret/a.txt"):
         await storage.write_file(file, file)
     (storage.root / "link").symlink_to(storage.root / "dir/secret/a.txt")
+    (storage.root / "dir/secret/b").symlink_to(storage.root / "dir/b.txt")
     secret = storage.root / "dir/secret"
     storage.protected = lambda path: path.is_relative_to(secret)
 
-    for path in ("dir/secret", "dir/secret/a.txt", "x/../dir/secret/a.txt", "link"):
+    for path in (
+        "dir/secret",
+        "dir/secret/a.txt",
+        "dir/secret/b",
+        "x/../dir/secret/a.txt",
+        "link",
+    ):
         with pytest.raises(ValueError):
             storage.read_file(path)
     with pytest.raises(ValueError):
@@ -259,4 +266,4 @@ async def test_protected_files(storage: LocalFileStorage):
         storage.rename("dir", "moved")
     storage.rename("other", "moved")
     assert (secret / "a.txt").read_text() == "dir/secret/a.txt"
-    assert [file.name for file in secret.iterdir()] == ["a.txt"]
+    assert {file.name for file in secret.iterdir()} == {"a.txt", "b"}

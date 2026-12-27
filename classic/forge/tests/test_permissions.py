@@ -1260,8 +1260,12 @@ class TestOwnData:
     ):
         """The settings for all other workspaces are in there, too."""
         monkeypatch.setattr("forge.permissions.USER_DATA", workspace / ".autogpt")
+        other = workspace / ".config/autogpt"
+        monkeypatch.setattr("forge.permissions.OTHER_SETTINGS", other)
         manager = request.getfixturevalue("manager")
         for name, allowed in (
+            (".config/autogpt/.env", False),
+            (".config/other/.env", True),
             (".autogpt/.env", False),
             (".autogpt/acp/project-1/.autogpt/autogpt.yaml", False),
             (".autogpt/skills/a/SKILL.md", True),
@@ -1287,6 +1291,36 @@ class TestOwnData:
         ):
             arguments = {"contents": "x", parameter: path}
             assert manager.is_allowed(command, arguments) == (command in reads), path
+
+    def test_links(self, workspace: Path, request: pytest.FixtureRequest):
+        """Neither the name of a link nor that of its target is a way around this."""
+        for name in ("settings.yaml", "history/A/state.json", "metadata/config"):
+            (workspace / name).parent.mkdir(parents=True, exist_ok=True)
+            (workspace / name).touch()
+        manager = request.getfixturevalue("manager")
+        own = workspace / ".autogpt"
+        (own / "agents").rmdir()
+        (own / "agents").symlink_to("../history")
+        (own / "autogpt.yaml").symlink_to("../settings.yaml")
+        (workspace / ".git").symlink_to("metadata")
+        manager = CommandPermissionManager(
+            workspace=workspace,
+            agent_dir=manager.agent_dir,
+            workspace_settings=manager.workspace_settings,
+            agent_permissions=AgentPermissions(),
+        )
+
+        for name in (
+            ".autogpt/autogpt.yaml",
+            "settings.yaml",
+            ".autogpt/agents/A/state.json",
+            "history/A/state.json",
+            ".git/config",
+            "metadata/config",
+        ):
+            arguments = {"filename": name, "contents": "x"}
+            assert not manager.is_allowed("write_file", arguments), name
+        assert manager.is_allowed("write_file", {"filename": "a.txt", "contents": "x"})
 
     def test_a_pattern_for_git(
         self, manager: CommandPermissionManager, workspace: Path

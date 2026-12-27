@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from enum import Enum
 from pathlib import Path, PureWindowsPath
@@ -42,6 +43,8 @@ PATH_ARGUMENTS = {
 
 USER_DATA = Path.home() / ".autogpt"
 """Has settings for all workspaces, which matters if the home folder is one, too."""
+OTHER_SETTINGS = Path.home() / ".config" / "autogpt"
+"""The other place where users can have such settings"""
 
 
 class ApprovalScope(str, Enum):
@@ -96,17 +99,19 @@ class OwnData:
     """
 
     def __init__(self, workspace: Path):
-        self._folder = _normalize(workspace / ".autogpt")
-        self._home = _normalize(USER_DATA)
+        folder = workspace / ".autogpt"
+        self._paths = locate(folder) | locate(folder / "autogpt.yaml")
+        self._folders = set().union(
+            *map(locate, (folder / "agents", USER_DATA, OTHER_SETTINGS))
+        )
+        self._skills = locate(USER_DATA / "skills")
 
     def includes(self, path: Path) -> bool:
-        """Whether a path belongs to it. This expects one without links."""
+        """Whether a path belongs to it. This doesn't follow links, see `locate`."""
         path = _fold(path)
-        return (
-            path in (self._folder, self._folder / "autogpt.yaml")
-            or path.is_relative_to(self._folder / "agents")
-            or path.is_relative_to(self._home)
-            and not path.is_relative_to(self._home / "skills")
+        return path in self._paths or (
+            any(map(path.is_relative_to, self._folders))
+            and not any(map(path.is_relative_to, self._skills))
         )
 
 
@@ -116,7 +121,7 @@ def is_in_git_folder(path: Path) -> bool:
     Git runs programs that are set up there. So allowing the agent to change other files
     doesn't include that, unless the user or a pattern says so.
     """
-    return ".git" in _fold(path).parts
+    return any(part.rstrip(". ") == ".git" for part in _fold(path).parts)
 
 
 class CommandPermissionManager:
@@ -170,6 +175,7 @@ class CommandPermissionManager:
         self.on_auto_approve = on_auto_approve
         self.also_deny = list(also_deny)
         self._own_data = OwnData(self.workspace)
+        self._git_folder = _fold(_resolve(self.workspace / ".git"))
         self._session_denied: set[str] = set()
 
     def check_command(
@@ -249,20 +255,23 @@ class CommandPermissionManager:
             if (
                 allowed
                 and command_name not in READING_COMMANDS
-                and any(map(is_in_git_folder, paths))
+                and any(
+                    is_in_git_folder(path) or path.is_relative_to(self._git_folder)
+                    for path in paths
+                )
             ):
                 patterns = [pattern for pattern in patterns if "/.git/" in pattern]
             if self._matches_patterns(command_name, args_str, patterns):
                 return PermissionCheckResult(allowed, scope)
         return None
 
-    def _get_paths(self, arguments: dict[str, Any]) -> list[Path]:
+    def _get_paths(self, arguments: dict[str, Any]) -> set[Path]:
         """Get the files and folders that a command is about."""
         paths: list[Any] = []
         for name in PATH_ARGUMENTS & arguments.keys():
             value = arguments[name]
             paths += value if isinstance(value, list) else [value]
-        return [_normalize(self.workspace / str(path)) for path in paths if path]
+        return set().union(*(locate(self.workspace / str(p)) for p in paths if p))
 
     def get_allowed_commands(self) -> list[str]:
         """Names of the commands on the allow lists, whatever arguments they allow"""
@@ -450,5 +459,6 @@ def _fold(path: Path) -> Path:
     return Path(path.as_posix().casefold())
 
 
-def _normalize(path: Path) -> Path:
-    return _fold(_resolve(path))
+def locate(path: Path) -> set[Path]:
+    """Get where a path leads: by its name, and if one follows the links in it."""
+    return {_fold(Path(os.path.normpath(path))), _fold(_resolve(path))}

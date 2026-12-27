@@ -114,7 +114,7 @@ class LocalFileStorage(FileStorage):
         return [
             file.relative_to(path)
             for file in path.rglob("*")
-            if file.is_file() and not self.is_protected(file)
+            if file.is_file() and not self.is_protected(file, follow_links=False)
         ]
 
     def list_folders(
@@ -125,7 +125,7 @@ class LocalFileStorage(FileStorage):
         return [
             folder.relative_to(path)
             for folder in (path.rglob("*") if recursive else path.iterdir())
-            if folder.is_dir() and not self.is_protected(folder)
+            if folder.is_dir() and not self.is_protected(folder, follow_links=False)
         ]
 
     def delete_file(self, path: str | Path) -> None:
@@ -169,7 +169,7 @@ class LocalFileStorage(FileStorage):
             files = list(source.rglob("*"))
             destination.mkdir(exist_ok=True, parents=True)
             for file in files:
-                if file.is_file() and not self.is_protected(file.resolve()):
+                if file.is_file() and not self.is_protected(file):
                     target = self.get_path(destination / file.relative_to(source))
                     target.parent.mkdir(exist_ok=True, parents=True)
                     target.write_bytes(file.read_bytes())
