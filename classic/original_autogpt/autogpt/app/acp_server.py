@@ -120,7 +120,7 @@ MAX_MESSAGE_SIZE = 50 * 1024 * 1024
 MAX_UNUSABLE_REPLIES = 3
 STOPPED_HERE = "(I stopped you here.)"
 MAX_SHOWN = 100_000
-"""How many characters of a file or an output the client gets to see"""
+"""How many characters of an output the client gets. Longer files have no diff."""
 WORKSPACE_FILE = "workspace.txt"
 """Says which folder the data is about"""
 TRANSCRIPT = "acp.jsonl"
@@ -171,12 +171,14 @@ def _text(text: str) -> TextContentBlock:
     return TextContentBlock(text=text)
 
 
-def _shorten(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {key: _shorten(item) for key, item in value.items()}
-    if isinstance(value, str) and len(value) > MAX_SHOWN:
-        return f"{value[:MAX_SHOWN]}\n… and {len(value) - MAX_SHOWN:,} more characters"
-    return value
+def _shorten(text: str) -> str:
+    more = len(text) - MAX_SHOWN
+    return f"{text[:MAX_SHOWN]}\n… and {more:,} more characters" if more > 0 else text
+
+
+def _to_line(text: str, max_length: int = 100) -> str:
+    line = " ".join(text.split())
+    return line if len(line) <= max_length else f"{line[: max_length - 1]}…"
 
 
 def _to_path(uri: str) -> str:
@@ -673,12 +675,12 @@ class Session:
         return finished
 
     def _note_start(self, tool: AssistantFunctionCall) -> None:
-        if self._stopped:
-            raise asyncio.CancelledError
         call = self._get_call(tool.arguments)
-        call.started = True
-        if tool.name != FINISH_COMMAND:
+        if tool.name != FINISH_COMMAND and not self._stopped:
             self._tell(ToolCallProgress(tool_call_id=call.id, status="in_progress"))
+        if self._stopped:  # maybe while the client was told
+            raise asyncio.CancelledError
+        call.started = True
 
     def _note_result(
         self,
@@ -708,7 +710,7 @@ class Session:
             tools = episode.action.get_tools()
             outcomes = [*results.values()] or [not_started] * len(tools)
             await agent.register_result(
-                episode.action, combine_results(tools, outcomes)
+                episode.action, agent.combine_results(tools, outcomes)
             )
         for call in self._calls:
             if call.id in results:
@@ -743,7 +745,7 @@ class Session:
         if content:
             raw_input = {"filename": arguments["filename"]}  # the diff has the rest
         else:
-            raw_input = _shorten(arguments)
+            raw_input = arguments
             # The title of a long command doesn't have all of it
             rest = dict(raw_input)
             code = rest.pop("command_line", None) or rest.pop("code", None)
@@ -754,13 +756,12 @@ class Session:
                 content=_text("\n\n".join(map(_fence, parts)))
             )
 
-        title = " ".join(str(tool).split())
         self._call_count += 1
         return _Call(
             id=f"call-{self._call_count}",
             tool=tool,
             details={
-                "title": title if len(title) <= 100 else f"{title[:99]}…",
+                "title": _to_line(str(tool)),
                 "name": tool.name,
                 "kind": KINDS.get(tool.name, "other"),
                 "raw_input": raw_input,
@@ -784,8 +785,6 @@ class Session:
                 old_text = file.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             return None
-        if len(new_text) > MAX_SHOWN:
-            return None
         return FileEditToolCallContent(
             path=str(file), old_text=old_text, new_text=new_text
         )
@@ -794,8 +793,9 @@ class Session:
         self, command: str, args: str, arguments: dict[str, Any]
     ) -> tuple[ApprovalScope, Optional[str]]:
         call = self._get_call(arguments)
-        pattern = self._permissions.generalize_pattern(command, args)
+        pattern = self._permissions.get_pattern(command, arguments)
         pattern = pattern.replace("{workspace}/", "").removesuffix("(**)")
+        pattern = _to_line(pattern, 500)  # The request has all of it
         options = [
             PermissionOption(
                 option_id=ApprovalScope.ONCE, name="Allow once", kind="allow_once"

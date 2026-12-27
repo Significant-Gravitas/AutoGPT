@@ -239,6 +239,11 @@ class TestPatternMatches:
         assert permission_manager._pattern_matches(
             "execute_shell(rm:-rf **)", "execute_shell", "rm:-rf /tmp/foo"
         )
+        # A line break at the end doesn't change what it does
+        for args, fits in (("git:push\n", True), ("git:push\nls", False)):
+            assert fits == permission_manager._pattern_matches(
+                "execute_shell(git:push)", "execute_shell", args
+            )
 
     def test_pattern_matches_shell_sudo(
         self, permission_manager: CommandPermissionManager
@@ -1377,31 +1382,61 @@ class TestOwnData:
         assert own_data.includes(home / "acp/folder/.autogpt/autogpt.yaml")
         assert not own_data.includes(home / "skills/a/SKILL.md")
 
-    def test_a_pattern_for_git(
-        self, manager: CommandPermissionManager, workspace: Path
+    @pytest.mark.parametrize(
+        "command, arguments, others",
+        [
+            ("write_file", {"filename": ".git/config"}, {"filename": ".git/HEAD"}),
+            # In a worktree, this is a file
+            ("write_file", {"filename": "a/.git"}, {"filename": "a/.git/config"}),
+            ("write_file", {"filename": "bare/a*b"}, {"filename": "bare/a-b"}),
+            (
+                "append_to_file",
+                {"filename": "bare/config", "contents": "a\nb\n"},
+                {"contents": "a\nc\n"},
+            ),
+            (
+                "copy_file",
+                {"source": "a", "destination": "link/update"},
+                {"source": "link/update", "destination": "a"},
+            ),
+        ],
+    )
+    def test_always_allowing_a_change_to_git(
+        self,
+        manager: CommandPermissionManager,
+        workspace: Path,
+        command: str,
+        arguments: dict[str, str],
+        others: dict[str, str],
     ):
-        hook = {"filename": "module/.git/hooks/pre-commit", "contents": "x"}
+        """This is only about exactly the same command."""
+        git_init = ["git", "init", "-q", "--bare", "bare"]
+        subprocess.run(git_init, cwd=workspace, check=True)
+        (workspace / "link").symlink_to("bare/hooks")
         manager.prompt_fn = lambda *_: (ApprovalScope.WORKSPACE, None)
-        assert manager.check_command("write_file", hook).allowed
-        assert manager.is_allowed("write_file", hook)
-        assert not manager.is_allowed("write_file", {"filename": ".git/hooks/other"})
+        assert not manager.is_allowed(command, arguments)
+        assert manager.check_command(command, arguments).allowed
+        manager.workspace_settings = WorkspaceSettings.load_or_create(workspace)
+        assert manager.is_allowed(command, arguments)
+        assert not manager.is_allowed(command, {**arguments, **others})
 
-        # In a worktree, this is a file
-        assert manager.check_command("write_file", {"filename": "a/.git"}).allowed
-        assert manager.is_allowed("write_file", {"filename": "a/.git"})
-        assert not manager.is_allowed("write_file", {"filename": "a/.git/config"})
-
-        # This names another folder
-        manager.workspace_settings.permissions.allow.append(
-            "write_file({workspace}/a.github/**)"
-        )
-        github = {"filename": "a.github/.git/config"}
-        assert not manager.is_allowed("write_file", github)
-
-        copy = {"source": "a/.git", "destination": "b/.git"}
-        assert manager.check_command("copy_file", copy).allowed
-        assert manager.is_allowed("copy_file", copy)
-        assert not manager.is_allowed("move_file", copy)
+    @pytest.mark.parametrize(
+        "pattern, allowed",
+        [
+            ("copy_file(**.git**)", True),
+            ("copy_file(a:.git/**)", True),
+            ("copy_file(a:.git/config)", True),
+            ("copy_file(a:**)", False),
+            ("copy_file(**.github**)", False),
+            ("move_file(**.git**)", False),
+        ],
+    )
+    def test_a_pattern_for_git(
+        self, manager: CommandPermissionManager, pattern: str, allowed: bool
+    ):
+        manager.workspace_settings.permissions.allow.append(pattern)
+        arguments = {"source": "a", "destination": ".git/config"}
+        assert manager.is_allowed("copy_file", arguments) == allowed
 
 
 @pytest.mark.parametrize(

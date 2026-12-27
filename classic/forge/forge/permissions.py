@@ -42,7 +42,7 @@ PATH_ARGUMENTS = {
 """The arguments of all commands that say which files or folders to use."""
 
 GIT_FOLDER = re.compile(r"(?<![^/\\:(*])\.git(?![^/\\:)*])", re.IGNORECASE)
-"""Finds the name of such a folder in a pattern, or in the arguments of a command."""
+"""Finds the name of such a folder in a pattern."""
 
 USER_DATA = Path.home() / ".autogpt"
 """Has settings for all workspaces, which matters if the home folder is one, too."""
@@ -248,7 +248,7 @@ class CommandPermissionManager:
             return PermissionCheckResult(False, ApprovalScope.DENY)
 
         scope, feedback = self.prompt_fn(command_name, args_str, arguments)
-        pattern = self.generalize_pattern(command_name, args_str)
+        pattern = self.get_pattern(command_name, arguments)
 
         if scope == ApprovalScope.ONCE:
             # Allow this one time only, don't save anywhere
@@ -281,6 +281,7 @@ class CommandPermissionManager:
         paths = self._get_paths(arguments)
         if any(map(self._own_data.includes, paths)):
             return PermissionCheckResult(False, ApprovalScope.DENY)
+        changes_git = self._changes_git(command_name, paths)
 
         agent = self.agent_permissions.permissions
         workspace = self.workspace_settings.permissions
@@ -292,12 +293,8 @@ class CommandPermissionManager:
             (workspace.allow, ApprovalScope.WORKSPACE),
         ):
             allowed = scope != ApprovalScope.DENY
-            if (
-                allowed
-                and command_name not in READING_COMMANDS
-                and any(map(self._git_data.includes, paths))
-            ):
-                patterns = [p for p in patterns if GIT_FOLDER.search(p)]
+            if allowed and changes_git:
+                patterns = list(filter(_may_change_git, patterns))
             if self._matches_patterns(command_name, args_str, patterns):
                 return PermissionCheckResult(allowed, scope)
         return None
@@ -309,6 +306,11 @@ class CommandPermissionManager:
             value = arguments[name]
             paths += value if isinstance(value, list) else [value]
         return set().union(*(locate(self.workspace / str(p)) for p in paths if p))
+
+    def _changes_git(self, command_name: str, paths: set[Path]) -> bool:
+        return command_name not in READING_COMMANDS and any(
+            map(self._git_data.includes, paths)
+        )
 
     def get_allowed_commands(self) -> list[str]:
         """Names of the commands on the allow lists, whatever arguments they allow"""
@@ -392,7 +394,7 @@ class CommandPermissionManager:
             True if pattern matches.
         """
         # Parse pattern: command_name(args_pattern)
-        match = re.match(r"^(\w+)\((.+)\)$", pattern)
+        match = re.match(r"^(\w+)\((.+)\)$", pattern, re.DOTALL)
         if not match:
             return False
 
@@ -413,15 +415,28 @@ class CommandPermissionManager:
             # Compare with forward slashes, like the wildcards
             args_pattern = args_pattern.replace("\\", "/")
 
+        # A line break at the end doesn't make it another command
+        candidates = [args, args.removesuffix("\n")]
         # `folder/**` covers the folder itself, and `https://site/**` its home page
-        candidates = [args]
         if cmd in ("list_folder", "read_webpage"):
             candidates.append(f"{args}/")
 
         return any(_matches_glob(args_pattern, c) for c in candidates)
 
+    def get_pattern(self, command_name: str, arguments: dict[str, Any]) -> str:
+        """Get the pattern to allow if the user always approves a command like this."""
+        args_str = self._format_args(command_name, arguments)
+        if self._changes_git(command_name, self._get_paths(arguments)):
+            # Too important to allow anything else along with it
+            args_str = args_str.replace("*", "[*]")
+            if command_name in FILE_COMMANDS:
+                folder = f"{self.workspace.as_posix()}/"
+                args_str = args_str.replace(folder, "{workspace}/", 1)
+            return f"{command_name}({args_str})"
+        return self.generalize_pattern(command_name, args_str)
+
     def generalize_pattern(self, command_name: str, args_str: str) -> str:
-        """Get the pattern to allow if the user always approves a command like this.
+        """Get a pattern for a command and others like it.
 
         Args:
             command_name: Name of the command.
@@ -442,7 +457,7 @@ class CommandPermissionManager:
             if command_name == "list_folder":
                 # Listing is recursive, so this shows nothing that wasn't approved
                 path = path / "**"
-            elif in_workspace and not GIT_FOLDER.fullmatch(path.name):
+            elif in_workspace:
                 # Generalize to the files next to it
                 path = path.parent / "*"
             return f"{command_name}({path.as_posix()})"
@@ -466,12 +481,14 @@ class CommandPermissionManager:
             # Without http(s) there is no site to generalize to
             return f"read_webpage({args_str})"
 
-        # Changes to a .git folder need a pattern that names it
-        if GIT_FOLDER.search(args_str):
-            return f"{command_name}(**.git**)"
-
         # Generic: use ** wildcard to match any arguments including those with /
         return f"{command_name}(**)"
+
+
+def _may_change_git(pattern: str) -> bool:
+    """Whether a pattern names a .git folder, or allows nothing but one command."""
+    has_wildcard = "*" in pattern.replace("[*]", "")
+    return GIT_FOLDER.search(pattern) is not None or not has_wildcard
 
 
 def _matches_glob(pattern: str, text: str) -> bool:

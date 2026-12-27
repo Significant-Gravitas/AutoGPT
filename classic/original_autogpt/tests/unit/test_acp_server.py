@@ -274,29 +274,29 @@ async def test_a_diff_shows_only_what_the_agent_may_read(
 
 
 async def test_files_that_cannot_be_shown(replies: list[Any], tmp_path: Path) -> None:
+    """The client gets all that AutoGPT writes, but not everything that was there."""
     (tmp_path / "data").write_bytes(b"\xff\xfe\x00")
     long = "All work and no play makes Jack a dull boy. " * 5000
-    write = tool_calls(
-        call("write_file", filename="data", contents="text now"),
-        call("write_file", filename="long.txt", contents=long),
-        call("read_file", filename="long.txt"),
-    )
-    replies += [write, FINISH]
+    data = call("write_file", filename="data", contents="text now")
+    new = call("write_file", filename="long.txt", contents=long)
+    read = call("read_file", filename="long.txt")
+    old = call("write_file", filename="long.txt", contents=f"{long}The end")
+    replies += [tool_calls(data, new, read), tool_calls(old), FINISH]
     editor = Editor()
     async with start(editor) as connection:
         session = await connection.new_session(cwd=str(tmp_path))
         await say(connection, session.session_id, "Write it all down")
 
-    # Neither looks like a new file, and AutoGPT has really written all of it
-    data, big, _ = [u for u in editor.updates if u.session_update == "tool_call"]
-    assert (data.content[0].type, big.content[0].type) == ("content", "content")
-    assert "text now" in data.content[0].content.text
-    assert "and 120,000 more characters" in big.content[0].content.text
-    assert (tmp_path / "long.txt").read_text() == long
-    *_, output, _ = editor.updates
-    assert output.content[0].content.text.endswith("and 120,000 more characters")
-    [transcript] = acp_server.get_data_dir(tmp_path).glob("agents/*/acp.jsonl")
-    assert transcript.stat().st_size < 2 * len(long)
+    shown = [u.content[0] for u in editor.updates if u.session_update == "tool_call"]
+    assert [content.type for content in shown] == ["content", "diff", *["content"] * 2]
+    assert "text now" in shown[0].content.text
+    assert shown[1].new_text == long
+    assert f"{long}The end" in shown[3].content.text
+    *_, read_update = [
+        u for u in editor.updates if getattr(u, "tool_call_id", None) == "call-3"
+    ]
+    output = read_update.content[0].content.text
+    assert len(output) < 101_000 and output.endswith("and 120,000 more characters")
 
 
 async def test_what_is_allowed_in_a_folder_goes_for_all_its_sessions(
@@ -600,8 +600,20 @@ async def test_stopping_the_next_task(replies: list[Any], tmp_path: Path) -> Non
     assert stopped in prompts[3]
 
 
+@pytest.mark.parametrize(
+    "text, known",
+    [
+        ("The file has this", "The file has this"),
+        ("word " * 100_000, "Command returned too much output"),
+    ],
+    ids=["short", "too long for the prompt"],
+)
 async def test_stopping_before_the_next_command(
-    replies: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    replies: list[Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    known: str,
 ) -> None:
     """The one that is running gets to its end, but others of that reply don't start."""
     reading, stopped = threading.Event(), threading.Event()
@@ -614,7 +626,7 @@ async def test_stopping_before_the_next_command(
         return open_file(self, path, *args, **kwargs)
 
     monkeypatch.setattr(LocalFileStorage, "open_file", open_slowly)
-    (tmp_path / "slow.txt").write_text("The file has this")
+    (tmp_path / "slow.txt").write_text(text)
     read = call("read_file", filename="slow.txt")
     write = call("write_file", filename="new.txt", contents="new")
     replies += [tool_calls(read, write), FINISH]
@@ -636,8 +648,34 @@ async def test_stopping_before_the_next_command(
 
     assert not (tmp_path / "new.txt").exists()
     # It knows exactly how far it got
-    assert "The file has this" in prompts[-1]
+    assert known in prompts[-1]
+    assert len(prompts[-1]) < 100_000
     assert prompts[-1].count("Not carried out, because the user stopped you") == 1
+
+
+async def test_stopping_right_before_a_command(
+    replies: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stop can come while the client hears that the command starts."""
+    replies += [tool_calls(call("write_file", filename="a.txt", contents="a")), FINISH]
+    editor = Editor()
+    where = {"cwd": str(tmp_path)}
+    async with start(editor) as connection:
+        session_id = (await connection.new_session(**where)).session_id
+        tell = acp_server.Session._tell
+
+        def tell_slowly(self: Any, update: Any) -> None:
+            tell(self, update)
+            if getattr(update, "status", None) == "in_progress":
+                self.stop()
+
+        monkeypatch.setattr(acp_server.Session, "_tell", tell_slowly)
+        assert await say(connection, session_id, "Write it down") == "cancelled"
+        assert editor.shown[-1] == ("tool_call_update", "call-1", "failed")
+        await say(connection, session_id, "What have you done?")
+
+    assert not (tmp_path / "a.txt").exists()
+    assert "Not carried out, because the user stopped you" in prompts[-1]
 
 
 async def test_stopping_in_the_middle_of_a_command(
@@ -710,8 +748,8 @@ async def test_quitting_instead_of_giving_permission(
         session_id = (await connection.new_session(**where)).session_id
         turn = asyncio.create_task(say(connection, session_id, "Clean up"))
         await asyncio.wait_for(asked.wait(), 10)
-    with pytest.raises(ConnectionError):
-        await turn
+    with contextlib.suppress(ConnectionError):  # The answer can be faster than that
+        assert await turn == "cancelled"
 
     # The command isn't still waiting, and the agent knows what has happened
     editor = Editor()
@@ -734,8 +772,8 @@ async def test_quitting_while_it_works(replies: list[Any], tmp_path: Path) -> No
         turn = asyncio.create_task(say(connection, session.session_id, "Count"))
         await asyncio.to_thread(thinking.wait, 10)
     # `start` has checked that it ends soon
-    with pytest.raises(ConnectionError):
-        await turn
+    with contextlib.suppress(ConnectionError):
+        assert await turn == "cancelled"
 
 
 async def test_loading_a_session(replies: list[Any], tmp_path: Path) -> None:
@@ -1111,10 +1149,14 @@ def test_nothing_is_asked_in_the_terminal(monkeypatch: pytest.MonkeyPatch) -> No
     serve.assert_called_once()
 
 
-def test_the_old_command_says_what_to_use() -> None:
+def test_the_old_command_says_what_to_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TELEMETRY_OPT_IN", raising=False)
+    monkeypatch.setattr("autogpt.app.telemetry.env_file_exists", lambda: True)
     result = CliRunner().invoke(cli, ["serve", "--debug", "something"])
     assert result.exit_code == 1
+    assert result.output.startswith("Error: `autogpt serve` doesn't exist any more")
     assert "Use `autogpt acp` instead" in result.output
+    assert "autogpt acp" in CliRunner().invoke(cli, ["serve", "--help"]).output
     assert "serve" not in CliRunner().invoke(cli, ["--help"]).output
 
 

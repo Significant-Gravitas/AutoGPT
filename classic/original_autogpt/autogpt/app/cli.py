@@ -14,8 +14,9 @@ from .telemetry import setup_telemetry
 @click.group(invoke_without_command=True)
 @click.pass_context
 def cli(ctx: click.Context):
-    # `acp` talks to another program over stdin and stdout, so it can't ask there
-    setup_telemetry(may_ask=ctx.invoked_subcommand != "acp")
+    # `acp` talks to another program over stdin and stdout, so it can't ask there. Nor
+    # can the scripts that still start `serve`.
+    setup_telemetry(may_ask=ctx.invoked_subcommand not in ("acp", "serve"))
 
     # Invoke `run` by default
     if ctx.invoked_subcommand is None:
@@ -182,7 +183,7 @@ def run(
     context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
 )
 def serve() -> None:
-    """Tells what to use now, for scripts that still start this."""
+    """Use `autogpt acp` instead. This is only here to say so."""
     raise click.ClickException(
         "`autogpt serve` doesn't exist any more. Use `autogpt acp` instead: "
         "https://agpt.co/docs/classic/setup/usage#acp-in-your-code-editor"

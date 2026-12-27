@@ -66,6 +66,7 @@ from forge.models.action import (
 )
 from forge.models.config import Configurable
 from forge.permissions import CommandPermissionManager
+from forge.utils.const import FINISH_COMMAND
 from forge.utils.exceptions import (
     AgentException,
     AgentFinished,
@@ -612,15 +613,25 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
             else:
                 results.append(ActionSuccessResult(outputs=outcome.message))
 
-        # Leave out the longest outputs if there is too much for the prompt. The reason
-        # to finish is not for the prompt, but for the user.
+        return self.combine_results(tools, results), None if failed else finished
+
+    def combine_results(
+        self,
+        tools: list[AssistantFunctionCall],
+        results: list[ActionSuccessResult | ActionErrorResult],
+    ) -> ActionSuccessResult | ActionErrorResult:
+        """Combine what came of tools that were called at once.
+
+        This leaves out the longest outputs if there is too much for the prompt.
+        """
+        results = results.copy()
         sizes = [
             (
-                0
-                if isinstance(outcome, AgentFinished)
-                else self.llm_provider.count_tokens(str(outcome), self.llm.name)
+                0  # The reason to finish is not for the prompt, but for the user
+                if tool.name == FINISH_COMMAND
+                else self.llm_provider.count_tokens(str(result), self.llm.name)
             )
-            for outcome in outcomes
+            for tool, result in zip(tools, results)
         ]
         while sum(sizes) > self.send_token_limit // 3:
             longest = sizes.index(max(sizes))
@@ -629,8 +640,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
                 reason="Command returned too much output. "
                 "Do not execute this command again with the same arguments."
             )
-
-        return combine_results(tools, results), None if failed else finished
+        return combine_results(tools, results)
 
     def _get_command(self, command_name: str) -> Command:
         for command in reversed(self.commands):
