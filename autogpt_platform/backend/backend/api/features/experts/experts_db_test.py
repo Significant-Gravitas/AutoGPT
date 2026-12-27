@@ -4846,7 +4846,7 @@ async def test_seed_deletes_a_paused_removed_cadence_job(server: SpinTestServer)
     owner = await _create_seed_user()
     template = await _seed_template(name="Maria", preload_listings=[])
     hired = await experts_db.hire_expert(owner.id, template.id, None)
-    await prisma.models.ExpertWorkflow.prisma().create(
+    row = await prisma.models.ExpertWorkflow.prisma().create(
         data={
             "expertId": hired.expert.id,
             "storeListingVersionId": expected[removed_slug],
@@ -4864,6 +4864,11 @@ async def test_seed_deletes_a_paused_removed_cadence_job(server: SpinTestServer)
         await seed._clear_removed_cadences()
 
     sched.delete_schedule.assert_any_await("sched-paused", user_id=owner.id)
+    cleared = await prisma.models.ExpertWorkflow.prisma().find_unique(
+        where={"id": row.id}
+    )
+    assert cleared is not None
+    assert (cleared.scheduleId, cleared.scheduleCron) == (None, None)
 
 
 @pytest.mark.parametrize("cron", ["40 7 * * *", "0 8 * * 1"])
