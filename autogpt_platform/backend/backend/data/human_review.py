@@ -5,7 +5,7 @@ Handles all database operations for pending human reviews.
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from prisma.bases import BasePendingHumanReview
@@ -37,7 +37,7 @@ from backend.copilot.constants import (
     parse_node_id_from_exec_id,
     step_card_id,
 )
-from backend.data.db import transaction
+from backend.data.db import query_raw_with_schema, transaction
 from backend.data.execution import get_graph_execution_meta
 from backend.data.personal_scope import personal_org_ids
 from backend.data.tenancy import tenancy_for_new_row
@@ -493,6 +493,73 @@ async def has_pending_reviews_for_graph_exec(graph_exec_id: str) -> bool:
         where={"graphExecId": graph_exec_id, "status": ReviewStatus.WAITING}
     )
     return count > 0
+
+
+class AnsweredRun(BaseModel):
+    """A paused run whose reviews are all answered."""
+
+    id: str
+    user_id: str
+    graph_id: str
+    graph_version: int
+    organization_id: str
+    team_id: str | None
+    has_step_left: bool
+
+
+async def get_answered_runs_not_resumed(
+    *,
+    answered_for: timedelta,
+    answered_within: timedelta,
+    limit: int,
+    run_id: str | None = None,
+) -> list[AnsweredRun]:
+    """The runs that still wait though nobody is asked any more: every review is
+    answered, the last one at least *answered_for* and at most *answered_within* ago,
+    and an answer there hasn't been used. Not one somebody was stopping: that uses
+    them all up (`cancel_pending_reviews_for_execution`).
+
+    In random order: with more than *limit*, those refused each time would otherwise
+    keep the others from their turn. With *run_id*, that run alone, if it still is one.
+
+    ⚠️ **No `user_id` check**: for the regular check of all runs only."""
+    rows = await query_raw_with_schema(
+        """
+        SELECT run."id",
+               run."userId" AS user_id,
+               run."agentGraphId" AS graph_id,
+               run."agentGraphVersion" AS graph_version,
+               run."organizationId" AS organization_id,
+               run."teamId" AS team_id,
+               EXISTS (
+                   SELECT 1 FROM {schema_prefix}"AgentNodeExecution" AS step
+                   WHERE step."agentGraphExecutionId" = run."id"
+                     AND step."executionStatus" IN ('QUEUED', 'RUNNING', 'REVIEW')
+               ) AS has_step_left
+        FROM {schema_prefix}"AgentGraphExecution" AS run
+        JOIN (
+            SELECT "graphExecId", MAX("reviewedAt") AS answered_at
+            FROM {schema_prefix}"PendingHumanReview"
+            WHERE "graphExecId" IS NOT NULL
+            GROUP BY "graphExecId"
+            HAVING BOOL_AND("status" <> 'WAITING')
+               AND BOOL_OR(NOT "processed")
+        ) AS review ON review."graphExecId" = run."id"
+        WHERE run."executionStatus" = 'REVIEW'
+          AND NOT run."isDeleted"
+          AND review.answered_at BETWEEN
+              (now() AT TIME ZONE 'UTC') - make_interval(secs => $1)
+              AND (now() AT TIME ZONE 'UTC') - make_interval(secs => $2)
+          AND ($4::text IS NULL OR run."id" = $4)
+        ORDER BY random()
+        LIMIT $3
+        """,
+        answered_within.total_seconds(),
+        answered_for.total_seconds(),
+        limit,
+        run_id,
+    )
+    return [AnsweredRun.model_validate(row) for row in rows]
 
 
 async def get_reviews(
@@ -1093,6 +1160,8 @@ async def cancel_pending_reviews_for_execution(graph_exec_id: str, user_id: str)
     Cancel all pending reviews for a graph execution (e.g., when execution is stopped).
 
     Marks all WAITING reviews as REJECTED with a message indicating the execution was stopped.
+    An answer the run hasn't used yet counts as used, so that nothing starts the run
+    again (`get_answered_runs_not_resumed`), even if ending it fails after this.
 
     Args:
         graph_exec_id: The graph execution ID
@@ -1114,6 +1183,16 @@ async def cancel_pending_reviews_for_execution(graph_exec_id: str, user_id: str)
         )
 
     waiting = await get_waiting_review_ids_for_execution(graph_exec_id, user_id)
+    # First: if the next write fails, a review still waits, and nothing starts either.
+    await PendingHumanReview.prisma().update_many(
+        where={
+            "graphExecId": graph_exec_id,
+            "userId": user_id,
+            "status": {"not": ReviewStatus.WAITING},
+            "processed": False,
+        },
+        data={"processed": True},
+    )
     result = await PendingHumanReview.prisma().update_many(
         where={
             "graphExecId": graph_exec_id,

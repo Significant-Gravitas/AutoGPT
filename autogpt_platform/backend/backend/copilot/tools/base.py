@@ -28,6 +28,7 @@ from backend.copilot.google_data_redaction import (
 from backend.copilot.model import ChatSession
 from backend.copilot.response_model import StreamToolOutputAvailable
 from backend.copilot.session_permissions import TEAM_EXPERT_ALLOWED_TOOLS
+from backend.copilot.stopped_call import Stopped
 from backend.copilot.tool_call_context import tool_call_context
 from backend.copilot.tool_image import HeldImage, parse_held_image
 from backend.copilot.tools.team_expert_answers import answer_for_team_expert
@@ -54,7 +55,7 @@ from backend.util import tracing
 from backend.util.exceptions import ExpertNotFoundError
 from backend.util.truncate import truncate
 
-from .capability_gates import gate_denied, gate_denied_error
+from .capability_gates import call_denied, gate_denied_error
 from .external_links import caller_strings
 from .models import (
     ApprovalRequiredResponse,
@@ -482,6 +483,17 @@ class BaseTool:
         """
         return ()
 
+    def answers_to(self, args: dict[str, Any] | None) -> tuple[frozenset[str], ...]:
+        """The tools a turn has to be allowed for it to make a call with *args*.
+        Any one of these sets is enough.
+
+        For a tool whose arguments decide what it does: a call that only does
+        what other tools are for may run wherever those may. Without *args* it
+        answers for any call at all, which is for showing the tool and never
+        for letting a call through.
+        """
+        return (frozenset({self.name}),)
+
     @property
     def resource_access(self) -> ResourceAccess:
         return "execute"
@@ -763,8 +775,8 @@ class BaseTool:
             return self._refused(
                 session, tool_call_id, "expert_unavailable", _EXPERT_GONE
             )
-        # Hiding a tool from the schema is presentation; this is the boundary.
-        # A spawned turn's envelope can only ever be narrower than its spawner's.
+        # Hiding a tool from the schema is presentation. This check and the next are
+        # the boundary.
         if (
             acting_team_expert() is not None
             and self.name not in TEAM_EXPERT_ALLOWED_TOOLS
@@ -777,8 +789,12 @@ class BaseTool:
                 "don't try another way.",
             )
         carry_own_team_only(session)
+        # A spawned turn's envelope can only ever be narrower than its spawner's.
         envelope = get_current_envelope()
-        if envelope is not None and not envelope.permits(self.name):
+        allowed_by = self.answers_to(kwargs)
+        if envelope is not None and not any(
+            all(map(envelope.permits, names)) for names in allowed_by
+        ):
             logger.warning(
                 "Refusing tool outside turn envelope: tool=%s session=%s depth=%s",
                 self.name,
@@ -805,7 +821,7 @@ class BaseTool:
         # A deferred tool arrives here resolved out of a ``run_capability``
         # dispatch, so gating it by name has to happen on the way in or it
         # does not happen at all.
-        if gate_denied(self.name):
+        if call_denied(allowed_by):
             denial = gate_denied_error(self.name, session.session_id)
             mark_tool_failed(denial.failure_reason())
             return StreamToolOutputAvailable(
@@ -999,6 +1015,7 @@ class BaseTool:
                 session,
                 decision.reason,
                 review_id=decision.review_id,
+                stopped=decision.stopped,
                 args=kwargs,
                 headline=decision.headline,
             ),
@@ -1089,6 +1106,7 @@ class BaseTool:
         session: ChatSession,
         reason: str,
         review_id: str | None = None,
+        stopped: Stopped | None = None,
         args: dict[str, Any] | None = None,
         headline: "Headline | None" = None,
     ) -> StreamToolOutputAvailable:
@@ -1100,11 +1118,12 @@ class BaseTool:
             toolCallId=tool_call_id,
             toolName=self.name,
             output=ApprovalRequiredResponse(
-                message=refusal_message(reason, review_id),
+                message=refusal_message(reason, review_id, stopped),
                 session_id=session.session_id,
                 tool_name=self.name,
                 reason=reason,
                 review_id=review_id,
+                stopped=stopped,
                 ask=headline.ask,
                 object=headline.object,
             ).model_dump_json(),

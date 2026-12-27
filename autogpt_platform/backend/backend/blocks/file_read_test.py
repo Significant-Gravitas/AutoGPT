@@ -106,6 +106,34 @@ async def test_too_many_outputs_are_refused_before_the_first(
     assert await read(content, delimiter="\n", row_limit=3) == ["aaa", "bb", "c"]
 
 
+@pytest.mark.parametrize(
+    "inputs, advice",
+    [
+        ({}, "Set a row limit to read it in parts."),
+        ({"row_limit": 4}, "Lower the row limit, and use skip rows to read the rest."),
+    ],
+)
+async def test_the_refusal_says_how_to_read_a_long_file(
+    read, monkeypatch, inputs, advice
+):
+    monkeypatch.setattr(text, "MAX_ROW_OUTPUTS", 3)
+
+    with pytest.raises(ValueError, match=f"{advice}$"):
+        await read("a\nb\nc\nd\ne", delimiter="\n", **inputs)
+    rows = await read("a\nb\nc\nd\ne", delimiter="\n", row_limit=3, skip_rows=3)
+    assert rows == ["d", "e"]
+
+
+async def test_the_size_limit_counts_characters(read):
+    assert await read("äöüß", size_limit=2) == ["äö", "üß"]
+    [size_limit] = [
+        field
+        for name, field in FileReadBlock.Input.model_fields.items()
+        if name == "size_limit"
+    ]
+    assert "number of characters" in (size_limit.description or "")
+
+
 async def test_the_refusal_of_one_long_row_says_what_helps(read, monkeypatch):
     monkeypatch.setattr(text, "MAX_ROW_OUTPUTS", 3)
 

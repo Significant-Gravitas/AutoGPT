@@ -45,8 +45,10 @@ autogpt/
 ├── agents/                        # Core agent
 │   ├── agent.py                   # Agent class (extends BaseAgent)
 │   ├── agent_manager.py           # State persistence (load/save)
-│   └── prompt_strategies/
-│       └── one_shot.py            # Prompt building + response parsing
+│   └── prompt_strategies/         # Prompt building + response parsing
+│       ├── base.py                # Shared by the strategies
+│       ├── one_shot.py            # The default strategy
+│       └── ...                    # One file for each other strategy
 └── agent_factory/                 # Agent creation
     ├── configurators.py           # create_agent(), configure_agent_with_state()
     └── profile_generator.py       # AI profile generation
@@ -83,7 +85,7 @@ Agent(
 
 **Key Methods**:
 - `propose_action()` → Builds prompt, calls LLM, returns `OneShotAgentActionProposal`
-- `execute(proposal)` → Runs the proposed tool, returns `ActionResult`
+- `execute(proposal)` → Runs the proposed tools, returns `ActionResult`
 - `do_not_execute(proposal, feedback)` → Registers user feedback instead
 
 ### Main Loop (`app/main.py:run_interaction_loop`)
@@ -108,23 +110,29 @@ While cycles_remaining > 0:
 ```python
 thoughts: AssistantThoughts  # observations, reasoning, plan, self_criticism
 use_tool: AssistantFunctionCall  # {name, arguments}
+use_tools: Optional[list[AssistantFunctionCall]]  # If the model called several at once
 ```
 
 **`AssistantThoughts`**:
 ```python
 observations: str      # From last action result
-text: str              # Main thoughts
-reasoning: str         # Why this thought
+reasoning: str         # Why this action
 self_criticism: str    # Constructive critique
 plan: list[str]        # Multi-step plan
-speak: str             # What to say to user
 ```
+
+Claude 5 refuses prompts that ask it to write out its reasoning. Strategies don't ask
+models with `keeps_reasoning_private` for thoughts (see `asks_for_thoughts`). The user
+gets to see the text of the reply, or else a summary of the model's thinking.
 
 **Prompt Structure**:
 1. System prompt (intro + profile + directives + commands)
 2. Task as user message
 3. Message history from components
 4. "Determine next action" instruction
+
+A strategy can also ask for a reply that is not an action yet, like a plan. Then
+`parse_response_content` returns `None`, and the agent builds the next prompt.
 
 ### Configuration (`app/config.py`)
 
