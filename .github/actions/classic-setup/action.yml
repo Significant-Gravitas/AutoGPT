@@ -1,6 +1,11 @@
 name: Set up Classic
 description: Install uv, Python and what Classic's lock file has. Needs a checkout.
 
+inputs:
+  python-version:
+    description: The version of Python to use
+    default: "3.12"
+
 runs:
   using: composite
   steps:
@@ -9,7 +14,7 @@ runs:
       with:
         # Keep this the same as in classic/Dockerfile.autogpt
         version: "0.13.15"
-        python-version: "3.12"
+        python-version: ${{ inputs.python-version }}
         working-directory: classic
 
     - name: Install Python dependencies

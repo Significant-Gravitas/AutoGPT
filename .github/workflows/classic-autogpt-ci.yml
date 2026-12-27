@@ -63,6 +63,10 @@ jobs:
 
       - name: Set up uv, Python and the dependencies
         uses: $/.github/actions/classic-setup
+        with:
+          # The other version that Classic supports. The Docker CI runs the same
+          # tests with 3.12.
+          python-version: "3.13"
 
       # For the tests that call Claude, which skip without it. The federation
       # rule gives a token only to pull requests from this repository's branches

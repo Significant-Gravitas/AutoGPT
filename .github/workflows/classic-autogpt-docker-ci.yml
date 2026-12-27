@@ -8,6 +8,10 @@ on:
       - '.github/actions/start-minio/**'
       - 'classic/original_autogpt/**'
       - 'classic/forge/**'
+      - 'classic/direct_benchmark/**'
+      - 'classic/Dockerfile.autogpt'
+      - 'classic/pyproject.toml'
+      - 'classic/uv.lock'
   pull_request:
     branches: [ master, dev, release-* ]
     paths:
@@ -15,6 +19,10 @@ on:
       - '.github/actions/start-minio/**'
       - 'classic/original_autogpt/**'
       - 'classic/forge/**'
+      - 'classic/direct_benchmark/**'
+      - 'classic/Dockerfile.autogpt'
+      - 'classic/pyproject.toml'
+      - 'classic/uv.lock'
 
 permissions:
   contents: read
