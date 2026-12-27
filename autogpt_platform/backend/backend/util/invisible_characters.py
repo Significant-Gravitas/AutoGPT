@@ -27,9 +27,8 @@ _INVISIBLE = re.compile(INVISIBLE_CHARACTERS)
 
 
 def as_shown(text: str) -> str:
-    """*text*, one line of it, as a reader sees it: in NFKC, which turns
-    full-width letters and the like into plain ones, and without the characters
-    that show as nothing. In NFKC again last, as two characters may only meet
-    once what stood between them is gone."""
-    plain = unicodedata.normalize("NFKC", text)
-    return unicodedata.normalize("NFKC", _INVISIBLE.sub("", plain))
+    """*text*, one line of it, as a reader sees it: without the characters that
+    show as nothing, then in NFKC, which turns full-width letters and the like
+    into plain ones and joins an accent to the letter it now meets. No other
+    character's NFKC form has one that shows as nothing in it."""
+    return unicodedata.normalize("NFKC", _INVISIBLE.sub("", text))
