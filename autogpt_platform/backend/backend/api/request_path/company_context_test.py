@@ -8,7 +8,7 @@ the message and its turn is cut: the turn runs here.
 import json
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -36,6 +36,7 @@ from backend.copilot.sdk.first_turn_context import rebuild_first_turn_context
 from backend.copilot.service import company_context_after_kickoff
 from backend.copilot.tools import delegate_to_expert, session_context
 from backend.copilot.tree import root_envelope
+from backend.data import company_profile
 from backend.data.company_profile import CompanyProfile
 from backend.data.db import prisma
 from backend.data.understanding import (
@@ -216,6 +217,14 @@ class Place(BaseModel):
 
 
 async def _start(api: httpx.AsyncClient, place: Place) -> str:
+    """A chat that begins an hour after whatever was changed before it."""
+    for record in await prisma.auditlog.find_many(
+        where={"organizationId": place.org_id}
+    ):
+        await prisma.auditlog.update(
+            where={"id": record.id},
+            data={"createdAt": record.createdAt - timedelta(hours=1)},
+        )
     started = await api.post(
         SESSIONS,
         json={"expert_id": place.expert_id} if place.expert_id else {},
@@ -323,20 +332,38 @@ async def test_the_model_reads_the_company_and_not_the_members_last_one(
         assert all(said in model.read() for said in OLD_COMPANY)
 
 
-async def test_a_change_reaches_new_chats_and_an_open_one_once_it_is_compacted(
+async def test_an_open_chat_is_told_when_the_text_changes_or_goes(
     api: httpx.AsyncClient,
     scene: Scene,
     model: Model,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     place = Place(person=scene.member, org_id=scene.org_id, team_id=scene.team_id)
+    before = await _first_message(api, monkeypatch, place)
     await _write(api, scene, scene.owner, ABOUT)
     chat_id = await _first_message(api, monkeypatch, place)
-    assert (await _write(api, scene, scene.admin, "We rent boats.")).status_code == 200
 
-    await _say(monkeypatch, place, chat_id, "And the Lake school")
-    assert model.read().count(BLOCK) == 1
-    assert "We rent boats." not in model.read()
+    async def blocks_after(text: str) -> int:
+        await _say(monkeypatch, place, chat_id, text)
+        return model.read().count(f"<{COMPANY_CONTEXT_TAG}>")
+
+    # Only a change of the text counts, not whatever else is on record.
+    await prisma.auditlog.create(
+        data={
+            "organizationId": scene.org_id,
+            "actorUserId": scene.owner.user_id,
+            "entityType": "Organization",
+            "action": "ANYTHING_ELSE",
+        }
+    )
+    assert await blocks_after("And the Lake school") == 1
+
+    # Behind the text it began with, and with each message, never piling up.
+    assert (await _write(api, scene, scene.admin, "We rent boats.")).status_code == 200
+    for text in ("And the Moor school", "And the Dale school"):
+        assert await blocks_after(text) == 2
+        assert model.read().index("> We rent boats.") > model.read().index(BLOCK)
+        assert model.read().count(company_context._NOW) == 1
 
     # As when the start of a long chat was summed up.
     summary = MagicMock(role="assistant", content="They write to schools.")
@@ -344,8 +371,7 @@ async def test_a_change_reaches_new_chats_and_an_open_one_once_it_is_compacted(
     compressed = AsyncMock(side_effect=lambda messages, **_: [summary, messages[-1]])
     with monkeypatch.context() as long_chat:
         long_chat.setattr(baseline, "_compress_session_messages", compressed)
-        await _say(long_chat, place, chat_id, "And the Moor school")
-    assert BLOCK not in model.read()
+        await _say(long_chat, place, chat_id, "And the Vale school")
     assert model.read().count(f"<{COMPANY_CONTEXT_TAG}>") == 1
     assert "> We rent boats." in model.read()
 
@@ -356,6 +382,27 @@ async def test_a_change_reaches_new_chats_and_an_open_one_once_it_is_compacted(
     assert ["> We rent boats." in block.text for block in blocks].count(True) == 1
 
     await _write(api, scene, scene.admin, "")
+    assert await blocks_after("And the Cove school") == 2
+    assert company_context._NONE_NOW in model.read()
+
+    # The first text again is told, too. None of it is stored.
+    await _write(api, scene, scene.owner, ABOUT)
+    assert await blocks_after("And the Fern school") == 2
+    assert model.read().count("> We sell &lt;b&gt;lab scales") == 2
+    chat = await get_chat_session(chat_id)
+    assert chat is not None
+    rows = [m.content or "" for m in chat.messages if m.role == "user"]
+    assert all(text.startswith("And the ") for text in rows[1:])
+
+    # A chat from before there was a text learns of it, and that it went.
+    await _say(monkeypatch, place, before, "And the Lake school")
+    assert model.read().count(f"<{COMPANY_CONTEXT_TAG}>") == 1
+    assert "lab scales" in model.read()
+    await _write(api, scene, scene.admin, "")
+    await _say(monkeypatch, place, before, "And the Moor school")
+    assert company_context._NONE_NOW in model.read()
+
+    # One that begins now has nothing to be told.
     await _first_message(api, monkeypatch, place)
     assert COMPANY_CONTEXT_TAG not in model.read()
     assert all(said in model.read() for said in OLD_COMPANY)
@@ -416,7 +463,7 @@ async def test_a_persons_own_expert_hears_of_it_after_its_getting_started_card(
         long_chat.setattr(baseline, "_compress_session_messages", dropped)
         await _say(long_chat, place, chat_id, "And the Moor school")
     assert "Start with the Hill school" not in model.read()
-    assert model.read().count(BLOCK) == 1
+    assert model.read().count("lab scales") == 1
 
     # A chat with it that starts otherwise is like any other.
     await _first_message(api, monkeypatch, place)
@@ -502,6 +549,26 @@ async def test_only_the_owner_and_admins_write_it_and_every_member_reads_it(
             (admin, "{'characters': 0}"),
         ]
     )
+
+
+async def test_a_change_between_the_two_reads_never_shows_the_old_text(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = datetime.now(UTC) - timedelta(minutes=1)
+    org = {"id": scene.org_id}
+    await prisma.organization.update(where=org, data={"description": ABOUT})
+    asks = company_profile._changed_after
+
+    async def and_then_it_changes(organization_id: str, since: datetime) -> bool:
+        changed = await asks(organization_id, since)
+        await prisma.organization.update(where=org, data={"description": "Boats."})
+        return changed
+
+    monkeypatch.setattr(company_profile, "_changed_after", and_then_it_changes)
+    profile = await company_profile.get_company_profile(
+        scene.org_id, scene.member.user_id, before
+    )
+    assert profile is not None and profile.about == "Boats."
 
 
 async def test_somebody_who_left_or_a_deleted_company_is_told_nothing(
