@@ -1476,6 +1476,7 @@ async def test_entries_made_hidden_before_are_shown(
         retired[1],
         in_closed_team[1],
     }
+    # Those four, and the one the team's expert at work has.
     assert len(entries) == 5
 
 
@@ -1705,7 +1706,8 @@ async def _ask(run: prisma.models.AgentGraphExecution, step_id: str) -> None:
 
 
 async def _one_more(scene: Scene) -> str:
-    """Another step of the member's one run that waits; the review."""
+    """Another step of the member's one run that waits for an answer. Returns the
+    step's id, which is its review's too."""
     run = await _only_run(scene)
     node = await db.agentnode.find_first_or_raise(
         where={"agentGraphId": scene.graph_id}
