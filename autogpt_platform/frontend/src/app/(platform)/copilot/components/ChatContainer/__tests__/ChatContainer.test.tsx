@@ -18,6 +18,7 @@ import {
   workInAcme,
 } from "@/tests/integrations/org-plan-status";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ChatFrameHandoffContext } from "../../ChatFrame/chatFrameHandoff";
 import { ChatContainer } from "../ChatContainer";
 import { useCopilotUIStore } from "../../../store";
 
@@ -648,6 +649,29 @@ describe("ChatContainer", () => {
     const input = screen.getByTestId("chat-input") as HTMLInputElement;
     await waitFor(() => expect(input.disabled).toBe(true));
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("takes over from the chat frame once the organization's plan is known to have ended, so the reason shows", async () => {
+    workInAcme(planStatus({ state: "ended" }));
+    const reportChatLoaded = vi.fn();
+    render(
+      <ChatFrameHandoffContext
+        value={{
+          isFrameShown: true,
+          takeSnapshot: () => null,
+          reportChatLoaded,
+          reportChatWaiting() {},
+        }}
+      >
+        <ChatContainer {...baseProps} sessionOrganizationId={ACME.id} />
+      </ChatFrameHandoffContext>,
+    );
+
+    const input = screen.getByTestId("chat-input") as HTMLInputElement;
+    await waitFor(() => expect(input.disabled).toBe(true));
+    await waitFor(() =>
+      expect(reportChatLoaded).toHaveBeenLastCalledWith(true),
+    );
   });
 
   it("keeps the session composer disabled while expert kickoff is starting", () => {
