@@ -41,8 +41,8 @@ _FOLDER_CHANGED = StreamError(
 )
 _NOT_CONNECTED = StreamError(
     errorText=(
-        "Your Local PC executor is not connected. Start it for this chat "
-        "session and try again."
+        "Your Local PC executor isn't connected. Start it on your computer, "
+        "then try again."
     ),
     code="local_pc_executor_unavailable",
 )
@@ -220,7 +220,11 @@ async def test_any_other_failure_still_says_the_computer_is_not_connected(
 
     assert errors == [_NOT_CONNECTED]
     assert launches == []
-    assert COPILOT_ERROR_PREFIX not in (session.messages[-1].content or "")
+    # Saved with the chat too, so it still says why after a reload, and still
+    # offers Try Again: starting the executor is what fixes it.
+    assert session.messages[-1].content == (
+        f"{COPILOT_RETRYABLE_ERROR_PREFIX} {_NOT_CONNECTED.errorText}"
+    )
 
 
 @pytest.mark.parametrize(
