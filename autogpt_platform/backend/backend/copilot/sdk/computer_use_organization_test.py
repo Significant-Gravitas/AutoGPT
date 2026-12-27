@@ -27,6 +27,7 @@ from backend.copilot.sdk.computer_use_harness_test import (
     SEE,
     USER,
     Scene,
+    begin_turn,
     held_for_a_card,
     read,
 )
@@ -101,20 +102,44 @@ async def test_where_nobody_refuses_the_popups_answer_decides(scene: Scene) -> N
         assert set((await scene.turn(chat)).tools) == EVERY_SCREEN_TOOL
 
 
+@pytest.mark.parametrize(
+    ("approvals", "whose_turn"),
+    [(False, USER), (False, "somebody-else"), (True, "somebody-else")],
+    ids=["popup-unanswered", "popup-another-person", "card-another-person"],
+)
 async def test_tools_that_were_there_to_say_no_allow_nothing_later(
-    scene: Scene,
+    scene: Scene, approvals: bool, whose_turn: str
 ) -> None:
-    """Screens are allowed again, in a chat where nobody has answered the pop-up."""
-    scene.approvals = False
+    """Screens are allowed again, but not to this turn: nobody has answered the pop-up,
+    or it is another person's, and the computer is that of the chat's own."""
+    scene.approvals = approvals
     chat = scene.chat(organization=ACME)
     scene.rule = OrgComputers(name="Acme", screens=False)
-    turn = await scene.turn(chat)
+    turn = await begin_turn(whose_turn, chat, scene.computer)
+    assert read(await turn.call(SEE))["code"] == OFF
 
     scene.rule = OrgComputers(name="Acme")
 
     assert read(await turn.call(SEE))["code"] == "COMPUTER_USE_CONSENT_REQUIRED"
+    assert scene.cards.waiting() == []
     assert scene.sent() == []
-    assert LOCAL_PC_COMPUTER_TOOL not in (await scene.turn(chat)).tools
+    later = await begin_turn(whose_turn, chat, scene.computer)
+    assert LOCAL_PC_COMPUTER_TOOL not in later.tools
+
+
+async def test_a_computer_that_only_records_says_so_by_those_tools_alone(
+    scene: Scene,
+) -> None:
+    scene.computer.capabilities = ["recording"]
+    scene.computer.capability_set = frozenset(scene.computer.capabilities)
+    scene.rule = OrgComputers(name="Acme", screens=False)
+
+    turn = await scene.turn(scene.chat(organization=ACME))
+
+    assert set(turn.tools) == {name for name, *_ in RECORDING_TOOLS}
+    for tool, call in turn.tools.items():
+        assert read(await call({"recording_id": "rec-1"}))["code"] == OFF, tool
+    assert scene.computer.recording.mock_calls == []
 
 
 @pytest.mark.parametrize(("says", "code"), NO)

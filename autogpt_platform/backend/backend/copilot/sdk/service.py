@@ -5394,6 +5394,11 @@ class _ScreenTools(BaseModel):
     # The organization keeps Otto off the screen, or could not be asked.
     refused: bool = False
 
+    @property
+    def may_use_computer(self) -> bool:
+        """Whether computer use is there to be used, not only to say why it isn't."""
+        return self.computer_use and not self.refused
+
     def held_handlers(
         self,
         *,
@@ -5453,6 +5458,7 @@ async def _offers_local_pc_computer(
     scope = guard_scope(guard, sandbox.capability_set)
     if scope is None:
         return False
+    # A refusal allows nothing: it keeps the tools so that each call can say why.
     offered = refused or (await how_it_asks(user_id, session, scope)).may_use
     return offered and sandbox.connection_guard_matches(guard)
 
@@ -6497,8 +6503,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # refuses. build_sdk_env applies the final OpenRouter-compatibility
         # guard internally — OpenRouter rejects Anthropic beta headers, so
         # OpenRouter mode keeps the strip flag regardless of what we pass here.
-        computer_use_beta = use_local_pc_computer and not screen_tools.refused
-        if computer_use_beta:
+        if screen_tools.may_use_computer:
             logger.info(
                 "[LocalPC] [%s] computer-use beta enabled for CLI subprocess",
                 session_id[:12],
@@ -6510,7 +6515,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             user_id=user_id,
             sdk_cwd=sdk_cwd,
             model=_resolve_env_model(sdk_model, fallback_model),
-            enable_computer_use_beta=computer_use_beta,
+            enable_computer_use_beta=screen_tools.may_use_computer,
             codex_gateway_url=(codex_gateway.base_url if codex_gateway else None),
             codex_gateway_token=(codex_gateway.auth_token if codex_gateway else None),
             stand_in_model_url=stand_in_model_url,
