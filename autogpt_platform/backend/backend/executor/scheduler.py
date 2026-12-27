@@ -4658,6 +4658,21 @@ class Scheduler(AppService):
         return info
 
     @expose
+    def execution_schedule_exists(self, schedule_id: str, user_id: str) -> bool | None:
+        """Whether *user_id*'s schedule is still stored, paused or not; None
+        when the job can't be attributed to them. Unlike
+        ``get_execution_schedule``, a job whose kwargs no longer parse, or one
+        outside the caller's workspace, is not reported as missing: only an
+        absent job is. For callers deciding whether a schedule was deleted."""
+        job = self.scheduler.get_job(schedule_id, jobstore=Jobstores.EXECUTION.value)
+        if not job:
+            return False
+        info = _job_to_info(job)
+        if info is None or info.user_id != user_id:
+            return None
+        return True
+
+    @expose
     def update_graph_execution_schedule(
         self,
         schedule_id: str,
@@ -6632,6 +6647,7 @@ class SchedulerClient(AppServiceClient):
     cancel_at_reset_turn = endpoint_to_async(Scheduler.cancel_at_reset_turn)
     delete_schedule = endpoint_to_async(Scheduler.delete_graph_execution_schedule)
     get_execution_schedule = endpoint_to_async(Scheduler.get_execution_schedule)
+    execution_schedule_exists = endpoint_to_async(Scheduler.execution_schedule_exists)
     update_execution_schedule = endpoint_to_async(
         Scheduler.update_graph_execution_schedule
     )
