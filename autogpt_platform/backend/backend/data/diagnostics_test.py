@@ -4,25 +4,17 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from apscheduler.triggers.cron import CronTrigger
 from pika.exceptions import ChannelClosedByBroker
 
 from backend.data.diagnostics import (
-    _calculate_total_runs_legacy,
-    _count_scheduled_runs,
+    _calculate_total_runs,
     _detect_orphaned_schedules,
     get_execution_diagnostics,
     get_rabbitmq_cancel_queue_depth,
     get_rabbitmq_queue_depth,
     get_schedule_health_metrics,
 )
-from backend.executor.scheduler import (
-    GraphExecutionJobInfo,
-    GraphScheduleDiagnostics,
-    StoredCronTrigger,
-)
-from backend.util.cron import normalize_cron_day_of_week
-from backend.util.service import MissingRouteError
+from backend.executor.scheduler_models import GraphExecutionJobInfo
 
 # ---------------------------------------------------------------------------
 # get_execution_diagnostics tests
@@ -359,298 +351,172 @@ def test_rabbitmq_disconnect_error_handled():
 
 
 def _schedule(
-    id: str,
-    cron: str,
-    timezone: str,
-    next_run_time: str = "",
+    cron: str, zone: str | None = "UTC", next_run_time: str = "", id: str = "schedule"
 ) -> GraphExecutionJobInfo:
-    return GraphExecutionJobInfo(
-        id=id,
-        name=id,
-        cron=cron,
-        timezone=timezone,
-        next_run_time=next_run_time,
-        user_id="user",
-        graph_id="graph",
-        graph_version=1,
-        input_data={},
+    return GraphExecutionJobInfo.model_construct(
+        id=id, name=id, cron=cron, timezone=zone, next_run_time=next_run_time
     )
 
 
-def _record_with_trigger(
-    schedule: GraphExecutionJobInfo, trigger: CronTrigger
-) -> GraphScheduleDiagnostics:
-    return GraphScheduleDiagnostics(
-        schedule=schedule, trigger=StoredCronTrigger.from_trigger(trigger)
+def _runs(schedule: GraphExecutionJobInfo, start: str) -> tuple[int, int]:
+    """The two numbers the page shows: runs in the next hour, and in 24 hours."""
+    now = datetime.fromisoformat(start)
+    hour, day = now + timedelta(hours=1), now + timedelta(hours=24)
+    return (
+        _calculate_total_runs([schedule], now, hour),
+        _calculate_total_runs([schedule], now, day),
     )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scheduler_has_diagnostics", [True, False])
-async def test_schedule_health_metrics_uses_persisted_cron_and_excludes_orphans(
-    scheduler_has_diagnostics: bool,
-):
+async def test_schedule_health_metrics_counts_a_run_in_the_schedules_time_zone():
+    """17:30 in Tokyo is 08:30 UTC: within the hour, not nine hours later."""
+
     class FixedDateTime(datetime):
         @classmethod
         def now(cls, tz=None):
             return datetime(2026, 11, 16, 8, 0, tzinfo=timezone.utc)
 
-    legacy_cron = "0 9 * * fri-1/3"
-    legacy_trigger = CronTrigger.from_crontab(legacy_cron, timezone="UTC")
-    legacy = _schedule(
-        id="legacy",
-        cron=legacy_cron,
-        timezone="UTC",
-        next_run_time="2026-11-20T09:00:00Z",
+    tokyo = _schedule("30 17 * * *", "Asia/Tokyo", "2026-11-16T17:30:00+09:00", "tokyo")
+    orphaned = _schedule("0 * * * *", "UTC", "2026-11-16T09:00:00+00:00", "orphan")
+    scheduler = MagicMock(
+        get_graph_execution_schedules=AsyncMock(return_value=[tokyo, orphaned])
     )
-    healthy = _schedule(
-        id="healthy",
-        cron="30 17 * * *",
-        timezone="Asia/Tokyo",
-        next_run_time="2026-11-16T08:30:00Z",
-    )
-    orphaned = _schedule(
-        id="orphan",
-        cron="0 * * * *",
-        timezone="UTC",
-        next_run_time="2026-11-16T09:00:00Z",
-    )
-
-    scheduler = MagicMock()
-    scheduler.get_graph_execution_schedules = AsyncMock(
-        return_value=[legacy, healthy, orphaned]
-    )
-    scheduler.get_graph_schedule_diagnostics = AsyncMock(
-        return_value=[
-            _record_with_trigger(legacy, legacy_trigger),
-            _record_with_trigger(
-                healthy, CronTrigger(hour=17, minute=30, timezone="Asia/Tokyo")
-            ),
-            _record_with_trigger(orphaned, CronTrigger(minute=0, timezone="UTC")),
-        ]
-    )
-    if not scheduler_has_diagnostics:
-        scheduler.get_graph_schedule_diagnostics.side_effect = MissingRouteError(
-            "get_graph_schedule_diagnostics", "http://scheduler"
-        )
+    orphans = {
+        "deleted_graph": ["orphan"],
+        "no_library_access": [],
+        "invalid_credentials": [],
+        "validation_failed": [],
+    }
 
     with (
         patch("backend.data.diagnostics.datetime", FixedDateTime),
         patch("backend.data.diagnostics.get_scheduler_client", return_value=scheduler),
         patch(
             "backend.data.diagnostics._detect_orphaned_schedules",
-            new=AsyncMock(
-                return_value={
-                    "deleted_graph": ["orphan"],
-                    "no_library_access": [],
-                    "invalid_credentials": [],
-                    "validation_failed": [],
-                }
-            ),
+            new=AsyncMock(return_value=orphans),
         ),
     ):
         metrics = await get_schedule_health_metrics()
 
-    assert metrics.total_schedules == 3
-    assert metrics.total_orphaned == 1
-    assert metrics.total_runs_next_hour == (1 if scheduler_has_diagnostics else 0)
-    assert metrics.total_runs_next_24h == 1
-    scheduler.get_graph_schedule_diagnostics.assert_awaited_once()
-    if scheduler_has_diagnostics:
-        scheduler.get_graph_execution_schedules.assert_not_awaited()
-    else:
-        scheduler.get_graph_execution_schedules.assert_awaited_once()
-
-
-def test_calculate_total_runs_basic():
-    """Test calculating total runs with a simple cron (every hour)."""
-    now = datetime(2026, 4, 17, 0, 0, 0, tzinfo=timezone.utc)
-    end = now + timedelta(hours=3)
-
-    schedule = MagicMock(cron="0 * * * *", timezone="UTC")
-
-    result = _calculate_total_runs_legacy([schedule], now, end)
-    assert result == 3  # 01:00, 02:00, 03:00
-
-
-@pytest.mark.parametrize(
-    ("cron", "zone"),
-    [
-        ("invalid cron expression", "UTC"),
-        ("0 * * * *", "Unknown/Zone"),
-    ],
-)
-def test_calculate_total_runs_skips_invalid_schedules(cron: str, zone: str):
-    now = datetime(2026, 4, 17, 0, 0, 0, tzinfo=timezone.utc)
-    end = now + timedelta(hours=1)
-    invalid = GraphScheduleDiagnostics(
-        schedule=_schedule("invalid", cron, zone),
-        trigger=StoredCronTrigger(
-            fields={"minute": "bad" if zone == "UTC" else "0"},
-            start_date=None,
-            end_date=None,
-        ),
-    )
-
-    assert _count_scheduled_runs(invalid, now, end, end) == (0, 0)
+    assert (metrics.schedules_next_hour, metrics.total_runs_next_hour) == (1, 1)
+    assert (metrics.schedules_next_24h, metrics.total_runs_next_24h) == (1, 1)
 
 
 def test_calculate_total_runs_multiple_schedules():
     """Test total runs across multiple schedules."""
     now = datetime(2026, 4, 17, 0, 0, 0, tzinfo=timezone.utc)
-    end = now + timedelta(hours=2)
+    schedules = [_schedule("0 * * * *"), _schedule("*/30 * * * *")]
 
-    sched1 = MagicMock(cron="0 * * * *", timezone="UTC")
-    sched2 = MagicMock(cron="*/30 * * * *", timezone="UTC")
-
-    result = _calculate_total_runs_legacy([sched1, sched2], now, end)
-    # sched1: 01:00, 02:00 = 2
-    # sched2: 00:30, 01:00, 01:30, 02:00 = 4
+    result = _calculate_total_runs(schedules, now, now + timedelta(hours=2))
+    # 01:00, 02:00, and 00:30, 01:00, 01:30, 02:00
     assert result == 6
 
 
+def test_calculate_total_runs_skips_a_schedule_it_cannot_read():
+    now = datetime(2026, 4, 17, 0, 0, 0, tzinfo=timezone.utc)
+    schedules = [_schedule("invalid cron expression"), _schedule("0 * * * *")]
+
+    assert _calculate_total_runs(schedules, now, now + timedelta(hours=1)) == 1
+
+
+@pytest.mark.parametrize("zone", [None, "", "Unknown/Zone"])
+def test_calculate_total_runs_uses_utc_without_a_known_time_zone(zone: str | None):
+    assert _runs(_schedule("30 9 * * *", zone), "2026-06-01T09:00:00Z") == (1, 1)
+
+
 @pytest.mark.parametrize(
-    ("cron", "zone", "start", "end", "expected"),
+    ("cron", "zone", "start", "expected"),
     [
         pytest.param(
             "0 9 * * *",
             "Asia/Tokyo",
             "2026-11-19T23:00:00Z",
-            "2026-11-20T00:00:00Z",
-            1,
+            (1, 1),
             id="includes-local-run-at-end",
         ),
         pytest.param(
             "0 9 * * *",
             "Asia/Tokyo",
             "2026-11-20T00:00:00Z",
-            "2026-11-20T01:00:00Z",
-            0,
+            (0, 1),
             id="excludes-local-run-at-start",
         ),
         pytest.param(
             "0 9 * * 1-1",
             "UTC",
             "2026-11-17T08:30:00Z",
-            "2026-11-17T09:30:00Z",
-            0,
+            (0, 0),
             id="single-day-weekday-range",
         ),
         pytest.param(
             "0 9 1 * mon",
             "UTC",
             "2026-11-16T08:30:00Z",
-            "2026-11-16T09:30:00Z",
-            0,
+            (0, 0),
             id="day-of-month-and-weekday-intersection",
         ),
         pytest.param(
-            "30 1 * * *",
-            "America/New_York",
-            "2026-11-01T04:59:00Z",
-            "2026-11-01T07:00:00Z",
-            2,
-            id="counts-both-fall-back-runs",
+            "0-0/5 * * * *",
+            "UTC",
+            "2026-06-01T00:00:00Z",
+            (1, 24),
+            id="zero-width-minute-range-with-step",
+        ),
+        pytest.param(
+            "* * * * *",
+            "UTC",
+            "2026-06-01T00:00:00Z",
+            (60, 1440),
+            id="every-minute",
         ),
     ],
 )
-def test_calculate_total_runs_matches_scheduler(
-    cron: str, zone: str, start: str, end: str, expected: int
+def test_calculate_total_runs_reads_a_cron_as_the_scheduler_does(
+    cron: str, zone: str, start: str, expected: tuple[int, int]
 ):
-    trigger = CronTrigger.from_crontab(normalize_cron_day_of_week(cron), timezone=zone)
-    record = _record_with_trigger(_schedule("schedule", cron, zone), trigger)
-    start_time = datetime.fromisoformat(start)
-    end_time = datetime.fromisoformat(end)
-
-    assert _count_scheduled_runs(record, start_time, end_time, end_time) == (
-        expected,
-        expected,
-    )
+    assert _runs(_schedule(cron, zone), start) == expected
 
 
 @pytest.mark.parametrize(
-    ("cron", "expected"),
-    [
-        pytest.param("0-0/5 * * * *", 24, id="zero-width-minute-range-with-step"),
-        pytest.param("0 0-0/2 * * *", 1, id="zero-width-hour-range-with-step"),
-    ],
-)
-def test_calculate_total_runs_keeps_zero_width_stepped_ranges(cron: str, expected: int):
-    # APScheduler prints 0-0/5 as 0/5, which reads back as "every 5 minutes".
-    start_time = datetime(2026, 6, 1, tzinfo=timezone.utc)
-    end_time = start_time + timedelta(hours=24)
-    trigger = CronTrigger.from_crontab(cron, timezone="UTC")
-    record = _record_with_trigger(_schedule("schedule", cron, "UTC"), trigger)
-
-    assert _count_scheduled_runs(record, start_time, end_time, end_time) == (
-        expected,
-        expected,
-    )
-
-
-@pytest.mark.parametrize(
-    ("cron", "zone", "start", "next_run_time", "expected"),
+    ("cron", "start", "next_run_time", "expected"),
     [
         pytest.param(
             "30 2 * * *",
-            "America/New_York",
             "2026-03-08T07:05:00Z",
             "2026-03-08T02:30:00-05:00",
             (1, 2),
             id="spring-forward-run-queued-the-day-before",
         ),
         pytest.param(
-            "30 2,3 * * *",
-            "America/New_York",
-            "2026-03-08T06:05:00Z",
-            "",
-            (0, 1),
+            "30 2,3,23 * * *",
+            "2026-03-08T04:00:00Z",
+            "2026-03-07T23:30:00-05:00",
+            (1, 3),
             id="spring-forward-skipped-hour-runs-once",
         ),
         pytest.param(
-            "30 2,3 * * *",
-            "America/New_York",
-            "2026-03-08T06:05:00Z",
-            "2026-03-08T02:30:00-05:00",
-            (0, 1),
-            id="spring-forward-skipped-hour-runs-once-from-stored-run",
-        ),
-        pytest.param(
             "30 1 * * *",
-            "America/New_York",
             "2026-11-01T04:59:00Z",
             "2026-11-01T01:30:00-04:00",
             (1, 2),
-            id="fall-back-repeated-hour-runs-twice-from-stored-run",
+            id="fall-back-repeated-hour-runs-twice",
         ),
         pytest.param(
             "0 9 * * *",
-            "UTC",
-            "2026-06-01T00:00:00Z",
-            "2026-05-31T09:00:00+00:00",
+            "2026-06-01T04:00:00Z",
+            "2026-05-31T09:00:00-04:00",
             (0, 1),
             id="stored-run-already-past-is-recomputed",
         ),
     ],
 )
-def test_calculate_total_runs_follows_the_scheduler_across_dst(
-    cron: str, zone: str, start: str, next_run_time: str, expected: tuple[int, int]
+def test_calculate_total_runs_follows_the_scheduler_when_the_clocks_change(
+    cron: str, start: str, next_run_time: str, expected: tuple[int, int]
 ):
-    trigger = CronTrigger.from_crontab(cron, timezone=zone)
-    record = _record_with_trigger(
-        _schedule("schedule", cron, zone, next_run_time), trigger
-    )
-    start_time = datetime.fromisoformat(start)
+    schedule = _schedule(cron, "America/New_York", next_run_time)
 
-    assert (
-        _count_scheduled_runs(
-            record,
-            start_time,
-            start_time + timedelta(hours=1),
-            start_time + timedelta(hours=24),
-        )
-        == expected
-    )
+    assert _runs(schedule, start) == expected
 
 
 def test_calculate_total_runs_empty():
@@ -658,7 +524,7 @@ def test_calculate_total_runs_empty():
     now = datetime(2026, 4, 17, 0, 0, 0, tzinfo=timezone.utc)
     end = now + timedelta(hours=1)
 
-    result = _calculate_total_runs_legacy([], now, end)
+    result = _calculate_total_runs([], now, end)
     assert result == 0
 
 

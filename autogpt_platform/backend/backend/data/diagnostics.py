@@ -6,11 +6,10 @@ Provides functions to query and manage system diagnostics including executions a
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, List, Optional
+from typing import List, Optional
 from zoneinfo import ZoneInfoNotFoundError
 
 from apscheduler.triggers.cron import CronTrigger
-from croniter import croniter
 from pika.exceptions import ChannelClosedByBroker
 from prisma.enums import AgentExecutionStatus
 from prisma.models import AgentGraph, AgentGraphExecution, LibraryAgent, User
@@ -19,6 +18,7 @@ from pydantic import BaseModel
 from backend.data.db import query_raw_with_schema
 from backend.data.execution import get_graph_executions, get_graph_executions_count
 from backend.data.rabbitmq import SyncRabbitMQ
+from backend.executor.scheduler_models import GraphExecutionJobInfo
 from backend.executor.utils import (
     GRAPH_EXECUTION_CANCEL_EXCHANGE,
     GRAPH_EXECUTION_QUEUE_NAME,
@@ -31,13 +31,7 @@ from backend.util.clients import (
     get_scheduler_client,
     read_schedules,
 )
-from backend.util.service import MissingRouteError
-
-if TYPE_CHECKING:
-    from backend.executor.scheduler import (
-        GraphExecutionJobInfo,
-        GraphScheduleDiagnostics,
-    )
+from backend.util.cron import validate_cron
 
 logger = logging.getLogger(__name__)
 
@@ -393,14 +387,7 @@ async def get_schedule_health_metrics() -> ScheduleHealthMetrics:
     # mis-counted as `validation_failed`. Copilot-turn schedules are
     # session-scoped (not orphan-prone in the same way) and surface in the
     # copilot UI, not in the platform health dashboard.
-    try:
-        diagnostics = await read_schedules(scheduler.get_graph_schedule_diagnostics())
-    except MissingRouteError:
-        # During a rolling upgrade the scheduler may still be on the old API.
-        diagnostics = None
-        all_schedules = await read_schedules(scheduler.get_graph_execution_schedules())
-    else:
-        all_schedules = [record.schedule for record in diagnostics]
+    all_schedules = await read_schedules(scheduler.get_graph_execution_schedules())
 
     # Filter user vs system schedules
     user_schedules = [s for s in all_schedules if s.id not in SYSTEM_JOB_IDS]
@@ -436,24 +423,13 @@ async def get_schedule_health_metrics() -> ScheduleHealthMetrics:
         <= twenty_four_hours_from_now
     )
 
-    total_runs_next_hour = 0
-    total_runs_next_24h = 0
-    if diagnostics is None:
-        total_runs_next_hour = _calculate_total_runs_legacy(
-            healthy_schedules, now, one_hour_from_now
-        )
-        total_runs_next_24h = _calculate_total_runs_legacy(
-            healthy_schedules, now, twenty_four_hours_from_now
-        )
-    else:
-        healthy_ids = {schedule.id for schedule in healthy_schedules}
-        for record in diagnostics:
-            if record.schedule.id in healthy_ids:
-                hour, day = _count_scheduled_runs(
-                    record, now, one_hour_from_now, twenty_four_hours_from_now
-                )
-                total_runs_next_hour += hour
-                total_runs_next_24h += day
+    # Calculate total execution runs (not just unique schedules, exclude orphaned)
+    total_runs_next_hour = _calculate_total_runs(
+        healthy_schedules, now, one_hour_from_now
+    )
+    total_runs_next_24h = _calculate_total_runs(
+        healthy_schedules, now, twenty_four_hours_from_now
+    )
 
     return ScheduleHealthMetrics(
         total_schedules=len(all_schedules),
@@ -472,89 +448,59 @@ async def get_schedule_health_metrics() -> ScheduleHealthMetrics:
     )
 
 
-def _stored_next_run(
-    record: "GraphScheduleDiagnostics", trigger: CronTrigger, start: datetime
-) -> datetime | None:
-    """The scheduler's queued next run in the trigger's timezone, if it is still ahead.
-
-    The scheduler computed it when the previous run finished, so it can differ from a
-    fresh calculation around a clock change.
-    """
-    try:
-        queued = datetime.fromisoformat(record.schedule.next_run_time)
-    except ValueError:
-        return None
-    if queued.tzinfo is None or queued.astimezone(timezone.utc) <= start:
-        return None
-    return queued.astimezone(trigger.timezone)
-
-
-def _count_scheduled_runs(
-    record: "GraphScheduleDiagnostics",
-    start_time: datetime,
-    hour_end: datetime,
-    day_end: datetime,
-) -> tuple[int, int]:
-    """Count fires in (start_time, hour_end] and (start_time, day_end]."""
-    stored = record.trigger
-    if stored is None:
-        return 0, 0
-    hour_count = day_count = 0
-    hour_end = hour_end.astimezone(timezone.utc)
-    end = day_end.astimezone(timezone.utc)
-    if stored.end_date is not None:
-        end = min(end, stored.end_date.astimezone(timezone.utc))
-
-    try:
-        trigger = CronTrigger(
-            **stored.fields,
-            timezone=record.schedule.timezone,
-            start_date=stored.start_date,
-            end_date=end,
-        )
-        start = start_time.astimezone(timezone.utc)
-        next_run = _stored_next_run(record, trigger, start)
-        if next_run is None:
-            next_run = trigger.get_next_fire_time(
-                None, start + timedelta(microseconds=1)
-            )
-        counted = None
-        for _ in range(2000):  # One run per minute for 24 hours is 1440.
-            if next_run is None:
-                break
-            fire = next_run.astimezone(timezone.utc)
-            if fire > end:
-                break
-            # A local time skipped by a clock change can map to the same instant as
-            # the next one. The scheduler runs that instant once.
-            if fire > start and (counted is None or fire > counted):
-                day_count += 1
-                if fire <= hour_end:
-                    hour_count += 1
-                counted = fire
-            next_run = trigger.get_next_fire_time(next_run, next_run)
-    except (ValueError, ZoneInfoNotFoundError) as e:
-        logger.warning(
-            f"Failed to calculate runs for cron {record.schedule.cron!r}: {e}"
-        )
-    return hour_count, day_count
-
-
-def _calculate_total_runs_legacy(
-    schedules: list["GraphExecutionJobInfo"], start_time: datetime, end_time: datetime
+def _calculate_total_runs(
+    schedules: list[GraphExecutionJobInfo], start_time: datetime, end_time: datetime
 ) -> int:
-    """Use the previous forecast with schedulers that do not send trigger settings."""
+    """How many runs the schedules start after *start_time*, up to and including
+    *end_time*. One whose cron can't be read counts as none."""
     total_runs = 0
     for schedule in schedules:
         try:
-            runs = croniter(schedule.cron, start_time)
-            for _ in range(2000):
-                if runs.get_next(datetime) > end_time:
-                    break
-                total_runs += 1
-        except (ValueError, KeyError) as e:
-            logger.warning(f"Failed to calculate runs for cron {schedule.cron!r}: {e}")
+            total_runs += _count_runs(schedule, start_time, end_time)
+        except (ValueError, OverflowError) as e:
+            logger.warning(f"Failed to count the runs of schedule {schedule.id}: {e}")
     return total_runs
+
+
+def _count_runs(
+    schedule: GraphExecutionJobInfo, start_time: datetime, end_time: datetime
+) -> int:
+    trigger = _schedule_trigger(schedule)
+    run = _queued_run(schedule, trigger, start_time) or trigger.get_next_fire_time(
+        None, start_time + timedelta(microseconds=1)
+    )
+    # As instants: two local times around a clock change can be the same one, and
+    # the scheduler starts one run for it.
+    runs: set[datetime] = set()
+    while run is not None and run.astimezone(timezone.utc) <= end_time:
+        runs.add(run.astimezone(timezone.utc))
+        run = trigger.get_next_fire_time(run, run)
+    return len(runs)
+
+
+def _schedule_trigger(schedule: GraphExecutionJobInfo) -> CronTrigger:
+    """The trigger the scheduler builds from the schedule's cron, in the
+    schedule's own time zone, or in UTC without one we know."""
+    try:
+        return validate_cron(schedule.cron, schedule.timezone or "UTC")
+    except ZoneInfoNotFoundError:
+        logger.warning(
+            f"Schedule {schedule.id} has the unknown time zone "
+            f"{schedule.timezone!r}; counting its runs in UTC"
+        )
+        return validate_cron(schedule.cron, "UTC")
+
+
+def _queued_run(
+    schedule: GraphExecutionJobInfo, trigger: CronTrigger, start_time: datetime
+) -> datetime | None:
+    """The run the scheduler has queued, if it is still ahead. It was worked out
+    when the one before it started, so on the day the clocks change it can differ
+    from the next one worked out now."""
+    if not schedule.next_run_time:
+        return None
+    queued = datetime.fromisoformat(schedule.next_run_time)
+    return queued.astimezone(trigger.timezone) if queued > start_time else None
 
 
 async def _detect_orphaned_schedules(schedules: list) -> dict:
