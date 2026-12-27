@@ -103,7 +103,12 @@ class OwnData:
         self._paths = locate(folder) | locate(folder / "autogpt.yaml")
         self._folders = locate(folder / "agents") | locate(OTHER_SETTINGS)
         self._user_data = locate(USER_DATA)
-        self._skills = locate(USER_DATA / "skills")
+        # If this is a link, it must not open something else in the same folder
+        self._skills = {path / "skills" for path in self._user_data} | {
+            path
+            for path in locate(USER_DATA / "skills")
+            if not any(map(path.is_relative_to, self._user_data))
+        }
 
     def includes(self, path: Path) -> bool:
         """Whether a path belongs to it. This doesn't follow links, see `locate`."""

@@ -426,13 +426,24 @@ print(os.getenv("WHERE_FROM", "nowhere"))
 
 
 async def test_a_question_waits_for_the_next_message(
-    replies: list[Any], tmp_path: Path
+    replies: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     question = tool_calls(
         call("write_file", filename="colour.txt", contents="?"),
         call("ask_choice", question="Which colour?", choices=["Red", "Blue"]),
     )
     replies += [question, FINISH]
+
+    tell = acp_server.Session._tell
+    saved = []
+
+    def look_before_telling(session: acp_server.Session, update: Any) -> None:
+        if update.session_update == "agent_message_chunk":
+            state = session._folder / "state.json"
+            saved.append("Which colour?" in state.read_text())
+        tell(session, update)
+
+    monkeypatch.setattr(acp_server.Session, "_tell", look_before_telling)
     editor = Editor()
     async with start(editor) as connection:
         session = await connection.new_session(cwd=str(tmp_path))
@@ -440,6 +451,8 @@ async def test_a_question_waits_for_the_next_message(
         assert editor.shown == [
             ("agent_message_chunk", "Which colour?\n1. Red\n2. Blue")
         ]
+        # If AutoGPT ends now, it still knows what the answer is about
+        assert saved == [True]
         await say(connection, session.session_id, "The second one")
 
     assert "The user's answer: 'The second one'" in prompts[-1]
@@ -715,6 +728,56 @@ async def test_loading_a_session_that_was_never_saved(
         assert await say(connection, session_id, "Count the pears") == "end_turn"
     assert '"""Count the pears"""' in prompts[-1]
     assert editor.shown[0] == ("tool_call", "call-2", "pending")
+
+
+async def test_loading_a_session_that_is_damaged(
+    replies: list[Any], tmp_path: Path
+) -> None:
+    replies += [FINISH]
+    where = {"cwd": str(tmp_path)}
+    async with start(Editor()) as connection:
+        session_id = (await connection.new_session(**where)).session_id
+        await say(connection, session_id, "Count the apples")
+        await connection.close_session(session_id=session_id)
+        [state] = acp_server.get_data_dir(tmp_path).glob("agents/*/state.json")
+        state.write_text("damaged")
+        with pytest.raises(acp.RequestError):
+            await connection.load_session(session_id=session_id, **where)
+        with pytest.raises(acp.RequestError, match="Resource not found"):
+            await say(connection, session_id, "Count the pears")
+    # Somebody may still be able to repair it
+    assert state.read_text() == "damaged"
+
+
+async def test_loading_a_session_while_it_closes(
+    replies: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def think_for_long() -> None:
+        thinking.set()
+        await asyncio.sleep(60)
+
+    note_stop = acp_server.Session._note_stop
+
+    async def note_stop_slowly(session: acp_server.Session) -> None:
+        await asyncio.sleep(0.5)
+        await note_stop(session)
+
+    monkeypatch.setattr(acp_server.Session, "_note_stop", note_stop_slowly)
+    thinking = threading.Event()
+    replies += [think_for_long, FINISH]
+    where = {"cwd": str(tmp_path)}
+    async with start(Editor()) as connection:
+        session_id = (await connection.new_session(**where)).session_id
+        turn = asyncio.create_task(say(connection, session_id, "Count the apples"))
+        await asyncio.to_thread(thinking.wait, 10)
+        await asyncio.gather(
+            connection.close_session(session_id=session_id),
+            connection.load_session(session_id=session_id, **where),
+        )
+        assert await turn == "cancelled"
+        await say(connection, session_id, "Go on")
+    # So it has waited until the old one was saved
+    assert acp_server._as_stopped("Count the apples") in prompts[-1]
 
 
 async def test_closing_a_session_that_cannot_be_saved(

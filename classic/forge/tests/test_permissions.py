@@ -1345,6 +1345,12 @@ class TestOwnData:
         monkeypatch.setattr("forge.permissions.OTHER_SETTINGS", workspace / "other")
         assert OwnData(workspace).includes(workspace / "other/.env")
 
+        (home / "skills").unlink()
+        (home / "skills").symlink_to("acp")
+        own_data = OwnData(workspace)
+        assert own_data.includes(home / "acp/folder/.autogpt/autogpt.yaml")
+        assert not own_data.includes(home / "skills/a/SKILL.md")
+
     def test_a_pattern_for_git(
         self, manager: CommandPermissionManager, workspace: Path
     ):

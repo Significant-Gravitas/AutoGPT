@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import threading
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -512,6 +513,8 @@ class Session:
                 continue
             unusable_replies = 0
             answer = await self._carry_out(self._agent, proposal)
+        # First, because the next message can be the answer to a question
+        await self._agent.file_manager.save_state()
         self._tell(AgentMessageChunk(content=_text(answer)))
 
     def _create_agent(self, task: str) -> Agent:
@@ -861,7 +864,8 @@ class ACPServer:
         # The models that the settings ask for, and the available ones to use for them
         self._checked: dict[tuple[str, str], tuple[ModelName, ModelName]] = {}
         self._settings: dict[Path, WorkspaceSettings] = {}
-        self._reopening = asyncio.Lock()
+        self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        """Keep a session from being opened twice, or before the old one is closed"""
         self._initialized = False
         self._disconnected = False
 
@@ -960,8 +964,8 @@ class ACPServer:
         self, session_id: str, **kwargs: Any
     ) -> CloseSessionResponse:
         self._check_initialized()
-        if session := self._sessions.pop(session_id, None):
-            await session.close()
+        async with self._locks[session_id]:
+            await self._close(session_id)
         return CloseSessionResponse()
 
     async def set_config_option(
@@ -1079,26 +1083,38 @@ class ACPServer:
 
         All sessions there share them, so what the user allows in one goes for all.
         """
-        saved = WorkspaceSettings.load_or_create(get_data_dir(workspace))
-        settings = self._settings.setdefault(workspace, saved)
-        settings.permissions = saved.permissions
+        folder = get_data_dir(workspace)
+        if settings := self._settings.get(workspace):
+            settings.reload(folder)
+        else:
+            settings = WorkspaceSettings.load_or_create(folder)
+            self._settings[workspace] = settings
         return settings
 
     async def _reopen(
         self, session_id: str, cwd: str, mcp_servers: Optional[list[Any]]
     ) -> Session:
         self._check_initialized()
-        async with self._reopening:  # so that none is open twice
+        async with self._locks[session_id]:
             session = self._sessions.get(session_id)
             if session and session.is_new:
                 return session  # There is nothing to load yet
             known = {info.session_id for info in _find_sessions(Path(cwd))}
             if session_id not in known:
                 raise _unknown_session(session_id)
-            await self.close_session(session_id)
+            await self._close(session_id)
             session = await self._open(session_id, cwd, mcp_servers)
-            await session.restore()
+            try:
+                await session.restore()
+            except Exception:
+                # The next message would start anew, and overwrite what is there
+                await self._close(session_id)
+                raise
             return session
+
+    async def _close(self, session_id: str) -> None:
+        if session := self._sessions.pop(session_id, None):
+            await session.close()
 
 
 def _unknown_session(session_id: str) -> acp.RequestError:
