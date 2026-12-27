@@ -420,10 +420,11 @@ class FileManagerComponent(
         results = []
         files = self._list_files(directory)
 
-        for file_path in files:
-            if not fnmatch.fnmatch(str(file_path), file_pattern):
+        for name in files:
+            if not fnmatch.fnmatch(str(name), file_pattern):
                 continue
 
+            file_path = directory / name
             try:
                 file = self.workspace.open_file(file_path, binary=True)
                 content = decode_textual_file(

@@ -134,6 +134,17 @@ def test_a_missing_folder_is_not_an_empty_one(
 
 
 @pytest.mark.asyncio
+async def test_searching_in_a_folder(file_manager_component: FileManagerComponent):
+    """The names lead to the files, so that the agent can read them."""
+    for name in ("a.txt", "folder/b.txt", "folder/c.md"):
+        await file_manager_component.write_to_file(name, "Hello")
+
+    found = file_manager_component.search_in_files("Hello", "folder", "*.txt")
+    assert found.splitlines()[1:] == ["folder/b.txt:1: Hello"]
+    assert "a.txt:1" in file_manager_component.search_in_files("Hello")
+
+
+@pytest.mark.asyncio
 async def test_own_files_in_the_workspace(tmp_path: Path):
     """An agent that works right in a folder has its settings and state there, too."""
     file_manager = FileManagerComponent(
