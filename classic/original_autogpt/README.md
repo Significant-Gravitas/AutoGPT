@@ -37,7 +37,7 @@ All commands run from the `classic/` directory (parent of this directory):
 ```bash
 cd classic
 poetry install
-cp .env.template .env
+cp original_autogpt/.env.template .env
 # Edit .env with your OPENAI_API_KEY
 ```
 
