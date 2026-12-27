@@ -488,14 +488,12 @@ async def run_auto_gpt_acp(
     from .acp_server import claim_stdio, serve_acp
 
     source, target = claim_stdio()
-    config = ConfigBuilder.build_config_from_env()
     configure_logging(
         debug=debug,
         level=log_level,
         log_format=log_format,
         log_file_format=log_file_format,
         plain_console_output=True,
-        config=config.logging,
     )
     await serve_acp(source, target)
 

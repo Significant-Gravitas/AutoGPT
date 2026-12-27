@@ -734,6 +734,17 @@ async def test_it_says_what_went_wrong(
         assert error.value.code == -32000
 
 
+async def test_wrong_settings(
+    replies: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SMART_LLM", "gpt-0")
+    monkeypatch.setenv("REASONING_EFFORT", "extreme")
+    async with start(Editor()) as connection:
+        with pytest.raises(acp.RequestError) as error:
+            await connection.new_session(cwd=str(tmp_path))
+    assert "settings: SMART_LLM=gpt-0, REASONING_EFFORT=extreme" in str(error.value)
+
+
 def test_only_the_protocol_uses_stdout() -> None:
     script = """
 import subprocess
@@ -770,6 +781,8 @@ def test_the_command(tmp_path: Path) -> None:
     with subprocess.Popen(
         [sys.executable, "-m", "autogpt", "acp"],
         cwd=tmp_path,
+        # The editor can only show what is wrong with this if AutoGPT gets started
+        env={**os.environ, "SMART_LLM": "unknown"},
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,

@@ -86,6 +86,7 @@ from autogpt.app.config import (
 )
 from autogpt.app.configurator import apply_overrides_to_config
 from autogpt.app.utils import get_finish_reason
+from pydantic import ValidationError
 from tenacity import RetryError
 
 from forge.config.ai_profile import AIProfile
@@ -964,8 +965,15 @@ class ACPServer:
         workspace = workspace.resolve()
         # Nobody else on this computer needs to read the conversations
         DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # It would also look for settings in the workspace
-        config = ConfigBuilder.build_config_from_env(workspace=DATA.parent)
+        try:
+            # It would also look for settings in the workspace
+            config = ConfigBuilder.build_config_from_env(workspace=DATA.parent)
+        except ValidationError as e:
+            wrong = {str(error["loc"][0]): error["input"] for error in e.errors()}
+            details = ", ".join(f"{name.upper()}={wrong[name]}" for name in wrong)
+            raise acp.RequestError(
+                -32603, f"AutoGPT can't use these settings: {details}"
+            ) from e
         config.workspace = workspace
         config.state_dir = get_data_dir(workspace) / "agents"
         config.noninteractive_mode = False  # The client can always ask the user
