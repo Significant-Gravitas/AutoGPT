@@ -1,10 +1,12 @@
-import { screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   renderHost,
   resetChatRuntimes,
   TEST_BACKEND_BASE_URL,
 } from "./sse-helpers";
+import { RoutineRunNotice } from "../components/ChatContainer/components/RoutineRunNotice";
 
 vi.mock("@/services/environment", async (importActual) => {
   const actual = await importActual<typeof import("@/services/environment")>();
@@ -77,6 +79,18 @@ describe("a run of a routine opened on the copilot page", () => {
     expect(
       document.querySelector('[data-streamdown="link"]')?.textContent,
     ).toBe("chart");
+  });
+});
+
+describe("the notice in a run", () => {
+  it("offers to stop it only while it is going", async () => {
+    const onStop = vi.fn();
+    const { rerender } = render(<RoutineRunNotice isRunning onStop={onStop} />);
+    await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(onStop).toHaveBeenCalledOnce();
+
+    rerender(<RoutineRunNotice isRunning={false} onStop={onStop} />);
+    expect(screen.queryByRole("button")).toBeNull();
   });
 });
 

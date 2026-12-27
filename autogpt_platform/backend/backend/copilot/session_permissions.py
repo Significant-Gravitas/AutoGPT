@@ -113,7 +113,7 @@ _TEAM_EXPERT_SDK_TOOLS: tuple[str, ...] = ("Edit", "Glob", "Grep", "Read", "Writ
 
 def is_unwatched_run(session: ChatSessionInfo) -> bool:
     """Whether the chat is a run of a team expert's routine, with nobody in it."""
-    return bool(session.metadata.team_expert and session.metadata.team_routine_id)
+    return session.metadata.is_routine_run
 
 
 def team_expert_tools(session: ChatSessionInfo) -> tuple[str, ...]:

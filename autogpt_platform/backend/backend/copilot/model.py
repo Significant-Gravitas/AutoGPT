@@ -304,8 +304,13 @@ class ChatSessionMetadata(BaseModel):
 
     @property
     def run_connection_ids(self) -> list[str] | None:
-        """The same, or None for a chat that isn't such a run."""
+        """Those connections, or None for a chat that isn't such a run."""
         return self.team_routine_connection_ids if self.team_routine_id else None
+
+    @property
+    def is_routine_run(self) -> bool:
+        """The chat is a run of a team expert's routine."""
+        return self.team_expert and self.team_routine_id is not None
 
     # Session kind — distinguishes regular chats from dream-pass and
     # daydream artifacts so the frontend can render them differently
@@ -456,7 +461,7 @@ class PublicChatSessionMetadata(BaseModel):
             origin=metadata.origin,
             autopilot_mode=metadata.autopilot_mode,
             team_expert=metadata.team_expert,
-            team_routine_run=metadata.team_routine_id is not None,
+            team_routine_run=metadata.is_routine_run,
             kind=metadata.kind,
             dream_pass_id=metadata.dream_pass_id,
             delegated_by_expert_id=metadata.delegated_by_expert_id,

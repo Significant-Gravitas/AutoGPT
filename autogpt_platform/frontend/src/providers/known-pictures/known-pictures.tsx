@@ -5,13 +5,18 @@ import { createContext, type ReactNode } from "react";
 /** Whether a picture may be drawn from another site. */
 export const OutsidePicturesContext = createContext(true);
 
+/** Whether a diagram is drawn. One can name an address in many ways, so where
+ *  nobody else limits what it loads, it shows as its text. */
+export const DiagramsContext = createContext(true);
+
 interface Props {
   children: ReactNode;
 }
 
 /** Only pictures kept here are drawn inside: an expert whose picture isn't
  *  shows the default one, and a message or an output links to it. For pages
- *  that people other than the owner open. */
+ *  that people other than the owner open. Diagrams are drawn: what one can load
+ *  there is limited by the page's policy (`lib/share/page-policy.ts`). */
 export function KnownPicturesOnly({ children }: Props) {
   return (
     <OutsidePicturesContext.Provider value={false}>
@@ -34,7 +39,9 @@ export function RoutineRunMedia({
 }: RoutineRunMediaProps) {
   return (
     <OutsidePicturesContext.Provider value={!isRun}>
-      {children}
+      <DiagramsContext.Provider value={!isRun}>
+        {children}
+      </DiagramsContext.Provider>
     </OutsidePicturesContext.Provider>
   );
 }

@@ -103,6 +103,11 @@ async def list_team_runs(
     }
     if routine_id is not None:
         where["objectId"] = routine_id
+    # Only from a run of this list: from any other it would start anywhere in it.
+    if before is not None and not await prisma.models.ActivityEvent.prisma().count(
+        where={"AND": [{"id": before}, where]}
+    ):
+        return TeamExpertRunList(runs=[], has_more=False)
     rows = await prisma.models.ActivityEvent.prisma().find_many(
         where=where,
         order=[{"createdAt": "desc"}, {"id": "desc"}],
