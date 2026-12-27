@@ -14,7 +14,7 @@ from backend.copilot.chats.models import (
     StartedChat,
 )
 from backend.copilot.chats.plan import admit_chat_turn, require_chatgpt_plan
-from backend.copilot.chats.refusals import ChatNotMade, ChatRefusal
+from backend.copilot.chats.refusals import ChatNotMade, ChatRefusal, expert_not_found
 from backend.copilot.chats.send import send_message
 from backend.copilot.chats.team_expert import (
     refuse_looser_mode,
@@ -115,7 +115,7 @@ async def prepare_new_chat(
     if isinstance(expert, BaseException):
         raise expert
     if expert is not None and expert.is_archived:
-        raise ChatRefusal("expert_not_found", 404, "Expert not found")
+        raise expert_not_found()
     if caller.client is not None and expert is not None:
         await outside.refuse_an_expert_elsewhere(caller, expert)
     # Asked only for an id that isn't one of their own experts.
@@ -163,7 +163,7 @@ async def create_cloud_chat(
     app's chat is made by :func:`start_chat` alone, which holds it to the
     app's workspace first."""
     if caller.client is not None:
-        raise ValueError("An outside app's chat is made with start_chat")
+        raise TypeError("An outside app's chat is made with start_chat")
     return await _make_cloud_chat(caller, new, route)
 
 
@@ -206,7 +206,7 @@ async def _make_cloud_chat(
     except SessionIdConflictError as e:
         raise ChatRefusal("chat_id_in_use", 409, "Session id already in use") from e
     except experts_db.ExpertNotFoundError as e:
-        raise ChatRefusal("expert_not_found", 404, "Expert not found") from e
+        raise expert_not_found() from e
     except experts_db.ExpertPrivateTenancyNotFoundError as e:
         raise ChatRefusal(
             "temporarily_unavailable",

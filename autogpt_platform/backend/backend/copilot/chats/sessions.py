@@ -4,7 +4,7 @@ from fastapi import HTTPException
 
 from backend.api.features.experts import experts_db
 from backend.copilot.chats.models import ChatScope
-from backend.copilot.chats.refusals import ChatNotFound, ChatRefusal
+from backend.copilot.chats.refusals import ChatNotFound, expert_not_found
 from backend.copilot.chats.team_expert import require_team_expert
 from backend.copilot.model import ChatSessionInfo, get_chat_session_metadata
 from backend.data.tenancy import ResourceAccess, has_live_resource_access
@@ -127,10 +127,10 @@ async def _refuse_unwritable_expert(session: ChatSessionInfo, user_id: str) -> N
     """
     if session.metadata.team_expert:
         if session.expert_id is None:
-            raise ChatRefusal("expert_not_found", 404, "Expert not found")
+            raise expert_not_found()
         await require_team_expert(user_id, session.expert_id)
         return
     if session.expert_id is None:
         return
     if not await experts_db.owns_active_expert(user_id, session.expert_id):
-        raise ChatRefusal("expert_not_found", 404, "Expert not found")
+        raise expert_not_found()

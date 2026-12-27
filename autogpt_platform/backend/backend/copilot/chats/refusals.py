@@ -222,6 +222,12 @@ _PASSING_FAILURES: tuple[type[BaseException], ...] = (
 )
 
 
+def expert_not_found() -> ChatRefusal:
+    """The expert named is none the caller may chat with, or there is none:
+    one answer for both."""
+    return ChatRefusal("expert_not_found", 404, "Expert not found")
+
+
 def chat_service_degraded() -> ChatRefusal:
     """A store the chat service reads is out of reach for a moment: ask again
     shortly."""

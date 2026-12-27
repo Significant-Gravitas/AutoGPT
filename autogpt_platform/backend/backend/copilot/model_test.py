@@ -3301,6 +3301,12 @@ async def test_get_or_create_client_chat_session_refuses_a_race_winner_out_of_sc
         new_callable=mocker.AsyncMock,
         side_effect=DatabaseError("duplicate session id"),
     )
+    # A team organization: its home is stored as it is named.
+    mocker.patch(
+        "backend.copilot.model.canonical_personal_scope",
+        new_callable=mocker.AsyncMock,
+        side_effect=lambda organization_id, team_id: (organization_id, team_id),
+    )
 
     with pytest.raises(SessionIdConflictError):
         await get_or_create_client_chat_session(

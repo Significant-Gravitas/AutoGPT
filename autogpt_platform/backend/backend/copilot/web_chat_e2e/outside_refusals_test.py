@@ -25,6 +25,7 @@ from backend.copilot import pending_message_helpers, pending_messages
 from backend.copilot.active_turns import get_inflight_turn_limit, get_running_turn_limit
 from backend.copilot.billing_e2e.trial_account import TOTAL_LIMIT, active_trial
 from backend.copilot.chat_client import ChatClient
+from backend.copilot.chats import admission
 from backend.copilot.chats.models import NewChat, OutgoingMessage
 from backend.copilot.chats.refusals import (
     OUTSIDE_MESSAGES,
@@ -264,6 +265,21 @@ async def a_send_to_a_local_pc_chat_whose_computer_is_offline(w: World) -> None:
     await send_message(await w.outside(you, APP), chat, PLAN)
 
 
+async def a_send_while_the_computer_cannot_be_looked_up(w: World) -> None:
+    w.environment.setenv("FORCE_FLAG_LOCAL_PC_EXECUTOR", "true")
+    you = await w.account("you")
+    chat = await w.chat_on_local_pc(you, "chat")
+    w.environment.setattr(admission, "get_shim_manager", _ComputersOutOfReach)
+    await send_message(await w.outside(you, APP), chat, PLAN)
+
+
+class _ComputersOutOfReach:
+    """What a computer said as it connected is kept in a Redis out of reach."""
+
+    async def get_hello_async(self, session_id: str) -> None:
+        raise redis.exceptions.ConnectionError("Redis is out of reach")
+
+
 async def a_start_with_an_expert_you_never_hired(w: World) -> None:
     you = await w.account("you")
     owner = await w.account("owner")
@@ -346,6 +362,7 @@ REFUSALS: tuple[tuple[Callable[[World], Awaitable[None]], str], ...] = (
     (a_send_with_the_organizations_allowance_spent, "usage_limit_reached"),
     (a_send_to_the_sign_up_interview, "not_sendable"),
     (a_send_to_a_local_pc_chat_whose_computer_is_offline, "computer_not_connected"),
+    (a_send_while_the_computer_cannot_be_looked_up, "temporarily_unavailable"),
     (a_start_with_an_expert_you_never_hired, "expert_not_found"),
     (a_start_without_a_plan, "plan_required"),
     (a_start_on_a_chat_id_someone_else_took, "chat_id_in_use"),
@@ -379,6 +396,9 @@ async def test_every_refusal_an_app_meets_carries_its_code(
     assert ("resets_at" in refusal.details) == (code == "usage_limit_reached")
     if code == "usage_limit_reached":
         assert isinstance(refusal.details["resets_at"], int)
+    # What the app's person reads is true: nothing of it was kept.
+    if "Nothing was sent." in OUTSIDE_MESSAGES[code]:
+        assert await world.sent_as(APP) == []
 
 
 def test_every_code_has_words_an_apps_person_can_read() -> None:

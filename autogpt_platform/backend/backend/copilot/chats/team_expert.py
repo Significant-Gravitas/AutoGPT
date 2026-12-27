@@ -7,7 +7,7 @@ sign-in, a computer or an account of the person's own is theirs, not the team's.
 from backend.api.features.experts import team_expert_chats, team_experts
 from backend.copilot.autopilot_mode import AutopilotMode, is_looser_than_the_teams
 from backend.copilot.chats.models import ChatRoute
-from backend.copilot.chats.refusals import ChatRefusal
+from backend.copilot.chats.refusals import ChatRefusal, expert_not_found
 from backend.copilot.model import ChatSessionInfo
 from backend.copilot.transports import is_deployment_chat_available
 from backend.integrations.credential_scope import TeamExpertActor
@@ -31,7 +31,7 @@ async def require_team_expert(user_id: str, expert_id: str) -> TeamExpertActor:
     except team_experts.TeamExpertChatRefused as refusal:
         raise ChatRefusal("expert_not_available", 409, str(refusal)) from refusal
     if actor is None:
-        raise ChatRefusal("expert_not_found", 404, "Expert not found")
+        raise expert_not_found()
     return actor
 
 
@@ -73,7 +73,7 @@ async def takes_mode(
     if not session.metadata.team_expert:
         return True
     if session.expert_id is None:
-        raise ChatRefusal("expert_not_found", 404, "Expert not found")
+        raise expert_not_found()
     if not await _managers_refuse(user_id, session.expert_id, mode):
         return True
     if mode == session.metadata.autopilot_mode_before:

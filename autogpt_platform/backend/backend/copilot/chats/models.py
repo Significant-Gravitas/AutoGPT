@@ -67,6 +67,7 @@ class ChatCaller(ChatScope):
         """The person signed in to AutoGPT's own app, or an admin acting as
         them (*impersonated*)."""
         return cls._built(
+            "web",
             user_id=user_id,
             organization_id=organization_id,
             team_id=team_id,
@@ -84,6 +85,7 @@ class ChatCaller(ChatScope):
         """The person, acting through the outside app *client*, in the
         workspace the app's credential acts in."""
         return cls._built(
+            "app",
             user_id=user_id,
             organization_id=organization_id,
             team_id=team_id,
@@ -91,8 +93,8 @@ class ChatCaller(ChatScope):
         )
 
     @classmethod
-    def _built(cls, **fields: Any) -> Self:
-        return cls.model_validate(fields, context={"built_by": _BUILT_BY})
+    def _built(cls, kind: Literal["web", "app"], **fields: Any) -> Self:
+        return cls.model_validate(fields, context={"built_by": _BUILT_BY, "kind": kind})
 
     @classmethod
     def model_construct(
@@ -131,12 +133,20 @@ class ChatCaller(ChatScope):
             or changes.get("team_id", self.team_id) != self.team_id
         ):
             raise ValueError("An outside app's caller acts in its own workspace")
-        return self._built(**{**self.model_dump(), **changes})
+        return self._built(
+            "web" if self.client is None else "app",
+            **{**self.model_dump(), **changes},
+        )
 
     @model_validator(mode="after")
     def _built_as_a_kind(self, info: ValidationInfo) -> Self:
-        if (info.context or {}).get("built_by") is not _BUILT_BY:
+        context = info.context or {}
+        if context.get("built_by") is not _BUILT_BY:
             raise ValueError("Build a ChatCaller with ChatCaller.web or ChatCaller.app")
+        # Without its app an outside app's caller would be taken for
+        # AutoGPT's own, which no outside rule holds.
+        if (context.get("kind") == "app") != (self.client is not None):
+            raise ValueError("An outside app's caller names its app, and only it")
         # Acting as a user is an admin's tool in AutoGPT's own app; an
         # outside app only ever acts for the person who connected it.
         if self.client is not None and self.impersonated:

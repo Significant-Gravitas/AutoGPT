@@ -15,6 +15,8 @@ from typing import Any
 import prisma.models
 import pytest
 
+from backend.api.features.experts.reset import _archive_chats
+from backend.api.features.orgs.db import get_user_default_team
 from backend.copilot import model
 from backend.copilot.chat_client import ChatClient
 from backend.copilot.chats.models import (
@@ -29,6 +31,7 @@ from backend.copilot.model import (
     create_chat_session,
     expert_kickoff_session_id,
     get_chat_session,
+    get_chat_session_metadata,
     kickoff_id_after,
 )
 
@@ -193,7 +196,7 @@ async def test_an_apps_chat_is_made_by_start_chat_alone(w: World) -> None:
     teams_expert = await w.expert(you, "team's expert", workspace=team)
     chat = _named(w)
 
-    with pytest.raises(ValueError, match="start_chat"):
+    with pytest.raises(TypeError, match="start_chat"):
         await create_cloud_chat(
             await w.outside(you, CLAUDE),
             NewChat(chat_id=chat, expert_id=teams_expert),
@@ -225,10 +228,10 @@ async def test_autogpts_kickoff_passes_over_an_id_someone_else_holds(
 
 
 async def test_autogpts_kickoff_looks_at_so_many_ids_and_then_takes_a_fresh_one(
-    w: World,
+    w: World, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Every id the kickoff looks at is held, by someone else's chats: it is
-    made under a fresh id, not the next one along."""
+    made under a fresh id, not the next one along, and says so in the log."""
     you = await w.account("you")
     someone = await w.account("someone")
     expert = await w.expert(you)
@@ -245,6 +248,62 @@ async def test_autogpts_kickoff_looks_at_so_many_ids_and_then_takes_a_fresh_one(
     assert made["status"] == 200, made
     w.chats.add(made["body"]["id"])
     assert made["body"]["id"] not in {*held, kickoff_id_after(held[-1], "someone-else")}
+    assert "so it takes a fresh id" in caplog.text
+
+
+async def test_autogpts_kickoff_keeps_one_id_however_often_the_expert_is_reset(
+    w: World,
+) -> None:
+    """Each reset archives the person's thread with the expert, and the next
+    kickoff is made under the id that follows from it: one id for every
+    browser and for the hire's own kickoff, past more resets than the kickoff
+    looks past other chats."""
+    you = await w.account("you")
+    expert = await w.expert(you)
+    expected = _kickoff_id(w, you.user_id, expert, await _home(w, you))
+
+    for _ in range(model._KICKOFF_IDS_LOOKED_AT + 1):
+        made = await w.request(
+            you,
+            "POST",
+            "/api/chat/sessions",
+            {"expert_id": expert, "expert_kickoff": True},
+        )
+        assert made["status"] == 200, made
+        assert made["body"]["id"] == expected
+        await _archive_chats(you.user_id, expert)
+        archived = await get_chat_session_metadata(expected)
+        assert archived is not None and archived.archived_at is not None
+        expected = kickoff_id_after(expected, archived.archived_at.isoformat())
+        w.chats.add(expected)
+
+    made = await w.request(
+        you, "POST", "/api/chat/sessions", {"expert_id": expert, "expert_kickoff": True}
+    )
+
+    assert made["status"] == 200, made
+    assert made["body"]["id"] == expected
+
+
+async def test_an_app_at_its_personal_organizations_home_finds_its_chat_again(
+    w: World,
+) -> None:
+    """A personal organization's chats are stored in its default team: a
+    retried start from the organization's home adopts the chat it made
+    there."""
+    you = await w.account("you")
+    org_id, _ = await get_user_default_team(you.user_id)
+    assert org_id is not None
+    home = ChatCaller.app(you.user_id, org_id, None, CLAUDE)
+    chat = _named(w)
+    first = OutgoingMessage(message="Plan my week", message_id="m-1")
+
+    made = await start_chat(home, NewChat(chat_id=chat), first)
+    retried = await start_chat(home, NewChat(chat_id=chat), first)
+
+    assert retried.chat.session_id == made.chat.session_id == chat
+    assert (made.outcome.delivery, retried.outcome.delivery) == ("started", "duplicate")
+    assert len(await w.handed_turns()) == 1
 
 
 @pytest.fixture

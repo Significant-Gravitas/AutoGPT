@@ -34,6 +34,7 @@ from backend.api.features.orgs.db import create_org, get_user_default_team
 from backend.api.rest_api import app
 from backend.copilot import participants_db, rate_limit, stream_registry
 from backend.copilot.chat_client import ChatClient
+from backend.copilot.chats import outside
 from backend.copilot.chats.models import ChatCaller
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import (
@@ -43,6 +44,7 @@ from backend.copilot.model import (
     create_chat_session,
     invalidate_session_cache,
 )
+from backend.copilot.pending_messages import peek_pending_messages
 from backend.copilot.rate_limit import record_cost_usage
 from backend.copilot.token_tracking import (
     drain_pending_cost_logs,
@@ -414,6 +416,19 @@ class World:
         assert org_id is not None, account
         return ChatCaller.app(account.user_id, org_id, team_id, client)
 
+    async def sent_as(self, client: ChatClient) -> list[str]:
+        """The text of every message this world's people stored, or queued in
+        its chats, as the outside app ``client``."""
+        stamp = outside.stamp(client)["client"]
+        stored = await prisma.models.ChatMessage.prisma().find_many(
+            where={"Session": {"is": {"userId": {"in": self._users}}}}
+        )
+        queued = [m for chat in self.chats for m in await peek_pending_messages(chat)]
+        return [
+            *(row.content or "" for row in stored if _stamp(row.metadata) == stamp),
+            *(m.content for m in queued if _stamp(m.metadata) == stamp),
+        ]
+
     async def handed_turns(self) -> list[dict[str, Any]]:
         """The turns handed to the executor for the scenario's chats since
         the last look."""
@@ -734,3 +749,8 @@ def _listened_chat(task: asyncio.Task[Any]) -> str:
 def _restore_overrides(overrides: dict[Any, Any]) -> None:
     app.dependency_overrides.clear()
     app.dependency_overrides.update(overrides)
+
+
+def _stamp(metadata: Any) -> Any:
+    """The outside app a message's metadata names, if any."""
+    return (metadata or {}).get("client")

@@ -9,11 +9,14 @@ store it without importing the chat service.
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ChatClient(BaseModel):
-    """An outside app, as the credential it connected with names it."""
+    """An outside app, as the credential it connected with names it. Frozen:
+    which chats it may adopt follows from it."""
+
+    model_config = ConfigDict(frozen=True)
 
     # How it connected, as ``APIAuthorizationInfo.type`` says.
     kind: Literal["oauth", "api_key"]

@@ -3,6 +3,7 @@ chat service's models no route reaches yet."""
 
 import uuid
 from collections.abc import Callable
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -54,11 +55,33 @@ def test_a_caller_is_built_and_copied_only_through_its_checks() -> None:
         app.copy(update={"client": None})
 
 
+def test_an_apps_caller_names_its_app() -> None:
+    """Without one it would be taken for AutoGPT's own caller."""
+    no_app: Any = None
+
+    with pytest.raises(ValidationError, match="names its app"):
+        ChatCaller.app("user-1", "org-1", None, no_app)
+
+
 def test_a_caller_is_never_changed_in_place() -> None:
     caller = ChatCaller.app("user-1", "org-1", "team-1", CLAUDE)
 
     with pytest.raises(ValidationError):
         caller.team_id = None
+
+
+def test_an_apps_caller_never_changes_its_app_in_place() -> None:
+    """Nor the app it was given, which is the same one."""
+    connection = CLAUDE.credential_id
+    caller = ChatCaller.app("user-1", "org-1", "team-1", CLAUDE)
+    assert caller.client is not None
+
+    with pytest.raises(ValidationError):
+        caller.client.credential_id = "another connection"
+    assert (caller.client.credential_id, CLAUDE.credential_id) == (
+        connection,
+        connection,
+    )
 
 
 def test_a_copy_moves_where_its_caller_acts_and_nothing_else() -> None:

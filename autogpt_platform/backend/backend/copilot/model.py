@@ -46,6 +46,7 @@ from backend.data.db_accessors import (
     team_expert_chats_db,
 )
 from backend.data.graph import GraphSettings
+from backend.data.personal_scope import canonical_personal_scope
 from backend.data.redis_client import get_redis_async
 from backend.data.tenancy import has_live_resource_access, live_resource_access_barrier
 from backend.integrations.expert_connections import team_expert_actor
@@ -2264,8 +2265,12 @@ async def get_or_create_expert_kickoff_session(
         raise
 
 
-# How many kickoff ids, each derived from the one before, a kickoff looks at
-# before it takes a fresh one.
+# Why a kickoff id held by a chat that isn't the person's own is passed over.
+_SOMEONE_ELSES = "someone-else"
+_AN_OUTSIDE_APPS = "outside-app"
+# How many kickoff ids such chats hold, each derived from the one before, a
+# kickoff looks past before it takes a fresh one. The person's own threads of
+# a reset expert don't count: each reset adds one.
 _KICKOFF_IDS_LOOKED_AT = 8
 
 
@@ -2277,17 +2282,25 @@ async def _kickoff_id(user_id: str, session_id: str) -> tuple[str, ChatSession |
     expert (archived), a chat an outside app made, or anyone else's chat.
     The next id is derived from the one passed over and why, so it is still
     the same id for every browser racing to start the kickoff, and a new one
-    after each reset. Past :data:`_KICKOFF_IDS_LOOKED_AT` ids it is a fresh
-    one."""
-    for _ in range(_KICKOFF_IDS_LOOKED_AT):
+    after each reset, however many. Past :data:`_KICKOFF_IDS_LOOKED_AT` ids
+    that someone else's chats or an app's hold, it is a fresh one."""
+    held_by_others = 0
+    while True:
         held = await get_chat_session_metadata(session_id)
         if held is None:
             return session_id, None
         passed_over_because = _passed_over_because(held, user_id)
         if passed_over_because is None:
             return session_id, await get_chat_session(session_id, user_id)
+        if passed_over_because in (_SOMEONE_ELSES, _AN_OUTSIDE_APPS):
+            held_by_others += 1
+            if held_by_others == _KICKOFF_IDS_LOOKED_AT:
+                logger.warning(
+                    f"The expert kickoff for user {user_id} passed over "
+                    f"{held_by_others} ids other chats hold, so it takes a fresh id"
+                )
+                return str(uuid.uuid4()), None
         session_id = kickoff_id_after(session_id, passed_over_because)
-    return str(uuid.uuid4()), None
 
 
 def kickoff_id_after(session_id: str, passed_over_because: str) -> str:
@@ -2305,11 +2318,11 @@ def _passed_over_because(held: ChatSessionInfo, user_id: str) -> str | None:
     person's thread of a reset expert, an outside app made the chat, or it is
     someone else's. None when it is the person's kickoff to adopt."""
     if held.user_id != user_id:
-        return "someone-else"
+        return _SOMEONE_ELSES
     if held.archived_at is not None:
         return held.archived_at.isoformat()
     if held.metadata.client is not None:
-        return "outside-app"
+        return _AN_OUTSIDE_APPS
     return None
 
 
@@ -2371,10 +2384,13 @@ async def get_or_create_client_chat_session(
                 if await get_chat_session(session_id) is not None:
                     raise SessionIdConflictError(session_id)
                 raise
+    # Compared as the database stores the scope: a personal organization's
+    # home is its default team. Any other scope is compared as it is named.
+    stored_org, stored_team = await canonical_personal_scope(organization_id, team_id)
     if not _client_session_in_scope(
         existing,
-        organization_id=organization_id,
-        team_id=team_id,
+        organization_id=stored_org,
+        team_id=stored_team,
         expert_id=expert_id,
         execution_kind="cloud",
         client=client,

@@ -32,7 +32,11 @@ from backend.api.features.experts.models import Expert
 from backend.copilot.autopilot_mode import DEFAULT_MODE, strictest_mode
 from backend.copilot.chat_client import ChatClient
 from backend.copilot.chats.models import ChatCaller, OutgoingMessage
-from backend.copilot.chats.refusals import OUTSIDE_MESSAGES, ChatRefusal
+from backend.copilot.chats.refusals import (
+    OUTSIDE_MESSAGES,
+    ChatRefusal,
+    expert_not_found,
+)
 from backend.copilot.chats.sessions import in_scope
 from backend.copilot.model import AutopilotMode, ChatSessionInfo
 from backend.integrations.credential_scope import TeamExpertActor
@@ -47,7 +51,7 @@ async def refuse_an_expert_elsewhere(caller: ChatCaller, expert: Expert) -> None
     if not await in_scope(
         caller.user_id, caller, expert.organization_id, expert.team_id, "execute"
     ):
-        raise ChatRefusal("expert_not_found", 404, "Expert not found")
+        raise expert_not_found()
 
 
 async def refuse_a_team_expert_elsewhere(caller: ChatCaller, expert_id: str) -> None:
@@ -57,7 +61,7 @@ async def refuse_a_team_expert_elsewhere(caller: ChatCaller, expert_id: str) -> 
     (``team_expert.require_team_expert``)."""
     workspace = await team_experts.team_expert_workspace(expert_id)
     if workspace is None or not _of_the_workspace(caller, *workspace):
-        raise ChatRefusal("expert_not_found", 404, "Expert not found")
+        raise expert_not_found()
 
 
 async def hold_a_new_chat(
@@ -109,19 +113,17 @@ def _refuse_a_looser_mode(requested: AutopilotMode, expert: Expert | None) -> No
 
 
 def narrowed(request: OutgoingMessage) -> OutgoingMessage:
-    """An outside app's message, with what is not the app's to set taken
-    out: the approval mode, model, voice and page are the person's to pick
-    in AutoGPT, the day-one kickoff is AutoGPT's own, and every message an
-    app sends is the person's."""
-    return request.model_copy(
-        update={
-            "is_user_message": True,
-            "autopilot_mode": None,
-            "model": None,
-            "voice": False,
-            "context": None,
-            "expert_kickoff": False,
-        }
+    """An outside app's message, made of what an app may set: the text, its
+    files and folders, and its retry key. The approval mode, model, voice
+    and page are the person's to pick in AutoGPT, the day-one kickoff is
+    AutoGPT's own, and every message an app sends is the person's; a field
+    added to a message later is left at its default until it is named
+    here."""
+    return OutgoingMessage(
+        message=request.message,
+        file_ids=request.file_ids,
+        folder_ids=request.folder_ids,
+        message_id=request.message_id,
     )
 
 

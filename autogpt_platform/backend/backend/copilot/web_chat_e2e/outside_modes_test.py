@@ -51,7 +51,7 @@ async def test_an_app_cannot_start_an_experts_chat_looser_than_its_mode(
     assert await get_chat_session(looser, you.user_id) is None
     assert await _mode_of(w, you, app, expert, "ask_first") == "ask_first"
     assert await _mode_of(w, you, app, expert, None) == "ask_first"
-    # AutoGPT's own chat picks any mode, as on dev.
+    # AutoGPT's own chat picks any mode.
     made = await w.request(
         you,
         "POST",
