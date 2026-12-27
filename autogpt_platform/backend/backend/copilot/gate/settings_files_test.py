@@ -127,6 +127,12 @@ def test_which_files_are_shown_without_their_values(path, shown):
             f"NODE_OPTIONS=--require x-key:{EITHER}",
         ),
         ("]#/../x.sh", "]#/../x.sh"),
+        # Also within a quotation over more lines, as not all read those as one value.
+        (
+            'KEY="\n  script-shell = ./x.sh\nk3y\n"\nX=1',
+            f'KEY={MORE}\nscript-shell = ./x.sh\nk3y\n"\nX=(hidden)',
+        ),
+        ("X='\nexport PATH=./bin'", f"X={MORE}\nexport PATH=./bin'"),
         # Another one can hold a key, whatever it ends in.
         ('MYSQL_OPTS="-u root -phunter2"', "MYSQL_OPTS=(hidden)"),
         ("HOOK_PATH=/hooks/k3y", "HOOK_PATH=(hidden)"),
@@ -285,6 +291,12 @@ def test_what_a_key_is_set_to_is_no_place_but_for_a_command(path, left):
         ("# KEY='\nX='/tmp/w'", "# KEY='\nX='/tmp/w'"),
         ("A=\"KEY='\"\nX='/tmp/w'", "A=\"KEY='\"\nX='/tmp/w'"),
         ('A=1; export KEY="x; /tmp/k\n"', 'A=1; export KEY="x; /tmp/k\n"'),
+        # But npm reads each line by itself, and so may find one that says what it loads.
+        ('KEY="\nscript-shell=/tmp/w\nx="', 'KEY="\nscript-shell=/tmp/w\nx="'),
+        (
+            'a b\nX="\nKEY="-----BEGIN\n/tmp/w\n"',
+            'a b\nX="\nKEY="-----BEGIN\n/tmp/w\n"',
+        ),
     ],
 )
 def test_however_the_setting_is_written(text, left):
@@ -337,6 +349,7 @@ def test_what_is_hidden_is_seen_and_takes_no_line_with_it(runs):
         "a.b-c" * 12_000,
         "A=1;" * 16_000,
         "A=1 # KEY='\n" * 6_000,
+        "KEY='\nPATH=1\n" * 6_000,
         "A=1 " * 16_000 + "x",
         "https://a:" * 6_000,
         "{[," * 20_000,
@@ -350,8 +363,8 @@ def test_what_is_hidden_is_seen_and_takes_no_line_with_it(runs):
         "eyJ" * 20_000,
     ],
     ids=(
-        "quotes lines spaces slashes names settings notes words addresses brackets keys begins"
-        " fields kinds requests headers users shapes"
+        "quotes lines spaces slashes names settings notes loads words addresses brackets keys"
+        " begins fields kinds requests headers users shapes"
     ).split(),
 )
 def test_a_long_file_takes_no_time(text):

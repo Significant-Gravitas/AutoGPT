@@ -76,6 +76,11 @@ LOADS = (
     r"|(user|global)config)"
 )
 _LOADS = re.compile(LOADS, re.IGNORECASE)
+# One of them on a further line of a quotation. A shell reads that as a part of the value, but
+# npm and Docker read such a file line by line.
+_LOADS_ON_A_LINE = re.compile(
+    rf"\n{_SPACE}*+(?:export{_SPACE}++)?(?:{LOADS}){_SPACE}*+[=:]", re.IGNORECASE
+)
 # The name of a key, and not of where one is.
 _NAMES_A_KEY = (
     r"[\w.-]{0,60}?(?:key|token|secret|(?<!ask)pass|pwd|auth|credential|cookie|session"
@@ -94,8 +99,11 @@ _SAID_TO_BE_ONE = re.compile(
     r"(?:\"[^\"\s$`]+\"|'[^'\s$`]+'|[^\s\"'`$&;|()<>]+)",
     re.IGNORECASE,
 )
-# In a quotation a private key goes on over lines that have nothing but its letters.
-_LINES_OF_ONE = r"-----BEGIN[^\"'\n]*+(?:\n(?:-----END[ \w-]*+|[\w+/=-]*+)\r?)*+"
+# In a quotation a private key goes on over lines that have nothing but its letters, up to
+# the line that says where it ends.
+_LINES_OF_ONE = (
+    r"-----BEGIN[^\"'\n]*+(?:\n(?!-----END)[\w+/=-]*+\r?)*+\n-----END[ \w-]*+(?:\r?\n)?"
+)
 _UNDER_A_KEYS_NAME = re.compile(
     rf"(?<![\w.-])({_NAMES_A_KEY}(?![\w.-])[\"']?(?:=|{_SPACE}++={_SPACE}*+"
     rf"|:(?=[\s\"']){_SPACE}*+))(?:\"(?:{_LINES_OF_ONE}|[^\"\n]*+)\""
@@ -145,7 +153,9 @@ def for_its_places(path: str, text: str, *, runs: bool = True) -> str:
 
 def _but_a_keys_value(found: re.Match[str]) -> str:
     between, before, name, is_set_to, value = found.groups()
-    if between or not _IS_KEYS.fullmatch(name) or _IS_CODE.search(value):
+    if between or not _IS_KEYS.fullmatch(name):
+        return found[0]
+    if _IS_CODE.search(value) or _LOADS_ON_A_LINE.search(value):
         return found[0]
     return before + name + is_set_to
 
@@ -188,6 +198,9 @@ def _line(text: str, at: int, runs: bool, settled: int) -> tuple[str, int]:
         is_key = _IS_KEYS.fullmatch(name) is not None
         is_shown = _LOADS.fullmatch(name) is not None and not is_key
         said += before + name + is_set_to
+        if _LOADS_ON_A_LINE.search(value):
+            # What follows is looked at line by line.
+            return said.strip() + _AND_MORE, text.index("\n", setting.start(4)) + 1
         if is_shown or not value:
             said += _what_it_loads(name, value)
         elif runs and not is_key and _CAN_RUN.search(value):
