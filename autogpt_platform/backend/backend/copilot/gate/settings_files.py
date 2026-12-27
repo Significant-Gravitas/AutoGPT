@@ -129,12 +129,13 @@ def for_a_model(path: str, raw: bytes, *, runs: bool = False) -> str | None:
     return _shown(path, judged_text(raw), runs)
 
 
-def for_its_places(path: str, text: str) -> str:
-    """``text`` of a file for the places that it names. A key can be written as a path is, so
-    no place is one that stands under a key's name in settings, but for a command, or in what
-    is hidden of any other file."""
-    if not is_settings_file(path):
-        return _shown(path, text, True) or ""
+def for_its_places(path: str, text: str, *, runs: bool = True) -> str:
+    """``text`` of a file for the places that it names: none where no model is shown it. A
+    key can be written as a path is, so no place is one that stands under a key's name in
+    settings, but for a command, or in what is hidden of any other file."""
+    shown = _shown(path, text, runs)
+    if shown is None or not is_settings_file(path):
+        return shown or ""
     settled = _settled(text)
     # After that a quotation takes no more than its line: it can be one that ends there.
     return _IN_ITS_TURN.sub(_but_a_keys_value, text[:settled]) + _UNDER_A_KEYS_NAME.sub(

@@ -354,6 +354,16 @@ async def test_they_are_told_of_by_the_whole_text_and_not_by_what_a_model_is_sho
     assert files.whole == {}
 
 
+async def test_what_a_model_is_not_shown_names_no_place():
+    """In settings that are not run a password goes on to the end of its line."""
+    chat = _Chat(Disk(WINDOWS))
+    chat.disk.write("compose.yml", "DB_PASSWORD: D:\\Vault\\k3y\nOUT: D:\\Temp2\\x")
+
+    changed = await chat.changed_with("docker compose up")
+
+    assert changed.outside == ["D:\\Temp2\\x"]
+
+
 @pytest.mark.parametrize(
     "path", ["./.env", '"$(dirname "$0")/.env"', '"$HERE/.env"', "~/shop/.env"]
 )
