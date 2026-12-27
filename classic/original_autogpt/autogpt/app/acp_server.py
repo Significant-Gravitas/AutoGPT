@@ -117,7 +117,10 @@ if the user has cloned a repository. So it must not decide what AutoGPT may do.
 """
 MAX_MESSAGE_SIZE = 50 * 1024 * 1024
 MAX_UNUSABLE_REPLIES = 3
-STOP_NOTE = "(I stopped you here. Only go on with this if I ask you to.)"
+STOP_NOTE = (
+    "(I have stopped this. What I say next replaces it, unless I ask you to go on.)"
+)
+"""Small models only leave the stopped task alone if this is clear."""
 TRANSCRIPT = "acp.jsonl"
 """Has everything that a session has shown, to show it again when it is loaded"""
 
@@ -315,6 +318,7 @@ class Session:
         """What the agent is doing about the last message, seen from the server"""
 
         self._config = config
+        """Has what the user has chosen. The agent works with a copy of its own."""
         self._models = models
         self._client = client
         self._client_loop = asyncio.get_running_loop()
@@ -500,7 +504,7 @@ class Session:
             create_agent(
                 agent_id=self.id,
                 task=task,
-                app_config=self._config,
+                app_config=self._config.model_copy(),
                 file_storage=self._storage,
                 llm_provider=MultiProvider(),
                 permission_manager=self._permissions,
@@ -523,7 +527,7 @@ class Session:
         self._agent = self._configure(
             configure_agent_with_state(
                 state=state,
-                app_config=self._config,
+                app_config=self._config.model_copy(),
                 file_storage=self._storage,
                 llm_provider=MultiProvider(),
                 permission_manager=self._permissions,
@@ -539,11 +543,16 @@ class Session:
         return agent
 
     def _use_options(self, agent: Agent) -> None:
+        """Let the agent work with what the user has chosen since the last step."""
+        config = agent.app_config
+        config.smart_llm = self._config.smart_llm
+        config.reasoning_effort = self._config.reasoning_effort
+        config.prompt_strategy = self._config.prompt_strategy
         agent.apply_config()
         # For when the session is loaded again
         chosen = cast(AgentSettings, agent.state).config
-        chosen.prompt_strategy = self._config.prompt_strategy
-        chosen.reasoning_effort = self._config.reasoning_effort or "default"
+        chosen.prompt_strategy = config.prompt_strategy
+        chosen.reasoning_effort = config.reasoning_effort or "default"
 
     async def _continue(self, agent: Agent, message: str) -> None:
         """Take a message that follows on earlier work."""

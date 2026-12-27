@@ -174,7 +174,8 @@ A few things to know:
 * **Model, reasoning effort and prompt strategy** can be chosen for each conversation, if your program shows such options.
   [The settings](https://github.com/Significant-Gravitas/AutoGPT/blob/master/classic/original_autogpt/.env.template) say what
   they are at the start.
-* **Files:** AutoGPT works in the folder that you have opened.
+* **Files:** AutoGPT works in the folder that you have opened. Skills in its `.autogpt/skills` folder are available, like
+  with `autogpt run`.
 * **Permissions and conversations** are kept in `~/.autogpt/acp`, for each folder. They are not in the folder itself, so
   a project that you have cloned from somebody else can't allow AutoGPT anything. What you allow in `autogpt run` doesn't
   count here, but what `.autogpt/autogpt.yaml` in the folder denies stays denied.
