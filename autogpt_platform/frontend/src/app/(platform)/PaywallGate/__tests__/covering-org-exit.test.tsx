@@ -130,6 +130,7 @@ function covering(
           covering_org_id: orgID,
           team_plan_waiting: teamPlanWaiting,
           team_plan_organization_name: teamPlanWaiting ? teamPlanName : null,
+          team_plan_about: null,
         }),
       ),
     ),
