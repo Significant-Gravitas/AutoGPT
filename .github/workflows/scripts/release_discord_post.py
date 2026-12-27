@@ -8,10 +8,10 @@ is kept in a GitHub deployment record on the release's tag.
 
 With ANNOUNCE_MODE=check, the release's own run uses it read-only: the run
 fails when the release needs a person, such as notes with no Highlights
-section. A first post pings the role at most once per PING_GAP; one the cap
-holds back is offered to the team, and with ANNOUNCE_MODE=anyway the same run
-watches that offer and pings if the team asks. Runbook:
-docs/engineering/release-announcements.md
+section. A first post pings the role at most once per PING_GAP. Between
+PING_FLOOR and PING_GAP after the last ping, a first post is held: a line in a
+team channel asks whether it pings, and the post goes out once, within
+HOLD_WINDOW. Runbook: docs/engineering/release-announcements.md
 
 Python's standard library only: nothing is installed in the job that holds
 the webhook. Nothing taken from the release notes is printed to the log.
@@ -22,6 +22,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -56,15 +57,15 @@ TASK = "discord-release-post"
 # ledger are never read as each other.
 NOTICE_TASK = "discord-release-notice"
 # The ledger of pings: one record per try at a ping, across every release, so
-# the weekly cap can find the job's last ping. The record's description says
-# whether the ping rode on the release's post or went out as its own message.
+# the weekly cap can find the job's last ping.
 PING_TASK = "discord-release-ping"
-PING_ON_POST = "Role ping on the release's post"
-PING_MESSAGE = "Role ping message for this release"
+# One record per held release. Its statuses name the team's line and say when
+# the hold is over.
+HOLD_TASK = "discord-release-hold"
 BOT_LOGIN = "github-actions[bot]"
 WORKFLOW_URL = f"https://github.com/{REPOSITORY}/actions/workflows/platform-release-announce.yml"
 
-MODES = ("", "check", "anyway")
+MODES = ("", "check")
 ACTIONS = ("sync", "remove")
 EVENTS = ("manual", "published", "released", "edited", "deleted", "unpublished")
 # Automatic runs that post a removed release again.
@@ -83,19 +84,31 @@ STATUS_PAGES = 10
 # weekday as last week's ping still pings.
 PING_GAP = datetime.timedelta(days=6)
 # No ping at all, asked for or not, within this long of the last one.
-ANYWAY_GAP = datetime.timedelta(hours=24)
-# How long after a capped post the team can ask for its ping.
-ANYWAY_WINDOW = datetime.timedelta(hours=2)
-ANYWAY_POLL = 30.0
+PING_FLOOR = datetime.timedelta(hours=24)
+# How long a held release's first post waits for the team's answer.
+HOLD_WINDOW = datetime.timedelta(hours=1)
+HOLD_POLL = 30.0
 # The reaction that asks for the ping, how many of it, and on how many reads
 # in a row, so one that is added and taken back at once doesn't ping.
-ANYWAY_EMOJI = "\U0001F514"
-ANYWAY_MIN_REACTIONS = 1
-ANYWAY_CONFIRM_READS = 2
-# Failed reads of the offer in a row before the job gives up.
-ANYWAY_READ_FAILURES = 20
-# Reads of the post after a ping, before the job asks a person instead.
-POST_RECHECK_TRIES = 3
+HOLD_EMOJI = "\U0001F514"
+HOLD_MIN_REACTIONS = 1
+HOLD_CONFIRM_READS = 2
+# The reaction that posts now without the ping: one, normal or super, on as
+# many reads in a row.
+HOLD_SKIP_EMOJI = "\U0001F515"
+# How long, in all, a newer release waits for the older holds it ended to close,
+# and how often it looks.
+HOLD_HANDOVER = 90.0
+HOLD_HANDOVER_POLL = 10.0
+# A line read as gone is read again this much later before it counts as deleted.
+HOLD_GONE_RECHECK = 5.0
+# An open hold this long past its deadline has stopped, and the next release's
+# run tells the team.
+HOLD_STALE_AFTER = datetime.timedelta(minutes=10)
+# The hold records the order rule reads: those made this recently.
+HOLD_LISTING = datetime.timedelta(hours=25)
+# When a hold is over, how long a GitHub read that fails is tried again.
+HOLD_FINISH_RETRY = datetime.timedelta(minutes=5)
 # Pages of the ping ledger read. A longer ledger reads as capped.
 LEDGER_PAGES = 10
 DISCORD_EPOCH_MS = 1420070400000
@@ -138,9 +151,10 @@ STATUS_RE = re.compile(
 # What a run can leave for the team notice, and the ledger's status forms.
 NOTICE_KINDS = ("waiting", "unusable", "late", "lost")
 LEDGER_RE = re.compile(r"v1 (?:noticed (?:waiting|unusable|late|lost|failed [0-9a-f]{8})|clear)")
-PING_STATUS_RE = re.compile(r"v1 (?:(pinged) ([0-9]{17,20})|(unpinged)|(cleared))")
-# The post job's output for `anyway`: the offer's message id, then the post's.
-OFFER_RE = re.compile(r"([0-9]{17,20}),([0-9]{17,20})")
+PING_STATUS_RE = re.compile(r"v1 (?:(pinged) ([0-9]{17,20})|(unpinged))")
+# A hold status: its words (with the team line's id in `holding`), then the
+# check value that hold_check makes for them.
+HOLD_STATUS_RE = re.compile(r"(v1 (?:holding ([0-9]{17,20})|closed|stale)) ([0-9a-f]{16})")
 
 USER_AGENT = f"DiscordBot (https://github.com/{REPOSITORY}, 1)"
 ZWSP = "​"
@@ -164,6 +178,29 @@ LATE = (
     "This release has not been announced, and it was published over 24 hours ago. "
     "Run this workflow by hand with action sync."
 )
+# What a held release's line says once its hold is over: why the post went
+# out without the ping, or why it wasn't posted.
+HOLD_NO_ANSWER = "Nobody reacted in time."
+HOLD_SKIPPED = f"Someone reacted {HOLD_SKIP_EMOJI}."
+HOLD_UNRECORDED = "The ping couldn't be recorded."
+HOLD_CHANGED = "This line was changed, so its reactions weren't counted."
+HOLD_LINE_GONE = "Its line was removed."
+HOLD_UNREAD = "Its reactions couldn't be read."
+HOLD_MANUAL_POST = "A manual run posted it."
+HOLD_MANUAL_REMOVE = "A manual run removed it."
+HOLD_NOT_PUBLISHED = "The release is no longer published."
+HOLD_NO_SECTION = "Its notes no longer have a Highlights section."
+# How a hold can end without the ping: what the run says, and the reason its
+# line gives.
+HOLD_ENDINGS = {
+    "deadline": ("nobody reacted in time.", HOLD_NO_ANSWER),
+    "skip": (f"someone reacted {HOLD_SKIP_EMOJI}.", HOLD_SKIPPED),
+    "gone": ("the team's line was deleted.", HOLD_LINE_GONE),
+    "changed": ("the team's line was changed.", HOLD_CHANGED),
+    "refused": ("Discord refused to read the team's line.", HOLD_UNREAD),
+}
+LINE_CHANGED = "The team's line was changed, so its reactions weren't counted, and the release was posted without the ping."
+LINE_REFUSED = "Discord refused to read the team's line, so the release was posted without the ping."
 
 # --- Links -------------------------------------------------------------------
 
@@ -747,14 +784,11 @@ class GitHub:
             raise AnnounceError("Could not read the post records from GitHub.")
         return [item for item in data if isinstance(item, dict)]
 
-    def deployment_page(self, environment: str, task: str, page: int, tag: str | None = None) -> tuple[list[dict], bool]:
-        """One page of the environment's records for a task, on every tag or
-        on one, and whether GitHub filled it: "full" counts what came back,
-        before any filter, so records that don't count can't hide one that does."""
-        params = {"task": task, "environment": environment, "per_page": 100, "page": int(page)}
-        if tag is not None:
-            params = {"ref": tag, **params}
-        query = urllib.parse.urlencode(params)
+    def deployment_page(self, environment: str, task: str, page: int) -> tuple[list[dict], bool]:
+        """One page of the environment's records for a task, on every tag, and
+        whether GitHub filled it: "full" counts what came back, before any
+        filter, so records that don't count can't hide one that does."""
+        query = urllib.parse.urlencode({"task": task, "environment": environment, "per_page": 100, "page": int(page)})
         response = self._call("GET", f"/repos/{REPOSITORY}/deployments?{query}")
         data = response.json()
         if response.status != 200 or not isinstance(data, list):
@@ -881,7 +915,7 @@ class _Webhook:
 
 
 class NoticeWebhook(_Webhook):
-    """The team channel's webhook. It sends, and reads back the offer it sent;
+    """The team channel's webhook. It sends, and reads back a line it sent;
     it never edits or deletes."""
 
     secret_name = "DISCORD_NOTICE_WEBHOOK_URL"
@@ -898,7 +932,7 @@ class NoticeWebhook(_Webhook):
         raise DiscordUnclear("Discord's answer to the team notice was not understood.")
 
     def read(self, message_id: str) -> Response:
-        """One read of a message this webhook sent: the offer and its reactions."""
+        """One read of a message this webhook sent: a line and its reactions."""
         return self._call("GET", f"/messages/{message_id}")
 
 
@@ -1046,9 +1080,8 @@ class PingRecord:
     tag: str
     release_id: int | None
     created_at: datetime.datetime  # set by GitHub just before the ping's Discord call
-    state: str  # pinged, unpinged, cleared (handled by a person, no id), or unknown (no known status)
+    state: str  # pinged, unpinged, or unknown (no status in a known form)
     message_id: str | None = None
-    on_post: bool = False  # the ping rode on the release's post, so it goes when the post goes
 
     @property
     def counts(self) -> bool:
@@ -1066,8 +1099,7 @@ def _created_at(deployment: dict) -> datetime.datetime | None:
 
 def _ping_record(github: GitHub, deployment: dict) -> PingRecord | None:
     """A ping record the workflow wrote, with its newest status in a known
-    form (a person's mark never hides an older message id), read over bounded
-    pages; or None for anything else."""
+    form, read over bounded pages; or None for anything else."""
     tag, created = deployment.get("ref"), _created_at(deployment)
     if (
         (deployment.get("creator") or {}).get("login") != BOT_LOGIN
@@ -1078,29 +1110,19 @@ def _ping_record(github: GitHub, deployment: dict) -> PingRecord | None:
         or created is None
     ):
         return None
-    record = PingRecord(deployment["id"], tag, _release_id(deployment), created, "unknown",
-                        on_post=deployment.get("description") == PING_ON_POST)
+    record = PingRecord(deployment["id"], tag, _release_id(deployment), created, "unknown")
     for page in range(1, STATUS_PAGES + 1):
         statuses = github.statuses(deployment["id"], page)
         for status in statuses:  # newest first
             if (status.get("creator") or {}).get("login") != BOT_LOGIN:
                 continue
             match = PING_STATUS_RE.fullmatch(str(status.get("description") or ""))
-            if not match:
-                continue
-            if match.group(1):
-                record.state, record.message_id = "pinged", match.group(2)
-                return record
-            if match.group(4):
-                # A person's mark never hides a message id written before it, by a run that was still
-                # sending when the remove read the record: look on for one.
-                record.state = "cleared"
-            elif record.state != "cleared":
-                record.state = "unpinged"
+            if match:
+                record.state, record.message_id = ("pinged", match.group(2)) if match.group(1) else ("unpinged", None)
                 return record
         if len(statuses) < 100:
             break
-    return record  # cleared, or no status in a known form: it counts
+    return record  # no status in a known form: it counts
 
 
 def recent_pings(github: GitHub, environment: str, now: datetime.datetime,
@@ -1127,24 +1149,6 @@ def recent_pings(github: GitHub, environment: str, now: datetime.datetime,
 
 def newest_counting(records: list[PingRecord]) -> PingRecord | None:
     return next((record for record in records if record.counts), None)
-
-
-def release_pings(github: GitHub, tag: str, environment: str,
-                  release_id: int | None) -> tuple[list[PingRecord], bool]:
-    """This release's ping records (without an id, every one on the tag), and
-    whether the listing was read to its end, up to LEDGER_PAGES pages."""
-    records = []
-    for page in range(1, LEDGER_PAGES + 1):
-        deployments, full = github.deployment_page(environment, PING_TASK, page, tag=tag)
-        for deployment in deployments:
-            if deployment.get("ref") != tag or (release_id is not None and _release_id(deployment) != release_id):
-                continue
-            record = _ping_record(github, deployment)
-            if record is not None:
-                records.append(record)
-        if not full:
-            return records, True
-    return records, False
 
 
 def pinged_first(ctx: "Context", ping_id: int, within: datetime.timedelta,
@@ -1185,6 +1189,163 @@ def write_ping_status(ctx: "Context", deployment_id: int, description: str) -> N
     ctx.github.add_status(deployment_id, "inactive", description, None, ctx.log_url)
 
 
+# --- Hold records ------------------------------------------------------------
+
+
+@dataclasses.dataclass
+class Hold:
+    """A held release's record: its state as read, or this run's own hold."""
+
+    deployment_id: int
+    tag: str
+    release_id: int | None
+    created_at: datetime.datetime | None  # set by GitHub as the hold began
+    state: str  # open, closed, or unknown (no status in a known form)
+    line_id: str | None = None  # the team's line, named by `v1 holding`
+    stale: bool = False  # the team was told this hold stopped
+    text: str | None = None  # the line exactly as this run sent it
+    gone: bool = False  # this run found the line deleted
+
+    @property
+    def deadline(self) -> datetime.datetime:
+        """The line's own creation time, from its id, plus HOLD_WINDOW."""
+        return snowflake_time(self.line_id) + HOLD_WINDOW
+
+    def keeps_fresh(self, now: datetime.datetime) -> bool:
+        """An open hold keeps its release fresh until FRESH_WINDOW after the
+        hold began. A hold is only made for a fresh release, so "fresh when
+        its hold began" gives every run the same answer."""
+        return self.state == "open" and self.created_at is not None and now - self.created_at < FRESH_WINDOW
+
+
+def hold_check(key: str, environment: str, tag: str, release_id: int, deployment_id: int, words: str) -> str:
+    """The check value that ends every hold status: the first 16 hex digits of
+    an HMAC-SHA256, keyed with the hold line webhook's token, over the record
+    the status is on and the status's words."""
+    message = json.dumps([HOLD_TASK, environment, tag, release_id, deployment_id, words], separators=(",", ":"))
+    return hmac.new(key.encode(), message.encode(), hashlib.sha256).hexdigest()[:16]
+
+
+def hold_check_matches(key: str, environment: str, hold: Hold, words: str, value: str) -> bool:
+    """Whether a status's check value is the one hold_check makes for its record and words."""
+    expected = hold_check(key, environment, hold.tag, hold.release_id, hold.deployment_id, words)
+    return hmac.compare_digest(value, expected)
+
+
+def write_hold_status(ctx: "Context", hold: Hold, words: str) -> None:
+    """A hold status, written like the ping records' (inactive, never
+    auto-inactivated, no link), ending in its check value."""
+    value = hold_check(ctx.offer.token, ctx.record_environment, hold.tag, hold.release_id, hold.deployment_id, words)
+    ctx.github.add_status(hold.deployment_id, "inactive", f"{words} {value}", None, ctx.log_url)
+
+
+def _hold_of(deployment: dict) -> Hold | None:
+    """A hold record the workflow wrote on a platform tag, before its statuses
+    are read; or None for anything else."""
+    tag = deployment.get("ref")
+    if (
+        (deployment.get("creator") or {}).get("login") != BOT_LOGIN
+        or deployment.get("task") != HOLD_TASK
+        or not isinstance(deployment.get("id"), int)
+        or not isinstance(tag, str)
+        or not TAG_RE.fullmatch(tag)
+    ):
+        return None
+    return Hold(deployment["id"], tag, _release_id(deployment), _created_at(deployment), "unknown")
+
+
+def read_hold_state(github: GitHub, hold: Hold, key: str | None, environment: str) -> Hold:
+    """Sets a hold's state from its statuses, over bounded pages. Only a
+    status whose check value is right counts. A valid `v1 closed` anywhere in
+    the history closes it, whatever came after; otherwise a valid `v1 holding`
+    opens it. Without a key to check with, or with a history longer than is
+    read, its state is unknown."""
+    hold.state, hold.line_id, hold.stale = "unknown", None, False
+    if key is None or hold.release_id is None or hold.created_at is None:
+        return hold
+    line_id, stale = None, False
+    for page in range(1, STATUS_PAGES + 1):
+        statuses = github.statuses(hold.deployment_id, page)
+        for status in statuses:  # newest first
+            if (status.get("creator") or {}).get("login") != BOT_LOGIN:
+                continue
+            match = HOLD_STATUS_RE.fullmatch(str(status.get("description") or ""))
+            if not match or not hold_check_matches(key, environment, hold, match.group(1), match.group(3)):
+                continue
+            if match.group(1) == "v1 closed":
+                hold.state = "closed"
+                return hold
+            if match.group(2):
+                line_id = line_id or match.group(2)
+            else:
+                stale = True
+        if len(statuses) < 100:
+            break
+    else:
+        return hold
+    if line_id is not None:
+        hold.state, hold.line_id, hold.stale = "open", line_id, stale
+    return hold
+
+
+def read_holds(ctx: "Context", release_id: int | None) -> list[Hold]:
+    """The tag's hold records with their states, oldest first. With a release
+    id, only that release's oldest: when a release has more than one, the
+    oldest counts, as for post records."""
+    found = []
+    for deployment in ctx.github.deployments(ctx.tag, ctx.record_environment, HOLD_TASK):
+        hold = _hold_of(deployment)
+        if hold is not None and hold.tag == ctx.tag and (release_id is None or hold.release_id == release_id):
+            found.append((str(deployment.get("created_at", "")), hold.deployment_id, hold))
+    found.sort(key=lambda item: item[:2])
+    holds = [hold for _, _, hold in found]
+    if release_id is not None:
+        holds = holds[:1]
+    key = ctx.offer.token if ctx.offer is not None else None
+    return [read_hold_state(ctx.github, hold, key, ctx.record_environment) for hold in holds]
+
+
+@dataclasses.dataclass
+class Order:
+    """What the order rule found among other releases' open holds."""
+
+    newer: bool = False  # a newer release is being held
+    older: list[Hold] = dataclasses.field(default_factory=list)  # older holds still before their deadline
+    stopped: list[Hold] = dataclasses.field(default_factory=list)  # holds HOLD_STALE_AFTER past their deadline
+
+
+def read_order(ctx: "Context", release_id: int, now: datetime.datetime) -> Order:
+    """The order rule's one listing: the environment's hold records made within
+    HOLD_LISTING, up to LEDGER_PAGES pages and no further than the first page
+    with none that recent. "Newer" is the tag's version, and of two equal
+    versions the one that comes later is newer. Raises AnnounceError when the
+    listing can't be read."""
+    version, order = parse_tag(ctx.tag), Order()
+    for page in range(1, LEDGER_PAGES + 1):
+        deployments, full = ctx.github.deployment_page(ctx.record_environment, HOLD_TASK, page)
+        recent = 0
+        for deployment in deployments:
+            created = _created_at(deployment)
+            if created is None or now - created >= HOLD_LISTING:
+                continue
+            recent += 1
+            hold = _hold_of(deployment)
+            if hold is None or (hold.tag == ctx.tag and hold.release_id == release_id):
+                continue
+            if read_hold_state(ctx.github, hold, ctx.offer.token, ctx.record_environment).state != "open":
+                continue
+            if now < hold.deadline:
+                if parse_tag(hold.tag) > version:
+                    order.newer = True
+                else:
+                    order.older.append(hold)
+            elif now - hold.deadline > HOLD_STALE_AFTER:
+                order.stopped.append(hold)
+        if not recent or not full:
+            break
+    return order
+
+
 # --- The job -----------------------------------------------------------------
 
 
@@ -1209,12 +1370,23 @@ class Context:
     release: dict | None = None
     # The release the event was about, from the relay; None without one.
     release_id: int | None = None
-    # A first post the weekly cap held back: its message id, for the offer to
-    # ping anyway, why it didn't ping, and the job's last ping, if known.
-    offer_post: str | None = None
-    # cap; long: more ping records than the job reads; unrecorded: the ping record couldn't be made
-    offer_reason: str = "cap"
-    last_ping: PingRecord | None = None
+    # The hold line's webhook, or None when its secret isn't set or isn't a
+    # webhook URL (malformed); and the notice webhook's id.
+    offer: OfferWebhook | None = None
+    offer_malformed: bool = False
+    notice_webhook_id: str | None = None
+    # The guards' answer, asked once per run before any call on a line: the
+    # post webhook's server and channel, or why they refused.
+    offer_place: tuple[str, str] | None = None
+    guard_error: str | None = None
+    # This release's open hold, read or made by this run, and why its post
+    # goes out without the ping.
+    hold: Hold | None = None
+    hold_why: str | None = None
+    # A failure that didn't stop the post work: the run ends red with it.
+    late_failure: str | None = None
+    # Where the render's lines are in the summary, so the last render's replace them.
+    render_lines: tuple[int, int] | None = None
 
     def say(self, text: str) -> None:
         """Fixed text and validated values only: never anything from the notes."""
@@ -1254,34 +1426,30 @@ def payload_for_edit(rendered: Rendered) -> dict:
     }
 
 
-def may_ping(ctx: Context, release: dict, record: Record | None) -> bool:
-    """At most one ping per release: an automatic run, a release published
-    under 24 hours ago, and no earlier try that could have reached the
-    channel (no record, or only clear refusals so far)."""
-    if ctx.event not in PING_EVENTS or not published_recently(release, ctx.now):
+def may_ping(ctx: Context, fresh: bool, record: Record | None) -> bool:
+    """At most one ping per release: an automatic run, a fresh release
+    (published under 24 hours ago, or kept fresh by its open hold), and no
+    earlier try that could have reached the channel (no record, or only
+    clear refusals so far)."""
+    if ctx.event not in PING_EVENTS or not fresh:
         return False
     return record is None or (record.state == "unposted" and not record.reached)
 
 
-def post(ctx: Context, release: dict, rendered: Rendered, record: Record | None) -> None:
+def post(ctx: Context, release: dict, rendered: Rendered, record: Record | None, ping: str | None = None,
+         window: datetime.timedelta = PING_GAP, now: datetime.datetime | None = None,
+         last_read: Callable[[], str | None] | None = None) -> None:
     """A first post, or a post again. The record is written before Discord is
     called, so a post can never exist without one.
 
-    A post that may ping reads the ping ledger first. Within PING_GAP of the
-    job's last ping it goes out without the ping, and the team is offered the
-    ping. A ping is recorded just before the Discord call that carries it, so
-    every doubt lands on "a ping went out" and the cap holds."""
+    A post with `ping` records the ping just before the Discord call that
+    carries it, then reads the ledger again over `window`, so every doubt
+    lands on "a ping went out" and the cap holds. After a hold, `last_read`
+    reads the team's line once more just before the send. A held release's
+    post then closes its hold and marks the line; a post that fails marks it
+    as needing a person."""
     if not rendered.has_highlights:
         raise AnnounceError("Refused to post a release with no highlights.")
-    ping = ctx.ping_role if may_ping(ctx, release, record) else None
-    capped = False
-    if ping:
-        # Read before anything is written: a ledger that can't be read fails the run here.
-        recent = recent_pings(ctx.github, ctx.record_environment, ctx.now, PING_GAP)
-        last = newest_counting(recent) if recent is not None else None
-        if recent is None or last is not None:
-            ping, capped, ctx.last_ping = None, True, last
-            ctx.offer_reason = "cap" if recent is not None else "long"
     deployment_id = (
         record.deployment_id
         if record is not None
@@ -1292,31 +1460,40 @@ def post(ctx: Context, release: dict, rendered: Rendered, record: Record | None)
     if ping:
         try:
             ping_id = ctx.github.create_deployment(
-                ctx.tag, ctx.record_environment, release["id"], task=PING_TASK, description=PING_ON_POST,
+                ctx.tag, ctx.record_environment, release["id"], task=PING_TASK, description="Role ping for this release",
                 noun="ping record",
             )
         except AnnounceError:
-            ping, capped, ctx.offer_reason = None, True, "unrecorded"
+            ping = _no_ping(ctx, "the ping could not be recorded.", HOLD_UNRECORDED)
     if ping_id is not None:
-        first, readable = pinged_first(ctx, ping_id, PING_GAP, ctx.now)
+        first, readable = pinged_first(ctx, ping_id, window, now or ctx.now)
         if first is not None or not readable:
-            ping, capped = None, True
-            ctx.last_ping, ctx.offer_reason = first, ("cap" if readable else "unrecorded")
             _withdraw_ping_record(ctx, ping_id)
             ping_id = None
+            ping = (_no_ping(ctx, "another run reserved a ping first.", _ping_line(first)) if readable else
+                    _no_ping(ctx, "the ping records could not be read again after this ping's was made.", _ping_line(None)))
+    if ping_id is not None and last_read is not None:
+        why = last_read()
+        if why is not None:
+            _withdraw_ping_record(ctx, ping_id)
+            ping_id = None
+            ping = _no_ping(ctx, "the team's line no longer asked for it.", why)
     try:
         message = ctx.discord.create(payload_for_create(rendered, ping))
     except DiscordRefused:
         if ping_id is not None:
             _withdraw_ping_record(ctx, ping_id)  # no ping went out, whatever happens to the post's status
         ctx.github.add_status(deployment_id, "failure", "v1 unposted", None, ctx.log_url)
+        _hold_needs_person(ctx)
         raise
     except DiscordUnclear:
+        _hold_needs_person(ctx)
         raise AnnounceError(UNKNOWN_STATE) from None
     message_id = str(message["id"])
     if not check_mentions(message, ping):
         ctx.discord.delete(message_id)
         ctx.github.add_status(deployment_id, "inactive", "v1 removed", None, ctx.log_url)
+        _hold_needs_person(ctx)
         raise AnnounceError(
             "The post mentioned someone it should not have, so it was deleted. "
             f"Mentions: everyone={bool(message.get('mention_everyone'))}, "
@@ -1337,39 +1514,53 @@ def post(ctx: Context, release: dict, rendered: Rendered, record: Record | None)
                 if record.deployment_id == deployment_id
             ]
         except AnnounceError:
+            _hold_needs_person(ctx)
             raise AnnounceError(UNKNOWN_STATE) from None
         if landed and landed[0].state == "posted" and landed[0].message_id == message_id:
             ctx.say(f"Posted message {message_id}{' with the role ping' if ping else ''}.")
-            _after_post(ctx, message_id, ping_id, capped)
+            _after_post(ctx, message_id, ping_id, ping)
             return
         ctx.discord.delete(message_id)
+        _hold_needs_person(ctx)
         raise AnnounceError(
             "The post went out but its record could not be written, so the post was "
             "deleted. Run the workflow again with action sync."
         ) from None
     ctx.say(f"Posted message {message_id}{' with the role ping' if ping else ''}.")
-    _after_post(ctx, message_id, ping_id, capped)
+    _after_post(ctx, message_id, ping_id, ping)
 
 
-def _after_post(ctx: Context, message_id: str, ping_id: int | None, capped: bool) -> None:
-    """Records the ping, or readies the offer for a post the cap held back."""
+def _no_ping(ctx: Context, said: str, why: str) -> None:
+    """A ping that won't go out: the summary says why, and so will a held
+    release's line. Returns the ping to use: none."""
+    ctx.say(f"No ping: {said}")
+    ctx.hold_why = why
+
+
+def _after_post(ctx: Context, message_id: str, ping_id: int | None, ping: str | None) -> None:
+    """Records the ping, then closes the release's hold, when it has one
+    open, and marks its line with what happened."""
     if ping_id is not None:
         try:
             write_ping_status(ctx, ping_id, f"v1 pinged {message_id}")
         except AnnounceError:
             ctx.say("The ping went out, but its record's status could not be written. The record still counts as a ping.")
-    if not capped:
+    hold = ctx.hold
+    if hold is None or hold.state != "open":
         return
-    floor_hours = int(ANYWAY_GAP.total_seconds() // 3600)
-    if ctx.offer_reason == "long":
-        ctx.say("Posted without the ping: the ping records are more than the job reads, so it can't tell when the "
-                "last ping was. No offer to ping anyway.")
-    elif ctx.last_ping is not None and ctx.now - ctx.last_ping.created_at < ANYWAY_GAP:
-        ctx.say(f"Posted without the ping, and no offer to ping anyway: the role was pinged under {floor_hours} hours ago.")
-    else:
-        ctx.offer_post = message_id
-        ctx.say(f"Posted without the ping: the role was pinged in the last {PING_GAP.days} days."
-                if ctx.offer_reason == "cap" else "Posted without the ping: the ping could not be recorded.")
+    if ping:
+        ctx.say("The role ping was asked for by a reaction on the team's line.")
+        close_hold(ctx, hold, ("pinged", None, message_id))
+        return
+    why = HOLD_MANUAL_POST if ctx.event == "manual" else ctx.hold_why
+    close_hold(ctx, hold, ("unpinged", why, message_id) if why else ("announced", None, message_id))
+
+
+def _hold_needs_person(ctx: Context) -> None:
+    """A held release whose post failed: its hold is closed, and its line
+    says the announcement needs a person."""
+    if ctx.hold is not None and ctx.hold.state == "open":
+        close_hold(ctx, ctx.hold, ("person", None, None))
 
 
 def deleted_in_discord(ctx: Context, release: dict, rendered: Rendered, record: Record) -> None:
@@ -1441,51 +1632,9 @@ def remove(ctx: Context, record: Record) -> None:
     ctx.say(f"Removed message {record.message_id}.")
 
 
-def remove_pings(ctx: Context, release_id: int | None, post_ids: set[str]) -> None:
-    """After the release's posts are gone: deletes its "ping anyway" messages.
-    It runs last, so a ping record never stops a post's removal; but when a
-    ping message may be left behind, the run fails and says how to finish."""
-    left = []
-    try:
-        pings, complete = release_pings(ctx.github, ctx.tag, ctx.record_environment, release_id)
-        if not complete:
-            left.append("its ping records are more than the job reads")
-    except AnnounceError:
-        pings, left = [], ["its ping records could not be read"]
-    for ping in pings:
-        if ping.state == "pinged" and ping.message_id and ping.message_id not in post_ids:
-            try:
-                ctx.discord.delete(ping.message_id)  # a 404 is fine
-                ctx.say(f"Removed ping message {ping.message_id}.")
-            except AnnounceError:
-                left.append(f"ping message {ping.message_id} could not be removed: delete it in #announcements "
-                            "by hand, or run a remove again")
-        elif ping.state == "unknown" and not ping.on_post:
-            if ctx.event == "manual":
-                # A person asked for this removal: say what to check, and mark the record handled. It still
-                # counts for the weekly cap; it just stops asking.
-                try:
-                    write_ping_status(ctx, ping.deployment_id, "v1 cleared")
-                    ctx.say("A ping for this release may have gone out without a record of its message: check "
-                            "#announcements and delete any leftover ping message by hand. Its record is now "
-                            "marked handled.")
-                except AnnounceError:
-                    left.append("a ping record without a message id could not be marked handled")
-            else:
-                left.append("a ping message may have gone out without a record of its id: check #announcements "
-                            "and delete any leftover by hand. A later manual remove marks its record handled. If a "
-                            "newer release uses this tag, leave it unmarked: it counts for the weekly cap either way")
-    if left:
-        raise AnnounceError(
-            "The post was removed, but not every ping message for it: " + "; ".join(left) + ". "
-            "A manual remove acts on everything recorded on the tag, including the post of a newer release on "
-            "the same tag."
-        )
-
-
 def take_down(ctx: Context, release_id: int | None) -> None:
     """Removes the post recorded for one release, or, without an id, every
-    post recorded on the tag, and then its ping messages."""
+    post recorded on the tag, then closes the open holds of the same."""
     records = read_records(ctx.github, ctx.tag, ctx.record_environment, release_id)
     if any(record.half_written for record in records):
         raise AnnounceError(UNKNOWN_STATE)
@@ -1494,7 +1643,7 @@ def take_down(ctx: Context, release_id: int | None) -> None:
         remove(ctx, record)
     if not posted:
         ctx.say("The release is not published, and no post is recorded: nothing to do.")
-    remove_pings(ctx, release_id, {record.message_id for record in records if record.message_id})
+    close_holds(ctx, release_id, HOLD_NOT_PUBLISHED)
 
 
 def published_recently(release: dict, now: datetime.datetime) -> bool:
@@ -1506,7 +1655,13 @@ def published_recently(release: dict, now: datetime.datetime) -> bool:
     return now - when < FRESH_WINDOW
 
 
-def sync(ctx: Context) -> None:
+def sync(ctx: Context, clock: Callable[[], datetime.datetime] | None = None,
+         sleep: Callable[[float], None] = time.sleep, answer: str | None = None) -> None:
+    """Brings the post in line with the release. `answer` is set only when a
+    hold is over: the decision then runs once more, on the release, its notes
+    and its post record read again, with the team's answer in place of the
+    cap's verdict, and every time test uses `clock`."""
+    clock = clock or (lambda: ctx.now)
     if ctx.action == "remove":
         records = read_records(ctx.github, ctx.tag, ctx.record_environment, None)
         removed_any = False
@@ -1520,7 +1675,7 @@ def sync(ctx: Context) -> None:
                 removed_any = True
         if not removed_any:
             ctx.say("Nothing to remove: no post is recorded for this release.")
-        remove_pings(ctx, None, {record.message_id for record in records if record.message_id})
+        close_holds(ctx, None, HOLD_MANUAL_REMOVE)
         return
 
     if ctx.event in GONE_EVENTS and ctx.release_id is not None:
@@ -1530,8 +1685,11 @@ def sync(ctx: Context) -> None:
         take_down(ctx, ctx.release_id)
         return
 
-    release = ctx.github.release(ctx.tag)
+    read = (lambda fetch: _read_after_hold(fetch, clock, sleep)) if answer is not None else (lambda fetch: fetch())
+    release = read(lambda: ctx.github.release(ctx.tag))
     ctx.release = release
+    if answer is not None:
+        _note_render(ctx, None)  # what the summary lists comes from the last render only
     live = release is not None and not release.get("draft") and not release.get("prerelease")
     if not live:
         take_down(ctx, release.get("id") if release and isinstance(release.get("id"), int) else None)
@@ -1539,21 +1697,37 @@ def sync(ctx: Context) -> None:
 
     if not isinstance(release.get("id"), int):
         raise AnnounceError("The release from GitHub has no id.")
+    if answer is not None and release["id"] != ctx.hold.release_id:
+        # Another release took the tag during the hold. The held one isn't
+        # posted; the new one's own runs decide for it.
+        ctx.say("The held release is no longer published: nothing was posted.")
+        close_hold(ctx, ctx.hold, ("unannounced", HOLD_NOT_PUBLISHED, None))
+        return
     rendered = render(ctx.tag, release.get("body"))
-    ctx.summary.extend(_summary_of_render(rendered))
-    records = read_records(ctx.github, ctx.tag, ctx.record_environment, release["id"])
+    _note_render(ctx, rendered)
+    records = read(lambda: read_records(ctx.github, ctx.tag, ctx.record_environment, release["id"]))
     record = records[0] if records else None
     manual = ctx.event == "manual"
-    fresh = published_recently(release, ctx.now)
+    now = clock() if answer is not None else ctx.now
+    # This release's hold record, before the freshness and "no record"
+    # branches: an open one keeps the release fresh, and is picked up or closed.
+    hold = ctx.hold
+    if answer is None and ctx.offer is not None:
+        hold = next(iter(read_holds(ctx, release["id"])), None)
+        ctx.hold = hold if hold is not None and hold.state == "open" else None
+    fresh = published_recently(release, now) or (ctx.hold is not None and ctx.hold.keeps_fresh(now))
     has_highlights = rendered.has_highlights
 
     if record is not None and record.state == "posted":
         edit(ctx, release, rendered, record)
+        if ctx.hold is not None and ctx.hold.state == "open":
+            close_hold(ctx, ctx.hold, ("announced", None, record.message_id))
         return
     if record is not None and record.half_written:
         if not manual:
             raise AnnounceError(UNKNOWN_STATE)
         if not has_highlights:
+            _close_without_section(ctx)
             raise AnnounceError(highlights_problem(rendered, fresh))
         post(ctx, release, rendered, record)
         return
@@ -1561,6 +1735,7 @@ def sync(ctx: Context) -> None:
     # No record, or one that says unposted or removed.
     if manual:
         if not has_highlights:
+            _close_without_section(ctx)
             raise AnnounceError(highlights_problem(rendered, fresh))
         post(ctx, release, rendered, record)
         return
@@ -1569,6 +1744,7 @@ def sync(ctx: Context) -> None:
         return
     never_announced = record is None or (record.state == "unposted" and not record.reached)
     if not has_highlights:
+        _close_without_section(ctx)
         if fresh:
             ctx.say("Waiting for a Highlights section in the notes: nothing was posted.")
             if never_announced:
@@ -1583,7 +1759,66 @@ def sync(ctx: Context) -> None:
         if never_announced:
             ctx.outcome = "late"
         return
-    post(ctx, release, rendered, record)
+    first_post(ctx, release, rendered, record, hold, fresh, now, clock, sleep, answer)
+
+
+def _read_after_hold(fetch: Callable[[], object], clock: Callable[[], datetime.datetime],
+                     sleep: Callable[[float], None]):
+    """When a hold is over, a GitHub read that fails is tried again for up to
+    HOLD_FINISH_RETRY. Then the run fails, and the hold stays open for the
+    release's next run."""
+    end = clock() + HOLD_FINISH_RETRY
+    while True:
+        try:
+            return fetch()
+        except AnnounceError:
+            if clock() >= end:
+                raise
+            sleep(HOLD_POLL)
+
+
+def _note_render(ctx: Context, rendered: Rendered | None) -> None:
+    """The render's lines in the summary. A later render, or none, after a
+    hold replaces an earlier one's, so text taken out meanwhile isn't kept."""
+    if ctx.render_lines is not None:
+        start, count = ctx.render_lines
+        del ctx.summary[start:start + count]
+        ctx.render_lines = None
+    if rendered is not None:
+        lines = _summary_of_render(rendered)
+        ctx.render_lines = (len(ctx.summary), len(lines))
+        ctx.summary.extend(lines)
+
+
+def _close_without_section(ctx: Context) -> None:
+    """A held release whose notes lost their Highlights section isn't posted:
+    its hold is closed, and its line says why."""
+    if ctx.hold is not None and ctx.hold.state == "open":
+        close_hold(ctx, ctx.hold, ("unannounced", HOLD_NO_SECTION, None))
+
+
+def first_post(ctx: Context, release: dict, rendered: Rendered, record: Record | None, hold: Hold | None,
+               fresh: bool, now: datetime.datetime, clock: Callable[[], datetime.datetime],
+               sleep: Callable[[float], None], answer: str | None) -> None:
+    """An automatic first post: with the ping, without it, or held for the
+    team's answer and then posted once. A hold that starts ends in sync's
+    decision run again."""
+    if answer is not None:
+        finish(ctx, release, rendered, record, fresh, now, answer, sleep)
+        return
+    kind, last, order = verdict(ctx, release, record, hold, fresh, now)
+    if order is not None and order.stopped:
+        settle_stopped(ctx, order.stopped)
+    if kind == "pick up":
+        answer = pick_up(ctx, clock, sleep)
+    elif kind == "hold":
+        answer = hold_release(ctx, release, last, order, clock, sleep)
+    elif order is not None and order.older:
+        end_older_holds(ctx, order.older, clock, sleep)
+    if answer is not None:
+        sync(ctx, clock, sleep, answer)
+        return
+    post(ctx, release, rendered, record, ping=ctx.ping_role if kind == "ping" else None, now=now)
 
 
 def check_release(github: GitHub, tag: str, record_environment: str, now: datetime.datetime,
@@ -1765,14 +2000,14 @@ def notify(ctx: Context, notice_url: str, transport: Transport, sleep: Callable[
     return 0
 
 
-# --- The offer to ping anyway ------------------------------------------------
+# --- Holding a release for the team's answer ---------------------------------
 
 
-def guard_offer(discord: Discord, notifier: NoticeWebhook) -> tuple[str, str]:
-    """An offer can ping the public server, so its channel is a boundary: the
-    two webhooks must be readable, different, in different channels and in
-    different servers. Returns the post webhook's server and channel; raises
-    GuardRefused otherwise."""
+def guard_offer(discord: Discord, notifier: NoticeWebhook, notice_id: str | None = None) -> tuple[str, str]:
+    """The hold line's webhook must be readable, another webhook than the post
+    webhook and the notice webhook, and in another channel and another server
+    than the post webhook. Returns the post webhook's server and channel;
+    raises GuardRefused otherwise."""
     post_place, notice_place = discord.where(), notifier.where()
     if (
         post_place is None
@@ -1780,78 +2015,77 @@ def guard_offer(discord: Discord, notifier: NoticeWebhook) -> tuple[str, str]:
         or notifier.webhook_id == discord.webhook_id
         or notice_place[1] == post_place[1]
         or notice_place[0] == post_place[0]
+        or notifier.webhook_id == notice_id
     ):
         raise GuardRefused(
-            "Its webhook could not be read, or it posts to the release post's channel or server."
+            "The hold line's webhook could not be read, or it posts to the release post's channel or server, "
+            "or it is the notice webhook."
         )
     return post_place
 
 
-def offer_text(ctx: Context, post_link: str) -> str:
-    """The offer: fixed text, the validated tag, times and links the script
-    builds. The deadline shown is from the run's start, a little before the
-    window really closes."""
-    name = f"AutoGPT Platform {version_text(parse_tag(ctx.tag))}"
-    deadline = int((ctx.now + ANYWAY_WINDOW).timestamp())
-    last = ctx.last_ping
-    if ctx.offer_reason == "unrecorded" or last is None:
-        why = "The job couldn't record a ping, so it didn't send one."
-    elif last.state == "pinged":
-        why = f"Release posts ping at most once a week, and the last ping went out <t:{int(last.created_at.timestamp())}:R>."
-    else:
-        # A record with no status: the job doesn't know that a ping went out.
-        why = f"Release posts ping at most once a week, and a ping may have gone out <t:{int(last.created_at.timestamp())}:R>."
-    how_many = "" if ANYWAY_MIN_REACTIONS == 1 else f" ({ANYWAY_MIN_REACTIONS} reactions are needed)"
-    return (
-        f"**{name} was announced without the Alert ping.** {why} To ping Alert for this release anyway, "
-        f"react to this message with {ANYWAY_EMOJI} before <t:{deadline}:t>{how_many}. Post: <{post_link}>"
-    )
-
-
 class OfferWebhook(NoticeWebhook):
-    """The webhook of a channel made for offers, when there is one."""
+    """The webhook of the team's hold lines. Beside sending and reading, it
+    edits and deletes, each by message id and on its own messages only."""
 
     secret_name = "DISCORD_OFFER_WEBHOOK_URL"
 
+    def edit(self, message_id: str, text: str) -> bool:
+        """Edits one of its lines; False when the line is gone. The edit
+        carries allowed_mentions: without it, Discord rebuilds the mentions."""
+        if not ID_RE.fullmatch(message_id):
+            raise AnnounceError("Refused to edit a line not named by its id.")
+        response = self._call("PATCH", f"/messages/{message_id}", {"content": text, "allowed_mentions": {"parse": []}})
+        data = response.json()
+        if response.status == 200:
+            return True
+        if response.status == 404 and isinstance(data, dict) and data.get("code") == UNKNOWN_MESSAGE:
+            return False
+        if 400 <= response.status < 500:
+            raise DiscordRefused("Discord refused to edit the team's line.")
+        raise DiscordUnclear("Discord's answer to editing the team's line was not understood.")
 
-def offer_client(env: Mapping[str, str], transport: Transport, sleep: Callable[[float], None]) -> NoticeWebhook | None:
-    """Offers, and every line about one, go through DISCORD_OFFER_WEBHOOK_URL;
-    None without it, which keeps offers off. Nothing falls back to the notice
-    webhook: a reaction that pings the public server is turned on by its own
-    secret. Raises AnnounceError for a secret that isn't a webhook URL."""
+    def delete(self, message_id: str) -> None:
+        """Deletes one of its lines; a line already gone is fine."""
+        if not ID_RE.fullmatch(message_id):
+            raise AnnounceError("Refused to delete a line not named by its id.")
+        response = self._call("DELETE", f"/messages/{message_id}")
+        if response.status in (204, 404):
+            return
+        if 400 <= response.status < 500:
+            raise DiscordRefused("Discord refused to delete the team's line.")
+        raise DiscordUnclear("Discord's answer to deleting the team's line was not understood.")
+
+
+def offer_client(env: Mapping[str, str], transport: Transport, sleep: Callable[[float], None]) -> OfferWebhook | None:
+    """The team's hold lines go through DISCORD_OFFER_WEBHOOK_URL; None without
+    it, which keeps holds off. Nothing falls back to the notice webhook: a
+    reaction that pings the public server is turned on by its own secret.
+    Raises AnnounceError for a secret that isn't a webhook URL."""
     offer = env.get("DISCORD_OFFER_WEBHOOK_URL", "").strip()
     return OfferWebhook(offer, transport, sleep) if offer else None
 
 
-def make_offer(ctx: Context, env: Mapping[str, str], transport: Transport, sleep: Callable[[float], None]) -> int:
-    """After a capped first post, as the post job's last Discord call: one
-    line in the offer channel offering the ping, and the job output that hands
-    it to `anyway`. Returns the exit code it adds. The script never prints the
-    offer's id or puts it in a record; the `anyway` step's environment, which
-    the job log lists, does show it, and that is harmless: reading the offer
-    takes the webhook's token."""
-    try:
-        notifier = offer_client(env, transport, sleep)
-    except AnnounceError as error:
-        return _failed(ctx.out, ctx.summary, f"The offer to ping anyway could not be sent. {error}")
-    if notifier is None:
-        ctx.say("Posted without the ping, and no offer: offers are off (there is no DISCORD_OFFER_WEBHOOK_URL).")
-        return 0
-    output_path = env.get("GITHUB_OUTPUT")
-    if not output_path:
-        return _failed(ctx.out, ctx.summary, "No offer to ping anyway: the job has no output to hand it on with.")
-    try:
-        guild, channel = guard_offer(ctx.discord, notifier)
-        post_link = f"https://discord.com/channels/{guild}/{channel}/{ctx.offer_post}"
-        offer_id = notifier.send(offer_text(ctx, post_link))
-    except AnnounceError as error:
-        return _failed(ctx.out, ctx.summary, f"The offer to ping anyway could not be sent. {error}")
-    if offer_id is None:
-        return _failed(ctx.out, ctx.summary, "The offer to ping anyway was sent, but nothing can watch it.")
-    with open(output_path, "a", encoding="utf-8") as handle:
-        handle.write(f"offer={offer_id},{ctx.offer_post}\n")
-    ctx.say("Sent the team an offer to ping anyway.")
-    return 0
+def offer_guarded(ctx: Context) -> bool:
+    """Runs the hold line webhook's guards, once per run and before any call
+    on a line. True when they pass."""
+    if ctx.offer_place is None and ctx.guard_error is None:
+        if ctx.offer is None:
+            ctx.guard_error = ("DISCORD_OFFER_WEBHOOK_URL is not a Discord webhook URL." if ctx.offer_malformed
+                               else "There is no DISCORD_OFFER_WEBHOOK_URL.")
+        else:
+            try:
+                ctx.offer_place = guard_offer(ctx.discord, ctx.offer, ctx.notice_webhook_id)
+            except GuardRefused as error:
+                ctx.guard_error = str(error)
+    return ctx.offer_place is not None
+
+
+def _guard_failed(ctx: Context) -> None:
+    """The guards refused: the run ends red once its post work is done."""
+    ctx.late_failure = ctx.late_failure or (
+        f"{ctx.guard_error} No release is held, and no line is changed, until that is fixed."
+    )
 
 
 def _ping_line(record: PingRecord | None) -> str:
@@ -1863,25 +2097,118 @@ def _ping_line(record: PingRecord | None) -> str:
     return f"Alert was pinged {when}." if record.state == "pinged" else f"A ping may have gone out {when}."
 
 
-def _team_line(notifier: NoticeWebhook, text: str, ctx: Context) -> None:
-    """A line for the team after an offer. Never fails the run on its own."""
+def hold_line(tag: str, deadline: int, last: PingRecord) -> str:
+    """The team's line for a held release: fixed text, the validated tag,
+    two times and the notes link the script builds. Nothing from the notes."""
+    name = f"AutoGPT Platform {version_text(parse_tag(tag))}"
+    when = f"<t:{int(last.created_at.timestamp())}:R>"
+    went = f"the last ping went out {when}" if last.state == "pinged" else f"a ping may have gone out {when}"
+    how_many = "" if HOLD_MIN_REACTIONS == 1 else f" ({HOLD_MIN_REACTIONS} reactions are needed)"
+    return (
+        f"**{name} is waiting to be announced.** It posts at <t:{deadline}:t> without the Alert ping: release "
+        f"posts ping at most once a week, and {went}. React {HOLD_EMOJI} to post it now with the ping{how_many}, "
+        f"or {HOLD_SKIP_EMOJI} to post it now without. Notes: <{RELEASE_URL}{tag}>"
+    )
+
+
+def hold_line_form(tag: str) -> re.Pattern:
+    """The one form a hold line for this tag has, for a run that picks the
+    hold up: the whole line, with only its two times and the count open."""
+    name = re.escape(f"AutoGPT Platform {version_text(parse_tag(tag))}")
+    return re.compile(
+        rf"\*\*{name} is waiting to be announced\.\*\* It posts at <t:[0-9]{{1,12}}:t> without the Alert ping: "
+        rf"release posts ping at most once a week, and (?:the last ping went out|a ping may have gone out) "
+        rf"<t:[0-9]{{1,12}}:R>\. React {HOLD_EMOJI} to post it now with the ping(?: \([0-9]{{1,3}} reactions "
+        rf"are needed\))?, or {HOLD_SKIP_EMOJI} to post it now without\. Notes: <{re.escape(RELEASE_URL + tag)}>"
+    )
+
+
+def outcome_text(ctx: Context, tag: str, outcome: tuple[str, str | None, str | None]) -> str:
+    """What a hold's line says once the hold is over: fixed text, the
+    validated tag, a reason and links the script builds."""
+    kind, why, post_id = outcome
+    name = f"AutoGPT Platform {version_text(parse_tag(tag))}"
+    post_link = f"<https://discord.com/channels/{ctx.offer_place[0]}/{ctx.offer_place[1]}/{post_id}>"
+    if kind == "pinged":
+        return f"**{name} was announced with the Alert ping.** {post_link}"
+    if kind == "unpinged":
+        return f"**{name} was announced without the Alert ping.** {why} {post_link}"
+    if kind == "announced":
+        return f"**{name} was announced.** {post_link}"
+    if kind == "unannounced":
+        return f"**{name} wasn't announced.** {why}"
+    run_link = f" <{ctx.log_url}>" if ctx.log_url else ""
+    return f"**The announcement of {name} needs a person.**{run_link}"
+
+
+def stale_line(tag: str) -> str:
+    """For a hold whose run stopped before it posted: fixed text, the
+    validated tag and the workflow's link."""
+    name = f"AutoGPT Platform {version_text(parse_tag(tag))}"
+    return (
+        f"**{name} may not be announced.** Its hold stopped before it posted. To post it without a ping, run a "
+        f"sync: <{WORKFLOW_URL}> (tag, target, action sync)."
+    )
+
+
+def close_hold(ctx: Context, hold: Hold, outcome: tuple[str, str | None, str | None] | None) -> bool:
+    """Ends a hold: writes `v1 closed`, and only once that is written, and
+    after the guards, edits the team's line to the outcome. A line that is
+    gone or can't be edited gets the outcome as a new line. Nothing else edits
+    a line. Returns whether the record was closed."""
     try:
-        notifier.send(text)
+        write_hold_status(ctx, hold, "v1 closed")
     except AnnounceError:
-        ctx.say("The line for the team could not be sent.")
+        ctx.say("The hold record could not be closed, so its line was left as it is for the next run.")
+        return False
+    hold.state = "closed"
+    if outcome is None:
+        return True
+    if not offer_guarded(ctx):
+        _guard_failed(ctx)
+        return True
+    text = outcome_text(ctx, hold.tag, outcome)
+    try:
+        if hold.line_id is not None and not hold.gone and ctx.offer.edit(hold.line_id, text):
+            return True
+    except AnnounceError:
+        pass  # sent as a new line below
+    try:
+        ctx.offer.send(text)
+    except AnnounceError:
+        ctx.say("The team's line could not be changed, and its outcome could not be sent as a new line.")
+    return True
 
 
-def reaction_count(message: object) -> int:
-    """How many of ANYWAY_EMOJI the offer carries, with every type checked:
-    a standard emoji (no id), the exact code point, an integer that isn't a
-    bool. Normal reactions only when the read says how many those are, so a
-    super reaction alone doesn't count."""
+def close_holds(ctx: Context, release_id: int | None, why: str) -> None:
+    """Closes the open holds of one release, or of every release on the tag,
+    and marks each line: not announced, and why."""
+    holds = []
+    if ctx.hold is not None and ctx.hold.state == "open" and release_id in (None, ctx.hold.release_id):
+        holds.append(ctx.hold)
+    if ctx.offer is not None:
+        try:
+            found = read_holds(ctx, release_id)
+        except AnnounceError:
+            found = []
+            ctx.late_failure = ctx.late_failure or "The hold records could not be read, so an open hold may be left."
+        known = {hold.deployment_id for hold in holds}
+        holds += [hold for hold in found if hold.state == "open" and hold.deployment_id not in known]
+    for hold in holds:
+        close_hold(ctx, hold, ("unannounced", why, None))
+
+
+def reaction_count(message: object, name: str = HOLD_EMOJI) -> int:
+    """How many of the reaction `name` the line carries, with every type
+    checked: a standard emoji (no id), the exact code point, an integer that
+    isn't a bool. Normal reactions only when the read says how many those
+    are, so a super reaction alone doesn't count."""
     reactions = message.get("reactions") if isinstance(message, dict) else None
     if not isinstance(reactions, list):
         return 0
     for entry in reactions:
         emoji = entry.get("emoji") if isinstance(entry, dict) else None
-        if not isinstance(emoji, dict) or emoji.get("id") is not None or emoji.get("name") != ANYWAY_EMOJI:
+        if not isinstance(emoji, dict) or emoji.get("id") is not None or emoji.get("name") != name:
             continue
         details = entry.get("count_details")
         count = details.get("normal") if isinstance(details, dict) and "normal" in details else entry.get("count")
@@ -1889,168 +2216,325 @@ def reaction_count(message: object) -> int:
     return 0
 
 
-def anyway(ctx: Context, notifier: NoticeWebhook, offer_id: str, post_id: str,
-           clock: Callable[[], datetime.datetime], sleep: Callable[[float], None]) -> None:
-    """`anyway` mode: watches the offer until its window closes, and pings
-    once the reaction is there on ANYWAY_CONFIRM_READS reads in a row.
-    Raises AnnounceError, with a fixed message, when it needs a person."""
-    deadline = snowflake_time(offer_id) + ANYWAY_WINDOW
-    if clock() >= deadline:
-        ctx.say("The offer's window has closed: nothing to do.")
-        return
-    if ctx.ping_role is None:
-        ctx.say("Pings are off (DISCORD_PING_ROLE_ID is not set to an allowed role): nothing to do.")
-        return
-    place = guard_offer(ctx.discord, notifier)
-    seen, failures = 0, 0
-    while clock() < deadline:
-        try:
-            response = notifier.read(offer_id)
-        except (DiscordUnclear, DiscordRefused):  # no answer, a server error, rate limits
-            failures, seen = failures + 1, 0  # a failed read starts the two-read count again
-            if failures >= ANYWAY_READ_FAILURES:
-                raise AnnounceError("The offer could not be read, many times in a row.") from None
-            sleep(ANYWAY_POLL)
+def skip_count(message: object) -> int:
+    """How many HOLD_SKIP_EMOJI the line carries, normal and super alike,
+    with the same type checks as reaction_count."""
+    reactions = message.get("reactions") if isinstance(message, dict) else None
+    if not isinstance(reactions, list):
+        return 0
+    for entry in reactions:
+        emoji = entry.get("emoji") if isinstance(entry, dict) else None
+        if not isinstance(emoji, dict) or emoji.get("id") is not None or emoji.get("name") != HOLD_SKIP_EMOJI:
             continue
+        details = entry.get("count_details")
+        counts = [details.get("normal"), details.get("burst")] if isinstance(details, dict) else [entry.get("count")]
+        return sum(count for count in counts if type(count) is int and count > 0)
+    return 0
+
+
+def line_matches(ctx: Context, hold: Hold, content: object) -> bool:
+    """Whether a line read back is still the whole hold line: exactly the text
+    this run sent, or, for a hold picked up, the one form of a hold line for
+    this tag."""
+    if not isinstance(content, str):
+        return False
+    if hold.text is not None:
+        return content == hold.text
+    return hold_line_form(ctx.tag).fullmatch(content) is not None
+
+
+def read_line(ctx: Context, hold: Hold, sleep: Callable[[float], None]) -> tuple[str, dict | None]:
+    """One read of the team's line: "ok" with the message; "skipped" for a
+    read that shows nothing for sure; "gone" for "Unknown Message" on two
+    reads HOLD_GONE_RECHECK apart; "refused" for any other 4xx; "changed" for
+    a line that was edited or isn't the whole hold line."""
+
+    def once() -> tuple[str, dict | None]:
+        try:
+            response = ctx.offer.read(hold.line_id)
+        except (DiscordUnclear, DiscordRefused):  # no answer, a server error, rate limits
+            return "skipped", None
         data = response.json()
         if response.status == 404 and isinstance(data, dict) and data.get("code") == UNKNOWN_MESSAGE:
-            ctx.say("The offer was withdrawn: its message was deleted.")
-            return
+            return "gone", None
+        if 400 <= response.status < 500:
+            return "refused", None
         if response.status != 200 or not isinstance(data, dict):
-            raise AnnounceError("Discord refused to read the offer, so it can't be watched.")
-        failures = 0
-        if data.get("edited_timestamp"):
-            raise AnnounceError("The offer was edited, so it no longer counts.")
-        seen = seen + 1 if reaction_count(data) >= ANYWAY_MIN_REACTIONS else 0
-        if seen >= ANYWAY_CONFIRM_READS:
-            ping_anyway(ctx, notifier, offer_id, post_id, deadline, clock, sleep, place)
-            return
-        sleep(ANYWAY_POLL)
-    ctx.say("No reaction: the post stays as it is, without a ping.")
+            return "skipped", None
+        return "ok", data
+
+    state, data = once()
+    if state == "gone":
+        sleep(HOLD_GONE_RECHECK)
+        state, data = once()
+        if state not in ("gone", "refused"):
+            return "skipped", None  # one "Unknown Message", then another answer
+    if state == "ok" and (data.get("edited_timestamp") is not None or not line_matches(ctx, hold, data.get("content"))):
+        return "changed", None
+    return state, data
 
 
-def ping_anyway(ctx: Context, notifier: NoticeWebhook, offer_id: str, post_id: str, deadline: datetime.datetime,
-                clock: Callable[[], datetime.datetime], sleep: Callable[[float], None], place: tuple[str, str]) -> None:
-    """The team asked. Each check stops at the first that fails; nothing is
-    pinged unless all pass. The release's post and its record are never
-    touched. The window limits when a reaction is taken: a ping one asked for
-    goes out a few seconds later, even if that is just past the deadline."""
-    name = f"AutoGPT Platform {version_text(parse_tag(ctx.tag))}"
-    if clock() >= deadline:
-        ctx.say("The offer's window closed before the ping: nothing was sent.")
-        return
+def watch(ctx: Context, hold: Hold, clock: Callable[[], datetime.datetime], sleep: Callable[[float], None]) -> str:
+    """Reads the team's line every HOLD_POLL, the first read a poll after the
+    line went out, until it answers or the deadline passes. The answer is
+    "ping" for a 🔔 on HOLD_CONFIRM_READS reads in a row, all before the
+    deadline and with no 🔕 on them; "skip" for a 🔕 on as many reads;
+    otherwise how the reads ended. A read that shows nothing for sure starts
+    both counts again. Polls make no GitHub call."""
+    bells = skips = 0
+    while True:
+        sleep(HOLD_POLL)
+        if clock() >= hold.deadline:
+            return "deadline"
+        state, data = read_line(ctx, hold, sleep)
+        if state != "ok":
+            if state != "skipped":
+                return state  # gone, refused or changed
+            bells = skips = 0
+            continue
+        if skip_count(data) >= 1:
+            skips, bells = skips + 1, 0
+        elif reaction_count(data, HOLD_EMOJI) >= HOLD_MIN_REACTIONS:
+            bells, skips = bells + 1, 0
+        else:
+            bells = skips = 0
+        if skips >= HOLD_CONFIRM_READS:
+            return "skip"
+        if bells >= HOLD_CONFIRM_READS:
+            return "ping"
 
-    def stop(why: str, line: str | None = None) -> None:
-        ctx.say(f"Not pinged: {why}")
-        if line:
-            _team_line(notifier, f"**{name} wasn't pinged.** {line}", ctx)
 
-    release = ctx.github.release(ctx.tag)
-    ctx.release = release
-    if release is None or release.get("draft") or release.get("prerelease") or not isinstance(release.get("id"), int):
-        return stop("the release is no longer published.")
-    records = read_records(ctx.github, ctx.tag, ctx.record_environment, release["id"])
-    record = records[0] if records else None
-    if record is None or record.state != "posted" or record.message_id != post_id:
-        return stop("the release's post record has changed since the offer.")
-    if not ctx.discord.exists(post_id):  # any answer but 200 or "Unknown Message" raises: red, no ping
-        return stop("the post was deleted in Discord.", "Its post is no longer in the channel.")
-    own_records, complete = release_pings(ctx.github, ctx.tag, ctx.record_environment, release["id"])
-    own = [ping for ping in own_records if ping.counts]
-    recent = recent_pings(ctx.github, ctx.record_environment, clock(), ANYWAY_GAP)
-    last = newest_counting(recent) if recent is not None else None
-    if own or not complete or recent is None or last is not None:
-        newest = last or (max(own, key=lambda ping: ping.created_at) if own else None)
-        why = ("another ping is too recent, or this release was already pinged." if newest
-               else "the ping records couldn't all be read.")
-        return stop(why, _ping_line(newest))
-    # The team can take the offer back during the checks above: read it once
-    # more, just before the ping is reserved and sent.
-    try:
-        response = notifier.read(offer_id)
-    except (DiscordUnclear, DiscordRefused):
-        raise AnnounceError("The offer could not be read again just before the ping, so nothing was sent.") from None
-    data = response.json()
-    if response.status == 404 and isinstance(data, dict) and data.get("code") == UNKNOWN_MESSAGE:
-        return stop("the offer was withdrawn during the last checks.")
-    if response.status != 200 or not isinstance(data, dict):
-        raise AnnounceError("Discord refused to read the offer, so it can't be watched.")
-    if data.get("edited_timestamp"):
-        raise AnnounceError("The offer was edited, so it no longer counts.")
-    if reaction_count(data) < ANYWAY_MIN_REACTIONS:
-        return stop("the reaction was taken back during the last checks.")
+def last_read(ctx: Context, hold: Hold, sleep: Callable[[float], None]) -> str | None:
+    """The line read once more, just before the ping it asked for: None when
+    it is still there, unchanged, with the 🔔 and no 🔕; otherwise why the
+    post goes out without the ping."""
+    state, data = read_line(ctx, hold, sleep)
+    if state == "gone":
+        hold.gone = True
+        return HOLD_LINE_GONE
+    if state in ("changed", "refused"):
+        ctx.late_failure = ctx.late_failure or (LINE_CHANGED if state == "changed" else LINE_REFUSED)
+        return HOLD_CHANGED if state == "changed" else HOLD_UNREAD
+    if state == "skipped":
+        return HOLD_UNREAD
+    if skip_count(data) >= 1:
+        return HOLD_SKIPPED
+    if reaction_count(data, HOLD_EMOJI) < HOLD_MIN_REACTIONS:
+        return HOLD_NO_ANSWER
+    return None
 
-    ping_id = ctx.github.create_deployment(
-        ctx.tag, ctx.record_environment, release["id"], task=PING_TASK, description=PING_MESSAGE, noun="ping record",
+
+def verdict(ctx: Context, release: dict, record: Record | None, hold: Hold | None, fresh: bool,
+            now: datetime.datetime) -> tuple[str, PingRecord | None, Order | None]:
+    """For an automatic first post: "ping", "hold", "pick up" (this
+    release's hold is open), or "post" without the ping and without a hold;
+    with the job's last counting ping and the order rule's listing. The
+    summary says why there is no ping."""
+    kind, last = "post", None
+    if ctx.ping_role is not None and may_ping(ctx, fresh, record):
+        if hold is not None and hold.state == "open":
+            return "pick up", None, None
+        if hold is None and ctx.offer is None:
+            hold = next(iter(read_holds(ctx, release["id"])), None)  # with no key, its state is unknown
+        if hold is not None:
+            ctx.say("No ping and no hold: this release was held once already." if hold.state == "closed" else
+                    "No ping and no hold: this release has a hold record whose state can't be read.")
+        else:
+            kind, last = _cap(ctx, now)
+    order = None
+    if ctx.offer is not None:
+        try:
+            order = read_order(ctx, release["id"], now)
+        except AnnounceError:
+            ctx.say("The hold records could not be read, so the order of releases wasn't checked.")
+    if order is not None and order.newer:
+        order.older = []  # the newest release keeps the question
+        if kind in ("ping", "hold"):
+            ctx.say("No ping and no hold: a newer release is being held.")
+            kind = "post"
+    if kind == "hold" and another_post_on_tag(ctx, release["id"]):
+        ctx.say("No ping and no hold: another release's post is recorded on this tag.")
+        kind = "post"
+    if (kind == "hold" or (order is not None and (order.older or order.stopped))) and not offer_guarded(ctx):
+        _guard_failed(ctx)
+        if kind == "hold":
+            ctx.say("No ping and no hold: the team's line can't be sent.")
+            kind = "post"
+        order = None
+    return kind, last, order
+
+
+def _cap(ctx: Context, now: datetime.datetime) -> tuple[str, PingRecord | None]:
+    """The weekly cap, from the ping ledger over PING_GAP: "ping" when no
+    counting ping is in it; within PING_FLOOR of one, "post"; otherwise
+    "hold", when holds are on."""
+    # Read before anything is written: a ledger that can't be read fails the run here.
+    recent = recent_pings(ctx.github, ctx.record_environment, now, PING_GAP)
+    if recent is None:
+        ctx.say("No ping and no hold: the ping records are more than the job reads, so it can't tell when the "
+                "last ping was.")
+        return "post", None
+    last = newest_counting(recent)
+    if last is None:
+        return "ping", None
+    if now - last.created_at < PING_FLOOR:
+        ctx.say(f"No ping and no hold: the role was pinged under {int(PING_FLOOR.total_seconds() // 3600)} hours ago.")
+        return "post", last
+    if ctx.offer is None and not ctx.offer_malformed:
+        ctx.say("No ping and no hold: holds are off (there is no DISCORD_OFFER_WEBHOOK_URL).")
+        return "post", last
+    return "hold", last
+
+
+def another_post_on_tag(ctx: Context, release_id: int) -> bool:
+    """Whether another release's post is recorded on this tag, as when a
+    deleted release's tag was used again. A post that may be up counts."""
+    own = {record.deployment_id for record in read_records(ctx.github, ctx.tag, ctx.record_environment, release_id)}
+    return any(
+        record.state == "posted" or record.half_written
+        for record in read_records(ctx.github, ctx.tag, ctx.record_environment, None)
+        if record.deployment_id not in own
     )
-    first, readable = pinged_first(ctx, ping_id, ANYWAY_GAP, clock())
-    if not readable:
-        _withdraw_ping_record(ctx, ping_id)
-        raise AnnounceError("The ping records could not be read again after this ping's was made, so nothing was sent.")
-    if first is not None:
-        _withdraw_ping_record(ctx, ping_id)
-        return stop("another ping was reserved first.", _ping_line(first))
-    # Once more, right before the send: a take-down may have run during the reads above.
+
+
+def hold_release(ctx: Context, release: dict, last: PingRecord, order: Order | None,
+                 clock: Callable[[], datetime.datetime], sleep: Callable[[float], None]) -> str | None:
+    """Holds a release's first post: makes its hold record, ends older
+    releases' holds, sends the team's line and writes `v1 holding`, then
+    watches the line. Returns the answer, or None when the hold couldn't start
+    and the release posts now without the ping."""
+    older = order.older if order is not None else []
     try:
-        post_still_there = ctx.discord.exists(post_id)
-    except AnnounceError:
-        _withdraw_ping_record(ctx, ping_id)  # nothing was sent, so the record must not count
-        raise
-    if not post_still_there:
-        _withdraw_ping_record(ctx, ping_id)
-        return stop("the post was deleted in Discord.", "Its post is no longer in the channel.")
-    link_base = f"https://discord.com/channels/{place[0]}/{place[1]}/"
-    post_link = link_base + post_id
-    payload = {
-        "content": f"**{name} is out.** [See what's new](<{post_link}>)\n<@&{ctx.ping_role}>",
-        "allowed_mentions": {"parse": [], "roles": [ctx.ping_role]},
-        "flags": SUPPRESS_EMBEDS,
-    }
-    try:
-        message = ctx.discord.create(payload)
-    except DiscordRefused:
-        try:
-            write_ping_status(ctx, ping_id, "v1 unpinged")
-        except AnnounceError:
-            pass  # no status: the record counts
-        raise AnnounceError("Discord refused the ping message.") from None
-    except DiscordUnclear:
-        raise AnnounceError("Ping state unknown: check #announcements for a ping message for this release.") from None
-    message_id = str(message["id"])
-    if not check_mentions(message, ctx.ping_role):
-        ctx.discord.delete(message_id)
-        raise AnnounceError(
-            "The ping message mentioned something it should not have, so it was deleted. "
-            f"Mentions: everyone={bool(message.get('mention_everyone'))}, "
-            f"users={len(message.get('mentions') or [])}, roles={len(message.get('mention_roles') or [])}."
+        hold_id = ctx.github.create_deployment(
+            ctx.tag, ctx.record_environment, release["id"], task=HOLD_TASK,
+            description="Hold of this release's first post", noun="hold record",
         )
-    try:
-        write_ping_status(ctx, ping_id, f"v1 pinged {message_id}")
     except AnnounceError:
-        ctx.say("The ping went out, but its record's status could not be written. The record still counts as a ping.")
-    # A take-down that ran while the ping went out can have missed it. If the
-    # post is gone now, the ping message goes too, so it never links to nothing.
-    # A read that keeps failing proves nothing either way, so a person looks.
-    post_still_there = None
-    for attempt in range(POST_RECHECK_TRIES):
-        try:
-            post_still_there = ctx.discord.exists(post_id)
-            break
-        except AnnounceError:
-            if attempt + 1 < POST_RECHECK_TRIES:
-                sleep(2.0)
-    if post_still_there is None:
-        raise AnnounceError(
-            "The ping went out, but the job couldn't tell whether the release's post is still in the channel. "
-            "Check #announcements, and delete the ping message if the post is gone."
-        )
-    if not post_still_there:
-        ctx.discord.delete(message_id)
-        ctx.say(f"The post was removed while the ping went out, so ping message {message_id} was deleted too.")
-        _team_line(notifier, f"**{name} was pinged, but its post was removed meanwhile.** The ping message was deleted too.", ctx)
+        ctx.say("No ping and no hold: the hold record could not be made.")
+        if older:
+            end_older_holds(ctx, older, clock, sleep)
+        return None
+    hold = ctx.hold = Hold(hold_id, ctx.tag, release["id"], clock(), "unknown")
+    if older:
+        end_older_holds(ctx, older, clock, sleep)
+    hold.text = hold_line(ctx.tag, int((clock() + HOLD_WINDOW).timestamp()), last)
+    try:
+        line_id = ctx.offer.send(hold.text)
+    except AnnounceError:
+        line_id = None
+    if line_id is None:
+        ctx.say("No ping and no hold: the team's line could not be sent.")
+        close_hold(ctx, hold, None)
+        ctx.late_failure = ctx.late_failure or "The team's line could not be sent, so the release was posted without the ping."
+        return None
+    hold.line_id, hold.state = line_id, "open"
+    try:
+        write_hold_status(ctx, hold, f"v1 holding {line_id}")
+    except AnnounceError:
+        ctx.say("The team's line went out, but the hold record's status could not be written. This run holds as usual.")
+    ctx.say(f"Held: a line in the team channel asks whether this release pings. It posts within "
+            f"{int(HOLD_WINDOW.total_seconds() // 60)} minutes.")
+    return watch(ctx, hold, clock, sleep)
+
+
+def pick_up(ctx: Context, clock: Callable[[], datetime.datetime], sleep: Callable[[float], None]) -> str | None:
+    """Goes on with this release's open hold, from its record: before the
+    deadline it reads the same line; after it, the answer is the deadline's.
+    When the guards refuse, the record is closed, the line is left alone and
+    the release posts without the ping."""
+    hold = ctx.hold
+    if not offer_guarded(ctx):
+        _guard_failed(ctx)
+        ctx.say("No ping: the team's line can't be used, so the hold was closed.")
+        close_hold(ctx, hold, None)
+        return None
+    ctx.say("Picked up this release's hold from its record.")
+    if clock() >= hold.deadline:
+        return "deadline"
+    return watch(ctx, hold, clock, sleep)
+
+
+def finish(ctx: Context, release: dict, rendered: Rendered, record: Record | None, fresh: bool,
+           now: datetime.datetime, answer: str, sleep: Callable[[float], None]) -> None:
+    """When a hold is over, the post goes out once: with the ping only when
+    the team asked for it and every check still passes, the first that fails
+    posting without it."""
+    hold = ctx.hold
+    if answer != "ping":
+        said, why = HOLD_ENDINGS[answer]
+        _no_ping(ctx, said, why)
+        hold.gone = answer == "gone"
+        if answer in ("changed", "refused"):
+            ctx.late_failure = ctx.late_failure or (LINE_CHANGED if answer == "changed" else LINE_REFUSED)
+        post(ctx, release, rendered, record, now=now)
         return
-    ctx.say(f"Pinged the role for this release: message {message_id}.")
-    _team_line(notifier, f"**Pinged Alert for {name}.** <{link_base}{message_id}>", ctx)
+    if ctx.ping_role is None or not may_ping(ctx, fresh, record):
+        post(ctx, release, rendered, record, now=now)
+        return
+    # A ledger that can't be read, or is longer than the job reads, means no ping here, not a failed run.
+    try:
+        recent = recent_pings(ctx.github, ctx.record_environment, now, PING_FLOOR)
+    except AnnounceError:
+        recent = None
+    last = newest_counting(recent) if recent is not None else None
+    if recent is None or last is not None:
+        said = "the role was pinged under 24 hours ago." if last is not None else "the ping records couldn't all be read."
+        _no_ping(ctx, said, _ping_line(last))
+        post(ctx, release, rendered, record, now=now)
+        return
+    post(ctx, release, rendered, record, ping=ctx.ping_role, window=PING_FLOOR, now=now,
+         last_read=lambda: last_read(ctx, hold, sleep))
+
+
+def end_older_holds(ctx: Context, older: list[Hold], clock: Callable[[], datetime.datetime],
+                    sleep: Callable[[float], None]) -> None:
+    """Deletes the line of each older release's open hold, which its run
+    reads as "post now, without the ping", then waits up to HOLD_HANDOVER in
+    all for those records to close, so the posts keep their order."""
+    for hold in older:
+        try:
+            ctx.offer.delete(hold.line_id)
+        except AnnounceError:
+            ctx.say("An older release's hold line could not be deleted.")
+    ctx.say("Ended the holds of older releases, so they post first.")
+    end = clock() + datetime.timedelta(seconds=HOLD_HANDOVER)
+    waiting = list(older)
+    while waiting and clock() + datetime.timedelta(seconds=HOLD_HANDOVER_POLL) <= end:
+        sleep(HOLD_HANDOVER_POLL)
+        still = []
+        for hold in waiting:
+            try:
+                state = read_hold_state(ctx.github, hold, ctx.offer.token, ctx.record_environment).state
+            except AnnounceError:
+                state = "open"
+            if state == "open":
+                still.append(hold)
+        waiting = still
+    if waiting:
+        ctx.say("An older release's hold didn't close in time, so this release goes ahead.")
+
+
+def settle_stopped(ctx: Context, holds: list[Hold]) -> None:
+    """Holds whose run stopped, as another release's run finds them: closed,
+    with the line marked, when the release is posted or no longer published;
+    otherwise the team is told once that it may not be announced."""
+    for hold in holds:
+        try:
+            records = read_records(ctx.github, hold.tag, ctx.record_environment, hold.release_id)
+            if records and records[0].state == "posted":
+                close_hold(ctx, hold, ("announced", None, records[0].message_id))
+                continue
+            release = ctx.github.release(hold.tag)
+            if (release is None or release.get("draft") or release.get("prerelease")
+                    or release.get("id") != hold.release_id):
+                close_hold(ctx, hold, ("unannounced", HOLD_NOT_PUBLISHED, None))
+                continue
+            if not hold.stale:
+                ctx.offer.send(stale_line(hold.tag))
+                write_hold_status(ctx, hold, "v1 stale")
+                ctx.say("Told the team that a release whose hold stopped may not be announced.")
+        except AnnounceError:
+            ctx.say("A stopped hold could not be settled. A later run tries again.")
 
 
 def _failed(out, summary: list[str], text: str) -> int:
@@ -2071,40 +2555,6 @@ def _summary_of_render(rendered: Rendered) -> list[str]:
             lines.append(item[:SUMMARY_ITEM_CHARS])
         lines.append("```")
     return lines
-
-
-def run_anyway(ctx: Context, env: Mapping[str, str], transport: Transport, sleep: Callable[[float], None],
-               clock: Callable[[], datetime.datetime]) -> int:
-    """`anyway` mode: the post job's offer, read from its output."""
-    match = OFFER_RE.fullmatch(env.get("ANNOUNCE_OFFER", ""))
-    if not match:
-        return _failed(ctx.out, ctx.summary, "Failed: the offer to watch is not in the expected form.")
-    offer_id, post_id = match.group(1), match.group(2)
-    try:
-        notifier = offer_client(env, transport, sleep)
-        if notifier is None:
-            raise AnnounceError("There is no DISCORD_OFFER_WEBHOOK_URL, so the offer can't be read.")
-    except AnnounceError as error:
-        return _failed(ctx.out, ctx.summary, f"Failed: {error}")
-    ctx.say(f"{ctx.tag}: watching the offer to ping anyway, in {ctx.environment}.")
-    name = f"AutoGPT Platform {version_text(parse_tag(ctx.tag))}"
-    run_link = f"<{ctx.log_url}>" if ctx.log_url else ""
-    try:
-        anyway(ctx, notifier, offer_id, post_id, clock, sleep)
-        return 0
-    except GuardRefused as error:
-        # The offer channel failed the guard: nothing is sent there.
-        return _failed(ctx.out, ctx.summary, f"Failed: {error}")
-    except AnnounceError as error:
-        code = _failed(ctx.out, ctx.summary, f"Failed: {error}")
-        _team_line(notifier, f"**The Alert ping for {name} needs a person.** {error} {run_link}".rstrip(), ctx)
-        return code
-    except Exception as error:
-        # Only the type: its message could quote a URL holding a webhook token.
-        text = f"Unexpected {type(error).__name__}; no details are logged."
-        code = _failed(ctx.out, ctx.summary, f"Failed: {text}")
-        _team_line(notifier, f"**The Alert ping for {name} needs a person.** {text} {run_link}".rstrip(), ctx)
-        return code
 
 
 def run(
@@ -2155,15 +2605,19 @@ def run(
             text = "DISCORD_NOTICE_WEBHOOK_URL is not a Discord webhook URL, so team notices can't be sent."
             out.write(f"::warning::{text}\n")
             summary.append(text)
-        # The offers channel's webhook, when there is one: masked now too.
+        # The hold line's webhook, when there is one: masked now too.
         offer_url = env.get("DISCORD_OFFER_WEBHOOK_URL", "").strip()
         offer_match = WEBHOOK_RE.fullmatch(offer_url)
         if offer_match:
             out.write(f"::add-mask::{offer_match.group(2)}\n")
         elif offer_url:
-            text = "DISCORD_OFFER_WEBHOOK_URL is not a Discord webhook URL, so offers to ping anyway can't be sent."
+            text = "DISCORD_OFFER_WEBHOOK_URL is not a Discord webhook URL, so releases can't be held."
             out.write(f"::warning::{text}\n")
             summary.append(text)
+        try:
+            offer = offer_client(env, transport, sleep)
+        except AnnounceError:
+            offer = None  # flagged above
         ping_role, ignored = ping_role_for(env, environment)
         if ignored:
             text = "DISCORD_PING_ROLE_ID is not one of the allowed roles, so posts don't ping."
@@ -2186,13 +2640,16 @@ def run(
             summary=summary,
             now=now or clock(),
             release_id=release_id,
+            offer=offer,
+            offer_malformed=bool(offer_url) and offer is None,
+            notice_webhook_id=notice_match.group(1) if notice_match else None,
         )
-        if mode == "anyway":
-            return run_anyway(ctx, env, transport, sleep, clock)
         ctx.say(f"{tag}: {action} after {event}, in {environment}.")
         code = 0
         try:
-            sync(ctx)
+            sync(ctx, clock, sleep)
+            if ctx.late_failure is not None:
+                raise AnnounceError(ctx.late_failure)
         except AnnounceError as error:
             ctx.failure = str(error)
             code = _failed(out, summary, f"Failed: {error}")
@@ -2205,10 +2662,6 @@ def run(
             code = max(code, notify(ctx, notice_url, transport, sleep))
         else:
             ctx.say("Team notices are off: there is no DISCORD_NOTICE_WEBHOOK_URL secret.")
-        # The offer is the last Discord call, so no later failure can leave
-        # an offer that nothing reads.
-        if ctx.offer_post is not None and ctx.failure is None:
-            code = max(code, make_offer(ctx, env, transport, sleep))
         return code
     except AnnounceError as error:
         return _failed(out, summary, f"Failed: {error}")

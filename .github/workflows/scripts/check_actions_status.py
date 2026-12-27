@@ -26,7 +26,6 @@ ADVISORY_CHECK_RUNS = {
     "Ask master to post",
     "Release notes have a Highlights section",
     "Post, edit or remove the release's message",
-    "Ping the role when the team asks",
     # The rollout sheet and digest run on master's head on a schedule; a
     # failed post must not hold a pull request opened from that commit.
     "Collect the release range and the declared flags",

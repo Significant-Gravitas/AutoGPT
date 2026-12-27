@@ -8,18 +8,18 @@ name: AutoGPT Platform - Announce releases in Discord
 # a release is announced only once its notes have a Highlights section.
 # Runbook: docs/engineering/release-announcements.md
 #
-# Four jobs. A release event runs this file from the release's tag, so
+# Three jobs. A release event runs this file from the release's tag, so
 # `relay` holds no secret and only asks master's copy of this workflow to
 # run, and `check` holds no secret and fails the release's own run when the
 # release needs a person, such as notes with no Highlights section. `post`
 # runs on master only, and the discord-announcements environments, which hold
 # the webhook, are open to master only. A release post pings the role at most
-# about once a week; when `post` holds a ping back and offers are on, it
-# offers the team the ping, and `anyway`, in the same run, sends it if the
-# team asks within a set window. Old tags' relays dispatch this file: keep its
-# name, the branch name and the input names stable. Inputs may be added with
-# defaults, never renamed or removed. Old tags' checks run master's script:
-# keep its path and its check-mode variables stable.
+# about once a week; between pings, `post` can hold a release's first post
+# for up to an hour while the team answers whether it pings, then posts it
+# once. Old tags' relays dispatch this file: keep its name, the branch name
+# and the input names stable. Inputs may be added with defaults, never
+# renamed or removed. Old tags' checks run master's script: keep its path and
+# its check-mode variables stable.
 #
 # Nothing posts until the environment has its DISCORD_WEBHOOK_URL secret.
 
@@ -116,7 +116,8 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'Significant-Gravitas/AutoGPT'
     name: Post, edit or remove the release's message
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # A held first post waits up to an hour for the team (runbook).
+    timeout-minutes: 80
     permissions:
       contents: read
       deployments: write # the record of which message belongs to which release
@@ -129,11 +130,9 @@ jobs:
       group: release-announce-${{ inputs.target }}-${{ inputs.tag }}
       cancel-in-progress: false
       queue: max
-    # The offer to ping anyway, for `anyway`: two message ids, or empty.
-    outputs:
-      offer: ${{ steps.sync.outputs.offer }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        timeout-minutes: 5
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -141,7 +140,6 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Sync the post with the release
-        id: sync
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           DISCORD_NOTICE_WEBHOOK_URL: ${{ secrets.DISCORD_NOTICE_WEBHOOK_URL }}
@@ -155,42 +153,4 @@ jobs:
           ANNOUNCE_ENVIRONMENT: ${{ inputs.target == 'production' && 'discord-announcements' || 'discord-announcements-test' }}
         # -I: isolated mode, so no other file can stand in for a standard
         # library module while the webhook is in the environment.
-        run: python3 -I .github/workflows/scripts/release_discord_post.py
-
-  anyway:
-    # Runs only after a post that held its ping back and offered it to the
-    # team. It watches that offer until its window closes and pings once if
-    # the team asks; it never touches the release's post. To stop it early,
-    # cancel this job or delete the offer (runbook).
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && github.repository == 'Significant-Gravitas/AutoGPT' && needs.post.result == 'success' && needs.post.outputs.offer != ''
-    name: Ping the role when the team asks
-    needs: post
-    runs-on: ubuntu-latest
-    timeout-minutes: 130
-    permissions:
-      contents: read
-      deployments: write # the record of each ping, which the weekly cap reads
-    environment: ${{ inputs.target == 'production' && 'discord-announcements' || 'discord-announcements-test' }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-          sparse-checkout: .github/workflows/scripts/release_discord_post.py
-          sparse-checkout-cone-mode: false
-
-      - name: Wait for the team's answer to the offer
-        env:
-          ANNOUNCE_MODE: anyway
-          ANNOUNCE_OFFER: ${{ needs.post.outputs.offer }}
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          DISCORD_NOTICE_WEBHOOK_URL: ${{ secrets.DISCORD_NOTICE_WEBHOOK_URL }}
-          DISCORD_OFFER_WEBHOOK_URL: ${{ secrets.DISCORD_OFFER_WEBHOOK_URL }}
-          DISCORD_PING_ROLE_ID: ${{ vars.DISCORD_PING_ROLE_ID }}
-          GH_TOKEN: ${{ github.token }}
-          ANNOUNCE_TAG: ${{ inputs.tag }}
-          ANNOUNCE_ACTION: ${{ inputs.action }}
-          ANNOUNCE_EVENT: ${{ inputs.event }}
-          ANNOUNCE_RELEASE_ID: ${{ inputs.release_id }}
-          ANNOUNCE_ENVIRONMENT: ${{ inputs.target == 'production' && 'discord-announcements' || 'discord-announcements-test' }}
         run: python3 -I .github/workflows/scripts/release_discord_post.py
