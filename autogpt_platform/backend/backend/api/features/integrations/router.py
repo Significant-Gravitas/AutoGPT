@@ -16,11 +16,7 @@ from typing import (
     get_args,
 )
 
-from autogpt_libs.auth import (
-    RequestContext,
-    get_optional_user_id,
-    get_request_context,
-)
+from autogpt_libs.auth import RequestContext, get_optional_user_id, get_request_context
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from fastapi import (
     APIRouter,
@@ -162,9 +158,7 @@ from backend.integrations.service_identity import (
     service_for_provider,
 )
 from backend.integrations.webhooks import get_webhook_manager, supports_webhooks
-from backend.integrations.webhooks.utils import (
-    loggable_event_type,
-)
+from backend.integrations.webhooks.utils import loggable_event_type
 from backend.util import product_analytics
 from backend.util.exceptions import (
     ExpertRunPausedError,
@@ -2390,7 +2384,9 @@ async def _merge_or_create_credential(
             try:
                 await creds_manager.create(user_id, credentials)
             except InvalidInputError as e:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)
+                )
             return credentials
         return await _upgrade_existing_credential(user_id, credential_id, credentials)
 

@@ -1,4 +1,7 @@
-"""v2 credential creation checks a login's scope and refuses blank secrets."""
+"""v2 credential creation checks a login's scope and refuses blank secrets.
+
+Also tests InvalidInputError handling for HTTP 400 responses.
+"""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -10,6 +13,7 @@ import pytest
 import pytest_mock
 from prisma.enums import APIKeyPermission
 
+from backend.util.exceptions import InvalidInputError
 from backend.util.posthog_test_helpers import sent_properties
 
 from ..errors import add_v2_exception_handlers
@@ -157,3 +161,19 @@ def test_created_credential_is_reported(create: AsyncMock, posthog_capture: Mock
     assert connected["credential_type"] == "api_key"
     assert connected["method"] == "manual"
     assert connected["surface"] == "api"
+
+
+def test_create_credential_returns_400_on_invalid_input_error(create: AsyncMock):
+    create.side_effect = InvalidInputError("Invalid input data")
+    response = client.post(
+        "/integrations/credentials",
+        json={
+            "type": "api_key",
+            "provider": "openai",
+            "title": "New Key",
+            "api_key": "sk-newsecret",
+        },
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["message"] == "Invalid input data"
