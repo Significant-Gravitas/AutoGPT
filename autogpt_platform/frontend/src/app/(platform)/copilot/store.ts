@@ -355,6 +355,11 @@ interface CopilotUIState {
   isDryRun: boolean;
   setIsDryRun: (enabled: boolean) => void;
 
+  /** The chat begun last in this tab. Here, as the chat's host is mounted anew
+   *  once its chat has an id. */
+  chatBegunHere: string | null;
+  setChatBegunHere: (sessionId: string) => void;
+
   newChatExecutionTarget: NewChatExecutionTarget;
   setNewChatExecutionTarget: (target: NewChatExecutionTarget) => void;
   resetNewChatExecutionTarget: () => void;
@@ -409,6 +414,9 @@ export const useCopilotUIStore = create<CopilotUIState>((set, get) => ({
   sentMessageCount: 0,
   notifyMessageSent: () =>
     set((state) => ({ sentMessageCount: state.sentMessageCount + 1 })),
+
+  chatBegunHere: null,
+  setChatBegunHere: (sessionId) => set({ chatBegunHere: sessionId }),
 
   adoptedExpertThreads: new Set<string>(),
   markExpertThreadAdopted: (expertId) =>
