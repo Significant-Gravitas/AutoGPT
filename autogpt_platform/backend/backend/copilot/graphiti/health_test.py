@@ -584,15 +584,14 @@ class TestProbeLlm:
                 return httpx.Response(400, json={"error": {"message": "limit"}})
             return httpx.Response(200, json=_answered('{"ok": true}'))
 
+        client = _client_answering(answer)
         with (
             patch.object(health, "graphiti_config", _config(embedder_key="k")),
-            patch.object(
-                health.openai, "AsyncOpenAI", return_value=_client_answering(answer)
-            ),
+            patch.object(health.openai, "AsyncOpenAI", return_value=client),
         ):
             result = await health.probe_llm()
         assert result.status == "ok"
-        assert limits == [16, 16384]
+        assert limits == [16, GraphitiOpenAIClient(client=client).max_tokens]
         assert health.user_save_problem(result) is None
 
     @pytest.mark.asyncio
@@ -742,7 +741,10 @@ class TestAnAnsweredRefusal:
     )
     @pytest.mark.parametrize("probe", ["probe_embedder", "probe_llm"])
     async def test_the_message_says_what_the_provider_answered(self, probe, code, says):
+        asked: list[str] = []
+
         def answer(request: httpx.Request) -> httpx.Response:
+            asked.append(request.url.path)
             return httpx.Response(
                 code, json={"error": {"message": "raw provider text sk-secret"}}
             )
@@ -766,6 +768,8 @@ class TestAnAnsweredRefusal:
         assert says in result.message
         assert "did not answer" not in result.message
         assert "raw provider text" not in result.message
+        # Only a 400 to the extraction check is asked again.
+        assert len(asked) == (2 if (probe, code) == ("probe_llm", 400) else 1)
 
 
 class TestAnEmptyAccountOrABusyOne:

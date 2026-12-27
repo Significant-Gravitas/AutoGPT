@@ -98,11 +98,12 @@ class GraphitiOpenAIClient(OpenAIClient):
         limit counts. Raises what the provider's refusal raises, or
         ``FailedAnswer``."""
         try:
-            await self._ask_smallest(_SMALLEST_ANSWER_TOKENS)
+            return await self._ask_smallest(_SMALLEST_ANSWER_TOKENS)
         except openai.BadRequestError:
             # Some providers answer 400 when an answer reaches so low a limit.
             # Only a 400 at extraction's own limit is one extraction gets too.
-            await self._ask_smallest(self.max_tokens)
+            pass
+        await self._ask_smallest(self.max_tokens)
 
     async def _ask_smallest(self, max_tokens: int) -> None:
         response = await self._create_structured_completion(
