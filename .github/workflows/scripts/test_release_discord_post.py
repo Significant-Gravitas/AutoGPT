@@ -2216,6 +2216,13 @@ class PingCap(unittest.TestCase):
         self.assertEqual(self.world.statuses[record["id"]], [])
         self.assertIn("still counts as a ping", self.runner.out.getvalue())
 
+    # Test 53.
+
+    def test_there_is_no_anyway_mode(self):
+        self.assertEqual(self.runner.run(ANNOUNCE_MODE="anyway", **PING, **NOTIFY, **OFFERS), 1)
+        self.assertEqual(self.world.calls, [])
+        self.assertIn("Failed: Unknown mode.", self.runner.out.getvalue())
+
     # Test 45.
 
     def test_a_ping_record_that_cant_be_made_posts_at_once_without_the_ping(self):
