@@ -527,6 +527,7 @@ class AgentOutputTool(BaseTool):
             organization_id=organization_id,
             team_id=team_id,
             expert_id=expert_id,
+            trigger_ref=started_in,
         )
         executions = [
             execution

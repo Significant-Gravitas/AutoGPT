@@ -48,6 +48,7 @@ from backend.copilot.tools import (
 )
 from backend.copilot.tools.models import WebSearchResponse
 from backend.data.db import prisma as db
+from backend.util.testing import cancel_left_running
 
 __all__ = ["chats_on", "organizations_on", "runs", "scene", "turns"]
 
@@ -198,11 +199,14 @@ async def test_it_is_closed_before_the_read_has_answered(
         reading = asyncio.create_task(_reads(chat))
         async with asyncio.timeout(20):
             await outside.reading.wait()
-        assert outside.read == 0
-        assert await _marked(chat) is True
-        assert not await _is_open(chat)
-        outside.may_answer.set()
-        assert (await reading)["type"] == "block_output"
+        try:
+            assert outside.read == 0
+            assert await _marked(chat) is True
+            assert not await _is_open(chat)
+            outside.may_answer.set()
+            assert (await reading)["type"] == "block_output"
+        finally:
+            await cancel_left_running(reading)
         return "Done"
 
     await turns.run(routine.id, works)

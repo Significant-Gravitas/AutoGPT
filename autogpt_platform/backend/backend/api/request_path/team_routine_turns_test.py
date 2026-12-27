@@ -75,7 +75,7 @@ from backend.copilot.session_permissions import (
     TEAM_ROUTINE_ALLOWED_TOOLS,
     resolve_session_permissions,
 )
-from backend.copilot.tools import run_agent, web_fetch, web_search
+from backend.copilot.tools import agent_output, run_agent, web_fetch, web_search
 from backend.copilot.tools.models import WebSearchResponse, WebSearchResult
 from backend.copilot.turn_queue import TurnCheck, TurnRefusal
 from backend.data import graph as graph_db
@@ -676,6 +676,7 @@ async def test_it_reads_the_runs_it_started_and_no_other_of_its_persons(
     scene: Scene,
     turns: Turns,
     runs: list[GraphExecutionEntry],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Whoever is responsible also works with the expert in chats of their own."""
     expert_id = await _hired(api, scene, "unsupervised")
@@ -701,6 +702,13 @@ async def test_it_reads_the_runs_it_started_and_no_other_of_its_persons(
         for asked in ({"agent_name": "Brief"}, {"execution_id": own}):
             seen = str(await _outputs(chat, **asked))
             assert own in seen and private["execution_id"] not in seen
+        # However many of the others are newer.
+        monkeypatch.setattr(agent_output, "_RECENT_RUNS_LIMIT", 1)
+        await db.agentgraphexecution.update(
+            where={"id": private["execution_id"]},
+            data={"createdAt": datetime.now(UTC) + timedelta(minutes=1)},
+        )
+        assert own in str(await _outputs(chat, agent_name="Brief"))
         return "Done"
 
     await turns.run(routine.id, looks)
@@ -883,6 +891,17 @@ async def test_a_manager_names_its_connections_in_a_chat(
     assert "It may use TWO (github)." in by_id["message"], by_id
     none = await switches_on(routine_id=row.id, grants_credentials=False)
     assert "It may use no connected account." in none["message"], none
+    # A no holds, whatever else the call names.
+    still = await switches_on(
+        routine_id=row.id, grants_credentials=False, integrations=[second]
+    )
+    assert "It may use no connected account." in still["message"], still
+    # Two called the same are told apart.
+    await db.integrationcredential.update_many(
+        where={"id": {"in": [first, second]}}, data={"displayName": "github"}
+    )
+    alike = await switches_on(routine_id=row.id, integrations=[second])
+    assert f"It may use github (github, {second[:8]})." in alike["message"], alike
 
 
 # ---------------------------------------------------------------------- helpers
