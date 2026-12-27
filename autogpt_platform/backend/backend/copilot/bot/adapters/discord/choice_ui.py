@@ -80,8 +80,9 @@ def build_choice_view(
 def is_card(message: discord.Message, us: discord.ClientUser | None) -> bool:
     """Whether it is an approval card that nobody has answered: that takes its buttons
     and its words away. One whose buttons failed was sent without them."""
-    is_ours = us is not None and message.author.id == us.id
-    if is_ours and heads_a_card(message.content):
+    if us is None or message.author.id != us.id:
+        return False
+    if heads_a_card(message.content):
         return True
     rows = [row for row in message.components if isinstance(row, discord.ActionRow)]
     return any(

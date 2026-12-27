@@ -1786,6 +1786,16 @@ class TestReplyContext:
 
         assert out == f"[Replying to Deployer]\n{text}\n\nwhy?"
 
+    def test_nor_is_another_bots_with_a_button_like_ours_a_card(self):
+        adapter, _ = _bare_adapter(bot_id=1000)
+        replied = _a_card("buttons")
+        replied.message_snapshots, replied.content = [], "Ship it?"
+        replied.author = MagicMock(bot=True, id=7, display_name="Deployer")
+
+        out = adapter._with_reply_context(replied, "yes")
+
+        assert out == "[Replying to Deployer]\nShip it?\n\nyes"
+
     def test_with_reply_context_noop_without_reply(self):
         adapter, _ = _bare_adapter()
         assert adapter._with_reply_context(None, "hi") == "hi"
