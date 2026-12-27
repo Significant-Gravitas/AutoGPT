@@ -30,19 +30,21 @@ firing turn makes back to the row — lives in ``routine_jobs``.
 """
 
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 
 import prisma
 import prisma.enums
 import prisma.models
 import prisma.types
+from prisma.errors import UniqueViolationError
 from pydantic import ValidationError
 
 from backend.api.features.experts.models import MAX_ROUTINE_CRONS, ExpertRoutine
 from backend.api.features.experts.routine_jobs import (
     create_routine_schedules,
     delete_routine_schedules,
-    spread_cron,
+    spread_crons,
 )
 from backend.api.features.experts.routine_scope import (
     personal_owner_where,
@@ -163,14 +165,18 @@ async def get_routine(
 
 
 async def install_routines(
-    expert_id: str, template_routines: list[prisma.models.ExpertRoutine]
+    expert_id: str,
+    template_routines: list[prisma.models.ExpertRoutine],
+    *,
+    session_mode: prisma.enums.ExpertRoutineSession | None = None,
 ) -> list[str]:
     """Copy a template's routine proposals onto a new hire, all switched off.
 
     Deliberately creates no scheduler jobs: a cadence that fires unattended
     from the day of hire is a much bigger promise than a skill, and nobody has
     made it yet. The rows exist so the expert can offer them on its first turn.
-    Returns the titles that failed to install.
+    *session_mode* replaces the template's. Returns the titles that failed to
+    install.
     """
     failed: list[str] = []
     for routine in template_routines:
@@ -181,7 +187,7 @@ async def install_routines(
             "prompt": routine.prompt,
             "crons": routine.crons,
             "asks": routine.asks,
-            "sessionMode": routine.sessionMode,
+            "sessionMode": session_mode or routine.sessionMode,
             # Spelled out rather than left to the column default: this is the
             # line that decides a hired routine reaches nothing, and a default
             # is a thing somebody edits without reading what it was holding up.
@@ -189,6 +195,9 @@ async def install_routines(
         }
         try:
             await prisma.models.ExpertRoutine.prisma().create(data=data)
+        except UniqueViolationError:
+            # Another setup of the same hire got there first: it is installed.
+            logger.info(f"Expert #{expert_id} has routine {routine.key!r} already")
         except Exception:
             # Honest partial hire, same as a failed preload: the expert is
             # still worth having without one of its offers.
@@ -197,6 +206,28 @@ async def install_routines(
             )
             failed.append(routine.title)
     return failed
+
+
+async def install_missing_routines(
+    expert_id: str,
+    template_id: str,
+    *,
+    session_mode: prisma.enums.ExpertRoutineSession,
+    removed_from: Callable[[str], Awaitable[set[str]]],
+) -> list[str]:
+    """`install_routines` for those of the template's that the expert doesn't have,
+    in the order the roster declares them. Not those *removed_from* it, by key."""
+    rows = await prisma.models.ExpertRoutine.prisma().find_many(
+        where={"expertId": {"in": [expert_id, template_id]}},
+        order=[{"createdAt": "asc"}, {"id": "asc"}],
+    )
+    # Asked after the rows are read: one removed in between is in one of the two.
+    removed = await removed_from(expert_id)
+    settled = {row.key for row in rows if row.expertId == expert_id} | removed
+    missing = [
+        row for row in rows if row.expertId == template_id and row.key not in settled
+    ]
+    return await install_routines(expert_id, missing, session_mode=session_mode)
 
 
 async def list_routines(
@@ -277,14 +308,7 @@ async def enable_routine(
     # or straight back from the model never gets as far as APScheduler, which
     # has no idea what it means.
     _check_cron_count(source_crons)
-    # Each distinct cron is one scheduler job; a repeated one adds a job, not a run.
-    # Repeats collapse before ``H`` resolves, which picks a minute per position.
-    resolved_crons = list(
-        dict.fromkeys(
-            spread_cron(cron, seed=f"{user_id}:{row.key or row.id}:{index}")
-            for index, cron in enumerate(dict.fromkeys(source_crons))
-        )
-    )
+    resolved_crons = spread_crons(source_crons, seed=f"{user_id}:{row.key or row.id}")
     if bool(resolved_crons) == (resolved_run_at is not None):
         raise ValueError(
             "A routine runs either on a cadence or once at a time, not both "

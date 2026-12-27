@@ -211,6 +211,17 @@ CHECKED_IN_THE_REQUESTS_ORGANIZATION: dict[str, str] = {
         "refuses an organization other than the one the request names, and "
         "finds the expert only there"
     ),
+    "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines": (
+        "refuses an organization other than the one the request names, and "
+        "finds the expert only there"
+    ),
+    (
+        "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/"
+        "{routine_id}/enable"
+    ): (
+        "refuses an organization other than the one the request names, and "
+        "finds the expert only there"
+    ),
     "POST /api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/spending/approve": (
         "refuses an organization other than the one the request names, and "
         "finds the expert only there"

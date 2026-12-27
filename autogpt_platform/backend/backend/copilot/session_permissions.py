@@ -54,7 +54,8 @@ ONBOARDING_INTERVIEW_ALLOWED_TOOLS: tuple[str, ...] = (
 # what is allowed, so a tool nobody has thought about stays closed. Left out: the
 # person's memory, skills, workflows, schedules, folders and other chats; handing
 # work over, either way; and changing the expert, which its managers do on its
-# page. ``tools/base.py`` refuses the rest however it's called.
+# page, except for its routines, which they can set up here too.
+# ``tools/base.py`` refuses the rest however it's called.
 TEAM_EXPERT_ALLOWED_TOOLS: tuple[str, ...] = (
     "TodoWrite",
     "ask_question",
@@ -66,6 +67,7 @@ TEAM_EXPERT_ALLOWED_TOOLS: tuple[str, ...] = (
     "find_capability",
     "get_doc_page",
     "get_platform_info",
+    "list_routines",
     "list_workspace_files",
     "read_workspace_file",
     "render_ui",
@@ -74,6 +76,7 @@ TEAM_EXPERT_ALLOWED_TOOLS: tuple[str, ...] = (
     "run_block",
     "run_capability",
     "run_mcp_tool",
+    "schedule_routine",
     "search_docs",
     "start_desktop",
     "view_agent_output",

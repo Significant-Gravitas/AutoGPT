@@ -1,9 +1,9 @@
 """The experts a team owns. Mounted under ``/api/orgs/{org_id}/workspaces``.
 
-Hiring, raising, adding a workflow, giving a connection, resuming, resetting a
-limit and approving more spending need the organization's plan. Reading, changing,
-pausing, archiving and removing don't, so a team whose plan has ended can still
-see and stop what it has.
+Hiring, raising, adding a workflow or a routine, switching a routine on, giving a
+connection, resuming, resetting a limit and approving more spending need the
+organization's plan. Reading, changing, pausing, switching off, archiving and
+removing don't, so a team whose plan has ended can still see and stop what it has.
 
 Each route checks the caller's own role in the team its path names
 (`team_expert_writes.changing_team_experts`, or `team_expert_standing` for a
@@ -11,6 +11,7 @@ read), whatever team the request's headers name. Someone who may not see the
 team gets 404.
 """
 
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
@@ -22,6 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Security
 from backend.api.features.experts import (
     team_expert_grants,
     team_expert_hiring,
+    team_expert_routines,
     team_expert_spending,
     team_expert_workflows,
     team_experts,
@@ -39,7 +41,9 @@ from backend.api.features.experts.models import (
     ExpertSoulUpdate,
 )
 from backend.api.features.experts.team_expert_models import (
+    AddTeamExpertRoutineRequest,
     AddTeamExpertWorkflowRequest,
+    ChangeTeamExpertRoutineRequest,
     GiveTeamExpertConnectionRequest,
     HireForTeamRequest,
     RaiseForTeamRequest,
@@ -47,10 +51,14 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertConnectionList,
     TeamExpertDetail,
     TeamExpertList,
+    TeamExpertRoutine,
+    TeamExpertRoutineList,
+    TeamExpertRoutineSwitchedOn,
 )
 from backend.api.features.orgs.rollout import require_org_collaboration
 from backend.api.org_rollout import org_rollout_cleanup
 from backend.data.entitlement import enforce_payment_paywall
+from backend.util.exceptions import RoutineUnansweredAsksError
 
 
 async def caller_in_organization(
@@ -303,6 +311,112 @@ async def take_team_expert_connection(
 ) -> None:
     await team_expert_grants.revoke_connection(
         user_id, org_id, ws_id, expert_id, credential_id
+    )
+
+
+@router.get(
+    "/{expert_id}/routines",
+    summary="List a team expert's routines",
+    operation_id="list_team_expert_routines",
+)
+async def list_team_expert_routines(
+    org_id: str, ws_id: str, expert_id: str, user_id: Caller
+) -> TeamExpertRoutineList:
+    """What it does on its own, on or off. For the team, and for the organization's
+    owner and admins."""
+    return await team_expert_routines.list_team_routines(
+        user_id, org_id, ws_id, expert_id
+    )
+
+
+@router.post(
+    "/{expert_id}/routines",
+    summary="Add a routine to a team's expert",
+    operation_id="add_team_expert_routine",
+    dependencies=[Depends(enforce_payment_paywall)],
+    responses={400: {"description": "Its times don't work"}},
+)
+async def add_team_expert_routine(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    request: AddTeamExpertRoutineRequest,
+    user_id: Caller,
+) -> TeamExpertRoutine:
+    """It starts switched off."""
+    return await team_expert_routines.add_team_routine(
+        user_id, org_id, ws_id, expert_id, request, routine_id=str(uuid.uuid4())
+    )
+
+
+@router.patch(
+    "/{expert_id}/routines/{routine_id}",
+    summary="Change a team expert's routine",
+    operation_id="update_team_expert_routine",
+    responses={400: {"description": "Its times don't work"}},
+)
+async def update_team_expert_routine(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    routine_id: str,
+    request: ChangeTeamExpertRoutineRequest,
+    user_id: Caller,
+) -> TeamExpertRoutine:
+    """New instructions or a new time make the caller responsible for a routine that
+    is on."""
+    return await team_expert_routines.change_team_routine(
+        user_id, org_id, ws_id, expert_id, routine_id, request
+    )
+
+
+@router.post(
+    "/{expert_id}/routines/{routine_id}/enable",
+    summary="Switch a team expert's routine on",
+    operation_id="enable_team_expert_routine",
+    dependencies=[Depends(enforce_payment_paywall)],
+    responses={
+        400: {"description": "Its times don't work, e.g. one that has passed"},
+        409: {"description": "It has questions to answer first"},
+    },
+)
+async def enable_team_expert_routine(
+    org_id: str, ws_id: str, expert_id: str, routine_id: str, user_id: Caller
+) -> TeamExpertRoutineSwitchedOn:
+    """The caller becomes responsible for it, also when it was on already."""
+    try:
+        return await team_expert_routines.switch_team_routine_on(
+            user_id, org_id, ws_id, expert_id, routine_id
+        )
+    except RoutineUnansweredAsksError as e:
+        raise HTTPException(409, detail=str(e)) from e
+
+
+@router.post(
+    "/{expert_id}/routines/{routine_id}/disable",
+    summary="Switch a team expert's routine off",
+    operation_id="disable_team_expert_routine",
+)
+async def disable_team_expert_routine(
+    org_id: str, ws_id: str, expert_id: str, routine_id: str, user_id: Caller
+) -> TeamExpertRoutine:
+    """Also for the organization's owner and admins, in the team or not."""
+    return await team_expert_routines.switch_team_routine_off(
+        user_id, org_id, ws_id, expert_id, routine_id
+    )
+
+
+@router.delete(
+    "/{expert_id}/routines/{routine_id}",
+    summary="Remove a team expert's routine",
+    operation_id="remove_team_expert_routine",
+    status_code=204,
+)
+async def remove_team_expert_routine(
+    org_id: str, ws_id: str, expert_id: str, routine_id: str, user_id: Caller
+) -> None:
+    await team_expert_routines.remove_team_routine(
+        user_id, org_id, ws_id, expert_id, routine_id
     )
 
 
