@@ -34,6 +34,7 @@ from backend.copilot.session_permissions import is_unwatched_run
 from backend.copilot.tool_display import emit_tool_display_name
 from backend.copilot.tracking import track_chat_outcome
 from backend.copilot.tree import charge_credits
+from backend.copilot.unwatched_run import NOT_IN_A_ROUTINES_RUN
 from backend.data.db_accessors import (
     execution_db,
     graph_db,
@@ -565,7 +566,7 @@ class RunAgentTool(BaseTool):
                 if why is not None:
                     return ErrorResponse(
                         message=why,
-                        error="not_in_a_routines_run",
+                        error=NOT_IN_A_ROUTINES_RUN,
                         session_id=session_id,
                     )
 

@@ -263,6 +263,8 @@ async def test_a_result_that_can_quote_a_read_is_asked_for_last(
         assert "<last_result>" not in await _told(chat)
         nothing = await _last(chat)
         assert nothing["error"] == "no_last_result", nothing
+        assert await _marked(chat) is False
+        assert await _is_open(chat)
         await _reads(chat)
         return SECRET
 
