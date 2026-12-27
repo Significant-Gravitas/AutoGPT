@@ -278,6 +278,11 @@ def _refuse_unshareable(session: ChatSessionInfo) -> None:
             status_code=422,
             detail="Chats with an expert can't have other people in them yet.",
         )
+    if session.metadata.execution_target.kind == "local":
+        raise HTTPException(
+            status_code=422,
+            detail="Chats on someone's computer can't have other people in them yet.",
+        )
     if session.organization_id is None:
         raise HTTPException(
             status_code=422,

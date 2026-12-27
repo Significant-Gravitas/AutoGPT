@@ -225,6 +225,16 @@ def _in_exact_scope(
     return (row.organization_id, row.team_id) == (organization_id, team_id)
 
 
+def run_in_chat_scope(execution: GraphExecutionMeta, session: ChatSession) -> bool:
+    """Whether the chat may act on a run it read by id: an expert's chat only on
+    runs that expert started, an External API call only in its organization,
+    and every chat only in exactly its own org and team. share_run and
+    unshare_run hold a run to this rule too."""
+    return _run_visible(
+        execution, session.expert_id, external_tenant(session)
+    ) and _in_exact_scope(execution, session.organization_id, session.team_id)
+
+
 class AgentOutputTool(BaseTool):
     """Tool for retrieving execution outputs from user's library agents."""
 
@@ -747,13 +757,7 @@ class AgentOutputTool(BaseTool):
                 organization_id=session.organization_id,
                 team_id_restriction=session.team_id,
             )
-            if (
-                not execution
-                or not _run_visible(execution, session.expert_id, tenant)
-                or not _in_exact_scope(
-                    execution, session.organization_id, session.team_id
-                )
-            ):
+            if not execution or not run_in_chat_scope(execution, session):
                 return ErrorResponse(
                     message=f"Execution '{input_data.execution_id}' not found",
                     error="execution_not_found",

@@ -236,8 +236,10 @@ def test_a_parked_card_offers_both_rules(tool, subject, kind):
         # Billed to the user's AI/ML API balance: asks in Auto and Ask First.
         ("tools_run", Verdict.ASK),
         ("image_generate", Verdict.ASK),
-        ("jev_tool_search", Verdict.ASK),
-        # Free lookups run without a card.
+        ("document_ocr", Verdict.ASK),
+        # Lookups run without a card, the $0.002 searches among them.
+        ("jev_tool_search", Verdict.RUN),
+        ("jev_model_search", Verdict.RUN),
         ("models_search", Verdict.RUN),
         ("ping", Verdict.RUN),
     ],

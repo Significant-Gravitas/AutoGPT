@@ -66,7 +66,7 @@ async def how_it_asks(
     """*offered* is what the connected computer offers now, None for no
     computer use. *user_id* is whose turn it is: the computer is that of the
     person who made the chat, so nobody else in it may use it, nor allow it."""
-    if user_id != session.user_id:
+    if session.is_on_someone_elses_computer(user_id):
         return Asking(on_a_card=False, may_use=False, consent="pending")
     if await asks_on_a_card(user_id, session):
         consent = "approved" if offered else "pending"

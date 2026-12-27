@@ -14,6 +14,10 @@ from backend.api.features.experts import scheduling as experts_scheduling
 from backend.api.features.experts import spend_approval as experts_spend_approval
 from backend.api.features.experts import team_expert_chats
 from backend.api.features.graph_executions.review.service import resume_answered_runs
+from backend.api.features.graph_executions.sharing import (
+    share_execution,
+    unshare_execution,
+)
 from backend.api.features.library.db import (
     add_store_agent_to_library,
     bulk_move_agents_to_folder,
@@ -341,6 +345,10 @@ SCOPED_WRITES: frozenset[str] = frozenset(
         "upsert_execution_output",
         "spend_credits",
         "spend_org_credits",
+        # A run's public link, turned on and off by Otto's share_run and
+        # unshare_run.
+        "share_execution",
+        "unshare_execution",
         "create_activity_event",
         "append_expert_run_message",
         # Otto's turns: their messages, and the chat's fields saved apart from
@@ -586,6 +594,9 @@ class DatabaseManager(AppService):
     get_graph_execution_meta = _(get_graph_execution_meta)
     get_graph_execution_status = _(get_graph_execution_status)
     create_graph_execution = _(create_graph_execution)
+    # Otto's share_run and unshare_run tools, which run without Prisma.
+    share_execution = _(share_execution)
+    unshare_execution = _(unshare_execution)
     get_node_execution = _(get_node_execution)
     get_node_executions = _(get_node_executions)
     get_latest_node_execution = _(get_latest_node_execution)
@@ -1350,6 +1361,8 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_graph_execution_status = d.get_graph_execution_status
     get_graph_executions = d.get_graph_executions
     get_schedules_run_since = d.get_schedules_run_since
+    share_execution = d.share_execution
+    unshare_execution = d.unshare_execution
     get_node_execution = d.get_node_execution
     get_node_executions = d.get_node_executions
     get_started_safe_mode = d.get_started_safe_mode

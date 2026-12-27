@@ -430,6 +430,7 @@ def _mock_stream_internals(
         is_multiplayer=False,
     )
     mock_session.metadata.team_expert = False
+    mock_session.is_on_someone_elses_computer.return_value = False
     mock_session.metadata.llm_auth_provider = llm_auth_provider
     mock_session.metadata.llm_credential_id = (
         "cred-codex" if llm_auth_provider == "codex" else None
@@ -4311,6 +4312,7 @@ def _mock_stream_queue_internals(
     if session_exists:
         mock_session = mocker.MagicMock()
         mock_session.metadata.team_expert = False
+        mock_session.is_on_someone_elses_computer.return_value = False
         mock_session.id = "sess-1"
         mock_session.expert_id = None
         # A chat in the user's personal organization.
@@ -7322,6 +7324,7 @@ def _session_like(expert_id: str | None):
         box_teams_expert_id=None,
         metadata=ChatSessionMetadata(),
         archived_at=None,
+        is_on_someone_elses_computer=MagicMock(return_value=False),
     )
 
 
