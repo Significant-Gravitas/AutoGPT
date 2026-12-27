@@ -30,6 +30,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.blocks.llm_errors import format_llm_error_message, is_invalid_model_error
 from backend.data.llm_registry.llm_models import DEFAULT_LLM_MODEL as DEFAULT_LLM_MODEL
 from backend.data.llm_registry.llm_models import (
@@ -695,6 +696,8 @@ class AIBlockBase(Block, ABC):
 
 
 class AIStructuredResponseGeneratorBlock(AIBlockBase):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         prompt: str = SchemaField(
             description="The prompt to send to the language model.",
@@ -1043,7 +1046,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
 
                     validation_error = validate_response(
                         response_obj
-                        if isinstance(response_obj, list)
+                        if input_data.list_result and isinstance(response_obj, list)
                         else [response_obj]
                     )
 
@@ -1387,6 +1390,8 @@ def _block_timeout_error(
 
 
 class AITextGeneratorBlock(AIBlockBase):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         prompt: str = SchemaField(
             description="The prompt to send to the language model. You can use any of the {keys} from Prompt Values to fill in the prompt with values from the prompt values dictionary by putting them in curly braces.",
@@ -1497,6 +1502,8 @@ class SummaryStyle(Enum):
 
 
 class AITextSummarizerBlock(AIBlockBase):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         text: str = SchemaField(
             description="The text to summarize.",
@@ -1739,6 +1746,8 @@ class AITextSummarizerBlock(AIBlockBase):
 
 
 class AIConversationBlock(AIBlockBase):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         prompt: str = SchemaField(
             description="The prompt to send to the language model.",
@@ -1862,6 +1871,8 @@ class AIConversationBlock(AIBlockBase):
 
 
 class AIListGeneratorBlock(AIBlockBase):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         focus: str | None = SchemaField(
             description="The focus of the list to generate.",

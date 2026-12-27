@@ -2,7 +2,10 @@
 
 import { useGetExperimentalListLocalExecutors } from "@/app/api/__generated__/endpoints/copilot/copilot";
 import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMachine";
-import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
+import {
+  MAX_CHAT_FOLDERS,
+  useCopilotUIStore,
+} from "@/app/(platform)/copilot/store";
 import { useEffect, useState } from "react";
 
 // Asked for only while the person is looking at the list (the menu, the
@@ -36,6 +39,7 @@ function invalidateDirectorySelection(message: string) {
       browseID: null,
       directoryRef: null,
       displayPath: null,
+      extraFolders: undefined,
     });
   }
   state.setExecutionTargetError(message);
@@ -90,6 +94,7 @@ export function useExecutionTargetPicker() {
             browseID: null,
             directoryRef: null,
             displayPath: null,
+            extraFolders: undefined,
           });
           setError(
             `${target.machineLabel ?? "The chosen computer"} is offline. Reconnect it, or choose another computer under Run on.`,
@@ -135,6 +140,14 @@ export function useExecutionTargetPicker() {
     directoryRef: string,
     displayPath: string,
   ) {
+    // Folders already picked on this computer stay, unless one is the folder
+    // just chosen as the first.
+    const keptExtras =
+      target.kind === "local" && target.machineID === machine.machine_id
+        ? (target.extraFolders ?? []).filter(
+            (folder) => folder.displayPath !== displayPath,
+          )
+        : [];
     setTarget({
       kind: "local",
       machineID: machine.machine_id,
@@ -143,9 +156,51 @@ export function useExecutionTargetPicker() {
       browseID,
       directoryRef,
       displayPath,
+      extraFolders: keptExtras.length ? keptExtras : undefined,
     });
     setError(null);
     setOpen(false);
+  }
+
+  // Another folder for the new chat, up to the most a chat can use. The
+  // same folder twice is kept once.
+  function addExtraFolder(
+    machine: ExecutorMachine,
+    browseID: string,
+    directoryRef: string,
+    displayPath: string,
+  ) {
+    if (target.kind !== "local" || target.machineID !== machine.machine_id) {
+      return;
+    }
+    const extras = target.extraFolders ?? [];
+    const taken = [target.displayPath, ...extras.map((f) => f.displayPath)];
+    if (taken.includes(displayPath)) {
+      setError("That folder is already part of this chat.");
+      setOpen(false);
+      return;
+    }
+    if (extras.length + 1 >= MAX_CHAT_FOLDERS) {
+      setError(`A chat can use up to ${MAX_CHAT_FOLDERS} folders.`);
+      setOpen(false);
+      return;
+    }
+    setTarget({
+      ...target,
+      extraFolders: [...extras, { browseID, directoryRef, displayPath }],
+    });
+    setError(null);
+    setOpen(false);
+  }
+
+  function removeExtraFolder(directoryRef: string) {
+    if (target.kind !== "local") return;
+    setTarget({
+      ...target,
+      extraFolders: (target.extraFolders ?? []).filter(
+        (folder) => folder.directoryRef !== directoryRef,
+      ),
+    });
   }
 
   return {
@@ -167,5 +222,7 @@ export function useExecutionTargetPicker() {
     selectCloud,
     selectMachine,
     selectDirectory,
+    addExtraFolder,
+    removeExtraFolder,
   };
 }

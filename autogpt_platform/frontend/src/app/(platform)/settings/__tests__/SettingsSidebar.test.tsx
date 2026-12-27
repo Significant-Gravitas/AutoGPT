@@ -12,7 +12,9 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
   return {
     ...actual,
     useGetFlag: (flag: string) =>
-      flag === "dream-skill-learning-enabled" && mockSkillLearningEnabled,
+      flag === "SHOW_ORG_SETTINGS"
+        ? process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS === "true"
+        : flag === "dream-skill-learning-enabled" && mockSkillLearningEnabled,
   };
 });
 vi.mock("@/hooks/useIsBillingEnabled", () => ({
@@ -72,6 +74,7 @@ const expectedItems = [
 describe("SettingsSidebar", () => {
   beforeEach(() => {
     usePathnameMock.mockReturnValue("/settings/profile");
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "false";
     mockIsBillingEnabled = true;
     mockSkillLearningEnabled = false;
   });
@@ -102,6 +105,7 @@ describe("SettingsSidebar", () => {
       const link = screen.getByRole("link", { name: new RegExp(label, "i") });
       expect(link.getAttribute("href")).toBe(href);
     }
+    expect(screen.queryByRole("link", { name: /organization/i })).toBeNull();
   });
 
   it("marks the nav item matching the current pathname as active", () => {
@@ -121,5 +125,14 @@ describe("SettingsSidebar", () => {
 
     const integrations = screen.getByRole("link", { name: /integrations/i });
     expect(integrations.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("shows organization settings only when its flag is enabled", () => {
+    process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS = "true";
+    render(<SettingsSidebar />);
+
+    expect(
+      screen.getByRole("link", { name: /organization/i }).getAttribute("href"),
+    ).toBe("/settings/organization");
   });
 });

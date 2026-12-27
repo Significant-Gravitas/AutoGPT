@@ -4,6 +4,7 @@ No I/O: every function here is pure, so the copy can be tested as a table.
 """
 
 import re
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel
@@ -42,6 +43,9 @@ class ReplyContext(BaseModel):
     reply_text: str | None
     # metadata.pending_question, when one is open.
     question_text: str | None
+    # When that question was asked, which tells it apart from a later one
+    # with the same words.
+    question_asked_at: datetime | None = None
 
 
 def plain_preview(markdown: str, limit: int = BODY_LIMIT) -> str:
@@ -68,8 +72,8 @@ def compose_reply(context: ReplyContext) -> PushMessage | None:
     to show."""
     if context.status == "failed":
         return _reply_message(context, FAILED_BODY, FAILED_BODY)
-    question = plain_preview(context.question_text or "")
-    if question:
+    if asks_question(context):
+        question = plain_preview(context.question_text or "")
         return _reply_message(
             context, question, f"{context.sender_name} has a question"
         )
@@ -77,6 +81,14 @@ def compose_reply(context: ReplyContext) -> PushMessage | None:
     if not reply:
         return None
     return _reply_message(context, reply, f"{context.sender_name} replied")
+
+
+def asks_question(context: ReplyContext) -> bool:
+    """Whether the turn ended on a question the person still has to answer,
+    which is what its notification then shows."""
+    if context.status == "failed":
+        return False
+    return bool(plain_preview(context.question_text or ""))
 
 
 def compose_approval(

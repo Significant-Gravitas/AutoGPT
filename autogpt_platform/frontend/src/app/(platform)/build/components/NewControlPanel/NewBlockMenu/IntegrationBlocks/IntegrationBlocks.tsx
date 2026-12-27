@@ -6,6 +6,7 @@ import { IntegrationBlock } from "../IntergrationBlock";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { useIntegrationBlocks } from "./useIntegrationBlocks";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
+import { integrationIconSrc } from "@/components/molecules/IntegrationLogo/helpers";
 import { InfiniteScroll } from "@/components/contextual/InfiniteScroll/InfiniteScroll";
 import { useBlockMenuStore } from "../../../../stores/blockMenuStore";
 import { useShallow } from "zustand/react/shallow";
@@ -105,7 +106,7 @@ export const IntegrationBlocks = () => {
               title={block.name}
               description={block.description}
               blockData={block}
-              icon_url={`/integrations/${integration}.png`}
+              icon_url={integrationIconSrc(integration ?? "") ?? undefined}
             />
           ))}
         </div>

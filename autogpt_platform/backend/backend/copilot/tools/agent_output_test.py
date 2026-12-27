@@ -17,18 +17,90 @@ from backend.data.execution import (
     GraphExecutionMeta,
     GraphExecutionWithNodes,
 )
+from backend.util.exceptions import NotFoundError
 
-from .agent_output import AgentOutputTool, _finished_runs, check_back_seconds
-from .models import AgentOutputResponse
+from ._test_data import make_session
+from .agent_output import AgentOutputTool, Miss, _finished_runs, check_back_seconds
+from .models import AgentOutputResponse, ErrorResponse, NoResultsResponse
 
 _MODULE = "backend.copilot.tools.agent_output"
 
 
+async def test_an_unknown_workflow_id_is_an_error_but_an_unmatched_name_is_not():
+    """An id that names nothing is an error, as in every tool; a name search
+    that matched nothing is an answer."""
+    lib = MagicMock()
+    lib.get_library_agent = AsyncMock(return_value=None)
+    lib.list_library_agents = AsyncMock(return_value=MagicMock(agents=[]))
+    session = make_session("user-1")
+
+    with patch(f"{_MODULE}.library_db", return_value=lib):
+        by_id = await AgentOutputTool()._execute(
+            user_id="user-1", session=session, library_agent_id="lib-9"
+        )
+        by_name = await AgentOutputTool()._execute(
+            user_id="user-1", session=session, agent_name="Digest"
+        )
+
+    assert isinstance(by_id, ErrorResponse)
+    assert by_id.error == "agent_not_found"
+    assert isinstance(by_name, NoResultsResponse)
+
+
+async def test_a_run_whose_workflow_left_the_library_is_an_error():
+    run = MagicMock(
+        graph_id="graph-7", expert_id=None, organization_id=None, team_id=None
+    )
+    executions = MagicMock(get_graph_execution=AsyncMock(return_value=run))
+    lib = MagicMock(get_library_agent_by_graph_id=AsyncMock(return_value=None))
+
+    with (
+        patch(f"{_MODULE}.execution_db", return_value=executions),
+        patch(f"{_MODULE}.library_db", return_value=lib),
+    ):
+        result = await AgentOutputTool()._execute(
+            user_id="user-1", session=make_session("user-1"), execution_id="run-1"
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == "agent_not_found"
+    assert "graph-7" in result.message
+
+
+@pytest.mark.parametrize(
+    "arguments, error",
+    [
+        ({}, "missing_identifier"),
+        ({"execution_id": "run-9"}, "execution_not_found"),
+        ({"library_agent_id": "lib-1", "execution_id": "run-9"}, "execution_not_found"),
+    ],
+    ids=["no identifier", "an unknown run", "an unknown run of a workflow"],
+)
+async def test_a_call_naming_nothing_answers_with_its_code(arguments, error):
+    executions = MagicMock(get_graph_execution=AsyncMock(return_value=None))
+    lib = MagicMock(get_library_agent=AsyncMock(return_value=_agent()))
+
+    with (
+        patch(f"{_MODULE}.execution_db", return_value=executions),
+        patch(f"{_MODULE}.library_db", return_value=lib),
+    ):
+        result = await AgentOutputTool()._execute(
+            user_id="user-1", session=make_session("user-1"), **arguments
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert result.error == error
+
+
 def _agent() -> MagicMock:
+    """A library entry in the chat's own org and team, which `make_session`
+    leaves unset: the tool reads only an exact match of both."""
     agent = MagicMock()
     agent.id = "lib-1"
     agent.name = "Test Agent"
     agent.graph_id = "graph-1"
+    agent.organization_id = None
+    agent.team_id = None
     return agent
 
 
@@ -154,9 +226,35 @@ def test_a_running_result_tells_an_mcp_client_when_to_look_again(
         assert "wait_if_running" in response.message
 
 
-def _in_org(run: SimpleNamespace, organization_id: str) -> SimpleNamespace:
+def _in_org(
+    run: SimpleNamespace, organization_id: str, team_id: str | None = None
+) -> SimpleNamespace:
     run.organization_id = organization_id
+    run.team_id = team_id
     return run
+
+
+async def test_a_credential_restricted_to_a_team_is_timed_by_that_teams_runs():
+    """Its call reaches its team's runs alone (`tenancy.reaches`), so another
+    team's, or the organization's home ones, don't time its run."""
+    execution = SimpleNamespace(status=ExecutionStatus.RUNNING, graph_id="graph-1")
+    session = MagicMock(
+        external_caller=True,
+        expert_id=None,
+        organization_id="org-1",
+        external_team_id_restriction="team-1",
+    )
+    ours = _in_org(_past_run(ExecutionStatus.COMPLETED, 40), "org-1", "team-1")
+    others = [
+        _in_org(_past_run(ExecutionStatus.COMPLETED, 900), "org-1", "team-2"),
+        _in_org(_past_run(ExecutionStatus.COMPLETED, 900), "org-1"),
+    ]
+    executions = MagicMock(get_graph_executions=AsyncMock(return_value=[ours, *others]))
+
+    with patch(f"{_MODULE}.execution_db", return_value=executions):
+        runs = await _finished_runs(execution, [], "user-1", session)
+
+    assert runs == [ours]
 
 
 @pytest.mark.parametrize(
@@ -182,13 +280,18 @@ async def test_past_runs_are_fetched_only_for_an_mcp_clients_running_run(
     it are enough to time it by. The fetch is the caller's own runs of the
     workflow, its expert's when it is one; another organization's don't count."""
     execution = SimpleNamespace(status=status, graph_id="graph-1")
-    session = MagicMock(external_caller=external_caller, expert_id="expert-1")
+    session = MagicMock(
+        external_caller=external_caller,
+        expert_id="expert-1",
+        organization_id="org-1",
+        external_team_id_restriction=None,
+    )
     ours = _in_org(_past_run(ExecutionStatus.COMPLETED, 40), "org-1")
     theirs = _in_org(_past_run(ExecutionStatus.COMPLETED, 900), "org-2")
     executions = MagicMock(get_graph_executions=AsyncMock(return_value=[ours, theirs]))
 
     with patch(f"{_MODULE}.execution_db", return_value=executions):
-        runs = await _finished_runs(execution, held, "user-1", session, "org-1")
+        runs = await _finished_runs(execution, held, "user-1", session)
 
     assert runs == ([ours] if fetches else [])
     if fetches:
@@ -221,9 +324,11 @@ async def test_a_run_read_by_its_id_is_timed_by_its_workflows_past_runs(
     running = _execution(with_nodes=False, outputs={}, node_executions=[])
     running.status = ExecutionStatus.RUNNING
     running.graph_id = "graph-1"
+    running.graph_version = 1
     running.started_at = datetime.now(timezone.utc)
     running.expert_id = None
     running.organization_id = "org-1"
+    running.team_id = None
     executions = MagicMock(
         get_graph_execution=AsyncMock(return_value=running),
         get_graph_executions=AsyncMock(
@@ -241,7 +346,9 @@ async def test_a_run_read_by_its_id_is_timed_by_its_workflows_past_runs(
         session_id="sess-1",
         external_caller=True,
         organization_id="org-1",
+        team_id=None,
         expert_id=None,
+        external_team_id_restriction=None,
     )
 
     with (
@@ -342,10 +449,20 @@ async def _resolve(lib: MagicMock, **kwargs) -> tuple:
 
 
 async def test_resolve_unknown_library_id_names_the_workflow():
-    lib = _library(get_library_agent=AsyncMock(side_effect=ValueError("missing")))
-    agent, error = await _resolve(lib, library_agent_id="lib-9")
+    lib = _library(get_library_agent=AsyncMock(side_effect=NotFoundError("missing")))
+    agent, miss = await _resolve(lib, library_agent_id="lib-9")
     assert agent is None
-    assert error == "Library workflow 'lib-9' not found"
+    assert miss == Miss(
+        message="Library workflow 'lib-9' not found", error="agent_not_found"
+    )
+
+
+async def test_resolve_a_failed_read_is_not_a_miss():
+    """A read that fails says nothing about whether the workflow exists, so it
+    goes to the tool's failure handling rather than out as agent_not_found."""
+    lib = _library(get_library_agent=AsyncMock(side_effect=RuntimeError("db down")))
+    with pytest.raises(RuntimeError, match="db down"):
+        await _resolve(lib, library_agent_id="lib-1")
 
 
 async def test_resolve_unknown_store_slug_names_the_workflow():
@@ -353,9 +470,27 @@ async def test_resolve_unknown_store_slug_names_the_workflow():
         f"{_MODULE}.fetch_graph_from_store_slug",
         AsyncMock(return_value=(None, None)),
     ):
-        agent, error = await _resolve(_library(), store_slug="alice/digest")
+        agent, miss = await _resolve(_library(), store_slug="alice/digest")
     assert agent is None
-    assert error == "Workflow 'alice/digest' not found in marketplace"
+    assert miss == Miss(
+        message="Workflow 'alice/digest' not found in marketplace",
+        error="agent_not_found",
+    )
+
+
+async def test_resolve_unavailable_store_version_names_the_workflow():
+    """A listing whose version is no longer available names no workflow either,
+    so it is the same coded miss, not a failure."""
+    with patch(
+        f"{_MODULE}.fetch_graph_from_store_slug",
+        AsyncMock(side_effect=NotFoundError("version unavailable")),
+    ):
+        agent, miss = await _resolve(_library(), store_slug="alice/digest")
+    assert agent is None
+    assert miss == Miss(
+        message="Workflow 'alice/digest' not found in marketplace",
+        error="agent_not_found",
+    )
 
 
 async def test_resolve_store_workflow_missing_from_library_says_add_it():
@@ -366,29 +501,41 @@ async def test_resolve_store_workflow_missing_from_library_says_add_it():
         f"{_MODULE}.fetch_graph_from_store_slug",
         AsyncMock(return_value=(graph, None)),
     ):
-        agent, error = await _resolve(lib, store_slug="alice/digest")
+        agent, miss = await _resolve(lib, store_slug="alice/digest")
     assert agent is None
-    assert error == (
-        "Workflow 'alice/digest' is not in your library. "
-        "Add it first to see outputs."
+    assert miss == Miss(
+        message="Workflow 'alice/digest' is not in your library. "
+        "Add it first to see outputs.",
+        error="agent_not_found",
     )
 
 
 async def test_resolve_name_with_no_match_names_workflows():
+    """A name search that matched nothing is an answer, not an error."""
     lib = _library(list_library_agents=AsyncMock(return_value=MagicMock(agents=[])))
-    agent, error = await _resolve(lib, agent_name="Digest")
+    agent, miss = await _resolve(lib, agent_name="Digest")
     assert agent is None
-    assert error == "No workflows matching 'Digest' found in your library"
+    assert miss == Miss(
+        message="No workflows matching 'Digest' found in your library", error=None
+    )
 
 
 async def test_resolve_name_search_failure_names_the_workflow():
     lib = _library(list_library_agents=AsyncMock(side_effect=RuntimeError("db down")))
-    agent, error = await _resolve(lib, agent_name="Digest")
+    agent, miss = await _resolve(lib, agent_name="Digest")
     assert agent is None
-    assert error == "Error searching for workflow: db down"
+    assert miss == Miss(
+        message="Error searching for workflow: db down", error="agent_search_failed"
+    )
+    # Analytics names the failure by its code, which only a Miss declares.
+    reply = ErrorResponse(message=miss.message, error=miss.error, session_id=None)
+    assert reply.failure_reason() == "agent_search_failed"
 
 
 async def test_resolve_with_no_identifier_asks_for_a_workflow_name():
-    agent, error = await _resolve(_library())
+    agent, miss = await _resolve(_library())
     assert agent is None
-    assert error == "Please specify a workflow name, library_agent_id, or store_slug"
+    assert miss == Miss(
+        message="Please specify a workflow name, library_agent_id, or store_slug",
+        error="missing_identifier",
+    )

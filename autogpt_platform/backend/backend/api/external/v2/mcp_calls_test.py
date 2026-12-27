@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_mock
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError
 
 from backend.api.external.v2 import mcp_calls
 from backend.copilot.limit_tracking import LimitReading
@@ -48,7 +48,7 @@ async def test_a_tool_call_over_the_cap_is_refused_and_sent(
     )
 
     with pytest.raises(ToolError, match="weekly usage limit"):
-        await mcp_calls.check_spend_allowance("user-1")
+        await mcp_calls.check_spend_allowance("user-1", "org-1")
 
     assert chat_blocked_events == [
         {
@@ -72,7 +72,7 @@ async def test_an_unreadable_cap_refuses_without_an_event(
     limits.side_effect = RateLimitUnavailable()
 
     with pytest.raises(ToolError, match="unavailable"):
-        await mcp_calls.check_spend_allowance("user-1")
+        await mcp_calls.check_spend_allowance("user-1", "org-1")
 
     assert chat_blocked_events == []
 
@@ -90,4 +90,4 @@ async def test_a_tool_call_over_the_cap_is_refused_the_same_when_posthog_fails(
     )
 
     with pytest.raises(ToolError, match="daily usage limit"):
-        await mcp_calls.check_spend_allowance("user-1")
+        await mcp_calls.check_spend_allowance("user-1", "org-1")

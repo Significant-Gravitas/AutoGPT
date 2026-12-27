@@ -16,7 +16,6 @@ import {
   PlusSignIcon,
   SparklesIcon,
 } from "@hugeicons/core-free-icons";
-import { creditsToUsdLabel } from "@/lib/credits";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import Link from "next/link";
 import { MouseEvent } from "react";
@@ -30,8 +29,10 @@ import {
   getExpertCover,
   getExpertRosterStatus,
   getWeeklySpend,
+  getWeeklySpendLabel,
 } from "../../helpers";
 import { CardStat, CardStats } from "../CardStats";
+import { EditBudgetDialog } from "../../[expertId]/components/EditBudgetDialog/EditBudgetDialog";
 import { FireExpertDialog } from "../FireExpertDialog/FireExpertDialog";
 import { FireExpertMenu } from "../FireExpertMenu/FireExpertMenu";
 import { useExpertTeamCard } from "./useExpertTeamCard";
@@ -64,6 +65,9 @@ export function ExpertTeamCard({
     isFireOpen,
     openFire,
     closeFire,
+    isBudgetOpen,
+    openBudget,
+    closeBudget,
   } = useExpertTeamCard(expert);
   const isPaused = Boolean(expert.schedules_paused_at);
   const isAutoModeEnabled = useGetFlag(Flag.COPILOT_AUTO_MODE);
@@ -92,6 +96,7 @@ export function ExpertTeamCard({
         <FireExpertMenu
           expertName={expert.name}
           onFire={openFire}
+          onEditBudget={openBudget}
           testId="expert-card-actions"
         />
       </div>
@@ -126,9 +131,7 @@ export function ExpertTeamCard({
                 Budget
               </Text>
               <Text variant="small" weight="medium" tone="secondary">
-                {weeklySpend
-                  ? `${creditsToUsdLabel(weeklySpend.spent)} / ${creditsToUsdLabel(weeklySpend.budget)}`
-                  : "No budget"}
+                {getWeeklySpendLabel(expert)}
               </Text>
             </div>
             <SpendMeter
@@ -228,6 +231,12 @@ export function ExpertTeamCard({
           Install workflow
         </Button>
       </div>
+
+      <EditBudgetDialog
+        expert={expert}
+        open={isBudgetOpen}
+        onClose={closeBudget}
+      />
 
       <FireExpertDialog
         expertId={expert.id}

@@ -8,9 +8,24 @@ import {
   formatToolName,
   getToolCategory,
   truncate,
+  truncateForHover,
+  MAX_HOVER_CHARS,
   humanizeFileName,
   getAnimationText,
 } from "../helpers";
+
+describe("truncateForHover", () => {
+  it("keeps a line that is exactly as long as the cap", () => {
+    const line = "x".repeat(MAX_HOVER_CHARS);
+    expect(truncateForHover(line)).toBe(line);
+  });
+
+  it("stays within the cap, ellipsis included, when the line is longer", () => {
+    const cut = truncateForHover("x".repeat(MAX_HOVER_CHARS + 1));
+    expect(cut).toHaveLength(MAX_HOVER_CHARS);
+    expect(cut.endsWith("\u2026")).toBe(true);
+  });
+});
 
 describe("extractToolName", () => {
   it("strips the tool- prefix from part.type", () => {
@@ -73,6 +88,28 @@ describe("formatToolName", () => {
     // "Running Run agent" reads awkwardly — the override produces
     // "Running Agent".
     expect(formatToolName("run_agent")).toBe("Workflow");
+  });
+
+  // The model-facing tools whose names say agent or graph; a shared chat's
+  // preview lists tools by these labels.
+  it.each([
+    "Agent",
+    "create_agent",
+    "customize_agent",
+    "edit_agent",
+    "enter_agent_building_mode",
+    "find_agent",
+    "find_library_agent",
+    "fix_agent_graph",
+    "get_agent_building_guide",
+    "list_agent_triggers",
+    "move_agents_to_folder",
+    "run_agent",
+    "setup_agent_webhook_trigger",
+    "validate_agent_graph",
+    "view_agent_output",
+  ])("never names %s an agent or a graph", (tool) => {
+    expect(formatToolName(tool)).not.toMatch(/agent|graph/i);
   });
 });
 
@@ -159,6 +196,11 @@ describe("truncate", () => {
     const result = truncate("this is a very long string", 10);
     expect(result).toBe("this is a\u2026");
     expect(result.length).toBeLessThanOrEqual(11);
+  });
+
+  it("leaves out an emoji the cut would split", () => {
+    expect(truncate("deploy 🚀 now", 8)).toBe("deploy\u2026");
+    expect(truncate("deploy 🚀 now", 9)).toBe("deploy 🚀\u2026");
   });
 });
 
@@ -368,6 +410,18 @@ describe("getAnimationText", () => {
     expect(getAnimationText(part, "compaction")).toBe(
       "Earlier messages were summarized",
     );
+  });
+
+  it("keeps a long Task prompt for the hover text", () => {
+    const prompt =
+      "Review every failing pipeline in the workspace and write a short report";
+    const part = makePart({
+      type: `tool-${TOOL_TASK}`,
+      state: "input-available",
+      input: { prompt },
+    });
+    expect(getAnimationText(part, "agent")).toContain("…");
+    expect(getAnimationText(part, "agent", Infinity)).toContain(prompt);
   });
 
   it("shows agent streaming text with description", () => {

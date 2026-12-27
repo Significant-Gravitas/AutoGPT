@@ -53,7 +53,6 @@ class TwitterDeleteListBlock(Block):
             test_credentials=TEST_CREDENTIALS,
             test_output=[("success", True)],
             test_mock={"delete_list": lambda *args, **kwargs: True},
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 

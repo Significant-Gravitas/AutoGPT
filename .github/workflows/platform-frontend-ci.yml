@@ -74,7 +74,10 @@ jobs:
         # No --with-deps: the runner image already has Chromium's libraries, and the
         # apt fetch it adds can outlast the job's timeout when Ubuntu's mirror is slow.
         run: pnpm exec playwright install chromium
-      - name: Test tooltip browser interactions
+      - name: Generate API client
+        # The expert header fixture renders components that import it.
+        run: pnpm generate:api
+      - name: Test tooltip and layout browser interactions
         run: pnpm test:tooltip
       - name: Upload browser failure artifacts
         if: failure()

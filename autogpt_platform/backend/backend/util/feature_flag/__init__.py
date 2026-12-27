@@ -38,8 +38,8 @@ class Flag(str, Enum):
     (docs/engineering/feature-flags.md, "Adding a flag").
     """
 
-    # Organizations: creating a team organization, or converting a personal
-    # one, is refused unless this is on for the account
+    # Organizations: an account uses them only with this on for it or an
+    # admin's grant, and creates a team organization only with its own
     # (``api/features/orgs/rollout.py``).
     SHOW_ORG_SETTINGS = "SHOW_ORG_SETTINGS"
     AUTOMOD = "AutoMod"
@@ -53,6 +53,11 @@ class Flag(str, Enum):
     # True or the variant "enforce" enforces; the variant "shadow" judges every
     # call and records it, holding nothing (``copilot/gate/action_shadow.py``).
     COPILOT_AUTO_MODE = "copilot-auto-mode"
+    # Which judge decides a call for that gate where it enforces: ``control``, or
+    # off, is the gate's own and ``tuned`` the one in ``copilot/gate/arms``. An
+    # experiment, read only for a call that a judge decides, and not in every
+    # chat (``copilot/gate/deciding.py``).
+    COPILOT_GATE_JUDGE = "copilot-gate-judge"
     # The prompt-injection check on outside reads (``copilot/gate/reads.py``):
     # true or "enforce" holds a flagged read for the user; "shadow" judges every
     # read and records the verdict, holding nothing. Off when missing.
@@ -70,6 +75,12 @@ class Flag(str, Enum):
     # shim's cua-driver tools. Needs LOCAL_PC_EXECUTOR too, the shim offering
     # computer use, and the user's consent for the machine. Default off.
     LOCAL_PC_COMPUTER_USE = "local-pc-computer-use"
+    # Which users' E2B boxes egress through the credential swap proxy, read
+    # only when E2B_EGRESS_PROXY_PER_USER is on (``util/e2b_network``). A
+    # ROLLOUT control: off is direct egress and real tokens, as before the
+    # proxy, so it defaults False. An answer that is not PostHog's own (no
+    # client, a failed lookup) leaves a box as it was rather than flipping it.
+    E2B_EGRESS_PROXY = "e2b-egress-proxy"
     # Workflow recording — record a task the user performs on their machine
     # and generalize it into a reusable skill (UI-owned recording/review plus
     # list/generate/dry-run MCP tools). Gated as `flag(LOCAL_PC_EXECUTOR) AND
@@ -194,7 +205,9 @@ class Flag(str, Enum):
 # sends the billed `$feature_flag_called` event, which is how an experiment counts
 # exposure. A server-assigned arm (`data/experiments.py`) is not listed: the
 # browser reports its exposure, consent-gated.
-EXPERIMENT_FLAGS: frozenset[str] = frozenset({Flag.CHAT_CONNECTION_UPSELL.value})
+EXPERIMENT_FLAGS: frozenset[str] = frozenset(
+    {Flag.CHAT_CONNECTION_UPSELL.value, Flag.COPILOT_GATE_JUDGE.value}
+)
 
 
 def initialize_feature_flags() -> None:
@@ -602,7 +615,7 @@ def _env_flag_override(flag_key: Flag | str) -> bool | None:
     suffix = key_value.upper().replace("-", "_")
     for prefix in ("FORCE_FLAG_", "NEXT_PUBLIC_FORCE_FLAG_"):
         raw = os.environ.get(prefix + suffix)
-        if raw is not None:
+        if raw is not None and raw.strip():
             return raw.strip().lower() in _TRUTHY
     if _force_all_flags_enabled() and key_value not in _NON_BOOLEAN_FLAG_VALUES:
         return True

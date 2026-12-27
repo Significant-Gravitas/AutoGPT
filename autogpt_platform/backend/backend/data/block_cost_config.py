@@ -27,6 +27,7 @@ from backend.integrations.credentials_store import (
     nvidia_credentials,
     open_router_credentials,
     openai_credentials,
+    openweathermap_credentials,
     replicate_credentials,
     screenshotone_credentials,
     smartlead_credentials,
@@ -752,14 +753,12 @@ def _e2b_costs() -> list[BlockCost]:
 
 
 def _fal_video_costs() -> list[BlockCost]:
-    # FAL video generation: Veo/Seedance tier $0.25-0.30/s, Lite tier
-    # ~$0.05-0.10/s. 15 cr/s (~$0.15/s) covers the Lite tier with 1.5x
-    # margin; higher tiers still slightly under-bill until the block
-    # surfaces per-call provider_cost and we migrate to COST_USD.
+    # The block reports fal's price for the clip it asked for (model x length) as
+    # provider_cost once fal accepts the job; 150 cr/$ is the usual 1.5x margin.
     return [
         BlockCost(
-            cost_amount=15,
-            cost_type=BlockCostType.SECOND,
+            cost_amount=150,
+            cost_type=BlockCostType.COST_USD,
             cost_filter={"credentials": _cred_filter(fal_credentials)},
         )
     ]
@@ -773,6 +772,17 @@ def _youtube_transcribe_costs() -> list[BlockCost]:
         BlockCost(
             cost_amount=1,
             cost_filter={"credentials": _cred_filter(webshare_proxy_credentials)},
+        )
+    ]
+
+
+def _weather_costs() -> list[BlockCost]:
+    # OpenWeatherMap's current-weather call costs next to nothing; 1 credit is
+    # the same floor as Mem0 and the YouTube transcript block.
+    return [
+        BlockCost(
+            cost_amount=1,
+            cost_filter={"credentials": _cred_filter(openweathermap_credentials)},
         )
     ]
 
@@ -934,6 +944,7 @@ _BLOCK_COST_BUILDERS: dict[tuple[str, str], Callable[[], list[BlockCost]]] = {
     ("backend.blocks.youtube", "TranscribeYoutubeVideoBlock"): (
         _youtube_transcribe_costs
     ),
+    ("backend.blocks.search", "GetWeatherInformationBlock"): _weather_costs,
     ("backend.blocks.claude_code", "ClaudeCodeBlock"): _claude_code_costs,
     ("backend.blocks.pinecone", "PineconeInitBlock"): _pinecone_run_costs,
     ("backend.blocks.pinecone", "PineconeQueryBlock"): _pinecone_run_costs,

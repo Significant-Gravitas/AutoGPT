@@ -31,7 +31,6 @@ from pydantic import Field
 
 from forge.config.ai_directives import AIDirectives
 from forge.config.ai_profile import AIProfile
-from forge.json.parsing import extract_dict_from_json
 from forge.llm.prompting import ChatPrompt, LanguageModelClassification
 from forge.llm.providers.schema import (
     AssistantChatMessage,
@@ -634,9 +633,6 @@ class TreeOfThoughtsPromptStrategy(BaseMultiStepPromptStrategy):
         response: AssistantChatMessage,
     ) -> ToTActionProposal:
         """Parse the LLM response."""
-        if not response.content:
-            raise InvalidAgentResponseError("Assistant response has no text content")
-
         self.logger.debug(
             "LLM response content:"
             + (
@@ -647,7 +643,9 @@ class TreeOfThoughtsPromptStrategy(BaseMultiStepPromptStrategy):
         )
 
         # Handle different phases
-        if self.current_phase == ToTPhase.GENERATING:
+        if not response.content:
+            self.logger.debug("ToT: The reply has no thoughts to add to the tree")
+        elif self.current_phase == ToTPhase.GENERATING:
             self._process_generation(response.content)
             self.current_phase = ToTPhase.EVALUATING
         elif self.current_phase == ToTPhase.EVALUATING:
@@ -655,7 +653,7 @@ class TreeOfThoughtsPromptStrategy(BaseMultiStepPromptStrategy):
             self.current_phase = ToTPhase.SELECTING
 
         # Parse the final response
-        assistant_reply_dict = extract_dict_from_json(response.content)
+        assistant_reply_dict = self.read_reply(response, ToTThoughts)
         self.logger.debug(
             "Parsing object extracted from LLM response:\n"
             f"{json.dumps(assistant_reply_dict, indent=4)}"

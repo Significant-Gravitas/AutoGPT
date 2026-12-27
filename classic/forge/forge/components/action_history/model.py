@@ -11,6 +11,7 @@ from forge.llm.prompting.utils import format_numbered_list, indent
 from forge.llm.providers.multi import ModelName
 from forge.models.action import ActionResult, AnyProposal
 from forge.models.utils import ModelWithSummary
+from forge.utils.exceptions import InvalidAgentResponseError
 
 if TYPE_CHECKING:
     from forge.llm.providers import MultiProvider
@@ -175,22 +176,21 @@ class EpisodicActionHistory(BaseModel, Generic[AnyProposal]):
                 f"(total: {n_episodes}, full_message_count: {full_message_count})"
             )
 
-            # Parallelize summarization calls
-            summarize_coroutines = [
-                summarize_text(
-                    episode.format(),
-                    instruction=compress_instruction,
-                    llm_provider=llm_provider,
-                    model_name=model_name,
-                    spacy_model=spacy_model,
-                )
-                for episode in episodes_to_summarize
-            ]
-            summaries = await asyncio.gather(*summarize_coroutines)
+            async def summarize(episode: Episode[AnyProposal]) -> None:
+                try:
+                    episode.summary, _ = await summarize_text(
+                        episode.format(),
+                        instruction=compress_instruction,
+                        llm_provider=llm_provider,
+                        model_name=model_name,
+                        spacy_model=spacy_model,
+                    )
+                except InvalidAgentResponseError as e:
+                    # The prompt has the full episode as long as there is no summary
+                    logger.warning(f"Could not summarize a previous step: {e}")
 
-            # Assign summaries to episodes
-            for episode, (summary, _) in zip(episodes_to_summarize, summaries):
-                episode.summary = summary
+            # Parallelize summarization calls
+            await asyncio.gather(*map(summarize, episodes_to_summarize))
 
             logger.debug(
                 f"Compression complete for {len(episodes_to_summarize)} episodes"

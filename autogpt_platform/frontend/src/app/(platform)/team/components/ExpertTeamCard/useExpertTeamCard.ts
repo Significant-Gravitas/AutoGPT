@@ -1,8 +1,8 @@
+import { getListExpertsQueryKey } from "@/app/api/__generated__/endpoints/experts/experts";
 import {
-  getListExpertsQueryKey,
   useHireExpert,
   useResumeExpertSchedules,
-} from "@/app/api/__generated__/endpoints/experts/experts";
+} from "@/services/experts/scoped-mutations";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
@@ -13,6 +13,7 @@ export function useExpertTeamCard(expert: Expert) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [isFireOpen, setIsFireOpen] = useState(false);
+  const [isBudgetOpen, setIsBudgetOpen] = useState(false);
   const { mutate: resumeSchedules, isPending: isResuming } =
     useResumeExpertSchedules({
       mutation: {
@@ -24,6 +25,7 @@ export function useExpertTeamCard(expert: Expert) {
         onError: () => {
           toast({
             title: "Could not resume schedules",
+            description: "Please try again.",
             variant: "destructive",
           });
         },
@@ -59,6 +61,14 @@ export function useExpertTeamCard(expert: Expert) {
     setIsFireOpen(false);
   }
 
+  function openBudget() {
+    setIsBudgetOpen(true);
+  }
+
+  function closeBudget() {
+    setIsBudgetOpen(false);
+  }
+
   return {
     handleResume,
     isResuming,
@@ -67,5 +77,8 @@ export function useExpertTeamCard(expert: Expert) {
     isFireOpen,
     openFire,
     closeFire,
+    isBudgetOpen,
+    openBudget,
+    closeBudget,
   };
 }

@@ -42,6 +42,7 @@ from backend.copilot.tools.workdir import (
     validate_ephemeral_path,
 )
 from backend.data.activity_event import ActivityEventDraft
+from backend.data.tenancy import ResourceAccess
 from backend.data.workspace_folder import WorkspaceFolder
 from backend.data.workspace_scope import WorkspaceAccessDeniedError
 from backend.util.sandbox_output import read_sandbox_file
@@ -193,7 +194,9 @@ async def _resolve_file(
         file_info = await manager.get_file_info(file_id)
         if file_info is None:
             return ErrorResponse(
-                message=f"File not found: {file_id}", session_id=session_id
+                message=f"File not found: {file_id}",
+                error="file_not_found",
+                session_id=session_id,
             )
         return file_id, file_info
 
@@ -201,7 +204,9 @@ async def _resolve_file(
     file_info = await manager.get_file_info_by_path(path)
     if file_info is None:
         return ErrorResponse(
-            message=f"File not found at path: {path}", session_id=session_id
+            message=f"File not found at path: {path}",
+            error="file_not_found",
+            session_id=session_id,
         )
     return file_info.id, file_info
 
@@ -516,6 +521,16 @@ class ListWorkspaceFilesTool(BaseTool):
         try:
             manager = await get_workspace_manager(user_id, session_id)
             folders = await manager.list_folders(include_internal=not external)
+            if folder_id and folder_id not in {f.id for f in folders}:
+                # Listed, a folder that isn't there would read as an empty one.
+                return ErrorResponse(
+                    message=(
+                        f"Folder '{folder_id}' not found among the folders "
+                        "this call can see"
+                    ),
+                    error="folder_not_found",
+                    session_id=session_id,
+                )
             descend = folder_id if recursive else None
             subtree, unsearched = (
                 _folder_subtree(folders, descend) if descend else ([], 0)
@@ -1158,6 +1173,10 @@ class WriteWorkspaceFileTool(BaseTool):
     def requires_auth(self) -> bool:
         return True
 
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
+
     def activity_event(
         self,
         session: ChatSession,
@@ -1259,7 +1278,7 @@ class WriteWorkspaceFileTool(BaseTool):
         # such a file, never one of the user's own.
         replace_hidden = session.external_caller and not overwrite
         try:
-            manager = await get_workspace_manager(user_id, session_id)
+            manager = await get_workspace_manager(user_id, session_id, access="create")
             rec = await manager.write_file(
                 content=content_bytes,
                 filename=filename,
@@ -1407,6 +1426,10 @@ class DeleteWorkspaceFileTool(BaseTool):
     def requires_auth(self) -> bool:
         return True
 
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "create"
+
     def activity_event(
         self,
         session: ChatSession,
@@ -1447,7 +1470,7 @@ class DeleteWorkspaceFileTool(BaseTool):
             return ErrorResponse(message=_SKILLS_REGISTRY_ERROR, session_id=session_id)
 
         try:
-            manager = await get_workspace_manager(user_id, session_id)
+            manager = await get_workspace_manager(user_id, session_id, access="create")
             resolved = await _resolve_file(manager, file_id, path, session_id)
             if isinstance(resolved, ErrorResponse):
                 return resolved
@@ -1466,7 +1489,9 @@ class DeleteWorkspaceFileTool(BaseTool):
 
             if not await manager.delete_file(target_file_id):
                 return ErrorResponse(
-                    message=f"File not found: {target_file_id}", session_id=session_id
+                    message=f"File not found: {target_file_id}",
+                    error="file_not_found",
+                    session_id=session_id,
                 )
             return WorkspaceDeleteResponse(
                 file_id=target_file_id,
