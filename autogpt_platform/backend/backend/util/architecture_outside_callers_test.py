@@ -55,17 +55,66 @@ def test_the_web_caller_scan_reads_each_form(source: str, lines: list[int]):
     assert _web_caller_builds(ast.parse(source)) == lines
 
 
+# ---------------------------------------------------------------------------
+# Rule: no caller is built or copied around the model's own checks
+# ---------------------------------------------------------------------------
+#
+# Motivation: ``ChatCaller`` checks a caller as it is built and as it is
+# copied (``model_copy``). Pydantic's ``model_construct`` builds one without
+# any check, and its old ``copy(update=...)`` copies one without
+# ``model_copy``. The model refuses both when called; this keeps them out of
+# the code that uses callers.
+
+_CALLER_MODULE = BACKEND_ROOT / "copilot" / "chats" / "models.py"
+
+
+def test_no_caller_is_built_or_copied_around_its_checks():
+    calls = [
+        f"{py.relative_to(BACKEND_ROOT).as_posix()}:{line}"
+        for py in _iter_backend_py_files()
+        if py != _CALLER_MODULE and not py.name.endswith("_test.py")
+        for line in _unchecked_caller_calls(_parsed(py))
+    ]
+    assert not calls, (
+        "Build a ChatCaller with ChatCaller.web or ChatCaller.app, and copy one "
+        "with model_copy.\n  " + "\n  ".join(calls)
+    )
+
+
+@pytest.mark.parametrize(
+    "source, lines",
+    [
+        (
+            "from backend.copilot.chats.models import ChatCaller\n"
+            "ChatCaller.model_construct(user_id='u', organization_id='o')",
+            [2],
+        ),
+        (
+            "from backend.copilot.chats.models import ChatCaller as Caller\n"
+            "Caller.model_construct()",
+            [2],
+        ),
+        (
+            "from backend.copilot.chats.models import ChatCaller\n"
+            "caller.copy(update={'team_id': None})",
+            [2],
+        ),
+        (
+            "from backend.copilot.chats.models import ChatCaller\n"
+            "caller.model_copy(update={'team_id': None})\nitems.copy()",
+            [],
+        ),
+        ("other.copy(update={'a': 1})\nOther.model_construct()", []),
+    ],
+)
+def test_the_unchecked_caller_scan_reads_each_form(source: str, lines: list[int]):
+    assert _unchecked_caller_calls(ast.parse(source)) == lines
+
+
 def _web_caller_builds(tree: ast.Module) -> list[int]:
     """The lines of *tree* that build a ``ChatCaller`` of AutoGPT's own
     apps, by its name, an alias of it, or as a module's attribute."""
-    aliases = [
-        alias.asname
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom)
-        for alias in node.names
-        if alias.name == "ChatCaller"
-    ]
-    names = {"ChatCaller", *(name for name in aliases if name is not None)}
+    names = _caller_names(tree)
     return sorted(
         node.lineno
         for node in ast.walk(tree)
@@ -73,6 +122,53 @@ def _web_caller_builds(tree: ast.Module) -> list[int]:
         and isinstance(node.func, ast.Attribute)
         and node.func.attr in _WEB_CALLER_BUILDERS
         and _is_chat_caller(node.func.value, names)
+    )
+
+
+def _unchecked_caller_calls(tree: ast.Module) -> list[int]:
+    """In a module that uses ``ChatCaller``, the lines that build one with
+    ``model_construct`` or copy anything with ``copy(update=...)``: pydantic's
+    old copy, as nothing else there takes ``update``."""
+    if not _uses_chat_caller(tree):
+        return []
+    names = _caller_names(tree)
+    return sorted(
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and (
+            (
+                node.func.attr == "model_construct"
+                and _is_chat_caller(node.func.value, names)
+            )
+            or (
+                node.func.attr == "copy"
+                and any(keyword.arg == "update" for keyword in node.keywords)
+            )
+        )
+    )
+
+
+def _caller_names(tree: ast.Module) -> set[str]:
+    aliases = [
+        alias.asname
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if alias.name == "ChatCaller"
+    ]
+    return {"ChatCaller", *(name for name in aliases if name is not None)}
+
+
+def _uses_chat_caller(tree: ast.Module) -> bool:
+    return any(
+        (
+            isinstance(node, ast.ImportFrom)
+            and any(a.name == "ChatCaller" for a in node.names)
+        )
+        or (isinstance(node, ast.Attribute) and node.attr == "ChatCaller")
+        for node in ast.walk(tree)
     )
 
 

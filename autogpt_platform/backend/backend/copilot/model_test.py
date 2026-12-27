@@ -2271,10 +2271,15 @@ async def test_get_or_create_expert_kickoff_session_recovers_create_race(
 
     existing = ChatSession.new("user-a", dry_run=False, expert_id="expert-a")
     existing.session_id = expert_kickoff_session_id("user-a", "expert-a")
+    held = mocker.patch(
+        "backend.copilot.model.get_chat_session_metadata",
+        new_callable=mocker.AsyncMock,
+        side_effect=[None],
+    )
     get_session = mocker.patch(
         "backend.copilot.model.get_chat_session",
         new_callable=mocker.AsyncMock,
-        side_effect=[None, existing],
+        side_effect=[existing],
     )
     mocker.patch(
         "backend.copilot.model.get_user_sessions",
@@ -2294,7 +2299,7 @@ async def test_get_or_create_expert_kickoff_session_recovers_create_race(
     )
 
     assert result is existing
-    assert get_session.await_count == 2
+    assert (held.await_count, get_session.await_count) == (1, 1)
     assert create_session.await_args.kwargs["session_id"] == existing.session_id
 
 
@@ -2314,9 +2319,14 @@ async def test_a_kickoff_that_raced_one_with_other_settings_adopts_it(
     existing = ChatSession.new("user-a", dry_run=True, expert_id="expert-a")
     existing.session_id = expert_kickoff_session_id("user-a", "expert-a")
     mocker.patch(
+        "backend.copilot.model.get_chat_session_metadata",
+        new_callable=mocker.AsyncMock,
+        side_effect=[None],
+    )
+    mocker.patch(
         "backend.copilot.model.get_chat_session",
         new_callable=mocker.AsyncMock,
-        side_effect=[None, existing],
+        side_effect=[existing],
     )
     mocker.patch(
         "backend.copilot.model.get_user_sessions",
@@ -2348,6 +2358,11 @@ async def test_get_or_create_expert_kickoff_session_reraises_real_db_failure(
         "backend.copilot.model.get_user_sessions",
         new_callable=mocker.AsyncMock,
         return_value=([], 0),
+    )
+    mocker.patch(
+        "backend.copilot.model.get_chat_session_metadata",
+        new_callable=mocker.AsyncMock,
+        return_value=None,
     )
     mocker.patch(
         "backend.copilot.model.get_chat_session",

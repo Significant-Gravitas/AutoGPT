@@ -98,9 +98,8 @@ OUTSIDE_MESSAGES: dict[RefusalCode, str] = {
     ),
     "empty_message": "The message is empty. Nothing was sent.",
     "expert_not_available": (
-        "This expert belongs to a team, and chats with a team's experts "
-        "aren't available yet. Chat with Otto or one of your own experts "
-        "instead."
+        "This expert belongs to a team, and you can't chat with it right now. "
+        "Chat with Otto or one of your own experts instead."
     ),
     "expert_not_found": (
         "This expert wasn't found. It may have been let go, or it isn't one "
@@ -119,8 +118,7 @@ OUTSIDE_MESSAGES: dict[RefusalCode, str] = {
         "AutoGPT only."
     ),
     "organization_not_available": (
-        "You can't work in the organization this chat belongs to anymore. "
-        "Nothing was sent."
+        "You can't work in this organization or team anymore. Nothing was sent."
     ),
     "plan_required": (
         "The plan this chat runs on doesn't allow this right now. Nothing "
@@ -224,27 +222,37 @@ _PASSING_FAILURES: tuple[type[BaseException], ...] = (
 )
 
 
+def chat_service_degraded() -> ChatRefusal:
+    """A store the chat service reads is out of reach for a moment: ask again
+    shortly."""
+    return ChatRefusal(
+        "temporarily_unavailable",
+        503,
+        "Chat service degraded, retry shortly",
+        {"Retry-After": "30"},
+    )
+
+
 def outside_refusal(error: BaseException) -> ChatRefusal:
     """What an outside caller is told for *error*, which a chat operation
     raised: the refusal itself; for a failure known to pass,
-    ``temporarily_unavailable`` and when to ask again; for any other,
-    ``request_failed``, which asking again won't mend. Either of the last
-    two is logged, so its path gets a code."""
+    ``temporarily_unavailable`` and when to ask again; for any other
+    ``Exception``, ``request_failed``, which doesn't invite another try.
+    Either of the last two is logged by its type alone, so its path gets a
+    code: what such an error says may carry what it was handed. A cancel,
+    and anything else that is no ``Exception``, is raised again as it is."""
+    if not isinstance(error, Exception):
+        raise error
     if isinstance(error, ChatRefusal):
         return error
+    failure = f"{type(error).__module__}.{type(error).__qualname__}"
     if isinstance(error, _PASSING_FAILURES):
         logger.warning(
-            f"A chat operation refused an outside caller without a code: {error!r}"
+            f"A chat operation refused an outside caller without a code: {failure}"
         )
-        return ChatRefusal(
-            "temporarily_unavailable",
-            503,
-            "Chat service degraded, retry shortly",
-            {"Retry-After": "30"},
-        )
+        return chat_service_degraded()
     logger.error(
-        f"A chat operation refused an outside caller without a code: {error!r}",
-        exc_info=error,
+        f"A chat operation refused an outside caller without a code: {failure}"
     )
     return ChatRefusal("request_failed", 500, "Chat request failed")
 

@@ -57,8 +57,8 @@ async def admit_chat_turn(
         )
     except UserPaywalledError as refusal:
         raise plan_refusal(refusal) from refusal
-    except HTTPException as unreadable:
-        raise refused("temporarily_unavailable", unreadable) from unreadable
+    except HTTPException as error:
+        raise refused(_plan_code(error.status_code), error) from error
 
 
 async def admit_chat_action(
@@ -81,7 +81,15 @@ async def require_chatgpt_plan(user_id: str) -> None:
     try:
         await enforce_codex_access_http(user_id)
     except HTTPException as error:
-        code: RefusalCode = (
-            "plan_required" if error.status_code == 402 else "temporarily_unavailable"
-        )
-        raise refused(code, error) from error
+        raise refused(_plan_code(error.status_code), error) from error
+
+
+def _plan_code(status_code: int) -> RefusalCode:
+    """The code of a plan check's HTTP refusal, by its status: a plan that
+    doesn't allow it, a place the person may not work in, or a plan that
+    can't be read now."""
+    if status_code == 402:
+        return "plan_required"
+    if status_code == 403:
+        return "organization_not_available"
+    return "temporarily_unavailable"

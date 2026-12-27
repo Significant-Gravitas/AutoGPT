@@ -103,6 +103,18 @@ class StreamRegistryUnavailable(Exception):
     """
 
 
+class NoTurnRunning(ChatRefusal):
+    """The chat has no running turn to take a follow-up: the message starts
+    the next turn instead."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "send_again",
+            409,
+            "Session has no active turn. Start a new turn with POST /stream.",
+        )
+
+
 class SomeoneElsesTurnError(ChatRefusal):
     """In a multiplayer chat a message joins only its own sender's running
     turn: each turn runs as the person who sent it."""
@@ -561,11 +573,7 @@ async def queue_pending_for_http(
     if not response.turn_in_flight:
         if client_message_id is not None:
             await release_client_message(session_id, client_message_id, claim_owner)
-        raise ChatRefusal(
-            "send_again",
-            409,
-            "Session has no active turn. Start a new turn with POST /stream.",
-        )
+        raise NoTurnRunning()
     if client_message_id is not None:
         await accept_client_message(
             session_id, client_message_id, claim_owner, pending=True

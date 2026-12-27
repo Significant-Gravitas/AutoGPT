@@ -4,10 +4,12 @@ from typing import Any
 
 from backend.api.features.onboarding_dump.interview import typed_message_accepted
 from backend.copilot.chats.models import ChatCaller, OutgoingMessage, SendOutcome
-from backend.copilot.chats.refusals import ChatRefusal
 from backend.copilot.model import ChatSessionInfo
 from backend.copilot.onboarding_interview import InterviewTurnPlan
-from backend.copilot.pending_message_helpers import queue_pending_for_http
+from backend.copilot.pending_message_helpers import (
+    NoTurnRunning,
+    queue_pending_for_http,
+)
 from backend.copilot.permissions import CopilotPermissions
 
 
@@ -86,11 +88,9 @@ class SendAttempt:
                     else None
                 ),
             )
-        except ChatRefusal as refusal:
+        except NoTurnRunning:
             # The turn ended before the message joined it: the message starts
             # the next one. Any other refusal, someone else's running turn
             # among them, is the send's answer.
-            if refusal.code != "send_again":
-                raise
             return False
         return True

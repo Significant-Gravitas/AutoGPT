@@ -237,6 +237,15 @@ async def team_expert_for_chat(user_id: str, expert_id: str) -> TeamExpertActor 
     return None
 
 
+async def team_expert_workspace(expert_id: str) -> tuple[str, str] | None:
+    """The organization and team the expert *expert_id* works in, or None
+    when there is no such expert, or it is in no team."""
+    row = await prisma.models.Expert.prisma().find_unique(where={"id": expert_id})
+    if row is None or row.organizationId is None or row.teamId is None:
+        return None
+    return row.organizationId, row.teamId
+
+
 async def permissions_of(
     user_id: str, standing: TeamExpertStanding
 ) -> TeamExpertPermissions:

@@ -2233,22 +2233,9 @@ async def get_or_create_expert_kickoff_session(
         if existing is not None:
             return existing
 
-    session_id = expert_kickoff_session_id(user_id, expert_id, organization_id)
-    existing = await get_chat_session(session_id, user_id)
-    # Resetting the expert archived that thread. The next kickoff gets an id
-    # derived from it and its archive time: still the same id for every
-    # browser racing to start it, and a new one after each reset. An id an
-    # outside app's chat holds is passed over the same way.
-    while existing is not None and (
-        existing.archived_at is not None or existing.metadata.client is not None
-    ):
-        session_id = str(
-            uuid.uuid5(
-                _EXPERT_KICKOFF_SESSION_NAMESPACE,
-                f"{session_id}:{_passed_over_because(existing)}",
-            )
-        )
-        existing = await get_chat_session(session_id, user_id)
+    session_id, existing = await _kickoff_id(
+        user_id, expert_kickoff_session_id(user_id, expert_id, organization_id)
+    )
     if existing is not None:
         return existing
 
@@ -2277,12 +2264,53 @@ async def get_or_create_expert_kickoff_session(
         raise
 
 
-def _passed_over_because(session: ChatSession) -> str:
-    """What a kickoff id passed over is derived from: the archive time of a
-    reset expert's thread, or the outside app holding the id."""
-    if session.archived_at is not None:
-        return session.archived_at.isoformat()
-    return "outside-app"
+# How many kickoff ids, each derived from the one before, a kickoff looks at
+# before it takes a fresh one.
+_KICKOFF_IDS_LOOKED_AT = 8
+
+
+async def _kickoff_id(user_id: str, session_id: str) -> tuple[str, ChatSession | None]:
+    """The id the kickoff is made under, starting from the canonical
+    *session_id*, and the person's kickoff already under it, if any.
+
+    An id another chat holds is passed over: the person's thread of a reset
+    expert (archived), a chat an outside app made, or anyone else's chat.
+    The next id is derived from the one passed over and why, so it is still
+    the same id for every browser racing to start the kickoff, and a new one
+    after each reset. Past :data:`_KICKOFF_IDS_LOOKED_AT` ids it is a fresh
+    one."""
+    for _ in range(_KICKOFF_IDS_LOOKED_AT):
+        held = await get_chat_session_metadata(session_id)
+        if held is None:
+            return session_id, None
+        passed_over_because = _passed_over_because(held, user_id)
+        if passed_over_because is None:
+            return session_id, await get_chat_session(session_id, user_id)
+        session_id = kickoff_id_after(session_id, passed_over_because)
+    return str(uuid.uuid4()), None
+
+
+def kickoff_id_after(session_id: str, passed_over_because: str) -> str:
+    """The kickoff id tried after *session_id*, passed over for
+    *passed_over_because*."""
+    return str(
+        uuid.uuid5(
+            _EXPERT_KICKOFF_SESSION_NAMESPACE, f"{session_id}:{passed_over_because}"
+        )
+    )
+
+
+def _passed_over_because(held: ChatSessionInfo, user_id: str) -> str | None:
+    """Why a kickoff id a chat holds is passed over: the archive time of the
+    person's thread of a reset expert, an outside app made the chat, or it is
+    someone else's. None when it is the person's kickoff to adopt."""
+    if held.user_id != user_id:
+        return "someone-else"
+    if held.archived_at is not None:
+        return held.archived_at.isoformat()
+    if held.metadata.client is not None:
+        return "outside-app"
+    return None
 
 
 class SessionIdConflictError(Exception):

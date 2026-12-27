@@ -51,6 +51,7 @@ class ChatCaller(ChatScope):
     model_config = ConfigDict(frozen=True)
 
     user_id: str = Field(min_length=1)
+    organization_id: str = Field(min_length=1)
     impersonated: bool = False
     client: ChatClient | None = None
 
@@ -93,17 +94,43 @@ class ChatCaller(ChatScope):
     def _built(cls, **fields: Any) -> Self:
         return cls.model_validate(fields, context={"built_by": _BUILT_BY})
 
+    @classmethod
+    def model_construct(
+        cls, _fields_set: set[str] | None = None, **values: Any
+    ) -> Self:
+        """Refused: a caller is checked as it is built."""
+        raise TypeError("Build a ChatCaller with ChatCaller.web or ChatCaller.app")
+
+    def copy(
+        self,
+        *,
+        include: Any = None,
+        exclude: Any = None,
+        update: dict[str, Any] | None = None,
+        deep: bool = False,
+    ) -> Self:
+        """Refused: pydantic's old copy skips the checks :meth:`model_copy`
+        makes."""
+        raise TypeError("Copy a ChatCaller with model_copy")
+
     def model_copy(
         self, *, update: Mapping[str, Any] | None = None, deep: bool = False
     ) -> Self:
         """A copy acts for the same person, as the same kind of caller (the
         same outside app, or AutoGPT's own), and is checked as a new caller
-        is; it may move where they act from."""
+        is. AutoGPT's own caller may move where it acts from; an outside
+        app's stays in the workspace its credential acts in. Always a new
+        caller that shares nothing with this one, so *deep* changes nothing."""
         changes = dict(update or {})
         if changes.pop("user_id", self.user_id) != self.user_id:
             raise ValueError("A copy of a ChatCaller acts for the same user")
         if changes.pop("client", self.client) != self.client:
             raise ValueError("A copy of a ChatCaller is the same kind of caller")
+        if self.client is not None and (
+            changes.get("organization_id", self.organization_id) != self.organization_id
+            or changes.get("team_id", self.team_id) != self.team_id
+        ):
+            raise ValueError("An outside app's caller acts in its own workspace")
         return self._built(**{**self.model_dump(), **changes})
 
     @model_validator(mode="after")

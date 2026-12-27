@@ -14,7 +14,11 @@ from backend.api.features.onboarding_dump.interview import (
     typed_message_accepted,
 )
 from backend.copilot import stream_registry
-from backend.copilot.chats.refusals import OUTSIDE_MESSAGES, ChatRefusal
+from backend.copilot.chats.refusals import (
+    OUTSIDE_MESSAGES,
+    ChatRefusal,
+    chat_service_degraded,
+)
 from backend.copilot.chats.team_expert import takes_mode
 from backend.copilot.config import ChatConfig, CopilotLLMModel
 from backend.copilot.db import chat_message_has_assistant_reply
@@ -203,12 +207,3 @@ async def record_interview_turn_started(
     # point, at the budget or the queue, outranks nothing.
     await typed_message_accepted(user_id)
     await record_onboarding_interview_turn_started(user_id, session_id, plan)
-
-
-def chat_service_degraded() -> ChatRefusal:
-    return ChatRefusal(
-        "temporarily_unavailable",
-        503,
-        "Chat service degraded, retry shortly",
-        {"Retry-After": "30"},
-    )

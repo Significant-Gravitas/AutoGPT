@@ -4,11 +4,10 @@ It runs on the platform's model, in the cloud and on the team's connections: a
 sign-in, a computer or an account of the person's own is theirs, not the team's.
 """
 
-from fastapi import HTTPException
-
 from backend.api.features.experts import team_expert_chats, team_experts
 from backend.copilot.autopilot_mode import AutopilotMode, is_looser_than_the_teams
 from backend.copilot.chats.models import ChatRoute
+from backend.copilot.chats.refusals import ChatRefusal
 from backend.copilot.model import ChatSessionInfo
 from backend.copilot.transports import is_deployment_chat_available
 from backend.integrations.credential_scope import TeamExpertActor
@@ -30,9 +29,9 @@ async def require_team_expert(user_id: str, expert_id: str) -> TeamExpertActor:
     try:
         actor = await team_experts.team_expert_for_chat(user_id, expert_id)
     except team_experts.TeamExpertChatRefused as refusal:
-        raise HTTPException(status_code=409, detail=str(refusal)) from refusal
+        raise ChatRefusal("expert_not_available", 409, str(refusal)) from refusal
     if actor is None:
-        raise HTTPException(status_code=404, detail="Expert not found")
+        raise ChatRefusal("expert_not_found", 404, "Expert not found")
     return actor
 
 
@@ -50,9 +49,11 @@ def team_expert_route(
     elif kickoff:
         refusal = "Start a new chat with this expert."
     if refusal is not None:
-        raise HTTPException(status_code=409, detail=refusal)
+        raise ChatRefusal("invalid_request", 409, refusal)
     if not is_deployment_chat_available():
-        raise HTTPException(status_code=503, detail="chat_transport_not_configured")
+        raise ChatRefusal(
+            "connection_not_available", 503, "chat_transport_not_configured"
+        )
     return ChatRoute()
 
 
@@ -60,7 +61,7 @@ async def refuse_looser_mode(user_id: str, expert_id: str, mode: AutopilotMode) 
     """A team's expert acts through the team's accounts, so whoever manages its
     experts says how much it may do without asking: 409 for a looser *mode*."""
     if await _managers_refuse(user_id, expert_id, mode):
-        raise HTTPException(status_code=409, detail=MODE_IS_THE_LOOSEST)
+        raise ChatRefusal("mode_looser_than_default", 409, MODE_IS_THE_LOOSEST)
 
 
 async def takes_mode(
@@ -72,12 +73,12 @@ async def takes_mode(
     if not session.metadata.team_expert:
         return True
     if session.expert_id is None:
-        raise HTTPException(status_code=404, detail="Expert not found")
+        raise ChatRefusal("expert_not_found", 404, "Expert not found")
     if not await _managers_refuse(user_id, session.expert_id, mode):
         return True
     if mode == session.metadata.autopilot_mode_before:
         return False
-    raise HTTPException(status_code=409, detail=MODE_IS_THE_LOOSEST)
+    raise ChatRefusal("mode_looser_than_default", 409, MODE_IS_THE_LOOSEST)
 
 
 async def _managers_refuse(user_id: str, expert_id: str, mode: AutopilotMode) -> bool:

@@ -5,6 +5,7 @@ import asyncio
 
 from backend.api.features.experts import experts_db
 from backend.api.features.experts.models import Expert
+from backend.copilot.chats import outside
 from backend.copilot.chats.models import (
     ChatCaller,
     ChatRoute,
@@ -15,14 +16,12 @@ from backend.copilot.chats.models import (
 from backend.copilot.chats.plan import admit_chat_turn, require_chatgpt_plan
 from backend.copilot.chats.refusals import ChatNotMade, ChatRefusal
 from backend.copilot.chats.send import send_message
-from backend.copilot.chats.sessions import in_scope
 from backend.copilot.chats.team_expert import (
     refuse_looser_mode,
     require_team_expert,
     team_expert_route,
 )
 from backend.copilot.config import CopilotLlmAuthProvider
-from backend.copilot.gate.policy import DEFAULT_MODE, strictest_mode
 from backend.copilot.model import (
     AutopilotMode,
     ChatSession,
@@ -35,6 +34,7 @@ from backend.copilot.transports import (
     get_chat_transports,
     is_deployment_chat_available,
 )
+from backend.integrations.credential_scope import TeamExpertActor
 from backend.util.exceptions import NewChatUnavailableError
 
 
@@ -43,7 +43,7 @@ async def start_chat(
 ) -> StartedChat:
     """Start a cloud chat on the user's default connection, as the web
     chat's create does, and send it its first message, as the web chat's
-    send does.
+    send does. The only way an outside app's chat is made.
 
     A first message the chat refuses leaves the chat made: the refusal names
     it in ``details["chat_id"]``, and a retry with the same ``new.chat_id``
@@ -52,7 +52,7 @@ async def start_chat(
     route = await prepare_new_chat(
         caller, new.expert_id, None, autopilot_mode=new.autopilot_mode
     )
-    chat = await create_cloud_chat(caller, new, route)
+    chat = await _make_cloud_chat(caller, new, route)
     try:
         outcome = await send_message(
             _first_sender(caller, chat), chat.session_id, first_message
@@ -102,9 +102,9 @@ async def prepare_new_chat(
     a private expert's first chat (*kickoff*), or one on a looser approval mode
     than the team's managers set (``team_expert.py``).
 
-    An outside app starts chats only with its credential's workspace's
-    experts, and its *autopilot_mode* is held to the mode the chat would start
-    on without it.
+    An outside app starts chats only in the workspace its credential acts in,
+    with *autopilot_mode* no looser than the chat would start on
+    (``outside.py``).
     """
     user_id = caller.user_id
     expert, resolved = await asyncio.gather(
@@ -117,10 +117,10 @@ async def prepare_new_chat(
     if expert is not None and expert.is_archived:
         raise ChatRefusal("expert_not_found", 404, "Expert not found")
     if caller.client is not None and expert is not None:
-        await _refuse_an_expert_of_another_workspace(caller, expert)
+        await outside.refuse_an_expert_elsewhere(caller, expert)
     # Asked only for an id that isn't one of their own experts.
     team_expert = (
-        await require_team_expert(user_id, expert_id)
+        await _team_expert(caller, expert_id)
         if expert_id is not None and expert is None
         else None
     )
@@ -131,8 +131,8 @@ async def prepare_new_chat(
             await refuse_looser_mode(user_id, team_expert.expert_id, autopilot_mode)
     if isinstance(resolved, BaseException):
         raise resolved
-    if caller.client is not None and autopilot_mode is not None:
-        _refuse_a_looser_mode(autopilot_mode, expert)
+    if caller.client is not None:
+        await outside.hold_a_new_chat(caller, expert, team_expert, autopilot_mode)
     # A private expert's chat runs in the organization the expert was hired
     # into, so that one's plan decides, as for every message after it,
     # whichever organization the request names.
@@ -147,39 +147,31 @@ async def prepare_new_chat(
     return resolved
 
 
-async def _refuse_an_expert_of_another_workspace(
-    caller: ChatCaller, expert: Expert
-) -> None:
-    """An expert's chat is made, and runs, in its expert's organization and
-    team, on their plan, memory, files and logins. So an outside app starts
-    one only with an expert of the workspace its credential acts in, checked
-    as a chat of that workspace is (``sessions.in_scope``). Any other expert
-    is answered as one that doesn't exist."""
-    if not await in_scope(
-        caller.user_id, caller, expert.organization_id, expert.team_id, "execute"
-    ):
-        raise ChatRefusal("expert_not_found", 404, "Expert not found")
-
-
-def _refuse_a_looser_mode(requested: AutopilotMode, expert: Expert | None) -> None:
-    """An outside app may start a chat in the mode it would start on anyway,
-    the expert's own default or the platform's, or in a stricter one; never
-    in a looser one. Only the person changes a mode, in AutoGPT."""
-    default = (expert.autopilot_mode if expert is not None else None) or DEFAULT_MODE
-    if strictest_mode(requested, default) != requested:
-        raise ChatRefusal(
-            "mode_looser_than_default",
-            403,
-            f"The chat would start in {default}; an outside app can't start it "
-            f"in the looser {requested}.",
-        )
+async def _team_expert(caller: ChatCaller, expert_id: str) -> TeamExpertActor:
+    """The team's expert *expert_id*, when the caller may chat with it; an
+    outside app's only when it is of the app's workspace."""
+    if caller.client is not None:
+        await outside.refuse_a_team_expert_elsewhere(caller, expert_id)
+    return await require_team_expert(caller.user_id, expert_id)
 
 
 async def create_cloud_chat(
     caller: ChatCaller, new: NewChat, route: ChatRoute
 ) -> ChatSession:
-    """Make the chat on *route*: a plain one, or one scoped to the user's
-    expert, marked with the outside app the caller acts through, if any.
+    """Make AutoGPT's own chat on *route*, which :func:`prepare_new_chat`
+    resolved: a plain one, or one scoped to the user's expert. An outside
+    app's chat is made by :func:`start_chat` alone, which holds it to the
+    app's workspace first."""
+    if caller.client is not None:
+        raise ValueError("An outside app's chat is made with start_chat")
+    return await _make_cloud_chat(caller, new, route)
+
+
+async def _make_cloud_chat(
+    caller: ChatCaller, new: NewChat, route: ChatRoute
+) -> ChatSession:
+    """The chat on *route*, marked with the outside app the caller acts
+    through, if any.
 
     ``new.chat_id`` makes the create idempotent: a retry after a lost
     response adopts the chat the first attempt committed (409 if the id is

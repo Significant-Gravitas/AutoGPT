@@ -10,15 +10,27 @@ these tests reach the chat service.
 """
 
 import uuid
+from typing import Any
 
 import prisma.models
 import pytest
 
+from backend.copilot import model
 from backend.copilot.chat_client import ChatClient
-from backend.copilot.chats.models import ChatCaller, NewChat, OutgoingMessage
+from backend.copilot.chats.models import (
+    ChatCaller,
+    ChatRoute,
+    NewChat,
+    OutgoingMessage,
+)
 from backend.copilot.chats.refusals import ChatRefusal
-from backend.copilot.chats.start import start_chat
-from backend.copilot.model import expert_kickoff_session_id, get_chat_session
+from backend.copilot.chats.start import create_cloud_chat, start_chat
+from backend.copilot.model import (
+    create_chat_session,
+    expert_kickoff_session_id,
+    get_chat_session,
+    kickoff_id_after,
+)
 
 from .harness import World
 
@@ -173,9 +185,84 @@ async def test_autogpts_kickoff_takes_up_none_of_an_apps_chats(w: World) -> None
     assert again["body"]["id"] == made["body"]["id"]
 
 
+async def test_an_apps_chat_is_made_by_start_chat_alone(w: World) -> None:
+    """The create AutoGPT's own chat uses refuses an app's caller, so no
+    edge makes an app's chat without the checks ``start_chat`` makes first."""
+    you = await w.account("you")
+    team = await w.organization(you)
+    teams_expert = await w.expert(you, "team's expert", workspace=team)
+    chat = _named(w)
+
+    with pytest.raises(ValueError, match="start_chat"):
+        await create_cloud_chat(
+            await w.outside(you, CLAUDE),
+            NewChat(chat_id=chat, expert_id=teams_expert),
+            ChatRoute(),
+        )
+
+    assert await get_chat_session(chat, you.user_id) is None
+
+
+async def test_autogpts_kickoff_passes_over_an_id_someone_else_holds(
+    w: World,
+) -> None:
+    """Someone else's chat under the kickoff's own id: the kickoff is made
+    under the next id, as for a reset expert's thread."""
+    you = await w.account("you")
+    someone = await w.account("someone")
+    expert = await w.expert(you)
+    taken = _kickoff_id(w, you.user_id, expert, (await _home(w, you)))
+    held = await w.request(someone, "POST", "/api/chat/sessions", {"session_id": taken})
+    assert held["status"] == 200, held
+
+    made = await w.request(
+        you, "POST", "/api/chat/sessions", {"expert_id": expert, "expert_kickoff": True}
+    )
+
+    assert made["status"] == 200, made
+    w.chats.add(made["body"]["id"])
+    assert made["body"]["id"] != taken
+
+
+async def test_autogpts_kickoff_looks_at_so_many_ids_and_then_takes_a_fresh_one(
+    w: World,
+) -> None:
+    """Every id the kickoff looks at is held, by someone else's chats: it is
+    made under a fresh id, not the next one along."""
+    you = await w.account("you")
+    someone = await w.account("someone")
+    expert = await w.expert(you)
+    held = [_kickoff_id(w, you.user_id, expert, await _home(w, you))]
+    while len(held) < model._KICKOFF_IDS_LOOKED_AT:
+        held.append(kickoff_id_after(held[-1], "someone-else"))
+    for chat_id in held:
+        await create_chat_session(someone.user_id, dry_run=False, session_id=chat_id)
+
+    made = await w.request(
+        you, "POST", "/api/chat/sessions", {"expert_id": expert, "expert_kickoff": True}
+    )
+
+    assert made["status"] == 200, made
+    w.chats.add(made["body"]["id"])
+    assert made["body"]["id"] not in {*held, kickoff_id_after(held[-1], "someone-else")}
+
+
 @pytest.fixture
 def w(world: World) -> World:
     return world
+
+
+async def _home(w: World, account: Any) -> str:
+    """The organization the person's own workspace is in."""
+    return (await w.outside(account, CLAUDE)).organization_id
+
+
+def _kickoff_id(w: World, user_id: str, expert: str, organization_id: str) -> str:
+    chat_id = w.name(
+        expert_kickoff_session_id(user_id, expert, organization_id), "<kickoff id>"
+    )
+    w.chats.add(chat_id)
+    return chat_id
 
 
 def _named(w: World) -> str:

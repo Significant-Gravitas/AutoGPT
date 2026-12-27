@@ -2,6 +2,7 @@
 chat service's models no route reaches yet."""
 
 import uuid
+from collections.abc import Callable
 
 import pytest
 from pydantic import ValidationError
@@ -30,9 +31,27 @@ def test_a_caller_is_built_as_one_kind_or_the_other() -> None:
             unchosen()
 
 
-def test_a_caller_acts_for_someone() -> None:
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: ChatCaller.web("", "org-1"),
+        lambda: ChatCaller.web("user-1", ""),
+        lambda: ChatCaller.app("user-1", "", None, CLAUDE),
+    ],
+    ids=["no user", "no organization", "an app's, no organization"],
+)
+def test_a_caller_acts_for_someone_somewhere(build: Callable[[], object]) -> None:
     with pytest.raises(ValidationError):
-        ChatCaller.web("", "org-1")
+        build()
+
+
+def test_a_caller_is_built_and_copied_only_through_its_checks() -> None:
+    app = ChatCaller.app("user-1", "org-1", "team-1", CLAUDE)
+
+    with pytest.raises(TypeError, match="ChatCaller.web or ChatCaller.app"):
+        ChatCaller.model_construct(user_id="user-1", organization_id="org-1")
+    with pytest.raises(TypeError, match="model_copy"):
+        app.copy(update={"client": None})
 
 
 def test_a_caller_is_never_changed_in_place() -> None:
@@ -55,6 +74,18 @@ def test_a_copy_moves_where_its_caller_acts_and_nothing_else() -> None:
         web.model_copy(update={"client": CLAUDE})
     with pytest.raises(ValueError, match="same user"):
         app.model_copy(update={"user_id": "user-2"})
+
+
+def test_an_apps_caller_stays_in_the_workspace_its_credential_acts_in() -> None:
+    app = ChatCaller.app("user-1", "org-1", "team-1", CLAUDE)
+
+    for moved in ({"team_id": "team-2"}, {"team_id": None}, {"organization_id": "o"}):
+        with pytest.raises(ValueError, match="its own workspace"):
+            app.model_copy(update=moved)
+    # The same workspace again is the same caller, and a new one.
+    same = app.model_copy(update={"team_id": "team-1"}, deep=True)
+    assert same == app
+    assert same is not app and same.client is not app.client
 
 
 def test_an_apps_caller_is_never_an_admin_acting_as_the_user() -> None:

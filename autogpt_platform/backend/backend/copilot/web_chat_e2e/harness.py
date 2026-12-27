@@ -26,7 +26,7 @@ import prisma.models
 import pytest
 from autogpt_libs.auth import get_optional_user_id, get_user_id
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
-from prisma.enums import SubscriptionTier
+from prisma.enums import OwnerType, ResourceVisibility, SubscriptionTier
 from pydantic import BaseModel
 
 from backend.api.features.experts import experts_db
@@ -222,6 +222,31 @@ class World:
         self._experts.append(hired.expert.id)
         await self._settle()
         return self.name(hired.expert.id, f"<{label}>")
+
+    async def team_expert(
+        self,
+        workspace: Workspace,
+        label: str = "team's expert",
+        *,
+        mode: str = "ask_first",
+    ) -> str:
+        """An expert ``workspace``'s team owns, on the approval mode its
+        managers set (*mode*), made in the data layer as a team's admin makes
+        one."""
+        expert = await prisma.models.Expert.prisma().create(
+            data={
+                "name": "Ada",
+                "role": "Analyst",
+                "identity": "You are Ada.",
+                "ownerType": OwnerType.TEAM,
+                "visibility": ResourceVisibility.TEAM,
+                "organizationId": workspace.org_id,
+                "teamId": workspace.team_id,
+                "autopilotMode": mode,
+            }
+        )
+        self._experts.append(expert.id)
+        return self.name(expert.id, f"<{label}>")
 
     async def organization(
         self,

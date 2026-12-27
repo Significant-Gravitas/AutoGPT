@@ -36,7 +36,7 @@ from backend.blocks.system.library_operations import (
 )
 from backend.copilot import db as chat_db
 from backend.copilot import gate, skill_invocation, tools
-from backend.copilot.chats import start, team_expert
+from backend.copilot.chats import plan, team_expert
 from backend.copilot.chats.admission import apply_autopilot_mode
 from backend.copilot.computer import ComputerInfo
 from backend.copilot.executor import processor
@@ -733,7 +733,7 @@ async def test_nothing_of_the_persons_own_runs_it(
     asked: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(start, "enforce_codex_access_http", _allowed)
+    monkeypatch.setattr(plan, "enforce_codex_access_http", _allowed)
     refused = await _start(api, scene, scene.member, **asked)
     assert refused.status_code == 409, refused.text
     assert not await prisma.chatsession.count(where={"expertId": scene.expert_id})

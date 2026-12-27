@@ -13,8 +13,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_mock
+from fastapi import HTTPException
 
 from backend.copilot.chats import plan
+from backend.copilot.chats.refusals import ChatRefusal
 
 # Modules are named by their path in the ``backend`` package.
 _BACKEND = pathlib.Path(plan.__file__).parents[2]
@@ -123,6 +125,34 @@ def _gates_used(module: str) -> set[str]:
 
 def _parsed(module: str) -> ast.Module:
     return ast.parse((_BACKEND / module).read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    "status, code",
+    [
+        (402, "plan_required"),
+        (403, "organization_not_available"),
+        (503, "temporarily_unavailable"),
+    ],
+)
+async def test_a_plan_checks_http_refusal_keeps_a_code_for_its_status(
+    mocker: pytest_mock.MockerFixture, status: int, code: str
+):
+    """The plan check answers some refusals as HTTP errors: each keeps the
+    web's answer and gets the code its status means."""
+    refusal = HTTPException(status_code=status, detail="As the paywall says")
+    mocker.patch.object(plan, "enforce_entitlement", AsyncMock(side_effect=refusal))
+
+    with pytest.raises(ChatRefusal) as refused:
+        await plan.admit_chat_turn(
+            "user-1", "chat-org", route="platform", action="send messages"
+        )
+
+    assert (refused.value.code, refused.value.status_code, refused.value.detail) == (
+        code,
+        status,
+        "As the paywall says",
+    )
 
 
 @pytest.mark.parametrize(

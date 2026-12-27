@@ -7,6 +7,7 @@ none may fall back to a code for want of one, and the words the app is told
 for it are copy, not the web's detail.
 """
 
+import asyncio
 import re
 import uuid
 from collections.abc import Awaitable, Callable
@@ -28,6 +29,7 @@ from backend.copilot.chats.models import NewChat, OutgoingMessage
 from backend.copilot.chats.refusals import (
     OUTSIDE_MESSAGES,
     REFUSAL_CODES,
+    chat_service_degraded,
     outside_refusal,
 )
 from backend.copilot.chats.send import send_message
@@ -292,6 +294,15 @@ async def a_start_in_an_organization_whose_plan_ended(w: World) -> None:
     await start_chat(await w.outside(you, APP, team), NewChat(), PLAN)
 
 
+async def a_start_in_a_team_you_left(w: World) -> None:
+    owner = await w.account("owner")
+    you = await w.account("you")
+    team = await w.organization(owner, you)
+    app = await w.outside(you, APP, team)
+    await w.leave_team(you, team)
+    await start_chat(app, NewChat(), PLAN)
+
+
 async def a_start_in_an_organization_you_were_removed_from(w: World) -> None:
     owner = await w.account("owner")
     you = await w.account("you")
@@ -340,6 +351,7 @@ REFUSALS: tuple[tuple[Callable[[World], Awaitable[None]], str], ...] = (
     (a_start_on_a_chat_id_someone_else_took, "chat_id_in_use"),
     (a_start_in_an_organization_whose_plan_ended, "plan_required"),
     (a_start_in_an_organization_you_were_removed_from, "organization_not_available"),
+    (a_start_in_a_team_you_left, "organization_not_available"),
     (a_start_looser_than_the_platforms_mode, "mode_looser_than_default"),
 )
 
@@ -379,9 +391,9 @@ def test_every_code_has_words_an_apps_person_can_read() -> None:
 @pytest.mark.parametrize(
     "failure",
     [
-        ConnectionError("refused"),
+        ConnectionError("to 10.0.0.7:6379 dropped"),
         TimeoutError(),
-        redis.exceptions.ConnectionError("gone"),
+        redis.exceptions.ConnectionError("to 10.0.0.7:6379 dropped"),
         OrganizationBusyError(),
     ],
     ids=lambda failure: type(failure).__name__,
@@ -391,9 +403,16 @@ def test_a_failure_that_passes_is_answered_with_when_to_ask_again(
 ) -> None:
     refusal: Any = outside_refusal(failure)
 
-    assert (refusal.code, refusal.status_code) == ("temporarily_unavailable", 503)
+    degraded = chat_service_degraded()
+    assert (refusal.code, refusal.status_code, refusal.detail, refusal.headers) == (
+        degraded.code,
+        degraded.status_code,
+        degraded.detail,
+        degraded.headers,
+    )
     assert refusal.retry_after_seconds == 30
-    assert "without a code" in caplog.text
+    assert f"without a code: {type(failure).__module__}." in caplog.text
+    assert not str(failure) or str(failure) not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -410,4 +429,17 @@ def test_any_other_failure_is_answered_without_asking_again(
     assert refusal.retry_after_seconds is None
     assert str(failure) not in refusal.outside_message
     assert str(failure) not in str(refusal.detail)
-    assert "without a code" in caplog.text
+    # The failure is logged by its type alone: what it says may carry what
+    # it was handed.
+    assert f"without a code: {type(failure).__module__}." in caplog.text
+    assert str(failure) not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "stop",
+    [asyncio.CancelledError(), KeyboardInterrupt()],
+    ids=lambda stop: type(stop).__name__,
+)
+def test_a_cancel_is_raised_again_rather_than_answered(stop: BaseException) -> None:
+    with pytest.raises(type(stop)):
+        outside_refusal(stop)
