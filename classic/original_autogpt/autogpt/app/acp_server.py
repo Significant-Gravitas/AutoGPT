@@ -116,6 +116,7 @@ if the user has cloned a repository. So it must not decide what AutoGPT may do.
 """
 MAX_MESSAGE_SIZE = 50 * 1024 * 1024
 MAX_UNUSABLE_REPLIES = 3
+STOP_NOTE = "(I stopped you here. Only go on with this if I ask you to.)"
 TRANSCRIPT = "acp.jsonl"
 """Has everything that a session has shown, to show it again when it is loaded"""
 
@@ -214,6 +215,20 @@ def get_data_dir(workspace: Path) -> Path:
     workspace = workspace.resolve()
     key = hashlib.sha256(str(workspace).encode()).hexdigest()[:12]
     return DATA / f"{workspace.name}-{key}"
+
+
+def _get_denied(workspace: Path) -> list[str]:
+    """Get what the settings of `autogpt run`, which are in the folder itself, forbid.
+
+    They can't allow anything here.
+    """
+    if not (workspace / ".autogpt" / "autogpt.yaml").exists():
+        return []
+    try:
+        return WorkspaceSettings.load_or_create(workspace).permissions.deny
+    except (OSError, ValueError, yaml.YAMLError) as e:
+        logger.warning(f"Could not read the settings in {workspace}: {e}")
+        return []
 
 
 def _find_sessions(workspace: Path) -> Iterator[SessionInfo]:
@@ -317,6 +332,7 @@ class Session:
             prompt_fn=self._ask_permission,
             on_auto_approve=lambda _, __, args, ___: self._report_start(args),
             settings_dir=self._data_dir,
+            also_deny=_get_denied(self.workspace),
         )
 
         self._agent: Optional[Agent] = None
@@ -501,9 +517,8 @@ class Session:
         chosen.smart_llm = config.smart_llm
         if chosen.prompt_strategy in STRATEGIES:
             config.prompt_strategy = cast(PromptStrategyName, chosen.prompt_strategy)
-        if chosen.reasoning_effort in EFFORTS:
-            effort = chosen.reasoning_effort
-            config.reasoning_effort = None if effort == "default" else effort  # type: ignore # noqa
+        if (effort := chosen.reasoning_effort) in EFFORTS:
+            config.reasoning_effort = cast(Any, None if effort == "default" else effort)
         self._agent = self._configure(
             configure_agent_with_state(
                 state=state,
@@ -535,16 +550,24 @@ class Session:
         episode = history.current_episode
         proposal = episode.action if episode and not episode.result else None
 
-        if get_finish_reason(history) is not None:
+        if get_finish_reason(history) is not None and not history[-1].user_message:
             agent.start_next_task(message)
-        elif not history:
-            agent.state.task += f"\n\n{message}"
         elif not proposal:
-            history.append_user_message(message)
+            self._add_message(agent, message)
         elif any(tool.name in QUESTION_COMMANDS for tool in proposal.get_tools()):
             await agent.register_result(proposal, _answer_questions(proposal, message))
         else:
             await agent.do_not_execute(proposal, message)
+
+    @staticmethod
+    def _add_message(agent: Agent, message: str) -> None:
+        """Add something to the current task.
+
+        The history has it, too, because that shows when it was said.
+        """
+        agent.state.task += f"\n\n{message}"
+        if agent.event_history:
+            agent.event_history.append_user_message(message)
 
     async def _carry_out(self, agent: Agent, proposal: ActionProposal) -> Optional[str]:
         """Do what the agent proposes.
@@ -586,16 +609,19 @@ class Session:
         return finished
 
     async def _note_stop(self) -> None:
-        """Tell the agent about an action that the user has stopped."""
-        episode = self._agent and self._agent.event_history.current_episode
-        if self._agent and episode and not episode.result:
+        """Tell the agent that the user has stopped it."""
+        if not (agent := self._agent):
+            return
+        episode = agent.event_history.current_episode
+        if episode and not episode.result:
             reason = (
                 "The user stopped this. It may already have been carried out, "
                 "completely or in part."
             )
-            await self._agent.register_result(
+            await agent.register_result(
                 episode.action, ActionErrorResult(reason=reason)
             )
+        self._add_message(agent, STOP_NOTE)
 
     ##################################
     # What the client gets to see #
@@ -936,9 +962,11 @@ class ACPServer:
 
         # The agent compares this with other paths, in which links are resolved
         workspace = workspace.resolve()
+        # Nobody else on this computer needs to read the conversations
+        DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
         # It would also look for settings in the workspace
         config = ConfigBuilder.build_config_from_env(workspace=DATA.parent)
-        config.workspace, config.app_data_dir = workspace, workspace / ".autogpt"
+        config.workspace = workspace
         config.state_dir = get_data_dir(workspace) / "agents"
         config.noninteractive_mode = False  # The client can always ask the user
         if config.file_storage_backend != FileStorageBackendName.LOCAL:
@@ -972,18 +1000,9 @@ class ACPServer:
     def _get_settings(self, workspace: Path) -> WorkspaceSettings:
         """Get the settings for a folder.
 
-        All sessions there share them, so what the user allows in one goes for all. The
-        settings of `autogpt run`, which are in the folder itself, can only forbid more.
+        All sessions there share them, so what the user allows in one goes for all.
         """
         saved = WorkspaceSettings.load_or_create(get_data_dir(workspace))
-        if (workspace / ".autogpt" / "autogpt.yaml").exists():
-            try:
-                denied = WorkspaceSettings.load_or_create(workspace).permissions.deny
-            except (OSError, ValueError, yaml.YAMLError) as e:
-                logger.warning(f"Could not read the settings in {workspace}: {e}")
-            else:
-                own = saved.permissions.deny
-                saved.permissions.deny = list(dict.fromkeys([*own, *denied]))
         settings = self._settings.setdefault(workspace, saved)
         settings.permissions = saved.permissions
         return settings

@@ -45,7 +45,6 @@ class AppConfig(BaseConfig):
     # Application Settings #
     ########################
     workspace: Path = Path.cwd()
-    app_data_dir: Path = workspace / ".autogpt"
     state_dir: Optional[Path] = None
     """Has a folder for each agent with its state, if that is not in the workspace"""
     skip_news: bool = False
@@ -139,7 +138,6 @@ class ConfigBuilder(Configurable[AppConfig]):
 
         config = cls.build_agent_configuration()
         config.workspace = workspace
-        config.app_data_dir = workspace / ".autogpt"
 
         # Make relative paths absolute
         for k in {

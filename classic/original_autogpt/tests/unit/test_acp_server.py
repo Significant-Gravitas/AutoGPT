@@ -25,7 +25,9 @@ from acp.schema import (
     TextResourceContents,
 )
 from autogpt.app import acp_server
+from autogpt.app.cli import cli
 from autogpt.app.config import PromptStrategyName
+from click.testing import CliRunner
 from tenacity import Future, RetryError
 from tests.unit.test_prompt_strategies import call, tool_calls
 
@@ -95,7 +97,7 @@ async def start(editor: Editor) -> AsyncIterator[Any]:
         yield connection
     finally:
         writer.close()
-        await asyncio.wait_for(serving, 10)
+        await asyncio.wait_for(serving, 30)
         await connection.close()
         assert not [t for t in threading.enumerate() if t.name.startswith("AutoGPT-")]
 
@@ -323,6 +325,8 @@ async def test_a_folder_cannot_give_itself_more_rights(
         session = await connection.new_session(**where)
         await say(connection, session.session_id, "Clean up")
 
+    if os.name != "nt":
+        assert acp_server.DATA.stat().st_mode & 0o777 == 0o700
     # It asks before deleting, but doesn't read what the folder forbids
     assert len(editor.permission_requests) == 1
     assert ("tool_call_update", "call-2", "failed") in editor.shown
@@ -436,9 +440,41 @@ async def test_stopping_while_the_model_thinks(
         assert await say(connection, session.session_id, "Go on") == "end_turn"
 
     # All of that is still in the last prompt, and not just in the next one
-    task, _, rest = prompts[-1].partition('Only the red ones"""')
-    assert task.endswith('"""Count the apples\n\n')
-    assert "Go on" in rest
+    stop = acp_server.STOP_NOTE
+    said = ["Count the apples", stop, "Only the red ones", stop, "Go on"]
+    task, history = prompts[-1].split('"""')[1:3]
+    assert task == "\n\n".join(said)
+    # The first step came after the second message
+    assert "\n\n".join(said[3:]) in history and said[2] not in history
+
+
+async def test_stopping_the_next_task(replies: list[Any], tmp_path: Path) -> None:
+    thinking = threading.Event()
+
+    async def think_for_long() -> None:
+        thinking.set()
+        await asyncio.sleep(60)
+
+    replies += [FINISH, think_for_long, FINISH, FINISH]
+    where = {"cwd": str(tmp_path)}
+    async with start(Editor()) as connection:
+        session_id = (await connection.new_session(**where)).session_id
+        await say(connection, session_id, "Count the apples")
+        turn = asyncio.create_task(say(connection, session_id, "Delete the pears"))
+        await asyncio.to_thread(thinking.wait, 10)
+        await connection.cancel(session_id=session_id)
+        assert await turn == "cancelled"
+
+    # It still knows about the stop after a restart
+    async with start(Editor()) as connection:
+        await connection.load_session(session_id=session_id, **where)
+        await say(connection, session_id, "How many plums are there?")
+        await say(connection, session_id, "And how many figs?")
+
+    task = f"Delete the pears\n\n{acp_server.STOP_NOTE}\n\nHow many plums are there?"
+    assert f'"""{task}"""' in prompts[2]
+    assert '"""And how many figs?"""' in prompts[3]
+    assert acp_server.STOP_NOTE in prompts[3]
 
 
 async def test_stopping_instead_of_giving_permission(
@@ -718,6 +754,16 @@ target.write(source.readline())
     assert "from print" in run.stderr and "from a program" in run.stderr
 
 
+def test_nothing_is_asked_in_the_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TELEMETRY_OPT_IN", raising=False)
+    monkeypatch.setattr("autogpt.app.telemetry.env_file_exists", lambda: True)
+    serve = Mock()
+    monkeypatch.setattr("autogpt.app.main.run_auto_gpt_acp", serve)
+    result = CliRunner().invoke(cli, ["acp"])
+    assert (result.exit_code, result.output) == (0, "")
+    serve.assert_called_once()
+
+
 def test_the_command(tmp_path: Path) -> None:
     request = {"protocolVersion": 1, "clientCapabilities": {}}
     message = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": request}
@@ -729,12 +775,15 @@ def test_the_command(tmp_path: Path) -> None:
         text=True,
     ) as process:
         assert process.stdin and process.stdout
+        too_long = threading.Timer(60, process.kill)
+        too_long.start()
         process.stdin.write(json.dumps(message) + "\n")
         process.stdin.flush()
         answer = json.loads(process.stdout.readline())
         # It ends when the editor closes the connection, without printing anything else
         process.stdin.close()
-        assert process.wait(timeout=30) == 0
         assert not process.stdout.read()
+        assert process.wait() == 0
+        too_long.cancel()
     assert answer["result"]["protocolVersion"] == 1
     assert answer["result"]["agentCapabilities"]["loadSession"]

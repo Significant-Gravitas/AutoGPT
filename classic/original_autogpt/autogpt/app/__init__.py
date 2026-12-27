@@ -21,6 +21,8 @@ def _load_env_from_locations() -> None:
         Path(__file__).parent.parent.parent / ".env",  # noqa: F821
     ]
 
+    # This is before the command line is parsed. A subcommand always comes first there,
+    # because `autogpt` has no options of its own.
     if sys.argv[1:2] != ["acp"]:  # noqa: F821
         env_locations.insert(0, Path.cwd() / ".env")  # noqa: F821
 

@@ -14,7 +14,8 @@ from .telemetry import setup_telemetry
 @click.group(invoke_without_command=True)
 @click.pass_context
 def cli(ctx: click.Context):
-    setup_telemetry()
+    # `acp` talks to another program over stdin and stdout, so it can't ask there
+    setup_telemetry(may_ask=ctx.invoked_subcommand != "acp")
 
     # Invoke `run` by default
     if ctx.invoked_subcommand is None:
