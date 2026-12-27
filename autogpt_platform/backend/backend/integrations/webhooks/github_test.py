@@ -57,11 +57,17 @@ def patch_requests(response: MagicMock):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [204, 404])
-async def test_deregister_webhook_accepts_deleted_or_missing_hook(status: int) -> None:
+async def test_deregister_webhook_accepts_deleted_or_missing_hook(
+    status: int, caplog: pytest.LogCaptureFixture
+) -> None:
     with patch_requests(make_response(status)) as requests_cls:
         await GithubWebhooksManager()._deregister_webhook(
             make_webhook(), github_credentials()
         )
+
+    # A 404 may only mean the credentials lost access, so the hook may still
+    # be on GitHub: that must be visible rather than reported as clean.
+    assert ("may still exist" in caplog.text) == (status == 404)
 
     # The status must reach this code: a client that raises on 4xx turns a
     # 404 into an exception, and the caller then keeps the stale record.

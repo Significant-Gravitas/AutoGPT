@@ -184,9 +184,14 @@ class GithubWebhooksManager(BaseWebhooksManager):
             # longer see the repo, which GitHub also answers with 404. Either
             # way these credentials can't remove anything, so let the caller
             # drop the record instead of reusing it for a hook that won't fire.
-            logger.info(
-                f"GitHub hook for webhook #{mask_credential(webhook.id)} on "
-                f"'{webhook.resource}' was not found; treating it as removed"
+            # Warn, since in the second case the hook may still exist on
+            # GitHub; its deliveries are refused once the record is gone.
+            logger.warning(
+                f"GitHub hook {webhook.provider_webhook_id} for webhook "
+                f"#{mask_credential(webhook.id)} on '{webhook.resource}' was not "
+                "found with the given credentials (404); dropping the record. "
+                "If the credentials lost access to the repo, the hook may still "
+                "exist there and need removing in the repo's webhook settings"
             )
             return
 
