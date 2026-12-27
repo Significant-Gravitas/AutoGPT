@@ -18,12 +18,16 @@ from backend.data.org_plan_admin import lock_org_plan
 from .customer_setup_destination import Destination, owned_team_orgs, place_of
 
 
-async def fill_new_org(tx: Prisma, org_id: str, user_id: str) -> bool:
+async def fill_new_org(
+    tx: Prisma, org_id: str, user_id: str, *, keeps_its_text: bool = False
+) -> bool:
     """Put the setup waiting for *user_id* on the team organization *tx* just
     made for them, when that is where it goes. It is decided as if *org_id*
     weren't there yet: False when none waits, when it goes on another, or when
     an admin has to say where. A personal organization can't be given a plan,
-    but one that has one all the same is left as it is."""
+    but one that has one all the same is left as it is. With *keeps_its_text*,
+    its creator was asked what the company does and that stands, also when they
+    left it empty."""
     setup = await lock_setup(tx, user_id)
     if setup is None or is_held_back(setup):
         return False
@@ -39,7 +43,9 @@ async def fill_new_org(tx: Prisma, org_id: str, user_id: str) -> bool:
     elif place.kind != "on_the_one_they_create":
         return False
     await claim_setup(tx, setup, user_id)
-    await apply_setup(tx, setup, org_id, user_id, created=True)
+    await apply_setup(
+        tx, setup, org_id, user_id, created=True, with_about=not keeps_its_text
+    )
     return True
 
 
