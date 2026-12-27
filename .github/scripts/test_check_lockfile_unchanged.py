@@ -587,10 +587,11 @@ class CheckLockfileUnchangedTests(unittest.TestCase):
         self.assertIn("changed before the snapshots section", stderr.getvalue())
 
     def test_rejects_concrete_bare_variant_in_direct_cycle_fallback(self) -> None:
-        # A concrete peerless x@1.0.0 snapshot must stop the direct cycle
-        # fallback from matching x@1.0.0 against x@1.0.0(y@1.0.0) via a third
-        # variant x@1.0.0(w@1.0.0)(y@1.0.0), in either expansion direction.
-        def lock(w_ref: str, cycle_w_ref: str) -> str:
+        # Switching root's dependency between two existing concrete w snapshots
+        # (with different leaf versions) must be rejected in either direction,
+        # both with and without a peerless x@1.0.0 snapshot.
+        def lock(w_ref: str, cycle_w_ref: str, *, include_bare_x: bool = True) -> str:
+            bare_x = "  x@1.0.0: {}\n" if include_bare_x else ""
             return (
                 "lockfileVersion: '9.0'\n"
                 "\n"
@@ -608,7 +609,7 @@ class CheckLockfileUnchangedTests(unittest.TestCase):
                 "    dependencies:\n"
                 "      leaf: 2.0.0\n"
                 "\n"
-                "  x@1.0.0: {}\n"
+                f"{bare_x}"
                 "  x@1.0.0(y@1.0.0): {}\n"
                 "  x@1.0.0(w@1.0.0)(y@1.0.0):\n"
                 "    dependencies:\n"
@@ -619,18 +620,36 @@ class CheckLockfileUnchangedTests(unittest.TestCase):
                 "  leaf@2.0.0: {}\n"
             )
 
-        self.assertIsNotNone(
-            compare_lockfiles(
-                lock("1.0.0(x@1.0.0)", "1.0.0(x@1.0.0)"),
-                lock("1.0.0(x@1.0.0(y@1.0.0))", "1.0.0(x@1.0.0)"),
-            )
-        )
-        self.assertIsNotNone(
-            compare_lockfiles(
-                lock("1.0.0(x@1.0.0(y@1.0.0))", "1.0.0(x@1.0.0(y@1.0.0))"),
-                lock("1.0.0(x@1.0.0)", "1.0.0(x@1.0.0(y@1.0.0))"),
-            )
-        )
+        for include_bare_x in (True, False):
+            with self.subTest(include_bare_x=include_bare_x):
+                self.assertIsNotNone(
+                    compare_lockfiles(
+                        lock(
+                            "1.0.0(x@1.0.0)",
+                            "1.0.0(x@1.0.0)",
+                            include_bare_x=include_bare_x,
+                        ),
+                        lock(
+                            "1.0.0(x@1.0.0(y@1.0.0))",
+                            "1.0.0(x@1.0.0)",
+                            include_bare_x=include_bare_x,
+                        ),
+                    )
+                )
+                self.assertIsNotNone(
+                    compare_lockfiles(
+                        lock(
+                            "1.0.0(x@1.0.0(y@1.0.0))",
+                            "1.0.0(x@1.0.0(y@1.0.0))",
+                            include_bare_x=include_bare_x,
+                        ),
+                        lock(
+                            "1.0.0(x@1.0.0)",
+                            "1.0.0(x@1.0.0(y@1.0.0))",
+                            include_bare_x=include_bare_x,
+                        ),
+                    )
+                )
 
     def test_rejects_duplicate_transitive_peer_dependencies_section(self) -> None:
         single = (

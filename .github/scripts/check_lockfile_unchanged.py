@@ -473,6 +473,51 @@ def _entries_equivalent(
     )
 
 
+def _validate_dependency_bijection(
+    paired_entries: list[tuple[SnapshotEntry, SnapshotEntry]],
+) -> str | None:
+    """Verify every changed dependency edge respects the 1-to-1 snapshot map.
+
+    A legitimate cyclic peer-suffix rewrite renames a snapshot key 1-to-1 and
+    updates references to point at its paired snapshot. Switching a dependency
+    edge from one concrete snapshot to a different snapshot violates this map
+    even when peer suffixes are cyclic-equivalent.
+    """
+    snapshot_map: dict[str, str] = {}
+    reverse_map: dict[str, str] = {}
+    for b_entry, a_entry in paired_entries:
+        b_key = _canonical_variant_key(b_entry.node)
+        a_key = _canonical_variant_key(a_entry.node)
+        if b_key in snapshot_map:
+            return f"duplicate canonical snapshot key in before lockfile: {b_key!r}"
+        if a_key in reverse_map:
+            return f"duplicate canonical snapshot key in after lockfile: {a_key!r}"
+        snapshot_map[b_key] = a_key
+        reverse_map[a_key] = b_key
+
+    for b_entry, a_entry in paired_entries:
+        for section, before_map in b_entry.deps.items():
+            after_map = a_entry.deps[section]
+            for alias, before_val in before_map.items():
+                after_val = after_map[alias]
+                if before_val == after_val:
+                    continue
+                node_a = parse_dep_ref(alias, before_val)
+                node_b = parse_dep_ref(alias, after_val)
+                k_a = _canonical_variant_key(node_a)
+                k_b = _canonical_variant_key(node_b)
+                if k_a == k_b:
+                    continue
+                if (k_a in snapshot_map or k_b in reverse_map) and (
+                    snapshot_map.get(k_a) != k_b
+                ):
+                    return (
+                        f"dependency {alias!r} in snapshot {b_entry.raw_key!r} "
+                        f"switched from {k_a!r} to {k_b!r}"
+                    )
+    return None
+
+
 def compare_lockfiles(before_text: str, after_text: str) -> str | None:
     """Return None if two pnpm-lock.yaml contents differ only by cyclic peer
     suffix spelling, or a human-readable reason string if anything else changed.
@@ -502,6 +547,7 @@ def compare_lockfiles(before_text: str, after_text: str) -> str | None:
     after_by_raw = {entry.raw_key: entry for entry in after_entries}
     pending_before: list[SnapshotEntry] = []
     matched_after_keys: set[str] = set()
+    paired_entries: list[tuple[SnapshotEntry, SnapshotEntry]] = []
     verified_rewrites: dict[tuple[str, str], bool] = {}
 
     for b_entry in before_entries:
@@ -509,6 +555,7 @@ def compare_lockfiles(before_text: str, after_text: str) -> str | None:
         if a_entry is not None:
             if b_entry == a_entry:
                 matched_after_keys.add(a_entry.raw_key)
+                paired_entries.append((b_entry, a_entry))
             else:
                 pending_before.append(b_entry)
         else:
@@ -539,6 +586,7 @@ def compare_lockfiles(before_text: str, after_text: str) -> str | None:
                 b_entry, a_entry, snapshot_variants, graph, verified_rewrites
             ):
                 matched_after_keys.add(a_entry.raw_key)
+                paired_entries.append((b_entry, a_entry))
                 progressed = True
             else:
                 next_same.append(b_entry)
@@ -560,6 +608,7 @@ def compare_lockfiles(before_text: str, after_text: str) -> str | None:
             if match_index is not None:
                 a_entry = candidates.pop(match_index)
                 matched_after_keys.add(a_entry.raw_key)
+                paired_entries.append((b_entry, a_entry))
                 before_key = _canonical_variant_key(b_entry.node)
                 after_key = _canonical_variant_key(a_entry.node)
                 if before_key != after_key:
@@ -579,7 +628,7 @@ def compare_lockfiles(before_text: str, after_text: str) -> str | None:
     if len(matched_after_keys) != len(after_entries):
         return "snapshot keys could not be paired 1-to-1"
 
-    return None
+    return _validate_dependency_bijection(paired_entries)
 
 
 def _run_git(*args: str) -> subprocess.CompletedProcess[str]:
