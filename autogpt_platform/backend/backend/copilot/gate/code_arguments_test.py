@@ -231,6 +231,15 @@ async def test_where_that_is_code_the_card_says_that_it_has_no_summary(
     assert (card["plain_words_missing"], chat.shown) == ("withheld", [])
 
 
+async def test_what_stands_in_the_place_of_such_code_does_not_count_as_it():
+    chat = ExplainedChat()
+    inputs = {"step_code": "list(old)", "auth_code": "rm(old)"}
+
+    card = await _block_card(chat, ExecuteCodeStepBlock(), inputs)
+
+    assert (card["plain_words_missing"], chat.shown) == ("withheld", [])
+
+
 @pytest.mark.parametrize(
     "inputs",
     [
