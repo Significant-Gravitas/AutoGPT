@@ -202,6 +202,11 @@ def test_what_is_shown_without_its_values(path, is_one):
         (".streamlit/secrets.toml", True),
         ("prod.credentials.json", True),
         ("db-secret.conf", True),
+        # Whatever else a folder that a dot hides has in it.
+        (".streamlit/client_secret_1.json", True),
+        (".config/gcp-service-account.json", True),
+        ("credentials-prod.ini", True),
+        ("auth.toml", True),
         # Code, whatever else it is called, and what a tool runs by itself.
         ("secrets_helper.py", False),
         ("credentials.ts", False),

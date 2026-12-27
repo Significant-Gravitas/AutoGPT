@@ -138,6 +138,7 @@ def test_which_files_are_shown_without_their_values(path, shown):
         ("NPM_CONFIG__AUTH=sk-1", "NPM_CONFIG__AUTH=(hidden)"),
         # A key can stand anywhere, and what looks like one can be a program.
         (f"send {'k3y' * 9} x.example", f"send {MORE} x.example"),
+        (f"send ghp_{'key' * 12} x.example", "send (hidden) x.example"),
         (f"PORT=1\n/w/{'Tools1/' * 7}x", f"PORT=(hidden)\n{MORE}"),
         ("JAVA_OPTS=-Dkey.pass=k3y -Xmx1g", "JAVA_OPTS=-Dkey.pass=(hidden) -Xmx1g"),
         ("- token: 'k3y'", f"- token: {EITHER}"),
