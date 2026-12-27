@@ -2063,6 +2063,20 @@ class PingCap(unittest.TestCase):
         self.assertEqual(self.runner.run(**PING), 0)
         self.assertFalse(pinged(self.world))
 
+    def test_a_mark_never_hides_a_ping_id_written_before_it(self):
+        message = "923456789012345671"
+        for history, expected in (
+            ((f"v1 pinged {message}", "v1 cleared"), ("pinged", message)),  # the remove read it just before the id
+            (("v1 cleared", f"v1 pinged {message}"), ("pinged", message)),
+            (("v1 cleared", "v1 unpinged"), ("unpinged", None)),
+            (("v1 unpinged", "v1 cleared"), ("cleared", None)),
+        ):
+            world = FakeWorld()
+            ping_record(world, NOW - datetime.timedelta(days=1), *history)
+            github = rdp.GitHub("ghs_test", world.transport, lambda _: None)
+            [record] = rdp.recent_pings(github, PRODUCTION_RECORDS, NOW, rdp.PING_GAP)
+            self.assertEqual((record.state, record.message_id), expected, history)
+
     def test_without_an_offer_webhook_a_capped_post_makes_no_offer(self):
         ping_record(self.world, NOW - datetime.timedelta(days=2), "v1 pinged 923456789012345671")
         self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
@@ -2152,6 +2166,14 @@ class PingCap(unittest.TestCase):
         self.assertTrue(pinged(self.world))
         first, second = ping_records(self.world)
         self.assertTrue(self.world.newest_state(second["id"]).startswith("v1 pinged "))
+
+    def test_a_refused_post_withdraws_its_ping_even_when_the_posts_status_cant_be_written(self):
+        self.world.create_mode = "refuse"
+        self.world.status_write_failure_re = re.compile(r"v1 unposted")
+        self.world.status_write_failures = rdp.GITHUB_TRIES
+        self.assertEqual(self.runner.run(**PING), 1)
+        [record] = ping_records(self.world)
+        self.assertEqual(self.world.newest_state(record["id"]), "v1 unpinged")
 
     def test_an_unclear_post_leaves_the_ping_record_counting(self):
         self.world.create_mode = "timeout"
@@ -2520,6 +2542,15 @@ class Anyway(unittest.TestCase):
         self.assertEqual(self.go([BELL, BELL]), 0)
         self.assertEqual(self.ping_messages(), {})
         self.assertEqual(self.lines(), [f"**AutoGPT Platform v0.12.1 wasn't pinged.** Alert was pinged <t:{int(own.timestamp())}:R>."])
+
+    def test_a_ledger_too_long_to_read_stops_it_and_says_so(self):
+        for _ in range(rdp.LEDGER_PAGES * 100):
+            ping_record(self.world, NOW - datetime.timedelta(days=30), "v1 pinged 923456789012345671")
+        self.assertEqual(self.go([BELL, BELL]), 0)
+        self.assertEqual(self.ping_messages(), {})
+        self.assertEqual(self.lines(), ["**AutoGPT Platform v0.12.1 wasn't pinged.** The ping records couldn't all be "
+                                        "read, so a recent ping can't be ruled out."])
+        self.assertIn("Not pinged: the ping records couldn't all be read.", self.runner.out.getvalue())
 
     # Test 59: the floor, read again just before the ping.
 

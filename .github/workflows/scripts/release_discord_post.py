@@ -1066,7 +1066,8 @@ def _created_at(deployment: dict) -> datetime.datetime | None:
 
 def _ping_record(github: GitHub, deployment: dict) -> PingRecord | None:
     """A ping record the workflow wrote, with its newest status in a known
-    form, read over bounded pages; or None for anything else."""
+    form (a person's mark never hides an older message id), read over bounded
+    pages; or None for anything else."""
     tag, created = deployment.get("ref"), _created_at(deployment)
     if (
         (deployment.get("creator") or {}).get("login") != BOT_LOGIN
@@ -1085,15 +1086,21 @@ def _ping_record(github: GitHub, deployment: dict) -> PingRecord | None:
             if (status.get("creator") or {}).get("login") != BOT_LOGIN:
                 continue
             match = PING_STATUS_RE.fullmatch(str(status.get("description") or ""))
-            if match:
-                if match.group(1):
-                    record.state, record.message_id = "pinged", match.group(2)
-                else:
-                    record.state = "unpinged" if match.group(3) else "cleared"
+            if not match:
+                continue
+            if match.group(1):
+                record.state, record.message_id = "pinged", match.group(2)
+                return record
+            if match.group(4):
+                # A person's mark never hides a message id written before it, by a run that was still
+                # sending when the remove read the record: look on for one.
+                record.state = "cleared"
+            elif record.state != "cleared":
+                record.state = "unpinged"
                 return record
         if len(statuses) < 100:
             break
-    return record  # no status in a known form: it counts
+    return record  # cleared, or no status in a known form: it counts
 
 
 def recent_pings(github: GitHub, environment: str, now: datetime.datetime,
@@ -1300,12 +1307,9 @@ def post(ctx: Context, release: dict, rendered: Rendered, record: Record | None)
     try:
         message = ctx.discord.create(payload_for_create(rendered, ping))
     except DiscordRefused:
-        ctx.github.add_status(deployment_id, "failure", "v1 unposted", None, ctx.log_url)
         if ping_id is not None:
-            try:
-                write_ping_status(ctx, ping_id, "v1 unpinged")
-            except AnnounceError:
-                pass  # the record has no status, so it counts: no automatic ping for PING_GAP
+            _withdraw_ping_record(ctx, ping_id)  # no ping went out, whatever happens to the post's status
+        ctx.github.add_status(deployment_id, "failure", "v1 unposted", None, ctx.log_url)
         raise
     except DiscordUnclear:
         raise AnnounceError(UNKNOWN_STATE) from None
@@ -1851,9 +1855,10 @@ def make_offer(ctx: Context, env: Mapping[str, str], transport: Transport, sleep
 
 
 def _ping_line(record: PingRecord | None) -> str:
-    """What the team is told about the ping that stopped this one: only what the record says."""
+    """What the team is told about the ping that stopped this one: only what the record says. With no
+    record, the ping records couldn't all be read."""
     if record is None:
-        return "Alert was pinged recently."
+        return "The ping records couldn't all be read, so a recent ping can't be ruled out."
     when = f"<t:{int(record.created_at.timestamp())}:R>"
     return f"Alert was pinged {when}." if record.state == "pinged" else f"A ping may have gone out {when}."
 
@@ -1956,7 +1961,9 @@ def ping_anyway(ctx: Context, notifier: NoticeWebhook, offer_id: str, post_id: s
     last = newest_counting(recent) if recent is not None else None
     if own or not complete or recent is None or last is not None:
         newest = last or (max(own, key=lambda ping: ping.created_at) if own else None)
-        return stop("another ping is too recent, or this release was already pinged.", _ping_line(newest))
+        why = ("another ping is too recent, or this release was already pinged." if newest
+               else "the ping records couldn't all be read.")
+        return stop(why, _ping_line(newest))
     # The team can take the offer back during the checks above: read it once
     # more, just before the ping is reserved and sent.
     try:
