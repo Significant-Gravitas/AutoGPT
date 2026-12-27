@@ -4,7 +4,13 @@ import time
 
 import pytest
 
-from backend.copilot.gate.passwords import EITHER, HIDDEN, has_a_key, without_secrets
+from backend.copilot.gate.passwords import (
+    EITHER,
+    HIDDEN,
+    has_a_key,
+    repeats_a_key,
+    without_secrets,
+)
 
 
 @pytest.mark.parametrize(
