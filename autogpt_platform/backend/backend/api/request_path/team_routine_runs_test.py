@@ -421,6 +421,7 @@ async def test_the_next_run_is_handed_what_the_last_one_that_worked_wrote(
             status=status,
             reason=None,
             result_message_id=result,
+            team_expert_id=routine.expertId,
         )
         await create_activity_event(scene.lead.user_id, event)
 
@@ -454,6 +455,7 @@ async def test_a_result_is_read_only_from_the_routines_own_runs(
         status="succeeded",
         reason=None,
         result_message_id=await team_routine_result(private.session_id),
+        team_expert_id=routine.expertId,
     )
     await create_activity_event(scene.lead.user_id, event)
     run = (await team_routine_to_run(routine.id)).run

@@ -48,8 +48,6 @@ TRY_AGAIN = timedelta(hours=1)
 WAIT_FOR_A_CHAT = timedelta(minutes=5)
 # Enough of the last result to compare with. The whole text is in its chat.
 MAX_LAST_RESULT = 8_000
-# The last run that worked is looked for among this many.
-_RUNS_LOOKED_AT = 20
 # A run's result among its chat's last messages, which end in calls of tools and notes.
 _MESSAGES_LOOKED_AT = 20
 
@@ -212,18 +210,10 @@ _NOT_ITS_WORDS = (
 async def _last_result(row: prisma.models.ExpertRoutine) -> str | None:
     """What its last run that worked wrote. None once the account it ran for is
     erased, which takes the run's chat and log along."""
-    chats = await prisma.models.ChatSession.prisma().find_many(
-        where={
-            "expertId": row.expertId,
-            "metadata": {"path": ["team_routine_id"], "equals": Json(row.id)},
-        },
-        order={"createdAt": "desc"},
-        take=_RUNS_LOOKED_AT,
-    )
     run = await prisma.models.ActivityEvent.prisma().find_first(
         where={
-            # By chat, which the log is indexed by, and by its routine it isn't.
-            "sessionId": {"in": [chat.id for chat in chats]},
+            # The log is indexed by the expert and the time.
+            "expertId": row.expertId,
             "objectId": row.id,
             "eventType": RUN_FINISHED,
             "data": {"path": ["status"], "equals": Json("succeeded")},
@@ -234,7 +224,16 @@ async def _last_result(row: prisma.models.ExpertRoutine) -> str | None:
     if run is None or not isinstance(message_id, str):
         return None
     message = await prisma.models.ChatMessage.prisma().find_first(
-        where={"id": message_id, "sessionId": run.sessionId}
+        where={
+            "id": message_id,
+            "sessionId": run.sessionId,
+            "Session": {
+                "is": {
+                    "expertId": row.expertId,
+                    "metadata": {"path": ["team_routine_id"], "equals": Json(row.id)},
+                }
+            },
+        }
     )
     if message is None or not message.content:
         return None

@@ -212,8 +212,9 @@ class ScheduledTurnOrigin(BaseModel):
 
     schedule_id: str | None = None
     routine_id: str | None = None
-    # Whether the routine is one of a team's expert, whose runs have a chat each.
-    team_routine: bool = False
+    # The team's expert whose routine it is; its runs have a chat each. None for a
+    # person's own.
+    team_expert_id: str | None = None
     # What such a routine's last run found, which this one is handed.
     last_result: str | None = None
     cron: str | None = None

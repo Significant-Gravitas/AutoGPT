@@ -49,9 +49,16 @@ class RoutineRun(BaseModel):
 
 
 def started_event(
-    *, routine_id: str, turn_id: str, session_id: str, title: str
+    *,
+    routine_id: str,
+    turn_id: str,
+    session_id: str,
+    title: str,
+    # Given for a team expert's routine, whose team finds its runs by it.
+    team_expert_id: str | None = None,
 ) -> ActivityEventDraft:
     return ActivityEventDraft(
+        expert_id=team_expert_id,
         category="RUN",
         event_type=RUN_STARTED,
         title=title,
@@ -71,11 +78,13 @@ def finished_event(
     status: RoutineRunStatus,
     reason: str | None,
     result_message_id: str | None = None,
+    team_expert_id: str | None = None,
 ) -> ActivityEventDraft:
     data = {"turn_id": turn_id, "status": status, "reason": reason}
     if result_message_id is not None:
         data[RESULT] = result_message_id
     return ActivityEventDraft(
+        expert_id=team_expert_id,
         category="RUN",
         event_type=RUN_FINISHED,
         title=title,
@@ -86,14 +95,16 @@ def finished_event(
 
 
 def run_result(
-    outcome: RunOutcome, *, cancelled: bool, usage_limit: bool
+    outcome: RunOutcome, *, cancelled: bool, usage_limit: bool, team: bool = False
 ) -> tuple[RoutineRunStatus, str | None]:
     """How a finished run reads. *usage_limit* is a run the account's own
-    allowance stopped or never let start."""
+    allowance stopped or never let start. *team* is one a whole team reads, where
+    the account is another person's."""
     if cancelled:
         return "failed", "It was stopped before it finished."
     if usage_limit:
-        return "failed", "Your usage limit was reached."
+        whose = "The usage it runs on was used up." if team else None
+        return "failed", whose or "Your usage limit was reached."
     if outcome.neutral:
         return "failed", "Something went wrong on our side."
     failure = outcome.failure

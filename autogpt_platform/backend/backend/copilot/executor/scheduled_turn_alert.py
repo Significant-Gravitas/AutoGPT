@@ -159,6 +159,7 @@ class ScheduledTurnWatch:
             turn_id=self._entry.turn_id,
             session_id=self._entry.session_id,
             title=self._title(),
+            team_expert_id=self._origin.team_expert_id,
         )
         await self._log(draft, _LOG_START_TIMEOUT_SECONDS)
 
@@ -209,6 +210,7 @@ class ScheduledTurnWatch:
             cancelled=turn_error == stream_registry.CANCELLED_MESSAGE,
             # A pause at the account's own allowance, not the run's limits.
             usage_limit=self._pause is not None and self._landed_error_code() is None,
+            team=self._origin.team_expert_id is not None,
         )
         draft = finished_event(
             routine_id=routine_id,
@@ -218,13 +220,14 @@ class ScheduledTurnWatch:
             status=status,
             reason=reason,
             result_message_id=await self._result(),
+            team_expert_id=self._origin.team_expert_id,
         )
         await self._log(draft, _RECORD_TIMEOUT_SECONDS)
 
     async def _result(self) -> str | None:
         """Which message a team expert's routine wrote as its result, which the next
         run is handed. Best effort: without it the log still says how it ended."""
-        if not self._origin.team_routine:
+        if self._origin.team_expert_id is None:
             return None
         try:
             return await asyncio.wait_for(

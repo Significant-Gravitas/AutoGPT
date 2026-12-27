@@ -72,7 +72,9 @@ async def _start(routine_id: str) -> None:
         llm_auth_provider="platform",
         llm_credential_id=None,
         scheduled=ScheduledTurnOrigin(
-            routine_id=run.routine_id, team_routine=True, last_result=run.last_result
+            routine_id=run.routine_id,
+            team_expert_id=run.expert_id,
+            last_result=run.last_result,
         ),
     )
     if not started:
@@ -91,6 +93,7 @@ async def _skipped(run: TeamRoutineRun, refusal: TurnRefusal) -> None:
         run.user_id,
         finished_event(
             routine_id=run.routine_id,
+            team_expert_id=run.expert_id,
             turn_id=str(uuid.uuid4()),
             session_id=None,
             title=run.title,
