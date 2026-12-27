@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from enum import Enum
 from logging import Logger
 from typing import Optional, Union
@@ -35,16 +36,16 @@ from forge.llm.providers.schema import (
     ChatMessage,
     CompletionModelFunction,
 )
-from forge.models.action import ActionProposal
+from forge.models.action import ActionProposal, ActionResult
 from forge.models.config import UserConfigurable
 from forge.models.json_schema import JSONSchema
 from forge.models.utils import ModelWithSummary
-from forge.utils.exceptions import InvalidAgentResponseError
 
 from .base import (
     BaseMultiStepPromptStrategy,
     BasePromptStrategyConfiguration,
     PlannedStep,
+    get_called_tools,
 )
 
 
@@ -204,6 +205,10 @@ class ExecutionPlan(ModelWithSummary):
         if self.current_step_index >= len(self.steps):
             return None
         return self.steps[self.current_step_index]
+
+    def get_remaining_steps(self) -> list[PlannedStep]:
+        """Get the current step and the ones after it."""
+        return self.steps[self.current_step_index :]
 
     def advance_step(self, result_summary: str) -> None:
         """Mark current step complete and advance to next."""
@@ -374,7 +379,6 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
 
         self.replan_count: int = 0
         self._commands: set[str] = set()
-        self._proposed_command: str = ""
         self._response_schema = JSONSchema.from_dict(
             PlanExecuteActionProposal.model_json_schema()
         )
@@ -687,11 +691,7 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
             f"{json.dumps(assistant_reply_dict, indent=4)}"
         )
 
-        if not response.tool_calls:
-            raise InvalidAgentResponseError("Assistant did not use a tool")
-
-        assistant_reply_dict["use_tool"] = response.tool_calls[0].function
-        self._proposed_command = response.tool_calls[0].function.name
+        assistant_reply_dict.update(get_called_tools(response))
 
         # Handle variable extraction phase (PS+)
         if self.current_phase == PlanExecutePhase.VARIABLE_EXTRACTION:
@@ -769,31 +769,55 @@ class PlanExecutePromptStrategy(BaseMultiStepPromptStrategy):
 
         return plan if plan.steps else None
 
-    def record_execution_result(
-        self, variable_name: str, result: str, error: Optional[str] = None
-    ) -> None:
-        """Go on to the next step if the action has completed the current one."""
-        if error:
-            self.record_step_failure(error)
-        elif self._completes_current_step():
-            self.record_step_success("Executed")
-
-    def _completes_current_step(self) -> bool:
-        """Whether the current step is done, now that the proposed command has worked.
+    def record_execution(self, proposal: ActionProposal, result: ActionResult) -> None:
+        """Go on to the next step for each command that has completed one.
 
         Models often look around first, with another command than the one that the plan
         names for the step. That does not complete it.
         """
-        step = self.current_plan.get_current_step() if self.current_plan else None
-        return (
-            step is None
-            or step.tool_name not in self._commands
-            or step.tool_name == self._proposed_command
-        )
+        if result.status == "interrupted_by_human":
+            self.record_step_failure(result.feedback)
+            return
 
-    def record_denied_step(self, feedback: str) -> None:
-        """Stay on the current step, because its action was not carried out."""
-        self.record_step_failure(feedback)
+        worked: Counter[str] = Counter()
+        failures: list[tuple[str, str]] = []
+        for command, command_result in proposal.match_results(result):
+            if command_result.status == "error":
+                failures.append((command.name, command_result.reason))
+            # If the same command failed before, this call was for a later step
+            elif command.name not in dict(failures):
+                worked[command.name] += 1
+
+        # The calls that failed were for a step, too. If that leaves fewer steps than
+        # there are calls that worked, some of those had nothing to do with the plan.
+        failed = Counter(name for name, _ in failures)
+        steps = self.current_plan.get_remaining_steps() if self.current_plan else []
+        for name in failed:
+            steps_left = sum(step.tool_name == name for step in steps) - failed[name]
+            worked[name] = max(0, min(worked[name], steps_left))
+
+        completed_step = False
+        while worked.total() and self.current_plan:
+            step = self.current_plan.get_current_step()
+            if step and worked[step.tool_name]:
+                worked[step.tool_name] -= 1
+            elif step and step.tool_name not in self._commands and not completed_step:
+                # The step names no command, so whatever was done at once completes it
+                worked.clear()
+            else:
+                break
+            self.record_step_success("Executed")
+            completed_step = True
+
+        # If the plan moved on, only the command of the step that is next now counts
+        step = self.current_plan.get_current_step() if self.current_plan else None
+        errors = [
+            reason
+            for command_name, reason in failures
+            if not completed_step or (step and command_name == step.tool_name)
+        ]
+        if errors:
+            self.record_step_failure("\n".join(errors))
 
     def record_step_success(self, result_summary: str) -> None:
         """Record successful step execution."""
