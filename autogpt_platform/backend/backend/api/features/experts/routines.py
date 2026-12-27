@@ -36,6 +36,7 @@ import prisma
 import prisma.enums
 import prisma.models
 import prisma.types
+from prisma.errors import UniqueViolationError
 from pydantic import ValidationError
 
 from backend.api.features.experts.models import MAX_ROUTINE_CRONS, ExpertRoutine
@@ -189,6 +190,9 @@ async def install_routines(
         }
         try:
             await prisma.models.ExpertRoutine.prisma().create(data=data)
+        except UniqueViolationError:
+            # Another setup of the same hire got there first: it is installed.
+            logger.info(f"Expert #{expert_id} has routine {routine.key!r} already")
         except Exception:
             # Honest partial hire, same as a failed preload: the expert is
             # still worth having without one of its offers.

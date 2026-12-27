@@ -171,6 +171,33 @@ async def resume_scheduled_chat(user_id: str, schedule_key: str) -> bool:
     return True
 
 
+async def team_routine_scopes(
+    user_id: str, organization_id: str, team_ids: list[str]
+) -> dict[str, tuple[str | None, str | None]]:
+    """The routines of the experts of these teams that *user_id* is responsible for, by
+    id, with the organization and team each runs in. They have no jobs to be found by.
+    """
+    rows = await ExpertRoutine.prisma().find_many(
+        where={
+            "responsibleUserId": user_id,
+            "Expert": {
+                "is": {
+                    "ownerType": OwnerType.TEAM,
+                    "organizationId": organization_id,
+                    "teamId": {"in": team_ids},
+                    "isArchived": False,
+                }
+            },
+        },
+        include={"Expert": True},
+    )
+    return {
+        row.id: (row.Expert.organizationId, row.Expert.teamId)
+        for row in rows
+        if row.Expert is not None
+    }
+
+
 async def list_paused_scheduled_chats(user_id: str) -> list[PausedScheduledChat]:
     rows = await ScheduledChatStreak.prisma().find_many(
         where={"userId": user_id, "NOT": [{"pausedAt": None}]},

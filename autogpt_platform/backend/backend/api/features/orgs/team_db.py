@@ -13,7 +13,7 @@ from prisma.errors import UniqueViolationError
 from prisma.models import ExpertRoutine, Team, TeamMember
 from prisma.types import TeamMemberUpdateInput, TeamUpdateInput, TeamWhereInput
 
-from backend.api.features.experts.team_routine_runs import forget_failures
+from backend.copilot.scheduled_chats.forget import forget_failures
 from backend.data.auth.api_key import revoke_api_keys
 from backend.data.db import (
     TRANSACTION_TIMEOUT,

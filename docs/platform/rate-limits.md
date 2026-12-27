@@ -96,6 +96,9 @@ An Expert that belongs to a team in a company organization has the same weekly b
 - When its weekly budget is used up, it pauses for the whole team.
 - When it needs approval to spend more, its new work is refused until someone approves; nothing waits for review.
 - Only the people who manage the team's Experts can set, reset and approve its limits, and resume it.
+- Its thinking in a chat counts toward the chat allowance of the member who chats, not toward these limits. They count what its workflows and tools cost.
+- The team can add up to 20 routines to one Expert, besides the ones it came with. Another one is refused with `400 Bad Request`.
+- A routine can run once an hour at most. Times closer together are refused with `400 Bad Request`. Neither limit is configurable.
 
 ### Results posted in an Expert's chat
 

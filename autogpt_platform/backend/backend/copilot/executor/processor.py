@@ -1029,7 +1029,6 @@ class CoPilotProcessor:
             if not _may_run_in(session, entry):
                 log.warning("Turn not started: the chat is a run of a routine")
                 error_msg = A_ROUTINES_RUN
-                scheduled_watch = None
                 return
 
             session = await _normalize_private_expert_session_tenancy(session)

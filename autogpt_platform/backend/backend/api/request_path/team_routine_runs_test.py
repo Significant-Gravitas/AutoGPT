@@ -21,12 +21,14 @@ from backend.api.features.experts.team_routine_runs import (
     team_routine_started,
     team_routine_to_run,
 )
+from backend.api.features.schedules import routes as schedule_routes
 from backend.api.request_path.conftest import Account
 from backend.api.request_path.team_expert_routines_test import (
     _add,
     _change,
     _every_member_manages,
     _list,
+    _offer,
     _rows,
     _switch,
     chats_on,
@@ -37,6 +39,7 @@ from backend.api.request_path.team_experts_test import (
     organizations_on,
     scene,
 )
+from backend.copilot.db import append_expert_run_message
 from backend.copilot.executor import processor
 from backend.copilot.executor.utils import CoPilotExecutionEntry, ScheduledTurnOrigin
 from backend.copilot.model import (
@@ -57,6 +60,7 @@ from backend.copilot.scheduled_chats.run_log import finished_event
 from backend.copilot.scheduled_chats.service import ScheduledRun
 from backend.data.activity_event import create_activity_event
 from backend.data.db import prisma as db
+from backend.executor.expert_posts import RUN_METADATA_KIND
 
 __all__ = ["chats_on", "organizations_on", "scene"]
 
@@ -66,16 +70,19 @@ pytestmark = [
 ]
 
 ALL = 1_000
+FOLLOWUPS = "/api/schedules/followups"
 
 
 async def test_its_row_says_when_it_runs_next(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
-    routine = await _on(api, scene, {"crons": ["0 9 * * *", "30 17 * * *"]})
+    # Hours from now, whatever the time is.
+    soon = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    first, second = soon + timedelta(hours=5), soon + timedelta(hours=9)
+    crons = [f"0 {second.hour} * * *", f"0 {first.hour} * * *"]
+    routine = await _on(api, scene, {"crons": crons})
     at = routine.nextRunAt
-    assert at is not None and at > datetime.now(UTC)
-    assert (at.hour, at.minute) in {(9, 0), (17, 30)}
-    assert at - datetime.now(UTC) < timedelta(hours=16)
+    assert at == first
 
     expert_id = str(routine.expertId)
     await _change(api, scene, expert_id, routine.id, {"prompt": "More."})
@@ -192,7 +199,8 @@ async def test_one_that_is_on_without_a_next_time_gets_one_and_starts_nothing(
 
     assert routine.id not in await claim_due_team_routines(ALL)
     assert (await _row(routine.id)).nextRunAt is not None
-    assert (await _row(broken.id)).nextRunAt is None
+    later = (await _row(broken.id)).nextRunAt
+    assert later is not None and later > datetime.now(UTC) + timedelta(minutes=50)
 
 
 async def test_only_what_is_on_and_a_teams_is_claimed(
@@ -377,11 +385,18 @@ async def test_the_next_run_is_handed_what_the_last_one_that_worked_wrote(
             await append_and_save_message(
                 chat.session_id, ChatMessage(role="assistant", content=text)
             )
-        result = await team_routine_result(chat.session_id)
-        # As when a workflow the run started answers later.
-        await append_and_save_message(
-            chat.session_id, ChatMessage(role="assistant", content="Workflow done")
+        # A workflow the run started has answered already.
+        await append_expert_run_message(
+            user_id=scene.lead.user_id,
+            expert_id=str(routine.expertId),
+            content="Workflow done",
+            message_id=str(uuid.uuid4()),
+            organization_id=scene.org_id,
+            team_id=scene.squad,
+            metadata={"kind": RUN_METADATA_KIND},
+            session_id=chat.session_id,
         )
+        result = await team_routine_result(chat.session_id)
         event = finished_event(
             routine_id=routine.id,
             turn_id=str(uuid.uuid4()),
@@ -461,10 +476,16 @@ async def test_three_failures_in_a_row_switch_it_off_until_its_manager_resumes_i
     assert (off.enabledAt, off.nextRunAt) == (None, None)
     assert told.await_args is not None
     assert told.await_args.kwargs["user_id"] == lead
-    [listed] = await scheduled_chats.list_paused_scheduled_chats(lead)
-    assert (listed.schedule_key, listed.routine) == (routine.id, True)
-
-    assert await scheduled_chats.resume_scheduled_chat(lead, routine.id)
+    # Whoever is responsible finds and resumes it in the app, and nobody else does.
+    mocker.patch.object(schedule_routes, "get_scheduler_client", _no_jobs)
+    for person, finds in ((scene.member, False), (scene.lead, True)):
+        headers = person.headers(scene.org_id, scene.squad)
+        listed = await api.get(f"{FOLLOWUPS}/paused", headers=headers)
+        assert [(p["schedule_key"], p["routine"]) for p in listed.json()] == (
+            [(routine.id, True)] if finds else []
+        )
+        resumed = await api.post(f"{FOLLOWUPS}/{routine.id}/resume", headers=headers)
+        assert resumed.status_code == (200 if finds else 404), resumed.text
     assert (await _row(routine.id)).enabledAt is not None
     assert await scheduled_chats.list_paused_scheduled_chats(lead) == []
 
@@ -477,6 +498,25 @@ async def test_three_failures_in_a_row_switch_it_off_until_its_manager_resumes_i
     assert not await scheduled_chats.resume_scheduled_chat(lead, routine.id)
     row = await _row(routine.id)
     assert row.enabledAt is not None and row.responsibleUserId == scene.member.user_id
+
+
+async def test_one_its_failures_switched_off_isnt_resumed_once_somebody_else_changes_it(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    await _every_member_manages(scene)
+    routine = await _on(api, scene)
+    lead, keys = scene.lead.user_id, [team_routine_key(routine.id)]
+    assert await pause_jobs(lead, keys) == keys
+
+    async def changed(person: Account, **what: str) -> str | None:
+        await _change(api, scene, str(routine.expertId), routine.id, what, person)
+        return (await _row(routine.id)).responsibleUserId
+
+    assert await changed(scene.member, title="Ours") == lead
+    assert await changed(scene.lead, prompt="More.") == lead
+    assert await changed(scene.member, prompt="Less.") is None
+    await resume_jobs(lead, keys)
+    assert (await _row(routine.id)).enabledAt is None
 
 
 @pytest.mark.parametrize("how", ["archived", "with its team"])
@@ -566,6 +606,8 @@ async def test_a_change_that_makes_somebody_responsible_tells_them(
         (["* * * * *"], 400),
         (["0,30 9 * * 1"], 400),
         (["0 9 * * 1", "30 9 * * 1,2"], 400),
+        (["* * 1 2 *"], 400),
+        (["0 9 1 2 *", "30 9 1 2 *"], 400),
         # Sunday's last run and Monday's first.
         (["30 23 * * 0", "0 0 * * 1"], 400),
         (["0 * * * *"], 200),
@@ -583,9 +625,26 @@ async def test_it_runs_once_an_hour_at_most(
         assert added.json()["detail"] == team_expert_routines.TOO_OFTEN
 
 
+async def test_two_times_that_meet_rarely_are_kept_apart_as_they_are_claimed(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    routine = await _on(api, scene)
+    await db.expertroutine.update(
+        where={"id": routine.id}, data={"crons": ["* * * * *"], "timezone": "UTC"}
+    )
+    await _due(routine.id, minutes=3)
+    was = (await _row(routine.id)).nextRunAt
+    assert routine.id in await claim_due_team_routines(ALL)
+    moved = (await _row(routine.id)).nextRunAt
+    assert was is not None and moved is not None
+    assert timedelta(minutes=59) <= moved - was <= timedelta(minutes=61)
+
+
 async def test_an_expert_has_only_so_many(
     api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The ones it came with don't count."""
+    await _offer(scene, "digest", "Weekly digest")
     monkeypatch.setattr(team_expert_routines, "MOST_ROUTINES", 2)
     expert_id = str((await _hire(api, scene)).json()["expert"]["id"])
     added = [(await _add(api, scene, expert_id)).status_code for _ in range(3)]
@@ -604,6 +663,10 @@ async def test_whoever_was_responsible_cant_resume_what_was_switched_off(
     await _switch(api, scene, str(routine.expertId), routine.id, "disable", scene.owner)
     await resume_jobs(lead, keys)
     assert (await _row(routine.id)).enabledAt is None
+
+
+def _no_jobs() -> AsyncMock:
+    return AsyncMock(get_execution_schedules=AsyncMock(return_value=[]))
 
 
 async def _on(

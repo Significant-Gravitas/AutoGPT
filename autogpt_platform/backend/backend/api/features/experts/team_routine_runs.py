@@ -29,8 +29,6 @@ from backend.copilot.constants import (
     COPILOT_RETRYABLE_ERROR_PREFIX,
     COPILOT_SYSTEM_PREFIX,
 )
-from backend.copilot.model import ChatSessionMetadata
-from backend.copilot.scheduled_chats.forget import forget_routine
 from backend.copilot.scheduled_chats.run_log import RESULT, RUN_FINISHED
 from backend.data.activity_event import ActivityEvent
 from backend.data.expert_access import team_expert_at_work_where, team_expert_standing
@@ -40,10 +38,16 @@ logger = logging.getLogger(__name__)
 
 # A run missed while nothing asked still happens, once, unless it is older.
 LATEST = timedelta(hours=6)
+# However its times read, a routine runs no more often than this.
+SHORTEST_INTERVAL = timedelta(hours=1)
 # One that runs a single time and couldn't yet is tried again this often till then.
 TRY_AGAIN = timedelta(hours=1)
 # Enough of the last result to compare with. The whole text is in its chat.
 MAX_LAST_RESULT = 8_000
+# The last run that worked is looked for among this many.
+_RUNS_LOOKED_AT = 20
+# A run's result among its chat's last messages, which end in calls of tools and notes.
+_MESSAGES_LOOKED_AT = 20
 
 NotNow = Literal[
     # It was switched off, removed, or is one that ran its only time.
@@ -118,8 +122,13 @@ async def claim_due_team_routines(limit: int) -> list[str]:
             if await _claimed(row, now):
                 due.append(row.id)
         except Exception:
-            # One whose times can't be read must not hold up the others.
+            # One whose times can't be read must not hold up the others, nor take one of
+            # the places of each check.
             logger.exception(f"Could not claim routine #{row.id} of a team's expert")
+            await prisma.models.ExpertRoutine.prisma().update_many(
+                where={"id": row.id, "nextRunAt": row.nextRunAt},
+                data={"nextRunAt": now + TRY_AGAIN},
+            )
     return due
 
 
@@ -128,7 +137,11 @@ async def _claimed(row: prisma.models.ExpertRoutine, now: datetime) -> bool:
     was_due = row.nextRunAt
     data: ExpertRoutineUpdateManyMutationInput = {}
     if row.runAt is None:
-        data["nextRunAt"] = next_run(row.crons, None, row.timezone or "UTC", after=now)
+        # From when it was due, not from now: a late run doesn't move the next one.
+        soonest = (was_due or now) + SHORTEST_INTERVAL - timedelta(minutes=1)
+        data["nextRunAt"] = next_run(
+            row.crons, None, row.timezone or "UTC", after=max(now, soonest)
+        )
     elif was_due is None:
         # Switched on before the row said when: at its time, or at the next check.
         data["nextRunAt"] = max(row.runAt, now)
@@ -161,13 +174,15 @@ async def team_routine_started(routine_id: str) -> None:
 
 async def team_routine_result(session_id: str) -> str | None:
     """The id of the message that is the run's result: the last thing the expert
-    wrote in it. Asked as the run ends, before a workflow it started answers there."""
+    wrote in it."""
     rows = await prisma.models.ChatMessage.prisma().find_many(
         where={"sessionId": session_id, "role": "assistant"},
         order={"sequence": "desc"},
-        take=20,
+        take=_MESSAGES_LOOKED_AT,
     )
     for row in rows:
+        if isinstance(row.metadata, dict) and row.metadata.get("kind"):
+            continue  # posted by the platform: a workflow's result, a note
         text = (row.content or "").strip()
         if text and not text.startswith(_NOT_ITS_WORDS):
             return row.id
@@ -182,43 +197,34 @@ _NOT_ITS_WORDS = (
 )
 
 
-async def forget_failures(routine: prisma.models.ExpertRoutine) -> None:
-    """The runs *routine* failed for whoever was responsible for it as it was read
-    count no longer, and nor does the pause they led to. Best effort, once the change
-    that ends them is made."""
-    if routine.responsibleUserId is None:
-        return
-    try:
-        await forget_routine(routine.responsibleUserId, routine.id)
-    except Exception:
-        logger.warning(
-            f"Could not clear the failures of routine #{routine.id}", exc_info=True
-        )
-
-
-async def _last_result(routine_id: str) -> str | None:
+async def _last_result(row: prisma.models.ExpertRoutine) -> str | None:
     """What its last run that worked wrote. None once the account it ran for is
     erased, which takes the run's chat and log along."""
+    chats = await prisma.models.ChatSession.prisma().find_many(
+        where={
+            "expertId": row.expertId,
+            "metadata": {"path": ["team_routine_id"], "equals": Json(row.id)},
+        },
+        order={"createdAt": "desc"},
+        take=_RUNS_LOOKED_AT,
+    )
     run = await prisma.models.ActivityEvent.prisma().find_first(
         where={
-            "objectId": routine_id,
+            # By chat, which the log is indexed by, and by its routine it isn't.
+            "sessionId": {"in": [chat.id for chat in chats]},
+            "objectId": row.id,
             "eventType": RUN_FINISHED,
             "data": {"path": ["status"], "equals": Json("succeeded")},
         },
         order={"createdAt": "desc"},
     )
     message_id = ActivityEvent.from_db(run).data.get(RESULT) if run else None
-    if not isinstance(message_id, str):
+    if run is None or not isinstance(message_id, str):
         return None
-    message = await prisma.models.ChatMessage.prisma().find_unique(
-        where={"id": message_id}, include={"Session": True}
+    message = await prisma.models.ChatMessage.prisma().find_first(
+        where={"id": message_id, "sessionId": run.sessionId}
     )
-    if message is None or message.Session is None:
-        return None
-    chat = ChatSessionMetadata.model_validate(message.Session.metadata or {})
-    if chat.team_routine_id != routine_id:
-        return None
-    return (message.content or "")[:MAX_LAST_RESULT] or None
+    return (message.content or "")[:MAX_LAST_RESULT] or None if message else None
 
 
 async def team_routine_to_run(routine_id: str) -> TeamRoutineCheck:
@@ -259,7 +265,7 @@ async def team_routine_to_run(routine_id: str) -> TeamRoutineCheck:
             user_id=row.responsibleUserId,
             title=row.title,
             prompt=row.prompt,
-            last_result=await _last_result(row.id),
+            last_result=await _last_result(row),
         )
     )
 

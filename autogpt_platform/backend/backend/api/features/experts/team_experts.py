@@ -28,12 +28,12 @@ from backend.api.features.experts.team_expert_writes import (
     TEAM_NOT_FOUND,
     changing_team_experts,
 )
-from backend.api.features.experts.team_routine_runs import forget_failures
 from backend.api.features.orgs.rollout import (
     org_collaboration_enabled,
     team_expert_chats_enabled,
 )
 from backend.copilot.autopilot_mode import AutopilotMode
+from backend.copilot.scheduled_chats.forget import forget_failures
 from backend.data.expert_access import (
     ROUTINES_WHEN_ARCHIVED,
     TeamExpertStanding,

@@ -41,7 +41,11 @@ from backend.api.features.experts.team_expert_writes import (
     changing_team_experts,
 )
 from backend.api.features.experts.team_experts import permissions_of, team_standing
-from backend.api.features.experts.team_routine_runs import forget_failures, next_run
+from backend.api.features.experts.team_routine_runs import (
+    SHORTEST_INTERVAL,
+    next_run,
+)
+from backend.copilot.scheduled_chats.forget import forget_failures
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.expert_access import (
     ExpertAccess,
@@ -60,14 +64,16 @@ from backend.util.timezone_utils import get_user_timezone_or_utc
 
 logger = logging.getLogger(__name__)
 
-# Of one expert. Those of the roster come on top, as an expert is hired with them.
+# Of one expert, besides those of the roster, which it is hired with.
 MOST_ROUTINES = 20
-TOO_MANY = f"An expert can have {MOST_ROUTINES} routines. Remove one first."
-SHORTEST_INTERVAL = timedelta(hours=1)
+TOO_MANY = (
+    f"An expert can have {MOST_ROUTINES} routines besides the ones it came with. Remove "
+    "one first."
+)
 TOO_OFTEN = "A routine of a team's expert can run once an hour at most."
 ROUTINE_NOT_FOUND = "Routine not found"
 JOIN_TO_READ = "Join this team to see what its experts do on their own."
-ITS_ROUTINES = "Its routines"
+ITS_ROUTINES = "the expert's routines"
 GOES_ON = "It has a new name and goes on as before, for whoever is responsible for it."
 NOT_YET = (
     "The routines of a team's experts don't run yet. This one starts when they do."
@@ -174,7 +180,9 @@ async def _added(
     )
     if existing is not None:
         return existing
-    has = await change.tx.expertroutine.count(where={"expertId": expert_id})
+    has = await change.tx.expertroutine.count(
+        where={"expertId": expert_id, "source": ExpertRoutineSource.OWNER}
+    )
     if has >= MOST_ROUTINES:
         raise ValueError(TOO_MANY)
     seed = change.standing.team_id
@@ -217,7 +225,8 @@ async def change_team_routine(
         before = row
         row = await _changed(change, row, wanted, timezone)
         moved = before.responsibleUserId != row.responsibleUserId
-        notice = await _notice(change, expert_id) if moved else None
+        theirs = moved and row.responsibleUserId is not None
+        notice = await _notice(change, expert_id) if theirs else None
     if moved:
         await forget_failures(before)
     return TeamExpertRoutineChanged(routine=TeamExpertRoutine.of(row), notice=notice)
@@ -254,6 +263,10 @@ async def _changed(
                 data["nextRunAt"] = next_run(
                     data.get("crons") or [], data.get("runAt"), timezone
                 )
+        elif row.responsibleUserId not in (None, change.user_id):
+            # Off after three failures, and not for whoever was responsible to resume
+            # any more, now that it does something else.
+            data["Responsible"] = {"disconnect": True}
     updated = await _write(change, row, data)
     await change.record(
         "TEAM_EXPERT_ROUTINE_CHANGED",
@@ -513,13 +526,15 @@ def _times(crons: list[str], team_id: str, key: str, timezone: str) -> list[str]
 
 
 def _too_often(times: list[CronTrigger]) -> bool:
-    """Whether two runs in the next eight days, which have a week and the night
-    after it, come closer than the shortest interval."""
+    """Whether two runs come closer than the shortest interval, in the eight days, a
+    week and the night after it, that begin with the first run of each of *times*. Two
+    that meet only later are kept apart as they are claimed (`team_routine_runs`)."""
     now = datetime.now(UTC)
     runs: list[datetime] = []
     for each in times:
         last, at = None, each.get_next_fire_time(None, now)
-        while at is not None and at < now + timedelta(days=8):
+        until = (at or now) + timedelta(days=8)
+        while at is not None and at < until:
             if last is not None and at - last < SHORTEST_INTERVAL:
                 return True
             runs.append(at)
