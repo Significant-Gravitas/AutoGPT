@@ -94,7 +94,7 @@ All the components of AutoGPT Classic are in one Poetry project, in the `classic
 Common commands, run in the `classic` folder:
 
 * `poetry run autogpt` &ndash; [runs](../setup/usage.md#run-cli-mode) the AutoGPT Classic agent in your terminal
-* `poetry run autogpt serve` &ndash; [serves](../setup/usage.md#serve-agent-protocol-mode) the AutoGPT Classic agent through the Agent Protocol
+* `poetry run autogpt acp` &ndash; runs the AutoGPT Classic agent [in your code editor](../setup/usage.md#acp-in-your-code-editor). The editor starts this itself
 * `poetry run python -m forge` &ndash; runs the Forge agent
 * `poetry run direct-benchmark run` &ndash; benchmarks the AutoGPT Classic agent
 
