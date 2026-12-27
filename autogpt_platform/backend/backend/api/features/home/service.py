@@ -92,7 +92,7 @@ async def build_home_dashboard(
         | {
             graph_id
             for event in data.work_events
-            if (graph_id := scheduled_graph_id(event))
+            if (graph_id := scheduled_graph_id(event, organization_id))
         }
     )
     work_session_ids = list(
@@ -134,6 +134,7 @@ async def build_home_dashboard(
         session_titles=session_titles,
         paused_chats=data.paused_chats,
         schedules_unavailable=data.schedules_unavailable,
+        organization_id=organization_id,
     )
 
 
@@ -378,12 +379,9 @@ async def _without_deleted_schedules(
         return events
 
     def event_key(event: activity_db.ActivityEvent) -> tuple[str, str] | None:
-        if organization_id is not None and event.organization_id not in (
-            None,
-            organization_id,
-        ):
-            return None
-        graph_id = scheduled_graph_id(event)
+        # Another workspace's row is Otto's on this Home and missing from its
+        # schedule read without being deleted, so it is never judged here.
+        graph_id = scheduled_graph_id(event, organization_id)
         if not event.schedule_id or not graph_id:
             return None
         # A caller can reuse a deleted job's ID for another workflow. A

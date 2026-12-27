@@ -1082,3 +1082,43 @@ async def test_recent_work_matches_the_schedule_id_when_the_job_id_differs(
 
     assert kept == [event]
     scheduler.execution_schedule_exists.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_personal_home_credits_only_its_own_workspaces_schedules(
+    mocker: MockerFixture, home_dependencies
+):
+    """The activity log is the user's across workspaces, but Home links a
+    workflow to this workspace's installation, so a schedule made in a team
+    workspace stays Otto's instead of pointing at the personal copy."""
+    mocker.patch(
+        "backend.api.features.home.service.is_own_personal_org",
+        AsyncMock(return_value=True),
+    )
+    elsewhere = _schedule_event("team-sched", organization_id="org-team")
+    mocker.patch(
+        "backend.api.features.home.service.activity_db.list_activity_events",
+        AsyncMock(
+            return_value=[
+                _schedule_event("sched-1", organization_id="org-1"),
+                elsewhere,
+            ]
+        ),
+    )
+    scheduler = _scheduler(mocker, return_value=[_graph_schedule("sched-1")])
+    refs = mocker.patch(
+        "backend.api.features.home.service.library_db.get_library_agent_refs_by_graph_ids",
+        AsyncMock(return_value=[]),
+    )
+
+    dashboard = await build_home_dashboard(user_id="user-1", organization_id="org-1")
+
+    scheduler.execution_schedule_exists.assert_not_awaited()
+    groups = {
+        group.actor.kind: [item.id for item in group.items]
+        for group in dashboard.recent_work.groups
+        if group.items
+    }
+    assert groups["workflow"] == ["event-sched-1"]
+    assert groups["autopilot"] == ["event-team-sched"]
+    assert refs.await_args.kwargs["organization_id"] == "org-1"

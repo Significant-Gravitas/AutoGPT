@@ -67,6 +67,7 @@ def compose_recent_work(
     expert_by_id: dict[str, Expert],
     agent_by_graph: AgentScopeMap,
     session_titles: dict[str, str | None],
+    organization_id: str | None = None,
 ) -> HomeRecentWork:
     since = now - _WINDOW
     exec_by_id = {execution.id: execution for execution in executions}
@@ -92,7 +93,7 @@ def compose_recent_work(
         and as_utc(event.created_at) >= since
     ]
     for event in displayable:
-        target = bucket(_event_key(event, exec_by_id))
+        target = bucket(_event_key(event, exec_by_id, organization_id))
         target.items.append(_compose_item(event, session_titles))
         target.touch(event.created_at)
 
@@ -136,7 +137,9 @@ def _run_key(item: BriefingRunItem) -> ActorKey:
 
 
 def _event_key(
-    event: ActivityEvent, exec_by_id: dict[str, GraphExecutionMeta]
+    event: ActivityEvent,
+    exec_by_id: dict[str, GraphExecutionMeta],
+    organization_id: str | None,
 ) -> ActorKey:
     if event.expert_id:
         return ("expert", event.expert_id)
@@ -149,22 +152,32 @@ def _event_key(
         # A run past the fetch limit still keys by its own execution, so two
         # unknown runs never collapse into one unnamed workflow.
         return ("workflow", execution.graph_id if execution else event.graph_exec_id)
-    if graph_id := scheduled_graph_id(event):
+    if graph_id := scheduled_graph_id(event, organization_id):
         return ("workflow", graph_id)
     return ("autopilot", "")
 
 
-def scheduled_graph_id(event: ActivityEvent) -> str | None:
+def scheduled_graph_id(event: ActivityEvent, organization_id: str | None) -> str | None:
     """The workflow a ``schedule.created`` row set up, or None for any other row.
 
     A workflow schedule records its graph as the object and no chat, so one
     made in the Library or over the API belongs to its workflow. A chat's own
     follow-up schedule records its session instead and stays Otto's.
+
+    Only a row from the dashboard's workspace is credited to its workflow:
+    Home links a workflow to its installation in that workspace, which need
+    not be the one another workspace's schedule was made for. A row from
+    elsewhere stays Otto's, as it was before schedules had workflows.
     """
     if (
         event.category != "SCHEDULE"
         or event.event_type != "schedule.created"
         or event.session_id
+    ):
+        return None
+    if organization_id is not None and event.organization_id not in (
+        None,
+        organization_id,
     ):
         return None
     return event.object_id or None

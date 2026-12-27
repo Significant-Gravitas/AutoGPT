@@ -110,6 +110,7 @@ def _schedule_event(
     graph_id: str | None = None,
     expert_id: str | None = None,
     session_id: str | None = None,
+    organization_id: str | None = None,
 ) -> ActivityEvent:
     return _event(
         event_id=event_id,
@@ -120,7 +121,7 @@ def _schedule_event(
         expert_id=expert_id,
         session_id=session_id,
         schedule_id=f"sched-{event_id}",
-    )
+    ).model_copy(update={"organization_id": organization_id})
 
 
 def _compose(
@@ -128,6 +129,7 @@ def _compose(
     events: list[ActivityEvent] | None = None,
     experts: dict[str, Expert] | None = None,
     session_titles: dict[str, str | None] | None = None,
+    organization_id: str | None = None,
 ):
     return compose_recent_work(
         now=NOW,
@@ -136,6 +138,7 @@ def _compose(
         expert_by_id=experts or {},
         agent_by_graph=AGENTS,
         session_titles=session_titles or {},
+        organization_id=organization_id,
     )
 
 
@@ -397,6 +400,27 @@ def test_a_workflow_schedule_is_listed_under_its_workflow() -> None:
     assert group.actor.link == "/library/agents/lib-1"
     assert [item.id for item in group.items] == ["e1"]
     assert group.schedule_count == 1
+
+
+def test_another_workspaces_schedule_is_not_linked_to_this_installation() -> None:
+    """Home's Library links are this workspace's installations, so a schedule
+    made in another workspace is not credited to the same graph here."""
+    work = _compose(
+        events=[
+            _schedule_event(
+                event_id="here", graph_id="graph-notes", organization_id="org-1"
+            ),
+            _schedule_event(
+                event_id="elsewhere", graph_id="graph-notes", organization_id="org-2"
+            ),
+        ],
+        organization_id="org-1",
+    )
+
+    by_kind = {group.actor.kind: group for group in work.groups}
+    assert [item.id for item in by_kind["workflow"].items] == ["here"]
+    assert by_kind["workflow"].actor.link == "/library/agents/lib-1"
+    assert [item.id for item in by_kind["autopilot"].items] == ["elsewhere"]
 
 
 def test_a_chats_schedule_stays_ottos() -> None:
