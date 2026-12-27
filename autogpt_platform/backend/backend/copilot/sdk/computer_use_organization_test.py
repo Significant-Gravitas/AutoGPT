@@ -34,6 +34,7 @@ from backend.copilot.sdk.computer_use_harness_test import (
 )
 from backend.copilot.sdk.computer_use_policy import LOCAL_PC_COMPUTER_TOOL
 from backend.copilot.sdk.computer_use_tools import LOCAL_PC_COMPUTER_TOOLS
+from backend.copilot.sdk.env import build_sdk_env
 from backend.copilot.sdk.recording_tools import RECORDING_TOOLS
 from backend.copilot.sdk.tool_adapter import MCP_TOOL_PREFIX, get_copilot_tool_names
 
@@ -170,6 +171,26 @@ async def test_an_approved_call_that_waited_says_why_it_did_not_run(
     assert scene.computer.recording.mock_calls == []
 
 
+async def test_a_card_that_was_open_already_brings_the_reason_with_its_answer(
+    scene: Scene,
+) -> None:
+    """The switch goes off while a card waits. The same call then still waits for that
+    card, and once the person approves it Otto hears why nothing ran."""
+    chat = scene.chat("ask_first", organization=ACME)
+    assert held_for_a_card(await (await scene.turn(chat)).call(SEE))
+    scene.rule = OrgComputers(name="Acme", screens=False)
+
+    turn = await scene.turn(chat)
+    assert held_for_a_card(await turn.call(SEE))
+    assert read(await turn.call(CLICK))["code"] == OFF
+    assert len(scene.cards.waiting()) == 1
+    await scene.answer()
+
+    (late,) = (await scene.turn(chat)).delivered
+    assert OFF in late.content
+    assert scene.sent() == []
+
+
 async def test_no_call_that_waited_gets_a_tool_that_the_account_has_not(
     scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -209,7 +230,8 @@ async def test_the_engine_launches_a_turn_with_those_tools(
     screens: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The engine's own turn, up to what it hands the model, and what runs a call that
-    was approved earlier."""
+    was approved earlier. The provider's computer-use mode is only for a chat that may
+    use the screen."""
     says = OrgComputers(name="Acme", screens=screens)
     for flag in (
         "LOCAL_PC_EXECUTOR",
@@ -248,6 +270,7 @@ async def test_the_engine_launches_a_turn_with_those_tools(
     with (
         _patched_turn(client, chat, resolve=resolve),
         patch.object(service, "create_copilot_mcp_server") as served,
+        patch.object(service, "build_sdk_env", wraps=build_sdk_env) as environment,
         patch.object(service, "get_copilot_tool_names", get_copilot_tool_names),
     ):
         async for _ in service.stream_chat_completion_sdk(
@@ -264,4 +287,5 @@ async def test_the_engine_launches_a_turn_with_those_tools(
     assert EVERY_SCREEN_TOOL <= allowed
     groups = ("use_local_pc_computer", "use_recording")
     assert [served.call_args.kwargs[group] for group in groups] == [True] * 2
+    assert environment.call_args.kwargs["enable_computer_use_beta"] is screens
     assert ran_with == [EVERY_SCREEN_TOOL]
