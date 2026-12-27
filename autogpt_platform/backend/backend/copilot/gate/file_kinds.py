@@ -44,11 +44,15 @@ _SECRETS = re.compile(
 )
 # These hold nothing else, so none is shown for being settings as well.
 _ONLY_SECRETS = re.compile(
-    r"(^|[/\\])((?!(docker-)?compose)([^/\\]*[._-])?(secret|credential)s?"
-    r"\.(ini|toml|jsonc?|ya?ml|properties|conf|cfg)"
-    r"|[._]netrc|\.pypirc|\.htpasswd|[^/\\]*pgpass[^/\\]*|\.vault-token|\.my\.cnf"
+    r"(^|[/\\])([._]netrc|\.pypirc|\.htpasswd|[^/\\]*pgpass[^/\\]*|\.vault-token|\.my\.cnf"
     r"|\.boto|\.s3cfg|\.docker[/\\]config\.json|\.kube[/\\]config|\.git-credentials"
     r"|[^/\\]*\.env[._-][^/\\]*)$",
+    re.IGNORECASE,
+)
+# A tool can take its settings from any of these, and most that are named for secrets are
+# that alone. A compose file says what is started.
+_OF_SETTINGS = re.compile(
+    r"(^|[/\\])(?!(docker-)?compose)[^/\\]+\.(ini|toml|jsonc?|ya?ml|properties|conf|cfg|xml)$",
     re.IGNORECASE,
 )
 _CODE = re.compile(
@@ -141,13 +145,15 @@ def is_settings_file(path: str) -> bool:
 
 
 def holds_secrets(path: str) -> bool:
-    """No model is shown such a file. One whose name ends as code does, or that a tool loads
+    """No model is shown such a file. One whose name ends as code does, or that a tool runs
     by itself, is that, whatever else its name says."""
     if ends_as_code(path) or is_settings_file(path):
         return False
     if _ONLY_SECRETS.search(path):
         return True
-    return not is_loaded_by_itself(path) and _SECRETS.search(path) is not None
+    if not _SECRETS.search(path):
+        return False
+    return _OF_SETTINGS.search(path) is not None or not is_loaded_by_itself(path)
 
 
 def holds_no_code(path: str) -> bool:
