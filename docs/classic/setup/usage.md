@@ -166,10 +166,11 @@ If your program can't find `autogpt`, use the full path. `uv tool dir --bin` sho
 To run your own copy of the repository instead, use `poetry` as the command, with the arguments `-P`,
 `/path/to/AutoGPT/classic`, `run`, `autogpt` and `acp`.
 
-**3. Set your API key**, as described below. A few things to know:
+**3. Set your API key** in `~/.autogpt/.env`, or in the environment variables that your program gives AutoGPT (`env`
+above). If the program starts AutoGPT in a folder that has a `.env` file, AutoGPT reads that one instead.
 
-* **API keys:** put them in `~/.autogpt/.env`, or in `env` above. If your editor starts AutoGPT in a folder that has
-  a `.env` file, AutoGPT reads that one instead.
+A few things to know:
+
 * **Model, reasoning effort and prompt strategy** can be chosen for each conversation, if your program shows such options.
   [The settings](https://github.com/Significant-Gravitas/AutoGPT/blob/master/classic/original_autogpt/.env.template) say what
   they are at the start.
