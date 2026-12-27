@@ -75,13 +75,13 @@ function onADatabase() {
   });
 }
 
-async function renderCard(item: ApprovalItem) {
+async function renderCard(item: ApprovalItem, onOpen: () => void = jest.fn()) {
   await render(
     <PendingCard
       item={item}
       status="idle"
       failed={false}
-      onOpen={jest.fn()}
+      onOpen={onOpen}
       onApprove={jest.fn()}
       onReject={jest.fn()}
     />,
@@ -162,6 +162,16 @@ it("shows its scroll bar when it opens and when its room changes", async () => {
   await fireEvent(screen.getByTestId("held-request"), "layout");
 
   expect(shown).toHaveBeenCalledTimes(1);
+  shown.mockRestore();
+});
+
+it("opens the full request when the small card is tapped", async () => {
+  const onOpen = jest.fn();
+  await renderCard(card(), onOpen);
+
+  await fireEvent.press(screen.getByHintText("Shows the full request"));
+
+  expect(onOpen).toHaveBeenCalledTimes(1);
 });
 
 it("says what is known of the call before what a model says of it", async () => {
