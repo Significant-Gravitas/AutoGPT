@@ -135,12 +135,11 @@ describe("page queries started before the admin's session is known", () => {
     ImpersonationState.set("user-a", admin.id);
     const page = watchPageQueries();
     await vi.waitFor(() => expect(sent).toHaveLength(2));
-    const invalidate = vi.spyOn(getQueryClient(), "invalidateQueries");
 
     await signIn(admin);
-    // Answer only once the store has asked for everything to be fetched
-    // again, so that request is made while the first ones are in flight.
-    await vi.waitFor(() => expect(invalidate).toHaveBeenCalled());
+    // Answer only once everything has been asked for again, so that request
+    // is made while the first ones are in flight.
+    await vi.waitFor(() => expect(sent).toHaveLength(4));
     releaseResponses();
 
     await vi.waitFor(() => {
@@ -156,6 +155,45 @@ describe("page queries started before the admin's session is known", () => {
     expect(sentTo("/api/library/agents")[0].actingAs).toBeUndefined();
     expect(sentTo("/api/library/agents").at(-1)?.actingAs).toBe("user-a");
     expect(sentTo("/api/orgs").at(-1)?.actingAs).toBe("user-a");
+  });
+
+  it("never show the admin's own answer once the admin is signed in", async () => {
+    ImpersonationState.set("user-a", admin.id);
+    const page = watchPageQueries();
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    releaseResponses();
+    await vi.waitFor(() => {
+      expect(page.library.getCurrentResult().data).toBeDefined();
+      expect(page.orgs.getCurrentResult().data).toBeDefined();
+    });
+    holding = true;
+    // What the page would draw from the moment it can name the target.
+    const shown: unknown[] = [];
+    const stopWatching = useAuthStore.subscribe((state) => {
+      if (!state.user) return;
+      queueMicrotask(() =>
+        shown.push(
+          page.library.getCurrentResult().data,
+          page.orgs.getCurrentResult().data,
+        ),
+      );
+    });
+    stopObservers.push(stopWatching);
+
+    await signIn(admin);
+    await vi.waitFor(() => expect(sent).toHaveLength(4));
+
+    expect(shown.length).toBeGreaterThan(0);
+    expect(shown.every((data) => data === undefined)).toBe(true);
+    releaseResponses();
+    await vi.waitFor(() => {
+      expect(page.library.getCurrentResult().data?.pages[0]).toMatchObject({
+        data: { owner: "user-a" },
+      });
+      expect(page.orgs.getCurrentResult().data).toMatchObject({
+        data: { owner: "user-a" },
+      });
+    });
   });
 
   it("are not sent again when nobody is being impersonated", async () => {

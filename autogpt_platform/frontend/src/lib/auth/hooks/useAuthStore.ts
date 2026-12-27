@@ -52,18 +52,11 @@ const MAX_RETRY_ATTEMPTS = 6;
 const SIGN_OUT_ATTEMPTS = 3;
 const SIGN_OUT_RETRY_DELAY_MS = 1_000;
 
-async function refetchEverything(): Promise<void> {
-  try {
-    const { getQueryClient } = await import("@/lib/react-query/queryClient");
-    const queryClient = getQueryClient();
-    // A query whose first fetch is still running is not restarted by an
-    // invalidation: React Query hands back the running request, which went
-    // out without the target. Cancel those first so they are sent again.
-    await queryClient.cancelQueries();
-    await queryClient.invalidateQueries();
-  } catch (error) {
-    console.debug("Couldn't refetch after impersonation resumed:", error);
-  }
+// A reset, not an invalidation, which would keep the admin's own data on screen
+// until the new answer is in, and let a first request that is still running
+// finish without the target.
+function refetchEverything(): void {
+  void getQueryClient().resetQueries();
 }
 
 // The sign-out action itself never throws once delivered (it expires the
@@ -545,7 +538,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     // Requests sent before this tab knew who was signed in went out without
     // the admin's target; fetch them again as the user they're acting as.
     if (previous === null && isImpersonationUsableBy(user)) {
-      void refetchEverything();
+      refetchEverything();
     }
   }
 
