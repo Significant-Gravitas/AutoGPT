@@ -141,6 +141,7 @@ def for_its_places(path: str, text: str, *, runs: bool = True) -> str:
     """``text`` of a file for the places that it names: none where no model is shown it. A
     key can be written as a path is, so no place is one that stands under a key's name in
     settings, but for a command, or in what is hidden of any other file."""
+    text = text.removeprefix("\ufeff")
     shown = _shown(path, text, runs)
     if shown is None or not is_settings_file(path):
         return shown or ""
