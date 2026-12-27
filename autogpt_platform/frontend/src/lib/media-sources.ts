@@ -28,6 +28,14 @@ export function treatMedia(
   return allowOutside && parsed.protocol === "https:" ? "draw" : "link";
 }
 
+// A picture in a node, a style's `url()`, a link, or an escape that could spell one.
+const MAY_NAME_AN_ADDRESS = /@\s*\{|https?:|\/\/|url|@import|\\|&/i;
+
+/** Whether drawing the diagram could load something its text names. */
+export function diagramMayLoad(source: string): boolean {
+  return MAY_NAME_AN_ADDRESS.test(source);
+}
+
 /** Whether the address is this site's or its API's, each on its own port. */
 export function isOwnSite(url: URL): boolean {
   return [

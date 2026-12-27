@@ -711,6 +711,11 @@ export function useChatSession({
       ? getSessionSentFrom(sessionQuery.data.data.metadata)
       : null;
 
+  // A run of a team expert's routine: nobody writes in it.
+  const isRoutineRun =
+    sessionQuery.data?.status === 200 &&
+    !!sessionQuery.data.data.metadata?.team_routine_run;
+
   // Several people talk in a multiplayer chat.
   const sessionIsMultiplayer =
     sessionQuery.data?.status === 200
@@ -762,6 +767,7 @@ export function useChatSession({
     sessionAutopilotMode,
     sessionIsMultiplayer,
     isInterviewSession,
+    isRoutineRun,
   };
 }
 

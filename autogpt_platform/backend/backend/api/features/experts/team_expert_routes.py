@@ -18,7 +18,7 @@ from typing import Annotated
 
 from autogpt_libs.auth import get_request_context
 from autogpt_libs.auth.models import RequestContext
-from fastapi import APIRouter, Depends, HTTPException, Security
+from fastapi import APIRouter, Depends, HTTPException, Query, Security
 
 from backend.api.features.experts import (
     team_expert_grants,
@@ -27,6 +27,7 @@ from backend.api.features.experts import (
     team_expert_spending,
     team_expert_workflows,
     team_experts,
+    team_routine_reading,
 )
 from backend.api.features.experts.errors import (
     BudgetResetFailedError,
@@ -57,8 +58,10 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertRoutineList,
     TeamExpertRoutineSwitchedOn,
 )
+from backend.api.features.experts.team_routine_reading import TeamExpertRunList
 from backend.api.features.orgs.rollout import require_org_collaboration
 from backend.api.org_rollout import org_rollout_cleanup
+from backend.copilot.sharing.models import SharedChatMessagesPage
 from backend.data.entitlement import enforce_payment_paywall
 from backend.util.exceptions import RoutineUnansweredAsksError
 
@@ -415,6 +418,65 @@ async def disable_team_expert_routine(
     """Also for the organization's owner and admins, in the team or not."""
     return await team_expert_routines.switch_team_routine_off(
         user_id, org_id, ws_id, expert_id, routine_id
+    )
+
+
+@router.get(
+    "/{expert_id}/runs",
+    summary="List the runs of a team expert's routines",
+    operation_id="list_team_expert_runs",
+)
+async def list_team_expert_runs(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    user_id: Caller,
+    routine_id: Annotated[
+        str | None, Query(description="Only the runs of this routine.")
+    ] = None,
+    before: Annotated[
+        str | None, Query(description="Only runs older than the one with this id.")
+    ] = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 20,
+) -> TeamExpertRunList:
+    """What it did on its own, newest first, and what it found. For the team."""
+    return await team_routine_reading.list_team_runs(
+        user_id,
+        org_id,
+        ws_id,
+        expert_id,
+        routine_id=routine_id,
+        before=before,
+        limit=limit,
+    )
+
+
+@router.get(
+    "/{expert_id}/runs/{session_id}/messages",
+    summary="Read a run of a team expert's routine",
+    operation_id="read_team_expert_run",
+)
+async def read_team_expert_run(
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    session_id: str,
+    user_id: Caller,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    before_sequence: Annotated[
+        int | None, Query(description="Only messages before this one.")
+    ] = None,
+) -> SharedChatMessagesPage:
+    """What was said and done in it. For the team, and to read only: nobody writes in a
+    run."""
+    return await team_routine_reading.read_team_run(
+        user_id,
+        org_id,
+        ws_id,
+        expert_id,
+        session_id,
+        limit=limit,
+        before_sequence=before_sequence,
     )
 
 

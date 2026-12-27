@@ -85,3 +85,40 @@ describe("images Otto writes as HTML", () => {
     expect(container.textContent).toContain("cat");
   });
 });
+
+describe("diagrams on a shared page", () => {
+  const PLAIN = "graph TD\n  A[Look]-->B";
+
+  async function shows(diagram: string, shared: boolean) {
+    const container = await renderBubble(
+      `Look\n\n\`\`\`mermaid\n${diagram}\n\`\`\``,
+      { shared },
+    );
+    const block = await waitFor(() => {
+      const found = container.querySelector(
+        '[data-streamdown="mermaid-block"], [data-streamdown="code-block"]',
+      );
+      expect(found).not.toBeNull();
+      return found;
+    });
+    const kind = block?.getAttribute("data-streamdown");
+    cleanup();
+    return kind === "mermaid-block" ? "drawn" : "text";
+  }
+
+  it.each([
+    [`flowchart TD\n  A@{ img: "${OUTSIDE}" }`],
+    ["flowchart TD\n  A@{ img: 'x' }"],
+    ["graph TD\n  A-->B\n  classDef c fill:URL(#a)"],
+    ["graph TD\n  A-->B\n  classDef c fill:u\\72l(#a)"],
+    [`graph TD\n  A["&#x68;ttps"]-->B`],
+    ["graph TD\n  A-->B\n  click A 'http:pictures.example'"],
+  ])("show as text when they may load something: %s", async (diagram) => {
+    expect(await shows(diagram, true)).toBe("text");
+    expect(await shows(diagram, false)).toBe("drawn");
+  });
+
+  it("are drawn otherwise", async () => {
+    expect(await shows(PLAIN, true)).toBe("drawn");
+  });
+});
