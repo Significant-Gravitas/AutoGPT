@@ -34,6 +34,8 @@ class HomeTeamExpertAction(BaseModel):
     expert_id: str
     # The routine to take over.
     routine_id: str | None = None
+    # Somebody wanted it paused, so resuming asks first.
+    paused_by_a_person: bool = False
 
 
 class HomeAttentionItem(BaseModel):

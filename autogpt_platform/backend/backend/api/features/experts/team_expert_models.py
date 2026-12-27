@@ -1,5 +1,7 @@
 """What the API takes and answers for the experts a team owns."""
 
+import hashlib
+import json
 from datetime import datetime
 from typing import Annotated, Literal, Self
 
@@ -313,6 +315,15 @@ class TeamExpertRoutine(BaseModel):
         "now. Switching it on makes the caller responsible. A run can also be left out "
         "for another reason, such as an organization without a plan.",
     )
+    version: str = Field(
+        description="Stands for what it does, when, with which accounts and for whom. "
+        "Sent along when switching it on, it is refused if any of that has changed."
+    )
+    notice: str | None = Field(
+        default=None,
+        description="What whoever switches it on, or takes it over, should know first, "
+        "in the list and for those who can.",
+    )
 
     @staticmethod
     def of(row: prisma.models.ExpertRoutine) -> "TeamExpertRoutine":
@@ -333,7 +344,21 @@ class TeamExpertRoutine(BaseModel):
             enabled=enabled,
             responsible_user_id=row.responsibleUserId if enabled else None,
             connection_ids=row.connectionIds,
+            version=_version(row),
         )
+
+
+def _version(row: prisma.models.ExpertRoutine) -> str:
+    shown = [
+        row.title,
+        row.prompt,
+        row.crons,
+        row.timezone,
+        row.runAt.isoformat() if row.runAt else None,
+        sorted(row.connectionIds),
+        row.responsibleUserId,
+    ]
+    return hashlib.sha256(json.dumps(shown).encode()).hexdigest()
 
 
 class TeamExpertRoutineList(BaseModel):
@@ -365,6 +390,12 @@ class SwitchTeamExpertRoutineOnRequest(BaseModel):
         max_length=100,
         description="Which of the expert's connections its runs may use, replacing "
         "those it had. Left out, it keeps them; a new routine has none.",
+    )
+    version: str | None = Field(
+        default=None,
+        max_length=64,
+        description="The routine's version that was agreed to. It is refused with 409 "
+        "if the routine has changed since.",
     )
 
 

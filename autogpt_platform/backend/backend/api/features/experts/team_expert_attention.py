@@ -26,6 +26,7 @@ from backend.data.tenancy import get_user_team_ids
 
 # Why a routine that is on doesn't run, as far as it takes somebody to take it over.
 WhyNobody = Literal["nobody_responsible", "not_a_manager"]
+SOMEONE = "Someone"
 
 
 class TeamExpertNeed(BaseModel):
@@ -39,6 +40,9 @@ class TeamExpertNeed(BaseModel):
     # Credits used this week or, for an approval, in its window; and what it may use.
     spent: int | None = None
     limit: int | None = None
+    # Who paused it, if a person did, and whether from outside the team.
+    paused_by: str | None = None
+    from_outside: bool = False
     # Of the routine to take over.
     routine_id: str | None = None
     routine_title: str | None = None
@@ -64,6 +68,7 @@ async def list_team_expert_needs(
             "visibility": ResourceVisibility.TEAM,
             "organizationId": organization_id,
             "teamId": {"in": team_ids},
+            "ownerUserId": None,
             "isTemplate": False,
             "isArchived": False,
         },
@@ -93,12 +98,21 @@ async def _spending(
         "expert": to_model(row),
     }
     if row.schedulesPausedAt is not None:
-        by_budget = await has_open_weekly_budget_pause(row.id)
+        since = row.schedulesPausedAt
+        if not await has_open_weekly_budget_pause(row.id):
+            who, from_outside = await _paused_by(row.id)
+            return TeamExpertNeed(
+                action="resume",
+                since=since,
+                paused_by=who,
+                from_outside=from_outside,
+                **place,
+            )
         return TeamExpertNeed(
             action="resume",
-            since=row.schedulesPausedAt,
-            spent=await get_weekly_spend(row.id) if by_budget else None,
-            limit=effective_weekly_budget(row) if by_budget else None,
+            since=since,
+            spent=await get_weekly_spend(row.id),
+            limit=effective_weekly_budget(row),
             **place,
         )
     past = await approval_needed_by_team(row)
@@ -106,6 +120,26 @@ async def _spending(
         return None
     spent, threshold = past
     return TeamExpertNeed(action="approve_more", spent=spent, limit=threshold, **place)
+
+
+async def _paused_by(expert_id: str) -> tuple[str, bool]:
+    """The name of whoever paused it last, and whether they did from outside the team."""
+    pause = await prisma.models.AuditLog.prisma().find_first(
+        where={
+            "entityType": "Expert",
+            "entityId": expert_id,
+            "action": "TEAM_EXPERT_PAUSED",
+        },
+        order={"createdAt": "desc"},
+    )
+    if pause is None:
+        return SOMEONE, False
+    person = await prisma.models.User.prisma().find_unique(
+        where={"id": pause.actorUserId}
+    )
+    details = pause.afterJson if isinstance(pause.afterJson, dict) else {}
+    name = (person.name or person.email) if person else SOMEONE
+    return name, bool(details.get("fromOutsideTheTeam"))
 
 
 async def _nobodys_routines(

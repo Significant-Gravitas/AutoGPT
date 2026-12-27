@@ -622,7 +622,8 @@ async def enforce_expert_run_budget(
 ) -> None:
     """Run-start gate for expert-attributed executions: schedules, triggers,
     and agent runs launched from an expert's chat (``run_agent`` passes the
-    session's expert_id). Chat turns and ``run_block`` are not executions.
+    session's expert_id). Chat turns are not executions, nor is ``run_block``, but a
+    paid block of a team's expert asks this too, and so does each run of its routines.
 
     Raises ExpertRunPausedError when the expert is archived, paused, has
     hit her weekly credit budget — breaching pauses her and posts an

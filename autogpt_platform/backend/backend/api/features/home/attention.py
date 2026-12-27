@@ -267,19 +267,18 @@ def _team_expert_attention(need: TeamExpertNeed) -> HomeAttentionItem:
     else:
         id = f"team-paused-{need.expert.id}"
         title = f"{name} is paused"
+        outside = ", from outside the team" if need.from_outside else ""
         description = (
             f"Weekly budget reached: {need.spent} of {need.limit} credits."
-            if need.limit is not None
-            else "Someone paused it."
+            if need.paused_by is None
+            else f"{need.paused_by} paused it{outside}."
         )
         why = "Its routines and workflows don't run for anyone in the team."
     return HomeAttentionItem(
         id=id,
         kind="approval" if need.action == "approve_more" else "paused",
         # One paused by hand is how somebody wanted it.
-        priority=(
-            "normal" if need.action == "resume" and need.limit is None else "high"
-        ),
+        priority="normal" if need.paused_by else "high",
         title=title,
         description=description,
         why_it_matters=why,
@@ -291,6 +290,7 @@ def _team_expert_attention(need: TeamExpertNeed) -> HomeAttentionItem:
             team_id=need.team_id,
             expert_id=need.expert.id,
             routine_id=need.routine_id,
+            paused_by_a_person=need.paused_by is not None,
         ),
         primary_action=HomeAction(label="Open team", href="/team"),
     )

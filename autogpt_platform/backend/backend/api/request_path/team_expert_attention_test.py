@@ -2,7 +2,7 @@
 and how it is gone for all once one has seen to it. Through the real app."""
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -10,6 +10,8 @@ import pytest
 from backend.api.features.experts import spend_approval
 from backend.api.features.experts.scheduling import WEEKLY_PAUSE_REASON_PREFIX
 from backend.api.features.experts.team_routine_runs import (
+    ROUTINE_GOES_ON,
+    ROUTINE_STOPPED,
     claim_due_team_routines,
     team_routine_to_run,
 )
@@ -62,6 +64,7 @@ async def test_a_routine_nobody_is_responsible_for_is_taken_over(
         "team_id": scene.squad,
         "expert_id": expert_id,
         "routine_id": routine.id,
+        "paused_by_a_person": False,
     }
     # Not for whoever doesn't manage them: the one before, a member, the owner.
     for person in (scene.lead, scene.member, scene.owner):
@@ -76,6 +79,56 @@ async def test_a_routine_nobody_is_responsible_for_is_taken_over(
     assert await _needs(api, scene, second) == []
     row = await db.expertroutine.find_unique_or_raise(where={"id": routine.id})
     assert row.nextRunAt == routine.nextRunAt
+
+
+async def test_what_is_taken_over_is_what_was_shown(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    routine = await _on(api, scene, {"prompt": "Read https://news.example.com/today."})
+    path = scene.experts(f"/{routine.expertId}/routines")
+    second = await _second_manager(scene)
+
+    async def shown(person: Account) -> dict[str, Any]:
+        listed = await api.get(path, headers=scene.headers(person))
+        [seen] = listed.json()["routines"]
+        return seen
+
+    async def takes_over(version: str) -> httpx.Response:
+        return await api.post(
+            f"{path}/{routine.id}/enable",
+            json={"version": version},
+            headers=scene.headers(second),
+        )
+
+    first = await shown(second)
+    assert "It runs on your usage in" in first["notice"]
+    assert "It may use no connected account." in first["notice"]
+    assert "let it open https://news.example.com/today" in first["notice"]
+    assert (await shown(scene.member))["notice"] is None
+
+    changed = await api.patch(
+        f"{path}/{routine.id}",
+        json={"prompt": "Something else."},
+        headers=scene.headers(scene.lead),
+    )
+    assert changed.status_code == 200, changed.text
+    refused = await takes_over(first["version"])
+    assert refused.status_code == 409, refused.text
+    assert "Look at it again" in refused.json()["detail"]
+    row = await db.expertroutine.find_unique_or_raise(where={"id": routine.id})
+    assert row.responsibleUserId == scene.lead.user_id
+
+    now = await shown(second)
+    assert now["prompt"] == "Something else."
+    taken = await takes_over(now["version"])
+    assert taken.status_code == 200, taken.text
+    assert taken.json()["routine"]["responsible_user_id"] == second.user_id
+    # Whose it is belongs to it as well, and the accounts and times do.
+    versions = {first["version"], now["version"], (await shown(second))["version"]}
+    for data in ({"connectionIds": ["one"]}, {"crons": ["0 1 * * *"]}):
+        await db.expertroutine.update(where={"id": routine.id}, data=data)
+        versions.add((await shown(second))["version"])
+    assert len(versions) == 5
 
 
 async def test_its_person_back_in_the_role_it_goes_on_and_makes_up_for_nothing(
@@ -100,7 +153,17 @@ async def test_its_person_back_in_the_role_it_goes_on_and_makes_up_for_nothing(
     assert row.nextRunAt == routine.nextRunAt
     await _due(routine.id, minutes=1)
     assert await claim_due_team_routines(1_000) == [routine.id]
-    assert (await team_routine_to_run(routine.id)).run is not None
+    for _ in range(2):
+        assert (await team_routine_to_run(routine.id)).run is not None
+    # The organization's log says both, each once.
+    rows = await db.auditlog.find_many(
+        where={"entityId": str(routine.expertId)}, order={"createdAt": "asc"}
+    )
+    told = [r for r in rows if r.action in (ROUTINE_STOPPED, ROUTINE_GOES_ON)]
+    assert [(r.action, r.actorUserId, r.teamId) for r in told] == [
+        (ROUTINE_STOPPED, scene.lead.user_id, scene.squad),
+        (ROUTINE_GOES_ON, scene.lead.user_id, scene.squad),
+    ]
 
 
 async def test_so_is_one_whose_persons_account_is_gone(
@@ -127,14 +190,24 @@ async def test_a_pause_is_told_with_its_reason_until_it_ends(
     routine = await _on(api, scene)
     expert_id = str(routine.expertId)
     second = await _second_manager(scene)
-    await _post(api, scene, expert_id, "/pause")
-    [item] = await _needs(api, scene, second)
-    assert (item["title"], item["description"]) == (
-        "Ada is paused",
-        "Someone paused it.",
-    )
-    assert (item["priority"], item["team_expert"]["action"]) == ("normal", "resume")
-    await _post(api, scene, expert_id, "/resume")
+    for person, name, where in (
+        (scene.lead, "Grace", ""),
+        (scene.owner, "Linus", ", from outside the team"),
+    ):
+        await db.user.update(where={"id": person.user_id}, data={"name": name})
+        paused = await api.post(
+            scene.experts(f"/{expert_id}/pause"), headers=scene.headers(person)
+        )
+        assert paused.status_code == 200, paused.text
+        [item] = await _needs(api, scene, second)
+        assert (item["title"], item["description"]) == (
+            "Ada is paused",
+            f"{name} paused it{where}.",
+        )
+        assert item["priority"] == "normal"
+        assert item["team_expert"]["action"] == "resume"
+        assert item["team_expert"]["paused_by_a_person"] is True
+        await _post(api, scene, expert_id, "/resume")
     assert await _needs(api, scene, second) == []
 
     await db.expert.update(
@@ -149,6 +222,7 @@ async def test_a_pause_is_told_with_its_reason_until_it_ends(
     [item] = await _needs(api, scene, second)
     assert item["description"] == "Weekly budget reached: 60 of 40 credits."
     assert item["priority"] == "high"
+    assert item["team_expert"]["paused_by_a_person"] is False
     await _post(api, scene, expert_id, "/resume")
     assert await _needs(api, scene, second) == []
 
@@ -187,6 +261,14 @@ async def test_managers_set_when_it_waits_for_approval(
     # Never, and the platform's again.
     assert await threshold(0) == (None, False)
     assert await threshold(None) == (50, True)
+    rows = await db.auditlog.find_many(
+        where={"entityId": expert_id, "action": "TEAM_EXPERT_CHANGED"},
+        order={"createdAt": "asc"},
+    )
+    assert [cast(dict[str, Any], row.afterJson) for row in rows] == [
+        {"changed": ["approval_threshold"], "approvalThreshold": value}
+        for value in (61, 60, 0, None)
+    ]
 
     # Another limit is changed without touching it.
     await threshold(61)

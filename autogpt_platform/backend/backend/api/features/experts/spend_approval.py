@@ -57,9 +57,6 @@ class SpendApprovalNeeded(BaseModel):
     # The expert's own scope, where its thread message is posted.
     organization_id: str | None = None
     team_id: str | None = None
-    # A team owns the expert, so whoever manages its experts approves, for
-    # everyone: there is nothing to park or to ask the user.
-    by_managers: bool = False
 
     @property
     def refusal(self) -> str:
@@ -137,7 +134,6 @@ async def spend_approval_required(
         window=window,
         organization_id=expert.organizationId if expert else None,
         team_id=expert.teamId if expert else None,
-        by_managers=teams,
     )
 
 

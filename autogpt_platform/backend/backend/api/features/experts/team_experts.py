@@ -158,7 +158,13 @@ async def update_budget(
             await change.expert(expert_id)
             return
         await change.update(expert_id, data)
-        await change.record("TEAM_EXPERT_CHANGED", expert_id, changed=sorted(named))
+        values = {"approvalThreshold": budget.approval_threshold}
+        await change.record(
+            "TEAM_EXPERT_CHANGED",
+            expert_id,
+            changed=sorted(named),
+            **(values if "approval_threshold" in named else {}),
+        )
 
 
 async def update_mode(

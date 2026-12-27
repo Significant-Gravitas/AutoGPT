@@ -46,6 +46,7 @@ from backend.api.features.experts.team_experts import permissions_of, team_stand
 from backend.api.features.experts.team_routine_runs import SHORTEST_INTERVAL
 from backend.copilot.given_addresses import addresses_in
 from backend.copilot.scheduled_chats.forget import forget_failures
+from backend.data.db import prisma as prisma_client
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.expert_access import (
     ExpertAccess,
@@ -59,6 +60,7 @@ from backend.util.cron import next_run, validate_cron
 from backend.util.exceptions import (
     NotAuthorizedError,
     NotFoundError,
+    RoutineChangedError,
     RoutineNotFoundError,
     RoutineUnansweredAsksError,
 )
@@ -77,6 +79,7 @@ ROUTINE_NOT_FOUND = "Routine not found"
 JOIN_TO_READ = "Join this team to see what its experts do on their own."
 NOT_THE_EXPERTS = "Give the expert that connection first."
 ITS_ROUTINES = "the expert's routines"
+CHANGED = "Somebody has changed this routine meanwhile. Look at it again first."
 GOES_ON = "It has a new name and goes on as before, for whoever is responsible for it."
 
 
@@ -98,7 +101,12 @@ async def list_team_routines(
     )
     if expert is None:
         raise NotFoundError(EXPERT_NOT_FOUND)
-    routines = [_seen_by(standing, row) for row in expert.Routines or []]
+    rows = expert.Routines or []
+    notices = await _notices(prisma_client, standing, expert, rows)
+    routines = [
+        _seen_by(standing, row).model_copy(update={"notice": notices.get(row.id)})
+        for row in rows
+    ]
     people = {r.responsible_user_id for r in routines if r.responsible_user_id}
     managers = {
         person
@@ -286,13 +294,16 @@ async def switch_team_routine_on(
     wanted: ChangeTeamExpertRoutineRequest | None = None,
     *,
     connection_ids: list[str] | None = None,
+    version: str | None = None,
 ) -> TeamExpertRoutineSwitchedOn:
     """Switch the routine on, with *user_id* responsible for it, also when somebody
     else had switched it on. Its runs may use *connection_ids* of the expert's
     connections; None keeps what it had. With *wanted*, change it first, or neither if
     either is refused; one that is on and gets only a new title goes on as it was.
+    *version* is the one they were shown, if the caller knows it.
 
     Raises:
+        RoutineChangedError: it isn't that version any more.
         NotFoundError: no such team, expert or routine, or *user_id* may not see it.
         NotAuthorizedError: they may not manage the team's experts.
         RoutineUnansweredAsksError: what it asks isn't answered.
@@ -302,6 +313,8 @@ async def switch_team_routine_on(
     timezone = await _timezone(user_id)
     async with changing_team_experts(user_id, organization_id, team_id) as change:
         row = await _locked_routine(change, expert_id, routine_id)
+        if version not in (None, TeamExpertRoutine.of(row).version):
+            raise RoutineChangedError(CHANGED)
         before = row
         was_on = TeamExpertRoutine.of(row).enabled
         if wanted is not None:
@@ -338,7 +351,7 @@ async def _switched_on(
         _future(row.runAt)
     elif not crons:
         raise ValueError("Say when it runs first.")
-    given = await _given(change, str(row.expertId))
+    given = await _given(change.tx, change.standing, str(row.expertId))
     if connection_ids is None:
         only = [id for id in row.connectionIds if id in given]
     elif unknown := set(connection_ids) - given.keys():
@@ -540,13 +553,15 @@ def _seen_by(
     return routine
 
 
-async def _given(change: TeamExpertChange, expert_id: str) -> dict[str, str]:
+async def _given(
+    client: Prisma, standing: TeamExpertStanding, expert_id: str
+) -> dict[str, str]:
     """The expert's connections by id, each with the name it has."""
-    grants = await change.tx.expertcredential.find_many(where={"expertId": expert_id})
+    grants = await client.expertcredential.find_many(where={"expertId": expert_id})
     place = ConnectionPlace(
-        organization_id=change.standing.organization_id, team_id=change.standing.team_id
+        organization_id=standing.organization_id, team_id=standing.team_id
     )
-    rows = await granted_rows(place, [g.credentialId for g in grants], change.tx)
+    rows = await granted_rows(place, [g.credentialId for g in grants], client)
     names = {row.id: f"{row.displayName} ({row.provider})" for row in rows}
     # A sign-in without a title is called after its service, as another one may be.
     alike = [name for name, times in Counter(names.values()).items() if times > 1]
@@ -558,12 +573,34 @@ async def _given(change: TeamExpertChange, expert_id: str) -> dict[str, str]:
 
 async def _notice(change: TeamExpertChange, row: prisma.models.ExpertRoutine) -> str:
     """What whoever is responsible for the routine from now on should know."""
-    given = await _given(change, str(row.expertId))
-    uses = [given[id] for id in row.connectionIds if id in given]
     expert = await change.expert(str(row.expertId))
-    organization = await change.tx.organization.find_unique_or_raise(
-        where={"id": change.standing.organization_id}
+    return (await _notices(change.tx, change.standing, expert, [row]))[row.id]
+
+
+async def _notices(
+    client: Prisma,
+    standing: TeamExpertStanding,
+    expert: prisma.models.Expert,
+    rows: list[prisma.models.ExpertRoutine],
+) -> dict[str, str]:
+    """The same for each of the expert's routines, by its id, for somebody who can
+    become responsible for it."""
+    if not standing.may_manage or not rows:
+        return {}
+    given = await _given(client, standing, expert.id)
+    organization = await client.organization.find_unique_or_raise(
+        where={"id": standing.organization_id}
     )
+    return {row.id: _what_to_know(row, given, expert, organization) for row in rows}
+
+
+def _what_to_know(
+    row: prisma.models.ExpertRoutine,
+    given: dict[str, str],
+    expert: prisma.models.Expert,
+    organization: prisma.models.Organization,
+) -> str:
+    uses = [given[id] for id in row.connectionIds if id in given]
     opens = addresses_in(row.prompt)
     return (
         f"It runs on your usage in {organization.name}, and everyone in the team who "

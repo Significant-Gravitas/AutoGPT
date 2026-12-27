@@ -63,7 +63,7 @@ from backend.api.features.orgs.rollout import require_org_collaboration
 from backend.api.org_rollout import org_rollout_cleanup
 from backend.copilot.sharing.models import SharedChatMessagesPage
 from backend.data.entitlement import enforce_payment_paywall
-from backend.util.exceptions import RoutineUnansweredAsksError
+from backend.util.exceptions import RoutineChangedError, RoutineUnansweredAsksError
 
 
 async def caller_in_organization(
@@ -382,7 +382,7 @@ async def update_team_expert_routine(
     dependencies=[Depends(enforce_payment_paywall)],
     responses={
         400: {"description": "Its times don't work, e.g. one that has passed"},
-        409: {"description": "It has questions to answer first"},
+        409: {"description": "It has questions to answer first, or has changed"},
     },
 )
 async def enable_team_expert_routine(
@@ -402,8 +402,9 @@ async def enable_team_expert_routine(
             expert_id,
             routine_id,
             connection_ids=request.connection_ids if request else None,
+            version=request.version if request else None,
         )
-    except RoutineUnansweredAsksError as e:
+    except (RoutineUnansweredAsksError, RoutineChangedError) as e:
         raise HTTPException(409, detail=str(e)) from e
 
 
