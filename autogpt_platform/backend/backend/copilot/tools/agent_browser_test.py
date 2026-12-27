@@ -17,7 +17,7 @@ import pytest
 from backend.copilot.executor.processor import _CANCEL_GRACE_SECONDS
 from backend.copilot.model import ChatSession
 from backend.data.workspace import WorkspaceFile
-from backend.util.request import BlockedHostError
+from backend.util.request import BlockedHostError, UnresolvableHostError
 from backend.util.request_test_helpers import trust_endpoints
 from backend.util.workspace import WorkspaceManager
 
@@ -148,9 +148,7 @@ class TestSsrfViaValidateUrl:
     @pytest.mark.asyncio
     async def test_unresolvable_host_returns_blocked_url_error(self):
         with patch(_VALIDATE_URL, new_callable=AsyncMock) as mock_validate:
-            mock_validate.side_effect = ValueError(
-                "Unable to resolve IP address for hostname bad.invalid"
-            )
+            mock_validate.side_effect = UnresolvableHostError()
             result = await self.tool._execute(
                 user_id="user1", session=self.session, url="https://bad.invalid"
             )

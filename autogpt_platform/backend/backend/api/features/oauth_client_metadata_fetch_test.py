@@ -82,7 +82,7 @@ async def test_a_refused_host_reads_as_one_that_does_not_exist(
         (401, None, True),
         (403, None, True),
         (200, TimeoutError(), True),
-        (200, UnresolvableHostError("Unable to resolve IP address"), True),
+        (200, UnresolvableHostError(), True),
         (404, None, False),
         (200, ValueError("the document is larger than 10000 bytes"), False),
     ],

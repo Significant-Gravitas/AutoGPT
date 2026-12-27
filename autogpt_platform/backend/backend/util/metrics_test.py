@@ -12,8 +12,10 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import queue
 import smtplib
 import sys
+import threading
 import time
 from collections.abc import Callable
 from unittest.mock import AsyncMock
@@ -224,10 +226,16 @@ async def test_a_refused_host_is_dropped_and_one_not_found_is_kept(
 
 
 def test_a_chain_of_errors_that_loops_is_read_once() -> None:
+    """In a thread, so that reading it for ever fails this test, not the whole run."""
     first, second = ValueError("first"), ValueError("second")
     first.__cause__, second.__cause__ = second, first
+    hint = {"exc_info": (ValueError, first, None)}
+    answers: queue.SimpleQueue[dict | None] = queue.SimpleQueue()
+    threading.Thread(
+        target=lambda: answers.put(_before_send({}, hint)), daemon=True
+    ).start()
 
-    assert _before_send({}, {"exc_info": (ValueError, first, None)}) is not None
+    assert answers.get(timeout=30) is not None
 
 
 def test_before_send_scrubs_secrets_from_actual_exception_event() -> None:

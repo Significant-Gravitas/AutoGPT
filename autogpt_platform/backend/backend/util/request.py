@@ -1158,6 +1158,8 @@ class Requests:
             except (aiohttp.ClientConnectorDNSError, aiohttp.ClientSSLError):
                 raise  # It says why itself, and names no address.
             except aiohttp.ClientConnectorError as error:
+                # This line can name the host: the SQL block's, which is secret,
+                # is only looked up and never requested.
                 logger.warning(
                     f"Cannot connect to {error.host}:{error.port}: {error.os_error}"
                 )
