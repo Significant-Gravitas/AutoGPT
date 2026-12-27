@@ -1754,7 +1754,9 @@ class TestReplyContext:
         )
         replied.components = [MagicMock(spec=discord.ActionRow, children=[button])]
 
-        assert "Which folder?" in adapter._with_reply_context(replied, "the first")
+        out = adapter._with_reply_context(replied, "the first")
+
+        assert out == "[Replying to Bently]\nWhich folder?\n\nthe first"
 
     def test_a_person_who_writes_as_a_card_does_is_quoted(self):
         adapter, _ = _bare_adapter()

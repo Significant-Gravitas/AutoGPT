@@ -358,7 +358,7 @@ def _repeating(password: str) -> str:
         ("./hunter2 --password=hunter2", "hunter2", True),
         ("./reset.sh hunter2", "hunter2", True),
         # A part of another word, or too short to tell.
-        ("./reset.sh --password=pass", "a passphrase", True),
+        ("./reset.sh --token=rest", "the restored one", True),
         ("curl -u sam:a https://x.example", "a new one", True),
     ],
 )
