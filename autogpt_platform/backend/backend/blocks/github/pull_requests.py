@@ -368,27 +368,9 @@ class GithubReadPullRequestBlock(Block):
             credentials,
             input_data.pr_url,
         )
-        changes = None
-        if input_data.include_pr_changes:
-            head_sha = (pull_request.get("head") or {}).get("sha")
-            if not head_sha:
-                raise ValueError(_PR_CHANGED)
-            changes = await self.read_pr_changes(
-                credentials,
-                input_data.pr_url,
-                head_sha=head_sha,
-                changed_files=pull_request.get("changed_files"),
-            )
-            # The files endpoint pages by PR number, not revision. Check both
-            # ends of the comparison before sending any outputs downstream.
-            # This rejects changes still visible at this read; one reverted
-            # before it is not detected (see read_pr_changes).
-            latest = await self.read_pr(credentials, input_data.pr_url)
-            for side in ("head", "base"):
-                sha = (pull_request.get(side) or {}).get("sha")
-                if not sha or sha != (latest.get(side) or {}).get("sha"):
-                    raise ValueError(_PR_CHANGED)
-
+        # Metadata comes from one response, so send it before the optional
+        # diff read. A failed diff read then still leaves the metadata
+        # outputs downstream, as before pagination was added.
         title, body, author = self._pr_summary(pull_request)
         yield "title", title
         yield "body", body
@@ -397,8 +379,27 @@ class GithubReadPullRequestBlock(Block):
         yield "head_branch", pull_request.get("head", {}).get("ref", "")
         yield "target_branch", pull_request.get("base", {}).get("ref", "")
 
-        if changes is not None:
-            yield "changes", changes
+        if not input_data.include_pr_changes:
+            return
+        head_sha = (pull_request.get("head") or {}).get("sha")
+        if not head_sha:
+            raise ValueError(_PR_CHANGED)
+        changes = await self.read_pr_changes(
+            credentials,
+            input_data.pr_url,
+            head_sha=head_sha,
+            changed_files=pull_request.get("changed_files"),
+        )
+        # The files endpoint pages by PR number, not revision. Check both
+        # ends of the comparison before sending the changes downstream.
+        # This rejects changes still visible at this read; one reverted
+        # before it is not detected (see read_pr_changes).
+        latest = await self.read_pr(credentials, input_data.pr_url)
+        for side in ("head", "base"):
+            sha = (pull_request.get(side) or {}).get("sha")
+            if not sha or sha != (latest.get(side) or {}).get("sha"):
+                raise ValueError(_PR_CHANGED)
+        yield "changes", changes
 
     @staticmethod
     async def read_pr(credentials: GithubCredentials, pr_url: str) -> dict:

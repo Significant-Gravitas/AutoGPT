@@ -90,16 +90,39 @@ class TestReadPrChangesPagination:
         moved = {**initial, side: {"sha": "new"}}
         block = GithubReadPullRequestBlock()
         api = _PagedApi([_file(n) for n in range(105)])
+        outputs: list[str] = []
         with (
             mock.patch.object(pull_requests, "get_api", return_value=api),
             mock.patch.object(block, "read_pr", side_effect=[initial, moved]),
             pytest.raises(ValueError, match="changed while"),
         ):
-            async for _ in block.run(
+            async for name, _ in block.run(
                 mock.Mock(pr_url=PR_URL, include_pr_changes=True),
                 credentials=TEST_CREDENTIALS,
             ):
-                pytest.fail("No partial result should reach downstream blocks")
+                outputs.append(name)
+        assert "changes" not in outputs
+        assert "pull_request" in outputs
+
+    async def test_metadata_is_sent_when_the_diff_read_fails(self):
+        initial = {"head": {"sha": "old"}, "base": {"sha": "base"}, "title": "T"}
+        block = GithubReadPullRequestBlock()
+        outputs: dict = {}
+        with (
+            mock.patch.object(block, "read_pr", return_value=initial),
+            mock.patch.object(
+                block, "read_pr_changes", side_effect=RuntimeError("page 2 failed")
+            ),
+            pytest.raises(RuntimeError, match="page 2 failed"),
+        ):
+            async for name, value in block.run(
+                mock.Mock(pr_url=PR_URL, include_pr_changes=True),
+                credentials=TEST_CREDENTIALS,
+            ):
+                outputs[name] = value
+        assert outputs["title"] == "T"
+        assert outputs["pull_request"] == initial
+        assert "changes" not in outputs
 
     async def test_a_force_push_reverted_before_the_final_read(self):
         # Page two comes from B, even though both metadata reads see A.
@@ -113,16 +136,19 @@ class TestReadPrChangesPagination:
             file["contents_url"] = file["contents_url"].replace("ref=old", "ref=new")
         api = _PagedApi(files)
         block = GithubReadPullRequestBlock()
+        outputs: list[str] = []
         with (
             mock.patch.object(pull_requests, "get_api", return_value=api),
             mock.patch.object(block, "read_pr", return_value=initial),
             pytest.raises(ValueError, match="changed while"),
         ):
-            async for _ in block.run(
+            async for name, _ in block.run(
                 mock.Mock(pr_url=PR_URL, include_pr_changes=True),
                 credentials=TEST_CREDENTIALS,
             ):
-                pytest.fail("Mixed revisions must not reach downstream blocks")
+                outputs.append(name)
+        assert "changes" not in outputs
+        assert "pull_request" in outputs
         assert len(api.requests) == 2
 
     async def test_a_page_of_deletions_is_checked_again(self):
