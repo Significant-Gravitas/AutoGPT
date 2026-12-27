@@ -1083,8 +1083,9 @@ class CoPilotProcessor:
                 )
             )
             if is_unwatched_run(session):
-                # `_may_run_in` let no other turn get here than the routine's own.
-                assert entry.scheduled is not None
+                if entry.scheduled is None:
+                    # `_may_run_in` lets no turn but the routine's own get here.
+                    raise RuntimeError("team_routine_without_its_schedule")
                 # As stored: a turn that is started again goes on where it was.
                 stored = await _as_stored(session)
                 run = UnwatchedRun(

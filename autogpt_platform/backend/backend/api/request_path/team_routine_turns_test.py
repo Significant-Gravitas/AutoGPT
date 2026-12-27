@@ -323,6 +323,8 @@ async def test_one_that_runs_once_never_does_twice(
         refused = await once(refusal)
         assert refused.firedAt is None and refused.nextRunAt is not None
         assert refused.nextRunAt > datetime.now(UTC)
+        # No empty chat is left, only that of the run nobody can tell of.
+        assert await db.chatsession.count(where={"expertId": refused.expertId}) == 1
     assert not await team_routine_runs.start_team_routine_once(unsure.id)
 
 
@@ -385,7 +387,11 @@ async def test_a_run_waits_while_its_person_has_too_many_chats_going(
             "It didn't run: the plan it runs on doesn't allow it now.",
             False,
         ),
-        (TurnRefusal(reason="unread", kind="outage", transient=True), None, False),
+        (
+            TurnRefusal(reason="unread", kind="outage", transient=True),
+            "It didn't run: something went wrong on our side.",
+            False,
+        ),
     ],
 )
 async def test_a_run_nothing_pays_for_is_skipped_and_said(
@@ -394,7 +400,7 @@ async def test_a_run_nothing_pays_for_is_skipped_and_said(
     turns: Turns,
     mocker: MockerFixture,
     refusal: TurnRefusal,
-    reason: str | None,
+    reason: str,
     tells: bool,
 ) -> None:
     routine = await _on(api, scene)
@@ -411,7 +417,7 @@ async def test_a_run_nothing_pays_for_is_skipped_and_said(
     assert turns.queued() == []
     assert (await _row(routine.id)).enabledAt is not None
     ends = [(data["reason"], chat) for data, chat in await _ends(routine.id)]
-    assert ends == ([(reason, None)] * 2 if reason else [])
+    assert ends == [(reason, None)] * 2
     # One note for each reset, to whoever is responsible, in a chat of their own.
     chats = await db.chatsession.find_many(
         where={"organizationId": scene.org_id}, include={"Messages": True}

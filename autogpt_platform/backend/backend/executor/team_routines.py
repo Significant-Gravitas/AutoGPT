@@ -15,7 +15,11 @@ from typing import TYPE_CHECKING
 from backend.api.features.experts.team_routine_runs import TeamRoutineRun
 from backend.copilot.active_turns import ConcurrentTurnLimitError
 from backend.copilot.executor.utils import ScheduledTurnOrigin
-from backend.copilot.model import ChatSession, create_chat_session
+from backend.copilot.model import (
+    ChatSession,
+    create_chat_session,
+    delete_chat_session,
+)
 from backend.copilot.scheduled_chats.notices import post_notice, skip_notice
 from backend.copilot.scheduled_chats.run_log import finished_event
 from backend.copilot.turn_queue import TurnRefusal, turn_refusal
@@ -72,6 +76,8 @@ async def _start(routine_id: str) -> None:
     if not started:
         logger.warning(f"Routine #{routine_id} didn't start: its turn was refused")
         await db.team_routine_not_started(routine_id)
+        # Nothing was said in it, so the team has nothing to read there.
+        await delete_chat_session(chat.session_id, run.user_id)
 
 
 async def _queue(
@@ -104,8 +110,11 @@ async def _skipped(run: TeamRoutineRun, refusal: TurnRefusal) -> None:
     """Keep that it didn't run, and tell whoever is responsible why."""
     logger.info(f"Routine #{run.routine_id} is skipped: its person {refusal.reason}")
     if refusal.transient:
-        return
-    used_up = refusal.kind == "usage"
+        why = "something went wrong on our side."
+    elif refusal.kind == "usage":
+        why = "the usage it runs on was used up."
+    else:
+        why = "the plan it runs on doesn't allow it now."
     await get_database_manager_async_client().create_activity_event(
         run.user_id,
         finished_event(
@@ -115,13 +124,11 @@ async def _skipped(run: TeamRoutineRun, refusal: TurnRefusal) -> None:
             session_id=None,
             title=run.title,
             status="failed",
-            reason=(
-                "It didn't run: the usage it runs on was used up."
-                if used_up
-                else "It didn't run: the plan it runs on doesn't allow it now."
-            ),
+            reason=f"It didn't run: {why}",
         ),
     )
+    if refusal.transient:
+        return
     notice = skip_notice(
         refusal,
         title=run.title,

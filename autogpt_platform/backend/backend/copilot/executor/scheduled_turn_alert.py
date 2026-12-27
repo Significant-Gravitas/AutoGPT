@@ -43,6 +43,7 @@ from backend.copilot.scheduled_chats.run_log import (
 )
 from backend.copilot.scheduled_chats.service import ScheduledRun
 from backend.copilot.tools.models import ResponseType
+from backend.copilot.unwatched_run import NOT_IN_A_ROUTINES_RUN
 from backend.data.activity_event import ActivityEventDraft
 from backend.monitoring.instrumentation import COPILOT_SCHEDULED_TURN_FAILURES
 from backend.util.clients import get_database_manager_async_client
@@ -113,6 +114,10 @@ class ScheduledTurnWatch:
         if not _ours(chunk.toolName):
             return
         error_type = tool_error_type(chunk.output)
+        if error_type == NOT_IN_A_ROUTINES_RUN:
+            # A rule of such a run, which the expert reads and works around. Nothing
+            # is broken that switching the routine off would stop.
+            return
         # A platform tool can also fail without an ErrorResponse payload (a
         # login prompt, a held read, a plain-text error).
         if error_type is None and not chunk.success:

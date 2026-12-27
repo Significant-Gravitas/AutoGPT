@@ -37,6 +37,7 @@ from backend.copilot.tools.team_expert_answers import (
 )
 from backend.copilot.trial_reads import trial_reads_fresh
 from backend.copilot.turn_tracing import tool_transaction
+from backend.copilot.unwatched_run import NOT_IN_A_ROUTINES_RUN
 from backend.data.acting_for import access_to_act_for, acting_for
 from backend.data.activity_event import ActivityEventDraft
 from backend.data.db_accessors import (
@@ -999,7 +1000,7 @@ class BaseTool:
                 if why is None:
                     return None, DECIDED
                 return (
-                    self._refused(session, tool_call_id, "not_in_a_routines_run", why),
+                    self._refused(session, tool_call_id, NOT_IN_A_ROUTINES_RUN, why),
                     None,
                 )
             decision = await check_action(

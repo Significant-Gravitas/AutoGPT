@@ -69,8 +69,8 @@ _OPEN_NOTHING = frozenset(
         "view_agent_output",
     }
 )
-# What a run may write: files that show as text, and load nothing where one is opened.
 _THE_WEB = frozenset({"web_fetch", "web_search"})
+# What a run may write: files that show as text, and load nothing where one is opened.
 _TEXT_FILES = {
     ".csv": "text/csv",
     ".json": "application/json",
@@ -109,7 +109,8 @@ async def why_not_unwatched(
     if tool_name == "write_workspace_file":
         return _why_not_write(args)
     if tool_name == "read_last_result":
-        await _run_going_on().close_the_web()
+        if (run := _run_going_on()).last_result is not None:
+            await run.close_the_web()
         return None
     if tool_name in _OPEN_NOTHING:
         return None

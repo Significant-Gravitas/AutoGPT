@@ -23,6 +23,9 @@ from pydantic import BaseModel
 from backend.copilot.given_addresses import GivenAddresses
 from backend.data.db_accessors import chat_db
 
+# The error of a call that a run may not make.
+NOT_IN_A_ROUTINES_RUN = "not_in_a_routines_run"
+
 
 class LastResult(BaseModel):
     """What a routine's last run that worked wrote."""

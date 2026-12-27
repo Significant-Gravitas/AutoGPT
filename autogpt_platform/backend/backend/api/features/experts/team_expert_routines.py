@@ -43,9 +43,7 @@ from backend.api.features.experts.team_expert_writes import (
     changing_team_experts,
 )
 from backend.api.features.experts.team_experts import permissions_of, team_standing
-from backend.api.features.experts.team_routine_runs import (
-    SHORTEST_INTERVAL,
-)
+from backend.api.features.experts.team_routine_runs import SHORTEST_INTERVAL
 from backend.copilot.given_addresses import addresses_in
 from backend.copilot.scheduled_chats.forget import forget_failures
 from backend.data.db import query_raw_with_schema, transaction
