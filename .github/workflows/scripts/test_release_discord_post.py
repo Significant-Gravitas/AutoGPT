@@ -2553,6 +2553,15 @@ class Anyway(unittest.TestCase):
         self.assertEqual(self.go(reads), 0)
         self.assertEqual(len(self.ping_messages()), 1)
 
+    def test_a_post_removed_during_the_last_reads_isnt_pinged(self):
+        # A take-down removes the post after the first check, while the ledger is read.
+        self.world.after_ping_record = lambda: self.world.messages.pop(self.post_id, None)
+        self.assertEqual(self.go([BELL, BELL]), 0)
+        self.assertEqual(self.ping_messages(), {})
+        [ours] = [d for d in ping_records(self.world) if d["ref"] == TAG]
+        self.assertEqual(self.world.newest_state(ours["id"]), "v1 unpinged")
+        self.assertEqual(self.lines(), ["**AutoGPT Platform v0.12.1 wasn't pinged.** Its post is no longer in the channel."])
+
     def test_a_ping_reserved_first_by_another_run_stops_this_one(self):
         self.world.before_ping_record = lambda: ping_record(self.world, NOW, "v1 pinged 923456789012345675",
                                                             tag="autogpt-platform-beta-v0.12.4")
@@ -2618,7 +2627,7 @@ class Anyway(unittest.TestCase):
         self.assertEqual(self.world.messages, {})  # the post went first
         output = self.runner.out.getvalue()
         self.assertIn("a ping message may have gone out without a record of its id", output)
-        self.assertIn("delete the ping message in #announcements by hand", output)
+        self.assertIn("Delete the ping message in #announcements by hand", output)
 
     def test_a_ping_message_that_cant_be_removed_fails_the_take_down_and_a_second_remove_finishes(self):
         self.assertEqual(self.go([BELL, BELL]), 0)
@@ -2627,7 +2636,8 @@ class Anyway(unittest.TestCase):
         del self.world.releases[TAG]
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="deleted", ANNOUNCE_RELEASE_ID=str(self.release["id"]), **PING, **NOTIFY), 1)
         self.assertEqual(list(self.world.messages), [ping_id])  # the post is gone, the ping message isn't
-        self.assertIn("Run the workflow with action remove again", self.runner.out.getvalue())
+        self.assertIn(f"ping message {ping_id} could not be removed", self.runner.out.getvalue())
+        self.assertIn("Delete the ping message in #announcements by hand", self.runner.out.getvalue())
         self.assertIn("needs a person", self.world.notices[-1]["content"])
         self.world.delete_refused = set()
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual", ANNOUNCE_ACTION="remove", **PING), 0)

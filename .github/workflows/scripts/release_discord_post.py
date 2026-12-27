@@ -1446,7 +1446,8 @@ def remove_pings(ctx: Context, release_id: int | None, post_ids: set[str]) -> No
     if left:
         raise AnnounceError(
             "The post was removed, but not every ping message for it: " + "; ".join(left) + ". "
-            "Run the workflow with action remove again, or delete the ping message in #announcements by hand."
+            "Delete the ping message in #announcements by hand. A manual remove also finishes it, but it "
+            "removes everything recorded on the tag, including the post of a newer release on the same tag."
         )
 
 
@@ -1893,7 +1894,8 @@ def ping_anyway(ctx: Context, notifier: NoticeWebhook, offer_id: str, post_id: s
                 clock: Callable[[], datetime.datetime], sleep: Callable[[float], None], place: tuple[str, str]) -> None:
     """The team asked. Each check stops at the first that fails; nothing is
     pinged unless all pass. The release's post and its record are never
-    touched."""
+    touched. The window limits when a reaction is taken: a ping one asked for
+    goes out a few seconds later, even if that is just past the deadline."""
     name = f"AutoGPT Platform {version_text(parse_tag(ctx.tag))}"
     if clock() >= deadline:
         ctx.say("The offer's window closed before the ping: nothing was sent.")
@@ -1947,6 +1949,10 @@ def ping_anyway(ctx: Context, notifier: NoticeWebhook, offer_id: str, post_id: s
     if first is not None:
         _withdraw_ping_record(ctx, ping_id)
         return stop("another ping was reserved first.", f"Alert was pinged <t:{int(first.created_at.timestamp())}:R>.")
+    # Once more, right before the send: a take-down may have run during the reads above.
+    if not ctx.discord.exists(post_id):
+        _withdraw_ping_record(ctx, ping_id)
+        return stop("the post was deleted in Discord.", "Its post is no longer in the channel.")
     link_base = f"https://discord.com/channels/{place[0]}/{place[1]}/"
     post_link = link_base + post_id
     payload = {
