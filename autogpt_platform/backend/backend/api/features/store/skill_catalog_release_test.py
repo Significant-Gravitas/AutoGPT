@@ -4,6 +4,7 @@ an install would accept it."""
 
 import json
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from backend.api.features.store.skill_catalog_checkout import (
     catalog_overridden,
 )
 from backend.api.features.store.skill_catalog_fixture import (
+    drop_hashes,
     expert_yaml,
     skill_md,
     write_catalog,
@@ -167,7 +169,59 @@ def test_a_manifest_that_disagrees_with_the_catalog_fails(tmp_path: Path):
         load_release(tmp_path)
 
 
-def test_only_schema_two_is_accepted(tmp_path: Path):
+def test_the_bundled_catalog_loads_the_same_without_hashes(tmp_path: Path):
+    root = tmp_path / "catalog"
+    shutil.copytree(BUNDLED_CATALOG, root)
+    hashed = load_release(BUNDLED_CATALOG)
+
+    unhashed = load_release(drop_hashes(root))
+
+    manifest = json.loads((root / "release.json").read_text(encoding="utf-8"))
+    assert manifest["executable_files"] == [
+        "partner-co-marketing/tools/clis/crossbeam.js",
+        "partner-co-marketing/tools/clis/partnerstack.js",
+    ]
+    assert unhashed.model_dump(exclude={"manifest_sha256"}) == hashed.model_dump(
+        exclude={"manifest_sha256"}
+    )
+
+
+def test_without_hashes_the_list_decides_what_is_executable(tmp_path: Path):
+    write_catalog(
+        tmp_path,
+        {"demo": {"listed.py": "print(1)\n", "unlisted.py": "print(2)\n"}},
+        executable={"demo/listed.py"},
+    )
+    (tmp_path / "skills/demo/listed.py").chmod(0o644)
+    (tmp_path / "skills/demo/unlisted.py").chmod(0o755)
+
+    release = load_release(drop_hashes(tmp_path))
+
+    assert [(f.relative_path, f.is_executable) for f in release.packages[0].files] == [
+        ("listed.py", True),
+        ("unlisted.py", False),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("executable_files", "message"),
+    [(None, "'executable_files' is missing"), (["demo/gone.py"], "demo/gone.py")],
+)
+def test_without_hashes_a_wrong_executable_list_fails(
+    tmp_path: Path, executable_files: list[str] | None, message: str
+):
+    drop_hashes(write_catalog(tmp_path, {"demo": {}}))
+    manifest = json.loads((tmp_path / "release.json").read_text(encoding="utf-8"))
+    del manifest["executable_files"]
+    if executable_files is not None:
+        manifest["executable_files"] = executable_files
+    (tmp_path / "release.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(CatalogError, match=message):
+        load_release(tmp_path)
+
+
+def test_an_unknown_schema_is_refused(tmp_path: Path):
     write_catalog(tmp_path, {"demo": {}})
     manifest = json.loads((tmp_path / "release.json").read_text(encoding="utf-8"))
     manifest["schema_version"] = 1
