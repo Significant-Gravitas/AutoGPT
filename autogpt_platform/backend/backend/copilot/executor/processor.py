@@ -33,6 +33,7 @@ from backend.copilot.background_execution import (
 from backend.copilot.background_task import BACKGROUND_TIMEOUT_MESSAGE
 from backend.copilot.baseline import stream_chat_completion_baseline
 from backend.copilot.budget_gate import record_refusal, refusal_for
+from backend.copilot.chats.sessions import A_ROUTINES_RUN
 from backend.copilot.config import ChatConfig
 from backend.copilot.context import set_current_turn_id, set_turn_unattended
 from backend.copilot.credential_selection import set_turn_credential_pins
@@ -350,6 +351,15 @@ async def _as_stored(session: "ChatSession") -> "ChatSession":
     if stored is None:
         return session
     return session.model_copy(update={"metadata": stored.metadata})
+
+
+def _may_run_in(session: "ChatSession", entry: CoPilotExecutionEntry) -> bool:
+    """A chat that is a run of a team expert's routine takes that routine's turn and
+    no other, whatever queued it."""
+    routine_id = session.metadata.team_routine_id
+    if routine_id is None:
+        return True
+    return entry.scheduled is not None and entry.scheduled.routine_id == routine_id
 
 
 async def _normalize_private_expert_session_tenancy(
@@ -1015,6 +1025,12 @@ class CoPilotProcessor:
                     else None
                 ),
             )
+
+            if not _may_run_in(session, entry):
+                log.warning("Turn not started: the chat is a run of a routine")
+                error_msg = A_ROUTINES_RUN
+                scheduled_watch = None
+                return
 
             session = await _normalize_private_expert_session_tenancy(session)
             # An onboarding interview runs before the plan step, on bounds of

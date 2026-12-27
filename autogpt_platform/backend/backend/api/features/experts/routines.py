@@ -30,14 +30,12 @@ firing turn makes back to the row — lives in ``routine_jobs``.
 """
 
 import logging
-from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 
 import prisma
 import prisma.enums
 import prisma.models
 import prisma.types
-from prisma.errors import UniqueViolationError
 from pydantic import ValidationError
 
 from backend.api.features.experts.models import MAX_ROUTINE_CRONS, ExpertRoutine
@@ -165,18 +163,14 @@ async def get_routine(
 
 
 async def install_routines(
-    expert_id: str,
-    template_routines: list[prisma.models.ExpertRoutine],
-    *,
-    session_mode: prisma.enums.ExpertRoutineSession | None = None,
+    expert_id: str, template_routines: list[prisma.models.ExpertRoutine]
 ) -> list[str]:
     """Copy a template's routine proposals onto a new hire, all switched off.
 
     Deliberately creates no scheduler jobs: a cadence that fires unattended
     from the day of hire is a much bigger promise than a skill, and nobody has
     made it yet. The rows exist so the expert can offer them on its first turn.
-    *session_mode* replaces the template's. Returns the titles that failed to
-    install.
+    Returns the titles that failed to install.
     """
     failed: list[str] = []
     for routine in template_routines:
@@ -187,7 +181,7 @@ async def install_routines(
             "prompt": routine.prompt,
             "crons": routine.crons,
             "asks": routine.asks,
-            "sessionMode": session_mode or routine.sessionMode,
+            "sessionMode": routine.sessionMode,
             # Spelled out rather than left to the column default: this is the
             # line that decides a hired routine reaches nothing, and a default
             # is a thing somebody edits without reading what it was holding up.
@@ -195,9 +189,6 @@ async def install_routines(
         }
         try:
             await prisma.models.ExpertRoutine.prisma().create(data=data)
-        except UniqueViolationError:
-            # Another setup of the same hire got there first: it is installed.
-            logger.info(f"Expert #{expert_id} has routine {routine.key!r} already")
         except Exception:
             # Honest partial hire, same as a failed preload: the expert is
             # still worth having without one of its offers.
@@ -206,28 +197,6 @@ async def install_routines(
             )
             failed.append(routine.title)
     return failed
-
-
-async def install_missing_routines(
-    expert_id: str,
-    template_id: str,
-    *,
-    session_mode: prisma.enums.ExpertRoutineSession,
-    removed_from: Callable[[str], Awaitable[set[str]]],
-) -> list[str]:
-    """`install_routines` for those of the template's that the expert doesn't have,
-    in the order the roster declares them. Not those *removed_from* it, by key."""
-    rows = await prisma.models.ExpertRoutine.prisma().find_many(
-        where={"expertId": {"in": [expert_id, template_id]}},
-        order=[{"createdAt": "asc"}, {"id": "asc"}],
-    )
-    # Asked after the rows are read: one removed in between is in one of the two.
-    removed = await removed_from(expert_id)
-    settled = {row.key for row in rows if row.expertId == expert_id} | removed
-    missing = [
-        row for row in rows if row.expertId == template_id and row.key not in settled
-    ]
-    return await install_routines(expert_id, missing, session_mode=session_mode)
 
 
 async def list_routines(

@@ -35,9 +35,16 @@ async def resolve_alert(user_id: str, schedule_key: str) -> None:
 
 
 def owned_routines(user_id: str) -> ExpertRoutineWhereInput:
-    """The account's own routines and its experts'. A streak's key is the
-    owner's routine only if it names one of these."""
-    return {"OR": [{"userId": user_id}, {"Expert": {"is": owned_rows_where(user_id)}}]}
+    """The account's own routines and its experts', and those of a team's expert
+    that it is responsible for. A streak's key is the owner's routine only if it
+    names one of these."""
+    return {
+        "OR": [
+            {"userId": user_id},
+            {"Expert": {"is": owned_rows_where(user_id)}},
+            {"responsibleUserId": user_id},
+        ]
+    }
 
 
 async def forget_scheduled_chat(user_id: str, schedule_key: str) -> None:

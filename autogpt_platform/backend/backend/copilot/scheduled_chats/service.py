@@ -10,6 +10,7 @@ schedule's jobs, persist the streak, and tell the owner in the chat.
 import logging
 from datetime import datetime, timezone
 
+from prisma.enums import OwnerType
 from prisma.errors import UniqueViolationError
 from prisma.models import ExpertRoutine, ScheduledChatStreak
 from prisma.types import (
@@ -30,6 +31,7 @@ from backend.copilot.scheduled_chats.jobs import (
     jobs_paused,
     pause_jobs,
     resume_jobs,
+    team_routine_key,
     unpause,
 )
 from backend.copilot.scheduled_chats.notices import ScheduledChatNotice, post_notice
@@ -269,9 +271,13 @@ async def _schedule_of(run: ScheduledRun) -> tuple[list[str], str]:
     fallback = [run.schedule_id] if run.schedule_id else []
     if run.routine_id is None:
         return fallback, run.title
-    routine = await ExpertRoutine.prisma().find_unique(where={"id": run.routine_id})
+    routine = await ExpertRoutine.prisma().find_unique(
+        where={"id": run.routine_id}, include={"Expert": True}
+    )
     if routine is None:
         return fallback, run.title
+    if routine.Expert is not None and routine.Expert.ownerType == OwnerType.TEAM:
+        return [team_routine_key(routine.id)], routine.title
     return list(routine.scheduleIds) or fallback, routine.title
 
 

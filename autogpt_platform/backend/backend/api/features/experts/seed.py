@@ -545,7 +545,7 @@ async def _sync_hired_routines(template_id: str, entry: RosterEntry) -> int:
         return 0
     refreshed = 0
     for routine in entry["routines"]:
-        for owner_type in prisma.enums.OwnerType:
+        for owner_type in (prisma.enums.OwnerType.USER, prisma.enums.OwnerType.TEAM):
             fields = _routine_fields(routine)
             if owner_type == prisma.enums.OwnerType.TEAM:
                 fields["sessionMode"] = prisma.enums.ExpertRoutineSession.FRESH

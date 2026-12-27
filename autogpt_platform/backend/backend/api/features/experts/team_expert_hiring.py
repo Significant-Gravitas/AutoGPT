@@ -11,7 +11,6 @@ import logging
 
 import prisma.models
 from prisma.enums import (
-    ExpertRoutineSession,
     ExpertSetupStatus,
     OwnerType,
     ResourceVisibility,
@@ -33,9 +32,8 @@ from backend.api.features.experts.experts_db import (
     template_copy,
     template_row,
 )
-from backend.api.features.experts.routines import install_missing_routines
 from backend.api.features.experts.team_expert_models import RaiseForTeamRequest
-from backend.api.features.experts.team_expert_routines import removed_roster_routines
+from backend.api.features.experts.team_expert_routines import install_roster_routines
 from backend.api.features.experts.team_expert_workflows import add_marketplace_workflow
 from backend.api.features.experts.team_expert_writes import (
     TeamExpertChange,
@@ -173,8 +171,8 @@ async def _set_up(
     expert_id: str,
     template: prisma.models.Expert,
 ) -> None:
-    """Install the template's workflows and routines, each in a write of its own,
-    so one that fails, which the expert then names, leaves the rest."""
+    """Install the template's workflows, each in a write of its own, so one that fails,
+    which the expert then names, leaves the rest; and its routines."""
     failures: list[str] = []
     for preload in template.Workflows or []:
         if preload.storeListingVersionId is None:
@@ -195,12 +193,7 @@ async def _set_up(
             )
             listing = preload.StoreListingVersion
             failures.append(listing.name if listing else preload.storeListingVersionId)
-    failures += await install_missing_routines(
-        expert_id,
-        template.id,
-        session_mode=ExpertRoutineSession.FRESH,
-        removed_from=removed_roster_routines,
-    )
+    failures += await install_roster_routines(expert_id, template.id)
     # By id alone: the setup is finished, or failed, whoever hired it may
     # manage the team's experts by now or not.
     await prisma.models.Expert.prisma().update_many(
