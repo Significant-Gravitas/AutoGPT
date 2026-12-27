@@ -68,7 +68,7 @@ import {
   str,
   stripBaseFields,
 } from "./resultHelpers";
-import { SubSessionPendingCard } from "./SubSessionLive";
+import { SubSessionPendingCard } from "./SubSessionLive/components/SubSessionPendingCard/SubSessionPendingCard";
 import {
   FileCard,
   KeyValueList,

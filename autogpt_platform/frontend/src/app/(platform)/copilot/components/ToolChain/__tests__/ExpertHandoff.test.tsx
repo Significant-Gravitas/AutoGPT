@@ -463,7 +463,7 @@ describe("after the hire and hand-off", () => {
   });
 
   it("shows a queued task start working once the expert picks it up", async () => {
-    // Mirrors POLL_MS in SubSessionLive.tsx: the thread is re-read this often.
+    // Mirrors POLL_MS in SubSessionLive/useLiveSubSession.ts: the thread is re-read this often.
     const POLL_MS = 3000;
     let chatStatus = "queued";
     server.use(
