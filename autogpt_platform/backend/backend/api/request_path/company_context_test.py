@@ -491,14 +491,17 @@ async def test_only_the_owner_and_admins_write_it_and_every_member_reads_it(
 
     records = await prisma.auditlog.find_many(
         where={"organizationId": scene.org_id, "action": "ORGANIZATION_ABOUT_CHANGED"},
-        order={"createdAt": "asc"},
     )
-    assert [(r.actorUserId, r.afterJson) for r in records] == [
-        (scene.owner.user_id, {"characters": 12}),
-        (scene.admin.user_id, {"characters": 12}),
-        (scene.owner.user_id, {"characters": 2000}),
-        (scene.admin.user_id, {"characters": 0}),
-    ]
+    owner, admin = scene.owner.user_id, scene.admin.user_id
+    # Sorted: changes made close together can carry the same time.
+    assert sorted((r.actorUserId, str(r.afterJson)) for r in records) == sorted(
+        [
+            (owner, "{'characters': 12}"),
+            (admin, "{'characters': 12}"),
+            (owner, "{'characters': 2000}"),
+            (admin, "{'characters': 0}"),
+        ]
+    )
 
 
 async def test_somebody_who_left_or_a_deleted_company_is_told_nothing(

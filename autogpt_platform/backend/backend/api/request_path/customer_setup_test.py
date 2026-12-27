@@ -2638,19 +2638,19 @@ async def _about(shop: Shop, buyer: str, org_id: str) -> str | None:
 
 
 async def _about_records(org_id: str) -> list[tuple[str, int, int]]:
-    """Who changed the text, and its length before and after."""
+    """Who changed the text, and its length before and after, sorted: two
+    changes in one transaction can carry the same time."""
     records = await prisma.auditlog.find_many(
         where={"organizationId": org_id, "action": "ORGANIZATION_ABOUT_CHANGED"},
-        order={"createdAt": "asc"},
     )
-    return [
+    return sorted(
         (
             record.actorUserId,
             _characters(record.beforeJson),
             _characters(record.afterJson),
         )
         for record in records
-    ]
+    )
 
 
 def _characters(side: Any) -> int:
@@ -2681,11 +2681,13 @@ async def test_what_staff_wrote_is_there_at_the_buyers_first_sign_in(
         assert changed.status_code == 200, changed.text
         assert await _about(shop, buyer, org["org_id"]) == kept
     # Each write names who made it, and no text.
-    assert await _about_records(org["org_id"]) == [
-        (shop.staff, 0, len(ABOUT)),
-        (buyer, len(ABOUT), 14),
-        (buyer, 14, 0),
-    ]
+    assert await _about_records(org["org_id"]) == sorted(
+        [
+            (shop.staff, 0, len(ABOUT)),
+            (buyer, len(ABOUT), 14),
+            (buyer, 14, 0),
+        ]
+    )
 
 
 @pytest.mark.parametrize(
@@ -2750,7 +2752,6 @@ async def test_a_converted_organization_starts_from_what_staff_wrote(
     await org_db.convert_personal_org(org_id, buyer)
 
     assert await _about(shop, buyer, org_id) == ABOUT
-    assert await _about_records(org_id) == [
-        (buyer, len("My own notes"), 0),
-        (shop.staff, 0, len(ABOUT)),
-    ]
+    assert await _about_records(org_id) == sorted(
+        [(buyer, len("My own notes"), 0), (shop.staff, 0, len(ABOUT))]
+    )
