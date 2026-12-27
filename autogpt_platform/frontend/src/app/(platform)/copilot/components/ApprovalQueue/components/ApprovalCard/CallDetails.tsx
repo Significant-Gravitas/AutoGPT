@@ -5,7 +5,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { Collapsible } from "@/components/molecules/Collapsible/Collapsible";
 import { ApprovalFields } from "@/components/organisms/ApprovalFields/ApprovalFields";
 import { type ApprovalItem, hiddenFieldKeys } from "../../helpers";
-import { codeName, showCodeLabel } from "../../plainWords";
+import { codeBelow, codeName, showCodeLabel } from "../../plainWords";
 import { CardLine } from "./CardReason";
 import { PlainSummary } from "./PlainSummary";
 import { useApprovalFields } from "./useApprovalFields";
@@ -24,7 +24,7 @@ export function CallDetails({ item }: Props) {
       <>
         {item.plainWordsMissing && (
           <CardLine>
-            No plain-words summary for this one. The exact {name} is below.
+            No plain-words summary for this one. The {codeBelow(item)} is below.
           </CardLine>
         )}
         <CallFields item={item} />
@@ -33,7 +33,7 @@ export function CallDetails({ item }: Props) {
 
   return (
     <>
-      <PlainSummary words={item.plainWords} codeName={name} />
+      <PlainSummary words={item.plainWords} below={codeBelow(item)} />
       <CallFields item={item} without={fields} />
       {fields.length > 0 && (
         <Collapsible

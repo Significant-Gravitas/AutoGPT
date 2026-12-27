@@ -47,13 +47,20 @@ export function codeName(args: Record<string, unknown>) {
   return typeof args.command === "string" ? "command" : "code";
 }
 
-interface CodeLabelArgs {
+interface CodeArgs {
   args: Record<string, unknown>;
   clipped: string[];
   folded: Folded;
 }
 
-export function showCodeLabel({ args, clipped, folded }: CodeLabelArgs) {
+// The server cuts a long one short, and the card then has only its start.
+export function codeBelow({ args, clipped, folded }: CodeArgs) {
+  const keys = folded.fields.length > 0 ? folded.fields : Object.keys(args);
+  const isCut = keys.some((key) => clipped.includes(key));
+  return `${isCut ? "start of the" : "exact"} ${codeName(args)}`;
+}
+
+export function showCodeLabel({ args, clipped, folded }: CodeArgs) {
   const label = `Show the ${codeName(args)}`;
   if (folded.fields.some((key) => clipped.includes(key)))
     return `${label} (shortened)`;

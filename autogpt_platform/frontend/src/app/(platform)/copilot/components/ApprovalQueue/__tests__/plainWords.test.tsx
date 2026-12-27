@@ -200,11 +200,11 @@ test("code that is no command is called code", async () => {
 
 test.each([
   // Not its lines: the card has not all of them.
-  ["command", "Show the command (shortened)"],
-  ["note", "Show the command (2 lines)"],
+  ["command", "Show the command (shortened)", "start of the command"],
+  ["note", "Show the command (2 lines)", "exact command"],
 ])(
   "a call whose %s the server cut short says so of what is folded",
-  async (key, name) => {
+  async (key, name, below) => {
     await renderChat(
       explained(
         { command: "echo 1\necho 2", note: "A long note" },
@@ -214,8 +214,27 @@ test.each([
     );
 
     expect(screen.getByRole("button", { name })).toBeDefined();
+    const caveat = `Automatic summary. It can be wrong; the ${below} is below.`;
+    expect(screen.getByText(caveat)).toBeDefined();
   },
 );
+
+test("so does one that nothing could explain", async () => {
+  await renderChat(
+    heldReview({
+      id: "code",
+      tool: "bash_exec",
+      args: { command: "echo 1" },
+      extra: { plain_words_missing: "too_long", clipped: ["command"] },
+    }),
+  );
+
+  expect(
+    screen.getByText(
+      "No plain-words summary for this one. The start of the command is below.",
+    ),
+  ).toBeDefined();
+});
 
 test("in a long list each command's line says what it does", async () => {
   const queue = await renderChat(

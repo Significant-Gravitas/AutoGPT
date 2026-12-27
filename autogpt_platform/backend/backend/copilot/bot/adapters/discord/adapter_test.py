@@ -23,6 +23,7 @@ from backend.copilot.bot.adapters.shared import budget_history
 from backend.copilot.bot.bot_backend import BotBackend
 from backend.copilot.bot.options import TurnOptions
 from backend.copilot.bot.turn_stream import _clarification_message
+from backend.copilot.gate.channel import card_for
 
 
 def _bare_adapter(bot_id: int | None = 1000) -> tuple[DiscordAdapter, MagicMock]:
@@ -687,8 +688,10 @@ def _history_channel(*, can_read: bool) -> MagicMock:
 
 def _a_card(sent_with: str) -> MagicMock:
     """One that waits for its answer, as the bot sent it."""
+    words = {"title": "Delete it all", "does": "It deletes it.", "undo": "Never."}
+    payload = {"headline": {"ask": "Run a command"}, "plain_words": words}
     card = MagicMock(spec=discord.Message)
-    card.content = "⏸️ **Run a command**\nWhat it does: Delete it all."
+    card.content = card_for(MagicMock(payload=payload)).text
     card.mentions, card.role_mentions, card.attachments = [], [], []
     card.author = MagicMock(bot=True, id=1000, display_name="AutoGPT")
     of_each = {
