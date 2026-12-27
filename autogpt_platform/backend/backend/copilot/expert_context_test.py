@@ -758,7 +758,8 @@ class TestBuildTeamWorkflowsUpdate:
         assert _listed_workflows(self._first_message(both)) == {"la-1", "la-2"}
 
         assert "la-2" in await self._update(one, self._first_message(none))
-        assert "la-2" not in await self._update(none, self._first_message(one))
+        emptied = await self._update(none, self._first_message(one))
+        assert "No workflows yet" in emptied and "la-2" not in emptied
         assert await self._update(one, self._first_message(both))
         assert await self._update(both, self._first_message(one))
         for same in (none, one, both):
