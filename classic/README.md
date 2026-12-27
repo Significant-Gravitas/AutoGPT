@@ -86,14 +86,14 @@ All commands run from the `classic/` directory:
 # Run forge agent
 poetry run python -m forge
 
-# Run original autogpt server
-poetry run serve --debug
-
 # Run autogpt CLI
 poetry run autogpt
+
+# Run autogpt in a code editor, over the Agent Client Protocol (the editor starts this)
+poetry run autogpt acp
 ```
 
-Agents run on `http://localhost:8000` by default.
+The Forge agent runs on `http://localhost:8000` by default.
 
 ### Benchmarking
 
@@ -117,7 +117,6 @@ Agents operate within a **workspace** directory that contains all agent data and
 {workspace}/
 ├── .autogpt/
 │   ├── autogpt.yaml              # Workspace-level permissions
-│   ├── ap_server.db              # Agent Protocol database (server mode)
 │   └── agents/
 │       └── AutoGPT-{agent_id}/
 │           ├── state.json        # Agent profile, directives, history

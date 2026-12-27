@@ -84,6 +84,7 @@ class CommandPermissionManager:
             Callable[[str, str, dict], tuple[ApprovalScope, str | None]] | None
         ) = None,
         on_auto_approve: Callable[[str, str, dict, ApprovalScope], None] | None = None,
+        remember_denials: bool = True,
     ):
         """Initialize the permission manager.
 
@@ -98,6 +99,8 @@ class CommandPermissionManager:
             on_auto_approve: Callback fired when a command is auto-approved
                 from the allow lists (not prompted). Takes (command_name,
                 args_str, arguments, scope).
+            remember_denials: Whether a denied command stays denied, instead of
+                asking again if the agent proposes exactly the same later.
         """
         self.workspace = workspace.resolve()
         self.agent_dir = agent_dir
@@ -105,6 +108,7 @@ class CommandPermissionManager:
         self.agent_permissions = agent_permissions
         self.prompt_fn = prompt_fn
         self.on_auto_approve = on_auto_approve
+        self.remember_denials = remember_denials
         self._session_denied: set[str] = set()
 
     def check_command(
@@ -163,7 +167,7 @@ class CommandPermissionManager:
             return PermissionCheckResult(False, ApprovalScope.DENY)
 
         scope, feedback = self.prompt_fn(command_name, args_str, arguments)
-        pattern = self._generalize_pattern(command_name, args_str)
+        pattern = self.generalize_pattern(command_name, args_str)
 
         if scope == ApprovalScope.ONCE:
             # Allow this one time only, don't save anywhere
@@ -176,7 +180,8 @@ class CommandPermissionManager:
             return PermissionCheckResult(True, ApprovalScope.AGENT, feedback)
         else:
             # Denied - feedback goes to agent instead of execution
-            self._session_denied.add(perm_string)
+            if self.remember_denials:
+                self._session_denied.add(perm_string)
             return PermissionCheckResult(False, ApprovalScope.DENY, feedback)
 
     def get_allowed_commands(self) -> list[str]:
@@ -306,8 +311,8 @@ class CommandPermissionManager:
         except re.error:
             return False
 
-    def _generalize_pattern(self, command_name: str, args_str: str) -> str:
-        """Create a generalized pattern from specific command args.
+    def generalize_pattern(self, command_name: str, args_str: str) -> str:
+        """Get the pattern to allow if the user always approves a command like this.
 
         Args:
             command_name: Name of the command.

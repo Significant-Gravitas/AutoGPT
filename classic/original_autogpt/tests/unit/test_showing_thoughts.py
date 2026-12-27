@@ -7,15 +7,9 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from autogpt.agents.agent import Agent
 from autogpt.agents.prompt_strategies.one_shot import AssistantThoughts
-from autogpt.app.agent_protocol_server import AgentProtocolServer
-from autogpt.app.config import AppConfig
 from autogpt.app.main import run_interaction_loop
 from autogpt.app.ui.terminal.provider import TerminalUIProvider
-from tests.unit.test_agent_protocol_server import server  # noqa: F401
 from tests.unit.test_prompt_strategies import call, script_replies, tool_calls
-
-from forge.agent_protocol.models import StepRequestBody, TaskRequestBody
-from forge.llm.providers import MultiProvider
 
 
 async def test_the_summary_of_its_thinking_replaces_missing_thoughts(
@@ -55,25 +49,3 @@ async def test_blank_thoughts_are_not_displayed(
 
     await ui.display_thoughts("AutoGPT", blank.model_copy(update={"reasoning": "Hm"}))
     assert [record.message for record in caplog.records] == ["Hm"]
-
-
-async def test_the_server_reports_the_summary(
-    server: AgentProtocolServer,  # noqa: F811
-    config: AppConfig,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    message = tool_calls(call("list_folder", folder="."))
-    message.thinking = "I need to know which files there are."
-
-    async def reply(self, model_prompt, model_name, completion_parser, **_):
-        return Mock(parsed_result=completion_parser(message))
-
-    monkeypatch.setattr(MultiProvider, "create_chat_completion", reply)
-
-    task = await server.create_task(TaskRequestBody(input="Look around"))
-    step = await server.execute_step(task.task_id, StepRequestBody(input=""))
-
-    assert step.output == (
-        "I need to know which files there are.\n\n"
-        "Next Command: list_folder(folder='.')"
-    )

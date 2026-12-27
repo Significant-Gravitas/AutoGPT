@@ -1,0 +1,820 @@
+"""Lets other programs, like code editors, run AutoGPT and show what it does.
+
+They start `autogpt acp` and talk to it over its stdin and stdout, with the Agent Client
+Protocol (https://agentclientprotocol.com). Each session is an agent that works in the
+folder of the session, like one that `autogpt run` starts there.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import contextlib
+import importlib.metadata
+import json
+import logging
+import os
+import threading
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, BinaryIO, Callable, Coroutine, Iterator, Optional, TypeVar, cast
+from urllib.parse import urlparse
+from urllib.request import url2pathname
+
+import acp
+from acp.interfaces import Client
+from acp.schema import (
+    AgentCapabilities,
+    AgentMessageChunk,
+    AgentPlanUpdate,
+    AgentThoughtChunk,
+    CloseSessionResponse,
+    ContentToolCallContent,
+    EmbeddedResourceContentBlock,
+    FileEditToolCallContent,
+    Implementation,
+    InitializeResponse,
+    ListSessionsResponse,
+    LoadSessionResponse,
+    NewSessionResponse,
+    PermissionOption,
+    PlanEntry,
+    PromptCapabilities,
+    PromptResponse,
+    ResourceContentBlock,
+    ResumeSessionResponse,
+    SessionCapabilities,
+    SessionCloseCapabilities,
+    SessionInfo,
+    SessionInfoUpdate,
+    SessionListCapabilities,
+    SessionNotification,
+    SessionResumeCapabilities,
+    TextContentBlock,
+    TextResourceContents,
+    ToolCallLocation,
+    ToolCallProgress,
+    ToolCallStart,
+    ToolCallUpdate,
+    UserMessageChunk,
+)
+from autogpt.agent_factory.configurators import configure_agent_with_state, create_agent
+from autogpt.agents.agent import Agent
+from autogpt.agents.agent_manager import AgentManager
+from autogpt.app.config import (
+    AppConfig,
+    ConfigBuilder,
+    assert_config_has_required_llm_api_keys,
+)
+from autogpt.app.configurator import apply_overrides_to_config
+from autogpt.app.utils import get_finish_reason
+
+from forge.config.ai_profile import AIProfile
+from forge.config.workspace_settings import AgentPermissions, WorkspaceSettings
+from forge.file_storage import FileStorageBackendName, get_storage
+from forge.llm.providers import MultiProvider
+from forge.llm.providers.schema import AssistantFunctionCall
+from forge.models.action import (
+    ActionErrorResult,
+    ActionProposal,
+    ActionResult,
+    ActionSuccessResult,
+    combine_results,
+)
+from forge.permissions import ApprovalScope, CommandPermissionManager
+from forge.utils.const import FINISH_COMMAND, QUESTION_COMMANDS
+from forge.utils.exceptions import AgentFinished, InvalidAgentResponseError
+
+logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+MAX_MESSAGE_SIZE = 50 * 1024 * 1024
+MAX_UNUSABLE_REPLIES = 3
+TRANSCRIPT = "acp.jsonl"
+"""Has everything that a session has shown, to show it again when it is loaded"""
+
+KINDS = {
+    "read_file": "read",
+    "list_folder": "read",
+    "get_file_info": "read",
+    "write_file": "edit",
+    "append_to_file": "edit",
+    "copy_file": "edit",
+    "delete_file": "delete",
+    "move_file": "move",
+    "search_in_files": "search",
+    "web_search": "search",
+    "execute_python_code": "execute",
+    "execute_python_file": "execute",
+    "execute_shell": "execute",
+    "execute_shell_popen": "execute",
+    "fetch_webpage": "fetch",
+    "http_get": "fetch",
+    "read_webpage": "fetch",
+}
+"""What a command does, so that the client can show a fitting icon"""
+
+
+def _text(text: str) -> TextContentBlock:
+    return TextContentBlock(text=text)
+
+
+def _to_path(uri: str) -> str:
+    parsed = urlparse(uri)
+    return url2pathname(parsed.path) if parsed.scheme == "file" else uri
+
+
+def _read_message(blocks: list[Any]) -> str:
+    """Get the text of a message, with the files that it mentions."""
+    text = ""
+    for block in blocks:
+        if isinstance(block, TextContentBlock):
+            text += block.text
+        elif isinstance(block, ResourceContentBlock):
+            text += _to_path(block.uri)
+        elif isinstance(block, EmbeddedResourceContentBlock):
+            file = block.resource
+            text += _to_path(file.uri)
+            if isinstance(file, TextResourceContents):
+                text += f":\n```\n{file.text}\n```\n"
+    return text.strip()
+
+
+def _show_question(tool: AssistantFunctionCall) -> str:
+    choices = tool.arguments.get("choices") or []
+    lines = [f"{i}. {choice}" for i, choice in enumerate(choices, 1)]
+    return "\n".join([str(tool.arguments.get("question", "")), *lines])
+
+
+def _answer_questions(proposal: ActionProposal, answer: str) -> ActionResult:
+    """Get the result of a proposal that asks the user something."""
+    tools = proposal.get_tools()
+    return combine_results(
+        tools,
+        [
+            (
+                ActionSuccessResult(outputs=f"The user's answer: '{answer}'")
+                if tool.name in QUESTION_COMMANDS
+                else ActionErrorResult(
+                    reason="Not executed, because the user had to answer a question "
+                    "first"
+                )
+            )
+            for tool in tools
+        ],
+    )
+
+
+def _find_sessions(workspace: Path) -> Iterator[SessionInfo]:
+    for transcript in workspace.glob(f".autogpt/agents/*/{TRANSCRIPT}"):
+        with transcript.open(encoding="utf-8") as f:
+            try:
+                task = json.loads(f.readline())["content"]["text"]
+            except ValueError:
+                continue  # AutoGPT must have crashed when it started
+        changed = datetime.fromtimestamp(transcript.stat().st_mtime, timezone.utc)
+        yield SessionInfo(
+            session_id=transcript.parent.name,
+            cwd=str(workspace),
+            title=_get_title(task),
+            updated_at=changed.isoformat(),
+        )
+
+
+def _get_title(task: str) -> str:
+    first_line = task.splitlines()[0]
+    return first_line if len(first_line) <= 80 else f"{first_line[:79]}…"
+
+
+@dataclass
+class _Call:
+    """A command that the agent wants to use"""
+
+    id: str
+    tool: AssistantFunctionCall
+    details: dict[str, Any]
+
+    @property
+    def shows_diff(self) -> bool:
+        return isinstance(self.details["content"][0], FileEditToolCallContent)
+
+
+class Session:
+    """A conversation with an agent, and the thread in which that agent works.
+
+    Many commands block, and so does asking for permission. In a thread of its own, that
+    keeps neither the server from answering nor other sessions from working.
+    """
+
+    def __init__(self, id: str, config: AppConfig, client: Client):
+        self.id = id
+        self.workspace = config.workspace
+        self.turn: Optional[asyncio.Future[bool]] = None
+        """What the agent is doing about the last message, seen from the server"""
+
+        self._config = config
+        self._client = client
+        self._client_loop = asyncio.get_running_loop()
+        self._storage = get_storage(
+            FileStorageBackendName.LOCAL,
+            root_path=self.workspace,
+            restrict_to_root=config.restrict_to_workspace,
+        )
+        self._folder = self.workspace / ".autogpt" / "agents" / id
+        self._permissions = CommandPermissionManager(
+            workspace=self.workspace,
+            agent_dir=self._folder,
+            workspace_settings=WorkspaceSettings.load_or_create(self.workspace),
+            agent_permissions=AgentPermissions.load_or_create(self._folder),
+            prompt_fn=None if config.noninteractive_mode else self._ask_permission,
+            on_auto_approve=lambda _, __, args, ___: self._report_start(args),
+            # A client offers to deny a command once
+            remember_denials=False,
+        )
+
+        self._agent: Optional[Agent] = None
+        self._calls: list[_Call] = []
+        self._call_count = 0
+        self._plan: list[PlanEntry] = []
+
+        self._stopped = False
+        self._work: Optional[asyncio.Task[None]] = None
+        self._question: Optional[concurrent.futures.Future[Any]] = None
+
+        self._loop = asyncio.new_event_loop()
+        threading.Thread(target=self._loop.run_forever, name=id, daemon=True).start()
+
+    #########################################
+    # For the server, called in its thread #
+    #########################################
+
+    def start_turn(self, message: str) -> asyncio.Future[bool]:
+        """Let the agent work on a message until it has an answer or a question.
+
+        The result says whether it got that far, or was stopped.
+        """
+        self._stopped = False
+        self.turn = asyncio.ensure_future(self._run(self._take_turn(message)))
+        return self.turn
+
+    def stop(self) -> None:
+        """Stop the current turn. A command that blocks still gets to its end."""
+        self._stopped = True
+        if question := self._question:
+            question.cancel()
+        self._loop.call_soon_threadsafe(lambda: self._work and self._work.cancel())
+
+    @property
+    def is_new(self) -> bool:
+        return not (self._folder / TRANSCRIPT).exists()
+
+    async def restore(self) -> None:
+        """Get the agent back that this session had before."""
+        await self._run(self._load_agent())
+
+    async def replay(self) -> None:
+        """Show the client everything that has happened in this session."""
+        transcript = (self._folder / TRANSCRIPT).read_text(encoding="utf-8")
+        for line in transcript.splitlines():
+            notification = SessionNotification.model_validate(
+                {"sessionId": self.id, "update": json.loads(line)}
+            )
+            await self._client.session_update(self.id, notification.update)
+
+    async def close(self) -> None:
+        if self.turn and not self.turn.done():
+            self.stop()
+            await asyncio.wait({self.turn})
+        if self._agent:
+            await self._run(self._agent.web_browser.close())
+        self._loop.call_soon_threadsafe(self._loop.stop)
+
+    async def _run(self, work: Coroutine[Any, Any, T]) -> T:
+        """Do something in the thread of this session."""
+        return await asyncio.wrap_future(
+            asyncio.run_coroutine_threadsafe(work, self._loop)
+        )
+
+    ########################################
+    # The agent, in the session's thread #
+    ########################################
+
+    async def _take_turn(self, message: str) -> bool:
+        self._work = asyncio.create_task(self._answer(message))
+        await asyncio.wait({self._work})
+        if self._work.cancelled():
+            await self._note_stop()
+        if self._agent:
+            await self._agent.file_manager.save_state()
+        if self._work.cancelled():
+            return False
+        self._work.result()  # raises what went wrong, if anything did
+        return True
+
+    async def _answer(self, message: str) -> None:
+        self._record(UserMessageChunk(content=_text(message)))
+        if self._agent:
+            await self._continue(self._agent, message)
+        else:
+            self._tell(SessionInfoUpdate(title=_get_title(message)))
+            self._agent = self._create_agent(message)
+        await self._agent.file_manager.save_state()
+
+        answer, unusable_replies = None, 0
+        while answer is None:
+            if self._stopped:
+                raise asyncio.CancelledError
+            try:
+                proposal = await self._agent.propose_action()
+            except InvalidAgentResponseError as e:
+                logger.warning(f"The model gave no usable reply: {e}")
+                unusable_replies += 1
+                if unusable_replies == MAX_UNUSABLE_REPLIES:
+                    raise
+                continue
+            unusable_replies = 0
+            answer = await self._carry_out(self._agent, proposal)
+        self._tell(AgentMessageChunk(content=_text(answer)))
+
+    def _create_agent(self, task: str) -> Agent:
+        return self._configure(
+            create_agent(
+                agent_id=self.id,
+                task=task,
+                app_config=self._config,
+                file_storage=self._storage,
+                llm_provider=MultiProvider(),
+                permission_manager=self._permissions,
+            )
+        )
+
+    async def _load_agent(self) -> None:
+        manager = AgentManager(self._storage.clone_with_subroot(".autogpt"))
+        self._agent = self._configure(
+            configure_agent_with_state(
+                state=manager.load_agent_state(self.id),
+                app_config=self._config,
+                file_storage=self._storage,
+                llm_provider=MultiProvider(),
+                permission_manager=self._permissions,
+            )
+        )
+        transcript = (self._folder / TRANSCRIPT).read_text(encoding="utf-8")
+        self._call_count = transcript.count('"tool_call"')
+
+    def _configure(self, agent: Agent) -> Agent:
+        if component_config := self._config.component_config_file:
+            agent.load_component_configs(component_config.read_text())
+        return agent
+
+    async def _continue(self, agent: Agent, message: str) -> None:
+        """Take a message that follows on earlier work."""
+        history = agent.event_history
+        episode = history.current_episode
+        proposal = episode.action if episode and not episode.result else None
+
+        if get_finish_reason(history) is not None:
+            agent.start_next_task(message)
+        elif not proposal:
+            history.append_user_feedback(message)
+        elif any(tool.name in QUESTION_COMMANDS for tool in proposal.get_tools()):
+            await agent.register_result(proposal, _answer_questions(proposal, message))
+        else:
+            await agent.do_not_execute(proposal, message)
+
+    async def _carry_out(self, agent: Agent, proposal: ActionProposal) -> Optional[str]:
+        """Do what the agent proposes.
+
+        Returns:
+            What to tell the user if this ends the turn: an answer or a question
+        """
+        if proposal.explanation:
+            self._tell(AgentThoughtChunk(content=_text(proposal.explanation)))
+        self._tell_plan(agent)
+
+        tools = proposal.get_tools()
+        questions = [tool for tool in tools if tool.name in QUESTION_COMMANDS]
+        if questions:
+            return "\n\n".join(map(_show_question, questions))
+
+        self._calls = [self._describe(agent, tool) for tool in tools]
+        for call in self._calls:
+            if call.tool.name != FINISH_COMMAND:
+                self._tell(
+                    ToolCallStart(
+                        tool_call_id=call.id, status="pending", **call.details
+                    )
+                )
+
+        finished = None
+        try:
+            result = await agent.execute(proposal)
+        except AgentFinished as e:
+            finished = e.message
+            # Commands that were called along with it have a result
+            result = agent.event_history[-1].result
+        if result:
+            for call, (_, outcome) in zip(self._calls, proposal.match_results(result)):
+                self._report_result(call, outcome)
+
+        self._tell_plan(agent)
+        await agent.file_manager.save_state()
+        return finished
+
+    async def _note_stop(self) -> None:
+        """Tell the agent about an action that the user has stopped."""
+        episode = self._agent and self._agent.event_history.current_episode
+        if self._agent and episode and not episode.result:
+            reason = (
+                "The user stopped this. It may already have been carried out, "
+                "completely or in part."
+            )
+            await self._agent.register_result(
+                episode.action, ActionErrorResult(reason=reason)
+            )
+
+    ##################################
+    # What the client gets to see #
+    ##################################
+
+    def _describe(self, agent: Agent, tool: AssistantFunctionCall) -> _Call:
+        files = agent.file_manager.workspace
+        arguments = tool.arguments
+        paths = []
+        for name in ("filename", "folder", "source", "destination"):
+            try:
+                paths.append(str(files.get_path(arguments[name]).resolve()))
+            except (KeyError, TypeError, ValueError):
+                pass  # not there, or outside of the workspace
+
+        if tool.name == "write_file" and paths:
+            try:
+                old_text = Path(paths[0]).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                old_text = None
+            content = FileEditToolCallContent(
+                path=paths[0],
+                old_text=old_text,
+                new_text=str(arguments.get("contents", "")),
+            )
+        else:
+            # In full, because the title of a long command doesn't have all of it
+            text = arguments.get("command_line") or arguments.get("code")
+            text = text or json.dumps(arguments, indent=2, ensure_ascii=False)
+            content = ContentToolCallContent(content=_text(f"```\n{text}\n```"))
+
+        title = " ".join(str(tool).split())
+        self._call_count += 1
+        return _Call(
+            id=f"call-{self._call_count}",
+            tool=tool,
+            details={
+                "title": title if len(title) <= 100 else f"{title[:99]}…",
+                "name": tool.name,
+                "kind": KINDS.get(tool.name, "other"),
+                "raw_input": arguments,
+                "locations": [ToolCallLocation(path=path) for path in paths],
+                "content": [content],
+            },
+        )
+
+    def _ask_permission(
+        self, command: str, args: str, arguments: dict[str, Any]
+    ) -> tuple[ApprovalScope, Optional[str]]:
+        call = self._get_call(arguments)
+        pattern = self._permissions.generalize_pattern(command, args)
+        pattern = pattern.replace("{workspace}/", "").removesuffix("(**)")
+        options = [
+            PermissionOption(
+                option_id=ApprovalScope.ONCE, name="Allow once", kind="allow_once"
+            ),
+            PermissionOption(
+                option_id=ApprovalScope.AGENT,
+                name=f"Always allow {pattern} in this session",
+                kind="allow_always",
+            ),
+            PermissionOption(
+                option_id=ApprovalScope.WORKSPACE,
+                name=f"Always allow {pattern} in this folder",
+                kind="allow_always",
+            ),
+            PermissionOption(
+                option_id=ApprovalScope.DENY, name="Deny", kind="reject_once"
+            ),
+        ]
+        self._question = asyncio.run_coroutine_threadsafe(
+            self._client.request_permission(
+                session_id=self.id,
+                tool_call=ToolCallUpdate(tool_call_id=call.id, **call.details),
+                options=options,
+            ),
+            self._client_loop,
+        )
+        if self._stopped:
+            self._question.cancel()
+        try:
+            outcome = self._question.result().outcome
+        except concurrent.futures.CancelledError:
+            raise asyncio.CancelledError from None
+        finally:
+            self._question = None
+        if outcome.outcome == "cancelled":
+            raise asyncio.CancelledError
+
+        scopes = {scope.value: scope for scope in ApprovalScope}
+        scope = scopes.get(outcome.option_id, ApprovalScope.DENY)
+        if scope != ApprovalScope.DENY:
+            self._report_start(arguments)
+        return scope, None
+
+    def _get_call(self, arguments: dict[str, Any]) -> _Call:
+        """Find a call by its arguments, because the permission manager has no IDs"""
+        return next(call for call in self._calls if call.tool.arguments is arguments)
+
+    def _report_start(self, arguments: dict[str, Any]) -> None:
+        call = self._get_call(arguments)
+        if call.tool.name != FINISH_COMMAND:
+            self._tell(ToolCallProgress(tool_call_id=call.id, status="in_progress"))
+
+    def _report_result(self, call: _Call, result: ActionResult) -> None:
+        if call.tool.name == FINISH_COMMAND:
+            return
+        if result.status == "success":
+            text = str(result.outputs)
+        else:
+            text = result.reason if result.status == "error" else result.feedback
+        done = result.status == "success"
+        update = ToolCallProgress(
+            tool_call_id=call.id, status="completed" if done else "failed"
+        )
+        if not (done and call.shows_diff):  # A diff says more than "written"
+            update.content = [ContentToolCallContent(content=_text(text))]
+        self._tell(update)
+
+    def _tell_plan(self, agent: Agent) -> None:
+        """Show the plan of the strategy, or else the agent's own to-do list."""
+        if plan := getattr(agent.prompt_strategy, "current_plan", None):
+            items = [(step.thought, step.status) for step in plan.steps]
+        else:
+            todos = agent.todo.todo_read()["items"]
+            items = [(todo["content"], todo["status"]) for todo in todos]
+        entries = [
+            PlanEntry(
+                content=content,
+                priority="medium",
+                status="pending" if status == "failed" else status,
+            )
+            for content, status in items
+        ]
+        if entries != self._plan:
+            self._plan = entries
+            self._tell(AgentPlanUpdate(entries=entries))
+
+    def _tell(self, update: Any) -> None:
+        self._record(update)
+        # Waiting for it keeps everything in order
+        asyncio.run_coroutine_threadsafe(
+            self._client.session_update(self.id, update), self._client_loop
+        ).result()
+
+    def _record(self, update: Any) -> None:
+        self._folder.mkdir(parents=True, exist_ok=True)
+        with (self._folder / TRANSCRIPT).open("a", encoding="utf-8") as f:
+            f.write(update.model_dump_json(by_alias=True, exclude_none=True) + "\n")
+
+
+class ACPServer:
+    """Answers the requests of one client.
+
+    This leaves out the optional parts of the protocol that AutoGPT doesn't support. The
+    SDK then says so if a client uses them.
+    """
+
+    def __init__(self) -> None:
+        self._client: Optional[Client] = None
+        self._sessions: dict[str, Session] = {}
+        self._initialized = False
+        self._disconnected = False
+
+    def on_connect(self, conn: Client) -> None:
+        self._client = conn
+
+    def disconnect(self) -> None:
+        """Stop everything, because the client has gone."""
+        self._disconnected = True
+        for session in self._sessions.values():
+            session.stop()
+
+    async def initialize(
+        self, protocol_version: int, **kwargs: Any
+    ) -> InitializeResponse:
+        self._initialized = True
+        try:
+            version = importlib.metadata.version("autogpt-classic")
+        except importlib.metadata.PackageNotFoundError:
+            version = "unknown"
+        return InitializeResponse(
+            protocol_version=acp.PROTOCOL_VERSION,
+            agent_capabilities=AgentCapabilities(
+                load_session=True,
+                prompt_capabilities=PromptCapabilities(embedded_context=True),
+                session_capabilities=SessionCapabilities(
+                    list=SessionListCapabilities(),
+                    resume=SessionResumeCapabilities(),
+                    close=SessionCloseCapabilities(),
+                ),
+            ),
+            agent_info=Implementation(
+                name="autogpt-classic", title="AutoGPT Classic", version=version
+            ),
+        )
+
+    async def new_session(
+        self, cwd: str, mcp_servers: Optional[list[Any]] = None, **kwargs: Any
+    ) -> NewSessionResponse:
+        session = await self._open(
+            AgentManager.generate_id(AIProfile().ai_name), cwd, mcp_servers
+        )
+        return NewSessionResponse(session_id=session.id)
+
+    async def load_session(
+        self,
+        cwd: str,
+        session_id: str,
+        mcp_servers: Optional[list[Any]] = None,
+        **kwargs: Any,
+    ) -> LoadSessionResponse:
+        session = await self._reopen(session_id, cwd, mcp_servers)
+        if not session.is_new:
+            await session.replay()
+        return LoadSessionResponse()
+
+    async def resume_session(
+        self,
+        session_id: str,
+        cwd: str,
+        mcp_servers: Optional[list[Any]] = None,
+        **kwargs: Any,
+    ) -> ResumeSessionResponse:
+        await self._reopen(session_id, cwd, mcp_servers)
+        return ResumeSessionResponse()
+
+    async def list_sessions(
+        self, cwd: Optional[str] = None, cursor: Optional[str] = None, **kwargs: Any
+    ) -> ListSessionsResponse:
+        self._check_initialized()
+        if cursor:
+            raise acp.RequestError.invalid_params({"cursor": "There is only one page"})
+        folders = (
+            {Path(cwd)}
+            if cwd
+            else {Path.cwd(), *(s.workspace for s in self._sessions.values())}
+        )
+        sessions = [info for folder in folders for info in _find_sessions(folder)]
+        sessions.sort(key=lambda info: info.updated_at or "", reverse=True)
+        return ListSessionsResponse(sessions=sessions)
+
+    async def close_session(
+        self, session_id: str, **kwargs: Any
+    ) -> CloseSessionResponse:
+        self._check_initialized()
+        if session := self._sessions.pop(session_id, None):
+            await session.close()
+        return CloseSessionResponse()
+
+    async def prompt(
+        self, session_id: str, prompt: list[Any], **kwargs: Any
+    ) -> PromptResponse:
+        self._check_initialized()
+        if not (session := self._sessions.get(session_id)):
+            raise _unknown_session(session_id)
+        if session.turn and not session.turn.done():
+            raise acp.RequestError.invalid_request(
+                {"details": "AutoGPT is still working on the last message"}
+            )
+        if not (message := _read_message(prompt)):
+            raise acp.RequestError.invalid_params({"prompt": "There is no text in it"})
+
+        turn = session.start_turn(message)
+        try:
+            try:
+                got_through = await asyncio.shield(turn)
+            except asyncio.CancelledError:  # The client has cancelled the request
+                session.stop()
+                if self._disconnected:
+                    raise
+                got_through = await asyncio.shield(turn)
+        except Exception as e:
+            logger.exception("AutoGPT could not go on")
+            raise acp.RequestError(-32603, str(e) or type(e).__name__) from e
+        return PromptResponse(stop_reason="end_turn" if got_through else "cancelled")
+
+    async def cancel(self, session_id: str, **kwargs: Any) -> None:
+        if session := self._sessions.get(session_id):
+            session.stop()
+
+    def _check_initialized(self) -> None:
+        if not self._initialized:
+            raise acp.RequestError.invalid_request({"details": "Call initialize first"})
+
+    async def _open(
+        self, session_id: str, cwd: str, mcp_servers: Optional[list[Any]]
+    ) -> Session:
+        self._check_initialized()
+        assert self._client
+        workspace = Path(cwd)
+        if not workspace.is_absolute() or not workspace.is_dir():
+            raise acp.RequestError.invalid_params({"cwd": "This has to be a folder"})
+        if mcp_servers:
+            names = ", ".join(server.name for server in mcp_servers)
+            logger.warning(f"AutoGPT can't use MCP servers, so it ignores {names}.")
+
+        config = ConfigBuilder.build_config_from_env(workspace=workspace)
+        try:
+            await assert_config_has_required_llm_api_keys(config)
+        except ValueError as e:
+            raise acp.RequestError(
+                -32000,
+                f"{e}. Set the API key in ~/.autogpt/.env, or in the settings with "
+                "which AutoGPT is started.",
+            ) from e
+        await apply_overrides_to_config(config)
+        session = Session(session_id, config, self._client)
+        self._sessions[session_id] = session
+        return session
+
+    async def _reopen(
+        self, session_id: str, cwd: str, mcp_servers: Optional[list[Any]]
+    ) -> Session:
+        self._check_initialized()
+        session = self._sessions.get(session_id)
+        if session and session.is_new:
+            return session  # There is nothing to load yet
+        if session_id not in {info.session_id for info in _find_sessions(Path(cwd))}:
+            raise _unknown_session(session_id)
+        await self.close_session(session_id)
+        session = await self._open(session_id, cwd, mcp_servers)
+        await session.restore()
+        return session
+
+
+def _unknown_session(session_id: str) -> acp.RequestError:
+    return acp.RequestError(-32002, "Resource not found", {"sessionId": session_id})
+
+
+class _Output(asyncio.WriteTransport):
+    def __init__(self, file: BinaryIO):
+        super().__init__()
+        self._file = file
+
+    def write(self, data: Any) -> None:
+        self._file.write(data)
+        self._file.flush()
+
+    def is_closing(self) -> bool:
+        return self._file.closed
+
+    def close(self) -> None:
+        self._file.close()
+
+
+def open_streams(
+    source: BinaryIO, target: BinaryIO, on_end: Callable[[], None] = lambda: None
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """Use two files for a connection. This works for all kinds of files and systems."""
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader(limit=MAX_MESSAGE_SIZE)
+
+    def read() -> None:
+        with contextlib.suppress(RuntimeError):  # The loop may have ended before
+            for line in iter(source.readline, b""):
+                loop.call_soon_threadsafe(reader.feed_data, line)
+            loop.call_soon_threadsafe(on_end)
+            loop.call_soon_threadsafe(reader.feed_eof)
+
+    threading.Thread(target=read, daemon=True).start()
+    protocol = asyncio.StreamReaderProtocol(asyncio.StreamReader())
+    return reader, asyncio.StreamWriter(_Output(target), protocol, None, loop)
+
+
+def claim_stdio() -> tuple[BinaryIO, BinaryIO]:
+    """Keep stdin and stdout for the connection.
+
+    Whatever else prints something then does so to stderr. That includes programs that a
+    command starts.
+    """
+    source, target = os.fdopen(os.dup(0), "rb"), os.fdopen(os.dup(1), "wb")
+    nothing = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(nothing, 0)
+    os.close(nothing)
+    os.dup2(2, 1)
+    return source, target
+
+
+async def serve_acp(source: BinaryIO, target: BinaryIO) -> None:
+    """Work for a client until it closes the connection."""
+    server = ACPServer()
+    reader, writer = open_streams(source, target, on_end=server.disconnect)
+    await acp.run_agent(cast(acp.Agent, server), writer, reader)

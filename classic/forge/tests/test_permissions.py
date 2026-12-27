@@ -269,7 +269,7 @@ class TestPatternMatches:
 
 
 class TestGeneralizePattern:
-    """Tests for _generalize_pattern() method."""
+    """Tests for generalize_pattern() method."""
 
     def test_generalize_file_in_workspace(
         self, permission_manager: CommandPermissionManager
@@ -277,7 +277,7 @@ class TestGeneralizePattern:
         """File in workspace should use {workspace} placeholder."""
         workspace_path = permission_manager.workspace
         file_path = str(workspace_path / "subdir" / "test.txt")
-        result = permission_manager._generalize_pattern("read_file", file_path)
+        result = permission_manager.generalize_pattern("read_file", file_path)
         assert result == "read_file({workspace}/subdir/*)"
 
     def test_generalize_file_in_workspace_root(
@@ -285,14 +285,14 @@ class TestGeneralizePattern:
     ):
         """File directly in the workspace should allow the files next to it."""
         file_path = str(permission_manager.workspace / "test.txt")
-        result = permission_manager._generalize_pattern("read_file", file_path)
+        result = permission_manager.generalize_pattern("read_file", file_path)
         assert result == "read_file({workspace}/*)"
 
     def test_generalize_file_outside_workspace(
         self, permission_manager: CommandPermissionManager
     ):
         """File outside workspace should use exact path."""
-        result = permission_manager._generalize_pattern(
+        result = permission_manager.generalize_pattern(
             "read_file", "/outside/path/test.txt"
         )
         assert result == "read_file(/outside/path/test.txt)"
@@ -301,7 +301,7 @@ class TestGeneralizePattern:
         self, permission_manager: CommandPermissionManager
     ):
         """Shell command should extract executable."""
-        result = permission_manager._generalize_pattern(
+        result = permission_manager.generalize_pattern(
             "execute_shell", "rm:-rf /tmp/foo"
         )
         assert result == "execute_shell(rm:**)"
@@ -310,19 +310,19 @@ class TestGeneralizePattern:
         self, permission_manager: CommandPermissionManager
     ):
         """Shell command without colon should return wildcard."""
-        result = permission_manager._generalize_pattern("execute_shell", "invalid")
+        result = permission_manager.generalize_pattern("execute_shell", "invalid")
         assert result == "execute_shell(*)"
 
     def test_generalize_web_search(self, permission_manager: CommandPermissionManager):
         """Web search should generalize to double wildcard (matches anything incl /)."""
-        result = permission_manager._generalize_pattern("web_search", "python tutorial")
+        result = permission_manager.generalize_pattern("web_search", "python tutorial")
         assert result == "web_search(**)"
 
     def test_generalize_read_webpage(
         self, permission_manager: CommandPermissionManager
     ):
         """Read webpage should generalize to the same site."""
-        result = permission_manager._generalize_pattern(
+        result = permission_manager.generalize_pattern(
             "read_webpage", "https://example.com/page"
         )
         assert result == "read_webpage(https://example.com/**)"
@@ -331,7 +331,7 @@ class TestGeneralizePattern:
         self, permission_manager: CommandPermissionManager
     ):
         """An address that has no site to generalize to should not allow all sites."""
-        result = permission_manager._generalize_pattern(
+        result = permission_manager.generalize_pattern(
             "read_webpage", "example.com/page"
         )
         assert result == "read_webpage(example.com/page)"
@@ -340,7 +340,7 @@ class TestGeneralizePattern:
         self, permission_manager: CommandPermissionManager
     ):
         """Unknown command should use double wildcard (matches anything incl /)."""
-        result = permission_manager._generalize_pattern("unknown_cmd", "some:args")
+        result = permission_manager.generalize_pattern("unknown_cmd", "some:args")
         assert result == "unknown_cmd(**)"
 
 
@@ -756,6 +756,13 @@ class TestCheckCommand:
         result = manager.check_command("execute_shell", {"command_line": "bad_cmd"})
         assert not result.allowed
         assert len(denied_commands) == 1  # Still 1, no new prompt
+
+        # Unless the user can deny a command just once
+        manager.remember_denials = False
+        manager._session_denied.clear()
+        for prompts in (2, 3):
+            manager.check_command("execute_shell", {"command_line": "bad_cmd"})
+            assert len(denied_commands) == prompts
 
 
 class TestApprovalScopes:

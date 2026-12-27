@@ -66,6 +66,7 @@ from forge.models.action import (
 )
 from forge.models.config import Configurable
 from forge.permissions import CommandPermissionManager
+from forge.utils.const import FINISH_COMMAND
 from forge.utils.exceptions import (
     AgentException,
     AgentFinished,
@@ -356,7 +357,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
                 logger.debug(f"Executing prompt:\n{dump_prompt(prompt)}")
                 try:
                     output = await self.complete_and_parse(prompt)
-                except Exception:
+                except BaseException:  # also if this is cancelled
                     # The model gets it again in the next prompt
                     self.event_history.pending_user_feedback = user_feedback
                     raise
@@ -482,6 +483,30 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
             record_execution(proposal, result)
 
         await self.run_pipeline(AfterExecute.after_execute, result)
+
+    def start_next_task(self, task: str) -> None:
+        """Take on another task of the user, after finishing the last one.
+
+        The history keeps what the last task was, and when the next one came. Otherwise
+        it would look like the agent had done all of it without being asked, or in spite
+        of the next task.
+        """
+        note = (
+            f"The user got this answer. It ended this task: {self.state.task}\n\n"
+            f"Only after that, the user gave you the next task: {task}"
+        )
+        action, result = self.event_history[-1].action, self.event_history[-1].result
+        if not result:  # finish was the only command
+            self.event_history.register_result(ActionSuccessResult(outputs=note))
+        else:
+            for tool, tool_result in action.match_results(result):
+                if tool.name == FINISH_COMMAND and tool_result.status == "success":
+                    tool_result.outputs = note
+
+        self.state.task = task
+        # A plan for the last task would be misleading. one_shot has no plan.
+        if reset_strategy := getattr(self.prompt_strategy, "reset", None):
+            reset_strategy()
 
     async def _execute_tool(self, tool_call: AssistantFunctionCall) -> Any:
         """Execute the command and return the result

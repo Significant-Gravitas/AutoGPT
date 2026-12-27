@@ -69,7 +69,7 @@ def tool_call_without_text(name: str, **arguments: str) -> AssistantChatMessage:
     )
 
 
-def call(name: str, **arguments: str) -> AssistantFunctionCall:
+def call(name: str, **arguments: Any) -> AssistantFunctionCall:
     return AssistantFunctionCall(name=name, arguments=arguments)
 
 

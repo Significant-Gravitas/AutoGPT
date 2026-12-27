@@ -88,29 +88,6 @@ def validate_model_name(model_name: str) -> tuple[bool, str]:
     return True, f"Note: '{model_name}' is not a recognized model name"
 
 
-def validate_port(port: int | str) -> tuple[bool, str]:
-    """Validate a port number.
-
-    Args:
-        port: The port number to validate
-
-    Returns:
-        Tuple of (is_valid, error_message)
-    """
-    try:
-        port_num = int(port)
-    except (ValueError, TypeError):
-        return False, "Port must be a number"
-
-    if port_num < 1 or port_num > 65535:
-        return False, "Port must be between 1 and 65535"
-
-    if port_num < 1024:
-        return True, "Note: Ports below 1024 typically require root privileges"
-
-    return True, ""
-
-
 def validate_url(url: str) -> tuple[bool, str]:
     """Validate a URL format.
 
@@ -194,7 +171,6 @@ VALIDATORS: dict[str, Callable[[Any], tuple[bool, str]]] = {
     "GITHUB_API_KEY": lambda v: validate_api_key_format("GITHUB_API_KEY", v),
     "SMART_LLM": validate_model_name,
     "FAST_LLM": validate_model_name,
-    "AP_SERVER_PORT": validate_port,
     "OPENAI_API_BASE_URL": validate_url,
     "ANTHROPIC_API_BASE_URL": validate_url,
     "GROQ_API_BASE_URL": validate_url,

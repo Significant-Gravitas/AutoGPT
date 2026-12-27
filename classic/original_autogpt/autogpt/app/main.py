@@ -4,7 +4,6 @@ The application entry point. Can be invoked by a CLI or any other front end appl
 
 import logging
 import math
-import os
 import re
 import signal
 import sys
@@ -21,8 +20,6 @@ from autogpt.app.config import (
 )
 from colorama import Fore
 
-from forge.agent_protocol.database import AgentDB
-from forge.components.action_history import EpisodicActionHistory
 from forge.components.code_executor.code_executor import (
     is_docker_available,
     we_are_running_in_a_docker_container,
@@ -34,7 +31,7 @@ from forge.file_storage import FileStorageBackendName, get_storage
 from forge.llm.providers import MultiProvider
 from forge.logging.config import configure_logging
 from forge.logging.utils import print_attribute
-from forge.models.action import ActionInterruptedByHuman, ActionSuccessResult
+from forge.models.action import ActionInterruptedByHuman
 from forge.models.utils import ModelWithSummary
 from forge.permissions import ApprovalScope, CommandPermissionManager
 from forge.utils.const import FINISH_COMMAND
@@ -55,6 +52,7 @@ from .spinner import Spinner
 from .ui import create_ui_provider
 from .utils import (
     coroutine,
+    get_finish_reason,
     get_legal_warning,
     markdown_to_ansi_style,
     print_git_branch_info,
@@ -481,88 +479,25 @@ async def run_auto_gpt(
 
 
 @coroutine
-async def run_auto_gpt_server(
+async def run_auto_gpt_acp(
     debug: bool = False,
     log_level: Optional[str] = None,
     log_format: Optional[str] = None,
     log_file_format: Optional[str] = None,
-    install_plugin_deps: bool = False,
-    workspace: Optional[Path] = None,
 ):
-    from .agent_protocol_server import AgentProtocolServer
+    from .acp_server import claim_stdio, serve_acp
 
-    # Determine workspace directory - default to current working directory
-    if workspace is None:
-        workspace = Path.cwd()
-
-    config = ConfigBuilder.build_config_from_env(workspace=workspace)
-
-    # Agent data is stored in .autogpt/ subdirectory of the workspace
-    data_dir = workspace / ".autogpt"
-
-    # Storage
-    local = config.file_storage_backend == FileStorageBackendName.LOCAL
-    restrict_to_root = not local or config.restrict_to_workspace
-    file_storage = get_storage(
-        config.file_storage_backend,
-        root_path=data_dir,
-        restrict_to_root=restrict_to_root,
-    )
-    file_storage.initialize()
-
-    # Set up logging module
+    source, target = claim_stdio()
+    config = ConfigBuilder.build_config_from_env()
     configure_logging(
         debug=debug,
         level=log_level,
         log_format=log_format,
         log_file_format=log_file_format,
+        plain_console_output=True,
         config=config.logging,
-        tts_config=config.tts_config,
     )
-
-    # Log configuration for debugging/verification
-    logger = logging.getLogger(__name__)
-    logger.info("=" * 60)
-    logger.info("AGENT CONFIGURATION")
-    logger.info("=" * 60)
-    logger.info(f"  Smart LLM:          {config.smart_llm}")
-    logger.info(f"  Fast LLM:           {config.fast_llm}")
-    logger.info(f"  Prompt Strategy:    {config.prompt_strategy}")
-    logger.info(f"  Temperature:        {config.temperature}")
-    logger.info(f"  Noninteractive:     {config.noninteractive_mode}")
-    if config.thinking_budget_tokens:
-        logger.info(f"  Thinking Budget:    {config.thinking_budget_tokens} tokens")
-    if config.reasoning_effort:
-        logger.info(f"  Reasoning Effort:   {config.reasoning_effort}")
-    logger.info("=" * 60)
-
-    await assert_config_has_required_llm_api_keys(config)
-
-    await apply_overrides_to_config(
-        config=config,
-    )
-
-    llm_provider = _configure_llm_provider(config)
-
-    # Set up & start server
-    db_path = data_dir / "ap_server.db"
-    database = AgentDB(
-        database_string=os.getenv("AP_SERVER_DB_URL", f"sqlite:///{db_path}"),
-        debug_enabled=debug,
-    )
-    port: int = int(os.getenv("AP_SERVER_PORT", default=8000))
-    server = AgentProtocolServer(
-        app_config=config,
-        database=database,
-        file_storage=file_storage,
-        llm_provider=llm_provider,
-    )
-    await server.start(port=port)
-
-    logging.getLogger().info(
-        f"Total OpenAI session cost: "
-        f"${round(sum(b.total_cost for b in server._task_budgets.values()), 2)}"
-    )
+    await serve_acp(source, target)
 
 
 def _configure_llm_provider(config: AppConfig) -> MultiProvider:
@@ -575,7 +510,7 @@ def _configure_llm_provider(config: AppConfig) -> MultiProvider:
 
 def _ask_for_follow_up(agent: "Agent") -> None:
     """Ask the user how to go on if the agent had finished before it was resumed."""
-    finish_reason = _get_finish_reason(agent.event_history)
+    finish_reason = get_finish_reason(agent.event_history)
     if finish_reason is None:
         return
     print(f"Agent previously self-terminated; reason: '{finish_reason}'")
@@ -587,22 +522,6 @@ def _ask_for_follow_up(agent: "Agent") -> None:
         )
     if assignment.strip():
         agent.state.task = assignment
-
-
-def _get_finish_reason(history: EpisodicActionHistory) -> Optional[str]:
-    """Get the final answer of the agent, if finishing was the last thing it did."""
-    if not history:
-        return None
-    action, result = history[-1].action, history[-1].result
-    tools = action.get_tools()
-    if len(tools) == 1:
-        # There is no result until the user has given a follow-up assignment
-        finished = tools[0].name == FINISH_COMMAND and not result
-        return tools[0].arguments["reason"] if finished else None
-    for tool, tool_result in action.match_results(result) if result else []:
-        if tool.name == FINISH_COMMAND and tool_result.status == "success":
-            return tool.arguments["reason"]
-    return None
 
 
 def _get_cycle_budget(continuous_mode: bool, continuous_limit: int) -> int | float:
@@ -774,21 +693,8 @@ async def run_interaction_loop(
                 logger.info("User chose to exit after task completion.")
                 return
 
-            # Close the finish episode so the loop doesn't reuse it.
-            # If finish was the only command, AgentFinished is caught
-            # before execute() can register a result, leaving
-            # result=None — which the loop interprets as "episode in
-            # progress, reuse proposal". Otherwise, there is a result.
-            if (ep := agent.event_history.current_episode) and not ep.result:
-                agent.event_history.register_result(
-                    ActionSuccessResult(outputs=e.message)
-                )
-
             # Start new task in same workspace, keeping prior context
-            agent.state.task = next_task
-            # A plan for the previous task would be misleading. one_shot has no plan.
-            if reset_strategy := getattr(agent.prompt_strategy, "reset", None):
-                reset_strategy()
+            agent.start_next_task(next_task)
 
             # Reset cycle budget for new task
             cycles_remaining = _get_cycle_budget(

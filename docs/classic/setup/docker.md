@@ -142,7 +142,7 @@ Subcommands and arguments work the same as described in the [user guide](usage.m
 
 * Run AutoGPT:
     ```shell
-    docker compose run --rm --service-ports auto-gpt serve
+    docker compose run --rm auto-gpt run
     ```
 * Run AutoGPT in TTY mode, with continuous mode.
     ```shell

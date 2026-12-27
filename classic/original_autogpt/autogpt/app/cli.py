@@ -178,11 +178,6 @@ def run(
 
 @cli.command()
 @click.option(
-    "--install-plugin-deps",
-    is_flag=True,
-    help="Installs external dependencies for 3rd party plugins.",
-)
-@click.option(
     "--debug", is_flag=True, help="Implies --log-level=DEBUG --log-format=debug"
 )
 @click.option("--log-level", type=click.Choice([*logLevelMap.keys()]))
@@ -203,38 +198,24 @@ def run(
     ),
     type=click.Choice([i.value for i in LogFormatName]),
 )
-@click.option(
-    "-w",
-    "--workspace",
-    help=(
-        "Workspace directory for AutoGPT to operate in. Defaults to current "
-        "directory. Agent data will be stored in .autogpt/ subdirectory."
-    ),
-    type=click.Path(file_okay=False, resolve_path=True, path_type=Path),
-    default=Path.cwd(),
-)
-def serve(
-    install_plugin_deps: bool,
+def acp(
     debug: bool,
     log_level: Optional[str],
     log_format: Optional[str],
     log_file_format: Optional[str],
-    workspace: Path,
 ) -> None:
     """
-    Starts an Agent Protocol compliant AutoGPT server, which creates a custom agent for
-    every task.
+    Runs AutoGPT inside a code editor or another program that supports the Agent Client
+    Protocol (ACP). That program starts this command itself.
     """
     # Put imports inside function to avoid importing everything when starting the CLI
-    from autogpt.app.main import run_auto_gpt_server
+    from autogpt.app.main import run_auto_gpt_acp
 
-    run_auto_gpt_server(
+    run_auto_gpt_acp(
         debug=debug,
         log_level=log_level,
         log_format=log_format,
         log_file_format=log_file_format,
-        install_plugin_deps=install_plugin_deps,
-        workspace=workspace,
     )
 
 

@@ -1,0 +1,480 @@
+"""These run AutoGPT the way an editor does: over pipes, with the client of the SDK."""
+
+import asyncio
+import contextlib
+import inspect
+import json
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from typing import Any, AsyncIterator, Awaitable, Callable
+from unittest.mock import AsyncMock, Mock
+
+import acp
+import pytest
+from acp.schema import (
+    AllowedOutcome,
+    DeniedOutcome,
+    EmbeddedResourceContentBlock,
+    RequestPermissionResponse,
+    ResourceContentBlock,
+    TextContentBlock,
+    TextResourceContents,
+)
+from autogpt.app import acp_server
+from tests.unit.test_prompt_strategies import call, tool_calls
+
+from forge.llm.providers import MultiProvider
+from forge.utils.exceptions import InvalidAgentResponseError
+
+FINISH_CALLS = [call("finish", reason="All done")]
+FINISH = tool_calls(*FINISH_CALLS)
+DELETE = tool_calls(call("delete_file", filename="old.txt"))
+
+
+class Editor:
+    """Notes what it is shown, and answers permission requests as it was told."""
+
+    def __init__(self) -> None:
+        self.updates: list[Any] = []
+        self.permission_requests: list[Any] = []
+        self.answers: list[str | Callable[[], Awaitable[Any]]] = []
+
+    async def session_update(self, session_id: str, update: Any, **_: Any) -> None:
+        self.updates.append(update)
+
+    async def request_permission(
+        self, session_id: str, tool_call: Any, options: list[Any], **_: Any
+    ) -> RequestPermissionResponse:
+        self.permission_requests.append((tool_call, options))
+        answer = self.answers.pop(0)
+        if not isinstance(answer, str):
+            answer = await answer()
+        return RequestPermissionResponse(
+            outcome=(AllowedOutcome(option_id=answer) if answer else DeniedOutcome())
+        )
+
+    @property
+    def shown(self) -> list[tuple[str, ...]]:
+        """What it was shown, in short"""
+        short = []
+        for update in self.updates:
+            kind = update.session_update
+            if kind.startswith("tool_call"):
+                short.append((kind, update.tool_call_id, update.status))
+            elif kind == "plan":
+                short.append((kind, *(entry.status for entry in update.entries)))
+            elif kind != "session_info_update":
+                short.append((kind, update.content.text))
+        return short
+
+
+@contextlib.asynccontextmanager
+async def start(editor: Editor) -> AsyncIterator[Any]:
+    """Start AutoGPT, and close the connection in the end like an editor that quits."""
+    (agent_in, to_agent), (from_agent, agent_out) = os.pipe(), os.pipe()
+    serving = asyncio.create_task(
+        acp_server.serve_acp(os.fdopen(agent_in, "rb"), os.fdopen(agent_out, "wb"))
+    )
+    reader, writer = acp_server.open_streams(
+        os.fdopen(from_agent, "rb"), os.fdopen(to_agent, "wb")
+    )
+    connection = acp.connect_to_agent(editor, writer, reader)  # type: ignore
+    await connection.initialize(protocol_version=acp.PROTOCOL_VERSION)
+    try:
+        yield connection
+    finally:
+        writer.close()
+        await asyncio.wait_for(serving, 10)
+        await connection.close()
+
+
+async def say(connection: Any, session_id: str, *content: Any) -> str:
+    blocks = [TextContentBlock(text=c) if isinstance(c, str) else c for c in content]
+    prompt = connection.prompt(session_id=session_id, prompt=blocks)
+    return (await asyncio.wait_for(prompt, 20)).stop_reason
+
+
+@pytest.fixture
+def replies(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """What the model replies: messages, errors, or functions to call for one"""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-dummy")
+    for check in (
+        "assert_config_has_required_llm_api_keys",
+        "apply_overrides_to_config",
+    ):
+        monkeypatch.setattr(acp_server, check, AsyncMock())
+    script: list[Any] = []
+
+    async def reply(self, model_prompt, model_name, completion_parser, **_):
+        prompts.append("\n".join(f"{m.role}: {m.content}" for m in model_prompt))
+        message = script.pop(0)
+        if inspect.iscoroutinefunction(message):
+            message = await message()
+        if isinstance(message, Exception):
+            raise message
+        return Mock(parsed_result=completion_parser(message))
+
+    prompts.clear()
+    monkeypatch.setattr(MultiProvider, "create_chat_completion", reply)
+    return script
+
+
+prompts: list[str] = []
+
+
+async def test_a_task_from_start_to_end(replies: list[Any], tmp_path: Path) -> None:
+    (tmp_path / "notes.txt").write_text("old")
+    first = tool_calls(
+        call("read_file", filename="notes.txt"),
+        call("write_file", filename="notes.txt", contents="new"),
+    )
+    first.thinking = "I have to look at the file."
+    replies += [first, FINISH]
+    editor = Editor()
+    async with start(editor) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+        assert (
+            await say(connection, session.session_id, "Update the notes") == "end_turn"
+        )
+
+    # It works in the folder of the session, not in the one it was started in
+    assert (tmp_path / "notes.txt").read_text() == "new"
+    assert editor.shown == [
+        ("agent_thought_chunk", "I have to look at the file."),
+        ("tool_call", "call-1", "pending"),
+        ("tool_call", "call-2", "pending"),
+        ("tool_call_update", "call-1", "in_progress"),
+        ("tool_call_update", "call-2", "in_progress"),
+        ("tool_call_update", "call-1", "completed"),
+        ("tool_call_update", "call-2", "completed"),
+        ("agent_message_chunk", "All done"),
+    ]
+    title, _, _, write, *_ = editor.updates
+    assert title.title == "Update the notes"
+    assert (write.name, write.kind) == ("write_file", "edit")
+    assert write.locations[0].path == str(tmp_path / "notes.txt")
+    diff = write.content[0]
+    assert (diff.old_text, diff.new_text) == ("old", "new")
+    assert not editor.permission_requests
+
+
+@pytest.mark.parametrize(
+    "answer, asks_again, works",
+    [
+        ("once", True, True),
+        ("agent", False, True),
+        ("workspace", False, True),
+        ("deny", True, False),
+        ("something else", True, False),
+    ],
+)
+async def test_permissions(
+    replies: list[Any], tmp_path: Path, answer: str, asks_again: bool, works: bool
+) -> None:
+    file = tmp_path / "old.txt"
+    file.touch()
+    replies += [DELETE, DELETE, FINISH]
+    editor = Editor()
+    editor.answers = [answer, answer]
+    async with start(editor) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+        await say(connection, session.session_id, "Delete the file twice")
+
+    assert file.exists() != works
+    assert len(editor.permission_requests) == 1 + asks_again
+    tool_call, options = editor.permission_requests[0]
+    assert (tool_call.tool_call_id, tool_call.kind) == ("call-1", "delete")
+    assert "old.txt" in tool_call.content[0].content.text
+    assert {option.kind for option in options} == {
+        "allow_once",
+        "allow_always",
+        "reject_once",
+    }
+    assert "Always allow delete_file in this session" in [o.name for o in options]
+    first = [u for u in editor.shown if u[:2] == ("tool_call_update", "call-1")]
+    states = ["in_progress", "completed"] if works else ["failed"]
+    assert [state for *_, state in first] == states
+
+
+async def test_a_question_waits_for_the_next_message(
+    replies: list[Any], tmp_path: Path
+) -> None:
+    question = tool_calls(
+        call("write_file", filename="colour.txt", contents="?"),
+        call("ask_choice", question="Which colour?", choices=["Red", "Blue"]),
+    )
+    replies += [question, FINISH]
+    editor = Editor()
+    async with start(editor) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+        assert await say(connection, session.session_id, "Pick a colour") == "end_turn"
+        assert editor.shown == [
+            ("agent_message_chunk", "Which colour?\n1. Red\n2. Blue")
+        ]
+        await say(connection, session.session_id, "The second one")
+
+    assert "The user's answer: 'The second one'" in prompts[-1]
+    # The user hasn't seen that it would also have written a file
+    assert not (tmp_path / "colour.txt").exists()
+    assert "Not executed, because the user had to answer" in prompts[-1]
+
+
+async def test_a_message_after_the_answer_is_the_next_task(
+    replies: list[Any], tmp_path: Path
+) -> None:
+    with_result = tool_calls(call("list_folder", folder="."), *FINISH_CALLS)
+    replies += [FINISH, with_result, FINISH]
+    async with start(Editor()) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+        for fruit in ("apples", "pears", "plums"):
+            await say(connection, session.session_id, f"Count the {fruit}")
+
+    for prompt, fruit in zip(prompts, ("apples", "pears", "plums")):
+        assert f'"""Count the {fruit}"""' in prompt
+        assert prompt.count('"""Count the') == 1
+    # It still knows that the user has asked for what it did before
+    for before, after in (("apples", "pears"), ("pears", "plums")):
+        ended = prompts[2].index(f"ended this task: Count the {before}")
+        assert prompts[2].index(f"the next task: Count the {after}") > ended
+
+
+async def test_mentioned_files(replies: list[Any], tmp_path: Path) -> None:
+    replies += [FINISH]
+    path = tmp_path / "a file.txt"
+    async with start(Editor()) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+        await say(
+            connection,
+            session.session_id,
+            "Compare ",
+            ResourceContentBlock(name="a file.txt", uri=path.as_uri()),
+            " with this:",
+            EmbeddedResourceContentBlock(
+                resource=TextResourceContents(uri="file:///b.txt", text="Hello")
+            ),
+        )
+
+    assert f"Compare {path} with this:" in prompts[0]
+    assert "```\nHello\n```" in prompts[0]
+
+
+async def test_stopping_while_the_model_thinks(
+    replies: list[Any], tmp_path: Path
+) -> None:
+    thinking = threading.Event()
+
+    async def think_for_long() -> None:
+        thinking.set()
+        await asyncio.sleep(60)
+
+    replies += [think_for_long, think_for_long, FINISH]
+    async with start(Editor()) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+        for message in ("Count the apples", "Only the red ones"):
+            thinking.clear()
+            turn = asyncio.create_task(say(connection, session.session_id, message))
+            await asyncio.to_thread(thinking.wait, 10)
+            await connection.cancel(session_id=session.session_id)
+            assert await turn == "cancelled"
+        assert await say(connection, session.session_id, "Go on") == "end_turn"
+
+    # It still has the task, and what the user has said since
+    assert '"""Count the apples"""' in prompts[-1]
+    assert "Only the red ones" in prompts[-1]
+    assert "Go on" in prompts[-1]
+
+
+async def test_stopping_instead_of_giving_permission(
+    replies: list[Any], tmp_path: Path
+) -> None:
+    (tmp_path / "old.txt").touch()
+    replies += [DELETE, FINISH]
+    editor = Editor()
+    async with start(editor) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+
+        async def stop() -> None:
+            await connection.cancel(session_id=session.session_id)
+
+        editor.answers = [stop]
+        assert await say(connection, session.session_id, "Clean up") == "cancelled"
+        assert await say(connection, session.session_id, "Go on") == "end_turn"
+
+    assert (tmp_path / "old.txt").exists()
+    assert "The user stopped this" in prompts[-1]
+
+
+async def test_quitting_while_it_works(replies: list[Any], tmp_path: Path) -> None:
+    async def think_for_long() -> None:
+        thinking.set()
+        await asyncio.sleep(60)
+
+    thinking = threading.Event()
+    replies += [think_for_long]
+    async with start(Editor()) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+        turn = asyncio.create_task(say(connection, session.session_id, "Count"))
+        await asyncio.to_thread(thinking.wait, 10)
+    # `start` has checked that it ends soon
+    with pytest.raises(ConnectionError):
+        await turn
+
+
+async def test_loading_a_session(replies: list[Any], tmp_path: Path) -> None:
+    (tmp_path / "old.txt").touch()
+    replies += [DELETE, tool_calls(call("ask_user", question="Sure?")), DELETE, FINISH]
+    before, after = Editor(), Editor()
+    before.answers, after.answers = ["deny"], ["once"]
+    async with start(before) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+        await say(connection, session.session_id, "Clean up")
+
+    async with start(after) as connection:
+        damaged = tmp_path / ".autogpt/agents/damaged/acp.jsonl"
+        damaged.parent.mkdir()
+        damaged.touch()
+        found = await connection.list_sessions(cwd=str(tmp_path))
+        assert [(s.session_id, s.title) for s in found.sessions] == [
+            (session.session_id, "Clean up")
+        ]
+        await connection.load_session(cwd=str(tmp_path), session_id=session.session_id)
+        assert after.shown == [("user_message_chunk", "Clean up"), *before.shown]
+
+        after.updates.clear()
+        await say(connection, session.session_id, "Yes")
+    assert "The user's answer: 'Yes'" in "\n".join(prompts)
+    assert not (tmp_path / "old.txt").exists()
+    assert after.shown[0] == ("tool_call", "call-2", "pending")
+
+
+async def test_loading_a_session_without_a_message(
+    replies: list[Any], tmp_path: Path
+) -> None:
+    replies += [FINISH]
+    editor = Editor()
+    async with start(editor) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+        id_and_folder = {"session_id": session.session_id, "cwd": str(tmp_path)}
+        await connection.load_session(**id_and_folder)
+        await connection.resume_session(**id_and_folder)
+        assert not editor.updates
+        assert await say(connection, session.session_id, "Count") == "end_turn"
+
+
+async def test_a_plan(
+    replies: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PROMPT_STRATEGY", "plan_execute")
+    plan = tool_calls()
+    plan.content = "1. Look around\n2. Count the files"
+    replies += [plan, tool_calls(call("list_folder", folder=".")), FINISH]
+    editor = Editor()
+    async with start(editor) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+        await say(connection, session.session_id, "How many files are there?")
+
+    plans = [update for update in editor.shown if update[0] == "plan"]
+    assert plans[0] == ("plan", "pending", "pending")
+    assert ("plan", "completed", "pending") in plans
+
+
+async def test_sessions_dont_wait_for_each_other(
+    replies: list[Any], tmp_path: Path
+) -> None:
+    asked, answer = asyncio.Event(), asyncio.Event()
+
+    async def answer_later() -> str:
+        asked.set()
+        await answer.wait()
+        return "once"
+
+    (tmp_path / "old.txt").touch()
+    replies += [DELETE, FINISH, FINISH]
+    editor = Editor()
+    editor.answers = [answer_later]
+    async with start(editor) as connection:
+        waiting = await connection.new_session(cwd=str(tmp_path))
+        other = await connection.new_session(cwd=str(tmp_path))
+        turn = asyncio.create_task(say(connection, waiting.session_id, "Clean up"))
+        await asked.wait()
+        with pytest.raises(acp.RequestError, match="Invalid request"):
+            await say(connection, waiting.session_id, "Are you done?")
+        assert await say(connection, other.session_id, "Say hi") == "end_turn"
+        answer.set()
+        assert await turn == "end_turn"
+
+
+async def test_it_says_what_went_wrong(
+    replies: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    replies += [ValueError("The model is overloaded"), FINISH]
+    replies += [InvalidAgentResponseError("Hm")] * 2 + [FINISH]
+    async with start(Editor()) as connection:
+        session_id = (await connection.new_session(cwd=str(tmp_path))).session_id
+        with pytest.raises(acp.RequestError, match="The model is overloaded"):
+            await say(connection, session_id, "Count")
+        assert await say(connection, session_id, "Try again") == "end_turn"
+        # The model gets a few chances for a usable reply
+        assert await say(connection, session_id, "And again") == "end_turn"
+
+        with pytest.raises(acp.RequestError) as error:
+            await say(connection, "unknown", "Count")
+        assert (error.value.code, error.value.data) == (
+            -32002,
+            {"sessionId": "unknown"},
+        )
+        with pytest.raises(acp.RequestError, match="Invalid params"):
+            await connection.new_session(cwd="not/absolute")
+
+        no_key = AsyncMock(side_effect=ValueError("OpenAI is unavailable"))
+        monkeypatch.setattr(
+            acp_server, "assert_config_has_required_llm_api_keys", no_key
+        )
+        with pytest.raises(acp.RequestError, match="Set the API key in") as error:
+            await connection.new_session(cwd=str(tmp_path))
+        assert error.value.code == -32000
+
+
+def test_only_the_protocol_uses_stdout() -> None:
+    script = """
+import subprocess
+from autogpt.app.acp_server import claim_stdio
+source, target = claim_stdio()
+print("from print", flush=True)
+subprocess.run("echo from a program; cat", shell=True, timeout=10)
+target.write(source.readline())
+"""
+    run = subprocess.run(
+        [sys.executable, "-c", script],
+        input="for the protocol\n",
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert run.stdout == "for the protocol\n", run.stderr
+    assert "from print" in run.stderr and "from a program" in run.stderr
+
+
+def test_the_command(tmp_path: Path) -> None:
+    request = {"protocolVersion": 1, "clientCapabilities": {}}
+    message = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": request}
+    with subprocess.Popen(
+        [sys.executable, "-m", "autogpt", "acp"],
+        cwd=tmp_path,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as process:
+        assert process.stdin and process.stdout
+        process.stdin.write(json.dumps(message) + "\n")
+        process.stdin.flush()
+        answer = json.loads(process.stdout.readline())
+        # It ends when the editor closes the connection, without printing anything else
+        process.stdin.close()
+        assert process.wait(timeout=30) == 0
+        assert not process.stdout.read()
+    assert answer["result"]["protocolVersion"] == 1
+    assert answer["result"]["agentCapabilities"]["loadSession"]
