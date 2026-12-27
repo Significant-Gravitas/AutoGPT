@@ -10,7 +10,7 @@ from backend.copilot.swap_credentials import NoLiveBox, SwapCredential
 from backend.copilot.swap_service import SwapCredentialService
 from backend.data.db_manager import DatabaseManager
 from backend.util import service_auth
-from backend.util.service import EXPOSED_FLAG, UnhealthyServiceError
+from backend.util.service import EXPOSED_FLAG, AppService, UnhealthyServiceError
 from backend.util.settings import Settings
 
 _SWAP_METHODS = {"get_swap_bindings", "resolve_swap_credential"}
@@ -47,6 +47,18 @@ def test_the_only_rpc_routes_are_the_two_swap_methods():
         if isinstance(route, Route) and "POST" in (route.methods or ())
     }
     assert posts == _SWAP_METHODS | {"health_check", "health_check_async"}
+
+
+def test_it_starts_no_flag_client_and_closes_one_a_swap_built():
+    """Most swaps never read a flag, so none of them waits for PostHog."""
+    assert SwapCredentialService.reads_feature_flags is False
+    with (
+        patch("backend.copilot.swap_service.shutdown_feature_flags") as closed,
+        patch.object(AppService, "cleanup") as cleaned_up,
+    ):
+        SwapCredentialService().cleanup()
+    closed.assert_called_once_with()
+    cleaned_up.assert_called_once_with()
 
 
 def test_the_swap_methods_are_no_longer_on_database_manager():

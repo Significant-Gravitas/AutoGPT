@@ -67,7 +67,10 @@ async def team_expert_of_chat(session_id: str) -> ChatTeamExpert | None:
 
 
 def _was_with_a_teams_expert(chat: ChatSession) -> bool:
-    return isinstance(chat.metadata, dict) and chat.metadata.get("team_expert") is True
+    # Imported here: the chat's model imports this module.
+    from backend.copilot.model import ChatSessionMetadata
+
+    return ChatSessionMetadata.model_validate(chat.metadata or {}).team_expert
 
 
 async def team_expert_actor(user_id: str, expert_id: str) -> TeamExpertActor:

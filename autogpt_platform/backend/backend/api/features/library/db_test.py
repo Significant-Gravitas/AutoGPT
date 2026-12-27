@@ -1098,7 +1098,8 @@ async def test_update_agent_version_isolated_to_exact_library_scope(mocker):
             "userId": "user-1",
             "agentGraphId": "graph-1",
             "scopeKey": scope_key,
-        }
+        },
+        order=[{"isDeleted": "asc"}, {"createdAt": "asc"}, {"id": "asc"}],
     )
     # Only an entry on the target version in the same scope gives way.
     client.find_many.assert_awaited_once_with(
