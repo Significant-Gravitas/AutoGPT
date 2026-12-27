@@ -158,8 +158,7 @@ def _but_a_keys_value(found: re.Match[str]) -> str:
     between, before, name, is_set_to, value = found.groups()
     if between or not _IS_KEYS.fullmatch(name) or _IS_CODE.search(value):
         return found[0]
-    loads = [line["set"] + line["value"] for line in _LOADS_ON_A_LINE.finditer(value)]
-    return "\n".join([before + name + is_set_to, *loads])
+    return "\n".join([before + name + is_set_to, *_loaded_within(value)])
 
 
 def _shown(path: str, text: str, runs: bool) -> str | None:
@@ -207,7 +206,7 @@ def _line(text: str, at: int, runs: bool, settled: int) -> tuple[str, int]:
             said += _without_keys(value, HIDDEN)
         else:
             said += HIDDEN if _is_one(setting, settled) else _AND_MORE
-            said += "".join(map(_loaded_within, _LOADS_ON_A_LINE.finditer(value)))
+            said = "\n".join([said, *_loaded_within(value)])
     end = text.find("\n", at)
     end = len(text) if end < 0 else end
     if (_NO_MORE_CODE if runs else _NO_MORE).fullmatch(text, at, end):
@@ -219,8 +218,13 @@ def _line(text: str, at: int, runs: bool, settled: int) -> tuple[str, int]:
     return said + _AND_MORE, end + 1
 
 
-def _loaded_within(line: re.Match[str]) -> str:
-    return "\n" + line["set"] + _what_it_loads(line["name"], line["value"])
+def _loaded_within(value: str) -> list[str]:
+    """Each line of a quotation that says what is loaded, as it is shown by itself."""
+    return [
+        line["set"] + _what_it_loads(line["name"], line["value"])
+        for line in _LOADS_ON_A_LINE.finditer(value)
+        if not _IS_KEYS.fullmatch(line["name"])
+    ]
 
 
 def _what_it_loads(name: str, value: str) -> str:
