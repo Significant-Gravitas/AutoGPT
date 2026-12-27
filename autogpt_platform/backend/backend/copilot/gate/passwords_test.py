@@ -244,6 +244,14 @@ def test_a_sentence_with_one_in_it_is_known(text, has_one):
     assert has_a_key(text) is has_one
 
 
+@pytest.mark.parametrize("after_it", ["", " ./x.sh; b --token=k3y-k3y", "\n"])
+def test_a_password_is_found_whole_wherever_it_stands(after_it):
+    shown = f"a --token=aB7:cD8{after_it}"
+
+    assert repeats_a_key("It signs in with aB7:cD8.", shown)
+    assert not repeats_a_key("It signs in with aB7.", shown)
+
+
 @pytest.mark.parametrize("path", ["app.py", "app.yaml", "x.sh", "config.json"])
 @pytest.mark.parametrize(
     "text",
