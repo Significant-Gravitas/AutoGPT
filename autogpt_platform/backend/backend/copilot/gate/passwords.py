@@ -52,13 +52,15 @@ _HEADER = re.compile(
     re.IGNORECASE,
 )
 # One of the usual kinds, by its shape: all letters and numbers for long. As a part of a path
-# it would be the name of a file.
-_USUAL_KEY = re.compile(
+# it would be the name of a file, and where a command starts it can be that of a program.
+_OF_A_USUAL_KIND = (
     r"(?<![\w./\\-])(?:(?:sk|rk|pk)[-_](?=[\w-]{0,200}\d)(?=[\w-]{0,200}[^\W_]{16})[\w-]{16,}"
     r"|gh[opusr]_[^\W_]{30,}|github_pat_[^\W_]{20,}_[^\W_]{30,}|glpat-[\w-]{20,}"
     r"|xox[a-z]-\d[\w-]{10,}|AKIA[0-9A-Z]{16}\b|AIza[\w-]{30,}|npm_[^\W_]{30,}"
     r"|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*)(?![\w/\\])"
 )
+_USUAL_KEY = re.compile(_OF_A_USUAL_KIND)
+_STARTS_A_COMMAND = re.compile(rf"((?:^|[\n;&|({{`])[ \t]{{0,20}}+){_OF_A_USUAL_KIND}")
 # What a name is set to: in quotes, as one word to a shell, and as what is on its line. In
 # code one without quotes is another name, but where it ends a longer quotation.
 _BLANKS = r"[ \t]{0,20}+"
@@ -98,10 +100,12 @@ _AFTER_EQUALS = (
     _on_its_line(rf"[ \t]{{1,20}}+={_BLANKS}", _ALL_OF_IT),
     _on_its_line(rf"={_BLANKS}", r"[^\s,\]}]|[,\]}](?=\S)"),
 )
-# None of these is one: a name for it, a word that says what is allowed, and what runs. In
-# settings `$NAME` is one too, and to a shell each that has such a name in it.
+# None of these is one: a name for it, what is all filled in later, a word that says what is
+# allowed, and what runs, as `#{x}` does. In settings `$NAME` is one too, and to a shell each
+# that has such a name in it.
 _NO_KEY = (
-    r"\$\(|`|\{[^{}]*\}|^<.*>$|^%(?:\(\w+\)s|\w+%)$|^\(hidden"
+    r"\$\(|`|[$#@{]\{|\{%|^(?:[^\w{}]*\{[^{}\s]*\})+[^\w{}]*$"
+    r"|^<.*>$|^%(?:\(\w+\)s|\w+%)$|^\(hidden"
     r"|^(?:true|false|null|none|read|write)(?![\w@$!])"
 )
 _NONE_IN_CODE = re.compile(_NO_KEY, re.IGNORECASE)
@@ -118,10 +122,13 @@ def without_secrets(path: str, text: str, *, runs: bool = False) -> str:
     a_name_runs = _A_NAME_RUNS.search(path) is not None
     names_programs = sets_up_a_tool(path) and not ends_as_code(path)
     one = NOTHING if a_name_runs or names_programs else _NO_COMMAND
+    is_for_a_shell = a_name_runs or not is_code
+    if is_for_a_shell and not is_data:
+        text = _STARTS_A_COMMAND.sub(rf"\1{EITHER}", text)
     text = without_usual_keys(text)
     if is_data and _IS_XML.search(path):
         text = hidden_in(_IN_XML, text, one=one, none=_NONE_IN_DATA)
-    text = without_passwords(text, is_for_a_shell=a_name_runs or not is_code)
+    text = without_passwords(text, is_for_a_shell=is_for_a_shell)
     if is_code or is_data:
         none = _NONE_IN_CODE if is_code else _NONE_IN_DATA
         for pattern in (_IN_SINGLE_QUOTES, _IN_QUOTES):
@@ -144,8 +151,8 @@ def has_a_key(text: str) -> bool:
     return without_secrets("", text) != text
 
 
-def without_usual_keys(text: str) -> str:
-    return _USUAL_KEY.sub(HIDDEN, text)
+def without_usual_keys(text: str, stands_for_one: str = HIDDEN) -> str:
+    return _USUAL_KEY.sub(stands_for_one, text)
 
 
 def without_passwords(

@@ -51,10 +51,12 @@ _ONLY_SECRETS = re.compile(
     re.IGNORECASE,
 )
 # A tool can take its settings from any of these, and most that are named for secrets are
-# that alone. A compose file says what is started, and so do a task file and a workflow.
+# that alone. But some say what is started.
 _OF_SETTINGS = re.compile(
-    r"(^|[/\\])(?<![/\\]workflows[/\\])(?!(docker-)?compose|taskfile)[^/\\]+"
-    r"\.(ini|toml|jsonc?|ya?ml|properties|conf|cfg|xml)$",
+    r"\.(ini|toml|jsonc?|ya?ml|properties|conf|cfg|xml)$", re.IGNORECASE
+)
+_STARTS_THINGS = re.compile(
+    r"(^|[/\\])(((docker-)?compose|taskfile)[^/\\]*|workflows[/\\][^/\\]+)\.ya?ml$",
     re.IGNORECASE,
 )
 _CODE = re.compile(
@@ -155,7 +157,9 @@ def holds_secrets(path: str) -> bool:
         return True
     if not _SECRETS.search(path):
         return False
-    return _OF_SETTINGS.search(path) is not None or not is_loaded_by_itself(path)
+    if _OF_SETTINGS.search(path) and not _STARTS_THINGS.search(path):
+        return True
+    return not is_loaded_by_itself(path)
 
 
 def holds_no_code(path: str) -> bool:

@@ -120,6 +120,8 @@ def test_which_files_are_shown_without_their_values(path, shown):
         ("PATH=x-key:tools2/bin:$PATH", f"PATH=x-key:{EITHER}:$PATH"),
         ("PATH=x-key:tools2022:$PATH", f"PATH=x-key:{EITHER}:$PATH"),
         ("PATH=x://a:tools2@b:$PATH", f"PATH=x://a:{EITHER}@b:$PATH"),
+        (f"HOME=ghp_{'k3y' * 12}", f"HOME={EITHER}"),
+        (f"registry=https://x/?a=ghp_{'k3y' * 12}", "registry=https://x/?a=(hidden)"),
         (
             "NODE_OPTIONS=--require x-key:tools2/x.js",
             f"NODE_OPTIONS=--require x-key:{EITHER}",
@@ -181,9 +183,9 @@ def test_the_values_go_and_the_code_stays(text, shown):
         ),
         ("PATH=-Dpass=/../bin:$PATH", "PATH=-Dpass=/../bin:$PATH"),
         ("SMTP_PASSWORD='abcd efgh'", "SMTP_PASSWORD=(hidden)"),
-        # What says what a program loads is shown whole.
+        # What says what a program loads is shown, but for what has the shape of a key.
         (f"PATH=/w/{'Tools1/' * 7}:$PATH", f"PATH=/w/{'Tools1/' * 7}:$PATH"),
-        (f"PYTHONPATH=sk-{'k3y' * 9}", f"PYTHONPATH=sk-{'k3y' * 9}"),
+        (f"PYTHONPATH=sk-{'k3y' * 9}", f"PYTHONPATH={EITHER}"),
         # A `#` in a word starts no comment, and `]` can be a program.
         ("]#/../bin/rm -rf old", "]#/../bin/rm -rf old"),
         ("PORT=1 ]#/../x.sh", "PORT=(hidden) ]#/../x.sh"),
@@ -266,18 +268,23 @@ def test_what_a_key_is_set_to_is_no_place_but_for_a_command(path, left):
         # A quotation takes no more than its line, but for a private key.
         ('echo "key: "\ncd /tmp/w\necho ""', 'echo "key: "\ncd /tmp/w\necho ""'),
         (
-            'KEY="-----BEGIN A KEY-----\n/k3y\n-----END A KEY-----"\nX=/tmp/w',
-            "KEY=\nX=/tmp/w",
+            'a b\nKEY="-----BEGIN A KEY-----\n/k3y\n-----END A KEY-----"\nX=/tmp/w',
+            "a b\nKEY=\nX=/tmp/w",
         ),
         (
-            "KEY='-----BEGIN A KEY-----\r\n/k3y\r\n-----END A KEY-----'\r\nX=/tmp/w",
-            "KEY=\r\nX=/tmp/w",
+            "a b\nKEY='-----BEGIN A KEY-----\r\n/k3y\r\n-----END A KEY-----'\r\nX=/tmp/w",
+            "a b\nKEY=\r\nX=/tmp/w",
         ),
         # And that has nothing else on its lines.
         (
             'X="\nKEY="-----BEGIN\ncd /tmp/w\necho "',
             'X="\nKEY="-----BEGIN\ncd /tmp/w\necho "',
         ),
+        # Or where there were only settings before it, each of which a shell reads whole.
+        ('A=1\nKEY="k3y\n/tmp/k\n"\nX=/tmp/w', "A=1\nKEY=\nX=/tmp/w"),
+        ("# KEY='\nX='/tmp/w'", "# KEY='\nX='/tmp/w'"),
+        ("A=\"KEY='\"\nX='/tmp/w'", "A=\"KEY='\"\nX='/tmp/w'"),
+        ('A=1; export KEY="x; /tmp/k\n"', 'A=1; export KEY="x; /tmp/k\n"'),
     ],
 )
 def test_however_the_setting_is_written(text, left):
@@ -320,6 +327,7 @@ def test_what_is_hidden_is_seen_and_takes_no_line_with_it(runs):
         "a/" * 32_000 + "1A",
         "a.b-c" * 12_000,
         "A=1;" * 16_000,
+        "A=1 # KEY='\n" * 6_000,
         "A=1 " * 16_000 + "x",
         "https://a:" * 6_000,
         "{[," * 20_000,
@@ -333,7 +341,7 @@ def test_what_is_hidden_is_seen_and_takes_no_line_with_it(runs):
         "eyJ" * 20_000,
     ],
     ids=(
-        "quotes lines spaces slashes names settings words addresses brackets keys begins"
+        "quotes lines spaces slashes names settings notes words addresses brackets keys begins"
         " fields kinds requests headers users shapes"
     ).split(),
 )
@@ -341,6 +349,7 @@ def test_a_long_file_takes_no_time(text):
     started = time.thread_time()
 
     without_values(text)
+    for_its_places(".env", text)
     for_a_model("app.py", text.encode())
 
     assert time.thread_time() - started < 5

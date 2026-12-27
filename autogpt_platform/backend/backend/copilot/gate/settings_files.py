@@ -116,6 +116,8 @@ _HAS_A_PRIVATE_KEY = re.compile(
 )
 # This one is only ever run as code.
 _IS_RUN = re.compile(r"(^|[/\\])\.envrc$", re.IGNORECASE)
+# Each of the settings that a shell finds, in its turn, and what stands between two of them.
+_IN_ITS_TURN = re.compile(rf"([ \t;\r\n]++|#.*+)|{_OF_CODE}")
 # In a file that is run as code, a value that can be a command or a part of one: one of
 # several words, a path, or a plain word.
 _CAN_RUN = re.compile(r"[\s$`/\\]|^[\"']?[a-z]{1,11}[\"']?$", re.IGNORECASE)
@@ -133,9 +135,18 @@ def for_its_places(path: str, text: str) -> str:
     is hidden of any other file."""
     if not is_settings_file(path):
         return _shown(path, text, True) or ""
-    return _UNDER_A_KEYS_NAME.sub(
-        lambda it: it[0] if _IS_CODE.search(it[0]) else it[1], text
+    settled = _settled(text)
+    # After that a quotation takes no more than its line: it can be one that ends there.
+    return _IN_ITS_TURN.sub(_but_a_keys_value, text[:settled]) + _UNDER_A_KEYS_NAME.sub(
+        lambda it: it[0] if _IS_CODE.search(it[0]) else it[1], text[settled:]
     )
+
+
+def _but_a_keys_value(found: re.Match[str]) -> str:
+    between, before, name, is_set_to, value = found.groups()
+    if between or not _IS_KEYS.fullmatch(name) or _IS_CODE.search(value):
+        return found[0]
+    return before + name + is_set_to
 
 
 def _shown(path: str, text: str, runs: bool) -> str | None:
@@ -149,8 +160,7 @@ def _shown(path: str, text: str, runs: bool) -> str | None:
 
 def without_values(text: str, *, runs: bool = False) -> str:
     text = text.removeprefix("\ufeff")
-    only_sets = _ONLY_SETS.match(text)
-    settled = only_sets.end() if only_sets else 0
+    settled = _settled(text)
     lines: list[str] = []
     at = 0
     while at < len(text):
@@ -160,10 +170,15 @@ def without_values(text: str, *, runs: bool = False) -> str:
     return "\n".join(lines)
 
 
+def _settled(text: str) -> int:
+    """Where the lines end at its start on which a shell finds only settings."""
+    only_sets = _ONLY_SETS.match(text)
+    return only_sets.end() if only_sets else 0
+
+
 def _line(text: str, at: int, runs: bool, settled: int) -> tuple[str, int]:
     """What is shown of the line that starts there, and where the next one does: a
-    quotation can take it over several. ``settled``: where the lines end on which a shell
-    finds only settings."""
+    quotation can take it over several."""
     said = ""
     is_shown = True
     while setting := (_SETTING_OF_CODE if runs else _SETTING).match(text, at):
@@ -192,8 +207,10 @@ def _line(text: str, at: int, runs: bool, settled: int) -> tuple[str, int]:
 
 def _what_it_loads(name: str, value: str) -> str:
     """A place or a program can look like a key, but where the value is an address."""
-    one = None if _IS_AN_ADDRESS.search(name) else NOTHING
-    value = without_passwords(value, is_for_a_shell=one is not None, one=one)
+    is_address = _IS_AN_ADDRESS.search(name) is not None
+    value = without_usual_keys(value, HIDDEN if is_address else EITHER)
+    one = None if is_address else NOTHING
+    value = without_passwords(value, is_for_a_shell=not is_address, one=one)
     return hidden_in(_OF_JAVA, value) if _IS_JAVAS.search(name) else value
 
 
