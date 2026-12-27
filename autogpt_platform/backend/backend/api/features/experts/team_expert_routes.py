@@ -52,6 +52,7 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertDetail,
     TeamExpertList,
     TeamExpertRoutine,
+    TeamExpertRoutineChanged,
     TeamExpertRoutineList,
     TeamExpertRoutineSwitchedOn,
 )
@@ -362,7 +363,7 @@ async def update_team_expert_routine(
     routine_id: str,
     request: ChangeTeamExpertRoutineRequest,
     user_id: Caller,
-) -> TeamExpertRoutine:
+) -> TeamExpertRoutineChanged:
     """New instructions or a new time make the caller responsible for a routine that
     is on."""
     return await team_expert_routines.change_team_routine(

@@ -24,6 +24,9 @@ from backend.data.activity_event import ActivityEvent, ActivityEventDraft
 
 RUN_STARTED = "routine.run.started"
 RUN_FINISHED = "routine.run.finished"
+# In a finished run's data, for a team expert's routine: the id of the message that
+# is its result.
+RESULT = "result_message_id"
 # The platform's bound on one turn, which its credit holds also expire on: a
 # run older than this with no end logged stopped without one (a worker that
 # died, say). The end is logged in the turn's own cleanup, so a run inside it
@@ -66,14 +69,18 @@ def finished_event(
     title: str,
     status: RoutineRunStatus,
     reason: str | None,
+    result_message_id: str | None = None,
 ) -> ActivityEventDraft:
+    data = {"turn_id": turn_id, "status": status, "reason": reason}
+    if result_message_id is not None:
+        data[RESULT] = result_message_id
     return ActivityEventDraft(
         category="RUN",
         event_type=RUN_FINISHED,
         title=title,
         session_id=session_id,
         object_id=routine_id,
-        data={"turn_id": turn_id, "status": status, "reason": reason},
+        data=data,
     )
 
 
