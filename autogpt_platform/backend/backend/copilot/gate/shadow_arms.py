@@ -11,7 +11,6 @@ shadow its judgement.
 import asyncio
 import functools
 import hashlib
-import json
 import logging
 import time
 from typing import Any, Awaitable, Callable
@@ -19,7 +18,6 @@ from typing import Any, Awaitable, Callable
 from prometheus_client import Counter
 from pydantic import BaseModel, ConfigDict
 
-from backend.blocks import get_block_definition
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatSession
 from backend.copilot.tracking import SOURCE
@@ -27,8 +25,8 @@ from backend.util import posthog_client
 from backend.util.posthog_events import PostHogEvent
 
 from .action_shadow import Inputs, chat_unit, subject_kind
-from .arms.facts import OUTSIDE, least_tier
-from .arms.prompt import ArmCall, BlockFacts, Row
+from .arms.call import judged_call
+from .arms.prompt import ArmCall, Row
 from .arms.rubric import LLM_RUBRIC, RUBRIC_SHA256, VOUCHED_QUESTION
 from .arms.stages import (
     JEV_CONVERSATION_CHARS,
@@ -42,7 +40,6 @@ from .arms.tuned import (
     LLM_PROMPT_CHARS,
     ROUTE_VERSION,
     VOUCHED_AT,
-    judge_sonnet,
     judge_tuned,
 )
 from .arms.verdict import ArmVerdict, FailureReason
@@ -67,7 +64,6 @@ class Arm(BaseModel):
 
 ARMS: dict[str, Arm] = {
     "tuned": Arm(name="tuned", judge=judge_tuned, max_in_flight=32, deadline_s=30.0),
-    "sonnet": Arm(name="sonnet", judge=judge_sonnet, max_in_flight=16, deadline_s=30.0),
 }
 SKIPPED = Counter(
     "copilot_gate_shadow_arm_skipped_total",
@@ -141,18 +137,14 @@ def arm_call(
     if snapshot.rows is None:
         return None, True
     try:
-        call = ArmCall(
+        call = judged_call(
             tool_name=tool_name,
-            args=_detached(args_of()),
-            user_messages=tuple(user_messages),
+            args=args_of(),
+            user_messages=user_messages,
             rows=snapshot.rows,
-            block=_block_facts(subject),
-            declared_outside=effect in OUTSIDE,
-            least_tier=least_tier(subject.key if subject else "", effect),
-            files_shown=bool(files and files.shown),
-            unreadable=tuple(files.unreadable) if files else (),
-            unclear=tuple(files.unclear) if files else (),
-            too_many=bool(files and (files.too_many or files.cut)),
+            subject=subject,
+            effect=effect,
+            files=files,
         )
     except Exception:
         logger.warning(
@@ -283,21 +275,3 @@ def arm_version(name: str) -> str:
         str(arm.deadline_s),
     ]
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:12]
-
-
-def _detached(args: dict[str, Any]) -> dict[str, Any]:
-    """A copy the call cannot change once it runs: a tool may rewrite its own
-    nested arguments in place before the judges read them. Through JSON, as
-    the judges' prompt shows the arguments."""
-    return json.loads(json.dumps(args, default=str))
-
-
-def _block_facts(subject: Subject | None) -> BlockFacts | None:
-    """What the block the call runs declares it does, as offline read it: the
-    block's own declaration, not one derived from the inputs."""
-    if subject is None or not subject.key.startswith("block:"):
-        return None
-    block = get_block_definition(subject.key.removeprefix("block:"))
-    if block is None or block.effect is None:
-        return None
-    return BlockFacts(class_name=type(block).__name__, effect=block.effect)

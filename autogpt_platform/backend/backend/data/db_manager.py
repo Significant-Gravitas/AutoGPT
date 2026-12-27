@@ -13,6 +13,7 @@ from backend.api.features.experts import routine_jobs as experts_routine_jobs
 from backend.api.features.experts import scheduling as experts_scheduling
 from backend.api.features.experts import spend_approval as experts_spend_approval
 from backend.api.features.experts import team_expert_chats
+from backend.api.features.graph_executions.review.service import resume_answered_runs
 from backend.api.features.library.db import (
     add_store_agent_to_library,
     bulk_move_agents_to_folder,
@@ -699,6 +700,7 @@ class DatabaseManager(AppService):
     get_waiting_card_chat = _(get_waiting_card_chat)
     get_waiting_review_ids_for_execution = _(get_waiting_review_ids_for_execution)
     has_pending_reviews_for_graph_exec = _(has_pending_reviews_for_graph_exec)
+    resume_answered_runs = _(resume_answered_runs)
     process_all_reviews_for_execution = _(process_all_reviews_for_execution)
     release_review_claim = _(release_review_claim)
     reopen_review = _(reopen_review)
@@ -1410,6 +1412,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     claim_approved_review = d.claim_approved_review
     delete_review_as_read = d.delete_review_as_read
     delete_review_by_node_exec_id = d.delete_review_by_node_exec_id
+    resume_answered_runs = d.resume_answered_runs
     get_or_create_human_review = d.get_or_create_human_review
     get_pending_reviews_for_execution = d.get_pending_reviews_for_execution
     get_pending_reviews_for_chat_session = d.get_pending_reviews_for_chat_session

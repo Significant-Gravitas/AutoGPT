@@ -62,10 +62,12 @@ export function useArtifactsFolders(requestedScope?: TenantScope) {
         invalidate();
         toast({ title: "Folder created" });
       },
-      onError: () => {
+      onError: (error) => {
         toast({
           title: "Failed to create folder",
-          description: "A folder with this name may already exist.",
+          description:
+            describeRefusedValue(error) ??
+            "A folder with this name may already exist.",
           variant: "destructive",
         });
       },
@@ -79,9 +81,10 @@ export function useArtifactsFolders(requestedScope?: TenantScope) {
         invalidate();
         toast({ title: "Folder updated" });
       },
-      onError: () => {
+      onError: (error) => {
         toast({
           title: "Failed to update folder",
+          description: describeRefusedValue(error),
           variant: "destructive",
         });
       },
@@ -195,6 +198,16 @@ export function useArtifactsFolders(requestedScope?: TenantScope) {
         data: { file_ids: args.fileIds, folder_id: args.folderId },
       }),
   };
+}
+
+/** The server's own words for a value it refused, without the "Value error, "
+ *  Pydantic puts before them. Undefined for any other failure. */
+export function describeRefusedValue(error: unknown): string | undefined {
+  if (!(error instanceof ApiError) || error.status !== 422) return undefined;
+  const detail: unknown = error.response?.detail;
+  const refused: unknown = Array.isArray(detail) ? detail[0]?.msg : undefined;
+  if (typeof refused !== "string") return undefined;
+  return refused.replace(/^Value error, /, "");
 }
 
 export function describeFolderMoveError(error: unknown, name: string): string {

@@ -17,6 +17,7 @@ The generic `database.png` and `generic_webhook.png` icons are rendered from `Da
 | `claude.png`      | [Claude by Anthropic app icon](https://apps.apple.com/app/id6473753684), 256x256 from the App Store                                                                              |
 | `clickup.png`     | [ClickUp app icon](https://clickup.com/favicons/apple-touch-icon.png), rounded and resized to match the other logos                                                              |
 | `cloudflare.png`  | [Cloudflare developer docs favicon](https://developers.cloudflare.com/favicon.png), linked from [developers.cloudflare.com](https://developers.cloudflare.com)                   |
+| `clover.png` | [Clover site icon](https://cloverstatic.com/content/icons/web/favicons/android-chrome-192x192.png), linked from [www.clover.com](https://www.clover.com); resized to 128x128 and rounded to match the other logos |
 | `compass.png`     | [Fieldy app icon](https://www.fieldy.ai/apple-touch-icon.png); the former Compass Wearable domain redirects to Fieldy                                                            |
 | `conductor.png`   | [Conductor site icon](https://www.conductor.build/icon.png), linked from [conductor.build](https://www.conductor.build); resized to 256x256                                              |
 | `databox.png` | [Databox site icon](https://databox.com/wp-content/themes/databox/inc/img/favicons/apple-touch-icon.png), linked from [databox.com](https://databox.com); resized to 128x128 and rounded to match the other logos |
