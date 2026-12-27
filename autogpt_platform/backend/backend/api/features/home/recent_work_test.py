@@ -1,11 +1,12 @@
 from datetime import datetime, timedelta, timezone
 
 from backend.api.features.experts.models import Expert
+from backend.api.features.library.model import LibraryAgentRef
 from backend.blocks.airtable.schema import AirtableCreateTableBlock
 from backend.data.activity_event import ActivityEvent, ActivityEventCategory
 from backend.data.execution import ExecutionStatus, GraphExecutionMeta
 
-from .helpers import AgentRef
+from .helpers import AgentRef, AgentScopeMap, agent_refs_by_graph
 from .recent_work import _MAX_ITEMS_PER_GROUP, _MAX_RUNS_PER_GROUP, compose_recent_work
 
 NOW = datetime(2026, 8, 28, 9, 0, tzinfo=timezone.utc)
@@ -130,13 +131,14 @@ def _compose(
     experts: dict[str, Expert] | None = None,
     session_titles: dict[str, str | None] | None = None,
     organization_id: str | None = None,
+    agents: AgentScopeMap | None = None,
 ):
     return compose_recent_work(
         now=NOW,
         executions=executions or [],
         events=events or [],
         expert_by_id=experts or {},
-        agent_by_graph=AGENTS,
+        agent_by_graph=AGENTS if agents is None else agents,
         session_titles=session_titles or {},
         organization_id=organization_id,
     )
@@ -421,6 +423,59 @@ def test_another_workspaces_schedule_is_not_linked_to_this_installation() -> Non
     assert [item.id for item in by_kind["workflow"].items] == ["here"]
     assert by_kind["workflow"].actor.link == "/library/agents/lib-1"
     assert [item.id for item in by_kind["autopilot"].items] == ["elsewhere"]
+
+
+def _team_refs(*team_ids: str) -> AgentScopeMap:
+    """One installation of graph-notes per team, all in org-1."""
+    return agent_refs_by_graph(
+        [],
+        [
+            LibraryAgentRef(
+                id=f"lib-{team_id}",
+                graph_id="graph-notes",
+                name="Release Note Generator",
+                image_url=None,
+                is_deleted=False,
+                organization_id="org-1",
+                team_id=team_id,
+            )
+            for team_id in team_ids
+        ],
+    )
+
+
+def test_a_schedule_with_several_team_installations_is_not_linked() -> None:
+    """Schedule rows record no team, so with an installation per team Home
+    can't tell which one the schedule was made for and links neither."""
+    work = _compose(
+        events=[
+            _schedule_event(
+                event_id="e1", graph_id="graph-notes", organization_id="org-1"
+            )
+        ],
+        organization_id="org-1",
+        agents=_team_refs("team-a", "team-b"),
+    )
+
+    group = work.groups[0]
+    assert group.actor.kind == "workflow"
+    assert group.actor.name == "Release Note Generator"
+    assert group.actor.link is None
+    assert [item.id for item in group.items] == ["e1"]
+
+
+def test_a_schedule_with_one_installation_links_to_it() -> None:
+    work = _compose(
+        events=[
+            _schedule_event(
+                event_id="e1", graph_id="graph-notes", organization_id="org-1"
+            )
+        ],
+        organization_id="org-1",
+        agents=_team_refs("team-b"),
+    )
+
+    assert work.groups[0].actor.link == "/library/agents/lib-team-b"
 
 
 def test_a_chats_schedule_stays_ottos() -> None:

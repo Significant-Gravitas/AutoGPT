@@ -977,6 +977,32 @@ async def test_recent_work_caps_the_schedule_lookups(mocker: MockerFixture):
 
 
 @pytest.mark.asyncio
+async def test_recent_work_checks_the_newest_schedules_first(mocker: MockerFixture):
+    """Events arrive newest-first; the capped lookups go to the newest rows,
+    not to the smallest schedule IDs."""
+    scheduler = _scheduler(mocker)
+    # Newest first, with the newest rows carrying the largest IDs.
+    events = [_schedule_event(f"deleted-{index:02}") for index in reversed(range(25))]
+    scheduler.execution_schedule_exists.return_value = False
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id=None,
+        events=events,
+        schedules=[],
+    )
+
+    checked = [
+        call.kwargs["schedule_id"]
+        for call in scheduler.execution_schedule_exists.await_args_list
+    ]
+    assert checked == [f"deleted-{index:02}" for index in reversed(range(5, 25))]
+    assert [event.id for event in kept] == [
+        f"event-deleted-{index:02}" for index in reversed(range(5))
+    ]
+
+
+@pytest.mark.asyncio
 async def test_recent_work_leaves_schedules_from_other_workspaces(
     mocker: MockerFixture,
 ):

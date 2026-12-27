@@ -388,8 +388,16 @@ async def _without_deleted_schedules(
         # schedule's graph, unlike its name or timing, never changes in place.
         return event.schedule_id, graph_id
 
-    judged = {key for event in events if (key := event_key(event)) is not None}
-    missing = sorted(judged - _graph_schedule_ids(schedules))
+    known = _graph_schedule_ids(schedules)
+    # Events arrive newest-first; keep that order so the lookups go to the
+    # rows nearest the top of the feed.
+    missing = list(
+        dict.fromkeys(
+            key
+            for event in events
+            if (key := event_key(event)) is not None and key not in known
+        )
+    )
     if not missing:
         return events
     # Rows past the cap stay, unchecked, rather than cost each Home load more.
