@@ -4061,7 +4061,7 @@ async def test_a_team_experts_changed_workflows_reach_the_model_input_only():
     )
 
     assert update.await_args is not None
-    assert update.await_args.args[2] == ["Hi", "run the new one"]
+    assert update.await_args.args[2] == "Hi"
     current = str(turn.sent[0][-1]["content"])
     assert current.index("the current list") < current.index("run the new one")
     assert not any("the current list" in content for content in turn.stored())

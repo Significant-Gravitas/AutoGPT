@@ -28,7 +28,6 @@ import asyncio
 import logging
 import re
 from asyncio import sleep
-from collections.abc import Iterable
 
 from backend.api.features.experts.copy_policy import EXPERT_COPY_POLICY
 from backend.api.features.experts.models import PROTECTED_SOUL_RULES, Expert
@@ -408,8 +407,14 @@ def _routine_line(routine: ExpertRoutineModel) -> str:
 
 
 def render_team_expert_workflows_block(expert: Expert) -> ContextBlock:
-    # One line each, whatever their names hold: ``_listed_workflows`` reads them back.
-    workflows = tuple(" ".join(line.split()) for line in _workflow_lines(expert))
+    # ``_listed_workflows`` reads these back: one line each, with the ids last, so
+    # nothing in a name or a description passes for a workflow or its id.
+    workflows = tuple(
+        " ".join(
+            f"- {escape_prompt_xml_tags(w.name or 'Unnamed workflow')}: {escape_prompt_xml_tags(w.description or 'No description')} (library_agent_id: {w.library_agent_id}, graph_id: {w.graph_id})".split()
+        )
+        for w in expert.workflows
+    )
     given = "Workflows your team gave you. Run one with `run_agent` and the ids below; `tool:view_agent_output` shows what a run made. Each run is private to the user, uses your team's connections and counts toward your spending limits, which the whole team shares. You can't run, change, schedule or add any other: someone who manages the team's experts adds them on your page."
     return ContextBlock(
         tag="expert_workflows",
@@ -420,12 +425,14 @@ def render_team_expert_workflows_block(expert: Expert) -> ContextBlock:
 
 
 async def build_team_workflows_update(
-    user_id: str | None, expert_id: str | None, prior_contents: Iterable[str]
+    user_id: str | None, expert_id: str | None, first_message: str | None
 ) -> str:
     """The ``<expert_workflows>`` block of a team's expert as it is now, when the
-    chat's first message (among *prior_contents*, its user messages) names other
-    workflows, or isn't there: a long chat is loaded without its start. "" when it
-    names the same ones, or the read fails.
+    chat's own names other workflows or isn't known. "" when it names the same
+    ones, or the read fails.
+
+    *first_message* is the first user message the chat was loaded with. In a long
+    chat that isn't its first one, and holds no block.
 
     Its team changes them while members' chats are open, and nothing it may call
     lists them. A person's own expert has ``find_library_agent`` for that.
@@ -446,25 +453,24 @@ async def build_team_workflows_update(
     if expert is None:
         return ""
     now = render_team_expert_workflows_block(expert)
-    if _listed_workflows(prior_contents) == _listed_workflows([now.text]):
+    if _listed_workflows(first_message or "") == _listed_workflows(now.text):
         return ""
     return now.model_copy(update={"head": f"{_WORKFLOWS_NOW}\n{now.head}"}).text
 
 
 _WORKFLOWS_NOW = "Your team can change your workflows while this chat is open. This list is the current one and replaces any before it, and what you said about them earlier may no longer hold. It comes with every message for as long as it differs from the list this chat started with: once it stops, that first list is right again."
-_WORKFLOWS_BLOCK_RE = re.compile(
-    r"<expert_workflows>\n(.*?)\n</expert_workflows>", re.DOTALL
+_LISTED_WORKFLOW_RE = re.compile(
+    r"\(library_agent_id: ([^,\s]+), graph_id: [^)\s]+\)$", re.MULTILINE
 )
-_LISTED_WORKFLOW_RE = re.compile(r"^- .*?\(library_agent_id: ([^,\s]+),", re.MULTILINE)
 
 
-def _listed_workflows(contents: Iterable[str]) -> set[str] | None:
-    """The library entries that the first ``<expert_workflows>`` block in *contents*
-    names; None without one, which isn't the same as a block that names none."""
-    for content in contents:
-        if block := _WORKFLOWS_BLOCK_RE.search(content):
-            return set(_LISTED_WORKFLOW_RE.findall(block[1]))
-    return None
+def _listed_workflows(message: str) -> set[str] | None:
+    """The library entries that the ``<expert_workflows>`` block of a team's expert
+    in *message* names; None without one, which isn't the same as naming none."""
+    _, opening, rest = message.partition("<expert_workflows>\n")
+    if not opening:
+        return None
+    return set(_LISTED_WORKFLOW_RE.findall(rest.partition("</expert_workflows>")[0]))
 
 
 def _workflow_lines(expert: Expert) -> tuple[str, ...]:

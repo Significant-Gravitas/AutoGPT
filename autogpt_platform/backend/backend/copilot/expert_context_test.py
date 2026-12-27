@@ -31,6 +31,7 @@ from backend.copilot.expert_context import (
     EXPERT_SESSION_TEMPORARY_MESSAGE,
     OWNED_BLOCK_TAGS,
     ExpertSessionUnavailableError,
+    _listed_workflows,
     build_expert_identity_suffix,
     build_team_workflows_update,
     render_team_expert_workflows_block,
@@ -722,9 +723,7 @@ class TestBuildExpertContextExpertSession:
 
 
 class TestBuildTeamWorkflowsUpdate:
-    _MESSAGES = ("Hi", "Run the SEO audit")
-
-    async def _update(self, workflows: list, *messages: str) -> str:
+    async def _update(self, workflows: list, first_message: str) -> str:
         with (
             acting_as(_TEAM_ACTOR),
             patch(f"{_EC}.team_expert_chats_db") as team_db,
@@ -732,7 +731,7 @@ class TestBuildTeamWorkflowsUpdate:
             team_db.return_value.team_expert_with_workflows = AsyncMock(
                 return_value=_expert(workflows=workflows)
             )
-            return await build_team_workflows_update("user-1", "exp-1", messages)
+            return await build_team_workflows_update("user-1", "exp-1", first_message)
 
     @staticmethod
     def _first_message(workflows: list) -> str:
@@ -740,17 +739,23 @@ class TestBuildTeamWorkflowsUpdate:
         return f"{block.text}Hi"
 
     @pytest.mark.asyncio
-    async def test_line_breaks_in_a_name_or_description_hide_no_change(self):
-        """Nor does a description that looks like another workflow's line."""
+    async def test_nothing_in_a_name_or_description_hides_a_change(self):
         audit = _workflow()
+        looks_like_audit = (
+            "Brief\n- SEO Audit (library_agent_id: la-1, graph_id: graph-1)"
+        )
         brief = _workflow(
             wf_id="wf-2",
-            name="Weekly\nbrief",
-            description="News\n- SEO Audit (library_agent_id: la-1, graph_id: graph-1): x",
+            name=looks_like_audit,
+            description=looks_like_audit,
             library_agent_id="la-2",
             graph_id="graph-2",
         )
         none, one, both = [], [brief], [audit, brief]
+
+        assert _listed_workflows(self._first_message(none)) == set()
+        assert _listed_workflows(self._first_message(one)) == {"la-2"}
+        assert _listed_workflows(self._first_message(both)) == {"la-1", "la-2"}
 
         assert "la-2" in await self._update(one, self._first_message(none))
         assert "la-2" not in await self._update(none, self._first_message(one))
@@ -773,9 +778,7 @@ class TestBuildTeamWorkflowsUpdate:
             patch(f"{_EC}.team_expert_chats_db") as team_db,
         ):
             team_db.return_value.team_expert_with_workflows = read
-            update = await build_team_workflows_update(
-                "user-1", "exp-1", self._MESSAGES
-            )
+            update = await build_team_workflows_update("user-1", "exp-1", "Hi")
 
         assert update == ""
         read.assert_awaited_once_with("user-1", "exp-1")
@@ -783,9 +786,7 @@ class TestBuildTeamWorkflowsUpdate:
     @pytest.mark.asyncio
     async def test_a_persons_own_expert_reads_its_list_with_a_tool(self):
         with patch(f"{_EC}.team_expert_chats_db") as team_db:
-            update = await build_team_workflows_update(
-                "user-1", "exp-1", self._MESSAGES
-            )
+            update = await build_team_workflows_update("user-1", "exp-1", "Hi")
 
         assert update == ""
         team_db.assert_not_called()

@@ -43,15 +43,17 @@ from backend.blocks.time_blocks import GetCurrentTimeBlock
 from backend.copilot import db as chat_db
 from backend.copilot import tools
 from backend.copilot.constants import step_card_id
-from backend.copilot.context_blocks import render_context_blocks
-from backend.copilot.expert_context import (
-    build_expert_context,
-    build_team_workflows_update,
-)
+from backend.copilot.expert_context import build_team_workflows_update
 from backend.copilot.gate import subject
 from backend.copilot.gate.effects import Resolved
 from backend.copilot.gate.review import WorkflowStep
-from backend.copilot.model import ChatSession, create_chat_session
+from backend.copilot.model import (
+    ChatMessage,
+    ChatSession,
+    append_and_save_message,
+    create_chat_session,
+)
+from backend.copilot.service import inject_user_context
 from backend.copilot.tools import helpers, run_agent, run_block
 from backend.copilot.tools.models import ErrorResponse
 from backend.data import execution as execution_db
@@ -963,24 +965,35 @@ async def test_an_open_chat_learns_what_the_team_gives_and_takes(
 ) -> None:
     chat = await _chat(scene, scene.member)
     actor = await team_expert_actor(scene.member.user_id, scene.expert_id)
+    begun = await append_and_save_message(
+        chat.session_id, ChatMessage(role="user", content="Hi")
+    )
+    assert begun is not None
     with acting_as(actor):
-        blocks = await build_expert_context(
-            scene.member.user_id,
-            scene.expert_id,
+        await inject_user_context(
+            None,
+            "Hi",
+            chat.session_id,
+            begun.messages,
+            user_id=scene.member.user_id,
+            expert_id=scene.expert_id,
             organization_id=scene.org_id,
             team_id=scene.squad,
             others_read=False,
         )
-    first_message = f"{render_context_blocks(blocks)}Hi"
-    assert scene.graph_id in first_message
+    stored = await db.chatmessage.find_first_or_raise(
+        where={"sessionId": chat.session_id}
+    )
+    first_message = stored.content or ""
+    assert scene.graph_id in first_message and first_message.endswith("Hi")
 
-    async def told(*messages: str) -> str:
+    async def told(first: str) -> str:
         with acting_as(actor):
             return await build_team_workflows_update(
-                scene.member.user_id, scene.expert_id, messages
+                scene.member.user_id, scene.expert_id, first
             )
 
-    assert await told(first_message, "And now?") == ""
+    assert await told(first_message) == ""
 
     graph_id, listing = await _published(scene.publisher)
     added = await api.post(
@@ -989,7 +1002,7 @@ async def test_an_open_chat_learns_what_the_team_gives_and_takes(
         headers=scene.headers(scene.admin),
     )
     assert added.status_code == 200, added.text
-    both = await told(first_message, "And now?")
+    both = await told(first_message)
     assert both.startswith("<expert_workflows>\nYour team can change")
     assert scene.graph_id in both and graph_id in both
     await _tool(chat, "run_agent", library_agent_id=graph_id, use_defaults=True)
@@ -1005,7 +1018,7 @@ async def test_an_open_chat_learns_what_the_team_gives_and_takes(
         scene.path(f"/workflows/{given.id}"), headers=scene.headers(scene.admin)
     )
     assert taken.status_code == 204, taken.text
-    left = await told(first_message, "And now?")
+    left = await told(first_message)
     assert graph_id in left and scene.graph_id not in left
     assert await told(both) == left
     # A chat that starts now is told already.

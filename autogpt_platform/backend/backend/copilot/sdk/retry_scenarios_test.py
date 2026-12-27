@@ -1629,7 +1629,7 @@ class TestFollowUpWarmContextCallSite:
     @pytest.mark.asyncio
     async def test_a_team_experts_changed_workflows_are_in_every_send(self):
         """The query and its rebuild after an overflow both open with the current
-        list, compared with what the person's messages in the chat hold."""
+        list, compared with the chat's first message."""
         prior = self._big_prior()
         queries: list[str] = []
         update = AsyncMock(
@@ -1648,10 +1648,7 @@ class TestFollowUpWarmContextCallSite:
 
         assert [query.count("the current list") for query in queries] == [1, 1]
         assert update.await_args is not None
-        assert update.await_args.args[2] == [
-            *(m.content for m in prior if m.role == "user"),
-            "run the new one",
-        ]
+        assert update.await_args.args[2] == prior[0].content
 
     @staticmethod
     def _forget_then_fail(queries: list[str], forgotten: list[bool], failure: str):

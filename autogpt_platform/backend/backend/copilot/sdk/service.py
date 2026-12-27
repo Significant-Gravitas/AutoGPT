@@ -5504,7 +5504,7 @@ async def _maybe_prepend_workflows_update(
     notice = await build_team_workflows_update(
         user_id,
         session.expert_id,
-        [m.content or "" for m in session.messages if m.role == "user"],
+        next((m.content for m in session.messages if m.role == "user"), None),
     )
     return notice + query_message
 

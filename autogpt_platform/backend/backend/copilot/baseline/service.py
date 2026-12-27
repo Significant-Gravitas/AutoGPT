@@ -2818,7 +2818,7 @@ async def stream_chat_completion_baseline(
             await build_team_workflows_update(
                 user_id,
                 session.expert_id,
-                [m.content or "" for m in session.messages if m.role == "user"],
+                next((m.content for m in session.messages if m.role == "user"), None),
             ),
         )
         # Already-seen capability record (SECRT-2791) — same contract, see
