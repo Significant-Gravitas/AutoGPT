@@ -37,7 +37,8 @@ def _providers() -> set[str]:
 def test_every_service_is_on_a_list() -> None:
     """Fails for a new one. Does what an account there is asked reach somebody else, by
     a search, a page it opens, a look-up or a model? Then put it with the ways to the
-    web. Does it answer from what the team keeps there? Then with those. Both can be."""
+    web. Can it hand back something of the team's, or what earlier use left there, such
+    as runs, jobs, lists or a history? Then with those that keep it. Both can be."""
     listed = WAYS_TO_THE_WEB | KEEPS_WHAT_IS_THE_TEAMS
     # A server goes by its own name, not by how it is connected.
     services = _providers() - {"mcp"} | {entry.name for entry in get_mcp_catalog()}
@@ -48,7 +49,10 @@ def test_every_service_is_on_a_list() -> None:
 @pytest.mark.parametrize(
     ("service", "passes_on", "keeps"),
     [
-        ("exa", True, False),
+        ("tavily", True, False),
+        ("exa", True, True),
+        ("mcp_monid", True, True),
+        ("mcp_aimlapi", True, True),
         ("openai", True, False),
         ("zerobounce", True, False),
         ("google", False, True),

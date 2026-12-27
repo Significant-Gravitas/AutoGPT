@@ -360,11 +360,11 @@ async def _as_stored(session: "ChatSession") -> "ChatSession":
 
 def _may_run_in(session: "ChatSession", entry: CoPilotExecutionEntry) -> bool:
     """A chat that is a run of a team expert's routine takes that routine's turn and
-    no other, whatever queued it."""
-    routine_id = session.metadata.team_routine_id
+    no other, whatever queued it, and that turn runs in no chat that doesn't say so."""
+    routine_id, scheduled = session.metadata.team_routine_id, entry.scheduled
     if routine_id is None:
-        return True
-    return entry.scheduled is not None and entry.scheduled.routine_id == routine_id
+        return scheduled is None or scheduled.team_expert_id is None
+    return scheduled is not None and scheduled.routine_id == routine_id
 
 
 async def _normalize_private_expert_session_tenancy(

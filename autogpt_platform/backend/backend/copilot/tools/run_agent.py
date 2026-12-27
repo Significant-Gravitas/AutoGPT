@@ -418,6 +418,8 @@ class RunAgentTool(BaseTool):
         if session.dry_run:
             params.dry_run = True
         session_id = session.session_id
+        if params.dry_run and is_unwatched_run(session):
+            return _not_in_a_run(_NO_TRIAL, session_id)
         if _not_for_team_experts(params):
             return ErrorResponse(
                 message=(
@@ -1715,6 +1717,12 @@ def _unexpected_error(error: Exception, session: ChatSession) -> ErrorResponse:
         error=str(error),
         session_id=session.session_id,
     ).from_outside(str(error))
+
+
+_NO_TRIAL = (
+    "A routine's run doesn't try workflows out. Run it without dry_run, or say in your "
+    "result what it would have needed."
+)
 
 
 def _not_in_a_run(why: str, session_id: str) -> ErrorResponse:
