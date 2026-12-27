@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react-native";
-import { Dimensions, StyleSheet } from "react-native";
+import { Dimensions, ScrollView, StyleSheet, type ScrollViewInstance } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 
 import type { PendingReview } from "@/lib/api/reviews";
@@ -151,6 +151,17 @@ it.each([
   expect(share).toBeLessThan(most);
   expect(share).toBeGreaterThan(most / 2);
   expect(within(request).queryByText("Approve")).toBeNull();
+});
+
+it("shows its scroll bar when it opens and when its room changes", async () => {
+  const { prototype } = ScrollView as unknown as { prototype: ScrollViewInstance };
+  const shown = jest.spyOn(prototype, "flashScrollIndicators").mockClear();
+  await renderCard(card());
+  expect(shown).not.toHaveBeenCalled();
+
+  await fireEvent(screen.getByTestId("held-request"), "layout");
+
+  expect(shown).toHaveBeenCalledTimes(1);
 });
 
 it("says what is known of the call before what a model says of it", async () => {

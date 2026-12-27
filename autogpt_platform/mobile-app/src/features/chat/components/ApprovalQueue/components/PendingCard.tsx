@@ -1,5 +1,13 @@
 import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
-import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
+import { useRef } from "react";
+import {
+  Pressable,
+  ScrollView,
+  Text,
+  useWindowDimensions,
+  View,
+  type ScrollViewInstance,
+} from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 
 import { Button } from "@/components/Button";
@@ -38,15 +46,24 @@ export function PendingCard({ item, status, failed, onOpen, onApprove, onReject 
   const { height } = useWindowDimensions();
   const isTyping = useKeyboardState((state) => state.isVisible);
   const share = isTyping ? SHARE_WITH_THE_KEYBOARD : SHARE_OF_THE_WINDOW;
+  const request = useRef<ScrollViewInstance>(null);
   const busy = status !== "idle";
   const reason = reasonLine(item);
   const words = item.plainWords;
   const preview = previewText(item);
 
+  // An iPhone shows a scroll bar only while something moves, so nothing would tell that the
+  // request goes on.
+  function showThatItScrolls() {
+    request.current?.flashScrollIndicators();
+  }
+
   return (
     <View style={styles.card}>
       <ScrollView
+        ref={request}
         testID="held-request"
+        onLayout={showThatItScrolls}
         bounces={false}
         persistentScrollbar
         keyboardShouldPersistTaps="handled"
