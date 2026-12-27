@@ -31,6 +31,7 @@ export function PendingCard({ item, status, failed, onOpen, onApprove, onReject 
   const colors = useColors();
   const busy = status !== "idle";
   const reason = reasonLine(item);
+  const words = item.plainWords;
   const preview = previewText(item);
 
   return (
@@ -49,10 +50,20 @@ export function PendingCard({ item, status, failed, onOpen, onApprove, onReject 
             ) : null}
           </Text>
           {item.subject.irreversible ? <IrreversibleBadge /> : null}
-          {reason ? (
-            <Text style={styles.reason} numberOfLines={2}>
-              {reason}
-            </Text>
+          {reason ? <Text style={styles.reason}>{reason}</Text> : null}
+          {words
+            ? item.details.map((line) => (
+                <Text key={line} style={styles.reason}>
+                  {line}
+                </Text>
+              ))
+            : null}
+          {words ? (
+            <View style={styles.words}>
+              <Text style={styles.preview}>What it does (automatic summary)</Text>
+              <Text style={styles.title}>{words.title}</Text>
+              <Text style={styles.reason}>{words.undo}</Text>
+            </View>
           ) : null}
           {preview ? (
             <Text style={styles.preview} numberOfLines={2}>
@@ -105,6 +116,8 @@ const useStyles = createStyles((colors) => ({
   object: { fontWeight: "600" },
   reason: { ...type.small, color: colors.textSecondary },
   preview: { ...type.small, color: colors.textTertiary },
+  words: { gap: 2, marginTop: spacing.xs },
+  title: { ...type.label, color: colors.text },
   error: { ...type.small, color: colors.error, paddingHorizontal: spacing.md },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, paddingHorizontal: spacing.md },
 }));
