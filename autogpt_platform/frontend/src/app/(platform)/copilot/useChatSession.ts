@@ -715,6 +715,9 @@ export function useChatSession({
   const isRoutineRun =
     sessionQuery.data?.status === 200 &&
     !!sessionQuery.data.data.metadata?.team_routine_run;
+  // One whose session isn't read yet can be one too.
+  const mayBeRoutineRun =
+    isRoutineRun || (!!sessionId && sessionQuery.data?.status !== 200);
 
   // Several people talk in a multiplayer chat.
   const sessionIsMultiplayer =
@@ -768,6 +771,7 @@ export function useChatSession({
     sessionIsMultiplayer,
     isInterviewSession,
     isRoutineRun,
+    mayBeRoutineRun,
   };
 }
 

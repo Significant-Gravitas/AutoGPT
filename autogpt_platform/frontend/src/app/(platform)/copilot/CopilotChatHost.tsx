@@ -132,6 +132,7 @@ function ChatHostView({
     sessionAutopilotMode,
     isInterviewSession,
     isRoutineRun,
+    mayBeRoutineRun,
     chatLlmAuthProvider,
     sessionLlmCredentialId,
     expertIdentity,
@@ -200,7 +201,7 @@ function ChatHostView({
         )}
         <div className="min-h-0 flex-1 overflow-hidden">
           <InterviewSurfaceContext value={isInterviewSession}>
-            <RoutineRunMedia isRun={isRoutineRun}>
+            <RoutineRunMedia isRun={mayBeRoutineRun}>
               <ChatContainer
                 isRoutineRun={isRoutineRun}
                 isUsageRefused={!!rateLimitMessage || usageRefresh.guarded}

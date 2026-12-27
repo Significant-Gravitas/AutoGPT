@@ -1,0 +1,77 @@
+import { useChatSession } from "../useChatSession";
+import { server } from "@/mocks/mock-server";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderHook, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
+import { NuqsTestingAdapter } from "nuqs/adapters/testing";
+import type { ReactNode } from "react";
+import { describe, expect, it } from "vitest";
+
+const SESSIONS_URL = "http://localhost:3000/api/proxy/api/chat/sessions";
+
+function openChat(sessionId?: string) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+
+  function TestProviders({ children }: { children: ReactNode }) {
+    return (
+      <QueryClientProvider client={queryClient}>
+        <NuqsTestingAdapter searchParams={sessionId ? { sessionId } : {}}>
+          {children}
+        </NuqsTestingAdapter>
+      </QueryClientProvider>
+    );
+  }
+
+  return renderHook(() => useChatSession({}), { wrapper: TestProviders });
+}
+
+function answer(isRun: boolean) {
+  let release: () => void = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  server.use(
+    http.get(`${SESSIONS_URL}/session-1`, async () => {
+      await released;
+      return HttpResponse.json({
+        id: "session-1",
+        created_at: "2026-12-27T09:00:00Z",
+        updated_at: "2026-12-27T09:00:00Z",
+        user_id: "user-1",
+        metadata: { dry_run: false, team_routine_run: isRun },
+        chat_status: "idle",
+        messages: [],
+        active_stream: null,
+        has_more_messages: false,
+        oldest_sequence: null,
+        total_prompt_tokens: 0,
+        total_completion_tokens: 0,
+      });
+    }),
+  );
+  return release;
+}
+
+describe("whether a chat may be a run of a routine", () => {
+  it.each([true, false])(
+    "is yes until the chat is read, then what it says: %s",
+    async (isRun) => {
+      const release = answer(isRun);
+      const { result } = openChat("session-1");
+
+      expect(result.current.mayBeRoutineRun).toBe(true);
+      expect(result.current.isRoutineRun).toBe(false);
+
+      release();
+      await waitFor(() =>
+        expect(result.current.sessionView?.id).toBe("session-1"),
+      );
+      expect(result.current.mayBeRoutineRun).toBe(isRun);
+      expect(result.current.isRoutineRun).toBe(isRun);
+    },
+  );
+
+  it("is no for a chat that hasn't begun", () => {
+    expect(openChat().result.current.mayBeRoutineRun).toBe(false);
+  });
+});

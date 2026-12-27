@@ -502,11 +502,12 @@ export const MessageResponse = memo(function MessageResponse({
     withDefaultComponents(components),
   );
   const from = useContext(MessageRoleContext);
-  const plugins = useContext(OutsidePicturesContext)
-    ? REHYPE_PLUGINS
-    : KNOWN_PICTURES_REHYPE_PLUGINS;
+  const allowOutside = useContext(OutsidePicturesContext);
+  const plugins = allowOutside ? REHYPE_PLUGINS : KNOWN_PICTURES_REHYPE_PLUGINS;
   return (
     <Streamdown
+      // It keeps what it has drawn when only the plugins change.
+      key={allowOutside ? "outside" : "known"}
       className={cn(
         "size-full [&_pre]:!bg-surface [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
         "[&_a]:text-info [&_a]:no-underline [&_a]:hover:underline",

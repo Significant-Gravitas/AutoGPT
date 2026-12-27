@@ -152,15 +152,17 @@ describe("an interview opened on the copilot page from another tab", () => {
 });
 
 describe("an ordinary chat opened on the copilot page from this tab", () => {
-  it("formats its reply from the first paint as before", async () => {
+  it("formats its reply from the first paint, and draws its pictures once it is read", async () => {
     seedRuntime();
     const images = watchForImages();
 
     renderHost({ sessionResponse: delayedSession() });
 
-    await vi.waitFor(() => expect(images.seen()).toBe(true), {
+    await screen.findByText("our shop", undefined, {
       timeout: SESSION_DELAY_MS - 100,
     });
+    expect(images.seen()).toBe(false);
+    await vi.waitFor(() => expect(images.seen()).toBe(true), { timeout: 5000 });
     images.stop();
   });
 });
