@@ -1449,8 +1449,8 @@ async def update_agent_version_in_library(
         organization_id: Exact organization scope of the entry to update.
         team_id: Exact team scope of the entry to update; ``None`` means the
             organization-home scope.
-        library_agent_id: The entry to move; without it, the user's first
-            entry for the graph in that scope.
+        library_agent_id: The entry to move; without it, the user's oldest
+            entry for the graph in that scope, one that isn't deleted first.
         organization_ids: Further confine the change to entries in these
             organizations, so that a call acting in one organization moves only
             its own entry and removes none of another's, and onto none of the
@@ -1465,6 +1465,9 @@ async def update_agent_version_in_library(
             transaction, so a refused version leaves them as they were.
         settings: Settings of the entry to save there too.
 
+    When the entry takes the place of one that a team's expert has, it takes over the
+    settings the expert runs the workflow with (`settings_experts_run_with`).
+
     Raises:
         DatabaseError: If there's an error with the update.
         NotFoundError: If no library agent is found for this user and agent,
@@ -1473,7 +1476,9 @@ async def update_agent_version_in_library(
         LibraryAgentInAnotherOrganizationError: If the target version is in
             the user's library in an organization outside ``organization_ids``.
         NotAuthorizedError: If the target version is one of the user's own,
-            outside ``organization_ids``.
+            outside ``organization_ids``, or if *settings* would change those a
+            team's expert runs the workflow with and the user doesn't manage the
+            team's experts.
     """
     logger.debug(
         f"Updating agent version in library for user #{user_id}, "
@@ -1514,7 +1519,7 @@ async def update_agent_version_in_library(
         }
         await graph_db.lock_library_entries(tx, {"OR": [entry, giving_way]})
         library_agent = await prisma.models.LibraryAgent.prisma(tx).find_first_or_raise(
-            where=entry
+            where=entry, order=[{"isDeleted": "asc"}, *graph_db.OLDEST_ENTRY_FIRST]
         )
         tenancy = (library_agent.organizationId, library_agent.teamId)
         moved: prisma.types.LibraryAgentUpdateInput = {}
@@ -1547,16 +1552,25 @@ async def update_agent_version_in_library(
                 f"Version {agent_graph_version} of this agent is already in your "
                 "library in another organization"
             )
+        base = library_model.parse_settings(library_agent.settings)
+        sent = settings.model_dump(exclude_unset=True) if settings else {}
+        experts = None
         if conflicts:
+            staying = [library_agent, *(c for c in conflicts if not c.isDeleted)]
+            experts = await shared_entries.settings_experts_run_with(tx, staying)
+            if experts is not None and experts.model_copy(update=sent) != experts:
+                for conflict in conflicts:
+                    await shared_entries.require_may_change(conflict, user_id, tx)
             await _move_expert_workflows(tx, conflicts, library_agent.id)
             await prisma.models.LibraryAgent.prisma(tx).delete_many(
                 where={"id": {"in": [conflict.id for conflict in conflicts]}}
             )
 
-        if settings is not None:
+        if settings is not None or experts is not None:
+            kept = (experts or base).model_copy(update=sent)
             extra_fields = {
                 **(extra_fields or {}),
-                "settings": SafeJson(_with_sent(library_agent, settings).model_dump()),
+                "settings": SafeJson(kept.model_dump()),
             }
         if extra_fields:
             await prisma.models.LibraryAgent.prisma(tx).update_many(

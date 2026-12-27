@@ -2285,8 +2285,9 @@ async def _add_graph_execution(
 
         # A resumed expert execution respects the pause and the weekly budget
         # too; bypass_paywall marks admin recovery, which stays exempt. A spent
-        # daily or 5-hour limit stops only new runs, so it doesn't hold up this
-        # one: an answered review must still start or end the run it waits on.
+        # daily or 5-hour limit, and for a team's expert the approval threshold,
+        # stop only new runs, so they don't hold up this one: a run that has
+        # started may finish after its answer.
         if expert_id:
             if acting_team_expert() is not None:
                 # Switched off while the run waited. One that runs may finish.

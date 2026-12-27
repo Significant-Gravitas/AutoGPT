@@ -21,12 +21,17 @@ from prisma.models import (
     StoreListingVersion,
     TeamMember,
 )
-from prisma.types import LibraryAgentInclude, LibraryAgentWhereInput
+from prisma.types import (
+    ExpertWhereInput,
+    LibraryAgentInclude,
+    LibraryAgentWhereInput,
+)
 
 from backend.api.features.library._add_to_library import (
     library_scope_key,
     marketplace_metadata,
 )
+from backend.api.features.library.model import parse_settings
 from backend.data import ownership
 from backend.data.expert_access import team_expert_standing
 from backend.data.graph import GraphSettings
@@ -41,6 +46,7 @@ EXPERT_HAS_IT = (
     "the team's experts can hide it, archive it, make it a favorite or change "
     "its version or settings."
 )
+_TEAMS_EXPERT: ExpertWhereInput = {"ownerType": OwnerType.TEAM, "isArchived": False}
 SHARED_ENTRY_IN_FOLDER = (
     "A workflow your team or organization owns can't go in a personal folder"
 )
@@ -257,10 +263,7 @@ async def require_may_change(
         or entry.organizationId is None
         or entry.teamId is None
         or not await ExpertWorkflow.prisma(tx).count(
-            where={
-                "libraryAgentId": entry.id,
-                "Expert": {"is": {"ownerType": OwnerType.TEAM, "isArchived": False}},
-            }
+            where={"libraryAgentId": entry.id, "Expert": {"is": _TEAMS_EXPERT}}
         )
     ):
         return
@@ -269,6 +272,26 @@ async def require_may_change(
     )
     if standing is None or not standing.may_manage:
         raise NotAuthorizedError(EXPERT_HAS_IT)
+
+
+async def settings_experts_run_with(
+    tx: prisma.Prisma, entries: list[LibraryAgent]
+) -> GraphSettings | None:
+    """What a team's experts go on running a workflow with when *entries* for it become
+    one: the settings of the first that an expert has, and asking first if any that an
+    expert has does. None when no expert has one of them."""
+    rows = await ExpertWorkflow.prisma(tx).find_many(
+        where={
+            "libraryAgentId": {"in": [entry.id for entry in entries]},
+            "Expert": {"is": _TEAMS_EXPERT},
+        }
+    )
+    has_an_expert = {row.libraryAgentId for row in rows}
+    theirs = [parse_settings(e.settings) for e in entries if e.id in has_an_expert]
+    if not theirs:
+        return None
+    asks = any(settings.human_in_the_loop_safe_mode for settings in theirs)
+    return theirs[0].model_copy(update={"human_in_the_loop_safe_mode": asks})
 
 
 async def keep_listing_for_team(

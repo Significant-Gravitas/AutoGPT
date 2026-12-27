@@ -337,15 +337,24 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     team's experts approves for all (`team_expert_spending.py`), resets a limit
     or resumes it, each with an audit row.
   - It runs with the settings of the entry the expert has, never another of the
-    team's, and the workflows inside it with the same. A member's answer to a step
+    team's, and the workflows inside it with the same. When that entry gives way to
+    another of the team's that moves onto its version, the one that stays takes over
+    those settings (`settings_experts_run_with`). A member's answer to a step
     that waits is refused while the expert is paused, or these chats are switched
     off for the member, so it can be given again later. If that happens just as the
     answer is saved, the run waits, and the regular check for answered runs
     (`resume_answered_runs`) picks it up once it may go on, within seven days of the
     answer. After that it stays paused: the member starts the workflow again, and
     only the v2 API can stop the old run, as the library page offers no Stop for a
-    run that waits for an answer (SECRT-4399). If the expert is archived, or the
-    member leaves the team, the run ends and says why.
+    run that waits for an answer (SECRT-4399).
+  - Archiving the expert, or the member leaving the team, doesn't end a waiting run
+    at once: it ends, with the reason, when the member answers, or when the regular
+    check finds it, within seven days of its last answer.
+  - Its limits are checked when a run starts and aren't held for it, as for a
+    person's own expert, so runs that go at the same time can pass one by what they
+    cost. A run that has started may finish after its answer, also past the daily and
+    5-hour limits and the approval threshold; what it starts inside is refused.
+    Holding the limits for runs that start together is SECRT-4406.
 - **What it can't do yet.** Remember, learn a skill or run a routine. Those work
   on a person's memory, skills and schedules.
 - **Leaving and erasure.** Nothing happens to it when its hirer leaves. Erasing
