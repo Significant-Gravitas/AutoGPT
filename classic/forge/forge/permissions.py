@@ -136,7 +136,7 @@ class GitData:
 
     def __init__(self, workspace: Path):
         # This can be a link
-        self._folder = _resolve(workspace / ".git")
+        self._folder = _fold(_resolve(workspace / ".git"))
 
     def includes(self, path: Path) -> bool:
         """Whether a full path belongs to it. This doesn't follow links, see `locate`.
@@ -146,7 +146,7 @@ class GitData:
         """
         return (
             self.is_named_in(path)
-            or path.is_relative_to(self._folder)
+            or _fold(path).is_relative_to(self._folder)
             or any(map(self._is_git_folder, (path, *path.parents)))
         )
 
@@ -156,9 +156,9 @@ class GitData:
 
     @staticmethod
     def _is_git_folder(path: Path) -> bool:
-        """Check this in the same way as Git itself."""
+        """Check this like Git itself, for which HEAD can be a link to nothing yet."""
         return (
-            os.path.isfile(path / "HEAD")
+            os.path.lexists(path / "HEAD")
             and os.path.isdir(path / "objects")
             and os.path.isdir(path / "refs")
         )
@@ -416,10 +416,10 @@ class CommandPermissionManager:
             args_pattern = args_pattern.replace("\\", "/")
 
         # A line break at the end doesn't make it another command
-        candidates = [args, args.removesuffix("\n")]
+        candidates = {args, args.removesuffix("\n")}
         # `folder/**` covers the folder itself, and `https://site/**` its home page
         if cmd in ("list_folder", "read_webpage"):
-            candidates.append(f"{args}/")
+            candidates.add(f"{args}/")
 
         return any(_matches_glob(args_pattern, c) for c in candidates)
 
@@ -490,27 +490,32 @@ def _matches_glob(pattern: str, text: str) -> bool:
     ** is for anything, also slashes and line breaks. * is for anything but slashes, and
     [*] is for a star.
 
-    This notes up to which places of the text the pattern fits so far, so it can't take
-    long. A pattern can come from anybody, like the folder that it is in.
+    This goes through the pattern once, and notes up to which places the text fits so
+    far, as the bits of one number. So every pattern is quick to check. That matters
+    because anybody can have written it into the settings of a folder.
     """
-    ends = {0}
-    for part in re.findall(r"\[\*\]|\*\*|\*|[^*\[]+|\[", pattern):
+    size = len(text)
+
+    def find(char: str) -> int:
+        """Mark where a character is in the text. The lowest bit is for its start."""
+        marks = "1".join("0" * len(others) for others in text.split(char))
+        return int(marks[::-1] or "0", 2)
+
+    places = {char: find(char) for char in set(pattern)}
+    no_slash = ((1 << size) - 1) & ~find("/")
+    ends = 1
+    for part in re.findall(r"\[\*\]|\*\*|.", pattern, re.DOTALL):
         if part == "**":
-            ends = set(range(min(ends), len(text) + 1))
+            # All places from the first one on
+            ends = (1 << (size + 1)) - (ends & -ends)
         elif part == "*":
-            reached: set[int] = set()
-            for end in sorted(ends):
-                if end not in reached:
-                    slash = text.find("/", end)
-                    stop = len(text) if slash < 0 else slash
-                    reached.update(range(end, stop + 1))
-            ends = reached
+            # In the sum, each place has a carry that gets as far as the next slash
+            ends |= ((ends & no_slash) + no_slash) ^ no_slash
         else:
-            part = "*" if part == "[*]" else part
-            ends = {end + len(part) for end in ends if text.startswith(part, end)}
+            ends = (ends & places["*" if part == "[*]" else part]) << 1
         if not ends:
             return False
-    return len(text) in ends
+    return ends >> size == 1
 
 
 def _resolve(path: Path) -> Path:

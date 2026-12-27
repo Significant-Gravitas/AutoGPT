@@ -712,7 +712,8 @@ async def test_stopping_in_the_middle_of_a_command(
 
     writing = threading.Event()
     monkeypatch.setattr(LocalFileStorage, "write_file", write_slowly)
-    replies += [tool_calls(call("write_file", filename="a.txt", contents="a")), FINISH]
+    write = call("write_file", filename="a.txt", contents="a")
+    replies += [tool_calls(write, *FINISH_CALLS), FINISH]
     editor = Editor()
     async with start(editor) as connection:
         session_id = (await connection.new_session(cwd=str(tmp_path))).session_id
@@ -722,7 +723,9 @@ async def test_stopping_in_the_middle_of_a_command(
         assert await turn == "cancelled"
         assert editor.shown[-1] == ("tool_call_update", "call-1", "failed")
         await say(connection, session_id, "Go on")
-    assert "It may already have been carried out" in prompts[-1]
+    assert prompts[-1].count("It may already have been carried out") == 1
+    # It didn't get to finish
+    assert prompts[-1].count("Not carried out, because the user stopped you") == 1
 
 
 async def test_stopping_instead_of_giving_permission(

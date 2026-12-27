@@ -615,9 +615,9 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
             else:
                 results.append(ActionSuccessResult(outputs=outcome.message))
 
-        return self.combine_results(tools, results), None if failed else finished
+        return self.combine_for_prompt(tools, results), None if failed else finished
 
-    def combine_results(
+    def combine_for_prompt(
         self,
         tools: list[AssistantFunctionCall],
         results: list[ActionSuccessResult | ActionErrorResult],

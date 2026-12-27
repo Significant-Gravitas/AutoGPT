@@ -671,11 +671,13 @@ class Session:
 
     def _note_start(self, tool: AssistantFunctionCall) -> None:
         call = self._get_call(tool.arguments)
-        if tool.name != FINISH_COMMAND and not self._stopped:
+        finishes = tool.name == FINISH_COMMAND
+        if not finishes and not self._stopped:
             self._tell(ToolCallProgress(tool_call_id=call.id, status="in_progress"))
         if self._stopped:  # maybe while the client was told
             raise asyncio.CancelledError
-        call.started = True
+        # If the user stops commands next to it, the agent hasn't finished
+        call.started = not finishes
 
     def _note_result(
         self,
@@ -705,7 +707,7 @@ class Session:
             tools = episode.action.get_tools()
             outcomes = [*results.values()] or [not_started] * len(tools)
             await agent.register_result(
-                episode.action, agent.combine_results(tools, outcomes)
+                episode.action, agent.combine_for_prompt(tools, outcomes)
             )
         for call in self._calls:
             if call.id in results:

@@ -1345,15 +1345,20 @@ class TestOwnData:
         for options in (
             ["--separate-git-dir", "data/git", "module"],
             ["--bare", "bare"],
+            ["--bare", "old"],
         ):
             subprocess.run(["git", "init", "-q", *options], cwd=workspace, check=True)
         assert (workspace / "module/.git").is_file()
+        # Old versions made a link, here to a branch without any commits
+        (workspace / "old/HEAD").unlink()
+        (workspace / "old/HEAD").symlink_to("refs/heads/master")
         for name, allowed in (
             ("module/a.txt", True),
             ("data/a.txt", True),
             ("data/git/config", False),
             ("data/git/hooks/pre-commit", False),
             ("bare/config", False),
+            ("old/config", False),
         ):
             arguments = {"filename": name, "contents": "x"}
             assert manager.is_allowed("write_file", arguments) == allowed, name
@@ -1482,9 +1487,9 @@ def test_patterns(pattern: str, text: str, fits: bool):
 def test_no_pattern_takes_long():
     """Anybody can have written it into the settings of a folder."""
     start = time.monotonic()
-    assert not _matches_glob("**a" * 40 + "b", "a" * 5000)
-    assert not _matches_glob("*a" * 40 + "b", "a" * 5000)
-    assert time.monotonic() - start < 5
+    for wildcard in ("*", "**"):
+        assert not _matches_glob(f"{wildcard}a" * 3000 + "b", "a" * 100_000)
+    assert time.monotonic() - start < 10  # It takes about 0.1
 
 
 def test_a_star_in_the_name_of_the_workspace(tmp_path: Path, agent_dir: Path):

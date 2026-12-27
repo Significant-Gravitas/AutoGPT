@@ -396,7 +396,7 @@ def test_short_outputs_need_no_tokenizer(
     for text, works in (("a" * 100, True), ("é" * 50, True), ("é" * 51, False)):
         result = ActionSuccessResult(outputs=text)
         with contextlib.nullcontext() if works else pytest.raises(ConnectionError):
-            assert agent.combine_results([read], [result]) == result
+            assert agent.combine_for_prompt([read], [result]) == result
 
 
 @pytest.mark.parametrize("other_calls", [0, 1])
