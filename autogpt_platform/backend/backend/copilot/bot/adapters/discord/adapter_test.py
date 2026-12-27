@@ -196,6 +196,14 @@ class TestMessageText:
 
         assert said == "why this?\n\n[Forwarded message]\n[an approval card]"
 
+    def test_a_forwarded_message_that_only_starts_like_one_is(self):
+        adapter, _ = _bare_adapter(bot_id=1000)
+        text = "⏸️ **Pausing** this until Monday\nDon't deploy before finance agrees."
+        msg = _message("", [])
+        msg.message_snapshots = [_snapshot(text)]
+
+        assert adapter._message_text(msg) == f"[Forwarded message]\n{text}"
+
     def test_forward_notes_attachment_filenames(self):
         adapter, _ = _bare_adapter(bot_id=1000)
         msg = _message("look at this", [])

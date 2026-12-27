@@ -350,10 +350,12 @@ async def test_code_that_is_too_long_is_not_summed_up_by_its_first_part():
     assert (card["plain_words_missing"], chat.shown) == ("too_long", [])
 
 
-async def test_nor_is_a_script_that_was_read_only_in_part():
-    """Not every character is one byte, so its start can be short enough."""
+@pytest.mark.parametrize("why", ["cut", "too_many"])
+async def test_nor_is_what_was_read_only_in_part(why):
+    """Not every character is one byte, so a script's start can be short enough."""
     chat = ExplainedChat()
-    chat.shell.files = RunFiles(texts={"/home/user/old.sh": "echo я"}, cut=True)
+    files = RunFiles(texts={"/home/user/old.sh": "echo я"})
+    chat.shell.files = files.model_copy(update={why: True})
 
     card = await _card(chat, "bash old.sh")
 

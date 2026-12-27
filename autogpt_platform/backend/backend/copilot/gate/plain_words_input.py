@@ -69,7 +69,7 @@ WORDS = "\0".join(
 
 
 def of_the_call(
-    code: dict[str, str],
+    code: list[tuple[str, str]],
     others: dict[str, Any],
     subject: Subject | None,
     pc: LocalPC | None,
@@ -82,7 +82,7 @@ def of_the_call(
         blocks.append(fence(_FOLDER, _folder(pc)))
     blocks += [
         fence("CODE" if len(code) == 1 else f"CODE: {name}", text)
-        for name, text in code.items()
+        for name, text in code
     ]
     if others:
         settings = json.dumps(others, indent=1, default=str, ensure_ascii=False)

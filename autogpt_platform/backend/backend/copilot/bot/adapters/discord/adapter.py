@@ -101,6 +101,7 @@ _RANK_PREFIX = 3
 _RAW_MENTION = re.compile(r"<@([!&]?)(\d{15,21})>")
 # So much of a card's headline is told in place of the card.
 _HEADLINE_CHARS = 200
+_HEADS_A_CARD = re.compile(rf"{CARD_MARK} \*\*.+\*\*(\n|$)")
 # First word after an @ that is not inside an email, URL or existing token.
 _MENTION_CANDIDATE = re.compile(r"(?<![\w@<])@([A-Za-z0-9_][\w'\-]{0,31})")
 
@@ -906,7 +907,7 @@ class DiscordAdapter(SocketAdapter):
         parts: list[str] = []
         for snapshot in snapshots:
             content = (snapshot.content or "").strip()
-            if content.startswith(CARD_MARK):
+            if _HEADS_A_CARD.match(content):
                 # A forward doesn't say who wrote it. So any that looks like one counts, and
                 # no word in it is taken for the platform's.
                 content = "[an approval card]"

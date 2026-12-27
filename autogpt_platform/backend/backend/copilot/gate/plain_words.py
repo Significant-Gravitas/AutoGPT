@@ -44,8 +44,8 @@ TIMEOUT_S = 5.0
 SECOND_LOOK_S = 8.0
 _EFFORT = "low"
 _MAX_TOKENS = 2_000
-# Of code that is longer, or that was read only in part, a summary would be one of the
-# start of it. What changed since the chat began is kept to a length where it is read.
+# Of code that is longer, or that was read only in part, a summary would tell of a part of
+# it. What changed since the chat began is kept to a length where it is read.
 _MOST_CHARS = 60_000
 # The three lines, and the most that a card has room for of each.
 LINE_CHARS = {"title": 90, "does": 360, "undo": 200}
@@ -112,8 +112,8 @@ async def summarized(
         return Summary(missing="withheld") if is_withheld else None
     files = files or RunFiles()
     prompt = of_the_call(code, others, subject, pc, files)
-    chars = sum(map(len, code.values()))
-    if files.cut or len(prompt) > _MOST_CHARS:
+    chars = sum(len(text) for _, text in code)
+    if files.cut or files.too_many or len(prompt) > _MOST_CHARS:
         return Summary(missing="too_long", code_chars=chars)
     if files.changed:
         prompt += "\n\n" + of_what_changed(files.changed)

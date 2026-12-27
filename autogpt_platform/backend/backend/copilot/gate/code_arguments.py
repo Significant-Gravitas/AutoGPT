@@ -29,28 +29,21 @@ _TIME_LIMIT = "timeout"
 
 def code_and_others(
     args: dict[str, Any], subject: Subject | None
-) -> tuple[dict[str, str], dict[str, Any]]:
-    """However deep in the call the code is: an outside tool's own arguments are within
-    one of an argument of the call."""
-    code: dict[str, str] = {}
+) -> tuple[list[tuple[str, str]], dict[str, Any]]:
+    """Each code with its name, however deep in the call it is: an outside tool's own
+    arguments are within one of an argument of the call. Two of them can have one name.
+    """
+    code: list[tuple[str, str]] = []
     others: dict[str, Any] = {}
     for key, value in args.items():
         if isinstance(value, dict):
             inner, others[key] = code_and_others(value, subject)
-            for within, text in inner.items():
-                code[_unused(f"{key}.{within}", code)] = text
+            code += [(f"{key}.{within}", text) for within, text in inner]
         elif _is_code(key, value, subject):
-            code[_unused(key, code)] = value
+            code.append((key, value))
         else:
             others[key] = value
     return code, others
-
-
-def _unused(name: str, code: dict[str, str]) -> str:
-    """An outside tool can call one argument `a.b` and have a `b` in its `a`."""
-    while name in code:
-        name += "'"
-    return name
 
 
 def names_of_code(args: dict[str, Any], subject: Subject | None) -> list[str]:
