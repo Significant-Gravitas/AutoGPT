@@ -6,6 +6,7 @@ import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import prisma.models
@@ -14,9 +15,7 @@ from pytest_mock import MockerFixture
 
 from backend.api.features.experts import (
     routine_jobs,
-    routines,
     seed,
-    team_expert_hiring,
     team_expert_routines,
 )
 from backend.api.features.experts.team_expert_models import AddTeamExpertRoutineRequest
@@ -164,28 +163,85 @@ async def test_a_new_roster_waits_for_a_routine_that_is_being_switched_on(
     assert row.enabledAt is not None
 
 
-async def test_one_removed_while_a_setup_reads_isnt_brought_back(
+async def test_a_routine_isnt_removed_while_a_setup_reads_what_there_is(
+    api: httpx.AsyncClient, scene: Scene, mocker: MockerFixture
+) -> None:
+    """Another one waits for it, and then finds what it added; a removal in between
+    would be undone by whichever read before it."""
+    await _offer(scene, "digest", "Weekly digest")
+    await _offer(scene, "sweep", "Inbox sweep")
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    digest, sweep = await _rows(expert_id)
+    await db.expertroutine.delete(where={"id": sweep.id})
+    install = team_expert_routines.install_roster_routines
+    read = team_expert_routines._removed_roster_routines
+    waiting: list[asyncio.Task[Any]] = []
+
+    async def meanwhile(*args: Any) -> set[str]:
+        removed = await read(*args)
+        if not waiting:
+            path = _path(scene, expert_id, f"/{digest.id}")
+            waiting.append(
+                asyncio.create_task(api.delete(path, headers=scene.headers(scene.lead)))
+            )
+            async with asyncio.timeout(LOCK_WAIT):
+                while not await _waiting_for_a_row():
+                    await asyncio.sleep(0.02)
+        return removed
+
+    mocker.patch.object(team_expert_routines, "_removed_roster_routines", meanwhile)
+    try:
+        assert await install(expert_id, scene.template_id) == []
+        removed = await asyncio.wait_for(waiting[0], LOCK_WAIT)
+        assert removed.status_code == 204, removed.text
+    finally:
+        await cancel_left_running(*waiting)
+    assert await install(expert_id, scene.template_id) == []
+    assert [row.key for row in await _rows(expert_id)] == ["sweep"]
+
+
+async def test_two_setups_at_once_add_each_routine_once(
+    api: httpx.AsyncClient, scene: Scene, mocker: MockerFixture
+) -> None:
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    await _offer(scene, "digest", "Weekly digest")
+    await _offer(scene, "sweep", "Inbox sweep")
+    install = team_expert_routines.install_roster_routines
+    read = team_expert_routines._removed_roster_routines
+    others: list[asyncio.Task[list[str]]] = []
+
+    async def meanwhile(*args: Any) -> set[str]:
+        removed = await read(*args)
+        if not others:
+            others.append(asyncio.create_task(install(expert_id, scene.template_id)))
+            async with asyncio.timeout(LOCK_WAIT):
+                while not await _waiting_for_a_row():
+                    await asyncio.sleep(0.02)
+        return removed
+
+    mocker.patch.object(team_expert_routines, "_removed_roster_routines", meanwhile)
+    try:
+        assert await install(expert_id, scene.template_id) == []
+        assert await asyncio.wait_for(others[0], LOCK_WAIT) == []
+    finally:
+        await cancel_left_running(*others)
+    assert [row.key for row in await _rows(expert_id)] == ["digest", "sweep"]
+
+
+async def test_a_hire_names_the_routines_it_couldnt_get(
     api: httpx.AsyncClient, scene: Scene, mocker: MockerFixture
 ) -> None:
     await _offer(scene, "digest", "Weekly digest")
-    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
-    [offer] = await _rows(expert_id)
-    read = team_expert_hiring.removed_roster_routines
-
-    async def then_it_is_removed(expert_id: str) -> set[str]:
-        removed = await read(expert_id)
-        gone = await api.delete(
-            _path(scene, expert_id, f"/{offer.id}"), headers=scene.headers(scene.lead)
-        )
-        assert gone.status_code == 204, gone.text
-        return removed
-
-    mocker.patch.object(
-        team_expert_hiring, "removed_roster_routines", then_it_is_removed
+    fails = AsyncMock(side_effect=RuntimeError("no"))
+    patched = mocker.patch.object(
+        team_expert_routines, "_removed_roster_routines", fails
     )
-    await db.expert.update(where={"id": expert_id}, data={"setupStatus": "FAILED"})
-    assert (await _hire(api, scene)).json()["expert"]["setup_failures"] == []
-    assert await _rows(expert_id) == []
+    hired = (await _hire(api, scene)).json()["expert"]
+    assert hired["setup_failures"] == [team_expert_routines.ITS_ROUTINES]
+    mocker.stop(patched)
+    again = (await _hire(api, scene)).json()["expert"]
+    assert (again["id"], again["setup_failures"]) == (hired["id"], [])
+    assert len(await _rows(hired["id"])) == 1
 
 
 async def test_a_setup_tried_again_brings_back_what_failed_and_not_what_was_removed(
@@ -211,15 +267,14 @@ async def test_a_setup_tried_again_brings_back_what_failed_and_not_what_was_remo
 
     ours = await _change(api, scene, expert_id, back.id, {"title": "Ours"})
     assert ours.status_code == 200, ours.text
-    offered = await db.expertroutine.find_many(where={"expertId": scene.template_id})
-    both = asyncio.gather(
-        *(routines.install_routines(expert_id, offered) for _ in range(2))
-    )
-    assert await asyncio.wait_for(both, LOCK_WAIT) == [[], []]
-    assert sorted(row.title for row in await _rows(expert_id)) == [
-        "Ours",
-        "Weekly digest",
-    ]
+    await _offer(scene, "monthly", "Monthly report")
+    for _ in range(2):
+        again = team_expert_routines.install_roster_routines(
+            expert_id, scene.template_id
+        )
+        assert await again == []
+    titles = [row.title for row in await _rows(expert_id)]
+    assert titles == ["Ours", "Monthly report"]
 
 
 async def test_experts_hired_before_get_the_rosters_routines_once(
@@ -383,7 +438,7 @@ async def test_its_hour_stays_when_somebody_else_becomes_responsible(
         reworded = await _change(
             api, scene, expert_id, routine["id"], {"prompt": "More."}, scene.member
         )
-        assert reworded.json()["responsible_user_id"] == scene.member.user_id
+        assert reworded.json()["routine"]["responsible_user_id"] == scene.member.user_id
         await _switch(api, scene, expert_id, routine["id"], "enable", scene.lead)
         await _switch(api, scene, expert_id, routine["id"], "enable", scene.member)
     assert await zones() == dict.fromkeys(("Digest", "Weekly digest"), "Europe/Berlin")
@@ -423,7 +478,7 @@ async def test_what_it_asks_is_answered_before_it_is_switched_on(
     assert refused.status_code == 409
     assert "Which channel?" in refused.json()["detail"]
     changed = await _change(api, scene, expert_id, row.id, {"prompt": "To #general."})
-    assert changed.json()["asks"] == []
+    assert changed.json()["routine"]["asks"] == []
     switched = await on()
     assert switched.status_code == 200, switched.text
     assert "H" not in switched.json()["routine"]["crons"][0]
@@ -493,6 +548,21 @@ async def test_an_expert_hired_again_comes_back_with_its_routines_off(
     assert (await _hire(api, scene)).json()["expert"]["id"] == expert_id
     [routine] = (await _list(api, scene, expert_id))["routines"]
     assert (routine["enabled"], routine["responsible_user_id"]) == (False, None)
+
+
+async def test_deleting_the_team_switches_its_experts_routines_off(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    routine_id = (await _add(api, scene, expert_id)).json()["id"]
+    await _switch(api, scene, expert_id, routine_id, "enable")
+    deleted = await api.delete(
+        f"/api/orgs/{scene.org_id}/workspaces/{scene.squad}",
+        headers=scene.headers(scene.owner),
+    )
+    assert deleted.status_code == 204, deleted.text
+    [row] = await _rows(expert_id)
+    assert (row.enabledAt, row.responsibleUserId) == (None, None)
 
 
 async def test_a_routine_is_changed_only_through_its_own_expert(
@@ -623,6 +693,31 @@ async def test_a_change_refused_as_it_is_switched_on_in_a_chat_isnt_made(
     [row] = await _rows(expert_id)
     assert (row.prompt, row.asks) == ("In #ops.", [])
     assert row.enabledAt is not None
+
+
+async def test_one_that_runs_once_is_set_up_in_a_chat(
+    api: httpx.AsyncClient, scene: Scene, chats_on: None
+) -> None:
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    chat = await _chat(scene.lead, expert_id)
+    once = {**DIGEST, "crons": None, "delay_seconds": 3600}
+    made = await _tool(chat, "schedule_routine", enabled=True, **once)
+    [row] = await _rows(expert_id)
+    assert row.runAt is not None and row.crons == []
+    assert timedelta(minutes=59) < row.runAt - datetime.now(UTC) <= timedelta(hours=1)
+    assert f"once at {row.runAt:%Y-%m-%d %H:%M} UTC" in made["message"], made
+
+
+async def test_a_routine_that_cant_be_switched_on_in_a_chat_isnt_added(
+    api: httpx.AsyncClient, scene: Scene, chats_on: None, mocker: MockerFixture
+) -> None:
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    chat = await _chat(scene.lead, expert_id)
+    fails = AsyncMock(side_effect=RuntimeError("no"))
+    mocker.patch.object(team_expert_routines, "_notice", fails)
+    refused = await _tool(chat, "schedule_routine", enabled=True, **DIGEST)
+    assert refused["type"] == "error", refused
+    assert await _rows(expert_id) == []
 
 
 async def test_a_new_name_in_a_chat_leaves_it_with_whoever_is_responsible(

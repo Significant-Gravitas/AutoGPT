@@ -19461,7 +19461,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": { "$ref": "#/components/schemas/TeamExpertRoutine" }
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertRoutineChanged"
+                }
               }
             }
           },
@@ -47641,6 +47643,17 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Responsible User Id",
             "description": "Who switched it on, or last changed what it does while it was on. It runs on their usage in the organization. Null while it is off, and once their account is erased."
+          },
+          "stopped_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["nobody_responsible", "not_a_manager"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Stopped By",
+            "description": "Why it doesn't run although it is on, in the list: whoever was responsible has no account any more, or doesn't manage the team's experts now. Switching it on makes the caller responsible. A run can also be left out for another reason, such as an organization without a plan."
           }
         },
         "type": "object",
@@ -47660,6 +47673,19 @@
         ],
         "title": "TeamExpertRoutine",
         "description": "Work a team's expert does on its own, each run in a new chat."
+      },
+      "TeamExpertRoutineChanged": {
+        "properties": {
+          "routine": { "$ref": "#/components/schemas/TeamExpertRoutine" },
+          "notice": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Notice",
+            "description": "Whose usage it runs on and who can read its runs, where the change made the caller responsible for it."
+          }
+        },
+        "type": "object",
+        "required": ["routine", "notice"],
+        "title": "TeamExpertRoutineChanged"
       },
       "TeamExpertRoutineList": {
         "properties": {

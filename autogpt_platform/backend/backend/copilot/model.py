@@ -287,6 +287,13 @@ class ChatSessionMetadata(BaseModel):
     # is asked for every turn (``integrations.expert_connections``).
     team_expert: bool = False
 
+    # The routine of a team's expert that this chat is one run of. Set by the server
+    # where the chat is made. It takes no person's message, not of whoever is
+    # responsible for the routine either (``chats/sessions.py``), and no turn but the
+    # routine's (the executor). The server still writes in it, as when a workflow the
+    # run started has a result.
+    team_routine_id: str | None = None
+
     # Session kind — distinguishes regular chats from dream-pass and
     # daydream artifacts so the frontend can render them differently
     # (and so analytics / retention rules can filter them out).
@@ -2039,6 +2046,7 @@ async def create_chat_session(
     inherited_autopilot_mode: AutopilotMode | None = None,
     text_only_result: bool = False,
     for_workflow: bool = False,
+    team_routine_id: str | None = None,
 ) -> ChatSession:
     """Create a new chat session and persist it.
 
@@ -2133,6 +2141,10 @@ async def create_chat_session(
         for_workflow=for_workflow,
     )
     session.metadata.team_expert = team_expert is not None
+    if team_routine_id is not None:
+        if team_expert is None or origin != "automation":
+            raise ValueError("Only a team's expert, unattended, runs a team's routine")
+        session.metadata.team_routine_id = team_routine_id
 
     # Create in database first - fail fast if this fails
     try:
