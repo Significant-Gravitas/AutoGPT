@@ -37,6 +37,7 @@ from backend.copilot.scheduled_chats.jobs import (
 from backend.copilot.scheduled_chats.notices import ScheduledChatNotice, post_notice
 from backend.copilot.scheduled_chats.outcomes import RunFailure, RunOutcome
 from backend.copilot.scheduled_chats.streaks import Streak, StreakStep, advance
+from backend.data.expert_access import team_expert_standing
 
 logger = logging.getLogger(__name__)
 
@@ -176,6 +177,8 @@ async def team_routine_scopes(
 ) -> dict[str, tuple[str | None, str | None]]:
     """The routines of the experts of these teams that *user_id* is responsible for, by
     id, with the organization and team each runs in. They have no jobs to be found by.
+    Without those of a team whose experts they no longer manage, which don't run for
+    them.
     """
     rows = await ExpertRoutine.prisma().find_many(
         where={
@@ -191,10 +194,17 @@ async def team_routine_scopes(
         },
         include={"Expert": True},
     )
+    managed = {
+        team_id
+        for team_id in {row.Expert.teamId for row in rows if row.Expert}
+        if team_id
+        and (standing := await team_expert_standing(user_id, organization_id, team_id))
+        and standing.may_manage
+    }
     return {
-        row.id: (row.Expert.organizationId, row.Expert.teamId)
+        row.id: (organization_id, row.Expert.teamId)
         for row in rows
-        if row.Expert is not None
+        if row.Expert is not None and row.Expert.teamId in managed
     }
 
 

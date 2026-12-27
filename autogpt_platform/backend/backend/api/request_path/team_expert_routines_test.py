@@ -200,15 +200,45 @@ async def test_a_routine_isnt_removed_while_a_setup_reads_what_there_is(
     assert [row.key for row in await _rows(expert_id)] == ["sweep"]
 
 
+async def test_two_setups_at_once_add_each_routine_once(
+    api: httpx.AsyncClient, scene: Scene, mocker: MockerFixture
+) -> None:
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    await _offer(scene, "digest", "Weekly digest")
+    await _offer(scene, "sweep", "Inbox sweep")
+    install = team_expert_routines.install_roster_routines
+    read = team_expert_routines._removed_roster_routines
+    others: list[asyncio.Task[list[str]]] = []
+
+    async def meanwhile(*args: Any) -> set[str]:
+        removed = await read(*args)
+        if not others:
+            others.append(asyncio.create_task(install(expert_id, scene.template_id)))
+            async with asyncio.timeout(LOCK_WAIT):
+                while not await _waiting_for_a_row():
+                    await asyncio.sleep(0.02)
+        return removed
+
+    mocker.patch.object(team_expert_routines, "_removed_roster_routines", meanwhile)
+    try:
+        assert await install(expert_id, scene.template_id) == []
+        assert await asyncio.wait_for(others[0], LOCK_WAIT) == []
+    finally:
+        await cancel_left_running(*others)
+    assert [row.key for row in await _rows(expert_id)] == ["digest", "sweep"]
+
+
 async def test_a_hire_names_the_routines_it_couldnt_get(
     api: httpx.AsyncClient, scene: Scene, mocker: MockerFixture
 ) -> None:
     await _offer(scene, "digest", "Weekly digest")
     fails = AsyncMock(side_effect=RuntimeError("no"))
-    mocker.patch.object(team_expert_routines, "_removed_roster_routines", fails)
+    patched = mocker.patch.object(
+        team_expert_routines, "_removed_roster_routines", fails
+    )
     hired = (await _hire(api, scene)).json()["expert"]
     assert hired["setup_failures"] == [team_expert_routines.ITS_ROUTINES]
-    mocker.stopall()
+    mocker.stop(patched)
     again = (await _hire(api, scene)).json()["expert"]
     assert (again["id"], again["setup_failures"]) == (hired["id"], [])
     assert len(await _rows(hired["id"])) == 1
