@@ -10,14 +10,19 @@ import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from backend.api.features.experts.team_routine_runs import TeamRoutineRun
+from backend.copilot.active_turns import ConcurrentTurnLimitError
 from backend.copilot.executor.utils import ScheduledTurnOrigin
-from backend.copilot.model import create_chat_session
+from backend.copilot.model import ChatSession, create_chat_session
 from backend.copilot.scheduled_chats.notices import post_notice, skip_notice
 from backend.copilot.scheduled_chats.run_log import finished_event
 from backend.copilot.turn_queue import TurnRefusal, turn_refusal
 from backend.util.clients import get_database_manager_async_client
+
+if TYPE_CHECKING:
+    from backend.data.db_manager import DatabaseManagerAsyncClient
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +64,21 @@ async def _start(routine_id: str) -> None:
     )
     if not await db.start_team_routine_once(run.routine_id):
         return
-    started = await db.schedule_turn_if_live(
+    try:
+        started = await _queue(db, run, chat)
+    except ConcurrentTurnLimitError:
+        # Its person's last free place went to another chat meanwhile. Nothing was queued.
+        started = False
+    if not started:
+        logger.warning(f"Routine #{routine_id} didn't start: its turn was refused")
+        await db.team_routine_not_started(routine_id)
+
+
+async def _queue(
+    db: "DatabaseManagerAsyncClient", run: TeamRoutineRun, chat: ChatSession
+) -> bool:
+    """False when its person may no longer work there."""
+    return await db.schedule_turn_if_live(
         session_id=chat.session_id,
         user_id=run.user_id,
         turn_id=str(uuid.uuid4()),
@@ -79,9 +98,6 @@ async def _start(routine_id: str) -> None:
             last_result=run.last_result,
         ),
     )
-    if not started:
-        logger.warning(f"Routine #{routine_id} didn't start: access just ended")
-        await db.team_routine_not_started(routine_id)
 
 
 async def _skipped(run: TeamRoutineRun, refusal: TurnRefusal) -> None:

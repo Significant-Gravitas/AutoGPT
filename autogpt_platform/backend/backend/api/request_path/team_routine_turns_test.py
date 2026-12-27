@@ -53,6 +53,7 @@ from backend.blocks.text import FillTextTemplateBlock
 from backend.blocks.time_blocks import GetCurrentTimeBlock
 from backend.copilot import db as chat_db
 from backend.copilot import tools
+from backend.copilot.active_turns import ConcurrentTurnLimitError
 from backend.copilot.executor import processor, scheduled_turn_alert
 from backend.copilot.executor import utils as turn_utils
 from backend.copilot.executor.utils import CoPilotExecutionEntry, CoPilotLogMetadata
@@ -87,7 +88,11 @@ from backend.data.org_credit import OrgCreditModel
 from backend.executor import team_routines
 from backend.executor import utils as execution_utils
 from backend.integrations.credential_scope import acting_as
-from backend.integrations.expert_connections import chat_actor, team_expert_actor
+from backend.integrations.expert_connections import (
+    chat_actor,
+    connections_of_run,
+    team_expert_actor,
+)
 from backend.util import service as service_module
 from backend.util.json import SafeJson
 from backend.util.service import get_service_client
@@ -311,9 +316,13 @@ async def test_one_that_runs_once_never_does_twice(
 
     unsure = await once(lost)
     assert unsure.firedAt is not None and unsure.nextRunAt is None
-    refused = await once(AsyncMock(return_value=False))
-    assert refused.firedAt is None and refused.nextRunAt is not None
-    assert refused.nextRunAt > datetime.now(UTC)
+    for refusal in (
+        AsyncMock(return_value=False),
+        AsyncMock(side_effect=ConcurrentTurnLimitError()),
+    ):
+        refused = await once(refusal)
+        assert refused.firedAt is None and refused.nextRunAt is not None
+        assert refused.nextRunAt > datetime.now(UTC)
     assert not await team_routine_runs.start_team_routine_once(unsure.id)
 
 
@@ -504,8 +513,18 @@ async def test_it_reads_with_the_connections_it_was_given_and_changes_nothing(
     chat = await turns.run(routine.id, works)
     assert set(used) == {"SECRET-GIVEN"}
     comment.assert_not_awaited()
-    # Nor is there another for the chat's computer.
+    # Nor for what it started once its chat is deleted, unlike a member's chat.
+    members = await _chat(scene.member, expert_id)
+    assert await connections_of_run(members.session_id) is None
+    for session_id in (chat.session_id, members.session_id):
+        await db.chatmessage.delete_many(where={"sessionId": session_id})
     actor = await chat_actor(scene.lead.user_id, chat.session_id)
+    await db.chatsession.delete_many(
+        where={"id": {"in": [chat.session_id, members.session_id]}}
+    )
+    assert await connections_of_run(chat.session_id) == []
+    assert await connections_of_run(members.session_id) is None
+    # Nor was there another for the chat's computer.
     assert actor is not None and actor.only_connections == {given}
 
     used.clear()

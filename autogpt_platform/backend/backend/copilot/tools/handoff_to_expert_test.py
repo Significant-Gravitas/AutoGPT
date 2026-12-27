@@ -876,6 +876,7 @@ class TestExpertToolGate:
             "delegation",
             "expert_resources",
             "routines",
+            "routine_run",
         ]
         assert (
             expert_tool_disabled_groups(experts_enabled=False, expert_id=None)
@@ -888,13 +889,14 @@ class TestExpertToolGate:
 
     def test_plain_session_loses_expert_session_tools(self) -> None:
         assert expert_tool_disabled_groups(experts_enabled=True, expert_id=None) == [
-            "experts"
+            "experts",
+            "routine_run",
         ]
 
     def test_expert_session_loses_staffing_tools(self) -> None:
         assert expert_tool_disabled_groups(
             experts_enabled=True, expert_id="expert-a"
-        ) == ["expert_admin"]
+        ) == ["expert_admin", "routine_run"]
 
 
 class TestExecuteToolEnforcesDisabledGroups:
