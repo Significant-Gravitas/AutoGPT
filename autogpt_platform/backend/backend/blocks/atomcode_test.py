@@ -1,19 +1,25 @@
 """AtomCodeBlock runs a task in an E2B sandbox the platform charges for, and
 refuses a sandbox another user created."""
 
+import subprocess
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from e2b import CommandExitException
+from e2b.exceptions import AuthenticationException
 
+from backend.blocks import atomcode
 from backend.blocks.atomcode import (
     TEST_ATOMCODE_CREDENTIALS,
     TEST_ATOMCODE_CREDENTIALS_INPUT,
+    TEST_E2B_CREDENTIALS,
     TEST_E2B_CREDENTIALS_INPUT,
     AtomCodeBlock,
     AtomCodeExecutionError,
 )
 from backend.data.execution import ExecutionContext
 from backend.integrations.credential_scope import TeamExpertActor, acting_as
+from backend.util.exceptions import BlockExecutionError, BlockUnknownError
 
 M = "backend.blocks.atomcode"
 
@@ -204,32 +210,110 @@ async def test_resuming_without_a_sandbox_id_is_refused(sandbox_stubs):
         )
 
 
-async def test_a_failed_install_still_reports_the_sandbox_id(sandbox_stubs):
-    """A retained sandbox that fails during install/setup stays identifiable:
-    the id is captured before those commands, so the error carries it."""
+def _exits(code: int, stderr: str) -> CommandExitException:
+    """What the SDK raises when a command exits non-zero."""
+    return CommandExitException(stderr=stderr, stdout="", exit_code=code, error=None)
+
+
+async def _execute_kept(**inputs) -> tuple[list[tuple[str, object]], Exception | None]:
+    """Run the block as the executor does, keeping the sandbox. The framework
+    raises on an ``error`` output, so nothing after one is seen."""
+    out: list[tuple[str, object]] = []
     block = AtomCodeBlock()
-    failing_install = AsyncMock(return_value=AsyncMock(exit_code=1, stderr="no net"))
-    out = {}
-    with patch(f"{M}.run_sandbox_command", failing_install):
-        async for name, value in block.run(
-            block.Input(
-                e2b_credentials=TEST_E2B_CREDENTIALS_INPUT,
-                atomcode_credentials=TEST_ATOMCODE_CREDENTIALS_INPUT,
-                prompt="hi",
-                dispose_sandbox=False,
-            ),
-            e2b_credentials=AsyncMock(api_key=AsyncMock(get_secret_value=lambda: "k")),
+    try:
+        async for item in block.execute(
+            {
+                "e2b_credentials": TEST_E2B_CREDENTIALS_INPUT,
+                "atomcode_credentials": TEST_ATOMCODE_CREDENTIALS_INPUT,
+                "prompt": "hi",
+                "dispose_sandbox": False,
+                **inputs,
+            },
+            e2b_credentials=TEST_E2B_CREDENTIALS,
             atomcode_credentials=TEST_ATOMCODE_CREDENTIALS,
             execution_context=ExecutionContext(user_id="user-a"),
         ):
-            out[name] = value
+            out.append(item)
+    except Exception as e:
+        return out, e
+    return out, None
 
-    assert "Failed to install AtomCode" in out["error"]
-    assert out["sandbox_id"] == "sb-new"
+
+def _fail_on(box, part: str, error: Exception) -> None:
+    """Have the box's shell raise ``error`` for a command containing ``part``."""
+    answer = box.commands.run.side_effect
+
+    async def run(command: str, **kwargs):
+        if part in command:
+            raise error
+        return await answer(command, **kwargs)
+
+    box.commands.run.side_effect = run
+
+
+async def test_a_failed_task_reports_the_kept_sandbox(sandbox_stubs):
+    _fail_on(sandbox_stubs, "atomcode -p", _exits(1, "bad key"))
+
+    out, error = await _execute_kept()
+
+    assert out == [("sandbox_id", "sb-new")]
+    assert isinstance(error, BlockExecutionError)
+    assert "bad key" in str(error)
+    atomcode.kill_sandbox.assert_not_awaited()
+
+
+@pytest.mark.parametrize("part", ["install.sh", "make deps"])
+async def test_a_sandbox_that_was_not_set_up_is_not_kept(sandbox_stubs, part):
+    """A later run given the box would skip the install and the setup."""
+    _fail_on(sandbox_stubs, part, _exits(1, "no net"))
+
+    out, error = await _execute_kept(setup_commands=["make deps"])
+
+    assert out == []
+    assert isinstance(error, BlockExecutionError)
+    assert "no net" in str(error)
+    atomcode.kill_sandbox.assert_awaited_once_with(sandbox_stubs)
+
+
+async def test_an_unexpected_failure_is_reported_as_a_fault(sandbox_stubs):
+    """After the id, it goes through as it is: only a ValueError such as
+    BlockExecutionError is left out of Sentry."""
+    atomcode.extract_and_store_sandbox_files.side_effect = RuntimeError("db down")
+
+    out, error = await _execute_kept()
+
+    assert out == [("sandbox_id", "sb-new")]
+    assert isinstance(error, BlockUnknownError)
+    assert isinstance(error.__cause__, RuntimeError)
+
+
+@pytest.mark.parametrize("platform_key", [False, True])
+async def test_a_rejected_e2b_key_is_a_fault_only_when_it_is_ours(platform_key):
+    rejected = AsyncMock(side_effect=AuthenticationException("invalid API key"))
+    with (
+        patch(f"{M}.create_sandbox", rejected),
+        patch(f"{M}.uses_platform_e2b_key", return_value=platform_key),
+    ):
+        _, error = await _execute_kept()
+
+    assert type(error) is (BlockUnknownError if platform_key else BlockExecutionError)
+
+
+def test_a_failed_download_fails_the_install(tmp_path):
+    curl = tmp_path / "curl"
+    curl.write_text("#!/bin/sh\nexit 22\n")
+    curl.chmod(0o755)
+
+    result = subprocess.run(
+        ["/bin/sh", "-c", atomcode.ATOMCODE_INSTALL_CMD],
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
+    )
+
+    assert result.returncode == 22
 
 
 async def test_a_reconnected_sandbox_reports_its_id(sandbox_stubs):
-    """The reconnect path captures the box id right after the connect, so a
+    """The reconnect path keeps the id of the box it was given, so a
     resumed session keeps reporting the sandbox it ran in."""
     block = AtomCodeBlock()
     sandbox_stubs.sandbox_id = "sb-old"

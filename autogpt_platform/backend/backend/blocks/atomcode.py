@@ -10,7 +10,12 @@ import shlex
 from typing import TYPE_CHECKING, Literal, Optional
 
 from e2b import AsyncSandbox as BaseAsyncSandbox
-from e2b import SandboxState
+from e2b import CommandExitException, SandboxState
+from e2b.exceptions import (
+    AuthenticationException,
+    NotFoundException,
+    TimeoutException,
+)
 from pydantic import SecretStr
 
 from backend.blocks._base import (
@@ -53,10 +58,11 @@ if TYPE_CHECKING:
     from backend.executor.utils import ExecutionContext
 
 # The published installer. The npm package is the same binary; the curl route
-# additionally works on images without Node.js.
+# additionally works on images without Node.js. It is saved before it runs: piped
+# into `sh`, a failed download is an empty script, which succeeds.
 ATOMCODE_INSTALL_CMD = (
     "curl -fsSL https://raw.atomgit.com/atomgit_atomcode/atomcode/raw/main/scripts/install.sh "
-    "| sh"
+    "-o /tmp/install-atomcode.sh && sh /tmp/install-atomcode.sh"
 )
 
 OWN_ATOMCODE_KEY_REQUIRED = (
@@ -71,6 +77,17 @@ class AtomCodeExecutionError(Exception):
     def __init__(self, message: str, sandbox_id: str = ""):
         super().__init__(message)
         self.sandbox_id = sandbox_id
+
+
+# Failures the user can act on. The SDK raises CommandExitException for a command
+# that exits non-zero. Anything else is reported as a platform fault.
+_USER_FAILURES = (
+    CommandExitException,
+    NotFoundException,
+    PermissionError,
+    TimeoutException,
+    ValueError,
+)
 
 
 TEST_E2B_CREDENTIALS = APIKeyCredentials(
@@ -325,6 +342,7 @@ class AtomCodeBlock(Block):
 
         sandbox = None
         sandbox_id = ""
+        ready = False
         held = ""
         egress_owner = EgressOwner(
             kind="block",
@@ -369,9 +387,6 @@ class AtomCodeBlock(Block):
                     api_key=e2b_api_key,
                     timeout=timeout,
                 )
-                # Captured right after the connect so a retained box keeps
-                # reporting its id, including when a later step fails.
-                sandbox_id = sandbox.sandbox_id
             else:
                 sandbox = await create_sandbox(
                     BaseAsyncSandbox,
@@ -387,27 +402,27 @@ class AtomCodeBlock(Block):
                     held = sandbox.sandbox_id
                     await hold_sandbox(held)
 
-                # Captured before installation: a failed install or setup
-                # command must still hand the caller the retained box's id.
-                sandbox_id = sandbox.sandbox_id
-
                 install_result = await run_sandbox_command(
                     sandbox, ATOMCODE_INSTALL_CMD, timeout=180
                 )
                 if install_result.exit_code != 0:
-                    raise Exception(
+                    raise ValueError(
                         f"Failed to install AtomCode: {install_result.stderr}"
                     )
 
                 for cmd in setup_commands:
                     setup_result = await run_sandbox_command(sandbox, cmd)
                     if setup_result.exit_code != 0:
-                        raise Exception(
+                        raise ValueError(
                             f"Setup command failed: {cmd}\n"
                             f"Exit code: {setup_result.exit_code}\n"
                             f"Stdout: {setup_result.stdout}\n"
                             f"Stderr: {setup_result.stderr}"
                         )
+
+            # Set up, so worth keeping: from here a failure still reports the id.
+            ready = True
+            sandbox_id = sandbox.sandbox_id
 
             safe_working_dir = shlex.quote(working_directory)
             flags = []
@@ -441,7 +456,7 @@ class AtomCodeBlock(Block):
             )
             if result.exit_code != 0:
                 error_msg = result.stderr or result.stdout or "Unknown error"
-                raise Exception(
+                raise ValueError(
                     f"AtomCode command failed with exit code {result.exit_code}:\n"
                     f"{error_msg}"
                 )
@@ -462,7 +477,9 @@ class AtomCodeBlock(Block):
             raise AtomCodeExecutionError(str(e), sandbox_id) from e
 
         finally:
-            if dispose_sandbox and sandbox:
+            # A box whose install or setup failed is no use to a later run, which
+            # does neither on a box it is given.
+            if sandbox and (dispose_sandbox or not ready):
                 await kill_sandbox(sandbox)
             elif held:
                 await release_sandbox(held, sandbox, api_key=e2b_api_key)
@@ -519,6 +536,11 @@ class AtomCodeBlock(Block):
             # is never consumed and the caller could not recover the sandbox.
             if not input_data.dispose_sandbox and e.sandbox_id:
                 yield "sandbox_id", e.sandbox_id
+            user_failures = _USER_FAILURES
+            if not uses_platform_e2b_key(e2b_credentials):
+                user_failures += (AuthenticationException,)
+            if e.__cause__ and not isinstance(e.__cause__, user_failures):
+                raise e.__cause__
             yield "error", str(e)
-        except Exception as e:
+        except ValueError as e:
             yield "error", str(e)
