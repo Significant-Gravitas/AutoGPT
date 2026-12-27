@@ -69,7 +69,7 @@ def tool_call_without_text(name: str, **arguments: str) -> AssistantChatMessage:
     )
 
 
-def call(name: str, **arguments: str) -> AssistantFunctionCall:
+def call(name: str, **arguments: Any) -> AssistantFunctionCall:
     return AssistantFunctionCall(name=name, arguments=arguments)
 
 
@@ -316,7 +316,10 @@ def test_a_resumed_agent_asks_for_a_follow_up_if_it_had_finished(
     _ask_for_follow_up(agent)
 
     assert ask.called is had_finished
-    assert agent.state.task == (had_finished and answer or "Read the file")
+    has_next_task = had_finished and bool(answer)
+    assert agent.state.task == (answer if has_next_task else "Read the file")
+    assert history.first_task == ("Read the file" if has_next_task else None)
+    assert history[-1].user_message == (answer if has_next_task else None)
 
 
 async def test_results_from_the_last_reply_are_shown(
@@ -1145,6 +1148,14 @@ async def test_tree_of_thoughts_backtracks_when_an_approach_keeps_failing(
     [
         ("[8] Do it", 8, "Do it"),
         ("**[8/10]** Do it", 8, "Do it"),
+        ("[8]: Do it", 8, "Do it"),
+        ("**[8]:** Do it", 8, "Do it"),
+        ("[8] - Do it", 8, "Do it"),
+        ("[8]  -  Do it", 8, "Do it"),
+        ("[8] : Do it", 8, "Do it"),
+        ("[8] ./run.sh does it", 8, "./run.sh does it"),
+        ("[8] /tmp has it", 8, "/tmp has it"),
+        ("[8] -v shows it", 8, "-v shows it"),
         ("**Do it** (score: 8.5/10)", 8.5, "Do it"),
         ("[Score: 80] Do it", 10, "Do it"),
         ("Do it in 3 steps\n   - Read\n   - Write", 5, "Do it in 3 steps"),

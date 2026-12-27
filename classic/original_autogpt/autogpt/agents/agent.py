@@ -4,7 +4,7 @@ import asyncio
 import inspect
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Optional
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Optional
 
 import sentry_sdk
 from pydantic import Field
@@ -46,7 +46,7 @@ from forge.components.user_interaction import UserInteractionComponent
 from forge.components.watchdog import WatchdogComponent
 from forge.components.web import WebPlaywrightComponent, WebSearchComponent
 from forge.components.web.playwright_browser import WebPlaywrightConfiguration
-from forge.file_storage.base import FileStorage
+from forge.file_storage import FileStorage, FileStorageBackendName, get_storage
 from forge.llm.prompting.schema import ChatPrompt
 from forge.llm.prompting.utils import dump_prompt
 from forge.llm.providers import (
@@ -130,7 +130,9 @@ logger = logging.getLogger(__name__)
 
 
 class AgentConfiguration(BaseAgentConfiguration):
-    pass
+    prompt_strategy: Optional[str] = None
+    reasoning_effort: Optional[str] = None
+    """What the user chose for this agent, if it is not what the app config says"""
 
 
 class AgentSettings(BaseAgentSettings):
@@ -165,6 +167,8 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
 
         self.llm_provider = llm_provider
         self.app_config = app_config
+        self.is_stopped: Callable[[], bool] = lambda: False
+        """Says whether no other command may start. A reply can have several."""
 
         # Create or use provided execution context
         if execution_context:
@@ -198,10 +202,16 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         # CLI mode: file storage rooted at workspace (not .autogpt)
         # Agents work directly in cwd; in server mode, they're sandboxed
         cli_mode = file_storage.root == app_config.workspace
+        state_storage = None
+        if app_config.state_dir:
+            state_storage = get_storage(
+                FileStorageBackendName.LOCAL, app_config.state_dir / settings.agent_id
+            )
         self.file_manager = FileManagerComponent(
             file_storage,
             settings,
             workspace_root=app_config.workspace if cli_mode else None,
+            state_storage=state_storage,
         )
         self.code_executor = CodeExecutorComponent(
             self.file_manager.workspace,
@@ -216,7 +226,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         self.web_search = WebSearchComponent()
         self.web_browser = WebPlaywrightComponent(
             llm_provider,
-            app_config.app_data_dir,
+            self.file_manager.workspace,
             WebPlaywrightConfiguration(llm_name=app_config.fast_llm),
         )
         self.context = ContextComponent(self.file_manager.workspace, settings.context)
@@ -255,6 +265,17 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         set_ctx = getattr(strategy, "set_execution_context", None)
         if set_ctx is not None:
             set_ctx(self.execution_context)
+
+    def apply_config(self) -> None:
+        """Use the model and the prompt strategy that the app config has now."""
+        self.config.smart_llm = self.app_config.smart_llm
+        self.history.config.max_tokens = self.send_token_limit
+        strategy = self._create_prompt_strategy(self.app_config)
+        if type(strategy) is type(self.prompt_strategy):
+            # Keep its plan. Only this depends on the model.
+            self.prompt_strategy.config.use_prefill = strategy.config.use_prefill
+        else:
+            self.use_prompt_strategy(strategy)
 
     def _create_root_execution_context(
         self,
@@ -358,7 +379,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
                 logger.debug(f"Executing prompt:\n{dump_prompt(prompt)}")
                 try:
                     output = await self.complete_and_parse(prompt)
-                except Exception:
+                except BaseException:  # also if this is cancelled
                     # The model gets it again in the next prompt
                     self.event_history.pending_user_feedback = user_feedback
                     raise
@@ -485,6 +506,25 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
 
         await self.run_pipeline(AfterExecute.after_execute, result)
 
+    def start_next_task(self, task: str) -> None:
+        """Take on another task of the user, after finishing the last one.
+
+        The history keeps what the user has asked for and when. Otherwise it would look
+        like the agent had done all of it without being asked.
+        """
+        history = self.event_history
+        if not history[-1].result:  # finish was the only command
+            history.register_result(
+                ActionSuccessResult(outputs="The user has read it.")
+            )
+        history.first_task = history.first_task or self.state.task
+        history.append_user_message(task)
+
+        self.state.task = task
+        # A plan for the last task would be misleading. one_shot has no plan.
+        if reset_strategy := getattr(self.prompt_strategy, "reset", None):
+            reset_strategy()
+
     async def _execute_tool(self, tool_call: AssistantFunctionCall) -> Any:
         """Execute the command and return the result
 
@@ -525,6 +565,8 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         async def execute_single(
             i: int, tool: AssistantFunctionCall
         ) -> ActionSuccessResult | ActionErrorResult | AgentFinished:
+            if self.is_stopped():
+                raise asyncio.CancelledError
             if i in denials:
                 return ActionErrorResult(reason=denials[i])
             try:

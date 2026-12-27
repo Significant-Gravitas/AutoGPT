@@ -12,7 +12,7 @@ from backend.api.features.experts import kickoff as experts_kickoff
 from backend.api.features.experts import routine_jobs as experts_routine_jobs
 from backend.api.features.experts import scheduling as experts_scheduling
 from backend.api.features.experts import spend_approval as experts_spend_approval
-from backend.api.features.experts import team_expert_chats
+from backend.api.features.experts import team_expert_chats, team_expert_routines
 from backend.api.features.graph_executions.review.service import resume_answered_runs
 from backend.api.features.graph_executions.sharing import (
     share_execution,
@@ -690,6 +690,13 @@ class DatabaseManager(AppService):
     team_expert_autopilot_mode = _(team_expert_chats.team_expert_autopilot_mode)
     team_expert_with_workflows = _(team_expert_chats.team_expert_with_workflows)
     versions_given_to_team_expert = _(team_expert_chats.versions_given_to_team_expert)
+    # What it does on its own, set up in a chat
+    # (backend.api.features.experts.team_expert_routines).
+    list_team_routines = _(team_expert_routines.list_team_routines)
+    add_team_routine = _(team_expert_routines.add_team_routine)
+    change_team_routine = _(team_expert_routines.change_team_routine)
+    switch_team_routine_on = _(team_expert_routines.switch_team_routine_on)
+    switch_team_routine_off = _(team_expert_routines.switch_team_routine_off)
     list_team_expert_connections = _(
         team_expert_connections.list_team_expert_connections
     )
@@ -1425,6 +1432,11 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     team_expert_autopilot_mode = d.team_expert_autopilot_mode
     team_expert_with_workflows = d.team_expert_with_workflows
     versions_given_to_team_expert = d.versions_given_to_team_expert
+    list_team_routines = d.list_team_routines
+    add_team_routine = d.add_team_routine
+    change_team_routine = d.change_team_routine
+    switch_team_routine_on = d.switch_team_routine_on
+    switch_team_routine_off = d.switch_team_routine_off
     list_team_expert_connections = d.list_team_expert_connections
     get_team_expert_connection = d.get_team_expert_connection
 

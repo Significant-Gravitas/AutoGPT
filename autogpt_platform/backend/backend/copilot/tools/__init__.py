@@ -40,6 +40,7 @@ __all__ = [
     "ensure_tools_loaded",
     "execute_tool",
     "expert_tool_disabled_groups",
+    "session_expert_groups_disabled",
     "find_agent_tool",
     "get_available_tools",
     "get_tool",
@@ -351,7 +352,12 @@ def __dir__() -> list[str]:
 # a new group by extending ``ToolGroup`` and registering its members in
 # ``TOOL_GROUPS`` below.
 ToolGroup = Literal[
-    "graphiti", "experts", "expert_admin", "delegation", "expert_resources"
+    "graphiti",
+    "experts",
+    "expert_admin",
+    "delegation",
+    "expert_resources",
+    "routines",
 ]
 
 TOOL_GROUPS: dict[str, ToolGroup] = {
@@ -394,11 +400,11 @@ TOOL_GROUPS: dict[str, ToolGroup] = {
     "install_expert_workflow": "expert_resources",
     "remove_expert_workflow": "expert_resources",
     "list_expert_workflows": "expert_resources",
-    # Routines ride the same gate as workflow installs: an expert manages its
-    # own standing work, and personal AutoPilot manages any expert's — and,
-    # with no expert named, the account's own.
-    "list_routines": "expert_resources",
-    "schedule_routine": "expert_resources",
+    # An expert manages its own standing work, and personal AutoPilot manages
+    # any expert's — and, with no expert named, the account's own. A group of
+    # their own, as a team's expert has these and none of the others.
+    "list_routines": "routines",
+    "schedule_routine": "routines",
     "list_expert_credentials": "expert_resources",
     "grant_expert_credential": "expert_admin",
     "revoke_expert_credential": "expert_admin",
@@ -407,6 +413,18 @@ TOOL_GROUPS: dict[str, ToolGroup] = {
     # Team reads require an authenticated owner.
     "list_team": "delegation",
 }
+
+
+def session_expert_groups_disabled(
+    user_id: str | None, session: ChatSession
+) -> list[ToolGroup]:
+    """`expert_tool_disabled_groups` for a turn of *session*, as both engines ask."""
+    if user_id and session.metadata.team_expert:
+        # It works alone, without a team of its own, and has routines.
+        return ["experts", "expert_admin", "delegation", "expert_resources"]
+    return expert_tool_disabled_groups(
+        experts_enabled=bool(user_id), expert_id=session.expert_id
+    )
 
 
 def expert_tool_disabled_groups(
@@ -420,7 +438,7 @@ def expert_tool_disabled_groups(
     expert-session tools (``experts``).
     """
     if not experts_enabled:
-        return ["experts", "expert_admin", "delegation", "expert_resources"]
+        return ["experts", "expert_admin", "delegation", "expert_resources", "routines"]
     return ["expert_admin"] if expert_id else ["experts"]
 
 

@@ -3,14 +3,19 @@
 The team hires each roster template once: hiring it again brings the same
 expert back, or finishes a setup that failed. It counts against the team's
 own caps, the same numbers as a person's. Setup installs the template's
-workflows only: its skills, routines and schedules need the team to own
-those too.
+workflows, and its routines switched off. Its skills and schedules need the team
+to own those too.
 """
 
 import logging
 
 import prisma.models
-from prisma.enums import ExpertSetupStatus, OwnerType, ResourceVisibility
+from prisma.enums import (
+    ExpertRoutineSession,
+    ExpertSetupStatus,
+    OwnerType,
+    ResourceVisibility,
+)
 from prisma.types import ExpertCreateInput
 
 from backend.api.features.experts.avatar_catalog import is_builtin_avatar_url
@@ -28,7 +33,9 @@ from backend.api.features.experts.experts_db import (
     template_copy,
     template_row,
 )
+from backend.api.features.experts.routines import install_missing_routines
 from backend.api.features.experts.team_expert_models import RaiseForTeamRequest
+from backend.api.features.experts.team_expert_routines import removed_roster_routines
 from backend.api.features.experts.team_expert_workflows import add_marketplace_workflow
 from backend.api.features.experts.team_expert_writes import (
     TeamExpertChange,
@@ -47,8 +54,8 @@ async def hire_for_team(
     template_id: str,
     name: str | None = None,
 ) -> str:
-    """Hire *template_id* for the team and install its workflows; the id of
-    the expert.
+    """Hire *template_id* for the team and install its workflows and routines;
+    the id of the expert.
 
     Raises:
         NotFoundError: no such team, or *user_id* may not see it.
@@ -166,8 +173,8 @@ async def _set_up(
     expert_id: str,
     template: prisma.models.Expert,
 ) -> None:
-    """Install the template's workflows, each in a write of its own, so one
-    that fails, which the expert then names, leaves the rest."""
+    """Install the template's workflows and routines, each in a write of its own,
+    so one that fails, which the expert then names, leaves the rest."""
     failures: list[str] = []
     for preload in template.Workflows or []:
         if preload.storeListingVersionId is None:
@@ -188,6 +195,12 @@ async def _set_up(
             )
             listing = preload.StoreListingVersion
             failures.append(listing.name if listing else preload.storeListingVersionId)
+    failures += await install_missing_routines(
+        expert_id,
+        template.id,
+        session_mode=ExpertRoutineSession.FRESH,
+        removed_from=removed_roster_routines,
+    )
     # By id alone: the setup is finished, or failed, whoever hired it may
     # manage the team's experts by now or not.
     await prisma.models.Expert.prisma().update_many(

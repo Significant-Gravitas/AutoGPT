@@ -85,6 +85,7 @@ _ALONE = {"owned_rows_where", "OWNED_ROWS_SQL"}
 _BY_TEAM = {
     "api/features/experts/team_expert_grants.py",
     "api/features/experts/team_expert_hiring.py",
+    "api/features/experts/team_expert_routines.py",
     "api/features/experts/team_expert_writes.py",
     "api/features/experts/team_experts.py",
     # Archives them as it deletes the team.
