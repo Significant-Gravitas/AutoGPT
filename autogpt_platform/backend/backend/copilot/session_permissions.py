@@ -70,11 +70,13 @@ TEAM_EXPERT_ALLOWED_TOOLS: tuple[str, ...] = (
     "read_workspace_file",
     "render_ui",
     "resume_capability",
+    "run_agent",
     "run_block",
     "run_capability",
     "run_mcp_tool",
     "search_docs",
     "start_desktop",
+    "view_agent_output",
     "web_fetch",
     "web_search",
     "write_workspace_file",
@@ -91,8 +93,9 @@ def resolve_session_permissions(
 
     An onboarding interview gets the :data:`ONBOARDING_INTERVIEW_ALLOWED_TOOLS`
     whitelist, a chat with a team's expert :data:`TEAM_EXPERT_ALLOWED_TOOLS`; a
-    builder-bound session gets the :data:`BUILDER_BLOCKED_TOOLS` blacklist. Reads ``metadata`` only — works on either the bare
-    ``ChatSessionInfo`` (no messages) or the full ``ChatSession``.
+    builder-bound session gets the :data:`BUILDER_BLOCKED_TOOLS` blacklist. Reads
+    ``metadata`` only — works on either the bare ``ChatSessionInfo`` (no messages)
+    or the full ``ChatSession``.
     """
     if session is None:
         return None

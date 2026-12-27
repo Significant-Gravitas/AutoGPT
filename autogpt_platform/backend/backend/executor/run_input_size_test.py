@@ -282,6 +282,26 @@ async def test_a_whole_number_outside_64_bits_is_refused_as_bad_input(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "value",
+    # Half of an emoji, as text cut in the middle of one has.
+    ["caf\ud83d", {"caf\ud83d": 1}, ["ok", {"note": "caf\ud83d"}]],
+    ids=["text", "key", "nested"],
+)
+async def test_text_with_a_broken_character_is_refused_for_that(
+    mocker: MockerFixture, construct: AsyncMock, value
+):
+    with pytest.raises(InvalidInputError) as refused:
+        await _validate(mocker, _inputs_named_x(1), {"x": value})
+
+    assert str(refused.value) == (
+        "Input 'x' holds a value that cannot be stored. "
+        "Its text has a broken character; remove it and try again."
+    )
+    construct.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_such_a_number_in_a_node_input_override_is_refused_and_logged(
     mocker: MockerFixture, construct: AsyncMock
 ):
