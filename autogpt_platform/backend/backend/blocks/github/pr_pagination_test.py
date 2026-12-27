@@ -1,7 +1,6 @@
 """The Read PR and Get PR Review Comments blocks follow every page GitHub
 returns, instead of stopping at the API's default page of 30 items."""
 
-import asyncio
 from unittest import mock
 
 from backend.blocks.github import pull_requests, reviews
@@ -52,27 +51,25 @@ def _comment(n: int) -> dict:
     }
 
 
-def _read_pr_changes(api: _PagedApi) -> str:
+async def _read_pr_changes(api: _PagedApi) -> str:
     with mock.patch.object(pull_requests, "get_api", lambda *a, **kw: api):
-        return asyncio.run(
-            GithubReadPullRequestBlock.read_pr_changes(TEST_CREDENTIALS, PR_URL)
+        return await GithubReadPullRequestBlock.read_pr_changes(
+            TEST_CREDENTIALS, PR_URL
         )
 
 
-def _get_comments(api: _PagedApi, review_id: int | None = None) -> list:
+async def _get_comments(api: _PagedApi, review_id: int | None = None) -> list:
     with mock.patch.object(reviews, "get_api", lambda *a, **kw: api):
-        return asyncio.run(
-            GithubGetPRReviewCommentsBlock.get_comments(
-                TEST_CREDENTIALS, "owner/repo", 1, review_id
-            )
+        return await GithubGetPRReviewCommentsBlock.get_comments(
+            TEST_CREDENTIALS, "owner/repo", 1, review_id
         )
 
 
 class TestReadPrChangesPagination:
-    def test_files_past_the_first_page_are_included(self):
+    async def test_files_past_the_first_page_are_included(self):
         api = _PagedApi([_file(n) for n in range(1, 106)])
 
-        changes = _read_pr_changes(api)
+        changes = await _read_pr_changes(api)
 
         assert "+++ file_1.py" in changes
         assert "+++ file_105.py" in changes
@@ -80,17 +77,17 @@ class TestReadPrChangesPagination:
         assert [r["page"] for r in api.requests] == ["1", "2"]
         assert all(r["url"] == FILES_URL for r in api.requests)
 
-    def test_a_pr_with_no_files_returns_no_changes(self):
+    async def test_a_pr_with_no_files_returns_no_changes(self):
         api = _PagedApi([])
 
-        assert _read_pr_changes(api) == ""
+        assert await _read_pr_changes(api) == ""
         assert len(api.requests) == 1
 
-    def test_files_beyond_the_cap_are_not_fetched(self):
+    async def test_files_beyond_the_cap_are_not_fetched(self):
         api = _PagedApi([_file(n) for n in range(1, 11)])
 
         with mock.patch.object(pull_requests, "MAX_PR_FILES", 4):
-            changes = _read_pr_changes(api)
+            changes = await _read_pr_changes(api)
 
         assert changes.count("+++ ") == 4
         assert "+++ file_5.py" not in changes
@@ -98,30 +95,30 @@ class TestReadPrChangesPagination:
 
 
 class TestGetReviewCommentsPagination:
-    def test_comments_past_the_first_page_are_included(self):
+    async def test_comments_past_the_first_page_are_included(self):
         api = _PagedApi([_comment(n) for n in range(1, 151)])
 
-        comments = _get_comments(api)
+        comments = await _get_comments(api)
 
         assert [c["id"] for c in comments] == list(range(1, 151))
         assert [r["page"] for r in api.requests] == ["1", "2"]
         assert all(r["url"] == COMMENTS_URL for r in api.requests)
 
-    def test_comments_of_one_review_are_paginated_too(self):
+    async def test_comments_of_one_review_are_paginated_too(self):
         api = _PagedApi([_comment(n) for n in range(1, 101)])
 
-        comments = _get_comments(api, review_id=42)
+        comments = await _get_comments(api, review_id=42)
 
         assert len(comments) == 100
         # A full last page means GitHub may have more, so one more is asked for.
         assert [r["page"] for r in api.requests] == ["1", "2"]
         assert all(r["url"] == REVIEW_COMMENTS_URL for r in api.requests)
 
-    def test_comments_beyond_the_cap_are_not_fetched(self):
+    async def test_comments_beyond_the_cap_are_not_fetched(self):
         api = _PagedApi([_comment(n) for n in range(1, 11)])
 
         with mock.patch.object(reviews, "MAX_REVIEW_COMMENTS", 3):
-            comments = _get_comments(api)
+            comments = await _get_comments(api)
 
         assert [c["id"] for c in comments] == [1, 2, 3]
         assert len(api.requests) == 1
