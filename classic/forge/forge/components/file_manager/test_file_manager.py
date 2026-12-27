@@ -160,15 +160,21 @@ async def test_copying_a_repository(file_manager_component: FileManagerComponent
 
 
 @pytest.mark.asyncio
-async def test_copying_onto_a_link(file_manager_component: FileManagerComponent):
+@pytest.mark.parametrize("git_folder", [".git", "git-data"])
+async def test_copying_onto_a_link(
+    file_manager_component: FileManagerComponent, git_folder: str
+):
     """No name says that this one leads to a .git folder."""
-    for name in ("folder/a.txt", "folder/hook", ".git/hooks/pre-commit"):
+    root = file_manager_component.workspace.root
+    for name in ("folder/a.txt", "folder/hook", f"{git_folder}/hooks/pre-commit"):
         await file_manager_component.write_to_file(name, name)
-    (file_manager_component.workspace.root / "hook").symlink_to(".git/hooks/pre-commit")
+    if git_folder != ".git":
+        (root / ".git").symlink_to(git_folder)
+    (root / "hook").symlink_to(".git/hooks/pre-commit")
 
     assert "except for" in file_manager_component.copy_file("folder", ".")
     assert file_manager_component.read_file("a.txt") == "folder/a.txt"
-    assert file_manager_component.read_file("hook") == ".git/hooks/pre-commit"
+    assert file_manager_component.read_file("hook") == f"{git_folder}/hooks/pre-commit"
 
 
 @pytest.mark.asyncio

@@ -570,7 +570,12 @@ class Session:
 
     async def _save(self) -> None:
         if self._agent:
-            self._use_options(self._agent)
+            # The agent only works with this from its next step on, but it is also for
+            # when the session is loaded again
+            chosen = cast(AgentSettings, self._agent.state).config
+            chosen.smart_llm = self._config.smart_llm
+            chosen.reasoning_effort = self._config.reasoning_effort or "default"
+            chosen.prompt_strategy = self._config.prompt_strategy
             await self._agent.file_manager.save_state()
 
     def _use_options(self, agent: Agent) -> None:
@@ -583,10 +588,6 @@ class Session:
         config.reasoning_effort = self._config.reasoning_effort
         config.prompt_strategy = self._config.prompt_strategy
         agent.apply_config()
-        # For when the session is loaded again
-        chosen = cast(AgentSettings, agent.state).config
-        chosen.prompt_strategy = config.prompt_strategy
-        chosen.reasoning_effort = config.reasoning_effort or "default"
 
     async def _continue(self, agent: Agent, message: str) -> None:
         """Take a message that follows on earlier work."""

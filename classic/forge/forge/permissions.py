@@ -115,13 +115,23 @@ class OwnData:
         )
 
 
-def is_in_git_folder(path: Path) -> bool:
-    """Whether a path leads to a .git folder, or to something in there.
+class GitData:
+    """The .git folders, with everything in them.
 
     Git runs programs that are set up there. So allowing the agent to change other files
     doesn't include that, unless the user or a pattern says so.
     """
-    return any(part.rstrip(". ") == ".git" for part in _fold(path).parts)
+
+    def __init__(self, workspace: Path):
+        # This can be a link
+        self._folder = _fold(_resolve(workspace / ".git"))
+
+    def includes(self, path: Path) -> bool:
+        """Whether a path belongs to it. This doesn't follow links, see `locate`."""
+        path = _fold(path)
+        return path.is_relative_to(self._folder) or any(
+            part.rstrip(". ") == ".git" for part in path.parts
+        )
 
 
 class CommandPermissionManager:
@@ -175,7 +185,7 @@ class CommandPermissionManager:
         self.on_auto_approve = on_auto_approve
         self.also_deny = list(also_deny)
         self._own_data = OwnData(self.workspace)
-        self._git_folder = _fold(_resolve(self.workspace / ".git"))
+        self._git_data = GitData(self.workspace)
         self._session_denied: set[str] = set()
 
     def check_command(
@@ -255,10 +265,7 @@ class CommandPermissionManager:
             if (
                 allowed
                 and command_name not in READING_COMMANDS
-                and any(
-                    is_in_git_folder(path) or path.is_relative_to(self._git_folder)
-                    for path in paths
-                )
+                and any(map(self._git_data.includes, paths))
             ):
                 patterns = [pattern for pattern in patterns if "/.git/" in pattern]
             if self._matches_patterns(command_name, args_str, patterns):

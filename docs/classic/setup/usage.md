@@ -131,9 +131,9 @@ To exit the program, press Ctrl+C
 ### `acp` &ndash; in your code editor
 
 With `acp`, AutoGPT works inside another program, like [T3 Code](https://t3.codes) or the code editor [Zed](https://zed.dev). You give it tasks there,
-see each command, with a diff if it writes a file, and approve what the
+see each command, and approve what the
 [permission settings](https://github.com/Significant-Gravitas/AutoGPT/blob/master/classic/README.md#permissions) don't
-already allow. This works with every program that supports the
+already allow. When it writes a file, you usually see a diff, but not if a shell command changes one. This works with every program that supports the
 [Agent Client Protocol](https://agentclientprotocol.com/get-started/clients) (ACP).
 
 **1. Install AutoGPT.** With [uv](https://docs.astral.sh/uv/getting-started/installation/), this takes one command. You don't

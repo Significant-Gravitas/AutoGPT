@@ -843,6 +843,25 @@ async def test_a_new_model_goes_on_with_the_plan(
     assert [model for model, _ in used] == ["gpt-6-luna"] * 2 + ["claude-sonnet-5-6"]
 
 
+async def test_changing_the_strategy_and_back_keeps_the_plan(
+    replies: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PROMPT_STRATEGY", "plan_execute")
+    plan = tool_calls()
+    plan.content = "1. Ask for a colour\n2. Put it into a file"
+    ask = tool_calls(call("ask_user", question="Which one?"))
+    replies += [plan, ask, FINISH]
+    async with start(Editor()) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+        await say(connection, session.session_id, "What is my favourite colour?")
+        for strategy in ("one_shot", "plan_execute"):
+            await connection.set_config_option(
+                session_id=session.session_id, config_id="strategy", value=strategy
+            )
+        await say(connection, session.session_id, "Green")
+    assert "Put it into a file" in prompts[-1]
+
+
 def test_all_questions_are_known() -> None:
     commands = UserInteractionComponent().get_commands()
     names = [name for command in commands for name in command.names]

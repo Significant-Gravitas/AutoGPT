@@ -14,7 +14,7 @@ from forge.agent.protocols import CommandProvider, DirectiveProvider
 from forge.command import Command, command
 from forge.file_storage.base import FileStorage
 from forge.models.json_schema import JSONSchema
-from forge.permissions import OwnData, is_in_git_folder
+from forge.permissions import GitData, OwnData
 from forge.utils.exceptions import CommandExecutionError
 from forge.utils.file_operations import decode_textual_file
 
@@ -320,11 +320,12 @@ class FileManagerComponent(
 
     def _leads_to_git(self, folder: str | Path, file: Path) -> bool:
         """Whether a file gets into a .git folder that the name of its folder hides."""
-        if is_in_git_folder(file):
+        git_data = GitData(self.workspace.root)
+        if git_data.includes(file):
             return True
         # There can be a link
         target = self.workspace.get_path(folder / file)
-        return is_in_git_folder(target) and not is_in_git_folder(
+        return git_data.includes(target) and not git_data.includes(
             self.workspace.get_path(folder)
         )
 
