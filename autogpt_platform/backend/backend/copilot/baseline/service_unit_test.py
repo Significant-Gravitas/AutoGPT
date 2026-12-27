@@ -4048,6 +4048,26 @@ async def test_the_first_turn_reads_the_roster_under_the_turns_limit(limited: bo
     assert roster.await_args.kwargs["others_read"] is limited
 
 
+@pytest.mark.asyncio
+async def test_a_team_experts_changed_workflows_reach_the_model_input_only():
+    changed = "<expert_workflows>\nthe current list\n</expert_workflows>\n\n"
+    update = AsyncMock(return_value=changed)
+
+    turn = await _run_baseline_turn(
+        _baseline_session("Hi", "Hello!", "run the new one"),
+        first_block=None,
+        refresh=_refresh_nothing,
+        extra=[(f"{_BASELINE}.build_team_workflows_update", dict(new=update))],
+    )
+
+    assert update.await_args is not None
+    assert update.await_args.args[2] == ["Hi", "run the new one"]
+    current = str(turn.sent[0][-1]["content"])
+    assert current.index("the current list") < current.index("run the new one")
+    assert not any("the current list" in content for content in turn.stored())
+    assert b"the current list" not in turn.uploaded()
+
+
 class TestBaselineFirstTurnWarmContextIsEphemeral:
     """The baseline engine's first turn, driven through the real generator:
     its warm-context block reaches the model input only, marked like the SDK

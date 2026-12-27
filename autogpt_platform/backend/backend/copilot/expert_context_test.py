@@ -32,10 +32,15 @@ from backend.copilot.expert_context import (
     OWNED_BLOCK_TAGS,
     ExpertSessionUnavailableError,
     build_expert_identity_suffix,
+    build_team_workflows_update,
 )
 from backend.copilot.rate_limit import SubscriptionTier
+from backend.integrations.credential_scope import TeamExpertActor, acting_as
 
 _EC = "backend.copilot.expert_context"
+_TEAM_ACTOR = TeamExpertActor(
+    expert_id="exp-1", organization_id="org-1", team_id="team-1", user_id="user-1"
+)
 
 
 # SHA-256 of _CACHEABLE_SYSTEM_PROMPT. The prompt cache contract requires this
@@ -713,6 +718,35 @@ class TestBuildExpertContextExpertSession:
             )
 
         assert result == ""
+
+
+class TestBuildTeamWorkflowsUpdate:
+    _MESSAGES = ("Hi", "Run the SEO audit")
+
+    @pytest.mark.asyncio
+    async def test_a_failed_read_leaves_the_turn_as_it_is(self):
+        read = AsyncMock(side_effect=RuntimeError("database hiccup"))
+        with (
+            acting_as(_TEAM_ACTOR),
+            patch(f"{_EC}.team_expert_chats_db") as team_db,
+        ):
+            team_db.return_value.team_expert_with_workflows = read
+            update = await build_team_workflows_update(
+                "user-1", "exp-1", self._MESSAGES
+            )
+
+        assert update == ""
+        read.assert_awaited_once_with("user-1", "exp-1")
+
+    @pytest.mark.asyncio
+    async def test_a_persons_own_expert_reads_its_list_with_a_tool(self):
+        with patch(f"{_EC}.team_expert_chats_db") as team_db:
+            update = await build_team_workflows_update(
+                "user-1", "exp-1", self._MESSAGES
+            )
+
+        assert update == ""
+        team_db.assert_not_called()
 
 
 class TestBuildExpertContextPlainSession:

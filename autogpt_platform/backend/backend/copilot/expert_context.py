@@ -11,6 +11,8 @@ Two layers with different prompt weights:
   should prefer ``run_agent`` on) plus ``<team_context>`` — the hired roster,
   which both a plain session and an expert session (self excluded) may hand
   work to via ``delegate_to_expert``, as long as they tell the user.
+- ``build_team_workflows_update()`` → the current ``<expert_workflows>`` of a
+  team's expert, for each later turn of a chat whose first one is out of date.
 
 Expert identity lookup fails closed for an expert-scoped session: if its
 persisted expert is missing, archived, or unavailable, the turn raises
@@ -24,7 +26,9 @@ The suffix carries its leading ``\\n\\n``. The message blocks are
 
 import asyncio
 import logging
+import re
 from asyncio import sleep
+from collections.abc import Iterable
 
 from backend.api.features.experts.copy_policy import EXPERT_COPY_POLICY
 from backend.api.features.experts.models import PROTECTED_SOUL_RULES, Expert
@@ -412,6 +416,53 @@ def render_team_expert_workflows_block(expert: Expert) -> ContextBlock:
         items=workflows,
         tail="Never report a workflow as run, or a step as completed, when it was blocked or failed.",
     )
+
+
+async def build_team_workflows_update(
+    user_id: str | None, expert_id: str | None, prior_contents: Iterable[str]
+) -> str:
+    """The ``<expert_workflows>`` block of a team's expert as it is now, when the
+    chat's own (*prior_contents*, its user messages) names other workflows; "" when
+    it doesn't, or the read fails.
+
+    Its team changes them while members' chats are open, and nothing it may call
+    lists them. A person's own expert has ``find_library_agent`` for that.
+
+    For the current turn's model input only, never stored: every later turn
+    compares with the chat's first message again.
+    """
+    if not user_id or not expert_id or acting_team_expert() is None:
+        return ""
+    try:
+        expert = await team_expert_chats_db().team_expert_with_workflows(
+            user_id, expert_id
+        )
+    except Exception:
+        logger.warning("Failed to read a team expert's workflows", exc_info=True)
+        return ""
+    if expert is None:
+        return ""
+    now = render_team_expert_workflows_block(expert)
+    if _listed_workflows([now.text]) == _listed_workflows(prior_contents):
+        return ""
+    return now.model_copy(update={"head": f"{_WORKFLOWS_CHANGED}\n{now.head}"}).text
+
+
+_WORKFLOWS_CHANGED = "Your team has changed your workflows since this chat started. This list is the current one and replaces any before it, and what you said about them earlier may no longer hold. It comes with every message for as long as it differs from the list this chat started with: once it stops, that first list is right again."
+_WORKFLOWS_BLOCK_RE = re.compile(
+    r"<expert_workflows>\n(.*?)\n</expert_workflows>", re.DOTALL
+)
+_LISTED_WORKFLOW_RE = re.compile(r"^- .*?\(library_agent_id: ([^,\s]+),", re.MULTILINE)
+
+
+def _listed_workflows(contents: Iterable[str]) -> set[str]:
+    """The library entries that the ``<expert_workflows>`` blocks in *contents* name."""
+    return {
+        entry
+        for content in contents
+        for block in _WORKFLOWS_BLOCK_RE.findall(content)
+        for entry in _LISTED_WORKFLOW_RE.findall(block)
+    }
 
 
 def _workflow_lines(expert: Expert) -> tuple[str, ...]:

@@ -59,7 +59,10 @@ from backend.copilot.context import (
     turn_sandbox,
 )
 from backend.copilot.continuation import send_trailing_note_as_user
-from backend.copilot.expert_context import build_expert_identity_suffix
+from backend.copilot.expert_context import (
+    build_expert_identity_suffix,
+    build_team_workflows_update,
+)
 from backend.copilot.expert_kickoff import (
     is_expert_kickoff_turn,
     is_hidden_chat_message,
@@ -2808,6 +2811,16 @@ async def stream_chat_completion_baseline(
         _prepend_skills_notice_to_current_message(openai_messages, skills_notice)
         # NOTE: keep the helper above in sync with _maybe_prepend_skills_update
         # in sdk/service.py — both engines share the query-only contract.
+        # What a team's expert may run, when that changed — same contract, see
+        # _maybe_prepend_workflows_update in sdk/service.py.
+        _prepend_skills_notice_to_current_message(
+            openai_messages,
+            await build_team_workflows_update(
+                user_id,
+                session.expert_id,
+                [m.content or "" for m in session.messages if m.role == "user"],
+            ),
+        )
         # Already-seen capability record (SECRT-2791) — same contract, see
         # _maybe_prepend_seen_capabilities in sdk/service.py.
         _prepend_skills_notice_to_current_message(

@@ -1626,6 +1626,33 @@ class TestFollowUpWarmContextCallSite:
         assert "Bob leads Atlas" in queries[1]
         assert "Alice works on Atlas" not in queries[1]
 
+    @pytest.mark.asyncio
+    async def test_a_team_experts_changed_workflows_are_in_every_send(self):
+        """The query and its rebuild after an overflow both open with the current
+        list, compared with what the person's messages in the chat hold."""
+        prior = self._big_prior()
+        queries: list[str] = []
+        update = AsyncMock(
+            return_value="<expert_workflows>\nthe current list\n</expert_workflows>\n\n"
+        )
+
+        await self._run(
+            self._session("run the new one", prior=prior),
+            AsyncMock(return_value=None),
+            self._clients(queries, fail_first=True),
+            extra=[
+                *self._compacting(prior),
+                (f"{_SVC}.build_team_workflows_update", dict(new=update)),
+            ],
+        )
+
+        assert [query.count("the current list") for query in queries] == [1, 1]
+        assert update.await_args is not None
+        assert update.await_args.args[2] == [
+            *(m.content for m in prior if m.role == "user"),
+            "run the new one",
+        ]
+
     @staticmethod
     def _forget_then_fail(queries: list[str], forgotten: list[bool], failure: str):
         """Client factory recording every query sent: the first attempt runs

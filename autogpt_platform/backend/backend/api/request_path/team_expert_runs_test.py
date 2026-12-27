@@ -43,7 +43,11 @@ from backend.blocks.time_blocks import GetCurrentTimeBlock
 from backend.copilot import db as chat_db
 from backend.copilot import tools
 from backend.copilot.constants import step_card_id
-from backend.copilot.expert_context import build_expert_context
+from backend.copilot.context_blocks import render_context_blocks
+from backend.copilot.expert_context import (
+    build_expert_context,
+    build_team_workflows_update,
+)
 from backend.copilot.gate import subject
 from backend.copilot.gate.effects import Resolved
 from backend.copilot.gate.review import WorkflowStep
@@ -954,8 +958,10 @@ async def test_a_version_a_member_saves_is_checked_as_the_one_before(
     assert len(queue.entries) == 1
 
 
-async def test_the_chat_names_the_workflows_the_team_gave_it(scene: Scene) -> None:
-    await _chat(scene, scene.member)
+async def test_an_open_chat_learns_what_the_team_gives_and_takes(
+    api: httpx.AsyncClient, scene: Scene, queue: Queue
+) -> None:
+    chat = await _chat(scene, scene.member)
     actor = await team_expert_actor(scene.member.user_id, scene.expert_id)
     with acting_as(actor):
         blocks = await build_expert_context(
@@ -965,8 +971,56 @@ async def test_the_chat_names_the_workflows_the_team_gave_it(scene: Scene) -> No
             team_id=scene.squad,
             others_read=False,
         )
-    workflows = next(b for b in blocks if b.tag == "expert_workflows")
-    assert scene.graph_id in workflows.items[0]
+    first_message = f"{render_context_blocks(blocks)}Hi"
+    assert scene.graph_id in first_message
+
+    async def told(*messages: str) -> str:
+        with acting_as(actor):
+            return await build_team_workflows_update(
+                scene.member.user_id, scene.expert_id, messages
+            )
+
+    assert await told(first_message, "And now?") == ""
+
+    graph_id, listing = await _published(scene.publisher)
+    added = await api.post(
+        scene.path("/workflows"),
+        json={"store_listing_version_id": listing},
+        headers=scene.headers(scene.admin),
+    )
+    assert added.status_code == 200, added.text
+    both = await told(first_message, "And now?")
+    assert both.startswith("<expert_workflows>\nYour team has changed")
+    assert scene.graph_id in both and graph_id in both
+    await _tool(chat, "run_agent", library_agent_id=graph_id, use_defaults=True)
+    assert [entry.graph_id for entry in queue.entries] == [graph_id]
+
+    given = await db.expertworkflow.find_first_or_raise(
+        where={
+            "expertId": scene.expert_id,
+            "LibraryAgent": {"is": {"agentGraphId": scene.graph_id}},
+        }
+    )
+    taken = await api.delete(
+        scene.path(f"/workflows/{given.id}"), headers=scene.headers(scene.admin)
+    )
+    assert taken.status_code == 204, taken.text
+    left = await told(first_message, "And now?")
+    assert graph_id in left and scene.graph_id not in left
+    assert await told(both) == left
+    # A chat that starts now is told already.
+    assert await told(left) == ""
+    # And the one taken away runs neither from the chat nor where a run is added.
+    refused = await _run(scene, chat)
+    assert refused["error"] == "workflow_not_installed"
+    with pytest.raises(GraphNotAccessibleError, match="team gave it"):
+        await execution_utils.add_graph_execution(
+            graph_id=scene.graph_id,
+            graph_version=1,
+            user_id=scene.member.user_id,
+            expert_id=scene.expert_id,
+        )
+    assert len(queue.entries) == 1
 
 
 async def test_the_weekly_limit_is_shared_and_stops_everybody(
