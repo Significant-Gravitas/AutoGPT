@@ -300,20 +300,22 @@ async def delete_workflow_schedule(
     *,
     removal_id: str | None,
     graph_id: str | None,
+    generation: str | None,
 ) -> None:
     """Drop the install-time schedule of a workflow removed from an expert.
 
     Removal pauses it before the unlink, so a failure here leaves it paused,
     and ``_delete_schedule_best_effort`` logs it by id. This runs after the
     unlink commits, when the id may already name a newer job, so the
-    Scheduler deletes only the paused job of *graph_id* that carries no
-    receipt but this removal's *removal_id*."""
+    Scheduler deletes only the paused job of *graph_id* and *generation*
+    that carries no receipt but this removal's *removal_id*."""
     await _delete_schedule_best_effort(
         schedule_id,
         user_id,
         expert_id,
         paused_by_removal=removal_id or "",
         graph_id=graph_id,
+        generation=generation,
     )
 
 
@@ -324,6 +326,7 @@ async def _delete_schedule_best_effort(
     *,
     paused_by_removal: str | None = None,
     graph_id: str | None = None,
+    generation: str | None = None,
 ) -> bool:
     """Never leave a schedule firing with no row pointing at it. One
     immediate retry covers transient RPC blips; a persistent failure is
@@ -343,6 +346,7 @@ async def _delete_schedule_best_effort(
                     user_id=user_id,
                     paused_by_removal=paused_by_removal,
                     graph_id=graph_id,
+                    generation=generation,
                 )
             return True
         except NotFoundError:
@@ -447,7 +451,7 @@ async def suspend_workflow_triggers(
     graph_id: str | None,
     *,
     lock: "AsyncClusterLock",
-    paused: list[tuple[str, str]],
+    paused: list[tuple[str, str, str | None]],
     install_schedule_id: str | None = None,
 ) -> list[str]:
     """Pause every schedule of a workflow being removed, and name the ones
@@ -464,6 +468,10 @@ async def suspend_workflow_triggers(
     Each attempt has a unique receipt, so undo is safe even when the
     reply is lost or the user had paused the job already. The install-time
     schedule is paused but not named: removal deletes it after the unlink.
+    Each entry of *paused* also names the generation of the job it paused:
+    the Scheduler refuses a pause, or that later delete, against a newer job
+    reusing the id. The install-time job is marked, so no generic resume
+    restarts it once the unlink commits.
 
     A paused schedule still marked for re-hire loses the mark, so a re-hire
     after the removal cannot restart it. Webhooks are not touched here:
@@ -473,14 +481,20 @@ async def suspend_workflow_triggers(
     try:
         scheduler = get_scheduler_client()
 
-        async def pause(schedule_id: str) -> bool:
+        async def pause(
+            schedule_id: str, generation: str | None, install: bool = False
+        ) -> bool:
             if not await lock.refresh():
                 raise ConflictError("Workflow removal lost its lock. Please retry.")
             removal_id = uuid.uuid4().hex
-            paused.append((schedule_id, removal_id))
+            paused.append((schedule_id, removal_id, generation))
             pending = asyncio.ensure_future(
                 scheduler.pause_schedule(
-                    schedule_id, user_id=user_id, removal_id=removal_id
+                    schedule_id,
+                    user_id=user_id,
+                    removal_id=removal_id,
+                    generation=generation,
+                    removing_install=install,
                 )
             )
             try:
@@ -496,13 +510,25 @@ async def suspend_workflow_triggers(
                     logger.warning("Pause reply unavailable during workflow removal")
                 raise
             except NotFoundError:
-                # Concurrent deletion already stopped this trigger.
+                # Concurrent deletion already stopped this trigger, or the id
+                # now names a newer job, which is left alone.
                 paused.pop()
                 return False
 
         # By id: a schedule stored before expert attribution is not listed.
         if install_schedule_id:
-            await pause(install_schedule_id)
+            try:
+                install_job = await scheduler.get_execution_schedule(
+                    install_schedule_id, user_id=user_id
+                )
+            except NotFoundError:
+                install_job = None
+            if install_job is not None:
+                await pause(
+                    install_schedule_id,
+                    getattr(install_job, "generation", None),
+                    install=True,
+                )
         if graph_id is None:
             return stopped
         for schedule in await _get_expert_schedules(
@@ -514,7 +540,7 @@ async def suspend_workflow_triggers(
             # effect with its undo on the way. Pausing again takes its receipt
             # over, so that undo can't restart the job once this one commits.
             # A job someone else paused is left as it is.
-            if await pause(schedule.id):
+            if await pause(schedule.id, schedule.generation):
                 stopped.append(schedule.name or schedule.cron or schedule.id)
     except ConflictError:
         raise
@@ -527,13 +553,13 @@ async def suspend_workflow_triggers(
 
 async def resume_paused_triggers(
     user_id: str,
-    attempts: list[tuple[str, str]],
+    attempts: list[tuple[str, str, str | None]],
     *,
     lock: "AsyncClusterLock",
 ) -> None:
     """Undo only writes made by this removal, while it still owns the lease."""
     scheduler = get_scheduler_client()
-    for schedule_id, removal_id in attempts:
+    for schedule_id, removal_id, _generation in attempts:
         if not await lock.refresh():
             logger.warning("Skipping rollback after losing the workflow removal lease")
             return

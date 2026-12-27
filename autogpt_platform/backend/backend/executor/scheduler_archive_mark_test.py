@@ -265,19 +265,25 @@ def test_a_removal_retry_leaves_a_job_someone_else_paused(tmp_path):
         "replaced-running",
         "replaced-other-graph",
         "replaced-other-removal",
+        "replaced-owner-paused",
     ],
 )
 def test_post_unlink_cleanup_deletes_only_the_job_removal_paused(tmp_path, case):
     """Cleanup runs after the unlink commits, by when the id can name a newer
     job. Only the job removal paused is deleted."""
     with sqlite_scheduler(tmp_path) as scheduler:
-        add_graph_job(scheduler)
+        add_graph_job(
+            scheduler, {**graph_args().model_dump(mode="json"), "generation": "g1"}
+        )
         if case == "owner-paused-first":
             pause(scheduler)
-        scheduler.pause_execution_schedule("job-1", USER, removal_id="mine")
+        scheduler.pause_execution_schedule(
+            "job-1", USER, removal_id="mine", generation="g1", removing_install=True
+        )
         if case.startswith("replaced"):
             scheduler.scheduler.remove_job("job-1", jobstore=STORE)
             kwargs = graph_args().model_dump(mode="json")
+            kwargs["generation"] = "g2"
             if case == "replaced-other-graph":
                 kwargs["graph_id"] = "another-graph"
             add_graph_job(scheduler, kwargs)
@@ -285,10 +291,18 @@ def test_post_unlink_cleanup_deletes_only_the_job_removal_paused(tmp_path, case)
                 pause(scheduler)
             elif case == "replaced-other-removal":
                 scheduler.pause_execution_schedule("job-1", USER, removal_id="theirs")
+            elif case == "replaced-owner-paused":
+                # Same owner and graph, paused, no receipt: only its
+                # generation tells it apart.
+                pause(scheduler)
 
         def cleanup():
             return scheduler.delete_graph_execution_schedule(
-                "job-1", USER, paused_by_removal="mine", graph_id="graph-1"
+                "job-1",
+                USER,
+                paused_by_removal="mine",
+                graph_id="graph-1",
+                generation="g1",
             )
 
         if case.startswith("replaced"):
@@ -298,6 +312,43 @@ def test_post_unlink_cleanup_deletes_only_the_job_removal_paused(tmp_path, case)
         else:
             cleanup()
             assert scheduler.scheduler.get_job("job-1", jobstore=STORE) is None
+
+
+def test_a_removal_pause_leaves_a_newer_job_under_the_id_alone(tmp_path):
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(
+            scheduler, {**graph_args().model_dump(mode="json"), "generation": "g2"}
+        )
+
+        with pytest.raises(NotFoundError):
+            scheduler.pause_execution_schedule(
+                "job-1", USER, removal_id="r", generation="g1"
+            )
+
+        assert stored(scheduler).next_run_time
+
+
+@pytest.mark.parametrize("outcome", ["committed", "undone"])
+def test_only_the_removal_restarts_the_install_job_it_paused(tmp_path, outcome):
+    """Once the unlink commits the install-time job must stay stopped, even
+    if its delete never lands: a generic resume, as Copilot's, refuses it.
+    Undoing the removal hands it back to the owner."""
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        assert pause(scheduler)
+        scheduler.pause_execution_schedule(
+            "job-1", USER, removal_id="r", removing_install=True
+        )
+        if outcome == "undone":
+            assert not scheduler.resume_execution_schedule(
+                "job-1", USER, undo_removal="r"
+            )
+            assert resume(scheduler)
+            assert stored(scheduler).next_run_time
+        else:
+            with pytest.raises(ConflictError):
+                resume(scheduler)
+            assert not stored(scheduler).next_run_time
 
 
 def test_the_archive_marks_a_running_schedule_it_pauses(tmp_path):

@@ -2914,7 +2914,7 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
         if not await lock.refresh():
             raise ConflictError("Workflow removal lost its lock. Please retry.")
 
-        paused: list[tuple[str, str]] = []
+        paused: list[tuple[str, str, str | None]] = []
         try:
             try:
                 async with asyncio.timeout(_REMOVAL_SWEEP_BUDGET.total_seconds()):
@@ -2978,15 +2978,17 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
     # The installation is gone. Its install-time schedule is already paused,
     # so if this delete fails it lingers paused, attributed to the expert,
     # and is logged by id.
-    if row.scheduleId:
+    install = next((entry for entry in paused if entry[0] == row.scheduleId), None)
+    if install is not None:
+        # Bound to the job removal paused: never a newer one under its id.
+        _, removal_id, generation = install
         await scheduling.delete_workflow_schedule(
-            row.scheduleId,
+            install[0],
             user_id,
             expert_id,
-            removal_id=next(
-                (receipt for job, receipt in paused if job == row.scheduleId), None
-            ),
+            removal_id=removal_id,
             graph_id=graph_id,
+            generation=generation,
         )
     return stopped
 

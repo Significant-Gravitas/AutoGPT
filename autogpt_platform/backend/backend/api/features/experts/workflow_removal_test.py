@@ -10,6 +10,7 @@ import pytest
 from backend.api.features.experts import experts_db, scheduling
 from backend.api.features.experts.errors import ExpertScheduleCleanupError
 from backend.util.exceptions import ConflictError, NotFoundError
+from backend.util.testing import cancel_left_running
 
 
 def _schedule(schedule_id: str, graph_id: str = "graph-1", **fields):
@@ -22,6 +23,7 @@ def _schedule(schedule_id: str, graph_id: str = "graph-1", **fields):
         "cron": "0 9 * * *",
         "next_run_time": "next fire time",
         "paused_by_expert_archive": False,
+        "generation": f"gen-{schedule_id}",
     }
     values.update(fields)
     return SimpleNamespace(**values)
@@ -58,6 +60,7 @@ class _Removal:
         ]
         self.scheduler = SimpleNamespace(
             get_execution_schedules=AsyncMock(side_effect=self._listing),
+            get_execution_schedule=AsyncMock(side_effect=self._lookup),
             pause_schedule=AsyncMock(side_effect=self._pause),
             resume_schedule=AsyncMock(side_effect=self._resume),
             delete_schedule=AsyncMock(side_effect=self._delete),
@@ -89,14 +92,21 @@ class _Removal:
         self.events.append("list")
         return self.schedules
 
-    async def _pause(self, schedule_id, *, user_id, removal_id):
+    async def _lookup(self, schedule_id, *, user_id):
+        return next(s for s in self.schedules if s.id == schedule_id)
+
+    async def _pause(
+        self, schedule_id, *, user_id, removal_id, generation, removing_install=False
+    ):
         """The Scheduler's pause: a removal whose undo came first changes
         nothing, and one finding another removal's pause takes it over."""
+        schedule = next(s for s in self.schedules if s.id == schedule_id)
+        assert generation == schedule.generation
+        assert removing_install is (schedule_id == self.row.scheduleId)
         if removal_id in self.cancelled.get(schedule_id, set()):
             self.events.append(f"pause {schedule_id} ignored")
             return False
         self.events.append(f"pause {schedule_id}")
-        schedule = next(s for s in self.schedules if s.id == schedule_id)
         running = bool(schedule.next_run_time)
         took_over = not running and schedule_id in self.receipts
         if running or took_over:
@@ -116,7 +126,9 @@ class _Removal:
         self.events.append(f"resume {schedule_id}")
         return True
 
-    async def _delete(self, schedule_id, *, user_id, paused_by_removal, graph_id):
+    async def _delete(
+        self, schedule_id, *, user_id, paused_by_removal, graph_id, generation
+    ):
         self.events.append(f"delete {schedule_id}")
 
     @asynccontextmanager
@@ -352,6 +364,7 @@ async def test_a_failed_cadence_delete_after_the_unlink_still_reports_removal(
         user_id="owner-1",
         paused_by_removal=removal.receipts["install"],
         graph_id="graph-1",
+        generation="gen-install",
     )
 
 
@@ -446,9 +459,12 @@ async def test_a_pause_written_after_the_rollback_undo_leaves_the_job_running(
         return await asyncio.shield(write)
 
     removal.scheduler.pause_schedule.side_effect = delayed_write
-    with pytest.raises(ExpertScheduleCleanupError):
-        await removal.remove()
-    await asyncio.wait_for(writes[0], timeout=5)
+    try:
+        with pytest.raises(ExpertScheduleCleanupError):
+            await removal.remove()
+        await asyncio.wait_for(asyncio.shield(writes[0]), timeout=5)
+    finally:
+        await cancel_left_running(*writes)
 
     assert not removal.unlinked
     assert "pause install ignored" in removal.events
@@ -465,7 +481,9 @@ async def test_a_retry_after_a_failed_attempt_keeps_its_late_undo_from_restartin
     after the retry commits leaves the removed workflow's job paused."""
     removal = _Removal(mocker, schedule_id=None)
     removal.schedules = [_schedule("self-made", name="Daily wire transfer")]
-    await removal._pause("self-made", user_id="owner-1", removal_id="first")
+    await removal._pause(
+        "self-made", user_id="owner-1", removal_id="first", generation="gen-self-made"
+    )
 
     stopped = await removal.remove()
 
@@ -475,3 +493,25 @@ async def test_a_retry_after_a_failed_attempt_keeps_its_late_undo_from_restartin
         "self-made", user_id="owner-1", undo_removal="first"
     )
     assert not removal.schedules[0].next_run_time
+
+
+@pytest.mark.asyncio
+async def test_a_newer_job_under_the_install_id_is_neither_paused_nor_deleted(
+    mocker,
+):
+    """The id now names a job the removal never listed: the Scheduler
+    refuses the generation-bound pause, so cleanup has nothing to delete."""
+    removal = _Removal(mocker)
+    original = removal.scheduler.pause_schedule.side_effect
+
+    async def replaced(schedule_id, **kwargs):
+        if schedule_id == "install":
+            raise NotFoundError("changed")
+        return await original(schedule_id, **kwargs)
+
+    removal.scheduler.pause_schedule.side_effect = replaced
+
+    await removal.remove()
+
+    assert removal.unlinked
+    removal.scheduler.delete_schedule.assert_not_awaited()
