@@ -23,14 +23,15 @@ from openai import APITimeoutError
 from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.config import ChatConfig
+from backend.copilot.sharing.redaction import _redact_secret_keys
 from backend.util.llm.prompt_refusal import is_prompt_refused
 
 from .arms.stages import ask_claude
 from .code_arguments import code_and_others
 from .executed_files import RunFiles
 from .local_pc import LocalPC
+from .passwords import has_a_key
 from .plain_words_input import WORDS, of_the_call, of_what_changed
-from .settings_files import has_a_key
 from .subject import Subject
 
 logger = logging.getLogger(__name__)
@@ -102,7 +103,7 @@ async def summarized(
 ) -> Summary | None:
     """None for a call that runs no code: its card shows what it does. ``pc``: the
     person's own computer, for a command there."""
-    code, others = code_and_others(args, subject)
+    code, others = code_and_others(_redact_secret_keys(args), subject)
     if not code:
         return None
     files = files or RunFiles()

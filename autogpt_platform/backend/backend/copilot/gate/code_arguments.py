@@ -37,12 +37,20 @@ def code_and_others(
     for key, value in args.items():
         if isinstance(value, dict):
             inner, others[key] = code_and_others(value, subject)
-            code |= {f"{key}.{within}": text for within, text in inner.items()}
+            for within, text in inner.items():
+                code[_unused(f"{key}.{within}", code)] = text
         elif _is_code(key, value, subject):
-            code[key] = value
+            code[_unused(key, code)] = value
         else:
             others[key] = value
     return code, others
+
+
+def _unused(name: str, code: dict[str, str]) -> str:
+    """An outside tool can call one argument `a.b` and have a `b` in its `a`."""
+    while name in code:
+        name += "'"
+    return name
 
 
 def names_of_code(args: dict[str, Any], subject: Subject | None) -> list[str]:

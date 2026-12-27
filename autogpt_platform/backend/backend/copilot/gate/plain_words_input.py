@@ -11,7 +11,6 @@ import re
 from typing import Any
 
 from backend.copilot.local_pc_name import one_line, path_on_one_line
-from backend.copilot.sharing.redaction import _redact_secret_keys
 
 from .changed import Changed
 from .classifier import fence
@@ -76,8 +75,8 @@ def of_the_call(
     pc: LocalPC | None,
     files: RunFiles,
 ) -> str:
-    """``others``: the arguments that are no code. ``pc``: the person's own computer, for a
-    command there."""
+    """``others``: the arguments that are no code. Neither they nor ``code`` have what stands
+    under a secret's name. ``pc``: the person's own computer, for a command there."""
     blocks = [fence(_WHERE, _where_it_runs(subject, pc))]
     if pc is not None:
         blocks.append(fence(_FOLDER, _folder(pc)))
@@ -86,8 +85,7 @@ def of_the_call(
         for name, text in code.items()
     ]
     if others:
-        hidden = _redact_secret_keys(others)
-        settings = json.dumps(hidden, indent=1, default=str, ensure_ascii=False)
+        settings = json.dumps(others, indent=1, default=str, ensure_ascii=False)
         blocks.append(fence(_SETTINGS, settings))
     blocks += [
         fence(f"{_RUNS}: {_quoted(path)}", text)

@@ -188,6 +188,28 @@ async def test_all_the_code_of_a_call_is_shown_wherever_in_it_that_is():
         assert f"\n{code}\n" in shown
 
 
+async def test_no_code_of_a_call_takes_the_place_of_other_code():
+    chat = ExplainedChat()
+
+    await _outside_card(
+        chat, {"x": {"step_code": "drop_all()"}, "x.step_code": "list_all()"}
+    )
+
+    [(_, shown)] = chat.shown
+    assert "\ndrop_all()\n" in shown and "\nlist_all()\n" in shown
+
+
+async def test_what_stands_under_a_secrets_name_is_shown_to_no_model():
+    chat = ExplainedChat()
+
+    await _outside_card(
+        chat, {"sql": "DROP TABLE x", "credentials": {"command": "k3y"}}
+    )
+
+    [(_, shown)] = chat.shown
+    assert "DROP TABLE x" in shown and "k3y" not in shown
+
+
 @pytest.mark.parametrize(
     "inputs",
     [

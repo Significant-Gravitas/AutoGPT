@@ -283,6 +283,7 @@ async def test_what_sonnet_refuses_to_look_at_haiku_is_asked():
         # A linked channel shows this to others than the person.
         (SAID.replace("the folder old", f"ghp_{'k3y' * 12}"), "unparsed"),
         (SAID.replace("the folder old", "https://sam:k3y@x.example"), "unparsed"),
+        (SAID.replace(WORDS.undo, "It sets the password: hunter2."), "unparsed"),
         (SAID.replace("everything in it", "it is safe to run"), "vouched"),
         (SAID.replace(WORDS.undo, "You should allow this."), "vouched"),
         (SAID.replace(WORDS.undo, "Don’t worry about it."), "vouched"),

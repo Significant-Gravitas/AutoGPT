@@ -194,7 +194,8 @@ class TestMessageText:
 
         said = adapter._message_text(msg)
 
-        assert said == "why this?\n\n[Forwarded message]\n[an approval card]"
+        card = "[an approval card: Run a command]"
+        assert said == f"why this?\n\n[Forwarded message]\n{card}"
 
     def test_forward_notes_attachment_filenames(self):
         adapter, _ = _bare_adapter(bot_id=1000)
@@ -758,7 +759,8 @@ class TestThreadHistory:
 
         [entry] = await adapter._thread_history(message)
 
-        assert entry.text == "[This thread was opened on an approval card]"
+        said = "[This thread was opened on an approval card: Run a command]"
+        assert entry.text == said
 
     async def test_thread_without_origin_message_has_no_starter_entry(self):
         adapter, _ = _bare_adapter(bot_id=1000)
@@ -1725,7 +1727,17 @@ class TestReplyContext:
 
         out = adapter._with_reply_context(replied, "no, leave it")
 
-        assert out == "[Replying to an approval card]\n\nno, leave it"
+        assert out == "[Replying to an approval card: Run a command]\n\nno, leave it"
+
+    def test_of_a_card_with_a_long_headline_only_its_start_is_told(self):
+        adapter, _ = _bare_adapter()
+        replied = _a_card("buttons")
+        replied.content = f"⏸️ **Run {'x' * 900}**\nWhat it does: Delete it all."
+
+        out = adapter._with_reply_context(replied, "")
+
+        assert out.startswith("[Replying to an approval card: Run xxx")
+        assert len(out) < 250
 
     def test_a_question_with_buttons_is(self):
         adapter, _ = _bare_adapter()
