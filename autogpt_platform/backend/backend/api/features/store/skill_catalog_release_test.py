@@ -249,6 +249,18 @@ def test_without_hashes_a_linked_package_folder_fails_unread(tmp_path: Path):
         load_release(root)
 
 
+def test_without_hashes_a_linked_skills_folder_fails(tmp_path: Path):
+    root = tmp_path / "catalog"
+    root.mkdir()
+    drop_hashes(write_catalog(root, {"demo": {}}))
+    outside = tmp_path / "skills"
+    (root / "skills").rename(outside)
+    (root / "skills").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(CatalogError, match="skills/ is missing"):
+        load_release(root)
+
+
 def test_without_hashes_a_linked_expert_file_fails_unread(tmp_path: Path):
     root = tmp_path / "catalog"
     root.mkdir()

@@ -208,6 +208,8 @@ def _with_hashes(root: Path, manifest: dict) -> dict:
     if "executable_files" not in manifest:
         raise CatalogError(f"{RELEASE_FILE}: 'executable_files' is missing")
     executable = set(_require_slug_list(manifest, "executable_files"))
+    if (root / SKILLS_DIR).is_symlink():
+        raise CatalogError(f"{SKILLS_DIR}/ is missing")
     packages = []
     for slug in sorted(entry["slug"] for entry in load_catalog(root)):
         directory = root / SKILLS_DIR / slug
