@@ -379,8 +379,8 @@ async def _without_deleted_schedules(
         return events
 
     def event_key(event: activity_db.ActivityEvent) -> tuple[str, str] | None:
-        # Another workspace's row is Otto's on this Home and missing from its
-        # schedule read without being deleted, so it is never judged here.
+        # Another organization's row is Otto's on this Home and missing from
+        # its schedule read without being deleted, so it is never judged here.
         graph_id = scheduled_graph_id(event, organization_id)
         if not event.schedule_id or not graph_id:
             return None

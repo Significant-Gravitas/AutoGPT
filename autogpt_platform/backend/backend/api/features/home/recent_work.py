@@ -164,10 +164,12 @@ def scheduled_graph_id(event: ActivityEvent, organization_id: str | None) -> str
     made in the Library or over the API belongs to its workflow. A chat's own
     follow-up schedule records its session instead and stays Otto's.
 
-    Only a row from the dashboard's workspace is credited to its workflow:
-    Home links a workflow to its installation in that workspace, which need
-    not be the one another workspace's schedule was made for. A row from
-    elsewhere stays Otto's, as it was before schedules had workflows.
+    Only a row from the dashboard's organization is credited to its workflow:
+    Home links a workflow to its installation there, which need not be the
+    one another organization's schedule was made for. A row from elsewhere
+    stays Otto's, as it was before schedules had workflows. Activity rows
+    record no team, so a schedule from another team of the same organization
+    can't be told apart and is still credited here.
     """
     if (
         event.category != "SCHEDULE"
