@@ -22,6 +22,8 @@ EXPANDED_DESCRIPTION_SENT_MAX_CHARS = 36_000
 # tool base's 45,000 characters, past which Otto gets a cut preview and a file.
 # The reply is counted as the base counts it: as JSON, escapes included.
 EXPANDED_REPLY_MAX_CHARS = 45_000
+# Tries at cutting a schema before leaving it out. Each try cuts below the
+# last, and a schema too long or too deep fits by the second.
 _CUT_TRIES = 4
 # What the reply sends when not even the shortest cut of a schema fits.
 _OMITTED = {"$truncated": "schema omitted to fit the reply"}
@@ -129,7 +131,7 @@ def _written_length(value: Any) -> int | None:
 
 def _sent_prefix(text: str, max_chars: int) -> str:
     """The longest start of *text* that takes at most *max_chars* inside a
-    JSON string."""
+    JSON string, escaped as pydantic writes it (checked in the tests)."""
     size = 0
     for index, char in enumerate(text):
         size += 2 if char in '"\\\n\r\t\b\f' else 6 if char < " " else 1

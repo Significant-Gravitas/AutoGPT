@@ -1,9 +1,16 @@
 """One tool's reply when not even the shortest cut of its schema fits."""
 
+from pydantic_core import to_json
+
 from backend.blocks.mcp.client import MCPTool
 
 from .mcp_discovery_messages import shortened_note
-from .mcp_one_tool import EXPANDED_REPLY_MAX_CHARS, _schema_within, one_tool_reply
+from .mcp_one_tool import (
+    EXPANDED_REPLY_MAX_CHARS,
+    _schema_within,
+    _sent_prefix,
+    one_tool_reply,
+)
 
 SCHEMA = {
     "type": "object",
@@ -34,3 +41,16 @@ def test_a_reply_with_no_room_for_its_schema_says_part_is_shortened():
     [info] = reply.tools
     assert info.input_schema == {}
     assert reply.message == "m" + shortened_note(True, False)
+
+
+def test_a_description_is_cut_as_the_reply_writes_it():
+    characters = [chr(code) for code in range(0x80)] + ["é", "\u2028", "😀"]
+
+    def cut_as_written(char: str) -> bool:
+        sent = len(to_json(char).decode()) - len('""')
+        return (
+            _sent_prefix(char * 10, sent * 10) == char * 10
+            and _sent_prefix(char * 10, sent * 10 - 1) == char * 9
+        )
+
+    assert [char for char in characters if not cut_as_written(char)] == []

@@ -73,6 +73,8 @@ def bounded_schema(schema: dict | None, max_chars: int) -> BoundedSchema:
 
 
 def _shortened(schema: dict | None, max_chars: int) -> str:
+    """*schema* reduced to fit *max_chars*. The result is at most three
+    levels deep, so the reply can always write it."""
     if not isinstance(schema, dict):
         return json.dumps({"$truncated": "schema omitted: not an object"})
     properties = _reduced_properties(schema.get("properties"))
