@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from enum import Enum
 from pathlib import Path, PureWindowsPath
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable
 
 from forge.config.workspace_settings import AgentPermissions, WorkspaceSettings
 from forge.utils.const import FINISH_COMMAND
@@ -20,6 +20,25 @@ FILE_COMMANDS = (
 """Commands whose patterns are about the path of a file or folder."""
 
 READING_COMMANDS = ("read_file", "list_folder", "get_file_info", "search_in_files")
+
+PATH_ARGUMENTS = {
+    "archive_path",
+    "clone_path",
+    "destination",
+    "directory",
+    "file",
+    "file_path",
+    "filename",
+    "files",
+    "folder",
+    "output_path",
+    "path",
+    "repo_path",
+    "source",
+    "source_paths",
+    "working_dir",
+}
+"""The arguments of all commands that say which files or folders to use."""
 
 USER_DATA = Path.home() / ".autogpt"
 """Has settings for all workspaces, which matters if the home folder is one, too."""
@@ -68,6 +87,29 @@ class PermissionCheckResult:
         self.feedback = feedback
 
 
+class OwnData:
+    """The files that say what the agent may do, and what has happened.
+
+    Commands that work with files can't use them, whatever the lists of permissions say.
+    Otherwise, the agent could change those lists. This can't limit shell commands and
+    code, which the user has to allow with that in mind.
+    """
+
+    def __init__(self, workspace: Path):
+        self._folder = _normalize(workspace / ".autogpt")
+        self._home = _normalize(USER_DATA)
+
+    def includes(self, path: Path) -> bool:
+        """Whether a path belongs to it. This expects one without links."""
+        path = _fold(path)
+        return (
+            path in (self._folder, self._folder / "autogpt.yaml")
+            or path.is_relative_to(self._folder / "agents")
+            or path.is_relative_to(self._home)
+            and not path.is_relative_to(self._home / "skills")
+        )
+
+
 class CommandPermissionManager:
     """Manages layered permissions for agent command execution.
 
@@ -91,6 +133,7 @@ class CommandPermissionManager:
         ) = None,
         on_auto_approve: Callable[[str, str, dict, ApprovalScope], None] | None = None,
         settings_dir: Path | None = None,
+        also_deny: Iterable[str] = (),
     ):
         """Initialize the permission manager.
 
@@ -107,6 +150,7 @@ class CommandPermissionManager:
                 args_str, arguments, scope).
             settings_dir: Where to save the workspace settings, if not in the
                 workspace.
+            also_deny: Patterns to deny that are not in the settings.
         """
         self.workspace = workspace.resolve()
         self.settings_dir = settings_dir or self.workspace
@@ -115,6 +159,8 @@ class CommandPermissionManager:
         self.agent_permissions = agent_permissions
         self.prompt_fn = prompt_fn
         self.on_auto_approve = on_auto_approve
+        self.also_deny = list(also_deny)
+        self._own_data = OwnData(self.workspace)
         self._session_denied: set[str] = set()
 
     def check_command(
@@ -177,8 +223,8 @@ class CommandPermissionManager:
         self, command_name: str, args_str: str, arguments: dict[str, Any]
     ) -> PermissionCheckResult | None:
         """Look a command up in the saved permissions. A deny list always wins."""
-        paths = list(self._get_paths(arguments))
-        if any(map(self._is_own_data, paths)):
+        paths = self._get_paths(arguments)
+        if any(map(self._own_data.includes, paths)):
             return PermissionCheckResult(False, ApprovalScope.DENY)
 
         agent = self.agent_permissions.permissions
@@ -186,6 +232,7 @@ class CommandPermissionManager:
         for patterns, scope in (
             (agent.deny, ApprovalScope.DENY),
             (workspace.deny, ApprovalScope.DENY),
+            (self.also_deny, ApprovalScope.DENY),
             (agent.allow, ApprovalScope.AGENT),
             (workspace.allow, ApprovalScope.WORKSPACE),
         ):
@@ -202,32 +249,13 @@ class CommandPermissionManager:
                 return PermissionCheckResult(allowed, scope)
         return None
 
-    def _get_paths(self, arguments: Any) -> Iterator[Path]:
-        """Get everything that could be a path, for any command."""
-        if isinstance(arguments, dict):
-            arguments = list(arguments.values())
-        if isinstance(arguments, list):
-            for argument in arguments:
-                yield from self._get_paths(argument)
-        elif isinstance(arguments, str) and "\n" not in arguments:
-            try:
-                yield _normalize(self.workspace / arguments)
-            except (OSError, ValueError):
-                pass  # too long, for example
-
-    def _is_own_data(self, path: Path) -> bool:
-        """Whether a path leads to what the agent may do, or to what has happened.
-
-        This doesn't depend on any list, because the agent could change the lists there.
-        """
-        folder = _normalize(self.workspace / ".autogpt")
-        home = _normalize(USER_DATA)
-        return (
-            path in (folder, folder / "autogpt.yaml")
-            or path.is_relative_to(folder / "agents")
-            or path.is_relative_to(home)
-            and not path.is_relative_to(home / "skills")
-        )
+    def _get_paths(self, arguments: dict[str, Any]) -> list[Path]:
+        """Get the files and folders that a command is about."""
+        paths: list[Any] = []
+        for name in PATH_ARGUMENTS & arguments.keys():
+            value = arguments[name]
+            paths += value if isinstance(value, list) else [value]
+        return [_normalize(self.workspace / str(path)) for path in paths if path]
 
     def get_allowed_commands(self) -> list[str]:
         """Names of the commands on the allow lists, whatever arguments they allow"""
@@ -257,10 +285,7 @@ class CommandPermissionManager:
                 or ("." if command_name == "list_folder" else "")
             )
             if path:
-                p = Path(path)
-                if not p.is_absolute():
-                    p = self.workspace / p
-                return p.resolve().as_posix()
+                return _resolve(self.workspace / path).as_posix()
             return ""
 
         # For shell commands, format as "executable:args" (first word is executable)
@@ -406,6 +431,17 @@ class CommandPermissionManager:
         return f"{command_name}(**)"
 
 
-def _normalize(path: Path) -> Path:
+def _resolve(path: Path) -> Path:
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return path.absolute()  # There can't be such a file, so no command can use it
+
+
+def _fold(path: Path) -> Path:
     """Make paths comparable, also in file systems that ignore case."""
-    return Path(path.resolve().as_posix().casefold())
+    return Path(path.as_posix().casefold())
+
+
+def _normalize(path: Path) -> Path:
+    return _fold(_resolve(path))

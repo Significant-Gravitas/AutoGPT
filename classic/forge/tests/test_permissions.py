@@ -1,17 +1,22 @@
 """Tests for the permission management system."""
 
+import importlib
 import ntpath
+import pkgutil
+import re
 from pathlib import Path, PureWindowsPath
-from typing import cast
+from typing import Iterator, cast
 
 import pytest
 
+from forge import components
+from forge.command import Command
 from forge.config.workspace_settings import (
     AgentPermissions,
     PermissionsConfig,
     WorkspaceSettings,
 )
-from forge.permissions import ApprovalScope, CommandPermissionManager
+from forge.permissions import PATH_ARGUMENTS, ApprovalScope, CommandPermissionManager
 
 
 @pytest.fixture
@@ -1157,19 +1162,46 @@ permissions:
         assert "new_agent_pattern(*)" in loaded.permissions.allow
 
 
+def get_commands() -> Iterator[Command]:
+    """Get the commands of all components."""
+    for module in pkgutil.walk_packages(components.__path__, "forge.components."):
+        if not module.name.split(".")[-1].startswith("test_"):
+            for item in vars(importlib.import_module(module.name)).values():
+                # Not those that it has imported
+                if getattr(item, "__module__", "") == module.name:
+                    for value in getattr(item, "__dict__", {}).values():
+                        if isinstance(value, Command):
+                            yield value
+
+
+COMMANDS = {command.names[0]: command for command in get_commands()}
+PATH_PARAMETERS = [
+    (name, parameter.name)
+    for name, command in COMMANDS.items()
+    for parameter in command.parameters
+    if re.search(
+        r"\b(path|files?|folder|director(y|ies)|filename)\b",
+        parameter.spec.description or "",
+        re.IGNORECASE,
+    )
+    # These are about something in a file, or in the folder that another one names
+    and parameter.name not in ("contents", "file_pattern", "members")
+]
+
+
+def test_all_paths_are_checked():
+    """If this fails after a change to a command, PATH_ARGUMENTS needs it as well."""
+    assert {parameter for _, parameter in PATH_PARAMETERS} == PATH_ARGUMENTS
+
+
 class TestOwnData:
     """The agent can't change what it may do, or look up what has happened before."""
 
     @pytest.fixture
     def manager(self, workspace: Path, agent_dir: Path) -> CommandPermissionManager:
         """The user has allowed everything, in settings from before this rule."""
-        commands = (
-            *("read_file", "write_file", "append_to_file", "delete_file", "copy_file"),
-            *("move_file", "list_folder", "search_in_files", "create_archive"),
-            *("git_add", "execute_python_file", "calculate"),
-        )
         (workspace / ".autogpt" / "agents").mkdir(parents=True)
-        permissions = PermissionsConfig(allow=[f"{name}(**)" for name in commands])
+        permissions = PermissionsConfig(allow=[f"{name}(**)" for name in COMMANDS])
         return CommandPermissionManager(
             workspace=workspace,
             agent_dir=agent_dir,
@@ -1177,47 +1209,42 @@ class TestOwnData:
             agent_permissions=AgentPermissions(),
         )
 
-    @pytest.mark.parametrize(
-        "command, arguments",
-        [
-            ("read_file", {"filename": ".autogpt/agents/AutoGPT-1/state.json"}),
-            ("write_file", {"filename": ".autogpt/autogpt.yaml", "contents": "x"}),
-            ("write_file", {"filename": "a/../.autogpt/autogpt.yaml"}),
-            ("write_file", {"filename": ".AutoGPT/AUTOGPT.yaml"}),
-            ("write_file", {"filename": "{workspace}/.autogpt/autogpt.yaml"}),
-            ("write_file", {"filename": "link/autogpt.yaml"}),
-            ("append_to_file", {"filename": ".autogpt/autogpt.yaml"}),
-            ("delete_file", {"filename": ".autogpt/autogpt.yaml"}),
-            ("copy_file", {"source": "a", "destination": ".autogpt/autogpt.yaml"}),
-            ("move_file", {"source": ".autogpt", "destination": "b"}),
-            ("list_folder", {"folder": ".autogpt/agents"}),
-            ("search_in_files", {"pattern": "x", "directory": ".autogpt/"}),
-            ("create_archive", {"files": ["a", ".autogpt/agents"]}),
-            ("git_add", {"files": [".autogpt/autogpt.yaml"]}),
-            ("execute_python_file", {"filename": ".autogpt/agents/a.py"}),
-        ],
-    )
+    @pytest.mark.parametrize("command, parameter", PATH_PARAMETERS)
     def test_is_out_of_reach(
         self,
         manager: CommandPermissionManager,
         workspace: Path,
         command: str,
-        arguments: dict,
+        parameter: str,
     ):
         (workspace / "link").symlink_to(workspace / ".autogpt")
-        if "filename" in arguments:
-            name = arguments["filename"].replace("{workspace}", str(workspace))
-            arguments = {**arguments, "filename": name}
-        assert not manager.is_allowed(command, arguments)
-        assert not manager.check_command(command, arguments).allowed
+        for path in (
+            ".autogpt",
+            ".autogpt/autogpt.yaml",
+            ".autogpt/agents/AutoGPT-1/state.json",
+            "a/../.autogpt/autogpt.yaml",
+            "a\n/../.autogpt/autogpt.yaml",
+            ".AutoGPT/AUTOGPT.yaml",
+            f"{workspace}/.autogpt/autogpt.yaml",
+            "link/autogpt.yaml",
+        ):
+            for value in (path, ["notes.txt", path]):
+                arguments = {"contents": "x", parameter: value}
+                if isinstance(value, str) or parameter in ("files", "source_paths"):
+                    assert not manager.is_allowed(command, arguments), value
+                    assert not manager.check_command(command, arguments).allowed
 
     @pytest.mark.parametrize(
         "command, arguments",
         [
             ("read_file", {"filename": ".autogpt/skills/a/SKILL.md"}),
-            ("write_file", {"filename": "notes.txt", "contents": "a\n.autogpt"}),
-            ("write_file", {"filename": "autogpt.yaml", "contents": "x" * 5000}),
-            ("calculate", {"expression": "1 + 1", "precision": 2}),
+            ("write_file", {"filename": "notes.txt", "contents": ".autogpt"}),
+            ("write_file", {"filename": "autogpt.yaml", "contents": "a\n/.git/b"}),
+            ("git_commit", {"message": ".autogpt/autogpt.yaml", "repo_path": None}),
+            ("search_in_files", {"pattern": ".git/config"}),
+            ("web_search", {"query": ".git/hooks explained", "num_results": 5}),
+            # The command itself says best what is wrong with this one
+            ("write_file", {"filename": "a\0b", "contents": "x"}),
         ],
     )
     def test_nothing_else_is(
@@ -1227,12 +1254,13 @@ class TestOwnData:
 
     def test_in_the_home_folder(
         self,
-        manager: CommandPermissionManager,
         workspace: Path,
         monkeypatch: pytest.MonkeyPatch,
+        request: pytest.FixtureRequest,
     ):
         """The settings for all other workspaces are in there, too."""
         monkeypatch.setattr("forge.permissions.USER_DATA", workspace / ".autogpt")
+        manager = request.getfixturevalue("manager")
         for name, allowed in (
             (".autogpt/.env", False),
             (".autogpt/acp/project-1/.autogpt/autogpt.yaml", False),
@@ -1242,16 +1270,47 @@ class TestOwnData:
             arguments = {"filename": name, "contents": "x"}
             assert manager.is_allowed("write_file", arguments) == allowed, name
 
+    @pytest.mark.parametrize("command, parameter", PATH_PARAMETERS)
     def test_changes_to_git_need_a_pattern_of_their_own(
-        self, manager: CommandPermissionManager, workspace: Path
+        self,
+        manager: CommandPermissionManager,
+        command: str,
+        parameter: str,
     ):
         """Git runs programs that are set up in its folder."""
-        hook = {"filename": "module/.git/hooks/pre-commit", "contents": "x"}
-        assert manager.is_allowed("read_file", hook)
-        assert not manager.is_allowed("write_file", hook)
-        assert not manager.is_allowed("copy_file", {"destination": ".GIT/config"})
+        reads = ("read_file", "list_folder", "get_file_info", "search_in_files")
+        for path in (
+            ".git",
+            "module/.git/hooks/pre-commit",
+            ".GIT/config",
+            "a\n/../.git/config",
+        ):
+            arguments = {"contents": "x", parameter: path}
+            assert manager.is_allowed(command, arguments) == (command in reads), path
 
+    def test_a_pattern_for_git(
+        self, manager: CommandPermissionManager, workspace: Path
+    ):
+        hook = {"filename": "module/.git/hooks/pre-commit", "contents": "x"}
         manager.prompt_fn = lambda *_: (ApprovalScope.WORKSPACE, None)
         assert manager.check_command("write_file", hook).allowed
         assert manager.is_allowed("write_file", hook)
         assert not manager.is_allowed("write_file", {"filename": ".git/hooks/other"})
+
+
+def test_what_else_is_denied(workspace: Path, agent_dir: Path):
+    """This doesn't get into the settings when they are saved."""
+    settings = WorkspaceSettings()
+    manager = CommandPermissionManager(
+        workspace=workspace,
+        agent_dir=agent_dir,
+        workspace_settings=settings,
+        agent_permissions=AgentPermissions(),
+        prompt_fn=lambda *_: (ApprovalScope.WORKSPACE, None),
+        also_deny=["read_file(**.pdf)"],
+    )
+    assert not manager.check_command("read_file", {"filename": "a.pdf"}).allowed
+    assert manager.check_command("calculate", {"expression": "1 + 1"}).allowed
+    saved = WorkspaceSettings.load_or_create(workspace).permissions
+    assert "calculate(**)" in saved.allow
+    assert "read_file(**.pdf)" not in saved.deny

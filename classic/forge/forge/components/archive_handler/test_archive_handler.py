@@ -1,0 +1,104 @@
+import io
+import json
+import tarfile
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from forge.file_storage.base import FileStorage
+from forge.utils.exceptions import CommandExecutionError
+
+from . import ArchiveHandlerComponent
+
+
+@pytest.fixture
+def workspace(storage: FileStorage) -> Path:
+    (storage.root / "secret").mkdir()
+    (storage.root / "secret/a.txt").write_text("secret")
+    (storage.root / "dir/empty").mkdir(parents=True)
+    (storage.root / "dir/b.txt").write_text("b")
+    storage.protected = lambda path: path.is_relative_to(storage.root / "secret")
+    return storage.root
+
+
+@pytest.fixture
+def archive_handler(storage: FileStorage) -> ArchiveHandlerComponent:
+    return ArchiveHandlerComponent(storage)
+
+
+def add(tar: tarfile.TarFile, name: str, type: bytes = tarfile.REGTYPE, link: str = ""):
+    member = tarfile.TarInfo(name)
+    member.type, member.linkname = type, link
+    content = b"" if link else b"changed"
+    member.size = len(content)
+    tar.addfile(member, io.BytesIO(content))
+
+
+@pytest.mark.parametrize("suffix", ["zip", "tar", "tar.gz", "tar.bz2"])
+def test_there_and_back(
+    archive_handler: ArchiveHandlerComponent, workspace: Path, suffix: str
+):
+    name = f"all.{suffix}"
+    archive_handler.create_archive(name, ["dir/b.txt"])
+    # Neither the protected files nor the archive itself get into this one
+    archive_handler.create_archive(name, ["."])
+    contents = json.loads(archive_handler.list_archive(name))["contents"]
+    assert {c["name"] for c in contents if not c["is_dir"]} == {"dir/b.txt"}
+
+    archive_handler.extract_archive(name, "out")
+    archive_handler.extract_archive(name, "one", members=["dir/b.txt"])
+    for folder in ("out", "one"):
+        assert (workspace / folder / "dir/b.txt").read_text() == "b"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["secret/a.txt", "x/../secret/a.txt", "../a.txt", ".git/config", "x/.GIT/hooks/a"],
+)
+@pytest.mark.parametrize("suffix", ["zip", "tar"])
+def test_extracting_what_must_not_change(
+    archive_handler: ArchiveHandlerComponent, workspace: Path, name: str, suffix: str
+):
+    file = workspace / f"bad.{suffix}"
+    if suffix == "zip":
+        with zipfile.ZipFile(file, "w") as archive:
+            archive.writestr(name, "changed")
+    else:
+        with tarfile.open(file, "w") as archive:
+            add(archive, name)
+    before = set(workspace.parent.rglob("*"))
+    with pytest.raises(CommandExecutionError, match="Unsafe archive"):
+        archive_handler.extract_archive(file.name)
+    assert (workspace / "secret/a.txt").read_text() == "secret"
+    assert set(workspace.parent.rglob("*")) == before
+
+
+@pytest.mark.parametrize("type", [tarfile.SYMTYPE, tarfile.LNKTYPE])
+@pytest.mark.parametrize("target", ["secret/a.txt", ".git/config", "../a.txt"])
+def test_extracting_links(
+    archive_handler: ArchiveHandlerComponent, workspace: Path, type: bytes, target: str
+):
+    """What follows could write through the link."""
+    (workspace / ".git").mkdir()
+    (workspace / ".git/config").write_text("secret")
+    (workspace.parent / "a.txt").write_text("secret")
+    with tarfile.open(workspace / "bad.tar", "w") as archive:
+        add(archive, "link", type, target)
+        add(archive, "link")
+    with pytest.raises(CommandExecutionError, match="Unsafe archive"):
+        archive_handler.extract_archive("bad.tar")
+    assert (workspace / target).read_text() == "secret"
+
+
+def test_extracting_through_a_link(
+    archive_handler: ArchiveHandlerComponent, workspace: Path
+):
+    """Before the link is there, the path of the file leads to a harmless place."""
+    with tarfile.open(workspace / "bad.tar", "w") as archive:
+        add(archive, "x/link", tarfile.SYMTYPE, "../dir")
+        add(archive, "x/link/../secret/a.txt")
+    with pytest.raises(CommandExecutionError, match="Unsafe archive"):
+        archive_handler.extract_archive("bad.tar")
+    assert (workspace / "x/link").is_symlink()
+    assert (workspace / "secret/a.txt").read_text() == "secret"

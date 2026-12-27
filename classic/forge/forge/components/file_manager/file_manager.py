@@ -14,6 +14,7 @@ from forge.agent.protocols import CommandProvider, DirectiveProvider
 from forge.command import Command, command
 from forge.file_storage.base import FileStorage
 from forge.models.json_schema import JSONSchema
+from forge.permissions import OwnData
 from forge.utils.exceptions import CommandExecutionError
 from forge.utils.file_operations import decode_textual_file
 
@@ -102,6 +103,8 @@ class FileManagerComponent(
         self.workspace = file_storage.clone_with_subroot(self.config.workspace_path)
         """Workspace that the agent has access to, e.g. for reading/writing files.
         Use `storage` to access agent-related files, e.g. state, logs."""
+        if workspace_root:
+            self.workspace.protected = OwnData(workspace_root).includes
         self._file_storage = file_storage
 
     async def save_state(self, save_as_id: Optional[str] = None) -> None:

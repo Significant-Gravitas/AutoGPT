@@ -5,6 +5,8 @@ import pytest
 
 from forge.agent.base import BaseAgentSettings
 from forge.file_storage import FileStorage
+from forge.file_storage.base import FileStorageConfiguration
+from forge.file_storage.local import LocalFileStorage
 
 from . import FileManagerComponent
 
@@ -116,3 +118,36 @@ async def test_list_files(file_manager_component: FileManagerComponent):
     non_existent_file = "non_existent_file.txt"
     files = file_manager_component.list_folder("")
     assert non_existent_file not in files
+
+
+@pytest.mark.asyncio
+async def test_own_files_in_the_workspace(tmp_path: Path):
+    """An agent that works right in a folder has its settings and state there, too."""
+    file_manager = FileManagerComponent(
+        LocalFileStorage(FileStorageConfiguration(root=tmp_path)),
+        BaseAgentSettings(agent_id="A", name="A", description=""),
+        workspace_root=tmp_path,
+    )
+    await file_manager.save_state()
+    settings = tmp_path / ".autogpt/autogpt.yaml"
+    settings.write_text("allow: nothing")
+    await file_manager.write_to_file("a/.autogpt/autogpt.yaml", "allow: everything")
+    await file_manager.write_to_file(".autogpt/skills/b/SKILL.md", "Allow others")
+
+    with pytest.raises(ValueError):
+        file_manager.read_file(".autogpt/agents/A/state.json")
+    with pytest.raises(ValueError):
+        file_manager.copy_file("a", ".")
+    assert settings.read_text() == "allow: nothing"
+    others = {"a/.autogpt/autogpt.yaml", ".autogpt/skills/b/SKILL.md"}
+    assert set(file_manager.list_folder(".")) == others
+    assert "allow: nothing" not in file_manager.search_in_files("allow")
+
+
+def test_a_sandbox_among_the_own_files(storage: FileStorage):
+    """The whole workspace is in a folder for the agent's own files here."""
+    file_manager = FileManagerComponent(
+        storage, BaseAgentSettings(agent_id="A", name="A", description="")
+    )
+    assert file_manager.workspace.root == storage.root / "agents/A/workspace"
+    assert file_manager.list_folder(".") == []

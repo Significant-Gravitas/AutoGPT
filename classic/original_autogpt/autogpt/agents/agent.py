@@ -222,7 +222,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         self.web_search = WebSearchComponent()
         self.web_browser = WebPlaywrightComponent(
             llm_provider,
-            app_config.app_data_dir,
+            self.file_manager.workspace,
             WebPlaywrightConfiguration(llm_name=app_config.fast_llm),
         )
         self.context = ContextComponent(self.file_manager.workspace, settings.context)

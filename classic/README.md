@@ -142,10 +142,12 @@ AutoGPT uses a **layered permission system** with pattern matching:
 
 `autogpt acp` keeps both in `~/.autogpt/acp`, and only follows the deny list in the workspace's own `autogpt.yaml`.
 
-Two rules don't depend on these files:
+Two rules for the commands that work with files don't depend on these settings:
 
-- The agent has no access to them, or to the history of agents in `.autogpt/agents`.
-- To change something in a `.git` folder, it needs a permission that names that folder.
+- The agent can't use the settings files themselves, or the history of agents in `.autogpt/agents`. Lists, searches, copies and archives of a folder leave them out.
+- To change something in a `.git` folder, it needs a permission that names that folder. It can't extract archives that have one in them.
+
+Shell commands, Python code and Git itself are not limited to that. So allow them in general only if the agent may do anything.
 
 ### Permission Format
 
