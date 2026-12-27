@@ -152,6 +152,7 @@ async def get_default_org(
         covering_org_id=covering,
         team_plan_waiting=is_waiting,
         team_plan_organization_name=waiting.organizationName if waiting else None,
+        team_plan_about=waiting.about if waiting else None,
     )
 
 

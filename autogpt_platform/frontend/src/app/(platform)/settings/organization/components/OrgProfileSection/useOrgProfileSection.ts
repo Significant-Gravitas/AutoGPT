@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { usePatchV2UpdateOrganization } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
+import { COMPANY_ABOUT_MAX_LENGTH } from "@/components/contextual/CompanyAboutField/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
@@ -27,11 +28,13 @@ const orgProfileSchema = z.object({
   description: z
     .string()
     .trim()
-    .max(500, "Description must be 500 characters or less")
+    .max(COMPANY_ABOUT_MAX_LENGTH, "Must be 2,000 characters or less")
     .optional(),
 });
 
 export type OrgProfileFormValues = z.infer<typeof orgProfileSchema>;
+
+const FIELDS = ["name", "slug", "description"] as const;
 
 interface Args {
   org: OrgResponse;
@@ -65,6 +68,8 @@ export function useOrgProfileSection({ org, onSaved }: Args) {
   });
 
   async function handleSubmit(values: OrgProfileFormValues) {
+    const about = values.description ?? "";
+    const sent = form.getValues();
     let response;
     try {
       response = await updateOrg({
@@ -72,9 +77,10 @@ export function useOrgProfileSection({ org, onSaved }: Args) {
         data: {
           name: values.name !== org.name ? values.name : undefined,
           slug: values.slug !== org.slug ? values.slug : undefined,
+          // Empty clears it. A personal space has no such text.
           description:
-            (values.description || "") !== (org.description ?? "")
-              ? values.description || null
+            !org.is_personal && about !== (org.description ?? "")
+              ? about
               : undefined,
         },
       });
@@ -96,11 +102,18 @@ export function useOrgProfileSection({ org, onSaved }: Args) {
             : o,
         ),
     );
+    const typed = form.getValues();
     form.reset({
       name: updated.name,
       slug: updated.slug,
       description: updated.description ?? "",
     });
+    // What was typed while the save was on its way stays, still to be saved.
+    for (const field of FIELDS) {
+      if (typed[field] !== sent[field]) {
+        form.setValue(field, typed[field], { shouldDirty: true });
+      }
+    }
     toast({ title: "Organization updated", variant: "success" });
     onSaved();
   }

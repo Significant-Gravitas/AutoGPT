@@ -1,3 +1,4 @@
+import { COMPANY_ABOUT_MAX_LENGTH } from "@/components/contextual/CompanyAboutField/helpers";
 import { z } from "zod";
 
 const SLUG_MIN_LENGTH = 3;
@@ -20,7 +21,7 @@ export const createOrgSchema = z.object({
   description: z
     .string()
     .trim()
-    .max(500, "Description must be 500 characters or less")
+    .max(COMPANY_ABOUT_MAX_LENGTH, "Must be 2,000 characters or less")
     .optional(),
 });
 

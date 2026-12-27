@@ -274,7 +274,8 @@ sits in the General team and is still theirs alone. `ownerType` decides.
     from what the computer gets back.
   - It neither reads nor feeds anybody's memory, and learns no skill. Nor is it
     told what the person told Otto about themselves, or which experts and chat
-    platforms are theirs.
+    platforms are theirs. It is told what its organization says about itself, as
+    every chat there is (`organizations-rollout.md`).
   - A block is handed the person's id, so it could use what is kept under that
     with no connection. A team's expert runs only a block that says it does
     nothing with it: by its `person_use`, or in `blocks/_person_unaware.py` for

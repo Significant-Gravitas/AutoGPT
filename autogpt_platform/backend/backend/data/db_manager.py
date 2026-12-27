@@ -157,6 +157,7 @@ from backend.data.briefing_data import (
     get_briefing_resource_scopes,
     get_top_scored_runs,
 )
+from backend.data.company_profile import get_company_profile
 from backend.data.cookie_consent import get_cookie_marketing_consent
 from backend.data.credit import (
     UsageTransactionMetadata,
@@ -898,6 +899,7 @@ class DatabaseManager(AppService):
     list_shared_memory_team_access = _(list_shared_memory_team_access)
     get_shared_memory_hold_buffer = _(get_shared_memory_hold_buffer)
     get_org_computers = _(get_org_computers)
+    get_company_profile = _(get_company_profile)
     resolve_member_tenancy = _(resolve_member_tenancy)
 
     find_server_link_owner = _(platform_linking_db.find_server_link_owner)
@@ -1643,6 +1645,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     list_shared_memory_team_access = d.list_shared_memory_team_access
     get_shared_memory_hold_buffer = d.get_shared_memory_hold_buffer
     get_org_computers = d.get_org_computers
+    get_company_profile = d.get_company_profile
     resolve_member_tenancy = d.resolve_member_tenancy
     find_user_link_owner = d.find_user_link_owner
     resolve_server_link = d.resolve_server_link

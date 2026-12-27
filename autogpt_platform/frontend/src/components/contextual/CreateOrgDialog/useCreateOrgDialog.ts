@@ -2,7 +2,8 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
-import { useForm } from "react-hook-form";
+import { useState } from "react";
+import { useForm, useWatch } from "react-hook-form";
 
 import {
   getGetV2GetPersonalOrganizationContextQueryKey,
@@ -25,14 +26,19 @@ interface Args {
   onClose: () => void;
   forTeamPlan: boolean;
   requiredName: string;
+  about: string;
 }
 
 export function useCreateOrgDialog({
   onClose,
   forTeamPlan,
   requiredName,
+  about,
 }: Args) {
   const queryClient = useQueryClient();
+  // As the form opened with it: a text written since isn't in the form, so
+  // leaving that empty says nothing about it.
+  const [shownAbout] = useState(about);
   const { setOrgs } = useOrgTeamStore();
   const { openOrganization } = useOrganizationNavigation();
 
@@ -41,10 +47,12 @@ export function useCreateOrgDialog({
     defaultValues: {
       name: requiredName,
       slug: slugForRequiredName(requiredName),
-      description: "",
+      description: shownAbout,
     },
     mode: "onChange",
   });
+
+  const name = useWatch({ control: form.control, name: "name" });
 
   const { mutateAsync: createOrg, isPending } = usePostV2CreateOrganization({
     mutation: {
@@ -78,7 +86,10 @@ export function useCreateOrgDialog({
         data: {
           name: values.name,
           slug: values.slug,
-          description: values.description || null,
+          // Null leaves it to the server, which may hold a text AutoGPT wrote
+          // that this form didn't show. One it did show and that was emptied
+          // stays empty.
+          description: values.description || (shownAbout ? "" : null),
           for_team_plan: forTeamPlan,
         },
       });
@@ -108,6 +119,8 @@ export function useCreateOrgDialog({
 
   return {
     form,
+    name,
+    isPrefilled: !!shownAbout,
     isPending,
     handleNameChange,
     handleSubmit,

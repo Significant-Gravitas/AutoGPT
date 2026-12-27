@@ -4,6 +4,7 @@ import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
 import { Button } from "@/components/atoms/Button/Button";
 import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
+import { CompanyAboutField } from "@/components/contextual/CompanyAboutField/CompanyAboutField";
 import {
   Form,
   FormControl,
@@ -12,6 +13,7 @@ import {
   FormMessage,
 } from "@/components/molecules/Form/Form";
 
+import { CompanyAbout } from "./components/CompanyAbout";
 import { OrgAvatarControl } from "./components/OrgAvatarControl/OrgAvatarControl";
 import { useOrgProfileSection } from "./useOrgProfileSection";
 
@@ -76,25 +78,27 @@ export function OrgProfileSection({ org, isAdmin, onSaved }: Props) {
             </FormItem>
           )}
         />
-        <FormField
-          control={form.control}
-          name="description"
-          render={({ field }) => (
-            <FormItem>
-              <FormControl>
-                <Input
-                  {...field}
+        {org.is_personal ? null : isAdmin ? (
+          <FormField
+            control={form.control}
+            name="description"
+            render={({ field }) => (
+              <FormItem>
+                <CompanyAboutField
                   id={field.name}
-                  label="Description"
-                  disabled={!isAdmin}
-                  textSize="body-lg"
-                  wrapperClassName="!mb-0"
+                  label={`About ${org.name}`}
+                  note="Otto and your experts read this in every chat here."
+                  value={field.value ?? ""}
+                  onChange={field.onChange}
+                  onBlur={field.onBlur}
                 />
-              </FormControl>
-              <FormMessage />
-            </FormItem>
-          )}
-        />
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+        ) : (
+          <CompanyAbout org={org} />
+        )}
         {isAdmin ? (
           <div>
             <Button type="submit" loading={isPending} disabled={!isDirty}>

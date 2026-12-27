@@ -20,6 +20,7 @@ from prisma.types import (
 )
 
 from backend.data.auth.api_key import revoke_api_keys
+from backend.data.company_profile import as_company_text, log_company_text
 from backend.data.db import (
     TRANSACTION_TIMEOUT,
     execute_raw_with_schema,
@@ -547,7 +548,9 @@ async def create_org(
 ) -> OrgResponse:
     """Create a team organization and make the user the owner. With
     *needs_grant*, only an admin's grant lets them, and it still has to. With
-    *for_team_plan*, only together with the plan an admin set up for them.
+    *for_team_plan*, only together with the plan an admin set up for them. A
+    *description*, an empty one too, is kept rather than the text AutoGPT's staff
+    wrote with that plan.
 
     The organizations journey makes its team organizations with the same rows
     (``TEAM_ORG_INSERT`` in ``frontend/src/playwright/journeys/organizations.ts``)
@@ -575,10 +578,13 @@ async def create_org(
         if needs_grant and not await holds_grant(tx, user_id):
             raise NotAuthorizedError(CREATION_REFUSED)
         org = await write_team_org(tx, name, slug, user_id, description)
+        await log_company_text(tx, org.id, user_id, None, org.description)
         # A granted creator's organization passes access on to its members
         # and invitees, whoever owns it later.
         await enable_for_owner_grant(tx, org.id, user_id)
-        has_team_plan = await fill_new_org(tx, org.id, user_id)
+        has_team_plan = await fill_new_org(
+            tx, org.id, user_id, keeps_its_text=description is not None
+        )
         if for_team_plan and not has_team_plan:
             raise ConflictError(TEAM_PLAN_NOT_READY)
     if has_team_plan:
@@ -602,7 +608,7 @@ async def write_team_org(
         data={
             "name": name,
             "slug": slug,
-            "description": description,
+            "description": as_company_text(description),
             "isPersonal": False,
             "bootstrapUserId": user_id,
             "settings": "{}",
@@ -760,7 +766,8 @@ async def update_org(
         if data.name is not None:
             update_dict["name"] = data.name
         if data.description is not None:
-            update_dict["description"] = data.description
+            # An empty text clears it, for the next chats as well.
+            update_dict["description"] = as_company_text(data.description)
         if data.avatar_url is not None:
             update_dict["avatarUrl"] = data.avatar_url
         if (settings := _changed_settings(current, data)) is not None:
@@ -784,6 +791,14 @@ async def update_org(
 
         if update_dict:
             await tx.organization.update(where={"id": org_id}, data=update_dict)
+        if "description" in update_dict and actor_user_id is not None:
+            await log_company_text(
+                tx,
+                org_id,
+                actor_user_id,
+                current.description,
+                update_dict["description"],
+            )
 
         profile_update: dict = {}
         if data.name is not None:
@@ -909,8 +924,10 @@ async def _becomes_company(tx: Prisma, org_id: str, user_id: str) -> None:
     and everyone active in the organization is in it with their organization
     role (`general_team`), as a personal organization's members from before
     that rule may not be: two statements, however many members there are.
-    `_check_conversion` took their locks."""
+    `_check_conversion` took their locks. A description from when it was one
+    person's isn't what the company says about itself, so it goes."""
     await enable_for_owner_grant(tx, org_id, user_id)
+    await tx.organization.update(where={"id": org_id}, data={"description": None})
     await fill_new_org(tx, org_id, user_id)
     await general_team.name_default_team_general(tx, org_id)
     member_ids = await _active_member_ids(tx, org_id)

@@ -49,6 +49,7 @@ from backend.copilot.builder_context import (
     build_builder_system_prompt_suffix,
 )
 from backend.copilot.capabilities.dispatch import resolve_tool_dispatch
+from backend.copilot.company_context import company_context_again
 from backend.copilot.config import CopilotLlmAuthProvider, CopilotLLMModel
 from backend.copilot.constants import BUDGET_EXHAUSTED_NOTICE, EMPTY_COMPLETION_NOTICE
 from backend.copilot.context import (
@@ -169,6 +170,7 @@ from backend.copilot.service import (
     _set_expert_kickoff_title,
     _update_title_async,
     config,
+    inject_company_context_after_kickoff,
     inject_user_context,
     strip_user_context_tags,
 )
@@ -2615,6 +2617,23 @@ async def stream_chat_completion_baseline(
                 )
             else:
                 logger.warning("[Baseline] No user message found for context injection")
+        elif is_user_message and persisted_invocation is None:
+            # The person's first own message in a hire's opening chat.
+            user_text = strip_user_context_tags(turn_text)
+            led = await inject_company_context_after_kickoff(
+                user_text,
+                session_id,
+                session.messages,
+                user_id=user_id,
+                organization_id=session.organization_id,
+            )
+            if led is not None:
+                for msg in reversed(openai_messages):
+                    if msg["role"] == "user":
+                        msg["content"] = led
+                        break
+                user_message_for_transcript = user_text
+                transcript_context_prefix = led.removesuffix(user_text)
         # A ``/skill-name arguments`` send carries the skill's instructions into
         # this turn and every later one; same row, and same ordering reason, as
         # the injection above.
@@ -2701,6 +2720,19 @@ async def stream_chat_completion_baseline(
                 )
                 if matched_skills_notice:
                     _add_message_text(msg, matched_skills_notice, prepend=False)
+                break
+
+    # What the company says about itself, when a compaction dropped the first
+    # message, which carries it. For this turn's model input only.
+    company_again = await company_context_again(
+        user_id,
+        session.organization_id,
+        [str(msg["content"]) for msg in openai_messages if msg["role"] == "user"],
+    )
+    if company_again:
+        for msg in reversed(openai_messages):
+            if msg["role"] == "user":
+                _add_message_text(msg, company_again, prepend=True)
                 break
 
     # Live budget, every turn — the first-turn ``<budget_context>`` above is

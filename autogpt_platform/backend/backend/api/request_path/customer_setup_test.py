@@ -2476,7 +2476,11 @@ async def test_no_record_keeps_what_the_admin_typed_after_an_erasure(
 ) -> None:
     buyer = str(uuid.uuid4())  # As the erasure asks of an account's id.
     shop.accounts._user_ids.append(buyer)
-    terms = {"note": "Typed for Maya", "credit_reference": "Typed INV-9"}
+    terms = {
+        "note": "Typed for Maya",
+        "credit_reference": "Typed INV-9",
+        "about": "Typed: Maya's bakery",
+    }
     setup = (await shop.saved(buyer, **terms))["pending"]
     named = {**terms, "organization_name": "Typed Ltd"} if applied else terms
     if not applied:
@@ -2502,6 +2506,7 @@ async def test_no_record_keeps_what_the_admin_typed_after_an_erasure(
         "ends_at": None,
         "credits": 700,
         "note_set": True,
+        "about_set": True,
         "organization_named": applied,
         "organization_id": None,
         "confirmed_account_id": None,
@@ -2621,3 +2626,107 @@ async def test_an_incomplete_setup_is_refused(
     shop: Shop, terms: dict[str, Any]
 ) -> None:
     assert (await shop.set_up(shop.buyer(), **terms)).status_code == 422
+
+
+ABOUT = "We bake bread for forty cafes in Leeds."
+
+
+async def _about(shop: Shop, buyer: str, org_id: str) -> str | None:
+    answer = await shop.send(buyer, "GET", f"/api/orgs/{org_id}", org_id)
+    assert answer.status_code == 200, answer.text
+    return answer.json()["description"]
+
+
+async def test_what_staff_wrote_is_there_at_the_buyers_first_sign_in(
+    shop: Shop,
+) -> None:
+    buyer = shop.buyer()
+
+    saved = await shop.saved(buyer, organization_name="Acme", about=f"  {ABOUT}\n")
+    await shop.sign_in(buyer)
+
+    assert saved["pending"]["about"] == ABOUT
+    (org,) = await shop.orgs(buyer)
+    assert await _about(shop, buyer, org["org_id"]) == ABOUT
+    # The buyer goes on from it, or without it.
+    for theirs, kept in (("We bake cakes.", "We bake cakes."), ("", None)):
+        changed = await shop.send(
+            buyer,
+            "PATCH",
+            f"/api/orgs/{org['org_id']}",
+            org["org_id"],
+            json={"description": theirs},
+        )
+        assert changed.status_code == 200, changed.text
+        assert await _about(shop, buyer, org["org_id"]) == kept
+    # Each write names who made it, and no text.
+    records = await prisma.auditlog.find_many(
+        where={"organizationId": org["org_id"], "action": "ORGANIZATION_ABOUT_CHANGED"},
+        order={"createdAt": "asc"},
+    )
+    assert [
+        (record.actorUserId, record.beforeJson, record.afterJson) for record in records
+    ] == [
+        (shop.staff, {"characters": 0}, {"characters": len(ABOUT)}),
+        (buyer, {"characters": len(ABOUT)}, {"characters": 14}),
+        (buyer, {"characters": 14}, {"characters": 0}),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("sent", "kept"),
+    [
+        ({}, ABOUT),
+        ({"description": None}, ABOUT),
+        ({"description": "We bake cakes."}, "We bake cakes."),
+        ({"description": ""}, None),
+    ],
+)
+async def test_the_buyer_who_creates_it_has_the_last_word_on_the_text(
+    shop: Shop, sent: dict[str, Any], kept: str | None
+) -> None:
+    """Left out, as by a form that didn't show it, it is what staff wrote."""
+    buyer = shop.buyer()
+    await shop.saved(buyer, about=ABOUT)
+    await shop.sign_in(buyer)
+    default = await shop.send(buyer, "GET", "/api/orgs/default")
+
+    created = await shop.create_org(buyer, **sent)
+
+    assert default.json()["team_plan_about"] == ABOUT
+    assert created.status_code == 200, created.text
+    assert await _about(shop, buyer, created.json()["id"]) == kept
+
+
+async def test_an_organization_that_says_what_it_does_keeps_its_own_words(
+    shop: Shop,
+) -> None:
+    """The setup goes on one they made before it, without a plan."""
+    buyer = shop.buyer()
+    await shop.sign_in(buyer)
+    await shop.switch_access(buyer, True)
+    created = await shop.create_org(buyer, description="Ours.")
+
+    await shop.saved(buyer, about=ABOUT)
+
+    (org,) = await shop.orgs(buyer)
+    assert (org["org_id"], _plan(org)[0]) == (created.json()["id"], "BUSINESS")
+    assert await _about(shop, buyer, org["org_id"]) == "Ours."
+
+
+async def test_a_converted_organization_starts_from_what_staff_wrote(
+    shop: Shop,
+) -> None:
+    """What one person wrote about their own space isn't the company's."""
+    buyer = shop.buyer()
+    await shop.saved(buyer, about=ABOUT)
+    await shop.sign_in(buyer)
+    default = await shop.send(buyer, "GET", "/api/orgs/default")
+    org_id = default.json()["id"]
+    await prisma.organization.update(
+        where={"id": org_id}, data={"description": "My own notes"}
+    )
+
+    await org_db.convert_personal_org(org_id, buyer)
+
+    assert await _about(shop, buyer, org_id) == ABOUT
