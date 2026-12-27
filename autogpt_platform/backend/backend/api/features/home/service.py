@@ -45,6 +45,8 @@ settings = Settings()
 _EXECUTION_LIMIT = 300
 _REVIEW_LIMIT = 100
 _WORK_EVENT_LIMIT = 200
+# Point reads per Home load for schedules missing from the active list.
+_MAX_SCHEDULE_LOOKUPS = 20
 # Enough of a user id to correlate log lines for one user without writing the
 # whole identifier into logs that are retained and widely readable.
 _LOG_ID_CHARS = 12
@@ -367,11 +369,11 @@ async def _without_deleted_schedules(
 
     Only rows this Home's schedule read can see are judged: a schedule made
     in another workspace is missing from that read without being deleted.
-    Home reads active schedules only, so paused ones are looked up, by kind,
-    just when a row's schedule isn't active. Workflow schedules are always
-    recurring, so that read can't bring back a fired one-shot. A read that
-    fails keeps every row: a deleted schedule listed a while longer beats a
-    live one hidden.
+    Home reads active schedules only, so a row whose schedule isn't among
+    them is looked up by its id, paused ones included. A point read neither
+    scans the jobstore nor restores parked jobs, as a paused listing would.
+    A read that fails keeps the row: a deleted schedule listed a while longer
+    beats a live one hidden.
     """
     if schedules is None:
         return events
@@ -384,27 +386,42 @@ async def _without_deleted_schedules(
             organization_id is None or event.organization_id in (None, organization_id)
         )
     }
-    missing = judged - _graph_schedule_ids(schedules)
+    missing = sorted(judged - _graph_schedule_ids(schedules))
     if not missing:
         return events
+    # Rows past the cap stay, unchecked, rather than cost each Home load more.
+    checked = missing[:_MAX_SCHEDULE_LOOKUPS]
+    client = get_scheduler_client()
     try:
-        with_paused = await asyncio.wait_for(
-            get_scheduler_client().get_execution_schedules(
-                user_id=user_id,
-                kind="graph",
-                organization_id=organization_id,
-                team_ids=team_ids,
-                include_paused=True,
+        found = await asyncio.wait_for(
+            asyncio.gather(
+                *(
+                    client.get_graph_execution_schedule(
+                        schedule_id=schedule_id,
+                        user_id=user_id,
+                        organization_id=organization_id,
+                        team_ids=team_ids,
+                    )
+                    for schedule_id in checked
+                ),
+                return_exceptions=True,
             ),
             timeout=settings.config.schedule_read_timeout_seconds,
         )
     except Exception:
+        found = []
+    if len(found) < len(checked) or any(
+        isinstance(result, BaseException) for result in found
+    ):
         logger.warning(
-            "Home could not load paused schedules for user %s",
+            "Home could not check every schedule for user %s",
             user_id[:_LOG_ID_CHARS],
         )
+    deleted = {
+        schedule_id for schedule_id, result in zip(checked, found) if result is None
+    }
+    if not deleted:
         return events
-    deleted = missing - _graph_schedule_ids(with_paused)
     return [
         event
         for event in events
