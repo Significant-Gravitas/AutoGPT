@@ -143,8 +143,14 @@ it("keeps a long request to a part of the screen, where it scrolls", async () =>
   const request = screen.getByTestId("held-request");
   const { maxHeight } = StyleSheet.flatten(request.props.style);
   expect(maxHeight).toBeLessThan(Dimensions.get("window").height / 3);
-  expect(within(request).getByText(UNREAD)).toBeTruthy();
   expect(within(request).queryByText("Approve")).toBeNull();
+  // What can't be undone is not below the notes, where it could be out of sight.
+  const lines = within(request).getAllByText(/./);
+  const order = [WORDS.title, WORDS.undo, UNREAD].map((line) =>
+    lines.indexOf(within(request).getByText(line)),
+  );
+  expect(order).toEqual([...order].sort((a, b) => a - b));
+  expect(order).not.toContain(-1);
 });
 
 it("starts the next request at its top, however far the last one was scrolled", async () => {

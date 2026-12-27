@@ -43,6 +43,7 @@ export function PendingCard({ item, status, failed, onOpen, onApprove, onReject 
       <ScrollView
         testID="held-request"
         bounces={false}
+        persistentScrollbar
         keyboardShouldPersistTaps="handled"
         style={{ maxHeight: height * MOST_OF_THE_WINDOW }}
       >
@@ -61,13 +62,6 @@ export function PendingCard({ item, status, failed, onOpen, onApprove, onReject 
             </Text>
             {item.subject.irreversible ? <IrreversibleBadge /> : null}
             {reason ? <Text style={styles.reason}>{reason}</Text> : null}
-            {words
-              ? item.details.map((line, index) => (
-                  <Text key={index} style={styles.reason}>
-                    {line}
-                  </Text>
-                ))
-              : null}
             {words ? (
               <View style={styles.words}>
                 <Text style={styles.preview}>What it does (automatic summary, can be wrong)</Text>
@@ -75,6 +69,13 @@ export function PendingCard({ item, status, failed, onOpen, onApprove, onReject 
                 <Text style={styles.reason}>{words.undo}</Text>
               </View>
             ) : null}
+            {words
+              ? item.details.map((line, index) => (
+                  <Text key={index} style={styles.reason}>
+                    {line}
+                  </Text>
+                ))
+              : null}
             {preview ? (
               <Text style={styles.preview} numberOfLines={2}>
                 {preview}
