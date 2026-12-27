@@ -12,7 +12,7 @@ from backend.util.exceptions import NotAuthorizedError, NotFoundError
 from backend.util.request import Requests, Response
 from backend.util.url_redaction import mask_credential
 
-from ._base import BaseWebhooksManager
+from ._base import BaseWebhooksManager, WebhookCleanup
 
 logger = logging.getLogger(__name__)
 
@@ -150,7 +150,7 @@ class GithubWebhooksManager(BaseWebhooksManager):
 
     async def _deregister_webhook(
         self, webhook: integrations.Webhook, credentials: Credentials
-    ) -> None:
+    ) -> WebhookCleanup | None:
         webhook_type = self.WebhookType(webhook.webhook_type)
         if webhook.credentials_id != credentials.id:
             raise ValueError(
@@ -190,11 +190,11 @@ class GithubWebhooksManager(BaseWebhooksManager):
             logger.warning(
                 f"GitHub hook {webhook.provider_webhook_id} for webhook "
                 f"#{mask_credential(webhook.id)} on '{webhook.resource}' was not "
-                "found with the given credentials (404); dropping the record. "
+                "found with the given credentials (404). "
                 "If the credentials lost access to the repo, the hook may still "
                 "exist there and need removing in the repo's webhook settings"
             )
-            return
+            return WebhookCleanup.UNCONFIRMED
 
         error_msg = extract_github_error_msg(response)
         raise ValueError(

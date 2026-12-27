@@ -133,8 +133,8 @@ async def test_prune_webhook_if_dangling_drops_record_only_when_hook_is_gone(
             new=AsyncMock(return_value=False),
         ),
         patch(
-            "backend.integrations.webhooks._base.integrations.delete_webhook",
-            new=AsyncMock(),
+            "backend.integrations.webhooks._base.integrations.delete_unused_webhook",
+            new=AsyncMock(return_value=True),
         ) as delete_webhook,
     ):
         manager = GithubWebhooksManager()
@@ -152,3 +152,70 @@ async def test_prune_webhook_if_dangling_drops_record_only_when_hook_is_gone(
         delete_webhook.assert_awaited_once_with("user_123", webhook.id)
     else:
         delete_webhook.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status, uncertain", [(204, False), (404, True)])
+async def test_disconnect_reports_unconfirmed_provider_cleanup(
+    status, uncertain, mocker
+):
+    from backend.api.features.integrations import router
+
+    webhook = make_webhook()
+    mocker.patch.object(
+        router, "get_all_webhooks_by_creds", AsyncMock(return_value=[webhook])
+    )
+    mocker.patch.object(router, "unlink_webhook_triggers", AsyncMock())
+    mocker.patch.object(
+        router, "get_webhook_manager", return_value=GithubWebhooksManager()
+    )
+    mocker.patch.object(integrations, "get_webhook", AsyncMock(return_value=webhook))
+    mocker.patch.object(
+        integrations, "webhooks_have_triggers", AsyncMock(return_value=False)
+    )
+    method = "delete_unused_webhook" if uncertain else "delete_webhook"
+    delete = mocker.patch.object(integrations, method, AsyncMock(return_value=True))
+    with patch_requests(make_response(status)):
+        left = await router.remove_all_webhooks_for_credentials(
+            "user_123", github_credentials(), force=True
+        )
+
+    assert left is uncertain
+    delete.assert_awaited_once_with("user_123", webhook.id)
+
+
+@pytest.mark.asyncio
+async def test_hidden_hook_is_kept_if_a_preset_attached_during_delete(mocker):
+    webhook = make_webhook()
+    mocker.patch.object(integrations, "get_webhook", AsyncMock(return_value=webhook))
+    mocker.patch.object(
+        integrations, "webhooks_have_triggers", AsyncMock(return_value=False)
+    )
+    delete = mocker.patch.object(integrations, "delete_webhook", AsyncMock())
+    tx = mocker.patch.object(
+        integrations, "transaction"
+    ).return_value.__aenter__.return_value
+    lock = mocker.patch.object(
+        integrations,
+        "query_raw_with_schema",
+        AsyncMock(return_value=[{"id": webhook.id}]),
+    )
+    guarded_delete = tx.integrationwebhook.delete_many = AsyncMock(return_value=0)
+
+    with patch_requests(make_response(404)):
+        removed = await GithubWebhooksManager().prune_webhook_if_dangling(
+            "user_123", webhook.id, github_credentials()
+        )
+
+    assert removed is False
+    assert "FOR UPDATE" in lock.await_args.args[0]
+    assert lock.await_args.kwargs["client"] is tx
+    guarded_delete.assert_awaited_once_with(
+        where={
+            "id": webhook.id,
+            "userId": "user_123",
+            "AgentPresets": {"none": {}},
+            "AgentNodes": {"none": {}},
+        }
+    )
+    delete.assert_not_awaited()

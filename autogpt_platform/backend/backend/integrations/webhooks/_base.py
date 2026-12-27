@@ -22,6 +22,12 @@ app_config = Config()
 WT = TypeVar("WT", bound=StrEnum)
 
 
+class WebhookCleanup(StrEnum):
+    """The local record can be pruned but the provider may still have the hook."""
+
+    UNCONFIRMED = "unconfirmed"
+
+
 class BaseWebhooksManager(ABC, Generic[WT]):
     PROVIDER_NAME: ClassVar[ProviderName]
 
@@ -141,7 +147,8 @@ class BaseWebhooksManager(ABC, Generic[WT]):
 
     async def prune_webhook_if_dangling(
         self, user_id: str, webhook_id: str, credentials: Optional[Credentials]
-    ) -> bool:
+    ) -> bool | WebhookCleanup:
+        """False if still attached, True if removed, UNCONFIRMED if only locally removed."""
         webhook = await integrations.get_webhook(webhook_id)
         if await integrations.webhooks_have_triggers([webhook_id]):
             # Don't prune webhook if in use
@@ -151,7 +158,12 @@ class BaseWebhooksManager(ABC, Generic[WT]):
             return False
 
         if credentials:
-            await self._deregister_webhook(webhook, credentials)
+            cleanup = await self._deregister_webhook(webhook, credentials)
+            if cleanup is WebhookCleanup.UNCONFIRMED:
+                # Access may return. Keep a hook a preset attached to during the request.
+                if not await integrations.delete_unused_webhook(user_id, webhook.id):
+                    return False
+                return cleanup
         await integrations.delete_webhook(user_id, webhook.id)
         logger.info(
             f"Webhook #{mask_credential(webhook_id)} deleted as it had no remaining triggers"
@@ -250,7 +262,7 @@ class BaseWebhooksManager(ABC, Generic[WT]):
     @abstractmethod
     async def _deregister_webhook(
         self, webhook: integrations.Webhook, credentials: Credentials
-    ) -> None: ...
+    ) -> WebhookCleanup | None: ...
 
     async def _create_webhook(
         self,

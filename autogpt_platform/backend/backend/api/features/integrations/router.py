@@ -162,6 +162,7 @@ from backend.integrations.service_identity import (
     service_for_provider,
 )
 from backend.integrations.webhooks import get_webhook_manager, supports_webhooks
+from backend.integrations.webhooks._base import WebhookCleanup
 from backend.integrations.webhooks.utils import (
     loggable_event_type,
 )
@@ -2590,9 +2591,9 @@ async def remove_all_webhooks_for_credentials(
             triggers are detached all the same.
 
     Returns:
-        bool: Whether any could not be deregistered, refused or not reached. Such a
-            webhook is logged and left, so it can't keep the credentials from being
-            deleted.
+        bool: Whether any could not be deregistered, refused or not reached. A provider
+            may hide a hook from these credentials, in which case its stale local
+            record is removed but the caller still needs a warning.
 
     Raises:
         NeedConfirmation: If any of the webhooks are still in use and `force` is `False`
@@ -2625,7 +2626,9 @@ async def remove_all_webhooks_for_credentials(
             )
             any_left = True
             continue
-        if not success:
+        if success is WebhookCleanup.UNCONFIRMED:
+            any_left = True
+        elif not success:
             # Attached to a trigger again meanwhile, so it isn't a leftover.
             logger.warning(f"Webhook #{mask_credential(webhook.id)} failed to prune")
     return any_left
