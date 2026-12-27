@@ -108,6 +108,7 @@ export function toApprovalItem(review: PendingReview): ApprovalItem {
   const objectKey = str(headline, "object_key");
   const preview = toPreview(payload.preview);
   const plainWords = toPlainWords(payload.plain_words);
+  const folded = toFolded(payload.folded);
   return {
     reviewId: review.node_exec_id,
     key: `${review.node_exec_id}@${str(payload, GENERATION) ?? review.created_at}`,
@@ -134,11 +135,11 @@ export function toApprovalItem(review: PendingReview): ApprovalItem {
     },
     reason: str(payload, "reason") ?? "",
     reasonKind: str(payload, "reason_kind") ?? "mode",
-    details: strings(payload.details),
+    // Without the words nothing would speak for what is folded, so it all stays in view.
+    details: [...strings(payload.details), ...(plainWords ? [] : folded.lines)],
     plainWords,
-    plainWordsMissing: !!str(payload, "plain_words_missing"),
-    // Without the words nothing would speak for what is folded.
-    folded: toFolded(plainWords && payload.folded),
+    plainWordsMissing: !plainWords && !!(payload.plain_words || payload.plain_words_missing),
+    folded: plainWords ? folded : { fields: [], lines: [] },
     passage: str(payload, "passage"),
     unjudged: payload.judged === false,
     reader: str(payload, "reader") ?? OTTO_NAME,
@@ -194,10 +195,14 @@ export function codeName(item: ApprovalItem) {
 
 /** The code as the request has it: the server cuts a long one short, and then sends only its start. */
 export function codeBelow(item: ApprovalItem) {
-  const { fields } = item.folded;
-  const keys = fields.length > 0 ? fields : Object.keys(item.args);
-  const isCut = keys.some((key) => item.clipped.includes(key));
+  const isCut = codeKeys(item).some((key) => item.clipped.includes(key));
   return `${isCut ? "start of the" : "exact"} ${codeName(item)}`;
+}
+
+/** Where the code is. With no command and nothing folded, any input can have it. */
+function codeKeys(item: ApprovalItem) {
+  if (item.folded.fields.length > 0) return item.folded.fields;
+  return codeName(item) === "command" ? ["command"] : Object.keys(item.args);
 }
 
 export function showCodeLabel(item: ApprovalItem) {

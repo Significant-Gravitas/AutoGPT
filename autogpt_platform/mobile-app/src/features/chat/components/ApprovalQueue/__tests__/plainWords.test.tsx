@@ -3,9 +3,11 @@ import { Dimensions, StyleSheet } from "react-native";
 
 import type { PendingReview } from "@/lib/api/reviews";
 
+import { ApprovalQueue } from "../ApprovalQueue";
 import { ApprovalSheet } from "../components/ApprovalSheet/ApprovalSheet";
 import { PendingCard } from "../components/PendingCard";
 import { reasonLine, toApprovalItem, type ApprovalItem } from "../helpers";
+import { useApprovalQueue } from "../useApprovalQueue";
 
 jest.mock("react-native-safe-area-context", () =>
   jest.requireActual("react-native-safe-area-context/jest/mock").default,
@@ -13,6 +15,8 @@ jest.mock("react-native-safe-area-context", () =>
 jest.mock("react-native-keyboard-controller", () =>
   jest.requireActual("react-native-keyboard-controller/jest"),
 );
+
+jest.mock("../useApprovalQueue", () => ({ useApprovalQueue: jest.fn() }));
 
 const COMMAND = "cd billing && python3 remind.py\necho done";
 const WORDS = {
@@ -83,6 +87,34 @@ async function renderCard(item: ApprovalItem) {
   );
 }
 
+function queueOf(...pending: ApprovalItem[]) {
+  jest.mocked(useApprovalQueue).mockReturnValue({
+    pending,
+    receipts: [],
+    openItem: null,
+    canContinue: false,
+    isContinuing: false,
+    isSettled: false,
+    elsewhereFollowKey: null,
+    statusOf: () => "idle",
+    hasFailed: () => false,
+    open: jest.fn(),
+    close: jest.fn(),
+    answer: jest.fn(),
+    continueNow: jest.fn(),
+    clearReceipts: jest.fn(),
+  });
+  return (
+    <ApprovalQueue
+      sessionID="s1"
+      isBusy={false}
+      recipientName="Otto"
+      onTurnFollows={jest.fn()}
+      onToast={jest.fn()}
+    />
+  );
+}
+
 function sheet(item: ApprovalItem) {
   return (
     <ApprovalSheet
@@ -113,6 +145,19 @@ it("keeps a long request to a part of the screen, where it scrolls", async () =>
   expect(maxHeight).toBeLessThan(Dimensions.get("window").height / 3);
   expect(within(request).getByText(UNREAD)).toBeTruthy();
   expect(within(request).queryByText("Approve")).toBeNull();
+});
+
+it("starts the next request at its top, however far the last one was scrolled", async () => {
+  await render(queueOf(card(), card({}, "b")));
+  const last = screen.getByTestId("held-request");
+
+  await screen.rerender(queueOf(card({}, "b"), card({}, "c")));
+  const next = screen.getByTestId("held-request");
+  await screen.rerender(queueOf(card({}, "b")));
+
+  expect(next).not.toBe(last);
+  // Another one that comes or goes behind it moves nothing.
+  expect(screen.getByTestId("held-request")).toBe(next);
 });
 
 it("says on the small card, which can be answered there, what nobody has checked", async () => {
@@ -160,15 +205,16 @@ it("shows the start of the command on the small card where nothing says what it 
   expect(screen.queryByText(READ)).toBeNull();
 });
 
-it.each([undefined, {}, { ...WORDS, does: "" }, { ...WORDS, title: 4 }])(
-  "folds nothing away where the server sends no whole summary: %j",
+it.each([{}, { ...WORDS, does: "" }, { ...WORDS, title: 4 }])(
+  "counts a summary that is not whole as none, and folds nothing away: %j",
   async (words) => {
     const item = card({ plain_words: words });
     await renderCard(item);
     expect(screen.getByText(/^Command: cd billing/)).toBeTruthy();
 
     await render(sheet(item));
-    expect(screen.getByText(COMMAND)).toBeTruthy();
+    const none = "No plain-words summary for this one. The exact command is below.";
+    for (const line of [none, COMMAND, READ]) expect(screen.getByText(line)).toBeTruthy();
     expect(screen.queryByText(/What it does/)).toBeNull();
     expect(screen.queryByRole("button", { name: /^Show the/ })).toBeNull();
   },
@@ -199,10 +245,18 @@ it("says of a command that the server cut short that it is", async () => {
     screen.getByText("Automatic summary. It can be wrong; the start of the command is below."),
   ).toBeTruthy();
 
-  await render(sheet(card({ ...NO_WORDS, clipped: ["command"] })));
-  expect(
-    screen.getByText("No plain-words summary for this one. The start of the command is below."),
-  ).toBeTruthy();
+});
+
+it.each([
+  [{ command: COMMAND, env: "x" }, "command", "start of the command"],
+  [{ command: COMMAND, env: "x" }, "env", "exact command"],
+  // The code can be anywhere in it.
+  [{ input: { sql: "DELETE" } }, "input", "start of the code"],
+])("nor calls it exact where no summary does: %j, %s cut short", async (args, cut, below) => {
+  await render(sheet(card({ ...NO_WORDS, arguments: args, fields: [], clipped: [cut] })));
+
+  const none = `No plain-words summary for this one. The ${below} is below.`;
+  expect(screen.getByText(none)).toBeTruthy();
 });
 
 it("folds the next request again", async () => {
