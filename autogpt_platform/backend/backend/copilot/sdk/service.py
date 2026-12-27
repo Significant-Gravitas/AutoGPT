@@ -5380,8 +5380,8 @@ async def _detach_turn_local_executor_unshielded(
 
 class _ScreenTools(BaseModel):
     """Which tools for the screen of its computer a turn has. Where the chat's
-    organization keeps Otto off the screen it has them all the same, and each call says
-    why it doesn't run: without them Otto could only say that it doesn't know."""
+    organization keeps Otto off the screen it has them too, so that Otto can say why:
+    each call answers with the organization's reason instead of running."""
 
     computer_use: bool = False
     recording: bool = False

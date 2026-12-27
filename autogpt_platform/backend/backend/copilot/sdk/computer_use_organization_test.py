@@ -8,13 +8,12 @@ No card and no pop-up asks about one. Played as a person meets it
 
 from collections.abc import AsyncIterator
 from typing import Any, get_args
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
 from claude_agent_sdk import ClaudeAgentOptions
 
-from backend.api.features.local_executor import organization
 from backend.api.features.orgs.computers import OrgComputers
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.copilot.sdk import retry_scenarios_test as scenarios
@@ -28,7 +27,6 @@ from backend.copilot.sdk.computer_use_harness_test import (
     SEE,
     USER,
     Scene,
-    connected,
     held_for_a_card,
     read,
 )
@@ -36,7 +34,11 @@ from backend.copilot.sdk.computer_use_policy import LOCAL_PC_COMPUTER_TOOL
 from backend.copilot.sdk.computer_use_tools import LOCAL_PC_COMPUTER_TOOLS
 from backend.copilot.sdk.env import build_sdk_env
 from backend.copilot.sdk.recording_tools import RECORDING_TOOLS
-from backend.copilot.sdk.tool_adapter import MCP_TOOL_PREFIX, get_copilot_tool_names
+from backend.copilot.sdk.tool_adapter import (
+    MCP_TOOL_PREFIX,
+    get_copilot_tool_names,
+    set_execution_context,
+)
 
 EVERY_SCREEN_TOOL = {name for name, *_ in [*LOCAL_PC_COMPUTER_TOOLS, *RECORDING_TOOLS]}
 OFF = "COMPUTER_USE_OFF_IN_ORGANIZATION"
@@ -97,6 +99,22 @@ async def test_where_nobody_refuses_the_popups_answer_decides(scene: Scene) -> N
         assert LOCAL_PC_COMPUTER_TOOL not in (await scene.turn(chat)).tools
         await scene.answer_the_popup(chat, allow=True)
         assert set((await scene.turn(chat)).tools) == EVERY_SCREEN_TOOL
+
+
+async def test_tools_that_were_there_to_say_no_allow_nothing_later(
+    scene: Scene,
+) -> None:
+    """Screens are allowed again, in a chat where nobody has answered the pop-up."""
+    scene.approvals = False
+    chat = scene.chat(organization=ACME)
+    scene.rule = OrgComputers(name="Acme", screens=False)
+    turn = await scene.turn(chat)
+
+    scene.rule = OrgComputers(name="Acme")
+
+    assert read(await turn.call(SEE))["code"] == "COMPUTER_USE_CONSENT_REQUIRED"
+    assert scene.sent() == []
+    assert LOCAL_PC_COMPUTER_TOOL not in (await scene.turn(chat)).tools
 
 
 @pytest.mark.parametrize(("says", "code"), NO)
@@ -227,35 +245,21 @@ async def test_the_page_never_opens_the_popup_there(
 
 @pytest.mark.parametrize("screens", [True, False], ids=["allowed", "screens-off"])
 async def test_the_engine_launches_a_turn_with_those_tools(
-    screens: bool, monkeypatch: pytest.MonkeyPatch
+    scene: Scene, screens: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The engine's own turn, up to what it hands the model, and what runs a call that
     was approved earlier. The provider's computer-use mode is only for a chat that may
     use the screen."""
-    says = OrgComputers(name="Acme", screens=screens)
-    for flag in (
-        "LOCAL_PC_EXECUTOR",
-        "LOCAL_PC_COMPUTER_USE",
-        "WORKFLOW_RECORDING",
-        "COPILOT_AUTO_MODE",
-    ):
-        monkeypatch.setenv(f"FORCE_FLAG_{flag}", "true")
+    scene.rule = OrgComputers(name="Acme", screens=screens)
     monkeypatch.setattr(
-        organization, "team_org_snapshot", AsyncMock(return_value=MagicMock())
-    )
-    monkeypatch.setattr(
-        organization,
-        "orgs_db",
-        lambda: MagicMock(get_org_computers=AsyncMock(return_value=says)),
-    )
-    monkeypatch.setattr(
-        service, "_setup_local_pc_executor", AsyncMock(return_value=connected())
+        service, "_setup_local_pc_executor", AsyncMock(return_value=scene.computer)
     )
     monkeypatch.setattr(service, "_refresh_local_folders", AsyncMock())
     monkeypatch.setattr(service, "_detach_turn_local_executor", AsyncMock())
     turns = scenarios.TestStreamChatCompletionRetryIntegration()
     launched: list[ClaudeAgentOptions] = []
     ran_with: list[set[str]] = []
+    answers: list[dict[str, Any]] = []
 
     def client(*_: Any, options: ClaudeAgentOptions, **__: Any) -> Any:
         launched.append(options)
@@ -263,15 +267,17 @@ async def test_the_engine_launches_a_turn_with_those_tools(
 
     async def resolve(*_: Any, mcp_handlers: dict[str, Any], **__: Any):
         ran_with.append(set(mcp_handlers))
+        answers.append(await mcp_handlers[LOCAL_PC_COMPUTER_TOOL](SEE))
         return
         yield
 
-    chat = Scene().chat(organization=ACME)
+    chat = scene.chat(organization=ACME)
     with (
         _patched_turn(client, chat, resolve=resolve),
         patch.object(service, "create_copilot_mcp_server") as served,
         patch.object(service, "build_sdk_env", wraps=build_sdk_env) as environment,
         patch.object(service, "get_copilot_tool_names", get_copilot_tool_names),
+        patch.object(service, "set_execution_context", set_execution_context),
     ):
         async for _ in service.stream_chat_completion_sdk(
             session_id=chat.session_id,
@@ -289,3 +295,5 @@ async def test_the_engine_launches_a_turn_with_those_tools(
     assert [served.call_args.kwargs[group] for group in groups] == [True] * 2
     assert environment.call_args.kwargs["enable_computer_use_beta"] is screens
     assert ran_with == [EVERY_SCREEN_TOOL]
+    (answer,) = answers
+    assert held_for_a_card(answer) if screens else read(answer)["code"] == OFF
