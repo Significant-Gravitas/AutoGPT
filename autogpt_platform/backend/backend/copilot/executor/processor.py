@@ -82,6 +82,7 @@ from backend.copilot.response_model import (
 from backend.copilot.sdk import service as sdk_service
 from backend.copilot.sdk.dummy import stream_chat_completion_dummy
 from backend.copilot.service import strip_user_context_tags
+from backend.copilot.session_permissions import is_unwatched_run
 from backend.copilot.stream_heartbeat import wrap_stream_with_heartbeat
 from backend.copilot.tools.agent_browser import (
     browser_daemon_may_run,
@@ -96,6 +97,7 @@ from backend.copilot.turn_tracing import (
     turn_origin,
     turn_transaction,
 )
+from backend.copilot.unwatched_run import running_unwatched
 from backend.data.acting_for import acting_for, set_acting_for
 from backend.data.db_accessors import (
     LiveResourceAccessGuard,
@@ -1073,9 +1075,19 @@ class CoPilotProcessor:
             cost_context_stack.enter_context(credential_scope(session.organization_id))
             cost_context_stack.enter_context(
                 acting_only_as(
-                    await team_expert_actor(session.user_id, session.expert_id)
+                    await team_expert_actor(
+                        session.user_id,
+                        session.expert_id,
+                        only=session.metadata.run_connection_ids,
+                    )
                 )
             )
+            if is_unwatched_run(session):
+                # `_may_run_in` let no other turn get here than the routine's own.
+                assert entry.scheduled is not None
+                cost_context_stack.enter_context(
+                    running_unwatched(entry.message, entry.scheduled.last_result)
+                )
             # The allowance, budget and tier checks that set up the turn share
             # one read of the trial and one of the usage state; closed at the
             # model's first output, so tools running after it read afresh.

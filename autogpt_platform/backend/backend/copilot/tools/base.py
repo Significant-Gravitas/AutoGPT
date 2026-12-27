@@ -27,11 +27,14 @@ from backend.copilot.google_data_redaction import (
 )
 from backend.copilot.model import ChatSession
 from backend.copilot.response_model import StreamToolOutputAvailable
-from backend.copilot.session_permissions import TEAM_EXPERT_ALLOWED_TOOLS
+from backend.copilot.session_permissions import is_unwatched_run, team_expert_tools
 from backend.copilot.stopped_call import Stopped
 from backend.copilot.tool_call_context import tool_call_context
 from backend.copilot.tool_image import HeldImage, parse_held_image
-from backend.copilot.tools.team_expert_answers import answer_for_team_expert
+from backend.copilot.tools.team_expert_answers import (
+    answer_for_team_expert,
+    note_addresses,
+)
 from backend.copilot.trial_reads import trial_reads_fresh
 from backend.copilot.turn_tracing import tool_transaction
 from backend.data.acting_for import access_to_act_for, acting_for
@@ -676,7 +679,9 @@ class BaseTool:
         """Runs the call as the chat's expert, if a team owns it. Nothing runs
         when it can't be said whose connections the call may use."""
         try:
-            actor = await team_expert_actor(user_id, session.expert_id)
+            expert_id = session.expert_id
+            only = session.metadata.run_connection_ids if expert_id else None
+            actor = await team_expert_actor(user_id, expert_id, only=only)
         except ExpertNotFoundError as e:
             mark_tool_raised(e)
             return self._refused(
@@ -777,9 +782,8 @@ class BaseTool:
             )
         # Hiding a tool from the schema is presentation. This check and the next are
         # the boundary.
-        if (
-            acting_team_expert() is not None
-            and self.name not in TEAM_EXPERT_ALLOWED_TOOLS
+        if acting_team_expert() is not None and self.name not in team_expert_tools(
+            session
         ):
             return self._refused(
                 session,
@@ -880,6 +884,8 @@ class BaseTool:
             result = await answer_for_team_expert(
                 await self._execute(user_id, session, **run_kwargs)
             )
+            if is_unwatched_run(session):
+                note_addresses(result)
             google_data, outside = result.holds_google_data, result.outside
             if result.type == ResponseType.ERROR:
                 mark_tool_failed(result.failure_reason())
@@ -978,19 +984,31 @@ class BaseTool:
         A gate that crashes must not become a gate that passes, so an
         unexpected failure here refuses the call rather than falling through.
         """
-        from backend.copilot.gate import check_action
+        from backend.copilot.gate import DECIDED, check_action
+        from backend.copilot.gate.unwatched import why_not_unwatched
 
         async def subject_of() -> "Subject | None":
             return await self.gate_subject(user_id or "", session, kwargs)
 
+        gate_subject = subject_of if self.has_gate_subject else None
         try:
+            if is_unwatched_run(session):
+                why = await why_not_unwatched(
+                    self.name, kwargs, user_id, session, gate_subject
+                )
+                if why is None:
+                    return None, DECIDED
+                return (
+                    self._refused(session, tool_call_id, "not_in_a_routines_run", why),
+                    None,
+                )
             decision = await check_action(
                 self.name,
                 kwargs,
                 user_id,
                 session,
                 tool_call_id,
-                subject_of=subject_of if self.has_gate_subject else None,
+                subject_of=gate_subject,
                 context_of=lambda: self.gate_context(kwargs),
                 args_bound=args_bound,
             )

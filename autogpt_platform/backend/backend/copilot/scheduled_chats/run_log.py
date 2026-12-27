@@ -65,7 +65,8 @@ def finished_event(
     *,
     routine_id: str,
     turn_id: str,
-    session_id: str,
+    # None for one that never started.
+    session_id: str | None,
     title: str,
     status: RoutineRunStatus,
     reason: str | None,

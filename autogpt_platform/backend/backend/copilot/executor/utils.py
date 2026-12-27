@@ -214,6 +214,8 @@ class ScheduledTurnOrigin(BaseModel):
     routine_id: str | None = None
     # Whether the routine is one of a team's expert, whose runs have a chat each.
     team_routine: bool = False
+    # What such a routine's last run found, which this one is handed.
+    last_result: str | None = None
     cron: str | None = None
     # A scheduled chat its owner set up, or a chat's own turn resumed or
     # sent at its budget reset. Both alert; only a scheduled chat has a

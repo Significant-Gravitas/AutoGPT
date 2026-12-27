@@ -24,12 +24,14 @@ from pydantic import BaseModel
 
 from backend.api.features.experts.team_expert_models import TeamExpertRoutine
 from backend.api.features.orgs.rollout import team_expert_chats_enabled
+from backend.copilot.active_turns import get_inflight_turn_limit
 from backend.copilot.constants import (
     COPILOT_ERROR_PREFIX,
     COPILOT_RETRYABLE_ERROR_PREFIX,
     COPILOT_SYSTEM_PREFIX,
 )
 from backend.copilot.scheduled_chats.run_log import RESULT, RUN_FINISHED
+from backend.copilot.turn_queue import count_inflight_turns
 from backend.data.activity_event import ActivityEvent
 from backend.data.expert_access import team_expert_at_work_where, team_expert_standing
 from backend.util.cron import validate_cron
@@ -42,6 +44,8 @@ LATEST = timedelta(hours=6)
 SHORTEST_INTERVAL = timedelta(hours=1)
 # One that runs a single time and couldn't yet is tried again this often till then.
 TRY_AGAIN = timedelta(hours=1)
+# As one is whose responsible person has too many chats going.
+WAIT_FOR_A_CHAT = timedelta(minutes=5)
 # Enough of the last result to compare with. The whole text is in its chat.
 MAX_LAST_RESULT = 8_000
 # The last run that worked is looked for among this many.
@@ -61,6 +65,8 @@ NotNow = Literal[
     # The expert is archived, or its team or organization is gone.
     "expert_gone",
     "expert_paused",
+    # As many chats of theirs work or wait as may at once. Asked again soon.
+    "too_many_chats",
 ]
 
 
@@ -74,6 +80,10 @@ class TeamRoutineRun(BaseModel):
     user_id: str
     title: str
     prompt: str
+    # Or it runs a single time.
+    repeats: bool = True
+    # The expert's connections it may use.
+    connection_ids: list[str] = []
     last_result: str | None = None
 
 
@@ -256,6 +266,9 @@ async def team_routine_to_run(routine_id: str) -> TeamRoutineCheck:
         return _not_now(routine_id, "expert_gone")
     if at_work.schedulesPausedAt is not None:
         return _not_now(routine_id, "expert_paused")
+    if await count_inflight_turns(row.responsibleUserId) >= get_inflight_turn_limit():
+        await _wait_for_a_chat(row)
+        return _not_now(routine_id, "too_many_chats")
     return TeamRoutineCheck(
         run=TeamRoutineRun(
             routine_id=row.id,
@@ -265,8 +278,24 @@ async def team_routine_to_run(routine_id: str) -> TeamRoutineCheck:
             user_id=row.responsibleUserId,
             title=row.title,
             prompt=row.prompt,
+            repeats=row.runAt is None,
+            connection_ids=row.connectionIds,
             last_result=await _last_result(row),
         )
+    )
+
+
+async def _wait_for_a_chat(row: prisma.models.ExpertRoutine) -> None:
+    """Have it claimed again soon, unless it is due before that anyway or its time is
+    too long past. It starts late then, and no chat is made for it meanwhile."""
+    now = datetime.now(UTC)
+    if row.runAt is None:
+        time = next_run(row.crons, None, row.timezone or "UTC", after=now - LATEST)
+        if time is None or time > now:
+            return
+    soon = now + WAIT_FOR_A_CHAT
+    await prisma.models.ExpertRoutine.prisma().update_many(
+        where={"id": row.id, "nextRunAt": {"gt": soon}}, data={"nextRunAt": soon}
     )
 
 

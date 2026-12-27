@@ -53,6 +53,7 @@ class ExpertAccess(str, Enum):
 ROUTINES_WHEN_ARCHIVED: ExpertRoutineUpdateManyMutationInput = {
     "enabledAt": None,
     "nextRunAt": None,
+    "connectionIds": [],
     "responsibleUserId": None,
 }
 

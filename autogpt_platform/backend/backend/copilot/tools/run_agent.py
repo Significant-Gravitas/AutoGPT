@@ -22,10 +22,12 @@ from backend.copilot.gate.subject import (
     graph_cost_credits,
     workflow_subject,
 )
+from backend.copilot.gate.unwatched import why_workflow_not_unwatched
 from backend.copilot.gate.workflow import awaiting_whom, card_chat_for_run
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import denied_graph_providers
 from backend.copilot.providers import SUPPORTED_PROVIDERS
+from backend.copilot.session_permissions import is_unwatched_run
 from backend.copilot.tool_display import emit_tool_display_name
 from backend.copilot.tracking import track_chat_outcome
 from backend.copilot.tree import charge_credits
@@ -549,6 +551,18 @@ class RunAgentTool(BaseTool):
                     graph_id=graph.id,
                     graph_version=graph.version,
                 ).from_outside()
+
+            if is_unwatched_run(session):
+                asks = library_agent is None or (
+                    library_agent.settings.human_in_the_loop_safe_mode
+                )
+                why = why_workflow_not_unwatched(graph, params.inputs, asks=asks)
+                if why is not None:
+                    return ErrorResponse(
+                        message=why,
+                        error="not_in_a_routines_run",
+                        session_id=session_id,
+                    )
 
             # Before the credential and input prompts: no setup card for a
             # run that the ceiling refuses anyway.

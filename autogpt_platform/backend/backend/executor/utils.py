@@ -91,6 +91,7 @@ from backend.integrations.credential_scope import (
     TeamExpertActor,
     acting_as,
     acting_team_expert,
+    usable_here,
 )
 from backend.integrations.credentials_store import (
     CredentialsSnapshot,
@@ -100,6 +101,7 @@ from backend.integrations.credentials_store import (
     retired_system_credential_message,
 )
 from backend.integrations.expert_connections import (
+    connections_of_run,
     team_expert_actor,
     turn_connections,
 )
@@ -1938,7 +1940,7 @@ async def _enforce_expert_credential_scope(
     """
     if not graph_credentials_inputs:
         return
-    allowed = set(
+    allowed = usable_here(
         await get_experts_db().expert_allowed_credential_ids(user_id, expert_id)
     )
     denied = sorted(
@@ -2085,6 +2087,20 @@ def _files_chat(
     if trigger == ExecutionTrigger.COPILOT:
         return trigger_ref
     return execution_context.files_session_id if execution_context else None
+
+
+async def _only_connections(
+    is_new_execution: bool, files_session_id: str | None
+) -> list[str] | None:
+    """Which connections the run may use: those of the work that starts it. A resumed
+    run is started by nobody's, so the chat it came from is asked."""
+    acting = acting_team_expert()
+    if acting is None:
+        return None
+    if not is_new_execution and files_session_id is not None:
+        return await connections_of_run(files_session_id)
+    only = acting.only_connections
+    return None if only is None else sorted(only)
 
 
 async def _add_graph_execution(
@@ -2642,6 +2658,9 @@ async def _add_graph_execution(
             "graph_version": graph_exec.graph_version,
             "root_execution_id": execution_context.root_execution_id or graph_exec.id,
             "files_session_id": files_session_id,
+            "only_connections": await _only_connections(
+                is_new_execution, files_session_id
+            ),
         }
     )
 

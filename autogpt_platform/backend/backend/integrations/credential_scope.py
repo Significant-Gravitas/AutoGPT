@@ -15,7 +15,7 @@ connections can be read or written (`backend.integrations.expert_connections`).
 import logging
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from enum import Enum
@@ -38,6 +38,20 @@ class TeamExpertActor(BaseModel):
     organization_id: str
     team_id: str
     user_id: str
+    # Which of the connections it was given this work may use; None for all of them.
+    # A run of one of its routines, which nobody watches, has a list of its own.
+    only_connections: frozenset[str] | None = None
+
+    def may_use(self, connection_id: str) -> bool:
+        return self.only_connections is None or connection_id in self.only_connections
+
+    def limited_to(self, connection_ids: Iterable[str] | None) -> "TeamExpertActor":
+        """The same with no other connections than these, never with more than it
+        has. None limits nothing."""
+        if connection_ids is None:
+            return self
+        only = frozenset(filter(self.may_use, connection_ids))
+        return self.model_copy(update={"only_connections": only})
 
 
 class PersonalConnectionsClosedError(Exception):
@@ -119,14 +133,24 @@ def acting_team_expert_id() -> str | None:
     return actor.expert_id if actor else None
 
 
+def usable_here(connection_ids: Iterable[str]) -> set[str]:
+    """Those of an expert's connections that the work this is called in may use."""
+    actor = acting_team_expert()
+    return {id for id in connection_ids if actor is None or actor.may_use(id)}
+
+
 @contextmanager
 def acting_as(actor: TeamExpertActor | None) -> Iterator[None]:
     """The work inside is *actor*'s. None changes nothing, so a scope entered
-    inside a team's expert's work never opens a person's connections again.
+    inside a team's expert's work never opens a person's connections again, and one
+    for the same expert never more than the work around it may use.
     For what runs inside other work, as a tool call does in its turn."""
     if actor is None:
         yield
         return
+    around = acting_team_expert()
+    if around is not None and around.expert_id == actor.expert_id:
+        actor = actor.limited_to(around.only_connections)
     with acting_only_as(actor):
         yield
 

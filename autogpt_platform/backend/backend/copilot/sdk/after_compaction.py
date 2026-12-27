@@ -59,6 +59,8 @@ _PRIORITY = (
     "expert_workflows",
     # The only place an expert hears about its own machine.
     "expert_computer",
+    # What a routine's last run found, which nothing else says.
+    "last_result",
     # Standing work the expert offers; `tool:list_routines` lists it again.
     "routines",
     # The roster; `tool:list_team` lists it again.

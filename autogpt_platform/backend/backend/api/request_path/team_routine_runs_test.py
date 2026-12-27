@@ -252,6 +252,8 @@ async def test_a_run_is_for_whoever_is_responsible(
         "user_id": scene.lead.user_id,
         "title": "Digest",
         "prompt": "Sum up the week.",
+        "repeats": True,
+        "connection_ids": [],
         "last_result": None,
     }
 

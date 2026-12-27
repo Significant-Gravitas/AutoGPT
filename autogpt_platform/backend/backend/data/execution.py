@@ -163,6 +163,9 @@ class ExecutionContext(BaseModel):
     # The chat whose files a team's expert may open and add to in the run. It
     # opens no others: they are the files of the person the run is for.
     files_session_id: Optional[str] = None
+    # Which of its connections the run may use, where a run of a team expert's
+    # routine started it. None for all it was given.
+    only_connections: Optional[list[str]] = None
 
 
 # -------------------------- Models -------------------------- #
