@@ -74,14 +74,17 @@ routines:
 - key: personal-newsletter
   title: A personal newsletter on the topics you follow
   prompt: |-
-    Run the Personal Newsletter workflow installed on you with the topics, writing style, email address and time range the owner gave. Its email step sends through the owner's Google account.
+    Find what is new on the topics the owner follows since your last edition, or over the last day if this is the first. If you don't know their topics, ask for them here and stop: never guess them.
 
-    When it finishes, reply in one line: the edition went out, to which address, covering which dates. If the run was blocked or failed, a missing Google connection included, say which, and the one step that would fix it. Never say an edition went out unless the run says it did.
+    Write one edition: a one-line summary at the top, then one short item per story, the most useful first, each with its source link and date. Never repeat a story from an earlier edition, and never include one you cannot link.
+
+    Email it with the Send Email To Me block, which goes to the owner's own account address, so never ask for one. Then reply here in one line: the edition went out, and which dates it covers. If the email did not send, post the edition here and say why. A day with nothing new is one line here, not an email.
   crons:
   - H 7 * * *
   asks:
-  - Which topics should it cover, and which email address should it go to?
-  - How far back should each edition look, and when should it land, in which timezone?
+  - Which topics should it cover?
+  - What time should it land, and in which timezone?
+  - Can it use your connected services? It can't email you without that.
   session_mode: THREAD
 skills:
 - multi-source-research-synthesis
