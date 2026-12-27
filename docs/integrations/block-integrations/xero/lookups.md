@@ -70,6 +70,7 @@ Asks Xero for contacts matching the search text, sorted by name, and returns at 
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
 | contacts | Matching active contacts, by name | List[XeroContact] |
+| has_more | True when the list is full, so there may be more contacts; raise limit or search for part of a name | bool |
 
 ### Possible use case
 <!-- MANUAL: use_case -->
@@ -105,6 +106,7 @@ Reads the organisation's whole list of products and services, sorted by name, th
 |--------|-------------|------|
 | error | Error message if the operation failed | str |
 | items | Matching products and services, by name | List[XeroItem] |
+| has_more | True when more of them match than limit let through | bool |
 
 ### Possible use case
 <!-- MANUAL: use_case -->

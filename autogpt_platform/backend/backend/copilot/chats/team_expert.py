@@ -47,7 +47,7 @@ def team_expert_route(
     elif local:
         refusal = "A team's expert can't work on your own computer."
     elif kickoff:
-        refusal = "Start a new chat with this expert."
+        refusal = "This expert has no setup chat. Start a normal chat with it instead."
     if refusal is not None:
         raise ChatRefusal("invalid_request", 409, refusal)
     if not is_deployment_chat_available():

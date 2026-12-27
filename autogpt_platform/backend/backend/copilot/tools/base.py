@@ -28,6 +28,7 @@ from backend.copilot.google_data_redaction import (
 from backend.copilot.model import ChatSession
 from backend.copilot.response_model import StreamToolOutputAvailable
 from backend.copilot.session_permissions import TEAM_EXPERT_ALLOWED_TOOLS
+from backend.copilot.stopped_call import Stopped
 from backend.copilot.tool_call_context import tool_call_context
 from backend.copilot.tool_image import HeldImage, parse_held_image
 from backend.copilot.tools.team_expert_answers import answer_for_team_expert
@@ -774,8 +775,8 @@ class BaseTool:
             return self._refused(
                 session, tool_call_id, "expert_unavailable", _EXPERT_GONE
             )
-        # Hiding a tool from the schema is presentation; this is the boundary.
-        # A spawned turn's envelope can only ever be narrower than its spawner's.
+        # Hiding a tool from the schema is presentation. This check and the next are
+        # the boundary.
         if (
             acting_team_expert() is not None
             and self.name not in TEAM_EXPERT_ALLOWED_TOOLS
@@ -788,6 +789,7 @@ class BaseTool:
                 "don't try another way.",
             )
         carry_own_team_only(session)
+        # A spawned turn's envelope can only ever be narrower than its spawner's.
         envelope = get_current_envelope()
         allowed_by = self.answers_to(kwargs)
         if envelope is not None and not any(
@@ -1013,6 +1015,7 @@ class BaseTool:
                 session,
                 decision.reason,
                 review_id=decision.review_id,
+                stopped=decision.stopped,
                 args=kwargs,
                 headline=decision.headline,
             ),
@@ -1103,6 +1106,7 @@ class BaseTool:
         session: ChatSession,
         reason: str,
         review_id: str | None = None,
+        stopped: Stopped | None = None,
         args: dict[str, Any] | None = None,
         headline: "Headline | None" = None,
     ) -> StreamToolOutputAvailable:
@@ -1114,11 +1118,12 @@ class BaseTool:
             toolCallId=tool_call_id,
             toolName=self.name,
             output=ApprovalRequiredResponse(
-                message=refusal_message(reason, review_id),
+                message=refusal_message(reason, review_id, stopped),
                 session_id=session.session_id,
                 tool_name=self.name,
                 reason=reason,
                 review_id=review_id,
+                stopped=stopped,
                 ask=headline.ask,
                 object=headline.object,
             ).model_dump_json(),

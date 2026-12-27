@@ -161,6 +161,7 @@ def setup_app_auth(
     mocker: pytest_mock.MockerFixture,
     chat_access_holds: None,
     chat_lookups_read_routes: None,
+    organizations_restrict_nobody: None,
 ):
     """Setup auth overrides for all tests in this module"""
     from autogpt_libs.auth.dependencies import get_request_context

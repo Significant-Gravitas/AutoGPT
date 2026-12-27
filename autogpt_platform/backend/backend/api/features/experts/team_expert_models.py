@@ -182,6 +182,11 @@ class TeamExpert(BaseModel):
 class TeamExpertDetail(BaseModel):
     expert: TeamExpert
     permissions: TeamExpertPermissions
+    waits_for_spend_approval: bool = Field(
+        default=False,
+        description="It reached the approval threshold: its paid work is refused "
+        "until someone who manages the team's experts approves more.",
+    )
 
 
 class TeamExpertList(BaseModel):
