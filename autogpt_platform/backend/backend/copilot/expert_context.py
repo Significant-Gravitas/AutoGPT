@@ -422,14 +422,16 @@ async def build_team_workflows_update(
     user_id: str | None, expert_id: str | None, prior_contents: Iterable[str]
 ) -> str:
     """The ``<expert_workflows>`` block of a team's expert as it is now, when the
-    chat's own (*prior_contents*, its user messages) names other workflows; "" when
-    it doesn't, or the read fails.
+    chat's first message (among *prior_contents*, its user messages) names other
+    workflows, or isn't there: a long chat is loaded without its start. "" when it
+    names the same ones, or the read fails.
 
     Its team changes them while members' chats are open, and nothing it may call
     lists them. A person's own expert has ``find_library_agent`` for that.
 
-    For the current turn's model input only, never stored: every later turn
-    compares with the chat's first message again.
+    For the current turn's model input only, never on the stored message: every
+    later turn compares with the chat's first message again. The CLI's own session
+    keeps each one it was sent, so the text says which list counts.
     """
     if not user_id or not expert_id or acting_team_expert() is None:
         return ""
@@ -443,33 +445,38 @@ async def build_team_workflows_update(
     if expert is None:
         return ""
     now = render_team_expert_workflows_block(expert)
-    if _listed_workflows([now.text]) == _listed_workflows(prior_contents):
+    if _listed_workflows(prior_contents) == _listed_workflows([now.text]):
         return ""
-    return now.model_copy(update={"head": f"{_WORKFLOWS_CHANGED}\n{now.head}"}).text
+    return now.model_copy(update={"head": f"{_WORKFLOWS_NOW}\n{now.head}"}).text
 
 
-_WORKFLOWS_CHANGED = "Your team has changed your workflows since this chat started. This list is the current one and replaces any before it, and what you said about them earlier may no longer hold. It comes with every message for as long as it differs from the list this chat started with: once it stops, that first list is right again."
+_WORKFLOWS_NOW = "Your team can change your workflows while this chat is open. This list is the current one and replaces any before it, and what you said about them earlier may no longer hold. It comes with every message for as long as it differs from the list this chat started with: once it stops, that first list is right again."
 _WORKFLOWS_BLOCK_RE = re.compile(
     r"<expert_workflows>\n(.*?)\n</expert_workflows>", re.DOTALL
 )
 _LISTED_WORKFLOW_RE = re.compile(r"^- .*?\(library_agent_id: ([^,\s]+),", re.MULTILINE)
 
 
-def _listed_workflows(contents: Iterable[str]) -> set[str]:
-    """The library entries that the ``<expert_workflows>`` blocks in *contents* name."""
-    return {
-        entry
-        for content in contents
-        for block in _WORKFLOWS_BLOCK_RE.findall(content)
-        for entry in _LISTED_WORKFLOW_RE.findall(block)
-    }
+def _listed_workflows(contents: Iterable[str]) -> set[str] | None:
+    """The library entries that the first ``<expert_workflows>`` block in *contents*
+    names; None without one, which isn't the same as a block that names none."""
+    for content in contents:
+        if block := _WORKFLOWS_BLOCK_RE.search(content):
+            return set(_LISTED_WORKFLOW_RE.findall(block[1]))
+    return None
 
 
 def _workflow_lines(expert: Expert) -> tuple[str, ...]:
     return tuple(
-        f"- {escape_prompt_xml_tags(w.name or 'Unnamed workflow')} (library_agent_id: {w.library_agent_id}, graph_id: {w.graph_id}): {escape_prompt_xml_tags(w.description or 'No description')}"
+        f"- {_one_line(w.name or 'Unnamed workflow')} (library_agent_id: {w.library_agent_id}, graph_id: {w.graph_id}): {_one_line(w.description or 'No description')}"
         for w in expert.workflows
     )
+
+
+def _one_line(text: str) -> str:
+    """Escaped, and on one line: each line of the list is one workflow, which
+    ``_listed_workflows`` counts on."""
+    return " ".join(escape_prompt_xml_tags(text).split())
 
 
 def render_expert_workflows_block(expert: Expert) -> ContextBlock:

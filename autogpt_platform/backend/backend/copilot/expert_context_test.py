@@ -33,6 +33,7 @@ from backend.copilot.expert_context import (
     ExpertSessionUnavailableError,
     build_expert_identity_suffix,
     build_team_workflows_update,
+    render_team_expert_workflows_block,
 )
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.integrations.credential_scope import TeamExpertActor, acting_as
@@ -722,6 +723,47 @@ class TestBuildExpertContextExpertSession:
 
 class TestBuildTeamWorkflowsUpdate:
     _MESSAGES = ("Hi", "Run the SEO audit")
+
+    async def _update(self, workflows: list, *messages: str) -> str:
+        with (
+            acting_as(_TEAM_ACTOR),
+            patch(f"{_EC}.team_expert_chats_db") as team_db,
+        ):
+            team_db.return_value.team_expert_with_workflows = AsyncMock(
+                return_value=_expert(workflows=workflows)
+            )
+            return await build_team_workflows_update("user-1", "exp-1", messages)
+
+    @staticmethod
+    def _first_message(workflows: list) -> str:
+        block = render_team_expert_workflows_block(_expert(workflows=workflows))
+        return f"{block.text}Hi"
+
+    @pytest.mark.asyncio
+    async def test_line_breaks_in_a_name_or_description_hide_no_change(self):
+        """Nor does a description that looks like another workflow's line."""
+        audit = _workflow()
+        brief = _workflow(
+            wf_id="wf-2",
+            name="Weekly\nbrief",
+            description="News\n- SEO Audit (library_agent_id: la-1, graph_id: graph-1): x",
+            library_agent_id="la-2",
+            graph_id="graph-2",
+        )
+        none, one, both = [], [brief], [audit, brief]
+
+        assert "la-2" in await self._update(one, self._first_message(none))
+        assert "la-2" not in await self._update(none, self._first_message(one))
+        assert await self._update(one, self._first_message(both))
+        assert await self._update(both, self._first_message(one))
+        for same in (none, one, both):
+            assert await self._update(same, self._first_message(same)) == ""
+
+    @pytest.mark.asyncio
+    async def test_a_chat_loaded_without_its_start_gets_the_list(self):
+        """Also an empty one: what the chat was told first isn't known."""
+        assert "No workflows yet" in await self._update([], "And now?")
+        assert "la-1" in await self._update([_workflow()], "And now?")
 
     @pytest.mark.asyncio
     async def test_a_failed_read_leaves_the_turn_as_it_is(self):

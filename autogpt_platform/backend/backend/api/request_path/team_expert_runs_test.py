@@ -990,7 +990,7 @@ async def test_an_open_chat_learns_what_the_team_gives_and_takes(
     )
     assert added.status_code == 200, added.text
     both = await told(first_message, "And now?")
-    assert both.startswith("<expert_workflows>\nYour team has changed")
+    assert both.startswith("<expert_workflows>\nYour team can change")
     assert scene.graph_id in both and graph_id in both
     await _tool(chat, "run_agent", library_agent_id=graph_id, use_defaults=True)
     assert [entry.graph_id for entry in queue.entries] == [graph_id]
