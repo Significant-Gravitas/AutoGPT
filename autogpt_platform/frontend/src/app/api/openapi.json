@@ -43732,6 +43732,7 @@
           "desktop_stream",
           "web_fetch",
           "web_search",
+          "last_result",
           "feature_request_search",
           "feature_request_created",
           "memory_store",
