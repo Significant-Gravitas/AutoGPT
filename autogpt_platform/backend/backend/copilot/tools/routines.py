@@ -26,6 +26,7 @@ from backend.data.db_accessors import experts_db
 from backend.util.exceptions import RoutineNotFoundError, RoutineUnansweredAsksError
 
 from .base import BaseTool
+from .capability_gates import SWITCHES_ROUTINES_OFF
 from .expert_scope import RoutineOwner, resolve_routine_owner
 from .models import (
     ErrorResponse,
@@ -237,6 +238,14 @@ class ScheduleRoutineTool(BaseTool):
             },
             "required": ["enabled"],
         }
+
+    def answers_to(self, args: dict[str, Any] | None) -> tuple[frozenset[str], ...]:
+        """A routine's own run may start none (``ROUTINE_SELF_ESCALATION_TOOLS``).
+        Switching one off is how a run whose work is done ends itself."""
+        own = super().answers_to(args)
+        if args is None or _only_switches_off(args):
+            return (*own, SWITCHES_ROUTINES_OFF)
+        return own
 
     def activity_event(
         self,
@@ -511,6 +520,11 @@ class ScheduleRoutineTool(BaseTool):
             grants_credentials=grant,
             credential_pins=credential_pins,
         )
+
+
+def _only_switches_off(args: dict[str, Any]) -> bool:
+    """Without a ``routine_id`` the call makes a new routine, switched off or not."""
+    return bool(args.get("routine_id")) and args.get("enabled") is False
 
 
 def _run_at(delay_seconds: int | None) -> datetime | None:

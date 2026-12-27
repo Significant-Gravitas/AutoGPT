@@ -35,7 +35,7 @@ from .schema import (
 from .utils import validate_tool_calls
 
 if TYPE_CHECKING:
-    from anthropic.types import Message, MessageParam
+    from anthropic.types import Message, MessageParam, ToolResultBlockParam
     from anthropic.types.message_create_params import MessageCreateParams
 
 _T = TypeVar("_T")
@@ -640,7 +640,7 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
                             "content": [
                                 *(
                                     [{"type": "text", "text": message.content}]
-                                    if message.content
+                                    if message.content.strip()
                                     else []
                                 ),
                                 *(
@@ -655,7 +655,7 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
                             ],
                         }
                     )
-                elif message.content:
+                elif message.content.strip():
                     messages.append(
                         {
                             "role": "assistant",
@@ -663,19 +663,25 @@ class AnthropicProvider(BaseChatModelProvider[AnthropicModelName, AnthropicSetti
                         }
                     )
             elif isinstance(message, ToolResultMessage):
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "tool_result",
-                                "tool_use_id": message.tool_call_id,
-                                "content": [{"type": "text", "text": message.content}],
-                                "is_error": message.is_error,
-                            }
-                        ],
-                    }
-                )
+                tool_result: ToolResultBlockParam = {
+                    "type": "tool_result",
+                    "tool_use_id": message.tool_call_id,
+                    "is_error": message.is_error,
+                }
+                # The API rejects blank text, for example from an empty file
+                if message.content.strip():
+                    tool_result["content"] = [{"type": "text", "text": message.content}]
+                # All results of a reply go into one message. Separate messages would
+                # teach Claude to call one tool at a time.
+                last = messages[-1] if messages else None
+                if (
+                    last
+                    and last["role"] == "user"
+                    and isinstance(last["content"], list)
+                ):
+                    last["content"].append(tool_result)
+                else:
+                    messages.append({"role": "user", "content": [tool_result]})
 
         return messages, kwargs  # type: ignore
 

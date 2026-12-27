@@ -108,7 +108,7 @@ Raise `BlockInputError` when the user has to change an input, and `BlockExecutio
 
 ### What belongs to the person
 
-`run` can ask for `user_id` and the `execution_context`, which say whose run it is. Set `person_use` in the class body to say what the block does with that (`from backend.blocks._person import PersonUse`):
+`run` can ask for `user_id` and the `execution_context`, which say whose run it is. Set `person_use` in the class body, also in a block derived from another one, to say what the block does with that (`from backend.blocks._person import PersonUse`):
 
 - `PersonUse.CANT_TELL`: it can't tell whose run it is. It doesn't ask for `user_id` or read it from the `execution_context`, doesn't pass on what else `run` is handed (`**kwargs`), and imports nothing of the platform that keeps people's things. Handing the `execution_context` to `store_media_file` is fine. Most blocks are this kind.
 - `PersonUse.NOTHING_OF_THEIRS`: it can tell, and reads or changes nothing of theirs.

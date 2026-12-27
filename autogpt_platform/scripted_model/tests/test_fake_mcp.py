@@ -14,8 +14,13 @@ from urllib.parse import urlparse
 import pytest
 from scripted_model.fake_mcp import (
     FAILURE,
+    LARGE_SCHEMA_TOOL,
     LEGACY_VERSION,
+    LONG_DESCRIPTION_TOOL,
     MODERN_VERSION,
+    PROJECTS,
+    PROJECTS_POSITION,
+    PROJECTS_TOOL,
     SERVER_NAMES,
     UNAVAILABLE,
 )
@@ -288,6 +293,50 @@ def test_the_failing_tools_fail_as_their_names_say(scripted_model, era):
         "result",
         "tool error",
     ]
+
+
+@pytest.mark.parametrize("era", ["modern", "legacy"])
+def test_a_catalog_key_lists_as_many_tools_as_higgsfield(scripted_model, era):
+    path = f"/mcp/{era}/catalog-{era}"
+    session: dict[str, str] = {}
+    if era == "legacy":
+        started = send(scripted_model.url, path, legacy("initialize", {}))
+        session = {"Mcp-Session-Id": started.headers["Mcp-Session-Id"]}
+
+    def request(method: str, params: dict | None = None) -> Reply:
+        if era == "modern":
+            return send(scripted_model.url, path, *modern(method, params))
+        return send(scripted_model.url, path, legacy(method, params), session)
+
+    listed = request("tools/list")
+    projects = request("tools/call", {"name": PROJECTS_TOOL, "arguments": {}})
+    generated = request("tools/call", {"name": "gpu_jobs", "arguments": {}})
+    elsewhere = send(
+        scripted_model.url,
+        "/mcp/modern/plain",
+        *modern("tools/call", {"name": "gpu_jobs", "arguments": {}}),
+    )
+
+    tools = listed.result["tools"]
+    names = [tool["name"] for tool in tools]
+    assert len(set(names)) == len(names) == 275
+    assert names[:4] == TOOL_NAMES
+    assert names.index(PROJECTS_TOOL) + 1 == PROJECTS_POSITION
+    schemas = {tool["name"]: len(json.dumps(tool["inputSchema"])) for tool in tools}
+    assert max(schemas, key=lambda name: schemas[name]) == LARGE_SCHEMA_TOOL
+    assert 40_000 < schemas[LARGE_SCHEMA_TOOL] < 45_000
+    longest = max(tools, key=lambda tool: len(tool["description"]))
+    assert longest["name"] == LONG_DESCRIPTION_TOOL
+    assert 6_000 < len(longest["description"]) < 8_000
+    assert json.loads(projects.result["content"][0]["text"]) == {"projects": PROJECTS}
+    assert generated.result["content"] == [{"type": "text", "text": "ran gpu_jobs"}]
+    assert elsewhere.result["isError"] is True
+    [listing] = [
+        c
+        for c in calls(scripted_model, f"catalog-{era}")
+        if c["method"] == "tools/list"
+    ]
+    assert listing["bytes"] == len(listed.text.encode()) > 600_000
 
 
 def test_each_key_lists_only_its_own_calls(scripted_model):

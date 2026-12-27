@@ -18,6 +18,7 @@ vi.mock("@/app/api/__generated__/endpoints/chat/chat", () => ({
   postV2AddLocalFolder: postAdd,
 }));
 vi.mock("@/app/api/__generated__/endpoints/copilot/copilot", () => ({
+  getGetExperimentalListLocalExecutorsQueryKey: () => ["computers"],
   useGetExperimentalListLocalExecutors: () => ({
     data: undefined,
     isLoading: false,
