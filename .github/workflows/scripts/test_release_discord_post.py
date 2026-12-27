@@ -105,6 +105,7 @@ class FakeWorld:
         # each post asked for.
         self.replies: list[dict] = []
         self.created: list[dict] = []
+        self.after_create = None  # called with each new post's id, to change the world mid-run
         # The team notice webhook.
         self.notices: list[dict] = []
         self.notice_mode = "ok"  # ok, refuse, timeout, 500
@@ -283,7 +284,10 @@ class FakeWorld:
             assert utf16(payload["content"]) <= rdp.CONTENT_LIMIT, "Discord refuses longer text"
             self.created.append(payload)
             message_id = self.add_message(payload["content"], payload.get("embeds"), payload.get("flags", 0))
-            return self._json(200, self._message(message_id, payload))
+            answer = self._message(message_id, payload)
+            if self.after_create:
+                self.after_create(message_id)
+            return self._json(200, answer)
         match = re.fullmatch(r"/messages/([0-9]+)", rest)
         if method == "GET" and match and self.read_mode != "ok":
             return {
@@ -2512,6 +2516,15 @@ class Anyway(unittest.TestCase):
         del self.world.releases[TAG]
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="deleted", ANNOUNCE_RELEASE_ID=str(self.release["id"]), **PING), 0)
         self.assertEqual(self.world.messages, {})
+
+    def test_a_post_removed_while_the_ping_goes_out_takes_the_ping_message_with_it(self):
+        # A take-down run removes the post between anyway's checks and its ping.
+        self.world.after_create = lambda message_id: self.world.messages.pop(self.post_id, None)
+        self.assertEqual(self.go([BELL, BELL]), 0)
+        self.assertEqual(self.world.messages, {})
+        self.assertEqual(self.lines(), [
+            "**AutoGPT Platform v0.12.1 was pinged, but its post was removed meanwhile.** The ping message was deleted too."
+        ])
 
     def test_a_manual_remove_removes_the_ping_message_too_and_a_404_is_fine(self):
         self.assertEqual(self.go([BELL, BELL]), 0)

@@ -1907,6 +1907,17 @@ def ping_anyway(ctx: Context, notifier: NoticeWebhook, post_id: str, deadline: d
         write_ping_status(ctx, ping_id, f"v1 pinged {message_id}")
     except AnnounceError:
         ctx.say("The ping went out, but its record's status could not be written. The record still counts as a ping.")
+    # A take-down that ran while the ping went out can have missed it. If the
+    # post is gone now, the ping message goes too, so it never links to nothing.
+    try:
+        post_still_there = ctx.discord.exists(post_id)
+    except AnnounceError:
+        post_still_there = True  # can't tell: a later take-down finds the message in the record
+    if not post_still_there:
+        ctx.discord.delete(message_id)
+        ctx.say(f"The post was removed while the ping went out, so ping message {message_id} was deleted too.")
+        _team_line(notifier, f"**{name} was pinged, but its post was removed meanwhile.** The ping message was deleted too.", ctx)
+        return
     ctx.say(f"Pinged the role for this release: message {message_id}.")
     _team_line(notifier, f"**Pinged Alert for {name}.** <{link_base}{message_id}>", ctx)
 
