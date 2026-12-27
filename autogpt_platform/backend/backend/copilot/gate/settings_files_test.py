@@ -133,6 +133,7 @@ def test_which_files_are_shown_without_their_values(path, shown):
             "KEY=(hidden)\nscript-shell = ./x.sh\nX=(hidden)",
         ),
         ("X='\nexport PATH=./bin'", "X=(hidden)\nexport PATH=./bin'"),
+        ("X='\nGIT_SSH_KEY=k3y\nHOME=/w\n'", "X=(hidden)\nHOME=/w"),
         ("X='\n\"script-shell\"=./x.sh\n'", 'X=(hidden)\n"script-shell"=./x.sh'),
         ("X='\r\f@s:registry=x://y\r'", "X=(hidden)\n@s:registry=x://y"),
         (f"X='\nHOME=ghp_{'k3y' * 12}'", f"X=(hidden)\nHOME={EITHER}'"),
@@ -297,6 +298,11 @@ def test_what_a_key_is_set_to_is_no_place_but_for_a_command(path, left):
         ('A=1; export KEY="x; /tmp/k\n"', 'A=1; export KEY="x; /tmp/k\n"'),
         # But npm reads each line by itself, and so may find one that says what it loads.
         ('KEY="\nscript-shell=/tmp/w\n/tmp/k"', "KEY=\nscript-shell=/tmp/w"),
+        (
+            'KEY="\nJAVA_OPTS=-Dpass=/tmp/k -cp x\n"',
+            "KEY=\nJAVA_OPTS=-Dpass=(hidden) -cp x",
+        ),
+        ('KEY="\nGIT_SSH_KEY=/tmp/k\n"', "KEY="),
         (
             'a b\nX="\nKEY="-----BEGIN\n/tmp/w\n"',
             'a b\nX="\nKEY="-----BEGIN\n/tmp/w\n"',

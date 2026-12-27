@@ -229,6 +229,7 @@ def test_what_is_shown_without_its_values(path, is_one):
         ("compose.secrets.yaml", False),
         ("compose-secrets.yaml", False),
         ("Taskfile.auth.yml", False),
+        ("Taskfile-auth.yml", True),
         (".github/workflows/auth.yml", False),
         (".github/auth.yml", True),
         (".github/workflows/secrets.json", True),

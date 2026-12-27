@@ -56,7 +56,7 @@ _OF_SETTINGS = re.compile(
     r"\.(ini|toml|jsonc?|ya?ml|properties|conf|cfg|xml)$", re.IGNORECASE
 )
 _STARTS_THINGS = re.compile(
-    r"(^|[/\\])(((docker-)?compose|taskfile)([._-][^/\\]*)?"
+    r"(^|[/\\])((docker-)?compose([._-][^/\\]*)?|taskfile(\.[^/\\]*)?"
     r"|\.(github|gitea|forgejo)[/\\]workflows[/\\][^/\\]+)\.ya?ml$",
     re.IGNORECASE,
 )
