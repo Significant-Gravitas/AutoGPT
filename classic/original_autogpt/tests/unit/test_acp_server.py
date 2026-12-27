@@ -696,7 +696,8 @@ async def test_loading_a_session_that_was_never_saved(
     replies: list[Any], tmp_path: Path
 ) -> None:
     """The computer may have crashed right after the first message."""
-    replies += [FINISH, FINISH]
+    look = tool_calls(call("list_folder", folder="."))
+    replies += [look, FINISH, look, FINISH]
     where = {"cwd": str(tmp_path)}
     async with start(Editor()) as connection:
         session_id = (await connection.new_session(**where)).session_id
@@ -704,10 +705,13 @@ async def test_loading_a_session_that_was_never_saved(
     [state] = acp_server.get_data_dir(tmp_path).glob("agents/*/state.json")
     state.unlink()
 
-    async with start(Editor()) as connection:
+    editor = Editor()
+    async with start(editor) as connection:
         await connection.load_session(session_id=session_id, **where)
+        editor.updates.clear()
         assert await say(connection, session_id, "Count the pears") == "end_turn"
     assert '"""Count the pears"""' in prompts[-1]
+    assert editor.shown[0] == ("tool_call", "call-2", "pending")
 
 
 async def test_closing_a_session_that_cannot_be_saved(

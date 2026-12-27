@@ -173,8 +173,7 @@ class FileStorage(ABC):
         """Check if a full path can't be used here, because of its name or a link."""
         if not self.protected:
             return False
-        path = Path(os.path.normpath(path))
-        return self.protected(path) or (
+        return self.protected(Path(os.path.normpath(path))) or (
             follow_links and self.protected(Path(os.path.realpath(path)))
         )
 

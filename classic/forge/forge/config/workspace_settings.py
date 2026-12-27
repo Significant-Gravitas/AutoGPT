@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import yaml
 from pydantic import BaseModel, Field
+
+_updating = threading.RLock()
+"""Agents in several threads can share the same settings."""
 
 
 class PermissionsConfig(BaseModel):
@@ -78,8 +82,9 @@ class WorkspaceSettings(BaseModel):
 
     def reload(self, workspace: Path) -> None:
         """Take over what the user or another AutoGPT has saved in the meantime."""
-        if (workspace / ".autogpt" / "autogpt.yaml").exists():
-            self.permissions = self.load_or_create(workspace).permissions
+        with _updating:
+            if (workspace / ".autogpt" / "autogpt.yaml").exists():
+                self.permissions = self.load_or_create(workspace).permissions
 
     def add_permission(self, pattern: str, workspace: Path) -> None:
         """Add a permission pattern to the allow list.
@@ -88,10 +93,11 @@ class WorkspaceSettings(BaseModel):
             pattern: The permission pattern to add.
             workspace: Path to the workspace directory for saving.
         """
-        self.reload(workspace)
-        if pattern not in self.permissions.allow:
-            self.permissions.allow.append(pattern)
-            self.save(workspace)
+        with _updating:
+            self.reload(workspace)
+            if pattern not in self.permissions.allow:
+                self.permissions.allow.append(pattern)
+                self.save(workspace)
 
 
 class AgentPermissions(BaseModel):

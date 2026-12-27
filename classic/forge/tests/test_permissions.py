@@ -4,6 +4,7 @@ import importlib
 import ntpath
 import pkgutil
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PureWindowsPath
 from typing import Iterator, cast
 
@@ -16,7 +17,12 @@ from forge.config.workspace_settings import (
     PermissionsConfig,
     WorkspaceSettings,
 )
-from forge.permissions import PATH_ARGUMENTS, ApprovalScope, CommandPermissionManager
+from forge.permissions import (
+    PATH_ARGUMENTS,
+    ApprovalScope,
+    CommandPermissionManager,
+    OwnData,
+)
 
 
 @pytest.fixture
@@ -1322,6 +1328,20 @@ class TestOwnData:
             assert not manager.is_allowed("write_file", arguments), name
         assert manager.is_allowed("write_file", {"filename": "a.txt", "contents": "x"})
 
+    def test_skills_that_are_in_the_workspace(
+        self, workspace: Path, agent_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """This link doesn't make everything in there a skill."""
+        home = workspace.parent / "home"
+        home.mkdir()
+        (home / "skills").symlink_to(workspace)
+        monkeypatch.setattr("forge.permissions.USER_DATA", home)
+        own_data = OwnData(workspace)
+        assert own_data.includes(workspace / ".autogpt/agents/A/state.json")
+        assert own_data.includes(workspace / ".autogpt/autogpt.yaml")
+        assert own_data.includes(home / "acp")
+        assert not own_data.includes(workspace / "a/SKILL.md")
+
     def test_a_pattern_for_git(
         self, manager: CommandPermissionManager, workspace: Path
     ):
@@ -1330,6 +1350,17 @@ class TestOwnData:
         assert manager.check_command("write_file", hook).allowed
         assert manager.is_allowed("write_file", hook)
         assert not manager.is_allowed("write_file", {"filename": ".git/hooks/other"})
+
+
+def test_several_agents_add_permissions(workspace: Path):
+    """They work in different threads, and share the settings of their folder."""
+    settings = WorkspaceSettings.load_or_create(workspace)
+    with ThreadPoolExecutor(8) as pool:
+        for i in range(100):
+            pool.submit(settings.add_permission, f"command_{i}(**)", workspace)
+            pool.submit(settings.reload, workspace)
+    saved = WorkspaceSettings.load_or_create(workspace).permissions.allow
+    assert {f"command_{i}(**)" for i in range(100)} <= set(saved)
 
 
 def test_what_else_is_denied(workspace: Path, agent_dir: Path):

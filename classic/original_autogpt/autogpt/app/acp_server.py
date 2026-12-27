@@ -527,6 +527,10 @@ class Session:
         )
 
     async def _load_agent(self) -> None:
+        transcript = (self._folder / TRANSCRIPT).read_text(encoding="utf-8")
+        ids = re.findall(r'"toolCallId":"call-(\d+)"', transcript)
+        self._call_count = max(map(int, ids), default=0)
+
         manager = AgentManager(
             get_storage(FileStorageBackendName.LOCAL, self._data_dir)
         )
@@ -551,9 +555,6 @@ class Session:
                 permission_manager=self._permissions,
             )
         )
-        transcript = (self._folder / TRANSCRIPT).read_text(encoding="utf-8")
-        ids = re.findall(r'"toolCallId":"call-(\d+)"', transcript)
-        self._call_count = max(map(int, ids), default=0)
 
     def _configure(self, agent: Agent) -> Agent:
         if component_config := self._config.component_config_file:
