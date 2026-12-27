@@ -283,7 +283,6 @@ class CommandPermissionManager:
         paths = self._get_paths(arguments)
         if any(map(self._own_data.includes, paths)):
             return PermissionCheckResult(False, ApprovalScope.DENY)
-        changes_git = self._changes_git(command_name, paths)
 
         agent = self.agent_permissions.permissions
         workspace = self.workspace_settings.permissions
@@ -295,7 +294,7 @@ class CommandPermissionManager:
             (workspace.allow, ApprovalScope.WORKSPACE),
         ):
             allowed = scope != ApprovalScope.DENY
-            if allowed and changes_git:
+            if allowed and self._changes_git(command_name, paths):
                 patterns = list(filter(_may_change_git, patterns))
             if self._matches_patterns(command_name, args_str, patterns):
                 return PermissionCheckResult(allowed, scope)
@@ -342,15 +341,15 @@ class CommandPermissionManager:
                 or ("." if command_name == "list_folder" else "")
             )
             if path:
-                return _resolve(self.workspace / path).as_posix()
+                return _resolve(self.workspace / str(path)).as_posix()
             return ""
 
         # For shell commands, format as "executable:args" (first word is executable)
         if command_name in ("execute_shell", "execute_python"):
             cmd = arguments.get("command_line") or arguments.get("code") or ""
-            if not cmd:
-                return ""
             parts = str(cmd).split(maxsplit=1)
+            if not parts:
+                return ""
             if len(parts) == 2:
                 return f"{parts[0]}:{parts[1]}"
             return f"{parts[0]}:"

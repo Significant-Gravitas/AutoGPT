@@ -1496,6 +1496,16 @@ class TestOwnData:
         copy = {"source": "a", "destination": "bare/config"}
         assert not manager.is_allowed("copy_file", copy)
 
+    @pytest.mark.parametrize(
+        "value", [None, 5, True, "", " ", "a\0b", "\ud800", ["a", None], {"a": 1}]
+    )
+    def test_odd_arguments(self, manager: CommandPermissionManager, value: Any):
+        """Not all strategies check them. The command says best what is wrong."""
+        manager.prompt_fn = lambda *_: (ApprovalScope.ONCE, None)
+        for name, command in COMMANDS.items():
+            for parameter in command.parameters:
+                assert manager.check_command(name, {parameter.name: value}).allowed
+
     def test_a_very_long_path(self, manager: CommandPermissionManager):
         """The folders that it is in would need a lot of memory at once."""
         with less_memory_than(5_000_000):
