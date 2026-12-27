@@ -435,10 +435,10 @@ async def test_a_mistyped_openrouter_model_says_so_and_queues_nothing(
             return httpx.Response(400, json={"error": error})
         return httpx.Response(200, json=_ready() | {"data": [{"embedding": [0.0]}]})
 
-    real_checks(answer)
     mock_enqueue = AsyncMock(return_value=True)
     with patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue):
-        result = await _store()
+        async with real_checks(answer):
+            result = await _store()
 
     assert isinstance(result, ErrorResponse)
     assert result.message == USER_REQUEST_NOT_TAKEN

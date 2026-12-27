@@ -449,10 +449,11 @@ async def probe_embedder(*, force: bool = False) -> ProbeResult:
 async def probe_llm(*, force: bool = False) -> ProbeResult:
     """Send the extraction model a tiny extraction request, to see that it works.
 
-    Costs one answer of at most 16 tokens; the result is reused for a minute.
-    Concurrent callers share one in-flight request. ``force`` skips a cached
-    result written before this call, and reuses a probe already running.
-    The eight-second budget includes time spent waiting for that probe.
+    Costs one answer of at most 16 tokens, and after a 400 a second request at
+    extraction's own limit; the result is reused for a minute. Concurrent callers
+    share one in-flight probe. ``force`` skips a cached result written before this
+    call, and reuses a probe already running. The eight-second budget covers both
+    requests and time spent waiting for that probe.
     Never raises.
     """
     global _llm_probe_cache
