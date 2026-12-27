@@ -58,10 +58,6 @@ services:
     image: significantgravitas/auto-gpt:latest-dev
     env_file:
       - .env
-    ports:
-      ## the API has no authentication, so publish it on localhost only
-      ## (Docker Engine 28.0+; older versions let machines on your local network reach it)
-      - "127.0.0.1:8000:8000"  # remove this if you just want to run a single agent in TTY mode
     profiles: ["exclude-from-up"]
     volumes:
       ## keep agent state between runs

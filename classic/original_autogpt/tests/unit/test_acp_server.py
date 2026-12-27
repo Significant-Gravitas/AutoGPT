@@ -94,6 +94,7 @@ async def start(editor: Editor) -> AsyncIterator[Any]:
         writer.close()
         await asyncio.wait_for(serving, 10)
         await connection.close()
+        assert not [t for t in threading.enumerate() if t.name.startswith("AutoGPT-")]
 
 
 async def say(connection: Any, session_id: str, *content: Any) -> str:
@@ -212,9 +213,34 @@ async def test_permissions(
         "reject_once",
     }
     assert "Always allow delete_file in this session" in [o.name for o in options]
+    everywhere = (tmp_path / ".autogpt/autogpt.yaml").read_text()
+    files = tmp_path.glob(".autogpt/agents/*/permissions.yaml")
+    here = "".join(file.read_text() for file in files)
+    assert ("delete_file" in everywhere) == (answer == "workspace")
+    assert ("delete_file" in here) == (answer == "agent")
     first = [u for u in editor.shown if u[:2] == ("tool_call_update", "call-1")]
     states = ["in_progress", "completed"] if works else ["failed"]
     assert [state for *_, state in first] == states
+
+
+async def test_permission_requests_show_everything(
+    replies: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # This is meant for running AutoGPT without anybody who could answer
+    monkeypatch.setenv("NONINTERACTIVE_MODE", "true")
+    # Before asking, nothing checks if this command is available
+    run = call("execute_shell", command_line="echo ```hi```", working_dir="/tmp")
+    replies += [tool_calls(run), FINISH]
+    editor = Editor()
+    editor.answers = ["deny"]
+    async with start(editor) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+        await say(connection, session.session_id, "Say hi")
+
+    [(tool_call, _)] = editor.permission_requests
+    command, others = tool_call.content[0].content.text.split("\n\n")
+    assert command == "````\necho ```hi```\n````"
+    assert '"working_dir": "/tmp"' in others
 
 
 async def test_a_diff_shows_only_what_the_agent_may_read(
@@ -388,29 +414,36 @@ async def test_quitting_while_it_works(replies: list[Any], tmp_path: Path) -> No
 
 async def test_loading_a_session(replies: list[Any], tmp_path: Path) -> None:
     (tmp_path / "old.txt").touch()
-    replies += [DELETE, tool_calls(call("ask_user", question="Sure?")), DELETE, FINISH]
+    ask = tool_calls(call("ask_user", question="Sure?"))
+    replies += [DELETE, FINISH, DELETE, ask, DELETE, FINISH]
     before, after = Editor(), Editor()
-    before.answers, after.answers = ["deny"], ["once"]
+    before.answers, after.answers = ["deny", "deny"], ["once"]
+    first = "Clean\u2028up"  # Python counts this character as the end of a line
     async with start(before) as connection:
         session = await connection.new_session(cwd=str(tmp_path))
-        await say(connection, session.session_id, "Clean up")
+        await say(connection, session.session_id, first)
+        await say(connection, session.session_id, "Try again")
 
     async with start(after) as connection:
-        damaged = tmp_path / ".autogpt/agents/damaged/acp.jsonl"
-        damaged.parent.mkdir()
-        damaged.touch()
+        for i, line in enumerate(("", "{}", "[1]", '{"content": {"text": ""}}')):
+            damaged = tmp_path / f".autogpt/agents/damaged-{i}/acp.jsonl"
+            damaged.parent.mkdir()
+            damaged.write_text(line)
         found = await connection.list_sessions(cwd=str(tmp_path))
         assert [(s.session_id, s.title) for s in found.sessions] == [
-            (session.session_id, "Clean up")
+            (session.session_id, "Clean")
         ]
         await connection.load_session(cwd=str(tmp_path), session_id=session.session_id)
-        assert after.shown == [("user_message_chunk", "Clean up"), *before.shown]
+        said = [("user_message_chunk", text) for text in (first, "Try again")]
+        assert [update for update in after.shown if update in said] == said
+        assert [update for update in after.shown if update not in said] == before.shown
 
         after.updates.clear()
         await say(connection, session.session_id, "Yes")
     assert "The user's answer: 'Yes'" in "\n".join(prompts)
     assert not (tmp_path / "old.txt").exists()
-    assert after.shown[0] == ("tool_call", "call-2", "pending")
+    # No other call has had this ID, not even the hidden one to finish
+    assert after.shown[0] == ("tool_call", "call-4", "pending")
 
 
 async def test_loading_a_session_without_a_message(
@@ -548,8 +581,9 @@ async def test_it_says_what_went_wrong(
             -32002,
             {"sessionId": "unknown"},
         )
-        with pytest.raises(acp.RequestError, match="Invalid params"):
-            await connection.new_session(cwd="not/absolute")
+        for use in (connection.new_session, connection.list_sessions):
+            with pytest.raises(acp.RequestError, match="Invalid params"):
+                await use(cwd="not/absolute")
 
         no_key = AsyncMock(side_effect=ValueError("OpenAI is unavailable"))
         monkeypatch.setattr(

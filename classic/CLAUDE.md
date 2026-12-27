@@ -44,7 +44,7 @@ poetry run autogpt
 poetry run autogpt acp
 ```
 
-Agents run on `http://localhost:8000` by default.
+The Forge agent runs on `http://localhost:8000` by default.
 
 ### Benchmarking
 ```bash

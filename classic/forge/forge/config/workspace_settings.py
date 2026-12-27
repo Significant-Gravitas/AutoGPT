@@ -27,6 +27,10 @@ class WorkspaceSettings(BaseModel):
                 "finish(*)",
             ],
             deny=[
+                # The agent's own data: what has happened, and what it is allowed to do
+                "read_file({workspace}/.autogpt/agents/**)",
+                "write_file({workspace}/.autogpt/agents/**)",
+                "write_file({workspace}/.autogpt/autogpt.yaml)",
                 "read_file(**.env)",
                 "read_file(**.env.*)",
                 "read_file(**.key)",

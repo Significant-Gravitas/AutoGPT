@@ -14,6 +14,7 @@ import importlib.metadata
 import json
 import logging
 import os
+import re
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -201,18 +202,27 @@ def _answer_questions(proposal: ActionProposal, answer: str) -> ActionResult:
 
 def _find_sessions(workspace: Path) -> Iterator[SessionInfo]:
     for transcript in workspace.glob(f".autogpt/agents/*/{TRANSCRIPT}"):
-        with transcript.open(encoding="utf-8") as f:
-            try:
-                task = json.loads(f.readline())["content"]["text"]
-            except ValueError:
-                continue  # AutoGPT must have crashed when it started
+        try:
+            with transcript.open(encoding="utf-8") as f:
+                task = UserMessageChunk.model_validate_json(f.readline()).content
+        except (OSError, ValueError):
+            continue  # damaged
+        if not isinstance(task, TextContentBlock) or not task.text.strip():
+            continue
         changed = datetime.fromtimestamp(transcript.stat().st_mtime, timezone.utc)
         yield SessionInfo(
             session_id=transcript.parent.name,
             cwd=str(workspace),
-            title=_get_title(task),
+            title=_get_title(task.text.strip()),
             updated_at=changed.isoformat(),
         )
+
+
+def _fence(text: str) -> str:
+    """Show text as it is. Nothing in it can end the fence."""
+    longest = max(map(len, re.findall("`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}\n{text}\n{fence}"
 
 
 def _get_title(task: str) -> str:
@@ -287,7 +297,7 @@ class Session:
             agent_dir=self._folder,
             workspace_settings=workspace_settings,
             agent_permissions=AgentPermissions.load_or_create(self._folder),
-            prompt_fn=None if config.noninteractive_mode else self._ask_permission,
+            prompt_fn=self._ask_permission,
             on_auto_approve=lambda _, __, args, ___: self._report_start(args),
             # A client offers to deny a command once
             remember_denials=False,
@@ -303,7 +313,8 @@ class Session:
         self._question: Optional[concurrent.futures.Future[Any]] = None
 
         self._loop = asyncio.new_event_loop()
-        threading.Thread(target=self._loop.run_forever, name=id, daemon=True).start()
+        self._thread = threading.Thread(target=self._run_loop, name=id, daemon=True)
+        self._thread.start()
 
     #########################################
     # For the server, called in its thread #
@@ -316,6 +327,8 @@ class Session:
         """
         self._stopped = False
         self.turn = asyncio.ensure_future(self._run(self._take_turn(message)))
+        # If the client has gone, nobody else looks at what went wrong
+        self.turn.add_done_callback(lambda turn: turn.cancelled() or turn.exception())
         return self.turn
 
     def stop(self) -> None:
@@ -370,19 +383,34 @@ class Session:
     async def replay(self) -> None:
         """Show the client everything that has happened in this session."""
         transcript = (self._folder / TRANSCRIPT).read_text(encoding="utf-8")
-        for line in transcript.splitlines():
-            notification = SessionNotification.model_validate(
-                {"sessionId": self.id, "update": json.loads(line)}
-            )
+        # Not splitlines, because it also splits at some characters within a message
+        for line in transcript.split("\n"):
+            try:
+                notification = SessionNotification.model_validate(
+                    {"sessionId": self.id, "update": json.loads(line)}
+                )
+            except ValueError:
+                continue  # damaged, or the end
             await self._client.session_update(self.id, notification.update)
 
-    async def close(self) -> None:
+    async def close(self, timeout: Optional[float] = None) -> None:
+        """Stop the agent, and end the thread of this session.
+
+        If a command still blocks it after the timeout, it ends with the program.
+        """
         if self.turn and not self.turn.done():
             self.stop()
-            await asyncio.wait({self.turn})
+            await asyncio.wait({self.turn}, timeout=timeout)
+            if not self.turn.done():
+                return
         if self._agent:
             await self._run(self._agent.web_browser.close())
         self._loop.call_soon_threadsafe(self._loop.stop)
+        await asyncio.to_thread(self._thread.join)
+
+    def _run_loop(self) -> None:
+        self._loop.run_forever()
+        self._loop.close()
 
     async def _run(self, work: Coroutine[Any, Any, T]) -> T:
         """Do something in the thread of this session."""
@@ -459,7 +487,8 @@ class Session:
             )
         )
         transcript = (self._folder / TRANSCRIPT).read_text(encoding="utf-8")
-        self._call_count = transcript.count('"tool_call"')
+        ids = re.findall(r'"toolCallId":"call-(\d+)"', transcript)
+        self._call_count = max(map(int, ids), default=0)
 
     def _configure(self, agent: Agent) -> Agent:
         if component_config := self._config.component_config_file:
@@ -565,9 +594,14 @@ class Session:
             )
         else:
             # In full, because the title of a long command doesn't have all of it
-            text = arguments.get("command_line") or arguments.get("code")
-            text = text or json.dumps(arguments, indent=2, ensure_ascii=False)
-            content = ContentToolCallContent(content=_text(f"```\n{text}\n```"))
+            rest = dict(arguments)
+            code = rest.pop("command_line", None) or rest.pop("code", None)
+            parts = [str(code)] if code else []
+            if rest or not code:
+                parts.append(json.dumps(rest, indent=2, ensure_ascii=False))
+            content = ContentToolCallContent(
+                content=_text("\n\n".join(map(_fence, parts)))
+            )
 
         title = " ".join(str(tool).split())
         self._call_count += 1
@@ -635,7 +669,10 @@ class Session:
 
     def _get_call(self, arguments: dict[str, Any]) -> _Call:
         """Find a call by its arguments, because the permission manager has no IDs"""
-        return next(call for call in self._calls if call.tool.arguments is arguments)
+        for call in self._calls:
+            if call.tool.arguments is arguments:
+                return call
+        raise LookupError("This is not one of the commands that the agent proposed")
 
     def _report_start(self, arguments: dict[str, Any]) -> None:
         call = self._get_call(arguments)
@@ -708,10 +745,13 @@ class ACPServer:
         self._client = conn
 
     def disconnect(self) -> None:
-        """Stop everything, because the client has gone."""
+        """Take note that the client has gone, so nothing waits for it any more."""
         self._disconnected = True
         for session in self._sessions.values():
             session.stop()
+
+    async def close(self) -> None:
+        await asyncio.gather(*(s.close(timeout=2) for s in self._sessions.values()))
 
     async def initialize(
         self, protocol_version: int, **kwargs: Any
@@ -773,6 +813,8 @@ class ACPServer:
         self._check_initialized()
         if cursor:
             raise acp.RequestError.invalid_params({"cursor": "There is only one page"})
+        if cwd and not Path(cwd).is_absolute():
+            raise acp.RequestError.invalid_params({"cwd": "This has to be absolute"})
         folders = (
             {Path(cwd)}
             if cwd
@@ -854,6 +896,9 @@ class ACPServer:
         # The agent compares this with other paths, in which links are resolved
         workspace = workspace.resolve()
         config = ConfigBuilder.build_config_from_env(workspace=workspace)
+        config.noninteractive_mode = False  # The client can always ask the user
+        if config.file_storage_backend != FileStorageBackendName.LOCAL:
+            logger.warning("AutoGPT works in the client's folder, not in a bucket.")
         try:
             await assert_config_has_required_llm_api_keys(config)
         except ValueError as e:
@@ -954,4 +999,7 @@ async def serve_acp(source: BinaryIO, target: BinaryIO) -> None:
     """Work for a client until it closes the connection."""
     server = ACPServer()
     reader, writer = open_streams(source, target, on_end=server.disconnect)
-    await acp.run_agent(cast(acp.Agent, server), writer, reader)
+    try:
+        await acp.run_agent(cast(acp.Agent, server), writer, reader)
+    finally:
+        await server.close()
