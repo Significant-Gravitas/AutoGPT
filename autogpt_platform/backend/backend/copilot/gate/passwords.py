@@ -44,7 +44,7 @@ _IN_XML = re.compile(rf"(<{_NAME}>)[^<>\n$`]{{4,300}}(?=</)", re.IGNORECASE)
 _BETWEEN_TAGS = re.compile(
     rf"(<{_NAME}>)[^\s<>$`;&|(){{}}]{{4,300}}(?=</)", re.IGNORECASE
 )
-_IS_XML = re.compile(r"\.xml$", re.IGNORECASE)
+_IS_XML = re.compile(r"\.(xml|config)$", re.IGNORECASE)
 _HEADER = re.compile(
     r"(\b(?:authorization|x-[\w-]{0,40}?(?:key|token|auth|secret)[\w-]{0,40})[\"']?"
     r"(?:\s?(?::\s?[\"']?|=\s?[\"'])(?:basic|bearer|token|digest|apikey)\s"
@@ -104,7 +104,7 @@ _AFTER_EQUALS = (
 # allowed, and what runs, as `#{x}` does. In settings `$NAME` is one too, and to a shell each
 # that has such a name in it.
 _NO_KEY = (
-    r"\$\(|`|[$#@{]\{|\{%|^(?:[^\w{}]*\{[^{}\s]*\})+[^\w{}]*$"
+    r"\$\(|`|[$#@{]\{|\{%|^(?:[^\w{}]*\{[^{}\s+/=]{0,60}\})+[^\w{}]*$"
     r"|^<.*>$|^%(?:\(\w+\)s|\w+%)$|^\(hidden"
     r"|^(?:true|false|null|none|read|write)(?![\w@$!])"
 )

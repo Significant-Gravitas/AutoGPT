@@ -108,6 +108,8 @@ def test_what_looks_like_a_header_can_be_a_command_to_a_shell(text, shown):
             "<db><password>*</password></db>",
         ),
         ("app.xml", "<Token>my; key</Token>", "<Token>?</Token>"),
+        ("web.config", "<Token>p&amp;ss</Token>", "<Token>?</Token>"),
+        ("app.xml", "<Token>{k3y+k3y/k3y=}</Token>", "<Token>?</Token>"),
         ("x.tsx", "render(<Token>k3yk3y</Token>)", "render(<Token>*</Token>)"),
         # A name can stand within the quotation, and end like this.
         ("x.sh", 'docker run -e "DB_PASS=hunter2" db', 'docker run -e "DB_PASS=*" db'),
