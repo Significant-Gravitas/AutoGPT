@@ -110,6 +110,15 @@ class OwnData:
         )
 
 
+def is_in_git_folder(path: Path) -> bool:
+    """Whether a path leads to a .git folder, or to something in there.
+
+    Git runs programs that are set up there. So allowing the agent to change other files
+    doesn't include that, unless the user or a pattern says so.
+    """
+    return ".git" in _fold(path).parts
+
+
 class CommandPermissionManager:
     """Manages layered permissions for agent command execution.
 
@@ -240,10 +249,8 @@ class CommandPermissionManager:
             if (
                 allowed
                 and command_name not in READING_COMMANDS
-                and any(".git" in path.parts for path in paths)
+                and any(map(is_in_git_folder, paths))
             ):
-                # Git runs programs that are set up in there. So allowing changes to the
-                # workspace doesn't include that, unless a pattern says so.
                 patterns = [pattern for pattern in patterns if "/.git/" in pattern]
             if self._matches_patterns(command_name, args_str, patterns):
                 return PermissionCheckResult(allowed, scope)

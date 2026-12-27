@@ -145,6 +145,21 @@ async def test_searching_in_a_folder(file_manager_component: FileManagerComponen
 
 
 @pytest.mark.asyncio
+async def test_copying_a_repository(file_manager_component: FileManagerComponent):
+    """Only a copy of the .git folder itself says that it is about that."""
+    for name in ("repo/a.txt", "repo/b/.git/config", "repo/.git/hooks/pre-commit"):
+        await file_manager_component.write_to_file(name, name)
+
+    assert "without the .git folder" in file_manager_component.copy_file("repo", "new")
+    assert file_manager_component.list_folder("new") == ["a.txt"]
+    file_manager_component.copy_file("repo/.git", "new/.git")
+    assert set(file_manager_component.list_folder("new")) == {
+        "a.txt",
+        ".git/hooks/pre-commit",
+    }
+
+
+@pytest.mark.asyncio
 async def test_own_files_in_the_workspace(tmp_path: Path):
     """An agent that works right in a folder has its settings and state there, too."""
     file_manager = FileManagerComponent(

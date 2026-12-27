@@ -145,7 +145,7 @@ AutoGPT uses a **layered permission system** with pattern matching:
 Two rules for the commands that work with files don't depend on these settings:
 
 - The agent can't use the settings files themselves, or the history of agents in `.autogpt/agents`. Lists, searches, copies and archives of a folder leave them out.
-- To change something in a `.git` folder, it needs a permission that names that folder. It can't extract archives that have one in them.
+- To change something in a `.git` folder, it needs a permission that names that folder. A copy of a folder with one in it leaves that out, and an archive with one can't be extracted.
 
 Shell commands, Python code and Git itself are not limited to that. So allow them in general only if the agent may do anything.
 

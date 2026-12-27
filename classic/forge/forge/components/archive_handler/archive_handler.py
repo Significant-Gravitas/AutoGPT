@@ -13,6 +13,7 @@ from forge.agent.protocols import CommandProvider, DirectiveProvider
 from forge.command import Command, command
 from forge.file_storage.base import FileStorage
 from forge.models.json_schema import JSONSchema
+from forge.permissions import is_in_git_folder
 from forge.utils.exceptions import CommandExecutionError
 
 logger = logging.getLogger(__name__)
@@ -296,7 +297,7 @@ class ArchiveHandlerComponent(
             )
         if self.workspace.is_protected(target):
             raise CommandExecutionError(f"Unsafe archive: '{name}' is protected")
-        if ".git" in target.relative_to(destination).as_posix().casefold().split("/"):
+        if is_in_git_folder(target.relative_to(destination)):
             # The permission to extract an archive doesn't say that it has this in it
             raise CommandExecutionError(
                 f"Unsafe archive: Git runs programs that are set up in '{name}'"

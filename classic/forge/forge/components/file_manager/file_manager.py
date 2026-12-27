@@ -14,7 +14,7 @@ from forge.agent.protocols import CommandProvider, DirectiveProvider
 from forge.command import Command, command
 from forge.file_storage.base import FileStorage
 from forge.models.json_schema import JSONSchema
-from forge.permissions import OwnData
+from forge.permissions import OwnData, is_in_git_folder
 from forge.utils.exceptions import CommandExecutionError
 from forge.utils.file_operations import decode_textual_file
 
@@ -304,8 +304,18 @@ class FileManagerComponent(
         if directory := os.path.dirname(destination):
             self.workspace.make_dir(directory)
 
-        self.workspace.copy(source, destination)
-        return f"Copied '{source}' to '{destination}' successfully."
+        files = self.workspace.list_files(source)
+        if not any(map(is_in_git_folder, files)):
+            self.workspace.copy(source, destination)
+            return f"Copied '{source}' to '{destination}' successfully."
+
+        for file in files:
+            if not is_in_git_folder(file):
+                self.workspace.copy(source / file, destination / file)
+        return (
+            f"Copied '{source}' to '{destination}', but without the .git folder in it. "
+            "Copy that separately if you need it, because the user has to allow it."
+        )
 
     @command(
         ["move_file", "rename_file"],
