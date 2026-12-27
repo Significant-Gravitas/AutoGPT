@@ -345,11 +345,9 @@ def _message(
         )
     if gateways:
         text += (
-            f" {gateways} tool gateway(s) listed under gateways: each reaches "
-            "many third-party tools on the user's own account there. Use one "
-            "only when nothing in capabilities does the job. connected=true: "
-            "follow its `how` now. connected=false: tell the user in one line "
-            "that it can do this, and call run_capability(id, "
-            "input={'connect': true})."
+            f" {gateways} connected tool gateway(s) listed under gateways: each "
+            "reaches many third-party tools on the user's own account there. "
+            "Use one only when nothing in capabilities does the job, and follow "
+            "its `how` now."
         )
     return text

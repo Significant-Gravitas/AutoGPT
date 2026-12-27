@@ -1,7 +1,9 @@
 """Tool gateways: MCP servers that reach many third-party tools their own list
 does not name.  They are listed apart from the direct matches, so what they
 cover can be found without outranking a capability that does the job itself,
-and with how to search, check and run what sits behind them."""
+and with how to search, check and run what sits behind them.  Only gateways
+the user has connected are listed: what runs behind one is billed to their own
+account there."""
 
 from __future__ import annotations
 
@@ -23,42 +25,27 @@ GATEWAY_LIMIT = 3
 def select_gateways(
     candidates: list[SearchHit],
     best_coverage: float,
-    concepts: int,
     *,
     service_named: bool = False,
     limit: int = GATEWAY_LIMIT,
 ) -> list[SearchHit]:
     """The gateways worth listing beside a search's own hits.
 
-    When the query names no service, a connected one always is: only its own
-    search knows all it can do.  One the user has not connected must cover more
-    of the query's *concepts* than the best hit, or as many when that is more
-    than one stray word of it.
+    Only connected ones: a gateway the user has not connected is found only
+    when they name it, as a hit with its sign-in card.
 
-    When the query names a service, the hits are that service's, so a gateway,
-    connected or not, is listed only when it covers more of the query than the
-    best of them, and at least two concepts.
+    When the query names no service, a connected gateway always is listed:
+    only its own search knows all it can do.  When the query names a service,
+    the hits are that service's, so a gateway is listed only when it covers
+    more of the query than the best of them, and at least two concepts.
     """
-    tie_floor = max(best_coverage, min(concepts, 2))
-
-    def fits(hit: SearchHit) -> bool:
-        if service_named:
-            return hit.coverage > best_coverage and hit.coverage >= 2
-        if hit.connected:
-            return True
-        return hit.coverage >= 1 and (
-            hit.coverage > best_coverage or hit.coverage >= tie_floor
-        )
-
-    kept = [hit for hit in candidates if fits(hit)]
-    kept.sort(
-        key=lambda hit: (
-            not hit.connected,
-            -hit.coverage,
-            -hit.score,
-            hit.entry.name.lower(),
-        )
-    )
+    kept = [
+        hit
+        for hit in candidates
+        if hit.connected
+        and (not service_named or (hit.coverage > best_coverage and hit.coverage >= 2))
+    ]
+    kept.sort(key=lambda hit: (-hit.coverage, -hit.score, hit.entry.name.lower()))
     return kept[:limit]
 
 

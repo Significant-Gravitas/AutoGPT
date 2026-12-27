@@ -44,10 +44,28 @@ def _gateway_ids(result: SearchResult) -> list[str]:
         "stock price",
     ],
 )
-def test_a_job_only_a_gateway_covers_lists_it_before_it_is_connected(index, query):
-    result = index.search(query, connections=NOTHING)
+def test_a_job_only_a_gateway_covers_lists_it_once_connected(index, query):
+    result = index.search(query, connections=WITH_AIMLAPI)
     assert _gateway_ids(result) == [AIMLAPI]
-    assert result.gateways[0].connected is False
+    assert result.gateways[0].connected is True
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "tiktok profile",
+        "amazon product reviews",
+        "stock price",
+        "tarot reading",
+        "Amazon product customer reviews by ASIN",
+        "reddit search posts comments",
+        "send email",
+    ],
+)
+def test_a_gateway_the_user_has_not_connected_is_never_offered(index, query):
+    result = index.search(query, connections=NOTHING)
+    assert _gateway_ids(result) == []
+    assert AIMLAPI not in result.ids
 
 
 @pytest.mark.parametrize("connections", [NOTHING, WITH_AIMLAPI], ids=["off", "on"])
@@ -67,7 +85,6 @@ def test_a_gateway_never_outranks_what_does_the_job(index, query, leaders, conne
     assert AIMLAPI not in result.ids
 
 
-@pytest.mark.parametrize("connections", [NOTHING, WITH_AIMLAPI], ids=["off", "on"])
 @pytest.mark.parametrize(
     "query",
     [
@@ -77,10 +94,8 @@ def test_a_gateway_never_outranks_what_does_the_job(index, query, leaders, conne
         "reddit search posts comments",
     ],
 )
-def test_a_named_service_that_covers_less_does_not_hide_a_gateway(
-    index, query, connections
-):
-    result = index.search(query, connections=connections)
+def test_a_named_service_that_covers_less_does_not_hide_a_gateway(index, query):
+    result = index.search(query, connections=WITH_AIMLAPI)
     assert result.service is not None
     assert _gateway_ids(result) == [AIMLAPI]
     assert AIMLAPI not in result.ids
@@ -99,22 +114,7 @@ def test_a_connected_gateway_is_offered_for_words_it_does_not_hold(index):
     assert _gateway_ids(index.search("tarot reading", connections=NOTHING)) == []
 
 
-@pytest.mark.parametrize(
-    "query",
-    [
-        "reddit posts",
-        "google maps reviews",
-        "send email",
-        "create spreadsheet",
-        # One stray word of the query is in what the gateway covers.
-        "pagerduty on call",
-        "text compare equals",
-    ],
-)
-def test_a_job_the_platform_does_offers_no_unconnected_gateway(index, query):
-    assert _gateway_ids(index.search(query, connections=NOTHING)) == []
-
-
+@pytest.mark.parametrize("connections", [NOTHING, WITH_AIMLAPI], ids=["off", "on"])
 @pytest.mark.parametrize(
     "query, first",
     [
@@ -126,8 +126,8 @@ def test_a_job_the_platform_does_offers_no_unconnected_gateway(index, query):
         ("composio gmail", COMPOSIO),
     ],
 )
-def test_a_gateway_asked_for_by_name_leads_the_hits(index, query, first):
-    result = index.search(query, connections=WITH_AIMLAPI)
+def test_a_gateway_asked_for_by_name_leads_the_hits(index, query, first, connections):
+    result = index.search(query, connections=connections)
     assert result.ids[0] == first
     assert _gateway_ids(result) == []
 
@@ -138,55 +138,51 @@ def test_a_graph_search_or_a_kind_filter_lists_no_gateway(index):
         assert result.gateways == []
 
 
-def _hit(name: str, coverage: float, score: float, connected: bool) -> SearchHit:
+def _hit(name: str, coverage: float, score: float, connected: bool | None) -> SearchHit:
     entry = CapabilityEntry(id=name, kind="mcp_server", name=name, purpose=name)
     return SearchHit(entry=entry, score=score, coverage=coverage, connected=connected)
 
 
-def test_gateways_are_ordered_by_connection_then_fit_and_capped():
+def test_connected_gateways_are_ordered_by_fit_and_capped():
     hits = [
-        _hit("weak", 1.0, 9.0, False),
-        _hit("fit", 2.0, 1.0, False),
-        _hit("better fit", 2.0, 2.0, False),
-        _hit("connected", 0.0, 0.0, True),
-        _hit("third", 2.0, 0.5, False),
+        _hit("not connected", 3.0, 9.0, False),
+        _hit("weak", 0.0, 0.0, True),
+        _hit("fit", 2.0, 1.0, True),
+        _hit("better fit", 2.0, 2.0, True),
+        _hit("best fit", 3.0, 0.5, True),
     ]
-    chosen = select_gateways(hits, best_coverage=2.0, concepts=3)
-    assert [hit.entry.name for hit in chosen] == ["connected", "better fit", "fit"]
+    chosen = select_gateways(hits, best_coverage=2.0)
+    assert [hit.entry.name for hit in chosen] == ["best fit", "better fit", "fit"]
 
 
-@pytest.mark.parametrize(
-    "coverage, best, concepts, listed",
-    [
-        (1.0, 1.0, 1, True),  # the whole query
-        (1.0, 1.0, 2, False),  # a tie on one word of it
-        (2.0, 2.0, 3, True),
-        (1.0, 0.5, 3, True),  # nothing else has even that word
-        (0.5, 0.0, 1, False),  # a synonym only
-        (1.0, 2.0, 2, False),
-    ],
-)
-def test_an_unconnected_gateway_has_to_fit_the_query(coverage, best, concepts, listed):
-    hits = [_hit("gateway", coverage, 1.0, connected=False)]
-    assert bool(select_gateways(hits, best, concepts)) is listed
+def test_a_connected_gateway_is_listed_whatever_a_query_without_a_service_says():
+    hits = [_hit("gateway", 0.0, 0.0, True)]
+    assert select_gateways(hits, best_coverage=3.0) == hits
 
 
-@pytest.mark.parametrize(
-    "coverage, best, connected, listed",
-    [
-        (3.0, 1.0, False, True),
-        (2.0, 1.0, False, True),
-        (2.0, 2.0, False, False),
-        (1.0, 0.0, False, False),
-        (1.5, 1.0, False, False),
-        (1.0, 1.0, True, False),
-    ],
-)
-def test_beside_a_named_service_a_gateway_has_to_cover_more(
-    coverage, best, connected, listed
+@pytest.mark.parametrize("connected", [False, None], ids=["off", "unknown"])
+@pytest.mark.parametrize("service_named", [False, True], ids=["unnamed", "named"])
+@pytest.mark.parametrize("coverage, best", [(3.0, 0.0), (1.0, 1.0), (0.0, 0.0)])
+def test_an_unconnected_gateway_is_never_listed(
+    coverage, best, service_named, connected
 ):
     hits = [_hit("gateway", coverage, 1.0, connected)]
-    kept = select_gateways(hits, best, concepts=5, service_named=True)
+    assert select_gateways(hits, best, service_named=service_named) == []
+
+
+@pytest.mark.parametrize(
+    "coverage, best, listed",
+    [
+        (3.0, 1.0, True),
+        (2.0, 1.0, True),
+        (2.0, 2.0, False),
+        (1.0, 0.0, False),
+        (1.5, 1.0, False),
+    ],
+)
+def test_beside_a_named_service_a_gateway_has_to_cover_more(coverage, best, listed):
+    hits = [_hit("gateway", coverage, 1.0, True)]
+    kept = select_gateways(hits, best, service_named=True)
     assert bool(kept) is listed
 
 

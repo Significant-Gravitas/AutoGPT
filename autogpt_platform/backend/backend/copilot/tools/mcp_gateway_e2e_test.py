@@ -172,20 +172,31 @@ async def test_calling_a_tool_behind_the_gateway_by_its_id_says_how_to_run_it(
     assert '{"tool": "tools_run"' in ran.message
 
 
-async def test_an_unconnected_gateway_is_offered_with_its_connect_call(
-    account: Account,
-):
-    found = await _find(account.user_id, "tiktok profile", connected=False)
-    assert isinstance(found, CapabilityListResponse)
-    assert [(g["id"], g["connected"]) for g in found.gateways] == [(AIMLAPI, False)]
-    assert "input={'connect': true}" in found.message
+async def test_an_unconnected_gateway_is_offered_only_when_named(account: Account):
+    unnamed = await _find(account.user_id, "tiktok profile", connected=False)
+    offered = (
+        unnamed.capabilities + unnamed.gateways
+        if isinstance(unnamed, CapabilityListResponse)
+        else []
+    )
+    assert AIMLAPI not in [listed["id"] for listed in offered]
+
+    named = await _find(account.user_id, "aiml tiktok profile", connected=False)
+    assert isinstance(named, CapabilityListResponse)
+    first = named.capabilities[0]
+    assert (first["id"], first["connected"]) == (AIMLAPI, False)
+    assert named.gateways == []
+    assert "run_capability returns the sign-in card" in named.message
 
 
-@pytest.mark.parametrize("query", ["amazon product reviews", "aiml amazon reviews"])
+@pytest.mark.parametrize(
+    "query, connected",
+    [("amazon product reviews", True), ("aiml amazon reviews", False)],
+)
 async def test_otto_is_told_what_a_gateway_covers_named_or_not(
-    account: Account, query: str
+    account: Account, query: str, connected: bool
 ):
-    found = await _find(account.user_id, query, connected=False)
+    found = await _find(account.user_id, query, connected=connected)
     assert isinstance(found, CapabilityListResponse)
     [listed] = [g for g in found.capabilities + found.gateways if g["id"] == AIMLAPI]
     assert "Amazon and Walmart product data and reviews" in listed["covers"]

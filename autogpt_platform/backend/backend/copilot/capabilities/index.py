@@ -266,7 +266,6 @@ class CapabilityIndex:
         beside = select_gateways(
             [to_hit(idx, "search") for idx in gateways - {*exact, *main}],
             max((hit.coverage for hit in hits), default=0.0),
-            len(query_groups(query)),
             service_named=service_indices is not None,
         )
         return SearchResult(
