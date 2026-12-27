@@ -546,6 +546,8 @@ class TestAnthropicCreateChatCompletion:
         response.usage = MagicMock()
         response.usage.input_tokens = 100
         response.usage.output_tokens = 50
+        response.usage.cache_creation_input_tokens = 0
+        response.usage.cache_read_input_tokens = 0
         response.model_dump = MagicMock(
             return_value={
                 "role": "assistant",
