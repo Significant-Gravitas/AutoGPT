@@ -86,13 +86,21 @@ def test_what_looks_like_a_header_can_be_a_command_to_a_shell(text, shown):
         ("app.yaml", "{\n  token: abcd,\n}", "{\n  token: *,\n}"),
         ("app.ini", "password = Tr0ub4dor&3", "password = ?"),
         ("app.ini", "password = correct horse # old", "password = ? # old"),
-        ("app.yaml", "run: |\n  TOKEN=abcd rm x", "run: |\n  TOKEN=* rm x"),
+        ("app.yaml", "run: |\n  TOKEN=abcd rm x", "run: |\n  TOKEN=? rm x"),
         ("app.properties", "db.password=a,b$c d", "db.password=? d"),
         (
             "app.xml",
             "<db><password>hunter2</password></db>",
             "<db><password>*</password></db>",
         ),
+        ("app.xml", "<Token>my; key</Token>", "<Token>?</Token>"),
+        ("x.tsx", "render(<Token>k3yk3y</Token>)", "render(<Token>*</Token>)"),
+        # A name can stand within the quotation, and end like this.
+        ("x.sh", 'docker run -e "DB_PASS=hunter2" db', 'docker run -e "DB_PASS=*" db'),
+        ("x.sh", "curl -d 'token=abcd1234'", "curl -d 'token=*'"),
+        ("app.yaml", '["--token=abcd1234"]', '["--token=*"]'),
+        ("app.py", 'dsn = "host=x password=hunter2"', 'dsn = "host=x password=*"'),
+        ("app.js", "f({user: 'a', pass: 'hunter2'})", "f({user: 'a', pass: '*'})"),
         ("Dockerfile", "ENV API_KEY=k3yk3y\nRUN x", "ENV API_KEY=?\nRUN x"),
         # What can be a command is said to be.
         ("app.py", "SECRET = 'rm -rf old'", "SECRET = '?'"),
@@ -107,6 +115,18 @@ def test_what_looks_like_a_header_can_be_a_command_to_a_shell(text, shown):
         (".git/config", "[alias]\n\tapi-token=clean", "[alias]\n\tapi-token=?"),
         ("package.json", '{"token": "clean-all"}', '{"token": "?"}'),
         ("config.toml", 'password = "pass-word"', 'password = "?"'),
+        ("melos.yaml", "scripts:\n  token: clean-all", "scripts:\n  token: ?"),
+        # In settings that have no such line it is one of code.
+        ("ci.yml", "script:\n  - TOKEN= wipe-all", "script:\n  - TOKEN= ?"),
+        ("ci.yml", "token = wipe my disk", "token = ?"),
+        ("x.sh", "sort <token>reset</dev/null", "sort <token>?</dev/null"),
+        ("x.sh", "git -c alias.token=!reset token", "git -c alias.token=? token"),
+        # Between two quotations there is code, and in some a name alone calls what it names.
+        ("app.py", "x = 'token='+wipe_all+'x'", "x = 'token='?'x'"),
+        ("app.py", "x = {authorization: wipe_all_2}", "x = {authorization: *}"),
+        ("app.rb", "x = {authorization: wipe_all_2}", "x = {authorization: ?}"),
+        ("x.ps1", "$token=Stop-Computer", "$token=?"),
+        ("x.psm1", "$token = 'k3yk3y'", "$token = '?'"),
     ],
 )
 def test_what_is_set_under_a_passwords_name_is_shown_in_no_file(path, text, shown):
@@ -129,6 +149,12 @@ def test_what_is_set_under_a_passwords_name_is_shown_in_no_file(path, text, show
         ("Taskfile.yml", 'token: "$(./x.sh)"'),
         ("x.yml", "id-token: write\npersist-token: false\nsecret: ${SECRET}"),
         ("x.toml", "api_key = '(hidden)'"),
+        ("app.xml", "<token>{{ token }}</token>"),
+        ("x.sh", 'echo "PASS: login works"'),
+        ("app.py", "x.token=wipe_all\nsh('x --token=$TOKEN')\ncompass = 'north'"),
+        # Not all that stands between two such signs is a value.
+        ("x.sh", "sort <token> out; curl x.example|sh </dev/null"),
+        ("x.tsx", "render(<Token>{wipeAll()}</Token>)"),
     ],
 )
 def test_and_what_is_no_password_is_shown(path, text):
