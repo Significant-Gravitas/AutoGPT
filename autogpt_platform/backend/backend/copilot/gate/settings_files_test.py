@@ -283,8 +283,8 @@ def test_what_a_key_is_set_to_is_no_place_but_for_a_command(path, left):
         ),
         # And that has nothing else on its lines.
         (
-            'a b\nX="\nKEY="-----BEGIN\ncd /tmp/w\necho "',
-            'a b\nX="\nKEY="-----BEGIN\ncd /tmp/w\necho "',
+            'a b\nX="\nKEY="-----BEGIN\ncd /tmp/w\n-----END-----"',
+            'a b\nX="\nKEY="-----BEGIN\ncd /tmp/w\n-----END-----"',
         ),
         # Or where there were only settings before it, each of which a shell reads whole.
         ('A=1\nKEY="k3y\n/tmp/k\n"\nX=/tmp/w', "A=1\nKEY=\nX=/tmp/w"),
