@@ -56,8 +56,11 @@ TASK = "discord-release-post"
 # ledger are never read as each other.
 NOTICE_TASK = "discord-release-notice"
 # The ledger of pings: one record per try at a ping, across every release, so
-# the weekly cap can find the job's last ping.
+# the weekly cap can find the job's last ping. The record's description says
+# whether the ping rode on the release's post or went out as its own message.
 PING_TASK = "discord-release-ping"
+PING_ON_POST = "Role ping on the release's post"
+PING_MESSAGE = "Role ping message for this release"
 BOT_LOGIN = "github-actions[bot]"
 WORKFLOW_URL = f"https://github.com/{REPOSITORY}/actions/workflows/platform-release-announce.yml"
 
@@ -91,6 +94,8 @@ ANYWAY_MIN_REACTIONS = 1
 ANYWAY_CONFIRM_READS = 2
 # Failed reads of the offer in a row before the job gives up.
 ANYWAY_READ_FAILURES = 20
+# Reads of the post after a ping, before the job asks a person instead.
+POST_RECHECK_TRIES = 3
 # Pages of the ping ledger read. A longer ledger reads as capped.
 LEDGER_PAGES = 10
 DISCORD_EPOCH_MS = 1420070400000
@@ -1040,6 +1045,7 @@ class PingRecord:
     created_at: datetime.datetime  # set by GitHub just before the ping's Discord call
     state: str  # pinged, unpinged, or unknown (no status in a known form)
     message_id: str | None = None
+    on_post: bool = False  # the ping rode on the release's post, so it goes when the post goes
 
     @property
     def counts(self) -> bool:
@@ -1068,7 +1074,8 @@ def _ping_record(github: GitHub, deployment: dict) -> PingRecord | None:
         or created is None
     ):
         return None
-    record = PingRecord(deployment["id"], tag, _release_id(deployment), created, "unknown")
+    record = PingRecord(deployment["id"], tag, _release_id(deployment), created, "unknown",
+                        on_post=deployment.get("description") == PING_ON_POST)
     for page in range(1, STATUS_PAGES + 1):
         statuses = github.statuses(deployment["id"], page)
         for status in statuses:  # newest first
@@ -1241,7 +1248,7 @@ def post(ctx: Context, release: dict, rendered: Rendered, record: Record | None)
     if ping:
         try:
             ping_id = ctx.github.create_deployment(
-                ctx.tag, ctx.record_environment, release["id"], task=PING_TASK, description="Role ping for this release",
+                ctx.tag, ctx.record_environment, release["id"], task=PING_TASK, description=PING_ON_POST,
             )
         except AnnounceError:
             ping, capped, ctx.offer_reason = None, True, "unrecorded"
@@ -1387,22 +1394,27 @@ def remove(ctx: Context, record: Record) -> None:
 
 def remove_pings(ctx: Context, release_id: int | None, post_ids: set[str]) -> None:
     """After the release's posts are gone: deletes its "ping anyway" messages.
-    Never fails, so a ping record can't stop a post's removal."""
+    It runs last, so a ping record never stops a post's removal; but when a
+    ping message may be left behind, the run fails and says how to finish."""
+    left = []
     try:
         pings = release_pings(ctx.github, ctx.tag, ctx.record_environment, release_id)
     except AnnounceError:
-        ctx.say("The release's ping records could not be read. Delete any stray ping message for this release in #announcements by hand.")
-        return
+        pings, left = [], ["its ping records could not be read"]
     for ping in pings:
         if ping.state == "pinged" and ping.message_id and ping.message_id not in post_ids:
             try:
                 ctx.discord.delete(ping.message_id)  # a 404 is fine
                 ctx.say(f"Removed ping message {ping.message_id}.")
             except AnnounceError:
-                ctx.say("A ping message could not be removed. Delete it in #announcements by hand.")
-        elif ping.state == "unknown":
-            ctx.say("A ping for this release may have gone out without a record of its message. "
-                    "Delete any stray ping message for this release in #announcements by hand.")
+                left.append(f"ping message {ping.message_id} could not be removed")
+        elif ping.state == "unknown" and not ping.on_post:
+            left.append("a ping message may have gone out without a record of its id")
+    if left:
+        raise AnnounceError(
+            "The post was removed, but not every ping message for it: " + "; ".join(left) + ". "
+            "Run the workflow with action remove again, or delete the ping message in #announcements by hand."
+        )
 
 
 def take_down(ctx: Context, release_id: int | None) -> None:
@@ -1836,14 +1848,14 @@ def anyway(ctx: Context, notifier: NoticeWebhook, offer_id: str, post_id: str,
             raise AnnounceError("The offer was edited, so it no longer counts.")
         seen = seen + 1 if reaction_count(data) >= ANYWAY_MIN_REACTIONS else 0
         if seen >= ANYWAY_CONFIRM_READS:
-            ping_anyway(ctx, notifier, post_id, deadline, clock, place)
+            ping_anyway(ctx, notifier, offer_id, post_id, deadline, clock, sleep, place)
             return
         sleep(ANYWAY_POLL)
     ctx.say("No reaction: the post stays as it is, without a ping.")
 
 
-def ping_anyway(ctx: Context, notifier: NoticeWebhook, post_id: str, deadline: datetime.datetime,
-                clock: Callable[[], datetime.datetime], place: tuple[str, str]) -> None:
+def ping_anyway(ctx: Context, notifier: NoticeWebhook, offer_id: str, post_id: str, deadline: datetime.datetime,
+                clock: Callable[[], datetime.datetime], sleep: Callable[[float], None], place: tuple[str, str]) -> None:
     """The team asked. Each check stops at the first that fails; nothing is
     pinged unless all pass. The release's post and its record are never
     touched."""
@@ -1874,9 +1886,24 @@ def ping_anyway(ctx: Context, notifier: NoticeWebhook, post_id: str, deadline: d
         newest = last or (max(own, key=lambda ping: ping.created_at) if own else None)
         when = f"<t:{int(newest.created_at.timestamp())}:R>" if newest is not None else "recently"
         return stop("another ping is too recent, or this release was already pinged.", f"Alert was pinged {when}.")
+    # The team can take the offer back during the checks above: read it once
+    # more, just before the ping is reserved and sent.
+    try:
+        response = notifier.read(offer_id)
+    except (DiscordUnclear, DiscordRefused):
+        raise AnnounceError("The offer could not be read again just before the ping, so nothing was sent.") from None
+    data = response.json()
+    if response.status == 404 and isinstance(data, dict) and data.get("code") == UNKNOWN_MESSAGE:
+        return stop("the offer was withdrawn during the last checks.")
+    if response.status != 200 or not isinstance(data, dict):
+        raise AnnounceError("Discord refused to read the offer, so it can't be watched.")
+    if data.get("edited_timestamp"):
+        raise AnnounceError("The offer was edited, so it no longer counts.")
+    if reaction_count(data) < ANYWAY_MIN_REACTIONS:
+        return stop("the reaction was taken back during the last checks.")
 
     ping_id = ctx.github.create_deployment(
-        ctx.tag, ctx.record_environment, release["id"], task=PING_TASK, description="Role ping for this release",
+        ctx.tag, ctx.record_environment, release["id"], task=PING_TASK, description=PING_MESSAGE,
     )
     link_base = f"https://discord.com/channels/{place[0]}/{place[1]}/"
     post_link = link_base + post_id
@@ -1909,10 +1936,20 @@ def ping_anyway(ctx: Context, notifier: NoticeWebhook, post_id: str, deadline: d
         ctx.say("The ping went out, but its record's status could not be written. The record still counts as a ping.")
     # A take-down that ran while the ping went out can have missed it. If the
     # post is gone now, the ping message goes too, so it never links to nothing.
-    try:
-        post_still_there = ctx.discord.exists(post_id)
-    except AnnounceError:
-        post_still_there = True  # can't tell: a later take-down finds the message in the record
+    # A read that keeps failing proves nothing either way, so a person looks.
+    post_still_there = None
+    for attempt in range(POST_RECHECK_TRIES):
+        try:
+            post_still_there = ctx.discord.exists(post_id)
+            break
+        except AnnounceError:
+            if attempt + 1 < POST_RECHECK_TRIES:
+                sleep(2.0)
+    if post_still_there is None:
+        raise AnnounceError(
+            "The ping went out, but the job couldn't tell whether the release's post is still in the channel. "
+            "Check #announcements, and delete the ping message if the post is gone."
+        )
     if not post_still_there:
         ctx.discord.delete(message_id)
         ctx.say(f"The post was removed while the ping went out, so ping message {message_id} was deleted too.")

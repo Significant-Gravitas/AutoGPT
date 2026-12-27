@@ -106,6 +106,7 @@ class FakeWorld:
         self.replies: list[dict] = []
         self.created: list[dict] = []
         self.after_create = None  # called with each new post's id, to change the world mid-run
+        self.delete_refused: set[str] = set()  # message ids Discord refuses to delete
         # The team notice webhook.
         self.notices: list[dict] = []
         self.notice_mode = "ok"  # ok, refuse, timeout, 500
@@ -229,6 +230,7 @@ class FakeWorld:
                 "environment": payload["environment"], "payload": payload["payload"],
                 "creator": {"login": rdp.BOT_LOGIN},
                 "created_at": (self.clock() if self.clock else NOW).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "description": payload.get("description"),
             })
             self.statuses[deployment_id] = []
             return self._json(201, {"id": deployment_id})
@@ -311,6 +313,8 @@ class FakeWorld:
                 message["flags"] = payload["flags"]
             return self._json(200, self._message(match[1], payload))
         if method == "DELETE" and match:
+            if match[1] in self.delete_refused:
+                return self._json(403, {"message": "Missing Permissions", "code": 50013})
             del self.messages[match[1]]
             return rdp.Response(204, b"")
         raise AssertionError(f"unexpected Discord call {method} {rest}")
@@ -2299,6 +2303,16 @@ class PingCap(unittest.TestCase):
 
     # Test 52, for a first post's own ping.
 
+    def test_a_statusless_ping_on_the_post_is_no_alarm_at_take_down(self):
+        self.world.status_write_failures = 3
+        self.world.status_write_failure_re = re.compile(r"v1 pinged ")
+        self.assertEqual(self.runner.run(**PING), 0)
+        [record] = ping_records(self.world)
+        self.assertEqual(self.world.statuses[record["id"]], [])
+        del self.world.releases[TAG]
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="deleted", ANNOUNCE_RELEASE_ID=str(self.release["id"]), **PING), 0)
+        self.assertEqual(self.world.messages, {})
+
     def test_a_first_posts_ping_is_taken_down_with_its_post(self):
         self.assertEqual(self.runner.run(**PING), 0)
         del self.world.releases[TAG]
@@ -2380,7 +2394,7 @@ class Anyway(unittest.TestCase):
         [record] = records
         self.assertEqual(self.world.newest_state(record["id"]), f"v1 pinged {ping_id}")
         self.assertEqual(self.lines(), [f"**Pinged Alert for AutoGPT Platform v0.12.1.** <{POST_LINK}{ping_id}>"])
-        self.assertEqual(self.reads(), 3)
+        self.assertEqual(self.reads(), 4)  # three watching, one more just before the ping
 
     def test_one_read_is_not_enough(self):
         self.assertEqual(self.go([BELL, {}] * 200 + [{}]), 0)
@@ -2533,11 +2547,65 @@ class Anyway(unittest.TestCase):
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual", ANNOUNCE_ACTION="remove", **PING), 0)
         self.assertEqual(self.world.messages, {})
 
-    def test_a_statusless_ping_record_is_left_for_a_person(self):
+    def test_a_statusless_ping_message_record_is_left_for_a_person_and_the_run_says_so(self):
         ping_record(self.world, NOW, tag=TAG, release_id=self.release["id"])
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual", ANNOUNCE_ACTION="remove", **PING), 1)
+        self.assertEqual(self.world.messages, {})  # the post went first
+        output = self.runner.out.getvalue()
+        self.assertIn("a ping message may have gone out without a record of its id", output)
+        self.assertIn("delete the ping message in #announcements by hand", output)
+
+    def test_a_ping_message_that_cant_be_removed_fails_the_take_down_and_a_second_remove_finishes(self):
+        self.assertEqual(self.go([BELL, BELL]), 0)
+        [ping_id] = self.ping_messages()
+        self.world.delete_refused = {ping_id}
+        del self.world.releases[TAG]
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="deleted", ANNOUNCE_RELEASE_ID=str(self.release["id"]), **PING, **NOTIFY), 1)
+        self.assertEqual(list(self.world.messages), [ping_id])  # the post is gone, the ping message isn't
+        self.assertIn("Run the workflow with action remove again", self.runner.out.getvalue())
+        self.assertIn("needs a person", self.world.notices[-1]["content"])
+        self.world.delete_refused = set()
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual", ANNOUNCE_ACTION="remove", **PING), 0)
         self.assertEqual(self.world.messages, {})
-        self.assertIn("may have gone out", self.runner.out.getvalue())
+
+    def test_unreadable_ping_records_fail_the_take_down_after_the_post_goes(self):
+        self.assertEqual(self.go([BELL, BELL]), 0)
+        self.world.ping_ledger_unreadable = True
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual", ANNOUNCE_ACTION="remove", **PING), 1)
+        self.assertNotIn(self.post_id, self.world.messages)
+        self.assertIn("its ping records could not be read", self.runner.out.getvalue())
+
+    # CodeRabbit on #18744: the offer, read once more just before the ping.
+
+    def test_an_offer_withdrawn_during_the_last_checks_isnt_pinged(self):
+        self.assertEqual(self.go([BELL, BELL, "gone"]), 0)
+        self.assertEqual(self.ping_messages(), {})
+        self.assertIn("withdrawn during the last checks", self.runner.out.getvalue())
+        self.assertEqual([d for d in ping_records(self.world) if d["ref"] == TAG], [])
+
+    def test_a_reaction_taken_back_during_the_last_checks_isnt_pinged(self):
+        self.assertEqual(self.go([BELL, BELL, {}]), 0)
+        self.assertEqual(self.ping_messages(), {})
+
+    def test_an_offer_edited_during_the_last_checks_is_void(self):
+        self.assertEqual(self.go([BELL, BELL, {"edited_timestamp": "2026-12-06T12:05:00+00:00", **BELL}]), 1)
+        self.assertEqual(self.ping_messages(), {})
+        self.assertIn("The offer was edited", self.lines()[0])
+
+    def test_an_offer_that_cant_be_read_again_isnt_pinged(self):
+        self.assertEqual(self.go([BELL, BELL, "timeout"]), 1)
+        self.assertEqual(self.ping_messages(), {})
+        self.assertIn("could not be read again just before the ping", self.lines()[0])
+
+    # CodeRabbit on #18744: a post check after the ping that keeps failing asks a person.
+
+    def test_a_post_check_that_keeps_failing_after_the_ping_asks_a_person(self):
+        self.world.after_create = lambda message_id: setattr(self.world, "read_mode", "500")
+        self.assertEqual(self.go([BELL, BELL]), 1)
+        [(ping_id, _)] = self.ping_messages().items()  # the ping message stays
+        [record] = [d for d in ping_records(self.world) if d["ref"] == TAG]
+        self.assertEqual(self.world.newest_state(record["id"]), f"v1 pinged {ping_id}")
+        self.assertIn("couldn't tell whether the release's post is still in the channel", self.lines()[0])
 
     # Test 53.
 

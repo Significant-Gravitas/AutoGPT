@@ -75,8 +75,8 @@ A release post pings the role in `DISCORD_PING_ROLE_ID` by itself at most once e
 - **A release the cap holds back** is posted as usual, without the ping line, and the job posts an offer in a team channel. To ping the role for that release anyway, react to the offer with 🔔 within 2 hours. The job checks every 30 seconds and acts once the 🔔 is there on two checks in a row: it sends a short message in #announcements that pings the role and links to the release's post, and a line in the team channel that says so.
 - **Within 24 hours of any ping** there is no ping and no offer. The run summary says why.
 - **Each ping is recorded** as a GitHub deployment with the task `discord-release-ping`, in the same record environment. The cap reads those records, and one the job couldn't finish writing counts as a ping.
-- **An offer ends** when its 2 hours are up, or when its line is deleted. An offer whose line was edited no longer counts.
-- **Taking a release's post down** (deleting or unpublishing the release, or a `remove`) also removes its ping message.
+- **An offer ends** when its 2 hours are up, or when its line is deleted. An offer whose line was edited no longer counts. The job reads the offer once more just before it pings, so deleting the line, editing it or taking the 🔔 back stops the ping until that moment.
+- **Taking a release's post down** (deleting or unpublishing the release, or a `remove`) also removes its ping message. If that message can't be removed, the run fails and says so: run a `remove` again, or delete the message in #announcements by hand.
 - **Re-runs:** for a stopped "Ping the role when the team asks" job, use "Re-run failed jobs" within the 2 hours. "Re-run all jobs" makes no second offer, and the first one is then left with nothing watching it.
 - **To stop pings,** clear `DISCORD_PING_ROLE_ID`, then cancel any running "Ping the role when the team asks" job or delete its offer. A job that is already running keeps the role it started with.
 - Manual runs never ping and make no offer.
