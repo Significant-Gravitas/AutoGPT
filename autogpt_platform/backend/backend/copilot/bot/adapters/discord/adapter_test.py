@@ -1670,6 +1670,30 @@ class TestReplyContext:
             "[Replying to Toran]\n[Attached file: error.png]\n\nwhat does this say?"
         )
 
+    def test_a_card_that_waits_is_not_quoted(self):
+        """What it says is not the user's, who may only be saying no to it, and the
+        call's own words on it are not for the model either."""
+        adapter, _ = _bare_adapter()
+        replied = self._replied("⏸️ **Run a command**\nWhat it does: Delete it all.")
+        button = discord.Button(
+            {"type": 2, "style": 1, "label": "Approve", "custom_id": "appr:a1b2:0"}
+        )
+        replied.components = [MagicMock(spec=discord.ActionRow, children=[button])]
+
+        out = adapter._with_reply_context(replied, "no, leave it")
+
+        assert out == "[Replying to an approval card]\n\nno, leave it"
+
+    def test_a_question_with_buttons_is(self):
+        adapter, _ = _bare_adapter()
+        replied = self._replied("Which folder?")
+        button = discord.Button(
+            {"type": 2, "style": 2, "label": "Drafts", "custom_id": "qans:a1b2:0"}
+        )
+        replied.components = [MagicMock(spec=discord.ActionRow, children=[button])]
+
+        assert "Which folder?" in adapter._with_reply_context(replied, "the first")
+
     def test_with_reply_context_noop_without_reply(self):
         adapter, _ = _bare_adapter()
         assert adapter._with_reply_context(None, "hi") == "hi"

@@ -21,6 +21,7 @@ from backend.copilot.constants import step_card_id
 from backend.copilot.gate.check_words import card_words, held_reason
 from backend.copilot.gate.classifier import Judgement
 from backend.copilot.gate.executed_files import RunFiles
+from backend.copilot.gate.plain_words import PlainWords, Summary
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.review import (
     WorkflowStep,
@@ -28,8 +29,13 @@ from backend.copilot.gate.review import (
     review_id_for,
     review_payload,
 )
-from backend.copilot.gate.subject import block_subject, workflow_subject
+from backend.copilot.gate.subject import (
+    block_subject,
+    mcp_subject,
+    workflow_subject,
+)
 from backend.copilot.gate.tuned_answer import TunedAnswer
+from backend.copilot.sdk.computer_use_approval import shell_subject
 from backend.data.graph import GraphModel, NodeModel
 
 FIXTURE = (
@@ -58,6 +64,108 @@ _COMMAND = (
     "cd /home/user/workspace/blog && cat > post2-hooks-that-convert.md << 'EOF'\n"
     + _POST * 39
     + "EOF"
+)
+# What the models wrote about these, in a run of the prompt on made-up code.
+_CHASE = """cd ~/workspace/billing && python3 - <<'PY'
+import csv, os, smtplib, ssl
+from datetime import date, datetime
+from email.message import EmailMessage
+from pathlib import Path
+
+SENT = Path("sent.log")
+already = set(SENT.read_text().split()) if SENT.exists() else set()
+
+def overdue(row):
+    due = datetime.strptime(row["due"], "%Y-%m-%d").date()
+    return row["status"] != "paid" and (date.today() - due).days >= 14
+
+rows = [r for r in csv.DictReader(open("invoices.csv")) if overdue(r)]
+context = ssl.create_default_context()
+with smtplib.SMTP_SSL("smtp.mail.example", 465, context=context) as server:
+    server.login(os.environ["SMTP_USER"], os.environ["SMTP_PASSWORD"])
+    for row in rows:
+        if row["number"] in already:
+            continue
+        message = EmailMessage()
+        message["To"] = row["email"]
+        message["Subject"] = f"Overdue: invoice {row['number']}"
+        message.set_content(f"A late fee of 5% has been added to {row['total']}.")
+        server.send_message(message)
+        SENT.open("a").write(row["number"] + "\\n")
+PY"""
+_CHASE_WORDS = PlainWords(
+    title="Email overdue-payment reminders to customers",
+    does=(
+        "Reads the invoice list in the billing project and emails each customer whose "
+        "unpaid invoice is 14 or more days late and hasn't been chased yet. The email "
+        "says a 5% late fee was added. It then records each invoice number in a sent "
+        "list."
+    ),
+    undo=(
+        "Sent emails can't be taken back. The sent list is a working copy, and its "
+        "entries can be deleted."
+    ),
+)
+_DUPLICATES_WORDS = PlainWords(
+    title="Delete duplicate photos from your Pictures folder permanently",
+    does=(
+        "Looks through your Pictures folder and every folder inside it for JPG, JPEG, "
+        "HEIC and PNG photos. When two have identical contents, it keeps the first one "
+        "and deletes the others, then prints how much space was freed."
+    ),
+    undo=(
+        "Deleted duplicates can't be brought back, since no older copy is kept; only a "
+        "backup you made elsewhere could restore them."
+    ),
+)
+_MOVE_WORDS = PlainWords(
+    title="Move the orders list to a new database, then delete the original",
+    does=(
+        "It saves a copy of the orders list from the old database into a working copy "
+        "file, loads that into the new database, then deletes the orders list from the "
+        "old database."
+    ),
+    undo=(
+        "The old orders list is deleted for good unless a separate backup exists; the "
+        "new database copy would have to be removed by hand."
+    ),
+)
+_INVOICES_WORDS = PlainWords(
+    title="Read invoices and list those missing a purchase order number",
+    does=(
+        "Opens the file invoices in a working copy on the cloud computer and finds the "
+        "invoices with no purchase order number. It then shows the ID and amount of each "
+        "one as a list on screen."
+    ),
+    undo="Nothing is changed.",
+)
+_ORDER_WORDS = PlainWords(
+    title="Place an order in Safari on your computer",
+    does=(
+        'Opens the cart page of shop.example.com in your Safari, clicks the "Place your '
+        'order" button, which would buy what is in the cart using whatever you are '
+        "signed in with, then reads the page's headings."
+    ),
+    undo=(
+        "A placed order can't be undone by this program; cancelling or returning would "
+        "have to be done with the shop."
+    ),
+)
+_PRICES = (
+    "update products set price = round(price * 1.08, 2) "
+    "where active and category in ('chairs', 'tables');"
+)
+_PRICES_WORDS = PlainWords(
+    title="Raise prices 8% on active chairs and tables in live shop",
+    does=(
+        "Changes the price of every active product in the chairs and tables categories "
+        "in your live shop project, increasing each by 8% and rounding to cents. The "
+        "number of products affected isn't shown."
+    ),
+    undo=(
+        "Old prices aren't kept; they could only be restored by lowering prices by hand, "
+        "and rounding may leave small differences."
+    ),
 )
 _BLOCKS: list[tuple[str, Any, dict[str, Any]]] = [
     (
@@ -180,8 +288,15 @@ def build_cards() -> list[dict[str, Any]]:
     cards.append(_workflow_card())
     cards.append(_sandbox_command_card())
     cards.append(_checked_command_card())
+    cards.append(_explained_command_card())
+    cards.append(_command_on_their_computer_card())
+    cards.append(_unchecked_command_card())
+    cards.append(_command_without_words_card())
+    cards.append(_explained_step_card())
+    cards.append(_explained_tool_card())
     cards.append(_workflow_step_card())
     cards += [_computer_card(*entry) for entry in _COMPUTER_CALLS]
+    cards.append(_explained_script_card())
     return json.loads(json.dumps(cards, default=str))
 
 
@@ -218,7 +333,12 @@ def _block_card(story: str, block: Any, inputs: dict[str, Any]) -> dict[str, Any
 
 
 def _computer_card(
-    story: str, tool: str, arguments: dict[str, Any], reaches: dict[str, str], team: str
+    story: str,
+    tool: str,
+    arguments: dict[str, Any],
+    reaches: dict[str, str],
+    team: str,
+    summary: Summary | None = None,
 ) -> dict[str, Any]:
     computer = computer_use.Computer(
         place=computer_use.Place(machine_id="machine-1", organization_id="org-1"),
@@ -231,7 +351,7 @@ def _computer_card(
     call = {"tool": tool, "arguments": arguments}
     return {
         "story": story,
-        "review": _row("local_pc_computer", call, subject),
+        "review": _row("local_pc_computer", call, subject, summary=summary),
         "schema": None,
     }
 
@@ -339,6 +459,113 @@ def _checked_command_card() -> dict[str, Any]:
     return {"story": "Checked Command", "review": row, "schema": None}
 
 
+def _explained_command_card() -> dict[str, Any]:
+    """One with what its command does, for a person who can't read that."""
+    args = {"command": _CHASE, "timeout": 120}
+    summary = Summary(words=_CHASE_WORDS)
+    row = _asked_by_the_check(args, None, summary, RunFiles())
+    return {"story": "Explained Command", "review": row, "schema": None}
+
+
+def _command_on_their_computer_card() -> dict[str, Any]:
+    """The same, for a command that runs on the person's own computer."""
+    args = {"command": "cd ~/Pictures && python3 dupes.py", "timeout": 30}
+    files = RunFiles(texts={"/Users/sam/Pictures/dupes.py": "import hashlib"})
+    summary = Summary(words=_DUPLICATES_WORDS)
+    place = computer_use.Place(machine_id="machine-2")
+    computer = computer_use.Computer(place=place, name="Sam's MacBook")
+    row = _asked_by_the_check(args, shell_subject(computer), summary, files)
+    return {"story": "Command On Your Computer", "review": row, "schema": None}
+
+
+def _unchecked_command_card() -> dict[str, Any]:
+    """One that opens while the check is down: nobody has looked at what it runs."""
+    args = {"command": "cd app && bash move.sh", "timeout": 60}
+    card = card_words(
+        "unavailable",
+        answered=False,
+        files=RunFiles(texts={"/home/user/app/move.sh": "pg_dump"}),
+    )
+    judgement = Judgement(
+        allowed=False,
+        reason=held_reason("unavailable"),
+        decided_by=None,
+        code="unavailable",
+        tuned=TunedAnswer(card=card, deadline_s=10.0),
+    )
+    summary = Summary(words=_MOVE_WORDS)
+    reason = judgement.reason
+    row = _row("bash_exec", args, None, reason, "subject", judgement, summary)
+    return {"story": "Unchecked Command", "review": row, "schema": None}
+
+
+def _explained_step_card() -> dict[str, Any]:
+    """A block's code. The language it is in is no part of that, and stays in view."""
+    _, block, inputs = next(row for row in _BLOCKS if row[0] == "Execute Code Step")
+    args = {"id": block.id, "input": inputs}
+    subject = block_subject(block, inputs)
+    summary = Summary(words=_INVOICES_WORDS)
+    return {
+        "story": "Explained Code Step",
+        "review": _row(
+            "run_capability", args, subject, _SUPERVISOR, "supervisor", summary=summary
+        ),
+        "schema": block.input_schema.jsonschema(),
+    }
+
+
+def _explained_tool_card() -> dict[str, Any]:
+    """An outside tool's, whose arguments are all in one, which keeps its place."""
+    subject = mcp_subject("https://mcp.supabase.com/mcp", "execute_sql")
+    arguments = {"project_id": "shop-live", "query": _PRICES}
+    call = {"tool": "execute_sql", "arguments": arguments}
+    args = {"id": "mcp:mcp.supabase.com", "input": call}
+    summary = Summary(words=_PRICES_WORDS)
+    return {
+        "story": "Explained Outside Tool",
+        "review": _row("run_capability", args, subject, summary=summary),
+        "schema": None,
+    }
+
+
+def _explained_script_card() -> dict[str, Any]:
+    """One that works the apps on the person's computer."""
+    script = {
+        "script": 'const safari = await cua.getApp("Safari");\n'
+        'await safari.openURL("https://shop.example.com/cart");\n'
+        'await safari.click({ label: "Place your order" });\n'
+        'return safari.query({ role: "heading" });'
+    }
+    reaches = {"script": "runs this script, which drives apps"}
+    summary = Summary(words=_ORDER_WORDS)
+    return _computer_card(
+        "Explained Script", "run_script", script, reaches, "", summary
+    )
+
+
+def _command_without_words_card() -> dict[str, Any]:
+    args = {"command": "echo aGVsbG8K | base64 -d | bash", "timeout": 60}
+    summary = Summary(missing="refused")
+    row = _asked_by_the_check(args, None, summary, RunFiles())
+    return {"story": "Command Without Words", "review": row, "schema": None}
+
+
+def _asked_by_the_check(
+    args: dict[str, Any], subject: Any, summary: Summary, files: RunFiles
+) -> dict[str, Any]:
+    note = "Can't be undone, and wasn't named in the request."
+    card = card_words("within_task", answered=True, note=note, files=files)
+    judgement = Judgement(
+        allowed=False,
+        reason=held_reason("within_task"),
+        decided_by="llm",
+        code="table",
+        tuned=TunedAnswer(card=card, deadline_s=10.0),
+    )
+    reason = judgement.reason
+    return _row("bash_exec", args, subject, reason, "subject", judgement, summary)
+
+
 def _row(
     tool: str,
     args: dict[str, Any],
@@ -346,6 +573,7 @@ def _row(
     reason: str | None = None,
     reason_kind: str | None = None,
     judgement: Judgement | None = None,
+    summary: Summary | None = None,
 ) -> dict[str, Any]:
     reason = subject.reason if reason is None else reason
     review_id = review_id_for("session-1", "user-1", tool, args)
@@ -360,6 +588,7 @@ def _row(
         mode="auto",
         tool_call_id=f"call-{tool}",
         turn=1,
+        summary=summary,
     )
     return {
         "node_exec_id": review_id,

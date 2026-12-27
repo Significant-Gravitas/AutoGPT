@@ -10,7 +10,7 @@ from .references import Reference
 # Tool -> (the action, the arguments that name its object, first match wins).
 # Every tool the gate can hold; built from our registry, never from the reason.
 _ASK: dict[str, tuple[str, tuple[str, ...]]] = {
-    "bash_exec": ("Run a command in the sandbox", ()),
+    "bash_exec": ("Run a command on a cloud computer", ()),
     "browser_act": ("Act on the open page", ()),
     "desktop_browser": ("Act in the desktop browser", ()),
     "post_to_chat_platform": ("Post a message", ()),

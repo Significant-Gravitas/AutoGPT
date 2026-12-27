@@ -135,6 +135,8 @@ def _gate_payload(review: PendingHumanReviewModel) -> GateReviewPayload | None:
 
 
 def _gate_reason(gate: GateReviewPayload, review: PendingHumanReviewModel) -> str:
+    if gate.plain_words:
+        return f"Automatic summary: {gate.plain_words.title}"
     if gate.reason_kind == "supervisor" and gate.reason:
         return f"Not sure this is safe: {gate.reason}"
     if gate.reason_kind in ("subject", "rule", "content") and gate.reason:

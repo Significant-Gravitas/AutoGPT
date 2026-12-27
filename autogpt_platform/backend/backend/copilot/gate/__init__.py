@@ -19,6 +19,7 @@ a run into a question, never the reverse. ``deciding`` picks which judge that is
 The tuned one can also send the call back to the assistant with no question.
 """
 
+import asyncio
 import logging
 import time
 import uuid
@@ -44,6 +45,7 @@ from . import (
     decision_events,
     declined,
     held,
+    plain_words,
     repeat,
 )
 from . import review as review_store
@@ -101,6 +103,10 @@ _TOO_MANY_SCRIPTS = (
     "This command could run too many files for the automatic check to read. "
     "Approve it yourself, or ask for it in smaller pieces."
 )
+# The longest a card waits for what it says in plain words: for both models, and for the
+# files that the call runs where no judge has had them read.
+_PLAIN_WORDS_S = 12.0
+_FILES_UNREAD = "What the code runs could not be read."
 # A chat driven from these runs in Auto, and its cards are answered in the channel.
 LINKED_CHAT_PLATFORMS = frozenset({"discord", "slack", "teams", "telegram"})
 # Any other linked platform has no buttons to answer a card with, so it runs
@@ -416,8 +422,9 @@ async def check_action(
         cost_context=await capture_cost_context(user_id),
         generation=held.card_generation(),
     )
-    decision = await _park(call, user_id, session, subject, ruling)
-    record("card" if decision.review_id else "error")
+    summary = await _in_plain_words(tool_name, args, subject, all_files_of)
+    decision = await _park(call, user_id, session, subject, ruling, summary)
+    record("card" if decision.review_id else "error", summary=summary)
     return decision
 
 
@@ -614,12 +621,20 @@ def _repeat_check(
 
 
 def _once(read: Callable[[], Awaitable[_T]]) -> Callable[[], Awaitable[_T]]:
-    """``read``, for several who want what it reads: only the first one reads it."""
+    """``read``, for several who want what it reads: only the first one reads it, and
+    where it could not, nobody can."""
     answers: list[_T] = []
+    failures: list[Exception] = []
 
     async def first_or_same() -> _T:
+        if failures:
+            raise failures[0]
         if not answers:
-            answers.append(await read())
+            try:
+                answers.append(await read())
+            except Exception as failure:
+                failures.append(failure)
+                raise
         return answers[0]
 
     return first_or_same
@@ -773,12 +788,46 @@ def _ruled(ruling: Ruling) -> action_shadow.ModeVerdict:
     )
 
 
+async def _in_plain_words(
+    tool_name: str,
+    args: dict[str, Any],
+    subject: Subject | None,
+    files_of: Callable[[], Awaitable[RunFiles | None]] | None,
+) -> plain_words.Summary | None:
+    """What the code that the call runs does, for its card. No fault here keeps the card
+    from opening, and nothing holds it up for long."""
+    if subject is None and not is_shell(tool_name):
+        return None
+    pc = runs_on_local_pc(tool_name)
+    try:
+        async with asyncio.timeout(_PLAIN_WORDS_S):
+            files = await _files_or_that_they_are_unread(files_of)
+            return await plain_words.summarized(args, subject, pc, files)
+    except TimeoutError:
+        return plain_words.Summary(missing="timeout")
+    except Exception:
+        logger.warning(f"No plain words for a card of {tool_name}", exc_info=True)
+        return None
+
+
+async def _files_or_that_they_are_unread(
+    files_of: Callable[[], Awaitable[RunFiles | None]] | None,
+) -> RunFiles | None:
+    if files_of is None:
+        return None
+    try:
+        return await files_of()
+    except Exception:
+        return RunFiles(unclear=[_FILES_UNREAD])
+
+
 async def _park(
     call: held.HeldCall,
     user_id: str,
     session: ChatSession,
     subject: Subject | None,
     ruling: Ruling,
+    summary: plain_words.Summary | None = None,
 ) -> Decision:
     """Cards queue per chat: the call is kept so its answer can finish it,
     under the generation stamped on the card it opens. If an identical call's
@@ -799,6 +848,7 @@ async def _park(
         judgement=ruling.judgement,
         generation=call.generation,
         repeat=(ruling.repeat.model_dump(mode="json") if ruling.repeat else None),
+        summary=summary,
     )
     if headline is None:
         await held.forget(session.session_id, call)

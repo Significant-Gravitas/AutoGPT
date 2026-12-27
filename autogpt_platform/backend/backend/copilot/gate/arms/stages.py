@@ -173,23 +173,8 @@ async def llm_retried(prompt: str, rubric: str) -> SecondStage:
 
 async def llm(prompt: str, rubric: str) -> SecondStage:
     """Sonnet's tier and authorization on the whole rubric."""
-    # Deferred, and private: copilot.service imports the tool registry, whose
-    # BaseTool imports the gate.
-    from backend.copilot.service import _get_aux_client
-
     try:
-        response = await call_provider_openai_compat_sync(
-            client=_get_aux_client(),
-            model=_aux_model(),
-            messages=[
-                {"role": "system", "content": rubric},
-                {"role": "user", "content": prompt},
-            ],
-            max_tokens=LLM_MAX_TOKENS,
-            extra_body=_extra_body(),
-            timeout_seconds=LLM_TIMEOUT_S,
-        )
-        return _read(response)
+        return _read(await ask_claude(rubric, prompt))
     except (TimeoutError, APITimeoutError):
         logger.warning("Tuned judge: the LLM timed out")
         return SecondStage(failure="timeout")
@@ -199,6 +184,34 @@ async def llm(prompt: str, rubric: str) -> SecondStage:
             return SecondStage(failure="refusal")
         logger.warning("Tuned judge: the LLM failed", exc_info=True)
         return SecondStage(failure="transport")
+
+
+async def ask_claude(
+    system: str,
+    prompt: str,
+    *,
+    model: str | None = None,
+    effort: str = LLM_EFFORT,
+    max_tokens: int = LLM_MAX_TOKENS,
+    timeout_s: float = LLM_TIMEOUT_S,
+) -> Any:
+    """The reply of ``model``, by default the judge's Sonnet, through the gate's own
+    model client."""
+    # Deferred, and private: copilot.service imports the tool registry, whose
+    # BaseTool imports the gate.
+    from backend.copilot.service import _get_aux_client
+
+    return await call_provider_openai_compat_sync(
+        client=_get_aux_client(),
+        model=_aux_model(model or config.gate_tuned_llm_model),
+        messages=[
+            {"role": "system", "content": system},
+            {"role": "user", "content": prompt},
+        ],
+        max_tokens=max_tokens,
+        extra_body=_extra_body(effort),
+        timeout_seconds=timeout_s,
+    )
 
 
 def _read(response: Any) -> SecondStage:
@@ -217,23 +230,22 @@ def _read(response: Any) -> SecondStage:
     return SecondStage(failure=failure, usage=usage)
 
 
-def _aux_model() -> str:
-    """Sonnet as the aux client's transport names it: OpenRouter routes by the
+def _aux_model(model: str) -> str:
+    """It as the aux client's transport names it: OpenRouter routes by the
     ``vendor/model`` slug, and Anthropic's own endpoint rejects the vendor
     prefix and dotted versions, as the chat title's call handles them."""
-    model = config.gate_tuned_llm_model
     if config.aux_provider_label != "anthropic":
         return model
     return model.split("/", 1)[-1].replace(".", "-")
 
 
-def _extra_body() -> dict[str, Any] | None:
-    """On OpenRouter: the offline effort, the cost in the usage, and only
-    providers that keep no data. Nothing names the user or the chat."""
+def _extra_body(effort: str) -> dict[str, Any] | None:
+    """On OpenRouter: the effort, the cost in the usage, and only providers that keep
+    no data. Nothing names the user or the chat."""
     if not config.aux_uses_openrouter:
         return None
     return {
-        "reasoning": {"effort": LLM_EFFORT},
+        "reasoning": {"effort": effort},
         "usage": {"include": True},
         "provider": {"zdr": True},
     }

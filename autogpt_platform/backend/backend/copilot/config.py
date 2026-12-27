@@ -364,7 +364,13 @@ class ChatConfig(BaseSettings):
     gate_tuned_llm_model: str = Field(
         default="anthropic/claude-sonnet-5-5",
         description="Model of the gate's tuned judge's second stage, on the "
-        "gate's own model client.",
+        "gate's own model client. It also says on a card, in plain words, what a "
+        "command does (``copilot/gate/plain_words.py``).",
+    )
+    gate_second_look_model: str = Field(
+        default="anthropic/claude-haiku-5-5",
+        description="Model that says what a command on a card does where "
+        "``gate_tuned_llm_model`` refuses to look at it.",
     )
     read_screen_shadow_sample_rate: float = Field(
         default=1.0,

@@ -19,6 +19,7 @@ from backend.util.clients import get_scheduler_client
 
 from . import chat_rules, held
 from .decision_events import record_answer
+from .plain_words import PlainWords
 from .review import payload_headline
 
 logger = logging.getLogger(__name__)
@@ -65,6 +66,7 @@ def card_for(row: PendingHumanReviewModel) -> CardView:
     passage = str(payload.get("passage") or "")[:_PASSAGE_CHARS]
     if _is_held_read(payload) and passage:
         lines.append("\n".join(f"> {line}" for line in passage.splitlines()))
+    lines += _what_it_does(payload)
     return CardView(
         text="\n".join(lines),
         options=[
@@ -184,6 +186,22 @@ def _reason_line(payload: dict[str, Any]) -> str | None:
         # The web card draws these numbers as a block; here they are the sentence.
         return f"{reason[:1].upper()}{reason[1:]}."
     return None
+
+
+def _what_it_does(payload: dict[str, Any]) -> list[str]:
+    """A channel shows no command, so this is all that a person there reads of one."""
+    if words := payload.get("plain_words"):
+        said = PlainWords.model_validate(words)
+        return [
+            f"What it does (automatic summary, can be wrong): {said.title}. "
+            f"{said.does} {said.undo}"
+        ]
+    if payload.get("plain_words_missing"):
+        return [
+            "No plain-words summary for this one. Open the chat on the web to read the "
+            "code before you answer."
+        ]
+    return []
 
 
 def _is_held_read(payload: dict[str, Any]) -> bool:

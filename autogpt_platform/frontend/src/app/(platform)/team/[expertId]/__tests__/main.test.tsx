@@ -69,7 +69,10 @@ import {
 import { QueryClient } from "@tanstack/react-query";
 import { format, subDays } from "date-fns";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { heldRead } from "@/app/(platform)/copilot/components/ApprovalQueue/__tests__/fixtures";
+import {
+  heldRead,
+  realCard,
+} from "@/app/(platform)/copilot/components/ApprovalQueue/__tests__/fixtures";
 import ExpertDetailPage from "../page";
 import { RECENT_CONVERSATIONS_LIMIT } from "../components/ExpertOverview/useExpertOverview";
 
@@ -1937,6 +1940,36 @@ describe("ExpertDetailPage", () => {
     ).toBeDefined();
     expect(
       within(section).queryByText(/this content contains instructions/),
+    ).toBeNull();
+  });
+
+  test("a held command's card says what it does", async () => {
+    const review = realCard("Explained Command");
+    server.use(
+      getGetHomeDashboardMockHandler(
+        getGetHomeDashboardResponseMock200({
+          attention: [
+            {
+              ...attentionItem("att-1", "expert-maria", "Run a command"),
+              kind: "approval",
+              description: "Otto is waiting for your approval.",
+              review,
+            },
+          ],
+        }),
+      ),
+    );
+
+    render(<ExpertDetailPage />);
+
+    const section = await screen.findByRole("region", { name: "Needs you" });
+    const { title } = (review.payload as { plain_words: { title: string } })
+      .plain_words;
+    expect(
+      within(section).getByText(`Automatic summary: ${title}`),
+    ).toBeDefined();
+    expect(
+      within(section).queryByText("Otto is waiting for your approval."),
     ).toBeNull();
   });
 

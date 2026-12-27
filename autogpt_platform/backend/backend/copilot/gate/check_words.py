@@ -92,13 +92,15 @@ _TO_ASSISTANT: dict[Asks, str] = {
     "unanswered": "The automatic check gave no answer on it.",
     "unavailable": "The automatic check is not answering right now.",
 }
+_UNCHECKED = "which nobody has checked. Look at it before you approve."
 # Where a card cuts the call short, as another line.
 CUT_SHORT = "Only part of it fits on this card."
 _NOTE_CHARS = 160
 # So that a note does not end its quotation early.
 _PLAIN_QUOTES = str.maketrans({"“": '"', "”": '"'})
-# All of a card's lines have to fit one message in a linked channel (``channel``).
-_LINE_CHARS = 400
+# All of a card's lines have to fit one message in a linked channel (``channel``), with
+# what it says that the call does.
+_LINE_CHARS = 350
 
 
 class CardWords(BaseModel):
@@ -107,11 +109,22 @@ class CardWords(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     reason: str
-    # The judge's own words, which ``details`` quotes. A rejected command is compared
-    # with later ones by them (``declined``), as ``reason`` does not say what it does.
+    # The judge's own words. A rejected command is compared with later ones by them
+    # (``declined``), as ``reason`` does not say what it does.
     note: str = ""
-    # More lines, under the reason.
-    details: list[str] = []
+    # Files that the call runs and that nobody has checked.
+    unchecked: list[str] = []
+    # Those that the check read.
+    checked: list[str] = []
+
+    def lines(self, *, in_plain_words: bool) -> list[str]:
+        """What stands under the reason. Where the card says in plain words what the call
+        does, its note is left out, and what the check read is for whoever opens the
+        code (``checked``)."""
+        if in_plain_words:
+            return self.unchecked
+        note = [_plain(f"The check's note: “{self.note}”")] if self.note else []
+        return [*note, *self.unchecked, *self.checked]
 
 
 def refusal_message(
@@ -152,26 +165,19 @@ def card_words(
     call runs, whose text there is."""
     files = files or RunFiles()
     note = _one_line(note.translate(_PLAIN_QUOTES), _NOTE_CHARS)
-    quoted = [f"The check's note: “{note}”"] if note else []
     return CardWords(
         # Not every reader of a card shows more than its reason.
         reason=" ".join([_ON_CARD[asks], *map(_plain, _not_read(files))]),
         note=note,
-        details=[_plain(line) for line in [*quoted, *_shown(files, read=answered)]],
+        unchecked=[] if answered else _shown(files, _UNCHECKED),
+        checked=_shown(files, "which the check read.") if answered else [],
     )
 
 
-def _shown(files: RunFiles, *, read: bool) -> list[str]:
+def _shown(files: RunFiles, by_whom: str) -> list[str]:
     """The files the call runs whose text there is, and whether anyone has looked at it."""
     names = [path for path, text in files.shown.items() if text is not None]
-    if not names:
-        return []
-    checked = (
-        "which the check read."
-        if read
-        else "which nobody has checked. Look at it before you approve."
-    )
-    return [f"It runs code from {_named(names)}, {checked}"]
+    return [_plain(f"It runs code from {_named(names)}, {by_whom}")] if names else []
 
 
 def _not_read(files: RunFiles) -> list[str]:

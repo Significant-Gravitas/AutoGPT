@@ -73,6 +73,18 @@ def build_choice_view(
     return view
 
 
+def is_card(message: discord.Message) -> bool:
+    """Whether it is an approval card that nobody has answered: that takes its buttons
+    and its words away."""
+    rows = [row for row in message.components if isinstance(row, discord.ActionRow)]
+    return any(
+        isinstance(item, discord.Button)
+        and (item.custom_id or "").startswith(f"{choices.CARD_KIND}:")
+        for row in rows
+        for item in row.children
+    )
+
+
 class _ChoiceButton(
     discord.ui.DynamicItem[discord.ui.Button],
     # Deliberately wider than today's token grammar (`uuid4().hex[:12]`):

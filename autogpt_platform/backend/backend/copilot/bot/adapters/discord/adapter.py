@@ -856,6 +856,10 @@ class DiscordAdapter(SocketAdapter):
         """
         if replied is None:
             return message_text
+        if choice_ui.is_card(replied):
+            # What it says is neither the user's words nor meant for the model.
+            prefix = "[Replying to an approval card]"
+            return f"{prefix}\n\n{message_text}" if message_text else prefix
         quoted = _with_attachment_names(self._message_text(replied), replied)
         if not quoted:
             return message_text

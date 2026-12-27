@@ -1,0 +1,80 @@
+"""Which of a call's arguments are code that it runs.
+
+By their names, as ``ApprovalFields`` tells which to draw as code, and by whose they are:
+what a video block calls its script is read aloud, and what an outside tool calls a code
+can be a coupon's.
+"""
+
+import re
+from typing import Any
+
+from .policy import Effect, is_computer_use
+from .subject import Subject
+
+_NAMES = frozenset({"command", "code", "script", "source", "sql"})
+# An outside tool's are that whatever they say.
+_ALWAYS = frozenset({"command", "sql"})
+_READS_AS_CODE = re.compile(r"[;{}=]|\w\(")
+# Some tools that run SQL call it a query, as others call what they search for.
+_QUERY = "query"
+_READS_AS_SQL = re.compile(
+    r"(^|\()\s*(select|insert|update|delete|merge|create|alter|drop|grant|revoke)\b"
+    r".+\b(from|into|set|table|view|index|schema|function|policy|on|as)\b",
+    re.IGNORECASE | re.MULTILINE | re.DOTALL,
+)
+# It is told from its start, as looking for that takes longer the more lines there are.
+_START_CHARS = 2_000
+_TIME_LIMIT = "timeout"
+
+
+def code_and_others(
+    args: dict[str, Any], subject: Subject | None
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """However deep in the call the code is: an outside tool's own arguments are within
+    one of an argument of the call."""
+    code: dict[str, str] = {}
+    others: dict[str, Any] = {}
+    for key, value in args.items():
+        if isinstance(value, dict):
+            inner, others[key] = code_and_others(value, subject)
+            code |= {f"{key}.{within}": text for within, text in inner.items()}
+        elif _is_code(key, value, subject):
+            code[key] = value
+        else:
+            others[key] = value
+    return code, others
+
+
+def names_of_code(args: dict[str, Any], subject: Subject | None) -> list[str]:
+    """Those of a card's arguments that are code or hold nothing else, with how long that
+    may run. Each of the others says what the call acts on, and an outside tool's are all
+    in one."""
+    code = [key for key, value in args.items() if _is_all_code(key, value, subject)]
+    timed = isinstance(args.get(_TIME_LIMIT), int | float)
+    return [*code, _TIME_LIMIT] if code and timed else code
+
+
+def _is_all_code(key: str, value: Any, subject: Subject | None) -> bool:
+    if not isinstance(value, dict):
+        return _is_code(key, value, subject)
+    return bool(value) and all(_is_all_code(k, v, subject) for k, v in value.items())
+
+
+def _is_code(key: str, value: Any, subject: Subject | None) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    named = key in _NAMES or key.endswith("_code")
+    if (
+        subject is None
+        or subject.effect is Effect.SHELL
+        or is_computer_use(subject.key)
+    ):
+        return named
+    if not subject.key.startswith("mcp:"):
+        return False
+    start = value[:_START_CHARS]
+    if key == _QUERY and _READS_AS_SQL.search(start):
+        return True
+    return key in _ALWAYS or (
+        (named or key == _QUERY) and _READS_AS_CODE.search(start) is not None
+    )
