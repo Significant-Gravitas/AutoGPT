@@ -9,11 +9,8 @@ import csv
 import json
 from enum import Enum
 from io import StringIO
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from exa_py import AsyncExa
-from exa_py.websets.types import CreateImportResponse
-from exa_py.websets.types import Import as SdkImport
 from pydantic import BaseModel
 
 from backend.blocks._platform_credentials import refuse_platform_credentials
@@ -31,8 +28,13 @@ from backend.sdk import (
 
 from ._config import exa
 from ._test import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
-from .helpers import merge_exa_cost
+from .helpers import merge_exa_cost, sdk_client
 from .websets_api import ExaWebsetsBlockBase, segment
+
+if TYPE_CHECKING:
+    from exa_py import AsyncExa
+    from exa_py.websets.types import CreateImportResponse
+    from exa_py.websets.types import Import as SdkImport
 
 
 # Mirrored model for stability - don't use SDK types directly in block outputs
@@ -54,7 +56,7 @@ class ImportModel(BaseModel):
     updated_at: str
 
     @classmethod
-    def from_sdk(cls, import_obj: SdkImport | CreateImportResponse) -> "ImportModel":
+    def from_sdk(cls, import_obj: "SdkImport | CreateImportResponse") -> "ImportModel":
         """Convert SDK Import or CreateImportResponse to our stable model."""
         # Extract entity type from union (may be None)
         entity_type = "unknown"
@@ -277,9 +279,9 @@ class ExaCreateImportBlock(Block):
             )
         }
 
-    def _get_client(self, api_key: str) -> AsyncExa:
+    def _get_client(self, api_key: str) -> "AsyncExa":
         """Get Exa client (separated for testing)."""
-        return AsyncExa(api_key=api_key)
+        return sdk_client(api_key)
 
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
@@ -501,7 +503,6 @@ class ExaDeleteImportBlock(ExaWebsetsBlockBase):
             categories={BlockCategory.DATA},
             input_schema=ExaDeleteImportBlock.Input,
             output_schema=ExaDeleteImportBlock.Output,
-            is_irreversible_action=True,
             effect=BlockEffect.EXTERNAL,
         )
 
@@ -624,9 +625,9 @@ class ExaExportWebsetBlock(Block):
             )
         }
 
-    def _get_client(self, api_key: str) -> AsyncExa:
+    def _get_client(self, api_key: str) -> "AsyncExa":
         """Get Exa client (separated for testing)."""
-        return AsyncExa(api_key=api_key)
+        return sdk_client(api_key)
 
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs

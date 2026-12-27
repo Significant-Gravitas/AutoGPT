@@ -144,7 +144,7 @@ def _credit_billed_turn(debits: list[int]) -> tuple[PlatformLedger, list[Usage]]
     return ledger, usage
 
 
-# Two calls on OpenRouter, which names the model ``anthropic/claude-sonnet-5-5``.
+# Two calls on OpenRouter, which names the model ``anthropic/claude-sonnet-5-6``.
 _OPENROUTER_CALLS = [
     call.model_copy(update={"route": "openrouter", "model": f"anthropic/{SONNET}"})
     for call in (_FAILED_ATTEMPT, _RETRY)

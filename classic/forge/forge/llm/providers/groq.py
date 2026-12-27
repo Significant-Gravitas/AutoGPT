@@ -20,29 +20,46 @@ from .schema import (
     ModelTokenizer,
 )
 
+logger = logging.getLogger(__name__)
+
 
 class GroqModelName(str, enum.Enum):
-    MIXTRAL_8X7B = "mixtral-8x7b-32768"
-    GEMMA_7B = "gemma-7b-it"
+    GPT_OSS_120B = "openai/gpt-oss-120b"
+    GPT_OSS_20B = "openai/gpt-oss-20b"
 
+    @classmethod
+    def _missing_(cls, value: object) -> Optional[GroqModelName]:
+        """Keep configurations and agents working that use a retired model."""
+        if replacement := RETIRED_MODELS.get(str(value)):
+            logger.warning(
+                f"{value} is no longer supported. Using {replacement.value} instead."
+            )
+        return replacement
+
+
+RETIRED_MODELS = {
+    "mixtral-8x7b-32768": GroqModelName.GPT_OSS_120B,
+    "gemma-7b-it": GroqModelName.GPT_OSS_20B,
+}
+"""Models that Groq has shut down, and what to use instead"""
 
 GROQ_CHAT_MODELS = {
     info.name: info
     for info in [
         ChatModelInfo(
-            name=GroqModelName.MIXTRAL_8X7B,
+            name=GroqModelName.GPT_OSS_120B,
             provider_name=ModelProviderName.GROQ,
-            prompt_token_cost=0.27 / 1e6,
-            completion_token_cost=0.27 / 1e6,
-            max_tokens=32768,
+            prompt_token_cost=0.33 / 1e6,
+            completion_token_cost=0.71 / 1e6,
+            max_tokens=131_072,
             has_function_call_api=True,
         ),
         ChatModelInfo(
-            name=GroqModelName.GEMMA_7B,
+            name=GroqModelName.GPT_OSS_20B,
             provider_name=ModelProviderName.GROQ,
-            prompt_token_cost=0.10 / 1e6,
-            completion_token_cost=0.10 / 1e6,
-            max_tokens=8192,
+            prompt_token_cost=0.17 / 1e6,
+            completion_token_cost=0.36 / 1e6,
+            max_tokens=131_072,
             has_function_call_api=True,
         ),
     ]
@@ -104,5 +121,5 @@ class GroqProvider(BaseOpenAIChatProvider[GroqModelName, GroqSettings]):
         )
 
     def get_tokenizer(self, model_name: GroqModelName) -> ModelTokenizer[Any]:
-        # HACK: No official tokenizer is available for Groq
-        return tiktoken.encoding_for_model("gpt-3.5-turbo")
+        # What OpenAI's GPT-OSS models use
+        return tiktoken.get_encoding("o200k_base")

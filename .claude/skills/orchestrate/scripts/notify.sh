@@ -23,16 +23,19 @@ fi
 # --- Discord delivery ---
 if [ -n "$WEBHOOK" ]; then
   PAYLOAD=$(jq -n --arg msg "$MESSAGE" '{"content": $msg}')
-  curl -s -X POST "$WEBHOOK" \
+  # Bounded: callers such as poll-cycle.sh wait for this, and a webhook that accepts the
+  # connection but never answers must not stall them.
+  curl -s --connect-timeout 5 --max-time 10 -X POST "$WEBHOOK" \
     -H "Content-Type: application/json" \
     -d "$PAYLOAD" > /dev/null 2>&1 || true
 fi
 
 # --- macOS notification center (silent if not macOS or osascript missing) ---
 if command -v osascript &>/dev/null 2>&1; then
-  # Escape single quotes for AppleScript
-  SAFE_MSG=$(echo "$MESSAGE" | sed "s/'/\\\\'/g")
-  osascript -e "display notification \"${SAFE_MSG}\" with title \"Orchestrator\"" 2>/dev/null || true
+  # Pass the message as an argument, never inside the script text: messages can carry
+  # PR titles and pane output, and a quote in them must not end the AppleScript string.
+  osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "Orchestrator"' -e 'end run' \
+    "$MESSAGE" 2>/dev/null || true
 fi
 
 # Always print to stdout so run-loop.sh logs it

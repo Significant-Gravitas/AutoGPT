@@ -11,13 +11,15 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Toast } from "@/components/Toast";
 import { RenameChatSheet } from "@/features/chats/components/RenameChatSheet";
 import { useChatActions } from "@/features/chats/useChatActions";
+import { FileViewer } from "@/features/files/components/FileViewer";
 import { createStyles, spacing, type, useColors } from "@/lib/theme";
 
 import { DrawerHeader } from "./components/DrawerHeader";
+import { DrawerSearchResults } from "./components/DrawerSearchResults";
 import { ExpertRecentRow } from "./components/ExpertRecentRow";
 import { NewChatButton } from "./components/NewChatButton";
 import { RecentHeading } from "./components/RecentHeading";
-import { SearchResultRow } from "./components/SearchResultRow";
+import { SearchScopeChips } from "./components/SearchScopeChips";
 import { UserMenu } from "./components/UserMenu";
 import { DrawerRow, ROW_INSET } from "./DrawerRow";
 import { chatTitle } from "./helpers";
@@ -35,12 +37,18 @@ export function AppDrawerContent({ navigation }: Props) {
   const {
     query,
     setQuery,
+    scope,
+    setScope,
     isSearchOpen,
     openSearch,
     closeSearch,
     isSearching,
     groups,
-    matches,
+    sections,
+    isSearchPending,
+    searchFailures,
+    openFile,
+    setOpenFile,
     isLoading,
     isError,
     refetch,
@@ -50,6 +58,8 @@ export function AppDrawerContent({ navigation }: Props) {
     userImage,
     activeSessionID,
     openChat,
+    openExpert,
+    openRoutine,
     newChat,
     openTeam,
     openMarketplace,
@@ -67,6 +77,10 @@ export function AppDrawerContent({ navigation }: Props) {
 
   function handleRefresh() {
     void refetch();
+  }
+
+  function closeFile() {
+    setOpenFile(null);
   }
 
   function renderEmpty() {
@@ -114,32 +128,23 @@ export function AppDrawerContent({ navigation }: Props) {
         onOpenSearch={openSearch}
         onCloseSearch={closeSearch}
       />
+      {isSearchOpen ? <SearchScopeChips scope={scope} onChange={setScope} /> : null}
       {isSearching ? (
-        <FlatList
-          // A key per mode, so each list starts at its top.
-          key="search"
-          data={matches}
-          keyExtractor={(match) => match.session.id}
-          renderItem={({ item }) => (
-            <SearchResultRow
-              match={item}
-              isActive={item.session.id === activeSessionID}
-              onOpenChat={openChat}
-              onLongPress={openMenu}
-            />
-          )}
-          ListEmptyComponent={
-            isLoading || isError ? (
-              renderEmpty
-            ) : (
-              <Text style={styles.notice}>No chats match.</Text>
-            )
-          }
+        <DrawerSearchResults
+          scope={scope}
+          sections={sections}
+          isPending={isSearchPending}
+          failures={searchFailures}
+          isChatListLoading={isLoading}
+          isChatListError={isError}
+          activeSessionID={activeSessionID}
           refreshControl={renderRefresh()}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
-          style={styles.list}
           contentContainerStyle={[styles.searchContent, listPadding]}
+          onOpenChat={openChat}
+          onChatLongPress={openMenu}
+          onOpenExpert={openExpert}
+          onOpenFile={setOpenFile}
+          onOpenRoutine={openRoutine}
         />
       ) : (
         <FlatList
@@ -180,6 +185,7 @@ export function AppDrawerContent({ navigation }: Props) {
         onClose={closeRename}
         onSubmit={submitRename}
       />
+      <FileViewer file={openFile} onClose={closeFile} />
       {toast ? <Toast toast={toast} /> : null}
     </View>
   );

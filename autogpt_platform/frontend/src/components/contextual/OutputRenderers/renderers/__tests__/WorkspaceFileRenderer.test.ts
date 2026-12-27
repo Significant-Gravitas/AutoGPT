@@ -3,6 +3,7 @@ import {
   parseWorkspaceURI,
   parseWorkspaceFileID,
   isWorkspaceURI,
+  listWorkspaceURIs,
   buildWorkspaceURI,
 } from "@/lib/workspace-uri";
 import { workspaceFileRenderer } from "../WorkspaceFileRenderer";
@@ -97,6 +98,23 @@ describe("isWorkspaceURI", () => {
   });
 });
 
+describe("listWorkspaceURIs", () => {
+  it("lists one URI, or a list of nothing else", () => {
+    expect(listWorkspaceURIs("workspace://a")).toEqual(["workspace://a"]);
+    expect(listWorkspaceURIs([["workspace://a"], "workspace://b"])).toEqual([
+      "workspace://a",
+      "workspace://b",
+    ]);
+  });
+
+  it("lists nothing for any other value", () => {
+    expect(listWorkspaceURIs([])).toEqual([]);
+    expect(listWorkspaceURIs(["workspace://a", 1])).toEqual([]);
+    expect(listWorkspaceURIs({ file: "workspace://a" })).toEqual([]);
+    expect(listWorkspaceURIs(null)).toEqual([]);
+  });
+});
+
 describe("buildWorkspaceURI", () => {
   it("builds URI with mime type", () => {
     expect(buildWorkspaceURI("file-123", "image/png")).toBe(
@@ -135,5 +153,18 @@ describe("workspaceFileRenderer.getDownloadContent", () => {
     expect(result!.data).toBe(
       "/api/proxy/api/public/shared/abc-token-123/files/file-123/download",
     );
+  });
+
+  it.each([
+    ["audio/x-wav", "file.wav"],
+    ["audio/wav", "file.wav"],
+    ["audio/mpeg", "file.mp3"],
+    ["image/png", "file.png"],
+    ["unknown", "file.bin"],
+  ])("names a downloaded %s file %s", (mimeType, filename) => {
+    const result = workspaceFileRenderer.getDownloadContent(
+      `workspace://file-123#${mimeType}`,
+    );
+    expect(result?.filename).toBe(filename);
   });
 });

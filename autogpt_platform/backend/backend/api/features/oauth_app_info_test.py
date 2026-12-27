@@ -88,6 +88,26 @@ async def test_a_self_registered_app_is_shown_as_one_while_registration_is_on(
 
 
 @pytest.mark.asyncio
+async def test_the_local_pc_app_an_install_registered_is_the_instances_own(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """It has no owner because no account existed yet, but no client
+    registered it: the page shows it with registration off too, and not as
+    an app nobody reviewed."""
+    monkeypatch.setenv(
+        "CHAT_LOCAL_PC_EXECUTOR_OAUTH_CLIENT_ID", "autogpt-local-executor"
+    )
+    _allow_registration(monkeypatch, False)
+
+    info = await _get_app_info(
+        REGISTERED, owner_id=None, client_id="autogpt-local-executor"
+    )
+
+    assert info.local_pc
+    assert not info.self_registered
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("redirect_uri", [REGISTERED, OTHER])
 async def test_app_info_refuses_an_app_that_sends_users_to_a_blocked_host(
     monkeypatch: pytest.MonkeyPatch, redirect_uri: str
@@ -137,6 +157,8 @@ async def test_app_info_accepts_a_desktop_apps_registered_link():
     [
         ("https://claude.ai/oauth/claude-code-client-metadata", "claude.ai", True),
         ("https://agents.example/oauth/client.json", "agents.example", False),
+        ("https://muse.ai/oauth/client.json", "muse.ai", True),
+        ("https://muse.ai/oauth/other.json", "muse.ai", False),
     ],
 )
 async def test_a_client_identified_by_a_metadata_document_is_shown_by_its_host(
@@ -151,6 +173,11 @@ async def test_a_client_identified_by_a_metadata_document_is_shown_by_its_host(
         oauth_client_metadata.settings.config,
         "oauth_verified_client_hosts",
         ["claude.ai", "chatgpt.com"],
+    )
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_verified_client_ids",
+        ["https://muse.ai/oauth/client.json"],
     )
     app = (_app_info_app(None, REGISTERED)).model_copy(update={"client_id": client_id})
     find = AsyncMock(return_value=app)

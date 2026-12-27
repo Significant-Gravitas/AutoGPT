@@ -13,6 +13,8 @@ import fastapi
 import fastapi.testclient
 import pytest
 import sentry_sdk
+from autogpt_libs.auth import get_request_context, get_user_id
+from autogpt_libs.auth.models import RequestContext
 from pydantic import SecretStr
 from sentry_sdk.integrations.logging import LoggingIntegration
 
@@ -67,10 +69,27 @@ def _attach(name: str):
 
 
 @pytest.fixture(autouse=True)
-def setup_auth(mock_jwt_user):
-    from autogpt_libs.auth.jwt_utils import get_jwt_payload
+def setup_auth():
+    from backend.api.credential_scope import credential_user_id
 
-    app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    app.dependency_overrides[credential_user_id] = (
+        lambda: "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
+    )
+    app.dependency_overrides[get_user_id] = (
+        lambda: "3e53486c-cf57-477e-ba2a-cb02dc828e1a"
+    )
+    # The routes' paywall dependency reads the request's verified context.
+    app.dependency_overrides[get_request_context] = lambda: RequestContext(
+        user_id="3e53486c-cf57-477e-ba2a-cb02dc828e1a",
+        org_id="test-org",
+        team_id=None,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
     yield
     app.dependency_overrides.clear()
 

@@ -1,5 +1,7 @@
 import { router } from "expo-router";
 
+import { releaseHeldPrompt } from "@/features/promptLink/heldPrompt";
+
 const OTTO = "otto";
 
 /**
@@ -8,6 +10,7 @@ const OTTO = "otto";
  * the same as last time and the user has changed it on Home since.
  */
 export function openHome(expertID: string | null) {
+  releaseHeldPrompt();
   router.navigate({
     pathname: "/",
     params: { recipient: expertID ?? OTTO, at: String(Date.now()) },

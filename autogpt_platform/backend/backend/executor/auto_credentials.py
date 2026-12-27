@@ -8,11 +8,14 @@ so both handle ``_credentials_id`` payloads identically.
 import logging
 from typing import Any
 
-from redis.asyncio.lock import Lock as AsyncRedisLock
-
 from backend.blocks._base import BlockSchema
 from backend.data.db_accessors import experts_db
-from backend.integrations.credentials_store import is_system_credential
+from backend.executor.run_credentials import read_run_credentials
+from backend.integrations.credential_lease import CredentialLease
+from backend.integrations.credentials_store import (
+    is_system_credential,
+    provider_matches,
+)
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 
 logger = logging.getLogger(__name__)
@@ -27,17 +30,41 @@ class MissingAutoCredentialsError(ValueError):
     """
 
 
+def picked_credential_ids(
+    input_model: type[BlockSchema], input_data: dict[str, Any]
+) -> dict[str, str]:
+    """The credential each picker kwarg runs with, as ``acquire_auto_credentials``
+    leases it. A file chained in or not picked yet names none."""
+    picked: dict[str, str] = {}
+    for kwarg_name, info in input_model.get_auto_credentials_fields().items():
+        file = input_data.get(info["field_name"])
+        if isinstance(file, dict) and (cred_id := _usable_login(file)):
+            picked[kwarg_name] = cred_id
+    return picked
+
+
+def _usable_login(file: dict[str, Any]) -> str | None:
+    """The one check for a login that gets leased: if callers disagreed, a chat
+    would lease it twice and wait on its own lock."""
+    cred_id = file.get("_credentials_id")
+    return cred_id if isinstance(cred_id, str) and cred_id.strip() else None
+
+
 async def acquire_auto_credentials(
     input_model: type[BlockSchema],
     input_data: dict[str, Any],
     creds_manager: IntegrationCredentialsManager,
     user_id: str,
     expert_id: str | None = None,
-) -> tuple[dict[str, Any], list[AsyncRedisLock]]:
+    organization_id: str | None = None,
+) -> tuple[dict[str, Any], list[CredentialLease]]:
     """Resolve ``auto_credentials`` from ``GoogleDriveFileField``-style inputs.
 
     ``expert_id`` holds the picker credentials to that expert's grants, the same
-    allow-list the explicit credential fields go through.
+    allow-list the explicit credential fields go through. With the run's
+    ``organization_id``, a picked sign-in that isn't the user's own resolves
+    to a team's or the organization's when they may use it
+    (`read_run_credentials`).
 
     Returns:
         (extra_exec_kwargs, locks): kwargs to inject into block execution,
@@ -50,7 +77,7 @@ async def acquire_auto_credentials(
         ValueError: for other validation failures (invalid cred id, etc.).
     """
     extra_exec_kwargs: dict[str, Any] = {}
-    locks: list[AsyncRedisLock] = []
+    leases: list[CredentialLease] = []
     allowed: set[str] | None = None
 
     try:
@@ -66,7 +93,7 @@ async def acquire_auto_credentials(
                         # Explicitly None means the value is being chained in
                         # at execution time from an upstream block — skip.
                         continue
-                    if not isinstance(cred_id, str) or not cred_id.strip():
+                    if not _usable_login(field_data):
                         file_name = field_data.get("name", "selected file")
                         raise ValueError(
                             f"{provider.capitalize()} credential id for "
@@ -90,11 +117,13 @@ async def acquire_auto_credentials(
                                 f"on the expert's Integrations page."
                             )
                     try:
-                        credentials, lock = await creds_manager.acquire(
-                            user_id, cred_id
+                        lease, _ = await read_run_credentials(
+                            lambda manager, key: manager.acquire_lease(key, cred_id),
+                            creds_manager,
+                            user_id=user_id,
+                            organization_id=organization_id,
+                            credentials_id=cred_id,
                         )
-                        locks.append(lock)
-                        extra_exec_kwargs[kwarg_name] = credentials
                     except ValueError:
                         raise ValueError(
                             f"{provider.capitalize()} credentials for "
@@ -106,6 +135,22 @@ async def acquire_auto_credentials(
                             f"re-select the file to authenticate with your "
                             f"own account."
                         )
+                    leases.append(lease)
+                    credentials = lease.credentials
+                    if provider != "external service" and not provider_matches(
+                        credentials.provider, provider
+                    ):
+                        raise ValueError(
+                            f"Credentials for field '{field_name}' use provider "
+                            f"'{credentials.provider}', expected '{provider}'"
+                        )
+                    expected_type = info.get("config", {}).get("type")
+                    if expected_type and credentials.type != expected_type:
+                        raise ValueError(
+                            f"Credentials for field '{field_name}' use type "
+                            f"'{credentials.type}', expected '{expected_type}'"
+                        )
+                    extra_exec_kwargs[kwarg_name] = credentials
                 else:
                     file_name = field_data.get("name", "selected file")
                     raise MissingAutoCredentialsError(
@@ -136,9 +181,9 @@ async def acquire_auto_credentials(
     except BaseException:
         # Release any locks already acquired so failures on later fields
         # don't strand earlier credentials until Redis TTL expires them.
-        for lock in locks:
+        for lease in leases:
             try:
-                await lock.release()
+                await lease.release()
             except Exception as release_exc:
                 logger.warning(
                     "Failed to release auto-credential lock after "
@@ -147,4 +192,4 @@ async def acquire_auto_credentials(
                 )
         raise
 
-    return extra_exec_kwargs, locks
+    return extra_exec_kwargs, leases

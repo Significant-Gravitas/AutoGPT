@@ -6,6 +6,7 @@ import pydantic
 
 from backend.data.graph import Graph
 from backend.data.onboarding_steps import OnboardingStep
+from backend.util.models import GraphVersion
 from backend.util.timezone_name import TimeZoneName
 
 
@@ -68,7 +69,15 @@ class WSSubscribeGraphExecutionRequest(pydantic.BaseModel):
 
 
 class WSSubscribeGraphExecutionsRequest(pydantic.BaseModel):
+    """The web app from before organizations sends the workflow alone; its
+    subscription watches its user's personal organization's default team
+    (`backend.api.ws_api.handle_subscribe`)."""
+
     graph_id: str = pydantic.Field(max_length=WS_ID_MAX_LENGTH)
+    organization_id: str | None = pydantic.Field(
+        default=None, max_length=WS_ID_MAX_LENGTH
+    )
+    team_id: str | None = pydantic.Field(default=None, max_length=WS_ID_MAX_LENGTH)
 
 
 GraphCreationSource = Literal["builder", "upload"]
@@ -78,10 +87,18 @@ GraphExecutionSource = Literal["builder", "library", "onboarding"]
 class CreateGraph(pydantic.BaseModel):
     graph: Graph
     source: GraphCreationSource | None = None
+    team_id: Optional[str] = pydantic.Field(
+        default=None,
+        description=(
+            "Team to create the agent under. Must be a team in the caller's "
+            "org that the caller is an active member of. Omit to use the "
+            "active team from the request context, falling back to org-home."
+        ),
+    )
 
 
 class SetGraphActiveVersion(pydantic.BaseModel):
-    active_graph_version: int
+    active_graph_version: GraphVersion
 
 
 class RequestTopUp(pydantic.BaseModel):

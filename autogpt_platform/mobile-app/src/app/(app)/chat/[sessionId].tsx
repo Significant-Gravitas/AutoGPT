@@ -30,6 +30,9 @@ export default function ChatScreen() {
     isFilesOpen,
     openFiles,
     closeFiles,
+    draft,
+    compose,
+    clearDraft,
   } = useChatScreen(sessionId);
   const styles = useStyles();
   const colors = useColors();
@@ -54,6 +57,8 @@ export default function ChatScreen() {
           detail={detail}
           isCached={isCached}
           recipientName={recipientName}
+          draft={draft}
+          onDraftSent={clearDraft}
         />
       );
     }
@@ -108,6 +113,8 @@ export default function ChatScreen() {
     if (expertID) {
       return (
         <ExpertPanel
+          // A fresh panel per expert, so a late reply for one never lands on another.
+          key={expertID}
           sessionID={sessionID}
           expertID={expertID}
           name={identity?.name ?? "Expert"}
@@ -116,6 +123,7 @@ export default function ChatScreen() {
           tint={identity?.tint ?? null}
           isOpen={isFilesOpen}
           onClose={closeFiles}
+          onCompose={compose}
         />
       );
     }

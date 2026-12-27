@@ -18,15 +18,29 @@ set -euo pipefail
 # Copy scripts to a stable location outside the repo so they survive branch
 # checkouts (e.g. recycle-agent.sh switching spare/N back into this worktree
 # would wipe .claude/skills/orchestrate/scripts if the skill only exists on the
-# current branch).
+# current branch). Each copy replaces the old one with a rename, never by writing
+# over it: a worker's guard hook or another loop may be running the old copy, and
+# a half-written hook would exit 0 and let the command through.
 _ORIGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STABLE_SCRIPTS_DIR="$HOME/.claude/orchestrator/scripts"
 mkdir -p "$STABLE_SCRIPTS_DIR"
-cp "$_ORIGIN_DIR"/*.sh "$STABLE_SCRIPTS_DIR/"
-chmod +x "$STABLE_SCRIPTS_DIR"/*.sh
+for _script in "$_ORIGIN_DIR"/*.sh; do
+  _copy="$STABLE_SCRIPTS_DIR/.${_script##*/}.$$"
+  cp "$_script" "$_copy" && chmod +x "$_copy" && mv -f "$_copy" "$STABLE_SCRIPTS_DIR/${_script##*/}" || {
+    rm -f "$_copy"
+    echo "run-loop.sh: could not install ${_script##*/} in $STABLE_SCRIPTS_DIR" >&2
+    exit 1
+  }
+done
 SCRIPTS_DIR="$STABLE_SCRIPTS_DIR"
+# shellcheck source=worker-permissions.sh
+. "$SCRIPTS_DIR/worker-permissions.sh"
+# shellcheck source=injection-reports.sh
+. "$SCRIPTS_DIR/injection-reports.sh"
 
 STATE_FILE="${ORCHESTRATOR_STATE_FILE:-$HOME/.claude/orchestrator-state.json}"
+# shellcheck source=state-file.sh
+. "$SCRIPTS_DIR/state-file.sh"
 # Adaptive polling: starts at base interval, backs off up to POLL_IDLE_MAX when
 # no agents need attention, resets on any activity or waiting_approval state.
 POLL_INTERVAL="${POLL_INTERVAL:-30}"
@@ -38,16 +52,16 @@ POLL_CURRENT=$POLL_INTERVAL
 # ---------------------------------------------------------------------------
 update_state() {
   local window="$1" field="$2" value="$3"
-  jq --arg w "$window" --arg f "$field" --arg v "$value" \
+  write_state_file jq --arg w "$window" --arg f "$field" --arg v "$value" \
     '.agents |= map(if .window == $w then .[$f] = $v else . end)' \
-    "$STATE_FILE" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "$STATE_FILE"
+    "$STATE_FILE"
 }
 
 update_state_int() {
   local window="$1" field="$2" value="$3"
-  jq --arg w "$window" --arg f "$field" --argjson v "$value" \
+  write_state_file jq --arg w "$window" --arg f "$field" --argjson v "$value" \
     '.agents |= map(if .window == $w then .[$f] = $v else . end)' \
-    "$STATE_FILE" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "$STATE_FILE"
+    "$STATE_FILE"
 }
 
 agent_field() {
@@ -127,9 +141,9 @@ handle_kick() {
 
   # Resume the exact session so the agent retains full context — no need to re-send objective
   if [ -n "$session_id" ]; then
-    tmux send-keys -t "$window" "cd '${worktree_path}' && claude --resume '${session_id}' --permission-mode bypassPermissions" Enter
+    tmux send-keys -t "$window" "cd '${worktree_path}' && claude --resume '${session_id}' $(worker_claude_flags)" Enter
   else
-    tmux send-keys -t "$window" "cd '${worktree_path}' && claude --continue --permission-mode bypassPermissions" Enter
+    tmux send-keys -t "$window" "cd '${worktree_path}' && claude --continue $(worker_claude_flags)" Enter
   fi
 
   wait_for_prompt "$window" || echo "[$(date +%H:%M:%S)] KICK WARNING  $window — timed out waiting for ❯"
@@ -182,7 +196,14 @@ while true; do
     exit 0
   fi
 
-  ACTIONS=$("$SCRIPTS_DIR/poll-cycle.sh" 2>/dev/null || echo "[]")
+  # poll-cycle's stderr carries injection notices (notify.sh's stdout fallback).
+  # Discarding it drops the only delivery on a host with no Discord webhook.
+  POLL_ERR=$(mktemp)
+  ACTIONS=$(run_poll_cycle_keeping_stderr "$POLL_ERR" "$SCRIPTS_DIR/poll-cycle.sh")
+  if [ -s "$POLL_ERR" ]; then
+    cat "$POLL_ERR"
+  fi
+  rm -f "$POLL_ERR"
   KICKED=0; DONE=0
 
   while IFS= read -r action; do
@@ -203,6 +224,7 @@ while true; do
 
   # Adaptive backoff: reset to base on activity or waiting_approval agents; back off when truly idle
   WAITING=$(jq '[.agents[] | select(.state == "waiting_approval")] | length' "$STATE_FILE" 2>/dev/null || echo 0)
+  PENDING_EVAL=$(jq '[.agents[] | select(.state == "pending_evaluation")] | length' "$STATE_FILE" 2>/dev/null || echo 0)
   if (( KICKED > 0 || DONE > 0 || WAITING > 0 )); then
     POLL_CURRENT=$POLL_INTERVAL
   else
@@ -210,6 +232,6 @@ while true; do
     (( POLL_CURRENT > POLL_IDLE_MAX )) && POLL_CURRENT=$POLL_IDLE_MAX
   fi
 
-  echo "[$(date +%H:%M:%S)] Poll — ${RUNNING} running  ${KICKED} kicked  ${DONE} recycled  (next in ${POLL_CURRENT}s)"
+  echo "[$(date +%H:%M:%S)] Poll — ${RUNNING} running  ${KICKED} kicked  ${PENDING_EVAL} pending_evaluation  (next in ${POLL_CURRENT}s)"
   sleep "$POLL_CURRENT"
 done

@@ -3,15 +3,17 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from pydantic import SecretStr
+from pydantic import SecretStr, TypeAdapter, ValidationError
 
 from forge.llm.providers.anthropic import (
     ANTHROPIC_CHAT_MODELS,
+    RETIRED_MODELS,
     AnthropicCredentials,
     AnthropicModelName,
     AnthropicProvider,
     AnthropicSettings,
 )
+from forge.llm.providers.multi import ModelName
 from forge.llm.providers.schema import (
     AssistantChatMessage,
     AssistantFunctionCall,
@@ -23,6 +25,7 @@ from forge.llm.providers.schema import (
     ToolResultMessage,
 )
 from forge.models.json_schema import JSONSchema
+from forge.utils.exceptions import InvalidAgentResponseError
 
 
 # ---------------------------------------------------------------------------
@@ -93,28 +96,24 @@ class TestAnthropicModels:
     def test_rolling_haiku_exists(self):
         assert AnthropicModelName.CLAUDE_HAIKU in ANTHROPIC_CHAT_MODELS
 
-    def test_claude4_models_support_extended_thinking(self):
-        for name in [
-            AnthropicModelName.CLAUDE4_SONNET_v1,
-            AnthropicModelName.CLAUDE4_OPUS_v1,
-            AnthropicModelName.CLAUDE4_5_OPUS_v1,
-            AnthropicModelName.CLAUDE4_6_OPUS_v1,
-        ]:
-            assert ANTHROPIC_CHAT_MODELS[name].supports_extended_thinking is True
+    def test_only_claude_4_models_support_extended_thinking(self):
+        """Claude 5 rejects a thinking budget, because it decides for itself."""
+        for name, info in ANTHROPIC_CHAT_MODELS.items():
+            assert info.supports_extended_thinking is ("-4-" in name), name
 
-    def test_pre_claude4_models_do_not_support_extended_thinking(self):
-        """Only Claude 4+ supports extended thinking. Flagging earlier models
-        would cause API errors when thinking_budget_tokens is configured."""
-        for name in [
-            AnthropicModelName.CLAUDE3_OPUS_v1,
-            AnthropicModelName.CLAUDE3_SONNET_v1,
-            AnthropicModelName.CLAUDE3_HAIKU_v1,
-            AnthropicModelName.CLAUDE3_5_SONNET_v1,
-            AnthropicModelName.CLAUDE3_5_SONNET_v2,
-        ]:
-            assert (
-                ANTHROPIC_CHAT_MODELS[name].supports_extended_thinking is False
-            ), f"{name} should NOT support extended thinking"
+    @pytest.mark.parametrize("retired, replacement", RETIRED_MODELS.items())
+    def test_retired_models_are_replaced(self, retired, replacement, caplog):
+        config = TypeAdapter(ModelName)
+
+        assert config.validate_python(retired) is replacement
+        assert config.validate_json(f'"{retired}"') is replacement
+        assert replacement in ANTHROPIC_CHAT_MODELS
+        warning = f"{retired} is no longer supported. Using {replacement.value} instead"
+        assert warning in caplog.text
+
+    def test_unknown_models_are_rejected(self):
+        with pytest.raises(ValidationError):
+            TypeAdapter(ModelName).validate_python("claude-3-unknown")
 
 
 # ---------------------------------------------------------------------------
@@ -135,6 +134,56 @@ class TestAnthropicCredentials:
         kwargs = creds.get_api_access_kwargs()
         assert kwargs["api_key"] == "sk-test"
         assert kwargs["base_url"] == "https://custom.api"
+
+    @pytest.mark.parametrize("api_key_variable", [None, ""], ids=["unset", "empty"])
+    def test_a_token_alone_is_sent_as_a_bearer_token(
+        self, monkeypatch, api_key_variable
+    ):
+        """CI has no API key: it exchanges its OIDC token for ANTHROPIC_AUTH_TOKEN.
+        An empty ANTHROPIC_API_KEY, which the SDK reads by itself, mustn't replace
+        the token."""
+        if api_key_variable is None:
+            monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        else:
+            monkeypatch.setenv("ANTHROPIC_API_KEY", api_key_variable)
+        creds = AnthropicCredentials(auth_token=SecretStr("sk-ant-oat01-test"))
+        assert creds.get_api_access_kwargs() == {"auth_token": "sk-ant-oat01-test"}
+
+        settings = AnthropicSettings(
+            name="test_anthropic",
+            description="Test",
+            configuration=ModelProviderConfiguration(),
+            credentials=creds,
+            budget=ModelProviderBudget(),
+        )
+        client = AnthropicProvider(settings=settings)._client
+        assert client.auth_headers == {"Authorization": "Bearer sk-ant-oat01-test"}
+
+    def test_the_api_key_wins_when_both_are_set(self):
+        creds = AnthropicCredentials(
+            api_key=SecretStr("sk-test"), auth_token=SecretStr("sk-ant-oat01-test")
+        )
+        assert creds.get_api_access_kwargs() == {"api_key": "sk-test"}
+
+    def test_from_env_reads_the_token(self, monkeypatch):
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.delenv("ANTHROPIC_API_BASE_URL", raising=False)
+        monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "sk-ant-oat01-test")
+        creds = AnthropicCredentials.from_env()
+        assert creds.get_api_access_kwargs() == {"auth_token": "sk-ant-oat01-test"}
+
+    @pytest.mark.parametrize("value", [None, ""], ids=["unset", "empty"])
+    def test_no_credential_is_missing(self, monkeypatch, value):
+        """An empty variable counts as unset: a CI job with no token passes ""."""
+        for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+            if value is None:
+                monkeypatch.delenv(name, raising=False)
+            else:
+                monkeypatch.setenv(name, value)
+        with pytest.raises(ValidationError) as caught:
+            AnthropicCredentials.from_env()
+        # "missing", which is what lets callers skip a provider without credentials.
+        assert [error["type"] for error in caught.value.errors()] == ["missing"]
 
 
 # ---------------------------------------------------------------------------
@@ -253,6 +302,52 @@ class TestAnthropicGetChatCompletionArgs:
         anthropic_msgs, _ = provider._get_chat_completion_args(prompt_messages=messages)
         assert anthropic_msgs[0]["content"][0]["is_error"] is True
 
+    def test_results_of_tools_called_at_once_share_a_message(self, provider):
+        calls = [
+            AssistantToolCall(
+                id=f"tool_{i}",
+                type="function",
+                function=AssistantFunctionCall(name="search", arguments={}),
+            )
+            for i in (1, 2)
+        ]
+        messages = [
+            ChatMessage.user("Search twice"),
+            AssistantChatMessage(tool_calls=calls),
+            ToolResultMessage(tool_call_id="tool_1", content="One"),
+            ToolResultMessage(tool_call_id="tool_2", content="Two"),
+            ChatMessage.user("Go on"),
+            AssistantChatMessage(tool_calls=calls[:1]),
+            ToolResultMessage(tool_call_id="tool_1", content="Three"),
+        ]
+        anthropic_msgs, _ = provider._get_chat_completion_args(prompt_messages=messages)
+
+        roles = [msg["role"] for msg in anthropic_msgs]
+        assert roles == ["user", "assistant", "user", "assistant", "user"]
+        first, second, text = anthropic_msgs[2]["content"]
+        assert (first["tool_use_id"], second["tool_use_id"]) == ("tool_1", "tool_2")
+        # Claude requires the results to come first
+        assert text == {"type": "text", "text": "Go on"}
+        assert len(anthropic_msgs[4]["content"]) == 1
+
+    @pytest.mark.parametrize("blank", ["", "\n"])
+    def test_blank_text_is_left_out(self, provider, blank):
+        call = AssistantToolCall(
+            id="tool_1",
+            type="function",
+            function=AssistantFunctionCall(name="read_file", arguments={}),
+        )
+        messages = [
+            ChatMessage.user("Read the empty file"),
+            AssistantChatMessage(content=blank, tool_calls=[call]),
+            ToolResultMessage(tool_call_id="tool_1", content=blank),
+        ]
+        anthropic_msgs, _ = provider._get_chat_completion_args(prompt_messages=messages)
+
+        _, reply, results = anthropic_msgs
+        assert [block["type"] for block in reply["content"]] == ["tool_use"]
+        assert "content" not in results["content"][0]
+
     def test_functions_converted_to_tools(self, provider, search_function):
         messages = [ChatMessage.user("search")]
         _, kwargs = provider._get_chat_completion_args(
@@ -284,15 +379,17 @@ class TestAnthropicGetChatCompletionArgs:
         _, kwargs = provider._get_chat_completion_args(
             prompt_messages=messages, thinking_budget_tokens=2048
         )
-        assert kwargs["thinking"]["type"] == "enabled"
-        assert kwargs["thinking"]["budget_tokens"] == 2048
+        thinking = kwargs["extra_body"]["thinking"]
+        assert thinking == {"type": "enabled", "budget_tokens": 2048}
+        # The budget counts towards the limit, and has to be below it
+        assert kwargs["max_tokens"] == 4096 + 2048
 
     def test_extended_thinking_minimum_1024(self, provider):
         messages = [ChatMessage.user("think")]
         _, kwargs = provider._get_chat_completion_args(
             prompt_messages=messages, thinking_budget_tokens=500
         )
-        assert kwargs["thinking"]["budget_tokens"] == 1024
+        assert kwargs["extra_body"]["thinking"]["budget_tokens"] == 1024
 
     def test_extended_thinking_with_tools_adds_beta_header(
         self, provider, search_function
@@ -310,7 +407,7 @@ class TestAnthropicGetChatCompletionArgs:
         _, kwargs = provider._get_chat_completion_args(
             prompt_messages=messages, thinking_budget_tokens=0
         )
-        assert "thinking" not in kwargs
+        assert "extra_body" not in kwargs
 
     def test_extra_request_headers(self, provider):
         provider._configuration.extra_request_headers = {"X-Custom": "value"}
@@ -464,7 +561,7 @@ class TestAnthropicCreateChatCompletion:
 
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("Hi")],
-            model_name=AnthropicModelName.CLAUDE4_SONNET_v1,
+            model_name=AnthropicModelName.CLAUDE4_5_HAIKU_v1,
         )
         assert result.response.content == "Hello!"
 
@@ -475,7 +572,7 @@ class TestAnthropicCreateChatCompletion:
 
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("Hi")],
-            model_name=AnthropicModelName.CLAUDE4_SONNET_v1,
+            model_name=AnthropicModelName.CLAUDE4_5_HAIKU_v1,
             completion_parser=lambda msg: msg.content.upper(),
         )
         assert result.parsed_result == "PARSED"
@@ -488,7 +585,7 @@ class TestAnthropicCreateChatCompletion:
 
         await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("Hi")],
-            model_name=AnthropicModelName.CLAUDE4_SONNET_v1,
+            model_name=AnthropicModelName.CLAUDE4_5_HAIKU_v1,
         )
         assert provider._budget.total_cost > initial_cost
 
@@ -499,7 +596,7 @@ class TestAnthropicCreateChatCompletion:
 
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("Hi")],
-            model_name=AnthropicModelName.CLAUDE4_SONNET_v1,
+            model_name=AnthropicModelName.CLAUDE4_5_HAIKU_v1,
             prefill_response="Start:",
         )
         # Prefill should be merged into the first text block
@@ -522,7 +619,7 @@ class TestAnthropicCreateChatCompletion:
 
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("test")],
-            model_name=AnthropicModelName.CLAUDE4_SONNET_v1,
+            model_name=AnthropicModelName.CLAUDE4_5_HAIKU_v1,
             completion_parser=flaky_parser,
         )
         assert result.parsed_result == "good"
@@ -533,10 +630,10 @@ class TestAnthropicCreateChatCompletion:
         provider._client.messages.create = AsyncMock(return_value=response)
         provider._configuration.fix_failed_parse_tries = 2
 
-        with pytest.raises(ValueError, match="Always fails"):
+        with pytest.raises(InvalidAgentResponseError, match="2 attempts: Always fails"):
             await provider.create_chat_completion(
                 model_prompt=[ChatMessage.user("test")],
-                model_name=AnthropicModelName.CLAUDE4_SONNET_v1,
+                model_name=AnthropicModelName.CLAUDE4_5_HAIKU_v1,
                 completion_parser=lambda _: (_ for _ in ()).throw(
                     ValueError("Always fails")
                 ),
@@ -548,16 +645,18 @@ class TestAnthropicCreateChatCompletion:
 # ---------------------------------------------------------------------------
 class TestAnthropicTokenLimits:
     def test_get_token_limit_matches_model_definition(self, provider):
-        limit = provider.get_token_limit(AnthropicModelName.CLAUDE4_SONNET_v1)
+        limit = provider.get_token_limit(AnthropicModelName.CLAUDE4_5_HAIKU_v1)
         assert (
             limit
-            == ANTHROPIC_CHAT_MODELS[AnthropicModelName.CLAUDE4_SONNET_v1].max_tokens
+            == ANTHROPIC_CHAT_MODELS[AnthropicModelName.CLAUDE4_5_HAIKU_v1].max_tokens
         )
 
     def test_all_models_have_expected_context(self, provider):
         for name, info in ANTHROPIC_CHAT_MODELS.items():
             assert info.max_tokens in (
+                70000,
                 200000,
+                700000,
                 1000000,
             ), f"{name} has unexpected context size {info.max_tokens}"
 
@@ -565,29 +664,38 @@ class TestAnthropicTokenLimits:
 class TestAnthropicTokenCounting:
     def test_count_tokens_returns_positive(self, provider):
         count = provider.count_tokens(
-            "hello world this is a test", AnthropicModelName.CLAUDE4_SONNET_v1
+            "hello world this is a test", AnthropicModelName.CLAUDE4_5_HAIKU_v1
         )
         assert count > 0
 
     def test_count_tokens_longer_text_has_more_tokens(self, provider):
-        short = provider.count_tokens("hi", AnthropicModelName.CLAUDE4_SONNET_v1)
+        short = provider.count_tokens("hi", AnthropicModelName.CLAUDE4_5_HAIKU_v1)
         long = provider.count_tokens(
             "this is a much longer sentence with many words in it",
-            AnthropicModelName.CLAUDE4_SONNET_v1,
+            AnthropicModelName.CLAUDE4_5_HAIKU_v1,
         )
         assert long > short
 
+    def test_tokenizer_agrees_with_count_tokens(self, provider):
+        """Text too long for one request is split using the tokenizer."""
+        model = AnthropicModelName.CLAUDE_HAIKU
+        text = "hello world this is a test"
+        tokens = provider.get_tokenizer(model).encode(text)
+        assert len(tokens) == provider.count_tokens(text, model)
+
     def test_count_message_tokens_returns_positive(self, provider):
         msg = ChatMessage.user("hello world")
-        count = provider.count_message_tokens(msg, AnthropicModelName.CLAUDE4_SONNET_v1)
+        count = provider.count_message_tokens(
+            msg, AnthropicModelName.CLAUDE4_5_HAIKU_v1
+        )
         assert count > 0
 
     def test_count_message_tokens_accepts_list(self, provider):
         msgs = [ChatMessage.user("hello"), ChatMessage.system("be helpful")]
         count = provider.count_message_tokens(
-            msgs, AnthropicModelName.CLAUDE4_SONNET_v1
+            msgs, AnthropicModelName.CLAUDE4_5_HAIKU_v1
         )
         single = provider.count_message_tokens(
-            msgs[0], AnthropicModelName.CLAUDE4_SONNET_v1
+            msgs[0], AnthropicModelName.CLAUDE4_5_HAIKU_v1
         )
         assert count > single

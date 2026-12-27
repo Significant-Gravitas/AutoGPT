@@ -4,12 +4,21 @@ import socket
 from pathlib import Path
 
 import pytest
+from autogpt.agents.agent import Agent
+from autogpt.agents.prompt_strategies.one_shot import (
+    AssistantThoughts,
+    OneShotAgentActionProposal,
+)
 from autogpt.app.agent_protocol_server import AgentProtocolServer
 from autogpt.app.config import AppConfig
 
+from forge.agent.protocols import AfterParse
 from forge.agent_protocol.database import AgentDB
+from forge.agent_protocol.models import Step, StepRequestBody, TaskRequestBody
 from forge.file_storage import FileStorage
+from forge.llm.prompting import ChatPrompt
 from forge.llm.providers import MultiProvider
+from forge.llm.providers.schema import AssistantChatMessage, AssistantFunctionCall
 
 
 def _free_port() -> int:
@@ -116,3 +125,258 @@ async def test_server_starts_on_configured_host_when_loopback_port_is_taken(
         loopback.bind(("127.0.0.1", port))
         async with _running(server, port, probe=lan_ip):
             assert await _accepts(lan_ip, port)
+
+
+def command(name: str, **arguments: str) -> AssistantFunctionCall:
+    return AssistantFunctionCall(name=name, arguments=arguments)
+
+
+def script_proposals(
+    monkeypatch: pytest.MonkeyPatch,
+    *script: AssistantFunctionCall | list[AssistantFunctionCall] | Exception,
+) -> list[str]:
+    """Let agents propose these commands, or fail. Returns the prompts they get."""
+    remaining = list(script)
+    prompts: list[str] = []
+
+    async def propose(agent: Agent, prompt: ChatPrompt, exception=None):
+        prompts.append("\n".join(str(message.content) for message in prompt.messages))
+        scripted = remaining.pop(0)
+        if isinstance(scripted, Exception):
+            raise scripted
+        commands = scripted if isinstance(scripted, list) else [scripted]
+        proposal = OneShotAgentActionProposal(
+            thoughts=AssistantThoughts(
+                observations="", reasoning="", self_criticism="", plan=[]
+            ),
+            use_tool=commands[0],
+            use_tools=commands if len(commands) > 1 else None,
+            raw_message=AssistantChatMessage(content=""),
+        )
+        await agent.run_pipeline(AfterParse.after_parse, proposal)
+        return proposal
+
+    monkeypatch.setattr(Agent, "complete_and_parse", propose)
+    return prompts
+
+
+async def take_steps(
+    server: AgentProtocolServer, *inputs: str
+) -> tuple[str, list[Step]]:
+    """Create a task and request a step with each of these inputs."""
+    task = await server.create_task(TaskRequestBody(input="Do it"))
+    steps = [
+        await server.execute_step(task.task_id, StepRequestBody(input=text))
+        for text in ("Do it", *inputs)
+    ]
+    return task.task_id, steps
+
+
+async def test_step_reports_the_tool_result_as_json(
+    server: AgentProtocolServer, monkeypatch: pytest.MonkeyPatch
+):
+    add_todo = command("todo_add", content="Café 世界", active_form="Adding")
+    script_proposals(monkeypatch, add_todo, command("finish", reason=""))
+
+    _, (_, step) = await take_steps(server, "")
+
+    assert step.additional_output
+    result = step.additional_output["last_action"]["result"]
+    assert result["status"] == "success"
+    assert result["outputs"]["item"]["content"] == "Café 世界"
+    assert result["outputs"]["total_items"] == 1
+
+
+MODEL_IS_DOWN = RuntimeError("The model is down")
+
+
+async def test_an_approved_command_runs_once_if_the_model_fails_after_it(
+    server: AgentProtocolServer, monkeypatch: pytest.MonkeyPatch
+):
+    prompts = script_proposals(
+        monkeypatch,
+        command("append_to_file", filename="log.txt", contents="x"),
+        MODEL_IS_DOWN,
+        command("finish", reason=""),
+    )
+
+    task_id, (_, failed, _) = await take_steps(server, "", "")
+
+    workspace = server._get_task_agent_file_workspace(task_id)
+    assert workspace.read_file("log.txt") == "x"
+    assert "Content appended to log.txt successfully" in prompts[-1]
+    # The client hears what the command did, although the step failed after it
+    assert failed.output
+    assert "Content appended to log.txt successfully" in failed.output
+    assert "The model is down" in failed.output
+    assert failed.additional_output
+    assert failed.additional_output["last_action"]["result"]["status"] == "success"
+
+
+async def test_a_denied_command_does_not_run_if_the_model_fails_after_it(
+    server: AgentProtocolServer, monkeypatch: pytest.MonkeyPatch
+):
+    prompts = script_proposals(
+        monkeypatch,
+        command("append_to_file", filename="log.txt", contents="x"),
+        MODEL_IS_DOWN,
+        command("finish", reason=""),
+    )
+
+    task_id, (_, failed, _) = await take_steps(server, "Leave that file alone", "")
+
+    assert not server._get_task_agent_file_workspace(task_id).exists("log.txt")
+    assert "Leave that file alone" in prompts[-1]
+    assert failed.additional_output
+    result = failed.additional_output["last_action"]["result"]
+    assert result["status"] == "interrupted_by_human"
+
+
+async def test_an_answer_reaches_the_agent_if_the_model_fails_after_it(
+    server: AgentProtocolServer, monkeypatch: pytest.MonkeyPatch
+):
+    prompts = script_proposals(
+        monkeypatch,
+        command("ask_user", question="Which color?"),
+        MODEL_IS_DOWN,
+        command("finish", reason=""),
+    )
+
+    _, (_, failed, _) = await take_steps(server, "Turquoise", "")
+
+    assert "Turquoise" in prompts[-1]
+    assert failed.output and "returned:" not in failed.output
+    assert failed.additional_output
+    result = failed.additional_output["last_action"]["result"]
+    assert result["outputs"] == "Turquoise"
+
+
+async def test_input_after_a_failed_step_reaches_the_agent(
+    server: AgentProtocolServer, monkeypatch: pytest.MonkeyPatch
+):
+    prompts = script_proposals(
+        monkeypatch,
+        command("append_to_file", filename="log.txt", contents="x"),
+        MODEL_IS_DOWN,
+        MODEL_IS_DOWN,
+        command("finish", reason=""),
+    )
+
+    await take_steps(server, "", "Use another file next time", "")
+
+    # The model gets it twice, because it was down the first time
+    for prompt in prompts[-2:]:
+        assert "Use another file next time" in prompt
+        # It is no reason to report that the command was interrupted: it did run
+        assert "Content appended to log.txt successfully" in prompt
+
+
+async def test_commands_proposed_at_once_are_all_shown_and_reported(
+    server: AgentProtocolServer, monkeypatch: pytest.MonkeyPatch
+):
+    write = command("write_file", filename="a.txt", contents="Hello")
+    read = command("read_file", filename="missing.txt")
+    script_proposals(monkeypatch, [write, read], command("finish", reason="Done"))
+
+    task_id, (proposal, step) = await take_steps(server, "")
+
+    assert proposal.output
+    assert proposal.output.endswith(f"Next Commands:\n- {write}\n- {read}")
+    assert server._get_task_agent_file_workspace(task_id).read_file("a.txt") == "Hello"
+    assert step.output
+    assert (
+        f"`{write}` returned: File a.txt has been written successfully" in step.output
+    )
+    assert f"`{read}` returned: Action failed: '[Errno 2] No such file" in step.output
+    assert step.output.endswith("Next Command: finish(reason='Done')")
+    assert step.additional_output
+    first, second = step.additional_output["last_actions"]
+    assert first == step.additional_output["last_action"]
+    assert (first["name"], first["result"]["status"]) == ("write_file", "success")
+    assert (second["name"], second["args"]) == (
+        "read_file",
+        {"filename": "missing.txt"},
+    )
+    assert "No such file" in second["result"]["reason"]
+
+
+async def test_a_question_is_answered_before_other_commands_run(
+    server: AgentProtocolServer, monkeypatch: pytest.MonkeyPatch
+):
+    prompts = script_proposals(
+        monkeypatch,
+        [
+            command("write_file", filename="a.txt", contents="Red"),
+            command("ask_user", question="Which color?"),
+        ],
+        command("finish", reason=""),
+    )
+
+    task_id, (question, _) = await take_steps(server, "Turquoise")
+
+    assert question.output and question.output.endswith("Which color?")
+    assert "write_file" not in question.output
+    # The user has not seen that command, let alone approved it
+    assert not server._get_task_agent_file_workspace(task_id).exists("a.txt")
+    assert "Turquoise" in prompts[-1]
+    assert "Not executed, because the user had to answer a question" in prompts[-1]
+
+
+async def test_an_answer_goes_to_every_question(
+    server: AgentProtocolServer, monkeypatch: pytest.MonkeyPatch
+):
+    prompts = script_proposals(
+        monkeypatch,
+        [
+            command("ask_user", question="Which color?"),
+            command("ask_user", question="Which size?"),
+        ],
+        command("finish", reason=""),
+    )
+
+    _, (questions, step) = await take_steps(server, "Turquoise and large")
+
+    assert questions.output and questions.output.endswith("Which color?\n\nWhich size?")
+    assert prompts[-1].count("ask_user returned: `Turquoise and large`") == 2
+    assert step.additional_output
+    results = [a["result"] for a in step.additional_output["last_actions"]]
+    assert [r["outputs"] for r in results] == ["Turquoise and large"] * 2
+
+
+@pytest.mark.parametrize(
+    "filename, finishes", [("a.txt", True), ("missing.txt", False)]
+)
+async def test_a_step_is_the_last_if_the_agent_has_finished(
+    server: AgentProtocolServer,
+    monkeypatch: pytest.MonkeyPatch,
+    filename: str,
+    finishes: bool,
+):
+    finish = command("finish", reason="It says Hello")
+    script_proposals(
+        monkeypatch,
+        command("write_file", filename="a.txt", contents="Hello"),
+        [command("read_file", filename=filename), finish],
+        finish,
+    )
+
+    _, (_, _, step) = await take_steps(server, "", "")
+
+    assert step.is_last is finishes
+    assert step.status.value == "completed"
+    if finishes:
+        read = "`read_file(filename='a.txt')` returned: Hello"
+        assert step.output == f"{read}\n\nIt says Hello"
+    else:
+        assert step.output and "Not finished, because another command" in step.output
+
+
+async def test_finishing_alone_ends_the_task(
+    server: AgentProtocolServer, monkeypatch: pytest.MonkeyPatch
+):
+    script_proposals(monkeypatch, command("finish", reason="All done"))
+
+    _, (_, step) = await take_steps(server, "")
+
+    assert (step.is_last, step.output) == (True, "All done")
+    assert step.status.value == "completed"

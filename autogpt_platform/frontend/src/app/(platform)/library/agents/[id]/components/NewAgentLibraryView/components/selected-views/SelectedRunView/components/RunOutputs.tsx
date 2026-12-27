@@ -18,12 +18,16 @@ type OutputsRecord = Record<string, Array<unknown>>;
 interface RunOutputsProps {
   outputs: OutputsRecord;
   shareToken?: string;
+  organizationId?: string | null;
+  teamId?: string | null;
   hiddenFromReplay?: boolean;
 }
 
 export function RunOutputs({
   outputs,
   shareToken,
+  organizationId,
+  teamId,
   hiddenFromReplay = false,
 }: RunOutputsProps) {
   const items = useMemo(() => {
@@ -39,6 +43,10 @@ export function RunOutputs({
       (values || []).forEach((value, index) => {
         const metadata: OutputMetadata = {};
         if (shareToken) metadata.shareToken = shareToken;
+        if (!shareToken) {
+          metadata.organizationId = organizationId ?? null;
+          metadata.teamId = teamId ?? null;
+        }
         if (
           typeof value === "object" &&
           value !== null &&
@@ -85,7 +93,7 @@ export function RunOutputs({
     });
 
     return list;
-  }, [outputs, shareToken]);
+  }, [organizationId, outputs, shareToken, teamId]);
 
   if (!items.length) {
     return (

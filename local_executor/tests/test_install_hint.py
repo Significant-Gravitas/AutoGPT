@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import NoReturn
 
 import pytest
+from packaging.version import InvalidVersion, Version
 
 from autogpt_local_executor import doctor
 from autogpt_local_executor.computer_use import driver
@@ -190,7 +191,11 @@ def _run(*command: str, **settings: str) -> subprocess.CompletedProcess[str]:
     configuration files. `--no-index` turns none of those off, and with a PIP_TARGET of
     theirs the package went to that folder: outside the test's environment,
     where the test then looked for it in vain. `settings` are the ones the
-    command gets in their place."""
+    command gets in their place.
+
+    Nor with their umask, where there is one: under 002, which many a Linux
+    account has, the folders pipx makes are the group's to change, and a
+    pipx from 1.19.3 on then refuses to use them."""
     environment = {
         name: value
         for name, value in os.environ.items()
@@ -208,6 +213,7 @@ def _run(*command: str, **settings: str) -> subprocess.CompletedProcess[str]:
         timeout=600,
         check=False,
         env=environment,
+        umask=0o022 if os.name == "posix" else -1,
     )
 
 
@@ -264,6 +270,21 @@ OTHER_DRIVER_VERSION = "0.1.0"
 # one upgrades its own pip from the index first, which the test shuts off,
 # and fails there, before the hint is ever run.
 PIPX_AT_LEAST = (1, 13, 0)
+# The first pipx that refuses, as its own pip, the one its Python comes
+# with: it wants pip 26.2.2 or later (`_PIP_FLOOR` in its shared_libs.py).
+# With nothing fetched it takes a newer one only from a pip wheel in a
+# folder it is handed with --find-links; PIP_FIND_LINKS it does not read
+# for this.
+PIPX_WANTS_A_NEWER_PIP_FROM = (1, 19, 3)
+# The folder that wheel is in. CI downloads it before the tests run
+# (.github/workflows/local-executor-ci.yml), so the test still fetches
+# nothing. For such a pipx here:
+#   python -m pip download pip --no-deps --dest <folder>
+PIP_WHEELS = "AUTOGPT_SHIM_TEST_PIP_WHEELS"
+# The first uv such a pipx installs with. With an older one on PATH (a
+# prerelease of this one too), or one that doesn't run, it installs with pip
+# (`_MIN_UV_VERSION` and `find_uv_binary` in its backends/uv.py).
+UV_AT_LEAST = Version("0.9.17")
 
 
 def _pipx_version(said: str) -> tuple[int, ...]:
@@ -271,20 +292,54 @@ def _pipx_version(said: str) -> tuple[int, ...]:
     return tuple(int(number) for number in re.findall(r"\d+", said)[:3])
 
 
-def _pipx() -> str:
-    """The pipx to run, or a skip. Not a skip on GitHub's runners, which
-    all have pipx: there the test must run, on each OS, and a runner
-    without pipx, or with one too old for the test, is a failure to look
-    into, not a test quietly left out."""
+def _uv_version(said: str) -> Version | None:
+    """What `uv --version` printed, read as pipx reads it (`_VERSION_RE`
+    and `Version` in its backends/uv.py), or None."""
+    found = re.search(r"uv\s+(\S+)", said)
+    if found is None:
+        return None
+    try:
+        return Version(found.group(1))
+    except InvalidVersion:
+        return None
 
-    def left_out(why: str) -> NoReturn:
-        if os.environ.get("GITHUB_ACTIONS") == "true":
-            pytest.fail(f"{why} on this runner; the hint can't be checked against it")
-        pytest.skip(f"{why} here (CI runs this on every OS)")
 
+def _pipx_installs_with_uv() -> bool:
+    """Whether pipx would install with the uv on PATH: as pipx itself asks,
+    only one that runs and says it is new enough."""
+    uv = shutil.which("uv")
+    if uv is None:
+        return False
+    try:
+        said = subprocess.run(
+            [uv, "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    version = _uv_version(said.stdout)
+    return said.returncode == 0 and version is not None and version >= UV_AT_LEAST
+
+
+def _left_out(why: str) -> NoReturn:
+    """A skip. Not on GitHub's runners, which have all the test needs:
+    there it must run, on each OS, and a runner it can't run on is a
+    failure to look into, not a test quietly left out."""
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        pytest.fail(f"{why} on this runner; the hint can't be checked against it")
+    pytest.skip(f"{why} here (CI runs this on every OS)")
+
+
+def _pipx() -> tuple[str, tuple[int, ...]]:
+    """The pipx to run and its release, unless the test is left out for
+    having no pipx, or one too old for it."""
     pipx = shutil.which("pipx")
     if pipx is None:
-        left_out("pipx is not on PATH")
+        _left_out("pipx is not on PATH")
     said = subprocess.run(
         [pipx, "--version"],
         capture_output=True,
@@ -293,10 +348,39 @@ def _pipx() -> str:
         check=True,
         timeout=60,
     ).stdout.strip()
-    if _pipx_version(said) < PIPX_AT_LEAST:
+    release = _pipx_version(said)
+    if release < PIPX_AT_LEAST:
         wanted = ".".join(map(str, PIPX_AT_LEAST))
-        left_out(f"pipx {said} is older than {wanted}, the first this test can run offline with")
-    return pipx
+        _left_out(f"pipx {said} is older than {wanted}, the first this test can run offline with")
+    return pipx, release
+
+
+def _a_newer_pip_for(release: tuple[int, ...], folder: Path) -> list[str]:
+    """What `pipx install` is given so that its own pip is new enough with
+    nothing fetched: the pip wheel that was downloaded before the tests, in
+    `folder`. Nothing where none was downloaded, which a pipx that takes the
+    pip its Python comes with can do without, and so can one that installs
+    with uv (it does with a uv on PATH that runs and is new enough), which
+    has no pip of its own."""
+    downloaded = os.environ.get(PIP_WHEELS, "")
+    wheels = sorted(Path(downloaded).glob("pip-*.whl")) if downloaded else []
+    if not wheels:
+        if release >= PIPX_WANTS_A_NEWER_PIP_FROM and not _pipx_installs_with_uv():
+            _left_out(
+                "pipx wants a newer pip than Python comes with, "
+                f"and {PIP_WHEELS} names no folder with a pip wheel in it"
+            )
+        return []
+    # pipx takes the wheel only from where no other account can change it,
+    # which a folder made under a umask of 002 is not: a copy that is.
+    folder.mkdir(mode=0o700)
+    for wheel in wheels:
+        copy = folder / wheel.name
+        shutil.copyfile(wheel, copy)
+        copy.chmod(0o644)
+    # With forward slashes, and quoted: pipx splits these words as a POSIX
+    # shell does, on Windows too (there without backslash escapes).
+    return [f"--pip-args=--find-links={shlex.quote(folder.as_posix())}"]
 
 
 @pytest.mark.parametrize(
@@ -307,6 +391,141 @@ def test_a_pipx_too_old_for_the_test_is_told_from_one_that_is_not(
     said: str, new_enough: bool
 ) -> None:
     assert (_pipx_version(said) >= PIPX_AT_LEAST) is new_enough
+
+
+@pytest.mark.parametrize(
+    ("said", "wants_one"),
+    [("1.19.3", True), ("1.21.5", True), ("2.0.0", True), ("1.19.2", False), ("1.13.0", False)],
+)
+def test_a_pipx_that_wants_a_newer_pip_is_told_from_one_that_does_not(
+    said: str, wants_one: bool
+) -> None:
+    assert (_pipx_version(said) >= PIPX_WANTS_A_NEWER_PIP_FROM) is wants_one
+
+
+@pytest.mark.skipif(
+    os.name != "posix", reason="Windows has no umask, and pipx checks nothing there"
+)
+def test_the_pip_wheel_is_handed_to_pipx_from_a_folder_only_this_account_can_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under a umask of 002 a downloaded wheel, and a folder made for it,
+    are the group's to change, and pipx then passes the wheel over without
+    a word and fails for want of a newer pip."""
+    downloaded = tmp_path / "downloaded"
+    downloaded.mkdir()
+    (downloaded / "pip-26.3-py3-none-any.whl").write_bytes(b"a wheel")
+    monkeypatch.setenv(PIP_WHEELS, str(downloaded))
+    before = os.umask(0o002)
+    try:
+        words = _a_newer_pip_for(PIPX_WANTS_A_NEWER_PIP_FROM, tmp_path / "p")
+    finally:
+        os.umask(before)
+
+    assert words == [f"--pip-args=--find-links={shlex.quote((tmp_path / 'p').as_posix())}"]
+    [copy] = (tmp_path / "p").iterdir()
+    assert copy.read_bytes() == b"a wheel"
+    for path in (tmp_path / "p", copy):
+        assert path.stat().st_mode & 0o022 == 0, path
+
+
+@pytest.mark.parametrize("on_a_runner", [True, False])
+def test_a_pipx_that_wants_a_newer_pip_and_is_given_none_is_left_out_not_run(
+    on_a_runner: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run all the same, it fails on pipx's own message about its pip,
+    which says nothing of the folder this test reads. On a runner that is
+    a failure that names the folder; elsewhere a skip that does."""
+    monkeypatch.delenv(PIP_WHEELS, raising=False)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    if on_a_runner:
+        monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    else:
+        monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    outcome = pytest.fail.Exception if on_a_runner else pytest.skip.Exception
+
+    with pytest.raises(outcome, match=PIP_WHEELS):
+        _a_newer_pip_for(PIPX_WANTS_A_NEWER_PIP_FROM, tmp_path / "p")
+
+    assert _a_newer_pip_for((1, 19, 2), tmp_path / "p") == []
+
+
+@pytest.mark.parametrize(
+    ("said", "new_enough"),
+    [
+        ("uv 0.9.17", True),
+        ("uv 0.12.5 (210d1f678 2026-08-14 x86_64-pc-windows-msvc)", True),
+        ("uv 1.0.0", True),
+        ("uv 0.9.16", False),
+        ("uv 0.9.17rc1", False),
+        ("uv 0.5.31 (Homebrew 2024-12-01)", False),
+        ("uv not-a-version", False),
+        ("", False),
+    ],
+)
+def test_a_uv_pipx_installs_with_is_told_from_one_it_passes_over(
+    said: str, new_enough: bool
+) -> None:
+    version = _uv_version(said)
+    assert (version is not None and version >= UV_AT_LEAST) is new_enough
+
+
+@pytest.mark.parametrize(
+    ("answer", "installs_with_uv"),
+    [
+        (subprocess.CompletedProcess(["uv"], 0, "uv 0.9.17\n", ""), True),
+        (subprocess.CompletedProcess(["uv"], 0, "uv 0.9.16\n", ""), False),
+        (subprocess.CompletedProcess(["uv"], 2, "", "error"), False),
+        (OSError("Exec format error"), False),
+    ],
+)
+def test_a_uv_pipx_passes_over_is_no_uv_to_the_test(
+    answer: subprocess.CompletedProcess[str] | OSError,
+    installs_with_uv: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With an old uv on PATH, or one that doesn't run, pipx installs with
+    pip and, given no wheel, fails on its own message. So the test is left
+    out naming the folder, as with no uv at all."""
+    monkeypatch.delenv(PIP_WHEELS, raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setattr(shutil, "which", lambda name: "uv" if name == "uv" else None)
+
+    def run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if isinstance(answer, OSError):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+    if installs_with_uv:
+        assert _a_newer_pip_for(PIPX_WANTS_A_NEWER_PIP_FROM, tmp_path / "p") == []
+    else:
+        with pytest.raises(pytest.skip.Exception, match=PIP_WHEELS):
+            _a_newer_pip_for(PIPX_WANTS_A_NEWER_PIP_FROM, tmp_path / "p")
+
+
+def test_the_wheel_folder_reaches_pipx_as_one_word_whatever_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pipx splits --pip-args as a POSIX shell does, so a folder with a
+    quote or a space in its name must come out of that whole."""
+    downloaded = tmp_path / "downloaded"
+    downloaded.mkdir()
+    (downloaded / "pip-26.3-py3-none-any.whl").write_bytes(b"a wheel")
+    monkeypatch.setenv(PIP_WHEELS, str(downloaded))
+    folder = tmp_path / "o'brien pip"
+
+    [words] = _a_newer_pip_for(PIPX_WANTS_A_NEWER_PIP_FROM, folder)
+
+    # As pipx's `_split_pip_args` (main.py) splits it.
+    lexer = shlex.shlex(words.removeprefix("--pip-args="), posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if os.name == "nt":
+        lexer.escape = ""
+    assert list(lexer) == [f"--find-links={folder.as_posix()}"]
 
 
 def _normal(name: str) -> str:
@@ -337,7 +556,7 @@ def test_pipx_runs_the_hint_and_keeps_what_the_shim_was_installed_from(tmp_path:
     shim was installed from (`package_or_url`) is still that file. The
     test above runs pip, which can't show that record, or that pipx leaves
     a package it already has alone unless it is given --force."""
-    pipx = _pipx()
+    pipx, release = _pipx()
     words = shlex.split(COMPUTER_USE_INSTALL)
     assert words[0] == "pipx"
     packages = _hints_packages(words)
@@ -401,7 +620,9 @@ def test_pipx_runs_the_hint_and_keeps_what_the_shim_was_installed_from(tmp_path:
         assert listed.returncode == 0, listed.stdout + listed.stderr
         return {_normal(name): version for name, version in json.loads(listed.stdout).items()}
 
-    installed = _run(pipx, "install", "--python", sys.executable, str(shim), **settings)
+    # Short, as the names above are.
+    newer_pip = _a_newer_pip_for(release, tmp_path / "p")
+    installed = _run(pipx, "install", "--python", sys.executable, *newer_pip, str(shim), **settings)
     assert installed.returncode == 0, installed.stdout + installed.stderr
     source = recorded()["main_package"]["package_or_url"]
     assert os.path.samefile(source, shim)
