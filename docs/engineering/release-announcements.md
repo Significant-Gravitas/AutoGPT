@@ -129,7 +129,7 @@ A `sync` of a release with no Highlights section fails and says so. Releases old
 
 - The secrets are available to `master` only.
 - After each release, open the `discord-announcements` environment's deployment history. Every entry should be on `master`. If any isn't, rotate both webhooks.
-- **To rotate a webhook:** delete it in its channel's Integrations settings, create a new one, and replace its secret. The job can no longer edit posts made with the old post webhook. Before a routine rotation of the hold webhook, end any hold by deleting its line (the release then posts without the ping), and wait for that run to finish. If the webhook may be exposed, rotate it at once; then check that each release held at the time was announced, and delete its old line in the team channel by hand, since the new webhook can't change it.
+- **To rotate a webhook:** delete it in its channel's Integrations settings, create a new one, and replace its secret. The job can no longer edit posts made with the old post webhook. Before a routine rotation of the hold webhook, end each hold: if its run is still going, delete its line (the release then posts without the ping) and wait for the run to finish; if its run already stopped, run a `sync` for its tag, which posts it without the ping and marks its line. If the webhook may be exposed, rotate it at once; then wait for any held run to finish, check that each release held at the time was announced, and delete its old line in the team channel by hand, since the new webhook can't change it.
 - **To stop the job at once:** delete the post webhook. Any server admin can do it. That also stops its team notices.
 
 ## What must stay stable
