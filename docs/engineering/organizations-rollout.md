@@ -46,8 +46,9 @@ then an AutoGPT admin sets the plan up, in one step.
 
 **Admin → Organization Access → Set up a customer** (`/api/admin/org-customer-setups`)
 takes the buyer's email, tier, seats, and optionally a last day, credits with
-their payment reference, a note and an organization name. It works before or
-after the buyer signs up, and they never hold an organization without its plan:
+their payment reference, a note, an organization name and a text about the
+company ([What a company says about itself](#what-a-company-says-about-itself)).
+It works before or after the buyer signs up, and they never hold an organization without its plan:
 
 - **Without a name,** they get organization access when they sign in, and the
   organization they create (or convert from their personal one) starts with its
@@ -134,10 +135,14 @@ address is kept after it. The applying code locks the account, then the row
   closed account deletes a setup it claimed or whose address it proved.
 - **With organizations forced off** (`FORCE_FLAG_SHOW_ORG_SETTINGS=false`),
   setups wait.
+- **The text about the company** becomes the organization's when the setup goes
+  on it, unless the organization has one. A buyer who creates it from "Your team
+  plan is ready" finds it filled in, and what they send, an empty text included,
+  is what is kept.
 - **Personal details.** The note is kept with the organization's plan, and the
   payment reference with its credits, as long as the organization is, so keep names
   and addresses out of them. The setup's own audit entries hold only what was
-  sold and whether a note was given.
+  sold and whether a note and a text about the company were given.
 
 ### By hand
 
@@ -356,6 +361,49 @@ and converting a personal organization, drop the cached copy at once.
 
 Every plan change and credit grant writes an `AuditLog` row (`entityType`
 `OrganizationSubscription` or `OrgCreditGrant`, actor = the admin).
+
+## What a company says about itself
+
+**Settings → Organization → About \<name\>** is one text of up to 2,000
+characters, kept in `Organization.description`, without characters that show as
+nothing, so what people read is what the model reads. The two that hold an emoji
+or a word together (U+200D and U+200C) are kept for people, and the model gets the
+text without them. The owner and admins write it (the permission that renames the
+organization), and every member reads it there.
+**Create organization** and **Set up a customer** have the same field. An empty
+text clears it. Each change writes an `AuditLog` row
+(`ORGANIZATION_ABOUT_CHANGED`) with who made it and the text's length before and
+after, never the text. It follows the organizations gate above and has no flag of
+its own. A personal organization has no such text: its settings don't show one,
+no chat reads its description, and converting it drops that description, which
+one person wrote for themselves. A customer setup that goes on the converted
+organization still brings its text.
+
+Otto, a person's own expert and a team's expert all get it in a chat of that
+organization, as a `<company_context>` block (`backend/copilot/company_context.py`):
+
+- **Where.** In front of the chat's first message, beside `<user_context>`, on
+  both engines; never in the system prompt, which is the same for everyone. A
+  hire's getting-started card doesn't get it, and the person's first own message
+  after it does. It is read only for an active member of the chat's own
+  organization.
+- **An open chat** goes on with the text it began with, since its first message
+  is stored and sent again with every turn. It gets the text of the moment when a
+  compaction or a rebuilt history drops the message that has it. So a change reaches new
+  chats at once and long ones when they are compacted.
+- **The person's own answers.** Where there is a company text, the company name,
+  industry and size the person gave are left out of `<user_context>`: they may be
+  an earlier job's. Everything else they said still goes along. A team's expert
+  gets nothing about the person either way.
+- **A workflow's chat doesn't get it.** The prompt of an Otto block can come from
+  outside the organization, and its answer goes where the workflow sends it. Such
+  a chat, and each one it opens in turn, is marked `for_workflow`.
+- **It is background.** The block says so, and `SHARED_TOOL_NOTES` tells the model
+  how to read it. It is escaped, capped and quoted line by line. Its tag is one
+  only the server writes, so a typed one is removed, and the chat never shows it.
+  What approvals are judged by is what the person typed, without it.
+- **During a deploy** a worker that meets an older database service, which can't
+  answer for the text, starts the chat without it.
 
 ## Left out of the rollout
 

@@ -158,6 +158,7 @@ def mock_sessions(monkeypatch, deleted_sessions):
         # Without this the MagicMock answers any origin assertion truthily, so
         # a test for origin propagation would pass with the kwarg dropped.
         sess.metadata.origin = kwargs.get("origin")
+        sess.metadata.for_workflow = kwargs.get("for_workflow")
         sess.metadata.handed_off_from_expert_id = kwargs.get(
             "handed_off_from_expert_id"
         )
@@ -488,6 +489,21 @@ class TestTransfer:
             prompt="own the weekly summary",
         )
         assert mock_sessions[0].metadata.origin == expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("for_workflow", [True, False])
+    async def test_a_workflows_chat_opens_a_thread_of_that_kind(
+        self, for_workflow, roster, mock_turn, mock_sessions
+    ):
+        parent = _session(expert_id="expert-a")
+        parent.metadata.for_workflow = for_workflow
+        await HandoffToExpertTool()._execute(
+            user_id="alice",
+            session=parent,
+            expert_id="expert-b",
+            prompt="own the weekly summary",
+        )
+        assert mock_sessions[0].metadata.for_workflow is for_workflow
 
     @pytest.mark.asyncio
     async def test_the_result_carries_the_tree_state(
