@@ -1748,7 +1748,8 @@ class TestReplyContext:
 
     def test_a_question_with_buttons_is(self):
         adapter, _ = _bare_adapter()
-        replied = self._replied("Which folder?")
+        replied = self._replied("Which folder?", author_name="AutoGPT")
+        replied.author.id = 1000
         button = discord.Button(
             {"type": 2, "style": 2, "label": "Drafts", "custom_id": "qans:a1b2:0"}
         )
@@ -1756,7 +1757,7 @@ class TestReplyContext:
 
         out = adapter._with_reply_context(replied, "the first")
 
-        assert out == "[Replying to Bently]\nWhich folder?\n\nthe first"
+        assert out == "[Replying to AutoGPT]\nWhich folder?\n\nthe first"
 
     def test_a_person_who_writes_as_a_card_does_is_quoted(self):
         adapter, _ = _bare_adapter()
