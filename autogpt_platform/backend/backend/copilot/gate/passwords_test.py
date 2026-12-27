@@ -123,6 +123,8 @@ def test_what_looks_like_a_header_can_be_a_command_to_a_shell(text, shown):
         ("app.yaml", '["--token=abcd1234"]', '["--token=*"]'),
         ("app.py", 'dsn = "host=x password=hunter2"', 'dsn = "host=x password=*"'),
         ("app.js", "f({user: 'a', pass: 'hunter2'})", "f({user: 'a', pass: '*'})"),
+        ("x.sh", 'X={"x": {"auth":"c2FtOnB3"}}', 'X={"x": {"auth":"*"}}'),
+        ("x.sh", "npm_config__auth=c2FtOnB3 npm i", "npm_config__auth=* npm i"),
         ("Dockerfile", "ENV API_KEY=k3yk3y\nRUN x", "ENV API_KEY=?\nRUN x"),
         # What can be a command is said to be.
         ("app.py", "SECRET = 'rm -rf old'", "SECRET = '?'"),

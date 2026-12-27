@@ -30,7 +30,7 @@ _IN_AN_ADDRESS = (
 )
 # A name that ends in one of these is one's.
 _NAME = (
-    r"[\w.-]{0,60}?(?:pass(?:word|wd|phrase|code)|(?<=[_.-])pass|pwd|secret|token"
+    r"[\w.-]{0,60}?(?:pass(?:word|wd|phrase|code)|(?<=[_.-])(?:pass|auth)|pwd|secret|token"
     r"|(?:api|access|private|secret|auth|signing|encryption|service)[_-]?key)"
 )
 _PASSWORD = re.compile(
@@ -69,7 +69,7 @@ _BLANKS = r"[ \t]*+"
 
 def _set_in(quote: str) -> re.Pattern[str]:
     return re.compile(
-        rf"((?<![\w.-])(?:{_NAME}|pass)[\"']?(?::[ \t]?[\w.\[\]| ]{{1,40}}(?==))?{_BLANKS}"
+        rf"((?<![\w.-])(?:{_NAME}|pass|auth)[\"']?(?::[ \t]?[\w.\[\]| ]{{1,40}}(?==))?{_BLANKS}"
         rf"(?:=>|=|:){_BLANKS}{quote})(?:[^{quote}\\\n]|\\[^\n]){{4,1000}}+(?={quote})",
         re.IGNORECASE,
     )
