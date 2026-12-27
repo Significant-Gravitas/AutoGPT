@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 
 from backend.api.features.experts.models import ExpertRoutine
+from backend.api.features.experts.team_expert_models import TeamExpertRoutine
 
 from .models import ResponseType, ToolResponseBase
 
@@ -14,13 +15,13 @@ MIN_DELAY_SECONDS = 60
 class RoutinesResponse(ToolResponseBase):
     type: ResponseType = ResponseType.ROUTINES
     expert_id: str | None = None
-    routines: list[ExpertRoutine]
+    routines: list[ExpertRoutine] | list[TeamExpertRoutine]
 
 
 class RoutineResponse(ToolResponseBase):
     type: ResponseType = ResponseType.ROUTINE
     expert_id: str | None = None
-    routine: ExpertRoutine
+    routine: ExpertRoutine | TeamExpertRoutine
 
 
 def run_at_after(delay_seconds: int | None) -> datetime | None:

@@ -36,6 +36,7 @@ import prisma
 import prisma.enums
 import prisma.models
 import prisma.types
+from prisma.errors import UniqueViolationError
 from pydantic import ValidationError
 
 from backend.api.features.experts.models import MAX_ROUTINE_CRONS, ExpertRoutine
@@ -193,6 +194,9 @@ async def install_routines(
         }
         try:
             await prisma.models.ExpertRoutine.prisma().create(data=data)
+        except UniqueViolationError:
+            # Another setup of the same hire got there first: it is installed.
+            logger.info(f"Expert #{expert_id} has routine {routine.key!r} already")
         except Exception:
             # Honest partial hire, same as a failed preload: the expert is
             # still worth having without one of its offers.
@@ -208,16 +212,17 @@ async def install_missing_routines(
     template_id: str,
     *,
     session_mode: prisma.enums.ExpertRoutineSession,
+    removed: set[str],
 ) -> list[str]:
     """`install_routines` for those of the template's that the expert doesn't have,
-    in the order the roster declares them."""
+    in the order the roster declares them. Not the *removed* ones, by key."""
     rows = await prisma.models.ExpertRoutine.prisma().find_many(
         where={"expertId": {"in": [expert_id, template_id]}},
         order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
-    installed = {row.key for row in rows if row.expertId == expert_id}
+    settled = {row.key for row in rows if row.expertId == expert_id} | removed
     missing = [
-        row for row in rows if row.expertId == template_id and row.key not in installed
+        row for row in rows if row.expertId == template_id and row.key not in settled
     ]
     return await install_routines(expert_id, missing, session_mode=session_mode)
 

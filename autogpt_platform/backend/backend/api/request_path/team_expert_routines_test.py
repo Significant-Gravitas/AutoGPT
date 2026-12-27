@@ -11,7 +11,12 @@ import prisma.models
 import pytest
 from pytest_mock import MockerFixture
 
-from backend.api.features.experts import routine_jobs, seed, team_expert_routines
+from backend.api.features.experts import (
+    routine_jobs,
+    routines,
+    seed,
+    team_expert_routines,
+)
 from backend.api.features.experts.team_expert_models import AddTeamExpertRoutineRequest
 from backend.api.request_path.conftest import Account
 from backend.api.request_path.team_experts_test import (
@@ -22,11 +27,14 @@ from backend.api.request_path.team_experts_test import (
     scene,
 )
 from backend.copilot import tools
+from backend.copilot.gate.references import resolve_references
 from backend.copilot.model import ChatSession, create_chat_session
 from backend.copilot.tools import team_routines
 from backend.data.db import prisma as db
 from backend.data.org_plan import forget_org_plan
 from backend.data.user import get_user_by_id
+from backend.integrations.credential_scope import acting_as
+from backend.integrations.expert_connections import team_expert_actor
 from backend.util.testing import migration_sql, sql_statements
 
 __all__ = ["organizations_on", "scene"]
@@ -91,6 +99,56 @@ async def test_a_new_roster_rewords_only_what_nobody_touched(
     digest, sweep = await _rows(expert_id)
     assert (digest.title, digest.sessionMode) == ("New words", "FRESH")
     assert sweep.title == "Ours"
+
+
+async def test_a_new_roster_doesnt_reword_one_that_was_ever_switched_on(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    await _offer(scene, "digest", "Weekly digest")
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    [row] = await _rows(expert_id)
+    await _switch(api, scene, expert_id, row.id, "enable")
+    await _switch(api, scene, expert_id, row.id, "disable")
+    entry: Any = {
+        "routines": [
+            {
+                "key": "digest",
+                "title": "New words",
+                "prompt": "New.",
+                "crons": ["0 7 * * *"],
+                "asks": [],
+                "session_mode": "THREAD",
+            }
+        ]
+    }
+    assert await seed._sync_hired_routines(scene.template_id, entry) == 0
+    assert (await _rows(expert_id))[0].title == "Weekly digest"
+
+
+async def test_a_setup_tried_again_brings_back_what_failed_and_not_what_was_removed(
+    api: httpx.AsyncClient, scene: Scene, mocker: MockerFixture
+) -> None:
+    """Also when another setup of the same hire has just added it."""
+    await _offer(scene, "digest", "Weekly digest")
+    await _offer(scene, "sweep", "Inbox sweep")
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    digest, sweep = await _rows(expert_id)
+    await api.delete(
+        _path(scene, expert_id, f"/{digest.id}"), headers=scene.headers(scene.lead)
+    )
+    await db.expertroutine.delete(where={"id": sweep.id})
+
+    async def set_up_again() -> dict[str, Any]:
+        await db.expert.update(where={"id": expert_id}, data={"setupStatus": "FAILED"})
+        return (await _hire(api, scene)).json()["expert"]
+
+    assert (await set_up_again())["setup_failures"] == []
+    [back] = await _rows(expert_id)
+    assert back.key == "sweep"
+
+    offered = await db.expertroutine.find_many(where={"expertId": scene.template_id})
+    assert await routines.install_routines(expert_id, offered) == []
+    assert len(await _rows(expert_id)) == 2
 
 
 async def test_experts_hired_before_get_the_rosters_routines_once(
@@ -440,7 +498,9 @@ async def test_a_manager_sets_one_up_in_a_chat(
     assert (row.sessionMode, row.grantsCredentials) == ("FRESH", False)
 
     listed = await _tool(chat, "list_routines")
-    assert "1 routine(s); 1 switched on." in listed["message"]
+    assert "1 switched on, 1 of them by the user" in listed["message"]
+    assert listed["routines"][0]["timezone"] == row.timezone
+    assert listed["routines"][0]["responsible_user_id"] == scene.lead.user_id
     off = await _tool(
         chat, "schedule_routine", routine_id=row.id, enabled=False, title="Ours"
     )
@@ -509,6 +569,61 @@ async def test_what_a_chat_cant_set_up_is_said(
     assert refused["error"] == error, refused
     assert words in refused["message"]
     assert await _rows(expert_id) == []
+
+
+async def test_a_refused_change_in_a_chat_leaves_the_routine_on(
+    api: httpx.AsyncClient, scene: Scene, chats_on: None
+) -> None:
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    routine_id = (await _add(api, scene, expert_id)).json()["id"]
+    await _switch(api, scene, expert_id, routine_id, "enable")
+    refused = await _tool(
+        await _chat(scene.lead, expert_id),
+        "schedule_routine",
+        routine_id=routine_id,
+        enabled=False,
+        title=" ",
+    )
+    assert refused["error"] == "invalid_routine", refused
+    assert (await _rows(expert_id))[0].enabledAt is not None
+
+
+async def test_who_may_only_stop_its_work_switches_one_off_in_a_chat(
+    api: httpx.AsyncClient, scene: Scene, chats_on: None
+) -> None:
+    """The organization's owner, a plain member of the team."""
+    await db.teammember.create(
+        data={"teamId": scene.squad, "userId": scene.owner.user_id}
+    )
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    routine_id = (await _add(api, scene, expert_id)).json()["id"]
+    await _switch(api, scene, expert_id, routine_id, "enable")
+    chat = await _chat(scene.owner, expert_id)
+
+    async def asks(**what: Any) -> dict[str, Any]:
+        return await _tool(chat, "schedule_routine", routine_id=routine_id, **what)
+
+    refused = await asks(enabled=False, title="Ours")
+    assert refused["error"] == "not_a_manager"
+    assert (await _rows(expert_id))[0].enabledAt is not None
+    off = await asks(enabled=False)
+    assert "switched off" in off["message"], off
+    [row] = await _rows(expert_id)
+    assert (row.enabledAt, row.title) == (None, "Digest")
+
+
+async def test_its_approval_card_says_in_which_time_zone_it_runs(
+    api: httpx.AsyncClient, scene: Scene, chats_on: None
+) -> None:
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    routine = (await _add(api, scene, expert_id)).json()
+    chat = await _chat(scene.lead, expert_id)
+    with acting_as(await team_expert_actor(scene.lead.user_id, expert_id)):
+        [card] = await resolve_references(
+            "schedule_routine", {"routine_id": routine["id"]}, chat.user_id, chat
+        )
+    assert card.name == "Digest"
+    assert f"Time zone: {routine['timezone']}" in [fact.text for fact in card.meta]
 
 
 async def test_a_call_sent_again_finds_the_routine_its_first_send_added(

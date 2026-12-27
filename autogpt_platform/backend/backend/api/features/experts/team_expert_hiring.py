@@ -35,6 +35,7 @@ from backend.api.features.experts.experts_db import (
 )
 from backend.api.features.experts.routines import install_missing_routines
 from backend.api.features.experts.team_expert_models import RaiseForTeamRequest
+from backend.api.features.experts.team_expert_routines import removed_roster_routines
 from backend.api.features.experts.team_expert_workflows import add_marketplace_workflow
 from backend.api.features.experts.team_expert_writes import (
     TeamExpertChange,
@@ -195,7 +196,10 @@ async def _set_up(
             listing = preload.StoreListingVersion
             failures.append(listing.name if listing else preload.storeListingVersionId)
     failures += await install_missing_routines(
-        expert_id, template.id, session_mode=ExpertRoutineSession.FRESH
+        expert_id,
+        template.id,
+        session_mode=ExpertRoutineSession.FRESH,
+        removed=await removed_roster_routines(expert_id),
     )
     # By id alone: the setup is finished, or failed, whoever hired it may
     # manage the team's experts by now or not.

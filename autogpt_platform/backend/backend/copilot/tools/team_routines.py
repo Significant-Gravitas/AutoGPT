@@ -10,7 +10,6 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from backend.api.features.experts.models import ExpertRoutine
 from backend.api.features.experts.team_expert_models import (
     AddTeamExpertRoutineRequest,
     ChangeTeamExpertRoutineRequest,
@@ -43,7 +42,8 @@ async def list_for_team(
     listed = await team_expert_routines_db().list_team_routines(
         team.user_id, team.organization_id, team.team_id, team.expert_id
     )
-    on = sum(1 for routine in listed.routines if routine.enabled)
+    on = [routine for routine in listed.routines if routine.enabled]
+    theirs = sum(1 for routine in on if routine.responsible_user_id == team.user_id)
     who = (
         "The user can set them up here."
         if listed.permissions.can_manage
@@ -51,9 +51,12 @@ async def list_for_team(
         "user doesn't."
     )
     return RoutinesResponse(
-        message=f"{len(listed.routines)} routine(s); {on} switched on. {who}",
+        message=(
+            f"{len(listed.routines)} routine(s); {len(on)} switched on, {theirs} of "
+            f"them by the user, who is responsible for those. {who}"
+        ),
         expert_id=team.expert_id,
-        routines=[_shown(routine) for routine in listed.routines],
+        routines=listed.routines,
         session_id=session_id,
     )
 
@@ -98,7 +101,7 @@ async def schedule_for_team(
     return RoutineResponse(
         message=message,
         expert_id=team.expert_id,
-        routine=_shown(routine),
+        routine=routine,
         session_id=session_id,
     )
 
@@ -112,20 +115,21 @@ async def _apply(
     named = {name: given.get(name) for name in ("title", "prompt", "crons")}
     named["run_at"] = run_at_after(given.get("delay_seconds"))
     if not routine_id:
-        routine = await db.add_team_routine(
-            *place,
-            AddTeamExpertRoutineRequest.model_validate(named),
-            routine_id=str(uuid.uuid4()),
-        )
-    else:
-        # Off before it is changed, so what is off from here on never ran changed.
+        routine_id = str(uuid.uuid4())
+        new = AddTeamExpertRoutineRequest.model_validate(named)
+        added = await db.add_team_routine(*place, new, routine_id=routine_id)
         if not enabled:
-            await db.switch_team_routine_off(*place, routine_id)
+            return added, f"'{added.title}' is switched off."
+    else:
         wanted = ChangeTeamExpertRoutineRequest.model_validate(named)
-        routine = await db.change_team_routine(*place, routine_id, wanted)
-    if not enabled:
-        return routine, f"'{routine.title}' is switched off."
-    switched = await db.switch_team_routine_on(*place, routine.id)
+        # The change first: whoever may only switch one off is refused it before
+        # anything is done.
+        if wanted.changed:
+            await db.change_team_routine(*place, routine_id, wanted)
+        if not enabled:
+            off = await db.switch_team_routine_off(*place, routine_id)
+            return off, f"'{off.title}' is switched off."
+    switched = await db.switch_team_routine_on(*place, routine_id)
     when = (
         f"{', '.join(switched.routine.crons)} in {switched.routine.timezone}"
         if switched.routine.crons
@@ -136,18 +140,3 @@ async def _apply(
         f"user: {switched.notice}"
     )
     return switched.routine, message
-
-
-def _shown(routine: TeamExpertRoutine) -> ExpertRoutine:
-    return ExpertRoutine(
-        id=routine.id,
-        expert_id=routine.expert_id,
-        title=routine.title,
-        prompt=routine.prompt,
-        crons=routine.crons,
-        run_at=routine.run_at,
-        asks=routine.asks,
-        session_mode="FRESH",
-        source="TEMPLATE" if routine.from_roster else "OWNER",
-        enabled=routine.enabled,
-    )

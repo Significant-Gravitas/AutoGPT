@@ -205,6 +205,8 @@ async def switch_team_routine_on(
                 "enabledAt": datetime.now(UTC),
                 "firedAt": None,
                 "Responsible": {"connect": {"id": user_id}},
+                # From here on a new roster no longer rewords it, on or off.
+                "customizedAt": row.customizedAt or datetime.now(UTC),
             }
             row = await _write(change, row, data)
             await change.record(
@@ -259,8 +261,24 @@ async def remove_team_routine(
         row = await _locked_routine(change, expert_id, routine_id)
         await change.tx.expertroutine.delete(where={"id": row.id})
         await change.record(
-            "TEAM_EXPERT_ROUTINE_REMOVED", expert_id, routineId=routine_id
+            "TEAM_EXPERT_ROUTINE_REMOVED",
+            expert_id,
+            routineId=routine_id,
+            **({_ROSTER_KEY: row.key} if row.key else {}),
         )
+
+
+async def removed_roster_routines(expert_id: str) -> set[str]:
+    """The keys of the roster's routines that somebody removed from the expert, which
+    a setup that is tried again must not bring back."""
+    rows = await prisma.models.AuditLog.prisma().find_many(
+        where={"entityId": expert_id, "action": "TEAM_EXPERT_ROUTINE_REMOVED"}
+    )
+    details = [row.afterJson for row in rows if isinstance(row.afterJson, dict)]
+    return {str(d[_ROSTER_KEY]) for d in details if d.get(_ROSTER_KEY)}
+
+
+_ROSTER_KEY = "rosterKey"
 
 
 async def _locked_routine(

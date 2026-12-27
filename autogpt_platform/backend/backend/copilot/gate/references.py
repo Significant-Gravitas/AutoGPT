@@ -374,6 +374,8 @@ async def _routine(routine_id: str, call: _Call) -> _Found | None:
 def _routine_found(
     routine: ExpertRoutine | TeamExpertRoutine, *, href: str | None = None
 ) -> _Found:
+    # A person's own is in their time zone. A team's is in that of whoever set it.
+    zone = routine.timezone if isinstance(routine, TeamExpertRoutine) else None
     return _Found(
         kind="Routine",
         name=routine.title,
@@ -383,6 +385,7 @@ def _routine_found(
             *(_cron(cron) for cron in routine.crons),
             _when("Runs", routine.run_at) if routine.run_at else None,
             None if routine.enabled else "Paused",
+            f"Time zone: {zone}" if zone else None,
         ],
     )
 
