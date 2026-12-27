@@ -20,11 +20,11 @@ the company, and its answer goes where the workflow sends it.
 
 import logging
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from backend.copilot.context_blocks import ContextBlock, leading_blocks
 from backend.copilot.expert_context import escape_prompt_xml_tags
-from backend.copilot.model import ChatSession
+from backend.copilot.model import ChatMessage, ChatSession
 from backend.data.company_profile import CompanyProfile, as_company_text
 from backend.data.db_accessors import company_profile_db
 from backend.util.retry import create_retry_decorator
@@ -75,6 +75,11 @@ _NONE_NOW = (
 )
 
 
+# A change is dated when its save began. One that ends after the chat has read the
+# text counts as made since; a message that carries it needlessly does no harm.
+_A_SAVE = timedelta(minutes=1)
+
+
 async def company_context_now(
     user_id: str | None,
     session: ChatSession,
@@ -87,15 +92,21 @@ async def company_context_now(
     it can't be read. Never stored."""
     organization_id = session.company_organization_id
     said = [m.content or "" for m in session.messages if m.role == "user"]
-    # A chat's first message was given the text this turn, or a kickoff none.
-    if len(said) > 1:
-        profile = await _profile(user_id, organization_id, since=session.started_at)
+    # A chat's first message was given the text this turn, or a kickoff none. The
+    # one that opens a long chat's loaded messages is seldom the person's.
+    if session.messages and _last_said(session) is not session.messages[0]:
+        since = session.started_at - _A_SAVE
+        profile = await _profile(user_id, organization_id, since)
         if profile and profile.changed:
             head = render_company_context(profile).head if profile.about else _NONE_NOW
             return ContextBlock(tag=COMPANY_CONTEXT_TAG, head=f"{_NOW}\n{head}").text
     if model_reads is None:
         return ""
     return await company_context_again(user_id, organization_id, said, model_reads)
+
+
+def _last_said(session: ChatSession) -> ChatMessage | None:
+    return next((m for m in reversed(session.messages) if m.role == "user"), None)
 
 
 async def company_context_again(

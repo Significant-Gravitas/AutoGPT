@@ -8,7 +8,7 @@ the message and its turn is cut: the turn runs here.
 import json
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -36,6 +36,7 @@ from backend.copilot.sdk.first_turn_context import rebuild_first_turn_context
 from backend.copilot.service import company_context_after_kickoff
 from backend.copilot.tools import delegate_to_expert, session_context
 from backend.copilot.tree import root_envelope
+from backend.data import company_profile
 from backend.data.company_profile import CompanyProfile
 from backend.data.db import prisma
 from backend.data.understanding import (
@@ -216,6 +217,14 @@ class Place(BaseModel):
 
 
 async def _start(api: httpx.AsyncClient, place: Place) -> str:
+    """A chat that begins an hour after whatever was changed before it."""
+    for record in await prisma.auditlog.find_many(
+        where={"organizationId": place.org_id}
+    ):
+        await prisma.auditlog.update(
+            where={"id": record.id},
+            data={"createdAt": record.createdAt - timedelta(hours=1)},
+        )
     started = await api.post(
         SESSIONS,
         json={"expert_id": place.expert_id} if place.expert_id else {},
@@ -540,6 +549,26 @@ async def test_only_the_owner_and_admins_write_it_and_every_member_reads_it(
             (admin, "{'characters': 0}"),
         ]
     )
+
+
+async def test_a_change_between_the_two_reads_never_shows_the_old_text(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = datetime.now(UTC) - timedelta(minutes=1)
+    org = {"id": scene.org_id}
+    await prisma.organization.update(where=org, data={"description": ABOUT})
+    asks = company_profile._changed_after
+
+    async def and_then_it_changes(organization_id: str, since: datetime) -> bool:
+        changed = await asks(organization_id, since)
+        await prisma.organization.update(where=org, data={"description": "Boats."})
+        return changed
+
+    monkeypatch.setattr(company_profile, "_changed_after", and_then_it_changes)
+    profile = await company_profile.get_company_profile(
+        scene.org_id, scene.member.user_id, before
+    )
+    assert profile is not None and profile.about == "Boats."
 
 
 async def test_somebody_who_left_or_a_deleted_company_is_told_nothing(

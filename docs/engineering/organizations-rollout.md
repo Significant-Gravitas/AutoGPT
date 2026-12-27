@@ -389,7 +389,7 @@ organization, as a `<company_context>` block (`backend/copilot/company_context.p
   organization.
 - **An open chat** learns of a changed, removed or newly written text with the
   person's next message. Once an `ORGANIZATION_ABOUT_CHANGED` row is later than
-  the chat, the current text goes with each of its messages, or that there is none
+  the chat's start (less a minute, for a save that was under way), the current text goes with each of its messages, or that there is none
   any more, also when it is the first text again. It isn't stored. Every new way
   to write the text has to write that row (`log_company_text`). Removing a text
   tells open chats not to use it; what they were told stays in their history. A

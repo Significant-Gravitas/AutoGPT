@@ -33,6 +33,8 @@ async def get_company_profile(
     active member, and whether that changed after *since*. None for a company
     that says nothing and didn't since then, a personal or deleted organization,
     and anyone who isn't a member."""
+    # Before the text: a change in between shows the new one at worst.
+    changed = since is not None and await _changed_after(organization_id, since)
     org = await Organization.prisma().find_first(
         where={
             "id": organization_id,
@@ -43,7 +45,6 @@ async def get_company_profile(
     )
     if org is None:
         return None
-    changed = since is not None and await _changed_after(organization_id, since)
     about = as_company_text(org.description)
     if about is None and not changed:
         return None

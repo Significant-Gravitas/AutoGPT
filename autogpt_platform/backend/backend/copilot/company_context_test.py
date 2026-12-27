@@ -276,7 +276,9 @@ async def test_a_chat_that_saw_a_change_gets_the_text_with_each_message(
 
     told = await company_context_now("user-1", chat, model_reads)
 
-    read.assert_awaited_once_with("org-1", "user-1", chat.started_at)
+    read.assert_awaited_once_with(
+        "org-1", "user-1", chat.started_at - timedelta(minutes=1)
+    )
     said = render_company_context(now).head if about else company_context._NONE_NOW
     block = ContextBlock(
         tag=COMPANY_CONTEXT_TAG, head=f"{company_context._NOW}\n{said}"
@@ -310,6 +312,12 @@ async def test_a_chats_first_message_and_one_that_cant_be_read_for_get_nothing(
 
     assert await company_context_now("user-1", _chat(OPENING + "Hi")) == ""
     read.assert_not_awaited()
+    # A long chat's loaded messages can have none of the person's but this one.
+    late = _chat("More")
+    late.messages.insert(0, ChatMessage(role="assistant", content="Done."))
+    assert await company_context_now("user-1", late) == ""
+    read.assert_awaited_once()
+    read.reset_mock()
     assert await company_context_now("user-1", _chat(OPENING + "Hi", "More")) == ""
     read.assert_awaited_once()
 

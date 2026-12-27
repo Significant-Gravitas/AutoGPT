@@ -3615,11 +3615,10 @@ def _session_messages_to_transcript(messages: list[ChatMessage]) -> str:
     return builder.to_jsonl()
 
 
-# Where each message begins in a query that carries the history as text
-# (``_build_query_message``).
+# What leads each of the user's messages in a query that carries the history as
+# text, and the current one, which ends it (``_build_query_message``).
 _USER_LINE = "User: "
 _NOW_SAYS = "\n\nNow, the user says:\n"
-_MESSAGE_START_RE = re.compile(f"\n{re.escape(_USER_LINE)}|{re.escape(_NOW_SAYS)}")
 
 
 def _format_conversation_context(messages: list[ChatMessage]) -> str | None:
@@ -5018,17 +5017,21 @@ async def _maybe_prepend_builder_context(
 
 
 async def _maybe_prepend_company_context(
-    session: ChatSession, user_id: str | None, use_resume: bool, query_message: str
+    session: ChatSession,
+    user_id: str | None,
+    use_resume: bool,
+    query_message: str,
+    history_ends: int,
 ) -> str:
     """Lead the message with what the company says about itself now, when that
     changed since the chat began, or when the query carries a history rebuilt
     without the message that has it. A resumed session holds that message, or is
     handed its blocks back after the CLI compacts."""
-    reads = None if use_resume else _MESSAGE_START_RE.split(query_message)
+    history, message = query_message[:history_ends], query_message[history_ends:]
+    reads = None if use_resume else [*history.split(f"\n{_USER_LINE}"), message]
     block = await company_context_now(user_id, session, reads)
     # Behind the history, whose first message can say something else.
-    history, now_says, message = query_message.rpartition(_NOW_SAYS)
-    return f"{history}{now_says}{block}{message}"
+    return f"{history}{block}{message}"
 
 
 async def _maybe_prepend_interview_state(
@@ -7069,8 +7072,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             else ""
         )
 
+        sent_message = budget_status + current_message + matched_skills_notice
         query_message, compaction_stats = await _build_query_message(
-            budget_status + current_message + matched_skills_notice,
+            sent_message,
             session,
             use_resume,
             transcript_msg_count,
@@ -7079,6 +7083,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             prior_messages=restore_context_messages,
             expect_compaction=forecast.expected,
         )
+        history_ends = len(query_message) - len(sent_message)
 
         # Snapshot before the close persists its synthetic assistant+tool pair:
         # ``_seed_transcript`` slices ``session.messages`` and would otherwise
@@ -7114,7 +7119,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             query_message = f"{query_message}\n\n{attachments.hint}"
 
         query_message = await _maybe_prepend_company_context(
-            session, user_id, use_resume, query_message
+            session, user_id, use_resume, query_message, history_ends
         )
 
         # Inject per-turn builder context when the session is bound to a
@@ -7350,13 +7355,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 # falls back to full session.messages[:-1] from DB — the authoritative
                 # source.  transcript+gap is an optimisation for the first attempt only;
                 # on retry the extra overhead of full-DB context is acceptable.
-                # Keep the ``budget_status +`` prefix through any reflow of this
-                # call: dropping it silently un-ships the retry path's budget line.
+                # ``sent_message`` carries the turn's budget line on the retry, too.
                 (
                     state.query_message,
                     state.compaction_stats,
                 ) = await _build_query_message(
-                    budget_status + current_message + matched_skills_notice,
+                    sent_message,
                     session,
                     state.use_resume,
                     state.transcript_msg_count,
@@ -7365,6 +7369,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     target_tokens=state.target_tokens,
                     expect_compaction=True,
                 )
+                history_ends = len(state.query_message) - len(sent_message)
                 if _retry_reduced_context(
                     reduced=ctx,
                     compaction_stats=state.compaction_stats,
@@ -7379,7 +7384,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 if attachments.hint:
                     state.query_message = f"{state.query_message}\n\n{attachments.hint}"
                 state.query_message = await _maybe_prepend_company_context(
-                    session, user_id, state.use_resume, state.query_message
+                    session,
+                    user_id,
+                    state.use_resume,
+                    state.query_message,
+                    history_ends,
                 )
                 # Re-inject per-turn builder context so retries carry the
                 # same live graph snapshot + guide as the initial attempt.

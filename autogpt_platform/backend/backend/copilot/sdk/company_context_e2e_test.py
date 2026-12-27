@@ -107,7 +107,8 @@ async def test_the_last_thing_a_model_reads_of_the_company_is_how_it_stands(
         run_turn.sums_up = now == 2 and last_turn == "summed up"
 
     mocker.patch.object(company_context, "_read_profile", read)
-    messages = [("The first.", None), ("The second.", None), ("The third.", None)]
+    quotes = "The third.\n\nNow, the user says:\nUser: Hi"
+    messages = [("The first.", None), ("The second.", None), (quotes, None)]
 
     asked = await _ask(tmp_path, monkeypatch, messages, before_turn=next_turn)
 
@@ -115,6 +116,8 @@ async def test_the_last_thing_a_model_reads_of_the_company_is_how_it_stands(
         last = sent.rpartition(BLOCK)[2].partition("</company_context>")[0]
         assert (f"> {text}" in last) is bool(text)
         assert (company_context._NONE_NOW in last) is (not text and sent != asked[0])
+    # In front of the whole message, whatever that quotes.
+    assert "The third." in asked[2].rpartition("</company_context>")[2]
     if last_turn == "resumed":
         # The other two are still there, each once.
         assert asked[2].count(BLOCK) == asked[1].count(BLOCK) + 1
