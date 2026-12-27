@@ -164,6 +164,7 @@ from backend.executor.schedule_skip_notice import (
     NoticeState,
     RunsSkipped,
 )
+from backend.executor.scheduler_models import REMOVING_INSTALL as _REMOVING_INSTALL
 from backend.executor.scheduler_models import CopilotTurnJobArgs as CopilotTurnJobArgs
 from backend.executor.scheduler_models import CopilotTurnJobInfo as CopilotTurnJobInfo
 from backend.executor.scheduler_models import (
@@ -3385,11 +3386,11 @@ _to_thread = asyncio.to_thread
 # Private graph-job kwargs a workflow removal keeps: the receipt of the pause
 # it may undo, and the removals whose undo arrived before their pause.
 _CANCELLED_REMOVALS = "_cancelled_removals"
-# The install-time job of a workflow being removed, by the removal's id. A
+# ``_REMOVING_INSTALL`` marks the install-time job of a workflow being
+# removed, by the removal's id; listings show it as ``removal_pending``. A
 # generic resume refuses it: once the unlink commits it must stay stopped
 # even if its delete never lands. So does a selected resume through any
 # workflow but the one still recording the job. Undoing that removal clears it.
-_REMOVING_INSTALL = "_removing_install"
 _REMOVAL_KWARGS = ("_workflow_removal", _CANCELLED_REMOVALS, _REMOVING_INSTALL)
 _MAX_CANCELLED_REMOVALS = 8
 
@@ -4981,6 +4982,7 @@ class Scheduler(AppService):
         removal_id: str | None = None,
         generation: str | None = None,
         removing_install: bool = False,
+        removal_workflow: str | None = None,
     ) -> bool:
         """Suspend a schedule without discarding it.
 
@@ -5002,6 +5004,13 @@ class Scheduler(AppService):
         other is reported not found: a delayed pause must leave a replacement
         alone. It marks the workflow's
         install-time job with *removing_install*.
+
+        *removal_workflow* is the installation being removed. The receipt
+        records it, and a removal takes over an earlier receipt only from an
+        attempt on that same installation: one that failed, since a committed
+        removal unlinked its installation. A receipt a committed removal of
+        another installation left behind is never handed to a later removal,
+        whose undo would restart a job the owner had already stopped.
         """
         # The mark goes back with the job's other kwargs, which an edit or
         # another pause could change between the read and the write.
@@ -5036,13 +5045,25 @@ class Scheduler(AppService):
                     kwargs["_workflow_removal"] = (
                         removal_id,
                         info.paused_by_expert_archive,
+                        removal_workflow,
                     )
-                elif removal_id and receipt:
-                    # An earlier removal's pause is still the one in effect,
-                    # and its undo may yet arrive. Take its receipt over, so
-                    # only this removal can undo it: a late undo from the
-                    # attempt that failed can't restart a removed workflow.
-                    kwargs["_workflow_removal"] = (removal_id, receipt[1])
+                elif (
+                    removal_id
+                    and receipt
+                    and removal_workflow is not None
+                    and len(receipt) > 2
+                    and receipt[2] == removal_workflow
+                ):
+                    # An earlier attempt on this installation paused it and
+                    # its undo may yet arrive. Take its receipt over, so only
+                    # this removal can undo it: a late undo from the attempt
+                    # that failed can't restart a removed workflow. Any other
+                    # receipt stays: its removal may have committed.
+                    kwargs["_workflow_removal"] = (
+                        removal_id,
+                        receipt[1],
+                        removal_workflow,
+                    )
                     took_over = not receipt[1]
                 if removal_id and removing_install:
                     kwargs[_REMOVING_INSTALL] = removal_id

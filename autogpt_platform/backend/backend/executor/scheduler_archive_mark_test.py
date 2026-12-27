@@ -234,9 +234,13 @@ def test_a_removal_retry_takes_over_the_failed_attempts_receipt(tmp_path):
     had the retry failed, its own undo restarts it."""
     with sqlite_scheduler(tmp_path) as scheduler:
         add_graph_job(scheduler)
-        assert scheduler.pause_execution_schedule("job-1", USER, removal_id="first")
+        assert scheduler.pause_execution_schedule(
+            "job-1", USER, removal_id="first", removal_workflow="wf-1"
+        )
 
-        assert scheduler.pause_execution_schedule("job-1", USER, removal_id="retry")
+        assert scheduler.pause_execution_schedule(
+            "job-1", USER, removal_id="retry", removal_workflow="wf-1"
+        )
 
         assert not scheduler.resume_execution_schedule(
             "job-1", USER, undo_removal="first"
@@ -244,6 +248,36 @@ def test_a_removal_retry_takes_over_the_failed_attempts_receipt(tmp_path):
         assert not stored(scheduler).next_run_time
         assert scheduler.resume_execution_schedule("job-1", USER, undo_removal="retry")
         assert stored(scheduler).next_run_time
+
+
+@pytest.mark.parametrize("install", [False, True])
+def test_a_removal_never_takes_over_another_installations_receipt(tmp_path, install):
+    """A committed removal of one installation left its receipt on a job it
+    paused, and on its install-time job a marker, as when the delete never
+    landed. A removal of another installation of the same graph that then
+    fails must not restart the job or clear the marker on undo."""
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        assert scheduler.pause_execution_schedule(
+            "job-1",
+            USER,
+            removal_id="committed",
+            removing_install=install,
+            removal_workflow="wf-a",
+        )
+
+        assert not scheduler.pause_execution_schedule(
+            "job-1", USER, removal_id="failed", removal_workflow="wf-b"
+        )
+        assert not scheduler.resume_execution_schedule(
+            "job-1", USER, undo_removal="failed"
+        )
+
+        assert not stored(scheduler).next_run_time
+        if install:
+            with pytest.raises(ConflictError):
+                resume(scheduler)
+            assert not stored(scheduler).next_run_time
 
 
 def test_a_removal_retry_leaves_a_job_someone_else_paused(tmp_path):
@@ -420,10 +454,13 @@ def test_only_the_removal_restarts_the_install_job_it_paused(tmp_path, outcome):
         scheduler.pause_execution_schedule(
             "job-1", USER, removal_id="r", removing_install=True
         )
+        # The Team page reads the mark to offer resume only through its owner.
+        assert stored(scheduler).removal_pending
         if outcome == "undone":
             assert not scheduler.resume_execution_schedule(
                 "job-1", USER, undo_removal="r"
             )
+            assert not stored(scheduler).removal_pending
             assert resume(scheduler)
             assert stored(scheduler).next_run_time
         else:

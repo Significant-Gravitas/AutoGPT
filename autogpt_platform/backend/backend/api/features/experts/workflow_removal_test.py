@@ -37,7 +37,8 @@ class _Removal:
     def __init__(self, mocker, *, schedule_id="install", graph_id="graph-1"):
         self.events: list[str] = []
         self.stopped_ids: list[str] = []
-        self.receipts: dict[str, str] = {}
+        # The removal id and installation of the receipt on each job.
+        self.receipts: dict[str, tuple[str, str | None]] = {}
         self.cancelled: dict[str, set[str]] = {}
         self.unlinked = False
         self.row = SimpleNamespace(
@@ -96,10 +97,18 @@ class _Removal:
         return next(s for s in self.schedules if s.id == schedule_id)
 
     async def _pause(
-        self, schedule_id, *, user_id, removal_id, generation, removing_install=False
+        self,
+        schedule_id,
+        *,
+        user_id,
+        removal_id,
+        generation,
+        removing_install=False,
+        removal_workflow=None,
     ):
         """The Scheduler's pause: a removal whose undo came first changes
-        nothing, and one finding another removal's pause takes it over."""
+        nothing, and one finding an earlier attempt's pause on the same
+        installation takes it over."""
         schedule = next(s for s in self.schedules if s.id == schedule_id)
         assert generation == schedule.generation
         assert removing_install is (schedule_id == self.row.scheduleId)
@@ -108,9 +117,15 @@ class _Removal:
             return False
         self.events.append(f"pause {schedule_id}")
         running = bool(schedule.next_run_time)
-        took_over = not running and schedule_id in self.receipts
+        held = self.receipts.get(schedule_id)
+        took_over = (
+            not running
+            and held is not None
+            and removal_workflow is not None
+            and held[1] == removal_workflow
+        )
         if running or took_over:
-            self.receipts[schedule_id] = removal_id
+            self.receipts[schedule_id] = (removal_id, removal_workflow)
         if running:
             self.stopped_ids.append(schedule_id)
         schedule.next_run_time = ""
@@ -118,7 +133,8 @@ class _Removal:
         return running or took_over
 
     async def _resume(self, schedule_id, *, user_id, undo_removal):
-        if self.receipts.get(schedule_id) != undo_removal:
+        held = self.receipts.get(schedule_id)
+        if held is None or held[0] != undo_removal:
             self.cancelled.setdefault(schedule_id, set()).add(undo_removal)
             return False
         del self.receipts[schedule_id]
@@ -362,7 +378,7 @@ async def test_a_failed_cadence_delete_after_the_unlink_still_reports_removal(
     removal.scheduler.delete_schedule.assert_awaited_with(
         "install",
         user_id="owner-1",
-        paused_by_removal=removal.receipts["install"],
+        paused_by_removal=removal.receipts["install"][0],
         graph_id="graph-1",
         generation="gen-install",
     )
@@ -482,7 +498,11 @@ async def test_a_retry_after_a_failed_attempt_keeps_its_late_undo_from_restartin
     removal = _Removal(mocker, schedule_id=None)
     removal.schedules = [_schedule("self-made", name="Daily wire transfer")]
     await removal._pause(
-        "self-made", user_id="owner-1", removal_id="first", generation="gen-self-made"
+        "self-made",
+        user_id="owner-1",
+        removal_id="first",
+        generation="gen-self-made",
+        removal_workflow="workflow-1",
     )
 
     stopped = await removal.remove()
@@ -493,6 +513,33 @@ async def test_a_retry_after_a_failed_attempt_keeps_its_late_undo_from_restartin
         "self-made", user_id="owner-1", undo_removal="first"
     )
     assert not removal.schedules[0].next_run_time
+
+
+@pytest.mark.asyncio
+async def test_a_failed_removal_never_restarts_a_job_another_removal_stopped(
+    mocker,
+):
+    """A committed removal of another installation of the graph stopped this
+    job and left its receipt on it. This removal fails, and its undo must
+    leave the job paused: it was never this removal's pause."""
+    removal = _Removal(mocker, schedule_id=None)
+    removal.schedules = [_schedule("self-made", name="Daily wire transfer")]
+    await removal._pause(
+        "self-made",
+        user_id="owner-1",
+        removal_id="committed",
+        generation="gen-self-made",
+        removal_workflow="workflow-0",
+    )
+    removal.unlink_error = RuntimeError("unlink failed")
+
+    with pytest.raises(RuntimeError):
+        await removal.remove()
+
+    assert not removal.unlinked
+    assert removal.receipts["self-made"] == ("committed", "workflow-0")
+    assert not removal.schedules[0].next_run_time
+    assert "resume self-made" not in removal.events
 
 
 @pytest.mark.asyncio

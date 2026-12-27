@@ -35205,6 +35205,11 @@
           "fingerprint": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Fingerprint"
+          },
+          "removal_pending": {
+            "type": "boolean",
+            "title": "Removal Pending",
+            "default": false
           }
         },
         "type": "object",

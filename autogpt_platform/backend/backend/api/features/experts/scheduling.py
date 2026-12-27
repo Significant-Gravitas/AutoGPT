@@ -453,6 +453,7 @@ async def suspend_workflow_triggers(
     lock: "AsyncClusterLock",
     paused: list[tuple[str, str, str | None]],
     install_schedule_id: str | None = None,
+    workflow_id: str | None = None,
 ) -> list[str]:
     """Pause every schedule of a workflow being removed, and name the ones
     the expert made itself.
@@ -471,7 +472,10 @@ async def suspend_workflow_triggers(
     Each entry of *paused* also names the generation of the job it paused:
     the Scheduler refuses a pause, or that later delete, against a newer job
     reusing the id. The install-time job is marked, so no generic resume
-    restarts it once the unlink commits.
+    restarts it once the unlink commits. Each pause names *workflow_id*, the
+    installation being removed, so a retry takes over only the receipts of
+    earlier attempts on it, never one a committed removal of another
+    installation of the graph left behind.
 
     A paused schedule still marked for re-hire loses the mark, so a re-hire
     after the removal cannot restart it. Webhooks are not touched here:
@@ -495,6 +499,7 @@ async def suspend_workflow_triggers(
                     removal_id=removal_id,
                     generation=generation,
                     removing_install=install,
+                    removal_workflow=workflow_id,
                 )
             )
             try:
@@ -539,7 +544,8 @@ async def suspend_workflow_triggers(
             # Paused ones too: an earlier attempt's pause may still be in
             # effect with its undo on the way. Pausing again takes its receipt
             # over, so that undo can't restart the job once this one commits.
-            # A job someone else paused is left as it is.
+            # A job someone else paused, or another installation's removal,
+            # is left as it is.
             if await pause(schedule.id, schedule.generation):
                 stopped.append(schedule.name or schedule.cron or schedule.id)
     except ConflictError:

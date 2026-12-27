@@ -168,6 +168,37 @@ test("resuming a named schedule refreshes the list and leaves the other one paus
   ).toBeDefined();
 });
 
+test("a schedule resumes through the installation that records it", async () => {
+  const user = userEvent.setup();
+  const workflows = [
+    { ...expert.workflows[0], id: "workflow-0", schedule_id: "elsewhere" },
+    ...expert.workflows,
+  ];
+  const sent: (string | null)[] = [];
+  server.use(
+    http.post(resumePath, ({ request }) => {
+      sent.push(new URL(request.url).searchParams.get("workflow_id"));
+      return new HttpResponse(null, { status: 204 });
+    }),
+  );
+  render(
+    <PausedSchedules
+      expert={{ ...expert, workflows }}
+      schedules={[{ ...morning, removal_pending: true }]}
+    />,
+  );
+  await user.click(
+    screen.getByRole("button", { name: "Resume Morning report" }),
+  );
+  await waitFor(() => expect(sent).toEqual(["workflow-1"]));
+});
+
+test("a stopped install-time job with no installation gets no resume action", () => {
+  const retired = { ...morning, id: "retired", removal_pending: true };
+  render(<PausedSchedules expert={expert} schedules={[retired]} />);
+  expect(screen.queryByRole("list")).toBeNull();
+});
+
 function ExpertSchedules() {
   const { data } = useGetExpert(expert.id);
   const current = okData(data);

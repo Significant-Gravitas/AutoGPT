@@ -2925,6 +2925,7 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
                         lock=lock,
                         paused=paused,
                         install_schedule_id=row.scheduleId,
+                        workflow_id=row.id,
                     )
             except TimeoutError as exc:
                 raise ExpertScheduleCleanupError(

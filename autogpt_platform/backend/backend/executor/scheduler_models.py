@@ -186,6 +186,11 @@ def _job_info_fields(job_obj: "JobObj") -> dict[str, str]:
     }
 
 
+# The private job kwarg naming the removal whose workflow's install-time job
+# this is (see ``Scheduler.pause_execution_schedule``).
+REMOVING_INSTALL = "_removing_install"
+
+
 # State a pause, a resume or a skipped run changes, not the configuration.
 _FINGERPRINT_STATE = {"paused_by_expert_archive", "runs_skipped"}
 
@@ -215,6 +220,10 @@ class GraphExecutionJobInfo(GraphExecutionJobArgs):
     # page sends it back to resume exactly the schedule it showed; see
     # ``schedule_fingerprint``.
     fingerprint: str | None = None
+    # True for the install-time job of a workflow a removal stopped. Only a
+    # resume through the installation that still records it as its schedule
+    # restarts it; once that removal commits, nothing does.
+    removal_pending: bool = False
 
     @model_validator(mode="after")
     def _show_skipped_runs(self) -> "GraphExecutionJobInfo":
@@ -226,12 +235,15 @@ class GraphExecutionJobInfo(GraphExecutionJobArgs):
         job_args: GraphExecutionJobArgs, job_obj: "JobObj"
     ) -> "GraphExecutionJobInfo":
         fields = _job_info_fields(job_obj)
+        private = getattr(job_obj, "kwargs", None)
         return GraphExecutionJobInfo(
             **fields,
             **job_args.model_dump(),
             fingerprint=(
                 schedule_fingerprint(job_args, fields) if job_args.expert_id else None
             ),
+            removal_pending=isinstance(private, dict)
+            and bool(private.get(REMOVING_INSTALL)),
         )
 
 
