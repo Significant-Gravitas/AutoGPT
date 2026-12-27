@@ -203,7 +203,7 @@ def _error(tool_name: str, decision: Decision, session: ChatSession) -> dict[str
         "type": "approval_required",
         "tool_name": tool_name,
         "reason": reason,
-        "message": refusal_message(reason, review_id),
+        "message": refusal_message(reason, review_id, decision.stopped),
         "session_id": session.session_id,
     }
     if decision.headline is not None:
@@ -211,4 +211,6 @@ def _error(tool_name: str, decision: Decision, session: ChatSession) -> dict[str
         payload |= {"ask": decision.headline.ask, "object": decision.headline.object}
     if review_id:
         payload["review_id"] = review_id
+    if decision.stopped:
+        payload["stopped"] = decision.stopped
     return {"content": [{"type": "text", "text": json.dumps(payload)}], "isError": True}
