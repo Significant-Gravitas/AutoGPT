@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from "@testing-library/react-native";
+import { fireEvent, render, screen, within } from "@testing-library/react-native";
+import { Dimensions, StyleSheet } from "react-native";
 
 import type { PendingReview } from "@/lib/api/reviews";
 
@@ -54,8 +55,10 @@ function card(payload: Record<string, unknown> = {}, id = "a"): ApprovalItem {
   return toApprovalItem(review);
 }
 
+const NO_WORDS = { plain_words: null, plain_words_missing: "refused", folded: null };
+
 function withoutWords(why: string) {
-  return card({ plain_words: null, plain_words_missing: why, folded: null, details: [READ] });
+  return card({ ...NO_WORDS, plain_words_missing: why, details: [READ] });
 }
 
 // Its arguments are not all code: the others say what the call acts on.
@@ -96,10 +99,20 @@ function sheet(item: ApprovalItem) {
 it("says on the small card what a command does and what can't be undone, not the command", async () => {
   await renderCard(card());
 
-  expect(screen.getByText("What it does (automatic summary)")).toBeTruthy();
+  expect(screen.getByText("What it does (automatic summary, can be wrong)")).toBeTruthy();
   expect(screen.getByText(WORDS.title)).toBeTruthy();
   expect(screen.getByText(WORDS.undo)).toBeTruthy();
   expect(screen.queryByText(/remind\.py/)).toBeNull();
+});
+
+it("keeps a long request to a part of the screen, where it scrolls", async () => {
+  await renderCard(card({ details: [UNREAD] }));
+
+  const request = screen.getByTestId("held-request");
+  const { maxHeight } = StyleSheet.flatten(request.props.style);
+  expect(maxHeight).toBeLessThan(Dimensions.get("window").height / 3);
+  expect(within(request).getByText(UNREAD)).toBeTruthy();
+  expect(within(request).queryByText("Approve")).toBeNull();
 });
 
 it("says on the small card, which can be answered there, what nobody has checked", async () => {
@@ -143,7 +156,23 @@ it("shows the start of the command on the small card where nothing says what it 
 
   expect(screen.getByText(/^Command: cd billing/)).toBeTruthy();
   expect(screen.queryByText(/What it does/)).toBeNull();
+  // The full request says what the check read.
+  expect(screen.queryByText(READ)).toBeNull();
 });
+
+it.each([undefined, {}, { ...WORDS, does: "" }, { ...WORDS, title: 4 }])(
+  "folds nothing away where the server sends no whole summary: %j",
+  async (words) => {
+    const item = card({ plain_words: words });
+    await renderCard(item);
+    expect(screen.getByText(/^Command: cd billing/)).toBeTruthy();
+
+    await render(sheet(item));
+    expect(screen.getByText(COMMAND)).toBeTruthy();
+    expect(screen.queryByText(/What it does/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Show the/ })).toBeNull();
+  },
+);
 
 it("keeps the command one tap away in the full request", async () => {
   await render(sheet(card({ details: [UNREAD] })));
@@ -166,6 +195,14 @@ it("says of a command that the server cut short that it is", async () => {
   await render(sheet(card({ clipped: ["command"] })));
 
   expect(screen.getByRole("button", { name: "Show the command (shortened)" })).toBeTruthy();
+  expect(
+    screen.getByText("Automatic summary. It can be wrong; the start of the command is below."),
+  ).toBeTruthy();
+
+  await render(sheet(card({ ...NO_WORDS, clipped: ["command"] })));
+  expect(
+    screen.getByText("No plain-words summary for this one. The start of the command is below."),
+  ).toBeTruthy();
 });
 
 it("folds the next request again", async () => {

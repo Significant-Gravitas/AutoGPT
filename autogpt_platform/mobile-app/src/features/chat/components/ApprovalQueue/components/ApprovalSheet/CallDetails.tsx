@@ -3,7 +3,7 @@ import { Pressable, Text } from "react-native";
 
 import { createStyles, type } from "@/lib/theme";
 
-import { codeName, foldedRows, showCodeLabel, type ApprovalItem } from "../../helpers";
+import { codeBelow, codeName, foldedRows, showCodeLabel, type ApprovalItem } from "../../helpers";
 import { PlainSummary } from "../PlainSummary";
 import { FieldRows } from "./FieldRows";
 import { RequestDetails } from "./RequestDetails";
@@ -19,8 +19,8 @@ export function CallDetails({ item }: Props) {
   const name = codeName(item);
 
   function renderLines(lines: string[]) {
-    return lines.map((line) => (
-      <Text key={line} style={styles.line}>
+    return lines.map((line, index) => (
+      <Text key={index} style={styles.line}>
         {line}
       </Text>
     ));
@@ -30,9 +30,9 @@ export function CallDetails({ item }: Props) {
     <>
       {renderLines(item.details)}
       {item.plainWordsMissing
-        ? renderLines([`No plain-words summary for this one. The exact ${name} is below.`])
+        ? renderLines([`No plain-words summary for this one. The ${codeBelow(item)} is below.`])
         : null}
-      {item.plainWords ? <PlainSummary words={item.plainWords} codeName={name} /> : null}
+      {item.plainWords ? <PlainSummary words={item.plainWords} below={codeBelow(item)} /> : null}
       <RequestDetails item={item} />
       {item.folded.fields.length > 0 ? (
         <Pressable

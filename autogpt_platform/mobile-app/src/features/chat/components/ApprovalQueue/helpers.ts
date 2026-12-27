@@ -61,7 +61,7 @@ export interface ApprovalItem {
   reasonKind: string;
   /** Lines under the reason: the check's note, and the files the call runs. */
   details: string[];
-  /** Null for a call that runs no code, and where nothing could say what it does. */
+  /** Null for a call that runs no code, where nothing could say what it does, and from an older server. */
   plainWords: PlainWords | null;
   plainWordsMissing: boolean;
   folded: Folded;
@@ -107,6 +107,7 @@ export function toApprovalItem(review: PendingReview): ApprovalItem {
   const headline = asObject(payload.headline) ?? {};
   const objectKey = str(headline, "object_key");
   const preview = toPreview(payload.preview);
+  const plainWords = toPlainWords(payload.plain_words);
   return {
     reviewId: review.node_exec_id,
     key: `${review.node_exec_id}@${str(payload, GENERATION) ?? review.created_at}`,
@@ -134,9 +135,10 @@ export function toApprovalItem(review: PendingReview): ApprovalItem {
     reason: str(payload, "reason") ?? "",
     reasonKind: str(payload, "reason_kind") ?? "mode",
     details: strings(payload.details),
-    plainWords: toPlainWords(payload.plain_words),
+    plainWords,
     plainWordsMissing: !!str(payload, "plain_words_missing"),
-    folded: toFolded(payload.folded),
+    // Without the words nothing would speak for what is folded.
+    folded: toFolded(plainWords && payload.folded),
     passage: str(payload, "passage"),
     unjudged: payload.judged === false,
     reader: str(payload, "reader") ?? OTTO_NAME,
@@ -188,6 +190,14 @@ export function reasonLine(item: ApprovalItem): string | null {
 /** What a card calls the code it shows. */
 export function codeName(item: ApprovalItem) {
   return typeof item.args.command === "string" ? "command" : "code";
+}
+
+/** The code as the request has it: the server cuts a long one short, and then sends only its start. */
+export function codeBelow(item: ApprovalItem) {
+  const { fields } = item.folded;
+  const keys = fields.length > 0 ? fields : Object.keys(item.args);
+  const isCut = keys.some((key) => item.clipped.includes(key));
+  return `${isCut ? "start of the" : "exact"} ${codeName(item)}`;
 }
 
 export function showCodeLabel(item: ApprovalItem) {
@@ -449,13 +459,11 @@ function scalarText(value: unknown) {
 }
 
 function toPlainWords(raw: unknown): PlainWords | null {
-  const words = asObject(raw);
-  if (!words) return null;
-  return {
-    title: str(words, "title") ?? "",
-    does: str(words, "does") ?? "",
-    undo: str(words, "undo") ?? "",
-  };
+  const words = asObject(raw) ?? {};
+  const title = str(words, "title");
+  const does = str(words, "does");
+  const undo = str(words, "undo");
+  return title && does && undo ? { title, does, undo } : null;
 }
 
 function toFolded(raw: unknown): Folded {

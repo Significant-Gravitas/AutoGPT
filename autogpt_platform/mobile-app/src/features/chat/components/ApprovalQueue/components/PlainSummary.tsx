@@ -6,12 +6,12 @@ import type { PlainWords } from "../helpers";
 
 interface Props {
   words: PlainWords;
-  /** What the card calls the text it folds below: the command, or the code. */
-  codeName: string;
+  /** The code, as the request has it (`codeBelow`). */
+  below: string;
 }
 
 /** What the code a call runs does, for a person who can't read it. */
-export function PlainSummary({ words, codeName }: Props) {
+export function PlainSummary({ words, below }: Props) {
   const styles = useStyles();
   return (
     <View style={styles.box}>
@@ -20,7 +20,7 @@ export function PlainSummary({ words, codeName }: Props) {
       <Text style={styles.line}>{words.does}</Text>
       <Text style={styles.line}>{words.undo}</Text>
       <Text style={styles.caption}>
-        {`Automatic summary. It can be wrong; the exact ${codeName} is below.`}
+        {`Automatic summary. It can be wrong; the ${below} is below.`}
       </Text>
     </View>
   );

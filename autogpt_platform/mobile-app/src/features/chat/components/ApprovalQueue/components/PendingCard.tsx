@@ -1,5 +1,5 @@
 import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
 
 import { Button } from "@/components/Button";
 import { Icon } from "@/components/Icon";
@@ -16,6 +16,9 @@ import {
 } from "../helpers";
 import { IrreversibleBadge } from "./IrreversibleBadge";
 
+// A small phone with its keyboard open has no more of the window for the request.
+const MOST_OF_THE_WINDOW = 0.25;
+
 interface Props {
   item: ApprovalItem;
   status: CardStatus;
@@ -29,6 +32,7 @@ interface Props {
 export function PendingCard({ item, status, failed, onOpen, onApprove, onReject }: Props) {
   const styles = useStyles();
   const colors = useColors();
+  const { height } = useWindowDimensions();
   const busy = status !== "idle";
   const reason = reasonLine(item);
   const words = item.plainWords;
@@ -36,43 +40,50 @@ export function PendingCard({ item, status, failed, onOpen, onApprove, onReject 
 
   return (
     <View style={styles.card}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityHint="Shows the full request"
-        onPress={onOpen}
-        style={({ pressed }) => [styles.summary, pressed && styles.pressed]}
+      <ScrollView
+        testID="held-request"
+        bounces={false}
+        keyboardShouldPersistTaps="handled"
+        style={{ maxHeight: height * MOST_OF_THE_WINDOW }}
       >
-        <View style={styles.text}>
-          <Text style={styles.headline} numberOfLines={2}>
-            {item.headline.ask}
-            {item.headline.object ? (
-              <Text style={styles.object}>{` ${item.headline.object}`}</Text>
-            ) : null}
-          </Text>
-          {item.subject.irreversible ? <IrreversibleBadge /> : null}
-          {reason ? <Text style={styles.reason}>{reason}</Text> : null}
-          {words
-            ? item.details.map((line) => (
-                <Text key={line} style={styles.reason}>
-                  {line}
-                </Text>
-              ))
-            : null}
-          {words ? (
-            <View style={styles.words}>
-              <Text style={styles.preview}>What it does (automatic summary)</Text>
-              <Text style={styles.title}>{words.title}</Text>
-              <Text style={styles.reason}>{words.undo}</Text>
-            </View>
-          ) : null}
-          {preview ? (
-            <Text style={styles.preview} numberOfLines={2}>
-              {preview}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityHint="Shows the full request"
+          onPress={onOpen}
+          style={({ pressed }) => [styles.summary, pressed && styles.pressed]}
+        >
+          <View style={styles.text}>
+            <Text style={styles.headline} numberOfLines={2}>
+              {item.headline.ask}
+              {item.headline.object ? (
+                <Text style={styles.object}>{` ${item.headline.object}`}</Text>
+              ) : null}
             </Text>
-          ) : null}
-        </View>
-        <Icon icon={ArrowRight01Icon} size={18} color={colors.textTertiary} />
-      </Pressable>
+            {item.subject.irreversible ? <IrreversibleBadge /> : null}
+            {reason ? <Text style={styles.reason}>{reason}</Text> : null}
+            {words
+              ? item.details.map((line, index) => (
+                  <Text key={index} style={styles.reason}>
+                    {line}
+                  </Text>
+                ))
+              : null}
+            {words ? (
+              <View style={styles.words}>
+                <Text style={styles.preview}>What it does (automatic summary, can be wrong)</Text>
+                <Text style={styles.title}>{words.title}</Text>
+                <Text style={styles.reason}>{words.undo}</Text>
+              </View>
+            ) : null}
+            {preview ? (
+              <Text style={styles.preview} numberOfLines={2}>
+                {preview}
+              </Text>
+            ) : null}
+          </View>
+          <Icon icon={ArrowRight01Icon} size={18} color={colors.textTertiary} />
+        </Pressable>
+      </ScrollView>
       {failed ? (
         <Text accessibilityLiveRegion="polite" style={styles.error}>
           {"Couldn't confirm your answer. Check the chat before trying again."}
