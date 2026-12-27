@@ -1,9 +1,16 @@
+import io
+import os
+import subprocess
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+import check_lockfile_unchanged
 from check_lockfile_unchanged import compare_lockfiles, parse_dep_node
 
 
@@ -380,6 +387,126 @@ class CheckLockfileUnchangedTests(unittest.TestCase):
                 lock("'a@1.0.0(b@1.0.0)'", "1.0.0(a@1.0.0)"),
             )
         )
+
+    def test_verified_rewrite_does_not_authorize_unrelated_bare_variant(self) -> None:
+        # CodeRabbit's non-identity rewrite counterexample:
+        # A genuine a(b) -> a(b(c)) rewrite must NOT authorize root's h to
+        # switch between h(a) and h(a(b(c))).
+        def lock(a_key: str, b_a_ref: str, h_ref: str) -> str:
+            return (
+                "lockfileVersion: '9.0'\n"
+                "\n"
+                "snapshots:\n"
+                "\n"
+                "  a@1.0.0: {}\n"
+                "\n"
+                f"  {a_key}: {{}}\n"
+                "\n"
+                "  b@1.0.0(a@1.0.0)(c@1.0.0):\n"
+                "    dependencies:\n"
+                f"      a: {b_a_ref}\n"
+                "\n"
+                "  c@1.0.0: {}\n"
+                "\n"
+                "  h@1.0.0(a@1.0.0):\n"
+                "    dependencies:\n"
+                "      leaf: 1.0.0\n"
+                "\n"
+                "  h@1.0.0(a@1.0.0(b@1.0.0(c@1.0.0))):\n"
+                "    dependencies:\n"
+                "      leaf: 2.0.0\n"
+                "\n"
+                "  leaf@1.0.0: {}\n"
+                "  leaf@2.0.0: {}\n"
+                "\n"
+                "  root@1.0.0:\n"
+                "    dependencies:\n"
+                f"      h: {h_ref}\n"
+            )
+
+        before = lock("a@1.0.0(b@1.0.0)", "1.0.0(b@1.0.0)", "1.0.0(a@1.0.0)")
+        after = lock(
+            "a@1.0.0(b@1.0.0(c@1.0.0))",
+            "1.0.0(b@1.0.0(c@1.0.0))",
+            "1.0.0(a@1.0.0(b@1.0.0(c@1.0.0)))",
+        )
+        self.assertIsNotNone(compare_lockfiles(before, after))
+        self.assertIsNotNone(compare_lockfiles(after, before))
+
+        # Also reject when a snapshot key itself renames h(a) -> h(a(b(c)))
+        # while referencing a(b) -> a(b(c)) in its own dependencies.
+        def snapshot_key_lock(a_key: str, b_a_ref: str, h_key: str) -> str:
+            return (
+                "lockfileVersion: '9.0'\n"
+                "\n"
+                "snapshots:\n"
+                "\n"
+                "  a@1.0.0: {}\n"
+                "\n"
+                f"  {a_key}: {{}}\n"
+                "\n"
+                "  b@1.0.0(a@1.0.0)(c@1.0.0):\n"
+                "    dependencies:\n"
+                f"      a: {b_a_ref}\n"
+                "\n"
+                "  c@1.0.0: {}\n"
+                "\n"
+                f"  {h_key}:\n"
+                "    dependencies:\n"
+                f"      a: {b_a_ref}\n"
+            )
+
+        snap_before = snapshot_key_lock(
+            "a@1.0.0(b@1.0.0)", "1.0.0(b@1.0.0)", "h@1.0.0(a@1.0.0)"
+        )
+        snap_after = snapshot_key_lock(
+            "a@1.0.0(b@1.0.0(c@1.0.0))",
+            "1.0.0(b@1.0.0(c@1.0.0))",
+            "h@1.0.0(a@1.0.0(b@1.0.0(c@1.0.0)))",
+        )
+        self.assertIsNotNone(compare_lockfiles(snap_before, snap_after))
+        self.assertIsNotNone(compare_lockfiles(snap_after, snap_before))
+
+    def test_main_rejects_crlf_diff_outside_snapshots(self) -> None:
+        lf_lock = _lockfile()
+        crlf_lock = lf_lock.replace("\n", "\r\n")
+        self.assertIsNotNone(compare_lockfiles(lf_lock, crlf_lock))
+        self.assertIsNotNone(compare_lockfiles(crlf_lock, lf_lock))
+
+        def fake_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+            cmd = tuple(args)
+            if cmd == ("git", "diff", "--exit-code", "--", "package.json"):
+                return subprocess.CompletedProcess(args, 0, "", "")
+            if cmd == ("git", "diff", "--exit-code", "--", "pnpm-lock.yaml"):
+                return subprocess.CompletedProcess(args, 1, "diff\n", "")
+            if cmd == ("git", "ls-files", "--full-name", "--", "pnpm-lock.yaml"):
+                return subprocess.CompletedProcess(args, 0, "pnpm-lock.yaml\n", "")
+            if cmd == ("git", "show", "HEAD:pnpm-lock.yaml"):
+                return subprocess.CompletedProcess(
+                    args, 0, lf_lock.encode("utf-8"), b""
+                )
+            raise AssertionError(f"unexpected subprocess call: {args!r}")
+
+        orig_cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            (Path(tmpdir) / "pnpm-lock.yaml").write_bytes(crlf_lock.encode("utf-8"))
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            try:
+                os.chdir(tmpdir)
+                with (
+                    mock.patch.object(
+                        check_lockfile_unchanged.subprocess, "run", side_effect=fake_run
+                    ),
+                    redirect_stdout(stdout),
+                    redirect_stderr(stderr),
+                ):
+                    code = check_lockfile_unchanged.main()
+            finally:
+                os.chdir(orig_cwd)
+
+        self.assertEqual(code, 1)
+        self.assertIn("changed before the snapshots section", stderr.getvalue())
 
     def test_parse_dep_node_handles_scoped_and_nested(self) -> None:
         node = parse_dep_node("'@scope/pkg@1.2.3(a@1.0.0(b@2.0.0))(c@3.0.0)'")

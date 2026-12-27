@@ -228,24 +228,34 @@ def _build_dependency_graph(
     return graph
 
 
-def _reaches_ancestor_variant(
-    start_variant: DepNode,
+def _variant_key_reaches_ancestor(
+    variant_key: str,
     ancestor_variant_keys: frozenset[str],
     graph: dict[str, set[tuple[str, str]]],
 ) -> bool:
     if not ancestor_variant_keys:
         return False
     seen: set[str] = set()
-    stack = list(graph.get(_canonical_variant_key(start_variant), ()))
+    stack = list(graph.get(variant_key, ()))
     while stack:
-        variant_key, _base = stack.pop()
-        if variant_key in ancestor_variant_keys:
+        current_key, _base = stack.pop()
+        if current_key in ancestor_variant_keys:
             return True
-        if variant_key in seen:
+        if current_key in seen:
             continue
-        seen.add(variant_key)
-        stack.extend(graph.get(variant_key, ()))
+        seen.add(current_key)
+        stack.extend(graph.get(current_key, ()))
     return False
+
+
+def _reaches_ancestor_variant(
+    start_variant: DepNode,
+    ancestor_variant_keys: frozenset[str],
+    graph: dict[str, set[tuple[str, str]]],
+) -> bool:
+    return _variant_key_reaches_ancestor(
+        _canonical_variant_key(start_variant), ancestor_variant_keys, graph
+    )
 
 
 def _expanded_matches_canonical_minus_cycle(
@@ -324,13 +334,22 @@ def _matches_verified_rewrite(
     expanded: DepNode,
     allowed_rewrites: dict[tuple[str, str], bool],
     bare_is_before: bool,
+    snapshot_variants: dict[str, list[DepNode]],
+    graph: dict[str, set[tuple[str, str]]],
+    ancestor_variant_keys: frozenset[str],
 ) -> bool:
     if not allowed_rewrites:
         return False
+    if any(not variant.peers for variant in snapshot_variants.get(bare.base, ())):
+        return False
     expanded_key = _canonical_variant_key(expanded)
-    for (before_key, after_key), _ in allowed_rewrites.items():
+    for before_key, after_key in allowed_rewrites:
         target_key = after_key if bare_is_before else before_key
-        if target_key == expanded_key and target_key.startswith(f"{bare.base}("):
+        if (
+            target_key == expanded_key
+            and target_key.startswith(f"{bare.base}(")
+            and _variant_key_reaches_ancestor(before_key, ancestor_variant_keys, graph)
+        ):
             return True
     return False
 
@@ -350,13 +369,17 @@ def nodes_equivalent(
     if a == b:
         return True
     if not a.peers and b.peers:
-        if ancestor_bases and _matches_verified_rewrite(a, b, rewrites, True):
+        if ancestor_bases and _matches_verified_rewrite(
+            a, b, rewrites, True, snapshot_variants, graph, ancestor_variant_keys
+        ):
             return True
         return _expanded_matches_canonical_minus_cycle(
             b, snapshot_variants, graph, ancestor_bases, ancestor_variant_keys, rewrites
         )
     if a.peers and not b.peers:
-        if ancestor_bases and _matches_verified_rewrite(b, a, rewrites, False):
+        if ancestor_bases and _matches_verified_rewrite(
+            b, a, rewrites, False, snapshot_variants, graph, ancestor_variant_keys
+        ):
             return True
         return _expanded_matches_canonical_minus_cycle(
             a, snapshot_variants, graph, ancestor_bases, ancestor_variant_keys, rewrites
@@ -409,7 +432,6 @@ def _entry_dep_rewrites(
                 node_b,
                 snapshot_variants,
                 graph,
-                allowed_rewrites=known_rewrites,
             ):
                 return None
             local_rewrites[pair] = True
@@ -489,11 +511,13 @@ def compare_lockfiles(before_text: str, after_text: str) -> str | None:
     same_key_pending = [e for e in pending_before if e.raw_key in after_by_raw]
     diff_key_pending = [e for e in pending_before if e.raw_key not in after_by_raw]
 
+    same_key_raw_keys = {e.raw_key for e in same_key_pending}
     remaining_after_by_base: dict[str, list[SnapshotEntry]] = {}
     for a_entry in after_entries:
-        if a_entry.raw_key not in matched_after_keys and a_entry.raw_key not in {
-            e.raw_key for e in same_key_pending
-        }:
+        if (
+            a_entry.raw_key not in matched_after_keys
+            and a_entry.raw_key not in same_key_raw_keys
+        ):
             remaining_after_by_base.setdefault(a_entry.node.base, []).append(a_entry)
 
     progressed = True
@@ -573,15 +597,18 @@ def main() -> int:
         return 1
 
     git_path = rel_path.stdout.strip().splitlines()[0]
-    before = _run_git("show", f"HEAD:{git_path}")
+    before = subprocess.run(
+        ["git", "show", f"HEAD:{git_path}"], capture_output=True, check=False
+    )
     if before.returncode != 0:
         sys.stdout.write(lock_diff.stdout)
-        sys.stderr.write(before.stderr)
+        sys.stderr.write(before.stderr.decode("utf-8", "replace"))
         return 1
 
-    after_text = Path("pnpm-lock.yaml").read_text(encoding="utf-8")
     try:
-        reason = compare_lockfiles(before.stdout, after_text)
+        before_text = before.stdout.decode("utf-8")
+        after_text = Path("pnpm-lock.yaml").read_bytes().decode("utf-8")
+        reason = compare_lockfiles(before_text, after_text)
     except ValueError as exc:
         reason = f"could not parse lockfile diff: {exc}"
 
