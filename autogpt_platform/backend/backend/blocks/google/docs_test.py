@@ -1,4 +1,5 @@
 from typing import cast
+from unittest.mock import Mock
 
 import pytest
 
@@ -29,3 +30,26 @@ async def test_a_block_with_no_document_selected_yields_only_that_error(block_cl
     ]
 
     assert outputs == [("error", "No document selected")]
+
+
+@pytest.mark.parametrize(
+    "text, find_text, match_case, expected",
+    [
+        ("Total={{SUM}} USD", "{{SUM}}", False, [(7, 14)]),
+        ("📊 Total={{SUM}} USD", "{{SUM}}", False, [(10, 17)]),
+        ("A{{📊}}B", "{{📊}}", True, [(2, 8)]),
+        ("İ={{sum}}", "{{SUM}}", False, [(3, 10)]),
+        ("İ i", "i", False, [(3, 4)]),
+        ("📊{{sum}}📊{{SUM}}", "{{SUM}}", False, [(3, 10), (12, 19)]),
+        ("📊{{sum}}📊{{SUM}}", "{{SUM}}", True, [(12, 19)]),
+    ],
+)
+def test_markdown_replacement_uses_utf16_indices(text, find_text, match_case, expected):
+    service = Mock()
+    run = {"startIndex": 1, "textRun": {"content": text}}
+    service.documents().get.return_value.execute.return_value = {
+        "body": {"content": [{"paragraph": {"elements": [run]}}]}
+    }
+    block = docs.GoogleDocsReplaceContentWithMarkdownBlock()
+
+    assert block._find_text_positions(service, "doc", find_text, match_case) == expected
