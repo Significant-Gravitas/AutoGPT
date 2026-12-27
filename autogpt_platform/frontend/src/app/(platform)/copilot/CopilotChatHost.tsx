@@ -17,7 +17,7 @@ import { FlaskConicalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useUsageExperience } from "@/services/usageExperience/useUsageExperience";
-import { OutsidePicturesContext } from "@/providers/known-pictures/known-pictures";
+import { RoutineRunMedia } from "@/providers/known-pictures/known-pictures";
 import { useRateLimitRefresh } from "./components/RateLimitResetDialog/useRateLimitRefresh";
 
 interface Props {
@@ -200,9 +200,7 @@ function ChatHostView({
         )}
         <div className="min-h-0 flex-1 overflow-hidden">
           <InterviewSurfaceContext value={isInterviewSession}>
-            {/* Nobody watched a run write what it shows, so opening it loads
-              nothing from another site. */}
-            <OutsidePicturesContext value={!isRoutineRun}>
+            <RoutineRunMedia isRun={isRoutineRun}>
               <ChatContainer
                 isRoutineRun={isRoutineRun}
                 isUsageRefused={!!rateLimitMessage || usageRefresh.guarded}
@@ -261,7 +259,7 @@ function ChatHostView({
                 floatingControls={floatingControls}
                 isLocalSession={isLocalSession}
               />
-            </OutsidePicturesContext>
+            </RoutineRunMedia>
           </InterviewSurfaceContext>
         </div>
         <RateLimitGate

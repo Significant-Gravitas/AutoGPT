@@ -30234,7 +30234,6 @@
               "llm_provider_session_ids": {},
               "execution_target": { "kind": "cloud" },
               "team_expert": false,
-              "team_routine_run": false,
               "kind": "normal"
             }
           },
@@ -43911,6 +43910,7 @@
           "desktop_stream",
           "web_fetch",
           "web_search",
+          "last_result",
           "feature_request_search",
           "feature_request_created",
           "memory_store",
@@ -44844,7 +44844,6 @@
               "llm_provider_session_ids": {},
               "execution_target": { "kind": "cloud" },
               "team_expert": false,
-              "team_routine_run": false,
               "kind": "normal"
             }
           },

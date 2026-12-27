@@ -19,3 +19,22 @@ export function KnownPicturesOnly({ children }: Props) {
     </OutsidePicturesContext.Provider>
   );
 }
+
+interface RoutineRunMediaProps extends Props {
+  /** Off only where the same place also draws other chats, for those. */
+  isRun?: boolean;
+}
+
+/** Goes around whatever draws a run of a team expert's routine: its messages,
+ *  or a result in a list. Nobody watched the run write it, so showing it
+ *  asks no other site for anything. */
+export function RoutineRunMedia({
+  isRun = true,
+  children,
+}: RoutineRunMediaProps) {
+  return (
+    <OutsidePicturesContext.Provider value={!isRun}>
+      {children}
+    </OutsidePicturesContext.Provider>
+  );
+}
