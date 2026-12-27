@@ -196,6 +196,31 @@ describe("page queries started before the admin's session is known", () => {
     });
   });
 
+  it("don't stop the sign-in when one of them fails to start over", async () => {
+    const reported = vi.spyOn(console, "error").mockImplementation(() => {});
+    ImpersonationState.set("user-a", admin.id);
+    watchPageQueries();
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    // React Query calls this in the middle of the reset.
+    stopObservers.push(
+      getQueryClient()
+        .getQueryCache()
+        .subscribe((event) => {
+          if (event.type === "updated" && event.action.type === "setState")
+            throw new Error("a listener broke");
+        }),
+    );
+
+    await signIn(admin);
+
+    expect(useAuthStore.getState()).toMatchObject({
+      user: admin,
+      hasLoadedUser: true,
+      isUserLoading: false,
+    });
+    expect(reported).toHaveBeenCalledOnce();
+  });
+
   it("are not sent again when nobody is being impersonated", async () => {
     const page = watchPageQueries();
     await vi.waitFor(() => expect(sent).toHaveLength(2));

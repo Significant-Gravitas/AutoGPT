@@ -54,9 +54,14 @@ const SIGN_OUT_RETRY_DELAY_MS = 1_000;
 
 // A reset, not an invalidation, which would keep the admin's own data on screen
 // until the new answer is in, and let a first request that is still running
-// finish without the target.
-function refetchEverything(): void {
-  void getQueryClient().resetQueries();
+// finish without the target. It calls cache listeners and query options such as
+// refetchInterval directly: one that throws must not stop the sign-in.
+async function refetchEverything(): Promise<void> {
+  try {
+    await getQueryClient().resetQueries();
+  } catch (error) {
+    console.error("Couldn't refetch after impersonation resumed:", error);
+  }
 }
 
 // The sign-out action itself never throws once delivered (it expires the
@@ -538,7 +543,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     // Requests sent before this tab knew who was signed in went out without
     // the admin's target; fetch them again as the user they're acting as.
     if (previous === null && isImpersonationUsableBy(user)) {
-      refetchEverything();
+      void refetchEverything();
     }
   }
 
