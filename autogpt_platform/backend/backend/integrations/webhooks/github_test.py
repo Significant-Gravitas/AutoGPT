@@ -6,6 +6,7 @@ from pydantic import SecretStr
 from backend.data import integrations
 from backend.data.model import APIKeyCredentials
 from backend.integrations.providers import ProviderName
+from backend.integrations.webhooks._base import WebhookCleanup, local_record_removed
 from backend.integrations.webhooks.github import (
     GithubWebhooksManager,
     GithubWebhookType,
@@ -155,9 +156,17 @@ async def test_prune_webhook_if_dangling_drops_record_only_when_hook_is_gone(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status, uncertain", [(204, False), (404, True)])
+@pytest.mark.parametrize(
+    "status, guarded, row_removed, uncertain",
+    [
+        (204, False, True, False),
+        (404, True, True, True),
+        # A preset attached during the request: the row stays, the warning too.
+        (404, True, False, True),
+    ],
+)
 async def test_disconnect_reports_unconfirmed_provider_cleanup(
-    status, uncertain, mocker
+    status, guarded, row_removed, uncertain, mocker
 ):
     from backend.api.features.integrations import router
 
@@ -173,8 +182,10 @@ async def test_disconnect_reports_unconfirmed_provider_cleanup(
     mocker.patch.object(
         integrations, "webhooks_have_triggers", AsyncMock(return_value=False)
     )
-    method = "delete_unused_webhook" if uncertain else "delete_webhook"
-    delete = mocker.patch.object(integrations, method, AsyncMock(return_value=True))
+    method = "delete_unused_webhook" if guarded else "delete_webhook"
+    delete = mocker.patch.object(
+        integrations, method, AsyncMock(return_value=row_removed)
+    )
     with patch_requests(make_response(status)):
         left = await router.remove_all_webhooks_for_credentials(
             "user_123", github_credentials(), force=True
@@ -207,8 +218,12 @@ async def test_hidden_hook_is_kept_if_a_preset_attached_during_delete(mocker):
             "user_123", webhook.id, github_credentials()
         )
 
-    assert removed is False
-    assert "FOR UPDATE" in lock.await_args.args[0]
+    assert removed is WebhookCleanup.KEPT_UNCONFIRMED
+    assert not local_record_removed(removed)
+    sql, *params = lock.await_args.args
+    assert "FOR UPDATE" in sql
+    assert 'WHERE id = $1 AND "userId" = $2' in sql
+    assert params == [webhook.id, "user_123"]
     assert lock.await_args.kwargs["client"] is tx
     guarded_delete.assert_awaited_once_with(
         where={

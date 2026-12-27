@@ -217,9 +217,14 @@ async def prune_webhook_with_credential_lease(
     user_id: str,
     webhook: "Webhook",
 ) -> bool:
+    # _base imports this module, so its helper is imported here.
+    from ._base import local_record_removed
+
     manager = get_webhook_manager(webhook.provider)
     if not webhook.credentials_id:
-        return bool(await manager.prune_webhook_if_dangling(user_id, webhook.id, None))
+        return local_record_removed(
+            await manager.prune_webhook_if_dangling(user_id, webhook.id, None)
+        )
     try:
         # A webhook registered earlier on a platform key must still deregister.
         lease = await credentials_manager.scoped(webhook.organization_id).acquire_lease(
@@ -243,7 +248,7 @@ async def prune_webhook_with_credential_lease(
             [lease],
         )
         # This caller only needs to know if the local record was removed.
-        return bool(result)
+        return local_record_removed(result)
     finally:
         await lease.release()
 

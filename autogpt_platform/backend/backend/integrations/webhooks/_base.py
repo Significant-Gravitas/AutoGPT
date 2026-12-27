@@ -23,9 +23,21 @@ WT = TypeVar("WT", bound=StrEnum)
 
 
 class WebhookCleanup(StrEnum):
-    """The local record can be pruned but the provider may still have the hook."""
+    """A cleanup the provider could not confirm, so it may still have the hook.
+
+    A provider can hide a hook from the credentials, e.g. GitHub answers 404 once
+    they lose access to the repo.
+    """
 
     UNCONFIRMED = "unconfirmed"
+    """The local record was removed."""
+    KEPT_UNCONFIRMED = "kept_unconfirmed"
+    """A trigger attached during the provider call, so the local record was kept."""
+
+
+def local_record_removed(result: "bool | WebhookCleanup") -> bool:
+    """Whether `prune_webhook_if_dangling` removed the local record."""
+    return result is True or result is WebhookCleanup.UNCONFIRMED
 
 
 class BaseWebhooksManager(ABC, Generic[WT]):
@@ -148,7 +160,12 @@ class BaseWebhooksManager(ABC, Generic[WT]):
     async def prune_webhook_if_dangling(
         self, user_id: str, webhook_id: str, credentials: Optional[Credentials]
     ) -> bool | WebhookCleanup:
-        """False if still attached, True if removed, UNCONFIRMED if only locally removed."""
+        """Remove the webhook if no trigger uses it.
+
+        Returns:
+            False if it is still attached, True if it was removed, or a
+            `WebhookCleanup` if the provider could not confirm its cleanup.
+        """
         webhook = await integrations.get_webhook(webhook_id)
         if await integrations.webhooks_have_triggers([webhook_id]):
             # Don't prune webhook if in use
@@ -162,7 +179,7 @@ class BaseWebhooksManager(ABC, Generic[WT]):
             if cleanup is WebhookCleanup.UNCONFIRMED:
                 # Access may return. Keep a hook a preset attached to during the request.
                 if not await integrations.delete_unused_webhook(user_id, webhook.id):
-                    return False
+                    return WebhookCleanup.KEPT_UNCONFIRMED
                 return cleanup
         await integrations.delete_webhook(user_id, webhook.id)
         logger.info(
