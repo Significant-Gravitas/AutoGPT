@@ -90,6 +90,12 @@
           "dry_run": false,
           "execution_target": {
             "allowed_root": "/home/you/work",
+            "folders": [
+              {
+                "allowed_root": "/home/you/work",
+                "folder_id": "f0"
+              }
+            ],
             "kind": "local",
             "machine_id": "<computer>",
             "revision": 1
@@ -105,7 +111,8 @@
           "origin": "interactive",
           "pending_question": null,
           "purpose": null,
-          "source_platform": null
+          "source_platform": null,
+          "team_expert": false
         },
         "oldest_sequence": 0,
         "organization_id": "<you's organization>",
