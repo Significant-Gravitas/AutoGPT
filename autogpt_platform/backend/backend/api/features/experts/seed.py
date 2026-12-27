@@ -217,11 +217,14 @@ async def _clear_removed_cadences() -> int:
                 owner, row.scheduleId, live_by_owner
             ):
                 continue
-            await prisma.models.ExpertWorkflow.prisma().update(
-                where={"id": row.id},
+            cleared += await prisma.models.ExpertWorkflow.prisma().update_many(
+                where={
+                    "id": row.id,
+                    "scheduleId": row.scheduleId,
+                    "scheduleCron": old_cron,
+                },
                 data={"scheduleId": None, "scheduleCron": None},
             )
-            cleared += 1
     if cleared:
         logger.info(f"Cleared removed roster cadences on {cleared} hired workflows")
     return cleared
