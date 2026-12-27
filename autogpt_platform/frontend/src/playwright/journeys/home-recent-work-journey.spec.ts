@@ -1,3 +1,4 @@
+import type { Locator } from "@playwright/test";
 import { randomBytes } from "crypto";
 import { expect, test as journeyTest } from "./fixtures";
 import {
@@ -203,12 +204,10 @@ test.describe("Home recent work journey", () => {
       await waitForHomeToList(page, schedule);
 
       const card = await openHome(page);
-      // Until a builder workflow is named on Home (#17357), its group can take
-      // its schedule's name, so the item is the last match, not the only one.
       await expect(
-        card.getByText(schedule.name, { exact: true }).last(),
-        "Home should list the schedule",
-      ).toBeVisible();
+        itemRows(card, schedule.name),
+        "Home should list the schedule once",
+      ).toHaveCount(1);
       const listedBy = await groupsListing(card, workflow, schedule.name);
       observe(testInfo, `Home lists the schedule in ${listedBy.join(", ")}`);
       await deleteSchedule(page, schedule.id);
@@ -234,10 +233,9 @@ test.describe("Home recent work journey", () => {
       await waitForHomeToList(page, schedule);
       const before = await openHome(page);
       await expect(
-        // As above: the item, after a group that can take its name.
-        before.getByText(schedule.name, { exact: true }).last(),
+        itemRows(before, schedule.name),
         "Home should list the schedule before it is deleted",
-      ).toBeVisible();
+      ).toHaveCount(1);
 
       await deleteScheduleInLibrary(page, workflow, schedule);
 
@@ -256,6 +254,15 @@ test.describe("Home recent work journey", () => {
     },
   );
 });
+
+/** The card's item rows titled `title`. Until a builder workflow is named on
+ * Home (#17357), the group that lists a schedule can take the schedule's name,
+ * so its header link is left out. */
+function itemRows(card: Locator, title: string) {
+  return card.locator(
+    `xpath=.//p[not(ancestor::a)][normalize-space(.)=${JSON.stringify(title)}]`,
+  );
+}
 
 function uniqueStamp() {
   return `${Date.now()}-${randomBytes(3).toString("hex")}`;
