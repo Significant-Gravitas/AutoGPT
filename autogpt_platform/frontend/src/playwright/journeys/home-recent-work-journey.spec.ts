@@ -208,6 +208,10 @@ test.describe("Home recent work journey", () => {
         itemRows(card, schedule.name),
         "Home should list the schedule once",
       ).toHaveCount(1);
+      await expect(
+        itemRows(card, schedule.name),
+        "Home should show the schedule's row",
+      ).toBeVisible();
       const listedBy = await groupsListing(card, workflow, schedule.name);
       observe(testInfo, `Home lists the schedule in ${listedBy.join(", ")}`);
       await deleteSchedule(page, schedule.id);
@@ -236,6 +240,10 @@ test.describe("Home recent work journey", () => {
         itemRows(before, schedule.name),
         "Home should list the schedule before it is deleted",
       ).toHaveCount(1);
+      await expect(
+        itemRows(before, schedule.name),
+        "Home should show the schedule's row before it is deleted",
+      ).toBeVisible();
 
       await deleteScheduleInLibrary(page, workflow, schedule);
 
