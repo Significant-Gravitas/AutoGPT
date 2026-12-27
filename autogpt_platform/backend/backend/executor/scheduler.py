@@ -3387,7 +3387,8 @@ _to_thread = asyncio.to_thread
 _CANCELLED_REMOVALS = "_cancelled_removals"
 # The install-time job of a workflow being removed, by the removal's id. A
 # generic resume refuses it: once the unlink commits it must stay stopped
-# even if its delete never lands. Undoing that removal clears it.
+# even if its delete never lands. So does a selected resume through any
+# workflow but the one still recording the job. Undoing that removal clears it.
 _REMOVING_INSTALL = "_removing_install"
 _REMOVAL_KWARGS = ("_workflow_removal", _CANCELLED_REMOVALS, _REMOVING_INSTALL)
 _MAX_CANCELLED_REMOVALS = 8
@@ -4380,7 +4381,7 @@ class Scheduler(AppService):
         user_timezone = _resolve_timezone(user_timezone, user_id)
         trigger = _build_trigger(cron=cron, run_at=None, user_timezone=user_timezone)
         job_args = GraphExecutionJobArgs(
-            generation=str(uuid.uuid4()) if expert_id else None,
+            generation=str(uuid.uuid4()),
             schedule_id=schedule_id or str(uuid.uuid4()),
             user_id=user_id,
             graph_id=graph_id,
@@ -4996,9 +4997,10 @@ class Scheduler(AppService):
         other pause clears the mark, even on a job already paused, so the
         schedule stays paused when the expert is hired again.
 
-        Workflow removal passes the *generation* of the job it listed, and a
-        job under the id with any other is reported not found: a delayed
-        pause must leave a replacement alone. It marks the workflow's
+        Workflow removal passes the *generation* of the job it listed, None
+        for a job stored before generations, and a job under the id with any
+        other is reported not found: a delayed pause must leave a replacement
+        alone. It marks the workflow's
         install-time job with *removing_install*.
         """
         # The mark goes back with the job's other kwargs, which an edit or
@@ -5006,7 +5008,10 @@ class Scheduler(AppService):
         took_over = False
         with self._jobstore_locked():
             job, info = self._authorized_job(schedule_id, user_id, action="pause")
-            if generation is not None and (
+            # A removal always names the generation it listed, None for a
+            # legacy job, so a delayed pause of a legacy job never stops a
+            # newer one created under the same id.
+            if (removal_id or generation is not None) and (
                 not isinstance(info, GraphExecutionJobInfo)
                 or info.generation != generation
             ):
@@ -5101,6 +5106,8 @@ class Scheduler(AppService):
             ):
                 raise ConflictError("This workflow is no longer active on the expert.")
             graph_id = workflow.graph_id
+            # A removal that committed unlinked the workflow recording this job.
+            owns_install = workflow.schedule_id == schedule_id
             # Removal sweeps every schedule for the graph. Its other
             # installations must still exist when the job is written, even
             # if a Redis lease expires during the sweep.
@@ -5122,6 +5129,7 @@ class Scheduler(AppService):
                         schedule_id,
                         user_id,
                         expected=(selection.expert_id, graph_id, selection.fingerprint),
+                        owns_install=owns_install,
                     )
 
             # Cancelling the RPC cannot interrupt an active worker. Keep the
@@ -5172,10 +5180,17 @@ class Scheduler(AppService):
         *,
         expected: tuple[str, str, str] | None = None,
         undo_removal: str | None = None,
+        owns_install: bool = False,
     ) -> bool:
         """*expected* is the expert, graph and fingerprint of a selected
         recurring schedule, compared under the write lock: a deleted
-        schedule's id can be reused, even by the same owner."""
+        schedule's id can be reused, even by the same owner.
+
+        *owns_install* says the selected workflow still records this job as
+        its install-time schedule. Only then may a selected resume restart a
+        job marked by a removal: one whose unlink committed belongs to no
+        workflow any more, even if the expert has another installation of
+        the same graph."""
         with self._jobstore_locked():
             job, info = self._authorized_job(schedule_id, user_id, action="resume")
             if expected is not None and not (
@@ -5203,12 +5218,13 @@ class Scheduler(AppService):
             if only_if_paused_by_expert_archive and not marked:
                 return False
             if (
-                expected is None
-                and undo_removal is None
+                undo_removal is None
                 and job.kwargs.get(_REMOVING_INSTALL)
+                and not (expected is not None and owns_install)
             ):
-                # Only the Team page's resume, which checks the workflow is
-                # still installed, or the removal's own undo restarts it.
+                # Only the removal's own undo, or the Team page's resume
+                # through the installation that still owns the job (its
+                # removal failed), restarts it.
                 raise ConflictError(
                     f"Schedule #{schedule_id} belongs to a workflow being removed."
                 )

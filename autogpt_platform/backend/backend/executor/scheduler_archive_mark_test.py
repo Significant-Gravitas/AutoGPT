@@ -290,7 +290,9 @@ def test_post_unlink_cleanup_deletes_only_the_job_removal_paused(tmp_path, case)
             if case == "replaced-other-graph":
                 pause(scheduler)
             elif case == "replaced-other-removal":
-                scheduler.pause_execution_schedule("job-1", USER, removal_id="theirs")
+                scheduler.pause_execution_schedule(
+                    "job-1", USER, removal_id="theirs", generation="g2"
+                )
             elif case == "replaced-owner-paused":
                 # Same owner and graph, paused, no receipt: only its
                 # generation tells it apart.
@@ -326,6 +328,85 @@ def test_a_removal_pause_leaves_a_newer_job_under_the_id_alone(tmp_path):
             )
 
         assert stored(scheduler).next_run_time
+
+
+def test_a_delayed_legacy_removal_pause_leaves_a_newer_job_alone(tmp_path):
+    """A removal listed a legacy job, which has no generation. By the time its
+    pause lands the id names a newer job, which has one."""
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(
+            scheduler, {**graph_args().model_dump(mode="json"), "generation": "g2"}
+        )
+
+        with pytest.raises(NotFoundError):
+            scheduler.pause_execution_schedule(
+                "job-1", USER, removal_id="r", generation=None
+            )
+
+        assert stored(scheduler).next_run_time
+        # A pause that is not a removal's is unchanged.
+        assert pause(scheduler)
+
+
+def test_a_removal_pause_still_stops_the_legacy_job_it_listed(tmp_path):
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        assert stored(scheduler).generation is None
+
+        assert scheduler.pause_execution_schedule(
+            "job-1", USER, removal_id="r", generation=None
+        )
+
+        assert not stored(scheduler).next_run_time
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("through", ["its-installation", "another-installation"])
+async def test_a_selected_resume_restarts_a_removed_install_job_only_through_its_owner(
+    tmp_path, mocker, monkeypatch, through
+):
+    """A removal marked the install-time job. If it failed, the workflow still
+    records the job and the Team page may resume it. If it committed, a second
+    installation of the same graph must not restart the leftover job."""
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        assert pause(scheduler)
+        scheduler.pause_execution_schedule(
+            "job-1", USER, removal_id="r", removing_install=True
+        )
+        selected = stored(scheduler)
+        monkeypatch.setenv("DIRECT_URL", "postgresql://db/platform?schema=tenant")
+        engine = mocker.patch("backend.data.expert_workflow_lock._engine")
+        connection = engine.return_value.begin.return_value.__enter__.return_value
+        connection.execute.return_value.scalars.return_value = ["install"]
+        guard = mocker.MagicMock()
+        guard.__aenter__.return_value.refresh = mocker.AsyncMock(return_value=True)
+        mocker.patch(
+            "backend.executor.scheduler.workflow_trigger_lock", return_value=guard
+        )
+        mocker.patch("backend.executor.scheduler.lease_held", return_value=True)
+        workflow = mocker.Mock(
+            id="install",
+            graph_id=selected.graph_id,
+            schedule_id="job-1" if through == "its-installation" else "job-2",
+        )
+        expert = mocker.Mock(
+            is_archived=False, schedules_paused_at=None, workflows=[workflow]
+        )
+        db = mocker.patch("backend.executor.scheduler.experts_db")
+        db.return_value.get_expert = mocker.AsyncMock(return_value=expert)
+
+        resume_it = scheduler._resume_expert_schedule(
+            USER, selected.id, _selection(selected)
+        )
+
+        if through == "its-installation":
+            assert await resume_it
+            assert stored(scheduler).next_run_time
+        else:
+            with pytest.raises(ConflictError):
+                await resume_it
+            assert not stored(scheduler).next_run_time
 
 
 @pytest.mark.parametrize("outcome", ["committed", "undone"])
@@ -568,7 +649,9 @@ def test_the_fingerprint_survives_inputs_a_browser_cannot_echo(tmp_path):
         assert stored(scheduler).input_data == args.input_data
 
         scheduler.scheduler.remove_job(selected.id, jobstore=STORE)
-        edited = args.model_copy(update={"input_data": {"n": 9007199254740992}})
+        edited = args.model_copy(
+            update={"input_data": {"n": 9007199254740992, "ratio": 1.0}}
+        )
         add_graph_job(scheduler, kwargs=edited.model_dump(mode="json"))
         assert pause(scheduler)
         with pytest.raises(NotFoundError):
