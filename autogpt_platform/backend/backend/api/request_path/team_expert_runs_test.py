@@ -308,7 +308,7 @@ async def test_someone_out_of_the_team_neither_opens_nor_runs_it(
     chat = await _chat(scene, scene.member)
     assert await _readable(scene, scene.member)
     in_team, at_home, own = await _library_answers(api, scene, scene.member)
-    assert in_team == ("listed", 200, 200)
+    assert in_team == at_home == ("listed", 200, 200)
     assert own == ("not listed", 404, 404)
     person = {"userId": scene.member.user_id}
     suspended = {"status": OrgMemberStatus.SUSPENDED}
@@ -331,7 +331,7 @@ async def test_someone_out_of_the_team_neither_opens_nor_runs_it(
 
     assert not await _readable(scene, scene.member)
     for listed, *opened in await _library_answers(api, scene, scene.member):
-        assert listed != "listed"
+        assert listed in ("not listed", "refused: 403")
         assert set(opened) <= {403, 404}
     assert (await _run(scene, chat))["error"] == "expert_unavailable"
     with pytest.raises(ExpertNotFoundError):

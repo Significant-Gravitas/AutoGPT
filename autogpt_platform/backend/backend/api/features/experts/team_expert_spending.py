@@ -7,8 +7,9 @@ team's experts, and each leaves an audit row.
 
 The counters are in Redis, which no transaction takes back, so each is changed last,
 just before the commit. When the record or the pause can't be written, no counter has
-changed, and when the counter can't be, neither is written. Only a commit that fails
-after that leaves a changed counter without its record.
+changed, and when the counter can't be, neither is written. Two cases leave a changed
+counter without its record: `resume` resets several, and one may fail after another
+was reset, and the commit after them may fail.
 """
 
 from backend.api.features.experts import scheduling
