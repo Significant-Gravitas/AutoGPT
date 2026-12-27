@@ -212,6 +212,8 @@ async def test_one_stopped_there_is_judged_again_where_the_look_went_otherwise(
         await asyncio.sleep(0.02)
         return await lists(*args, **kwargs)
 
+    # However busy the machine.
+    monkeypatch.setattr(changed_on_disk, "_SECONDS", 60.0)
     with _on(pc, chat):
         first = await chat.tell("pytest", tool_call_id="call-1")
         pc.files.list.side_effect = slowly

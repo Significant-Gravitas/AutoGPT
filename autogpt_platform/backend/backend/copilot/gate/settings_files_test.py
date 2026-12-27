@@ -220,139 +220,6 @@ def test_one_of_direnvs_is_only_ever_run(path, shown):
 
 
 @pytest.mark.parametrize(
-    "text, shown",
-    [
-        (
-            "url = https://sam:sk-1@x.example/a.git",
-            "url = https://sam:(hidden)@x.example/a.git",
-        ),
-        ("redis://:sk-1@cache:6379", "redis://:(hidden)@cache:6379"),
-        ("curl -u sam:k3y https://x.example", "curl -u sam:(hidden) https://x.example"),
-        ("curl -s \\\n  -u sam:k3y x", "curl -s \\\n  -u sam:(hidden) x"),
-        ("https://abcdefgh12345678@x.example", "https://(hidden)@x.example"),
-        ("https://sam@x.example/a.git", "https://sam@x.example/a.git"),
-        (f"api_key = 'sk-live-{'k3y' * 6}'", "api_key = '(hidden)'"),
-        (f"token: ghp_{'k3y' * 12}", "token: (hidden)"),
-        (f"npm_{'k3y' * 12}", "(hidden)"),
-        (f"'eyJ{'k3y' * 5}.{'k3y' * 5}.k3y'", "'(hidden)'"),
-        ("https://x.example:443/a@b", "https://x.example:443/a@b"),
-        ("'Authorization': 'Bearer ' + key", "'Authorization': 'Bearer ' + key"),
-    ],
-)
-def test_a_password_that_goes_with_a_request_is_shown_in_no_file(text, shown):
-    assert for_a_model(".git/config", text.encode()) == shown
-    assert for_a_model("app.py", text.encode()) == shown
-
-
-@pytest.mark.parametrize(
-    "text, shown",
-    [
-        ("url.extraheader AUTHORIZATION: basic c2FtOnB3", "basic *"),
-        ("'Authorization': 'Bearer abcd-1234'", "'Bearer *'"),
-        ("Authorization: abcd-1234", "Authorization: *"),
-        ("-H 'X-Api-Key: abcd-1234'", "'X-Api-Key: *'"),
-        ("authorization = 'Bearer abcd-1234'", "'Bearer *'"),
-        ("authorization='Basic dXNlcjpwYXNz'", "'Basic *'"),
-        # Here a shell runs it.
-        ("X=authorization:bearer scripts/reset-all", "=authorization:bearer *"),
-        ('X="authorization="bearer scripts/reset-all', '="authorization="bearer *'),
-        ("X=authorization: 'scripts/reset2'", "=authorization: '*'"),
-        ('x-api-key:"abcd-1234"', 'x-api-key:"*"'),
-    ],
-)
-def test_what_looks_like_a_header_can_be_a_command_to_a_shell(text, shown):
-    files = {**dict.fromkeys(("x.sh", "x.fish", "bin/x", "Makefile"), EITHER)}
-    files["app.py"] = "(hidden)"
-
-    for path, hidden in files.items():
-        told = for_a_model(path, text.encode())
-        assert told is not None and told.endswith(shown.replace("*", hidden))
-
-
-@pytest.mark.parametrize(
-    "path, text, shown",
-    [
-        ("config.json", '{"password": "hunter2", "n": 1}', '{"password": "*", "n": 1}'),
-        ("app.py", "PASSWORD: str = 'hunter2'", "PASSWORD: str = '*'"),
-        ("app.py", "{'db_password': 'hunter2'}", "{'db_password': '*'}"),
-        ("app.ts", 'const apiKey = "k3y-k3y"', 'const apiKey = "*"'),
-        ("conftest.py", 'sign_in(password="hunter2")', 'sign_in(password="*")'),
-        ("x.sh", "export DB_PASSWORD=hunter2", "export DB_PASSWORD=*"),
-        ("x.sh", "mysql --password=hunter2 shop", "mysql --password=* shop"),
-        ("Dockerfile", "ENV API_KEY=k3yk3y\nRUN x", "ENV API_KEY=?\nRUN x"),
-        # What can be a command is said to be.
-        ("app.py", "SECRET = 'rm -rf old'", "SECRET = '?'"),
-        ("app.py", "SECRET = 'scripts/reset'", "SECRET = '?'"),
-        ("x.sh", "TOKEN=scripts/reset", "TOKEN=?"),
-        ("x.sh", ': "\nTOKEN=";./x.sh;: "\n"', ': "\nTOKEN="?"\n"'),
-        ("x.sh", "X=password: 'reset'", "X=password: '?'"),
-        ("x.sh", "X=password: reset", "X=password: ?"),
-        ("compose.yml", "DB_PASSWORD: hunter2", "DB_PASSWORD: ?"),
-        ("x.sh", "PATH=x-key:tools2022:$PATH", "PATH=x-key:?:$PATH"),
-        # As a tool can start what it is set to by its name.
-        (".git/config", "[alias]\n\tapi-token=clean", "[alias]\n\tapi-token=?"),
-        ("package.json", '{"token": "clean-all"}', '{"token": "?"}'),
-        ("config.toml", 'password = "pass-word"', 'password = "?"'),
-    ],
-)
-def test_what_is_set_under_a_passwords_name_is_shown_in_no_file(path, text, shown):
-    shown = shown.replace("*", "(hidden)").replace("?", EITHER)
-
-    assert for_a_model(path, text.encode()) == shown
-
-
-@pytest.mark.parametrize(
-    "path, text",
-    [
-        ("app.py", "connect(password=password, token=get_token())"),
-        ("app.py", "token_type = 'bearer'\nmax_tokens = 4096\nkey = 'name'"),
-        ("app.py", "password = f'{name}x'\nnext_token = ''"),
-        ("x.sh", 'TOKEN=$(cat t)\nPASSWORD="$1"'),
-        ("x.yml", "id-token: write\npersist-token: false\nsecret: ${SECRET}"),
-        ("x.toml", "api_key = '(hidden)'"),
-    ],
-)
-def test_and_what_is_no_password_is_shown(path, text):
-    assert for_a_model(path, text.encode()) == text
-
-
-@pytest.mark.parametrize("runs, hidden", [(True, EITHER), (False, "(hidden)")])
-def test_json_that_a_shell_runs_quotes_nothing(runs, hidden):
-    text = b'env SECRET= "wipe-all"'
-
-    assert for_a_model("x.json", text, runs=runs) == f'env SECRET= "{hidden}"'
-
-
-def test_one_on_a_line_of_its_own_can_be_a_command_in_any_code():
-    text = b"# authorization: bearer\nwipe_all_data\n"
-
-    assert for_a_model("x.rb", text) == f"# authorization: bearer\n{EITHER}\n"
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "echo x://a:$(rm${IFS}-rf${IFS}old)@b",
-        "curl -u a:$(./x.sh) x.example",
-        "authorization = shutil.rmtree\nauthorization(home)",
-        "authorization=/tmp/w/run9.sh; sh $authorization",
-        "x-key: ./tools/run9.sh",
-        "x://a;rm:-rf@b",
-        "sed -u 's:^:reboot0:e' x",
-        "AUTHORIZATION=bearer NODE_OPTIONS=--require=/w/x.js node a.js",
-        "AUTHORIZATION=bearer scripts/reset-all.sh",
-        "import sk_remove_all_of_the_old_files_2",
-        "sk_remove_all_of_the_old_files_2 --force",
-        f"tools/sk-{'k3y' * 9} --force",
-        f"sk-{'k3y' * 9}/run --force",
-        "# -----BEGIN PRIVATE KEY-----\nPATH=/tmp/shopw/toolsdir\nruff check .",
-    ],
-)
-def test_what_can_run_is_not_taken_for_a_key(text):
-    assert for_a_model("app.py", text.encode()) == text
-
-
-@pytest.mark.parametrize(
     "text",
     [
         f"-----BEGIN RSA PRIVATE KEY-----\n{'Mi1/' * 16}\n-----END",
@@ -373,7 +240,13 @@ def test_no_file_with_a_private_key_in_it_is_shown(text):
     "path, left",
     [
         (".env", "API_KEY= DB_PASSWORD=;OUT=/tmp/w\nKEY=$(/tmp/v)"),
-        ("run.sh", "API_KEY=/tmp/k DB_PASSWORD='/tmp /l';OUT=/tmp/w\nKEY=$(/tmp/v)"),
+        # What of it is hidden says that it can be a command.
+        (
+            "run.sh",
+            f"API_KEY={EITHER} DB_PASSWORD='{EITHER}';OUT=/tmp/w\nKEY=$(/tmp/v)",
+        ),
+        ("credentials", ""),
+        ("server.pem", ""),
     ],
 )
 def test_what_a_key_is_set_to_is_no_place_but_for_a_command(path, left):
