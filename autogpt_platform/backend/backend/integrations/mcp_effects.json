@@ -617,6 +617,8 @@
       "account_usage",
       "job_result",
       "job_status",
+      "jev_model_search",
+      "jev_tool_search",
       "model_get",
       "models_compare",
       "models_find_best",
@@ -629,11 +631,13 @@
     ],
     "external": [
       "audio_generate",
+      "document_ocr",
       "embeddings_create",
+      "image_edit",
       "image_generate",
-      "jev_model_search",
-      "jev_tool_search",
       "llm_chat",
+      "speech_generate",
+      "speech_transcribe",
       "tools_run",
       "video_generate"
     ]
