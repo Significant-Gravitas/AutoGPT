@@ -12,6 +12,7 @@ from sqlalchemy.engine import Engine
 
 from backend.data.redis_client import get_redis, get_redis_async
 from backend.executor.cluster_lock import AsyncClusterLock, ClusterLock
+from backend.util.dropped_cancel import raise_a_dropped_cancel
 from backend.util.exceptions import ConflictError
 
 # How long a create or resume waits for another holder of the expert's lease.
@@ -20,6 +21,8 @@ from backend.util.exceptions import ConflictError
 LEASE_WAIT_SECONDS = 15.0
 _FIRST_BACKOFF_SECONDS = 0.05
 _MAX_BACKOFF_SECONDS = 1.0
+# How often a long holder renews its 300 s lease.
+HEARTBEAT_SECONDS = 60.0
 
 
 def _trigger_key(user_id: str, expert_id: str) -> str:
@@ -114,8 +117,11 @@ async def workflow_trigger_lock(
         raise ConflictError("Could not lock this workflow. Please retry.")
 
     async def renew() -> None:
+        # Ends only when cancelled, even by a cancel a refresh dropped: the
+        # holder's exit waits for it, so it must not renew forever.
         while True:
-            await asyncio.sleep(60)
+            raise_a_dropped_cancel()
+            await asyncio.sleep(HEARTBEAT_SECONDS)
             if not await lock.refresh():
                 return
 

@@ -82,11 +82,12 @@ export function useHireFlow(expert: Expert | null) {
         data: { template_id: expert.id, surface: "expert_page" },
       });
       const result = response.data as HireResult;
-      // Re-hiring restores some schedules and leaves others paused.
-      await Promise.all([
-        invalidateExpertRosterQueries(queryClient),
-        invalidateAllScheduleQueries(queryClient),
-      ]);
+      // Re-hiring restores some schedules and leaves others paused. The
+      // schedule lists (and the library agents they flip) refresh in the
+      // background: the hire has succeeded, so don't hold the voice picker
+      // or navigation on those refetches.
+      void invalidateAllScheduleQueries(queryClient).catch(() => undefined);
+      await invalidateExpertRosterQueries(queryClient);
       pendingCelebrationRef.current = result;
       setHireResult(result);
       if ((expert.voice_samples ?? []).length > 0) {

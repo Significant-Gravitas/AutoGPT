@@ -3382,6 +3382,13 @@ def _as_json(args: dict[str, Any]) -> str:
 _to_thread = asyncio.to_thread
 
 
+# Private graph-job kwargs a workflow removal keeps: the receipt of the pause
+# it may undo, and the removals whose undo arrived before their pause.
+_CANCELLED_REMOVALS = "_cancelled_removals"
+_REMOVAL_KWARGS = ("_workflow_removal", _CANCELLED_REMOVALS)
+_MAX_CANCELLED_REMOVALS = 8
+
+
 class _ExpertSelection(NamedTuple):
     """The expert schedule an owner chose to resume, as the Team page saw it."""
 
@@ -4678,22 +4685,44 @@ class Scheduler(AppService):
         user_id: str,
         organization_id: str | None = None,
         team_ids: list[str] | None = None,
+        paused_by_removal: str | None = None,
+        graph_id: str | None = None,
     ) -> Union[GraphExecutionJobInfo, CopilotTurnJobInfo]:
         """Delete a schedule by id, regardless of kind.
 
         Endpoint name kept for wire back-compat; the client binding is
         ``SchedulerClient.delete_schedule`` and accepts both graph and
         copilot-turn schedules.
+
+        Workflow removal passes *paused_by_removal*, the receipt of the pause
+        it made, and the workflow's *graph_id*: it deletes only after the
+        unlink commits, by when the id may belong to a newer job. Only a
+        graph job still paused, of that graph, and carrying no other
+        removal's receipt is deleted; any other is reported not found.
         """
-        job, info = self._authorized_job(
-            schedule_id,
-            user_id,
-            action="delete",
-            organization_id=organization_id,
-            team_ids=team_ids,
-        )
-        logger.info(f"Deleting job {schedule_id} (kind={info.kind})")
-        job.remove()
+        with self._jobstore_locked():
+            job, info = self._authorized_job(
+                schedule_id,
+                user_id,
+                action="delete",
+                organization_id=organization_id,
+                team_ids=team_ids,
+            )
+            if paused_by_removal is not None:
+                receipt = job.kwargs.get("_workflow_removal")
+                if not (
+                    isinstance(info, GraphExecutionJobInfo)
+                    and job.next_run_time is None
+                    and (graph_id is None or info.graph_id == graph_id)
+                    and (not receipt or receipt[0] == paused_by_removal)
+                ):
+                    logger.info(
+                        f"Not deleting job {schedule_id}: it is no longer the "
+                        "schedule the workflow removal paused"
+                    )
+                    raise NotFoundError(f"Job #{schedule_id} not found.")
+            logger.info(f"Deleting job {schedule_id} (kind={info.kind})")
+            job.remove()
         self._delete_schedule_index_row(schedule_id)
         # Invalidate the read cache so the deletion shows up immediately
         # on the next ``get_execution_schedules`` call.
@@ -4788,9 +4817,11 @@ class Scheduler(AppService):
                 )
                 kwargs = job_args.model_dump(mode="json")
                 # Editing a schedule leaves its pause in place. The receipt
-                # is private job state, so the public model omits it.
-                if "_workflow_removal" in job.kwargs:
-                    kwargs["_workflow_removal"] = job.kwargs["_workflow_removal"]
+                # and the cancelled removals are private job state, so the
+                # public model omits them.
+                for private in _REMOVAL_KWARGS:
+                    if private in job.kwargs:
+                        kwargs[private] = job.kwargs[private]
                 changes: dict[str, Any] = {"kwargs": kwargs}
                 _check_schedule_size(kwargs)
                 if name:
@@ -4957,6 +4988,7 @@ class Scheduler(AppService):
         """
         # The mark goes back with the job's other kwargs, which an edit or
         # another pause could change between the read and the write.
+        took_over = False
         with self._jobstore_locked():
             job, info = self._authorized_job(schedule_id, user_id, action="pause")
             running = job.next_run_time is not None
@@ -4969,6 +5001,10 @@ class Scheduler(AppService):
                 # write as the pause. A later owner action supersedes it.
                 kwargs = dict(job.kwargs)
                 receipt = kwargs.pop("_workflow_removal", None)
+                if removal_id and removal_id in kwargs.get(_CANCELLED_REMOVALS, ()):
+                    # Its removal already gave up and undid this pause before
+                    # it landed. Pausing now would stop an installed workflow.
+                    return False
                 if removal_id and receipt and receipt[0] == removal_id:
                     return not receipt[1]
                 if removal_id and (running or info.paused_by_expert_archive):
@@ -4976,6 +5012,13 @@ class Scheduler(AppService):
                         removal_id,
                         info.paused_by_expert_archive,
                     )
+                elif removal_id and receipt:
+                    # An earlier removal's pause is still the one in effect,
+                    # and its undo may yet arrive. Take its receipt over, so
+                    # only this removal can undo it: a late undo from the
+                    # attempt that failed can't restart a removed workflow.
+                    kwargs["_workflow_removal"] = (removal_id, receipt[1])
+                    took_over = not receipt[1]
                 if marked != info.paused_by_expert_archive:
                     kwargs["paused_by_expert_archive"] = marked
                 if kwargs != job.kwargs:
@@ -4990,7 +5033,7 @@ class Scheduler(AppService):
                 schedule_id, jobstore=Jobstores.EXECUTION.value, **changes
             )
         self._invalidate_jobs_cache()
-        return running
+        return running or took_over
 
     @expose
     def resume_expert_schedule(
@@ -5119,6 +5162,15 @@ class Scheduler(AppService):
                 and (info.expert_id, info.graph_id, info.fingerprint) == expected
             ):
                 raise NotFoundError(f"Workflow schedule #{schedule_id} changed.")
+            if undo_removal is not None:
+                held = job.kwargs.get("_workflow_removal")
+                if not held or held[0] != undo_removal:
+                    # Its pause has not landed (it may still be on its way),
+                    # or a later pause superseded it. Either way it is not
+                    # this removal's to undo, and a pause with this receipt
+                    # arriving later must not land.
+                    self._cancel_removal(job, info, undo_removal)
+                    return False
             if job.next_run_time is not None:
                 return False
             marked = (
@@ -5129,8 +5181,6 @@ class Scheduler(AppService):
                 return False
             kwargs = dict(job.kwargs)
             receipt = kwargs.pop("_workflow_removal", None)
-            if undo_removal is not None and (not receipt or receipt[0] != undo_removal):
-                return False
             restore_mark = bool(undo_removal and receipt and receipt[1])
             if restore_mark:
                 # A re-hire may still be restoring triggers. Give it back
@@ -5165,6 +5215,31 @@ class Scheduler(AppService):
                     )
         self._invalidate_jobs_cache()
         return not restore_mark
+
+    def _cancel_removal(
+        self,
+        job: JobObj,
+        info: Union[GraphExecutionJobInfo, CopilotTurnJobInfo],
+        removal_id: str,
+    ) -> None:
+        """Record that *removal_id*'s pause was undone, so it can't land late.
+
+        Held under the jobstore lock. A removal pauses only graph jobs, and
+        keeps the newest few ids: a removal's pause and its undo are seconds
+        apart, so an id older than that is long settled."""
+        if not isinstance(info, GraphExecutionJobInfo):
+            return
+        cancelled = list(job.kwargs.get(_CANCELLED_REMOVALS, ()))
+        if removal_id in cancelled:
+            return
+        kwargs = dict(job.kwargs)
+        kwargs[_CANCELLED_REMOVALS] = [*cancelled, removal_id][
+            -_MAX_CANCELLED_REMOVALS:
+        ]
+        self.scheduler.modify_job(
+            job.id, jobstore=Jobstores.EXECUTION.value, kwargs=kwargs
+        )
+        self._invalidate_jobs_cache()
 
     @expose
     def mark_runs_skipped(

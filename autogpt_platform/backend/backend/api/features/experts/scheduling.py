@@ -294,17 +294,36 @@ async def create_pending_workflow_schedules(user_id: str, expert_id: str) -> int
 
 
 async def delete_workflow_schedule(
-    schedule_id: str, user_id: str, expert_id: str
+    schedule_id: str,
+    user_id: str,
+    expert_id: str,
+    *,
+    removal_id: str | None,
+    graph_id: str | None,
 ) -> None:
     """Drop the install-time schedule of a workflow removed from an expert.
 
     Removal pauses it before the unlink, so a failure here leaves it paused,
-    and ``_delete_schedule_best_effort`` logs it by id."""
-    await _delete_schedule_best_effort(schedule_id, user_id, expert_id)
+    and ``_delete_schedule_best_effort`` logs it by id. This runs after the
+    unlink commits, when the id may already name a newer job, so the
+    Scheduler deletes only the paused job of *graph_id* that carries no
+    receipt but this removal's *removal_id*."""
+    await _delete_schedule_best_effort(
+        schedule_id,
+        user_id,
+        expert_id,
+        paused_by_removal=removal_id or "",
+        graph_id=graph_id,
+    )
 
 
 async def _delete_schedule_best_effort(
-    schedule_id: str, user_id: str, expert_id: str
+    schedule_id: str,
+    user_id: str,
+    expert_id: str,
+    *,
+    paused_by_removal: str | None = None,
+    graph_id: str | None = None,
 ) -> bool:
     """Never leave a schedule firing with no row pointing at it. One
     immediate retry covers transient RPC blips; a persistent failure is
@@ -314,7 +333,17 @@ async def _delete_schedule_best_effort(
     last_error: Exception | None = None
     for _attempt in range(2):
         try:
-            await get_scheduler_client().delete_schedule(schedule_id, user_id=user_id)
+            if paused_by_removal is None:
+                await get_scheduler_client().delete_schedule(
+                    schedule_id, user_id=user_id
+                )
+            else:
+                await get_scheduler_client().delete_schedule(
+                    schedule_id,
+                    user_id=user_id,
+                    paused_by_removal=paused_by_removal,
+                    graph_id=graph_id,
+                )
             return True
         except NotFoundError:
             return True
@@ -406,6 +435,12 @@ async def detach_expert_triggers(user_id: str, expert_id: str) -> None:
             )
 
 
+# How long a cancelled removal waits for a pause already sent. The wait bounds
+# only the reply: a pause written later than this finds the undo's record and
+# changes nothing.
+_PAUSE_SETTLE_SECONDS = 5
+
+
 async def suspend_workflow_triggers(
     user_id: str,
     expert_id: str,
@@ -452,9 +487,11 @@ async def suspend_workflow_triggers(
                 return await asyncio.shield(pending)
             except asyncio.CancelledError:
                 # Give an in-flight write time to finish. Even if its reply
-                # never arrives, undo can check the receipt in the job store.
+                # never arrives, undo can check the receipt in the job store,
+                # and an undo that arrives first leaves a record there that
+                # makes this pause a no-op when it lands.
                 try:
-                    await asyncio.wait_for(pending, timeout=5)
+                    await asyncio.wait_for(pending, timeout=_PAUSE_SETTLE_SECONDS)
                 except Exception:
                     logger.warning("Pause reply unavailable during workflow removal")
                 raise
@@ -473,8 +510,10 @@ async def suspend_workflow_triggers(
         ):
             if schedule.graph_id != graph_id or schedule.id == install_schedule_id:
                 continue
-            if not schedule.next_run_time and not schedule.paused_by_expert_archive:
-                continue
+            # Paused ones too: an earlier attempt's pause may still be in
+            # effect with its undo on the way. Pausing again takes its receipt
+            # over, so that undo can't restart the job once this one commits.
+            # A job someone else paused is left as it is.
             if await pause(schedule.id):
                 stopped.append(schedule.name or schedule.cron or schedule.id)
     except ConflictError:

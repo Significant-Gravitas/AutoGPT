@@ -2979,7 +2979,15 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
     # so if this delete fails it lingers paused, attributed to the expert,
     # and is logged by id.
     if row.scheduleId:
-        await scheduling.delete_workflow_schedule(row.scheduleId, user_id, expert_id)
+        await scheduling.delete_workflow_schedule(
+            row.scheduleId,
+            user_id,
+            expert_id,
+            removal_id=next(
+                (receipt for job, receipt in paused if job == row.scheduleId), None
+            ),
+            graph_id=graph_id,
+        )
     return stopped
 
 

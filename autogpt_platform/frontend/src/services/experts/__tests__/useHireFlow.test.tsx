@@ -14,8 +14,13 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 const captureMock = vi.hoisted(() => vi.fn());
 const pushMock = vi.hoisted(() => vi.fn());
+const invalidateSchedulesMock = vi.hoisted(() => vi.fn());
 
 vi.mock("posthog-js", () => ({ default: { capture: captureMock } }));
+
+vi.mock("@/services/schedules/invalidate-schedules", () => ({
+  invalidateAllScheduleQueries: invalidateSchedulesMock,
+}));
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({
@@ -101,6 +106,8 @@ describe("useHireFlow", () => {
   beforeEach(() => {
     captureMock.mockReset();
     pushMock.mockReset();
+    invalidateSchedulesMock.mockReset();
+    invalidateSchedulesMock.mockResolvedValue(undefined);
     server.use(
       getHireExpertMockHandler({ expert: hiredMaria }),
       getUpdateExpertSoulMockHandler(hiredMaria),
@@ -217,6 +224,32 @@ describe("useHireFlow", () => {
     expect(await screen.findByText("Couldn't save the voice")).toBeDefined();
     expect(result.current.isVoicePickOpen).toBe(true);
     expect(pushMock).not.toHaveBeenCalled();
+  });
+
+  test("finishes the hire without waiting on the schedule lists", async () => {
+    // A slow library or schedule refetch must not hold the hire up, and a
+    // failed one is not a failed hire.
+    let rejectRefresh: (reason: unknown) => void = () => {};
+    invalidateSchedulesMock.mockReturnValue(
+      new Promise((_resolve, reject) => {
+        rejectRefresh = reject;
+      }),
+    );
+    const { result } = renderHireFlow({ ...mariaTemplate, voice_samples: [] });
+
+    await act(async () => {
+      await result.current.hire();
+    });
+
+    expect(invalidateSchedulesMock).toHaveBeenCalledOnce();
+    expect(pushMock).toHaveBeenCalledWith(
+      "/copilot?expertId=expert-maria&organizationId=__personal__&teamId=__org_home__&kickoff=1",
+    );
+
+    await act(async () => {
+      rejectRefresh(new Error("library refetch failed"));
+    });
+    expect(screen.queryByText("Couldn't hire Maria")).toBeNull();
   });
 
   test("says so and stays put when the hire itself fails", async () => {

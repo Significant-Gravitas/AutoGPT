@@ -1,12 +1,14 @@
 """The per-expert lease waits for a short holder, and only a resume requires
 the expert's schedules not to be paused."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from backend.data import expert_workflow_lock
 from backend.util.exceptions import ConflictError
+from backend.util.testing import DroppedCancel, cancel_left_running
 
 
 class _Lease:
@@ -77,6 +79,41 @@ async def test_a_resume_waits_for_the_lease(monkeypatch: pytest.MonkeyPatch):
         assert lock is held
 
     assert held.try_acquire.await_count == 3
+    held.release.assert_awaited_once()
+
+
+async def test_the_heartbeat_ends_when_a_refresh_drops_the_cancel(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """The holder's exit cancels the heartbeat and waits for it. A refresh
+    that drops that cancel, as redis-py's can on Python 3.11, must not keep
+    the heartbeat, and so the lease, going: the exit finishes and releases.
+    The holder runs in a task of its own, since the wait swallows a cancel."""
+    refresh = DroppedCancel()
+    held = MagicMock(
+        owner_id="me",
+        try_acquire=AsyncMock(return_value="me"),
+        release=AsyncMock(),
+        refresh=refresh.call,
+    )
+    monkeypatch.setattr(expert_workflow_lock, "HEARTBEAT_SECONDS", 0.01)
+    monkeypatch.setattr(expert_workflow_lock, "get_redis_async", AsyncMock())
+    monkeypatch.setattr(
+        expert_workflow_lock, "AsyncClusterLock", MagicMock(return_value=held)
+    )
+
+    async def hold() -> None:
+        async with expert_workflow_lock.workflow_trigger_lock("user", "expert"):
+            await refresh.in_flight.wait()
+
+    holder = asyncio.create_task(hold())
+    try:
+        done, _ = await asyncio.wait([holder], timeout=10)
+    finally:
+        await cancel_left_running(holder)
+
+    assert holder in done
+    assert refresh.dropped
     held.release.assert_awaited_once()
 
 

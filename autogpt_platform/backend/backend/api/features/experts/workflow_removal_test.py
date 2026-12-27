@@ -36,6 +36,7 @@ class _Removal:
         self.events: list[str] = []
         self.stopped_ids: list[str] = []
         self.receipts: dict[str, str] = {}
+        self.cancelled: dict[str, set[str]] = {}
         self.unlinked = False
         self.row = SimpleNamespace(
             id="workflow-1",
@@ -89,23 +90,33 @@ class _Removal:
         return self.schedules
 
     async def _pause(self, schedule_id, *, user_id, removal_id):
+        """The Scheduler's pause: a removal whose undo came first changes
+        nothing, and one finding another removal's pause takes it over."""
+        if removal_id in self.cancelled.get(schedule_id, set()):
+            self.events.append(f"pause {schedule_id} ignored")
+            return False
         self.events.append(f"pause {schedule_id}")
         schedule = next(s for s in self.schedules if s.id == schedule_id)
         running = bool(schedule.next_run_time)
-        if running:
+        took_over = not running and schedule_id in self.receipts
+        if running or took_over:
             self.receipts[schedule_id] = removal_id
+        if running:
             self.stopped_ids.append(schedule_id)
         schedule.next_run_time = ""
         schedule.paused_by_expert_archive = False
-        return running
+        return running or took_over
 
     async def _resume(self, schedule_id, *, user_id, undo_removal):
         if self.receipts.get(schedule_id) != undo_removal:
+            self.cancelled.setdefault(schedule_id, set()).add(undo_removal)
             return False
+        del self.receipts[schedule_id]
+        next(s for s in self.schedules if s.id == schedule_id).next_run_time = "next"
         self.events.append(f"resume {schedule_id}")
         return True
 
-    async def _delete(self, schedule_id, *, user_id):
+    async def _delete(self, schedule_id, *, user_id, paused_by_removal, graph_id):
         self.events.append(f"delete {schedule_id}")
 
     @asynccontextmanager
@@ -282,7 +293,8 @@ async def test_removal_clears_the_rehire_mark_of_a_paused_schedule(mocker):
     stopped = await removal.remove()
 
     assert removal.events.count("pause archived") == 1
-    assert "pause paused-by-owner" not in removal.events
+    # Sent, but a job someone else paused stays theirs: no receipt to undo.
+    assert "paused-by-owner" not in removal.receipts
     assert not removal.scheduler.resume_schedule.await_count
     # It was not running, so it is not reported as stopped.
     assert stopped == ["Inbox webhook"]
@@ -334,7 +346,13 @@ async def test_a_failed_cadence_delete_after_the_unlink_still_reports_removal(
 
     assert removal.unlinked
     assert removal.scheduler.delete_schedule.await_count == len(outcomes)
-    removal.scheduler.delete_schedule.assert_awaited_with("install", user_id="owner-1")
+    # Only the job this removal paused, not a newer one under the same id.
+    removal.scheduler.delete_schedule.assert_awaited_with(
+        "install",
+        user_id="owner-1",
+        paused_by_removal=removal.receipts["install"],
+        graph_id="graph-1",
+    )
 
 
 @pytest.mark.asyncio
@@ -392,3 +410,68 @@ async def test_removal_deadline_during_pause_only_restores_a_running_job(
         undo_removal=removal.scheduler.pause_schedule.await_args.kwargs["removal_id"],
     )
     assert ("resume install" in removal.events) is was_running
+
+
+@pytest.mark.asyncio
+async def test_a_pause_written_after_the_rollback_undo_leaves_the_job_running(
+    mocker,
+):
+    """The deadline bounds the wait for the pause's reply, not the Scheduler's
+    write. Here the write itself is held until the rollback's undo has
+    reached the Scheduler; the failed removal must still leave the installed
+    workflow's job running."""
+    removal = _Removal(mocker)
+    mocker.patch.object(experts_db, "_REMOVAL_SWEEP_BUDGET", timedelta(seconds=0.05))
+    mocker.patch.object(scheduling, "_PAUSE_SETTLE_SECONDS", 0.05)
+    undone = asyncio.Event()
+    original_resume = removal.scheduler.resume_schedule.side_effect
+
+    async def resume(schedule_id, **kwargs):
+        try:
+            return await original_resume(schedule_id, **kwargs)
+        finally:
+            undone.set()
+
+    removal.scheduler.resume_schedule.side_effect = resume
+    writes: list[asyncio.Task] = []
+
+    async def write_after_the_undo(schedule_id, kwargs):
+        await undone.wait()
+        return await removal._pause(schedule_id, **kwargs)
+
+    async def delayed_write(schedule_id, **kwargs):
+        # The Scheduler's own work, which the caller giving up does not stop.
+        write = asyncio.ensure_future(write_after_the_undo(schedule_id, kwargs))
+        writes.append(write)
+        return await asyncio.shield(write)
+
+    removal.scheduler.pause_schedule.side_effect = delayed_write
+    with pytest.raises(ExpertScheduleCleanupError):
+        await removal.remove()
+    await asyncio.wait_for(writes[0], timeout=5)
+
+    assert not removal.unlinked
+    assert "pause install ignored" in removal.events
+    assert removal.schedules[0].next_run_time
+    removal.scheduler.delete_schedule.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_retry_after_a_failed_attempt_keeps_its_late_undo_from_restarting(
+    mocker,
+):
+    """The first attempt paused a job and its undo never landed in time. The
+    retry pauses it again, taking the receipt over, so the old undo arriving
+    after the retry commits leaves the removed workflow's job paused."""
+    removal = _Removal(mocker, schedule_id=None)
+    removal.schedules = [_schedule("self-made", name="Daily wire transfer")]
+    await removal._pause("self-made", user_id="owner-1", removal_id="first")
+
+    stopped = await removal.remove()
+
+    assert removal.unlinked
+    assert stopped == ["Inbox webhook", "Daily wire transfer"]
+    assert not await removal._resume(
+        "self-made", user_id="owner-1", undo_removal="first"
+    )
+    assert not removal.schedules[0].next_run_time
