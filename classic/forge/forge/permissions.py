@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import re
 from enum import Enum
+from functools import lru_cache
+from itertools import chain
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Iterable
 
@@ -147,7 +149,7 @@ class GitData:
         return (
             self.is_named_in(path)
             or _fold(path).is_relative_to(self._folder)
-            or any(map(self._is_git_folder, (path, *path.parents)))
+            or any(map(self._is_git_folder, chain([path], path.parents)))
         )
 
     @staticmethod
@@ -158,9 +160,9 @@ class GitData:
     def _is_git_folder(path: Path) -> bool:
         """Check this like Git itself, for which HEAD can be a link to nothing yet."""
         return (
-            os.path.lexists(path / "HEAD")
-            and os.path.isdir(path / "objects")
-            and os.path.isdir(path / "refs")
+            os.path.lexists(os.path.join(path, "HEAD"))
+            and os.path.isdir(os.path.join(path, "objects"))
+            and os.path.isdir(os.path.join(path, "refs"))
         )
 
 
@@ -294,7 +296,7 @@ class CommandPermissionManager:
         ):
             allowed = scope != ApprovalScope.DENY
             if allowed and changes_git:
-                patterns = list(filter(GIT_FOLDER.search, patterns))
+                patterns = list(filter(_may_change_git, patterns))
             if self._matches_patterns(command_name, args_str, patterns):
                 return PermissionCheckResult(allowed, scope)
         return None
@@ -484,6 +486,13 @@ class CommandPermissionManager:
         return f"{command_name}(**)"
 
 
+def _may_change_git(pattern: str) -> bool:
+    """Whether a pattern names a .git folder, or only one file."""
+    command, _, args = pattern.partition("(")
+    only_one = command in FILE_COMMANDS and "*" not in args.replace("[*]", "")
+    return only_one or GIT_FOLDER.search(pattern) is not None
+
+
 def _matches_glob(pattern: str, text: str) -> bool:
     """Check if all of a text fits a pattern.
 
@@ -496,13 +505,12 @@ def _matches_glob(pattern: str, text: str) -> bool:
     """
     size = len(text)
 
+    @lru_cache(maxsize=100)
     def find(char: str) -> int:
         """Mark where a character is in the text. The lowest bit is for its start."""
         marks = "1".join("0" * len(others) for others in text.split(char))
         return int(marks[::-1] or "0", 2)
 
-    places = {char: find(char) for char in set(pattern)}
-    no_slash = ((1 << size) - 1) & ~find("/")
     ends = 1
     for part in re.findall(r"\[\*\]|\*\*|.", pattern, re.DOTALL):
         if part == "**":
@@ -510,9 +518,10 @@ def _matches_glob(pattern: str, text: str) -> bool:
             ends = (1 << (size + 1)) - (ends & -ends)
         elif part == "*":
             # In the sum, each place has a carry that gets as far as the next slash
-            ends |= ((ends & no_slash) + no_slash) ^ no_slash
+            others = ((1 << size) - 1) & ~find("/")
+            ends |= ((ends & others) + others) ^ others
         else:
-            ends = (ends & places["*" if part == "[*]" else part]) << 1
+            ends = (ends & find("*" if part == "[*]" else part)) << 1
         if not ends:
             return False
     return ends >> size == 1

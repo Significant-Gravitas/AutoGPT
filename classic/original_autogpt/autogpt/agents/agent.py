@@ -637,7 +637,12 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         # which first has to be downloaded.
         sizes = [len(text.encode(errors="surrogatepass")) for text in texts]
         if sum(sizes) > limit:
-            sizes = [self.llm_provider.count_tokens(t, self.llm.name) for t in texts]
+            count_tokens = self.llm_provider.count_tokens
+            try:
+                sizes = [count_tokens(text, self.llm.name) for text in texts]
+            except Exception as e:
+                # The agent has to know what it has done, so this leaves out more
+                logger.warning(f"Could not count the tokens of the results: {e}")
         while sum(sizes) > limit:
             longest = sizes.index(max(sizes))
             sizes[longest] = 0

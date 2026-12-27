@@ -6,6 +6,7 @@ import pkgutil
 import re
 import subprocess
 import time
+import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PureWindowsPath
 from typing import Any, Iterator, cast
@@ -1462,6 +1463,30 @@ class TestOwnData:
         arguments = {"source": "a", "destination": ".git/config"}
         assert manager.is_allowed("copy_file", arguments) == allowed
 
+    def test_a_pattern_for_one_file(
+        self, manager: CommandPermissionManager, workspace: Path
+    ):
+        """This way, somebody can allow a change to a repository without a worktree."""
+        git_init = ["git", "init", "-q", "--bare", "bare"]
+        subprocess.run(git_init, cwd=workspace, check=True)
+        manager.workspace_settings.permissions.allow += [
+            "write_file({workspace}/bare/a[*]b)",
+            "copy_file(a:bare/config)",
+        ]
+        assert manager.is_allowed("write_file", {"filename": "bare/a*b"})
+        assert not manager.is_allowed("write_file", {"filename": "bare/a-b"})
+        # This could also be about the other direction
+        copy = {"source": "a", "destination": "bare/config"}
+        assert not manager.is_allowed("copy_file", copy)
+
+    def test_a_very_long_path(self, manager: CommandPermissionManager):
+        """The folders that it is in would need a lot of memory at once."""
+        tracemalloc.start()
+        assert manager.is_allowed("write_file", {"filename": "a/" * 2000 + "b"})
+        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        assert peak < 5_000_000
+
 
 @pytest.mark.parametrize(
     "pattern, text, fits",
@@ -1490,6 +1515,13 @@ def test_no_pattern_takes_long():
     for wildcard in ("*", "**"):
         assert not _matches_glob(f"{wildcard}a" * 3000 + "b", "a" * 100_000)
     assert time.monotonic() - start < 10  # It takes about 0.1
+
+    many_characters = "".join(map(chr, range(0x4E00, 0x4E00 + 1000)))
+    tracemalloc.start()
+    assert _matches_glob(f"**{many_characters}", "a" * 100_000 + many_characters)
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < 5_000_000
 
 
 def test_a_star_in_the_name_of_the_workspace(tmp_path: Path, agent_dir: Path):
