@@ -637,6 +637,11 @@ class GithubResolveReviewDiscussionBlock(Block):
             yield "error", str(e)
 
 
+# Bounds how many review comments one run fetches, so a very busy pull
+# request can't turn a single block run into an unbounded number of requests.
+MAX_REVIEW_COMMENTS = 1000
+
+
 class GithubGetPRReviewCommentsBlock(Block):
     class Input(BlockSchemaInput):
         credentials: GithubCredentialsInput = GithubCredentialsField("repo")
@@ -761,8 +766,7 @@ class GithubGetPRReviewCommentsBlock(Block):
                 f"https://api.github.com/repos/{repo}/pulls/{pr_number}/comments"
             )
 
-        response = await api.get(comments_url)
-        data = response.json()
+        data = await get_paginated(api, comments_url, limit=MAX_REVIEW_COMMENTS)
 
         comments: list[GithubGetPRReviewCommentsBlock.Output.CommentItem] = [
             {

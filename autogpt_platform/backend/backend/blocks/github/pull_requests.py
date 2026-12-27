@@ -280,6 +280,10 @@ TEST_PR_PAYLOAD = {
 }
 
 
+# GitHub's list-files endpoint returns at most 3000 files for a pull request.
+MAX_PR_FILES = 3000
+
+
 class GithubReadPullRequestBlock(Block):
     class Input(BlockSchemaInput):
         credentials: GithubCredentialsInput = GithubCredentialsField("repo")
@@ -392,8 +396,7 @@ class GithubReadPullRequestBlock(Block):
     async def read_pr_changes(credentials: GithubCredentials, pr_url: str) -> str:
         api = get_api(credentials)
         files_url = prepare_pr_api_url(pr_url=pr_url, path="files")
-        response = await api.get(files_url)
-        files = response.json()
+        files = await get_paginated(api, files_url, limit=MAX_PR_FILES)
         changes = []
         for file in files:
             status: str = file.get("status", "")
