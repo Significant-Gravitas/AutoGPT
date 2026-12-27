@@ -30,8 +30,8 @@ def _providers() -> set[str]:
             *(provider for info in fields for provider in info.provider),
         )
     }
-    # The SDK's own tests make some up.
-    return {name for name in names if not name.startswith("test_")}
+    # Made up in `test/sdk/_config.py`, and still there when this runs after it.
+    return names - {"test_api", "test_service"}
 
 
 def test_every_service_is_on_a_list() -> None:

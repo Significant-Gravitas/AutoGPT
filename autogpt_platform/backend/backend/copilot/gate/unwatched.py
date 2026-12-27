@@ -188,11 +188,20 @@ async def why_workflow_not_now(
     """Why the run may not start this workflow with *inputs* and *credentials* at this
     point, or None, and then the web is closed if a step can read what is the team's.
     What a workflow does with its own reads is its maker's to say, and was looked at;
-    what this call hands it is not."""
+    what this run hands it, in *inputs* or in a file of the chat, is not."""
     asks = asks_in(graph, credentials, await own_connections())
-    if not any(value not in (None, "") for value in inputs.values()):
+    handed = any(value not in (None, "") for value in inputs.values())
+    if not handed and not _reads_the_chats_files(graph):
         asks = asks._replace(tells=False)
     return await _why_not_ask(asks)
+
+
+def _reads_the_chats_files(graph: "GraphModel") -> bool:
+    nodes = [node for each in (graph, *graph.sub_graphs) for node in each.nodes]
+    return any(
+        "workspace:" in json.dumps(node.input_default, default=str).lower()
+        for node in nodes
+    )
 
 
 def _why_not_write(args: dict[str, Any]) -> str | None:
