@@ -24,10 +24,10 @@ from ._auth import (
 )
 
 
-def _issue_labels_url(issue_url: str) -> str:
-    """Labels endpoint of an issue or pull request URL.
+def _issue_endpoint(issue_url: str, resource: Literal["comments", "labels"]) -> str:
+    """Comments or labels endpoint of an issue or pull request URL.
 
-    GitHub serves labels only under `issues/{number}`, also for pull requests.
+    GitHub serves both under `issues/{number}`, also for pull requests.
     A query, fragment or anything after the number is dropped.
     Raises ValueError for any other URL, one on another host included: the
     request always goes to GitHub, so it would change a repository the URL
@@ -50,7 +50,7 @@ def _issue_labels_url(issue_url: str) -> str:
             f"Not a GitHub issue or pull request URL: {url.hostname or ''}{url.path}"
         )
     host = (url.hostname or "").removeprefix("www.")
-    return f"https://{host}{found[1]}/issues/{found[2]}/labels"
+    return f"https://{host}{found[1]}/issues/{found[2]}/{resource}"
 
 
 # Where an issue's path starts on each host.
@@ -124,10 +124,7 @@ class GithubCommentBlock(Block):
     ) -> tuple[int, str]:
         api = get_api(credentials)
         data = {"body": body_text}
-        if "pull" in issue_url:
-            issue_url = issue_url.replace("pull", "issues")
-        comments_url = issue_url + "/comments"
-        response = await api.post(comments_url, json=data)
+        response = await api.post(_issue_endpoint(issue_url, "comments"), json=data)
         comment = response.json()
         return comment["id"], comment["html_url"]
 
@@ -758,7 +755,7 @@ class GithubAddLabelBlock(Block):
     ) -> str:
         api = get_api(credentials)
         data = {"labels": [label]}
-        await api.post(_issue_labels_url(issue_url), json=data)
+        await api.post(_issue_endpoint(issue_url, "labels"), json=data)
         return "Label added successfully"
 
     async def run(
@@ -823,7 +820,7 @@ class GithubRemoveLabelBlock(Block):
         if label in ("", ".", ".."):
             raise ValueError(f"Invalid label name: {label!r}")
         api = get_api(credentials)
-        label_url = f"{_issue_labels_url(issue_url)}/{quote(label, safe='')}"
+        label_url = f"{_issue_endpoint(issue_url, 'labels')}/{quote(label, safe='')}"
         await api.delete(label_url)
         return "Label removed successfully"
 

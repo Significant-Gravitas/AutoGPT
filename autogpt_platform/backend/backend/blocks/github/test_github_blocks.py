@@ -1811,6 +1811,29 @@ async def test_label_requests_reach_the_issue_labels_endpoint(
 
 
 @pytest.mark.parametrize(
+    "issue_url, repo",
+    [
+        ("https://github.com/owner/repo/issues/7", "owner/repo"),
+        ("https://github.com/owner/repo/pull/7", "owner/repo"),
+        ("https://github.com/owner/repo/pull/7/files", "owner/repo"),
+        ("https://github.com/owner/repo/issues/7#issuecomment-99", "owner/repo"),
+        ("https://github.com/owner/pull-requests/issues/7", "owner/pull-requests"),
+        ("https://github.com/owner/pull-requests/pull/7", "owner/pull-requests"),
+        ("https://github.com/pull/123/issues/7", "pull/123"),
+        ("https://api.github.com/repos/owner/pulls/pulls/7", "owner/pulls"),
+    ],
+)
+async def test_comments_go_to_the_repository_in_the_url(issue_url, repo):
+    async def call():
+        await issues.GithubCommentBlock.post_comment(TEST_CREDENTIALS, issue_url, "Hi")
+
+    reply = {"id": 1, "html_url": "https://github.com/owner/repo/issues/7"}
+    _, sent = await _via_requests(call, [reply])
+    comments = f"https://api.github.com/repos/{repo}/issues/7/comments"
+    assert sent == [("POST", comments, {"body": "Hi"})]
+
+
+@pytest.mark.parametrize(
     "label, encoded",
     [
         ("urgent#1", "urgent%231"),
@@ -1830,7 +1853,7 @@ async def test_remove_label_encodes_the_label_name(label, encoded):
 
 
 def test_label_url_keeps_an_owner_named_pull():
-    url = issues._issue_labels_url("https://github.com/pull/123/issues/7")
+    url = issues._issue_endpoint("https://github.com/pull/123/issues/7", "labels")
     assert url == "https://github.com/pull/123/issues/7/labels"
 
 
@@ -1853,12 +1876,14 @@ def test_label_url_keeps_an_owner_named_pull():
 )
 def test_label_url_rejects_other_urls(issue_url):
     with pytest.raises(ValueError, match="issue or pull request URL"):
-        issues._issue_labels_url(issue_url)
+        issues._issue_endpoint(issue_url, "labels")
 
 
 def test_the_label_url_error_leaves_out_a_token_in_the_url():
     with pytest.raises(ValueError) as refused:
-        issues._issue_labels_url("https://me:ghp_secret@github.com/owner/repo?t=ghp_2")
+        issues._issue_endpoint(
+            "https://me:ghp_secret@github.com/owner/repo?t=ghp_2", "labels"
+        )
     assert "github.com/owner/repo" in str(refused.value)
     assert "ghp_" not in str(refused.value)
 
@@ -1884,5 +1909,5 @@ async def test_remove_label_rejects_dot_segments(label):
     ],
 )
 def test_label_url_drops_params_and_accepts_a_missing_scheme(issue_url):
-    url = issues._issue_labels_url(issue_url)
+    url = issues._issue_endpoint(issue_url, "labels")
     assert url == "https://github.com/owner/repo/issues/7/labels"
