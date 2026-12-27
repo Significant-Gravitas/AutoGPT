@@ -179,6 +179,11 @@ def for_a_model(path: str, raw: bytes, *, runs: bool = False) -> str | None:
     return _hidden_in(_WITHOUT_QUOTES, text, _EITHER, one=_NO_COMMAND)
 
 
+def has_a_key(text: str) -> bool:
+    """Whether a sentence has one of the usual kinds in it, or a password."""
+    return _without_passwords(text, _HIDDEN) != text
+
+
 def for_its_places(path: str, text: str) -> str:
     """``text`` of a file without what stands under a key's name in settings: a key can be
     written as a path is. A command there is none."""

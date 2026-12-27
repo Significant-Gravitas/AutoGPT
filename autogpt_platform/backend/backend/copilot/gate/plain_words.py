@@ -30,6 +30,7 @@ from .code_arguments import code_and_others
 from .executed_files import RunFiles
 from .local_pc import LocalPC
 from .plain_words_input import WORDS, of_the_call, of_what_changed
+from .settings_files import has_a_key
 from .subject import Subject
 
 logger = logging.getLogger(__name__)
@@ -155,7 +156,7 @@ def _read(text: str) -> Summary:
     lines = {label.strip().lower(): _plain(value) for label, _, value in said}
     if list(lines) != list(LINE_CHARS) or len(said) != len(LINE_CHARS):
         return Summary(missing="unparsed")
-    if not all(lines.values()):
+    if not all(lines.values()) or any(map(has_a_key, lines.values())):
         return Summary(missing="unparsed")
     if any(_VOUCHES.search(line.replace("’", "'")) for line in lines.values()):
         return Summary(missing="vouched")
