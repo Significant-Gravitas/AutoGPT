@@ -41,6 +41,9 @@ PATH_ARGUMENTS = {
 }
 """The arguments of all commands that say which files or folders to use."""
 
+GIT_FOLDER = re.compile(r"(?<![^/\\:(*])\.git(?![^/\\:)*])", re.IGNORECASE)
+"""Finds the name of such a folder in a pattern, or in the arguments of a command."""
+
 USER_DATA = Path.home() / ".autogpt"
 """Has settings for all workspaces, which matters if the home folder is one, too."""
 OTHER_SETTINGS = Path.home() / ".config" / "autogpt"
@@ -99,14 +102,17 @@ class OwnData:
     """
 
     def __init__(self, workspace: Path):
+        def find(path: Path) -> set[Path]:
+            return set(map(_fold, locate(path)))
+
         folder = workspace / ".autogpt"
-        self._paths = locate(folder) | locate(folder / "autogpt.yaml")
-        self._folders = locate(folder / "agents") | locate(OTHER_SETTINGS)
-        self._user_data = locate(USER_DATA)
+        self._paths = find(folder) | find(folder / "autogpt.yaml")
+        self._folders = find(folder / "agents") | find(OTHER_SETTINGS)
+        self._user_data = find(USER_DATA)
         # If this is a link, it must not open something else in the same folder
         self._skills = {path / "skills" for path in self._user_data} | {
             path
-            for path in locate(USER_DATA / "skills")
+            for path in find(USER_DATA / "skills")
             if not any(map(path.is_relative_to, self._user_data))
         }
 
@@ -130,13 +136,31 @@ class GitData:
 
     def __init__(self, workspace: Path):
         # This can be a link
-        self._folder = _fold(_resolve(workspace / ".git"))
+        self._folder = _resolve(workspace / ".git")
 
     def includes(self, path: Path) -> bool:
-        """Whether a path belongs to it. This doesn't follow links, see `locate`."""
-        path = _fold(path)
-        return path.is_relative_to(self._folder) or any(
-            part.rstrip(". ") == ".git" for part in path.parts
+        """Whether a full path belongs to it. This doesn't follow links, see `locate`.
+
+        A link or a .git file can say that such a folder is somewhere else, and there it
+        can have any name.
+        """
+        return (
+            self.is_named_in(path)
+            or path.is_relative_to(self._folder)
+            or any(map(self._is_git_folder, (path, *path.parents)))
+        )
+
+    @staticmethod
+    def is_named_in(path: Path) -> bool:
+        return any(part.rstrip(". ") == ".git" for part in _fold(path).parts)
+
+    @staticmethod
+    def _is_git_folder(path: Path) -> bool:
+        """Check this in the same way as Git itself."""
+        return (
+            os.path.isfile(path / "HEAD")
+            and os.path.isdir(path / "objects")
+            and os.path.isdir(path / "refs")
         )
 
 
@@ -273,7 +297,7 @@ class CommandPermissionManager:
                 and command_name not in READING_COMMANDS
                 and any(map(self._git_data.includes, paths))
             ):
-                patterns = [pattern for pattern in patterns if "/.git/" in pattern]
+                patterns = [p for p in patterns if GIT_FOLDER.search(p)]
             if self._matches_patterns(command_name, args_str, patterns):
                 return PermissionCheckResult(allowed, scope)
         return None
@@ -382,33 +406,19 @@ class CommandPermissionManager:
         if cmd == FINISH_COMMAND and args_pattern == "*":
             return True
 
-        # Expand {workspace} placeholder
-        args_pattern = args_pattern.replace("{workspace}", str(self.workspace))
+        # Expand {workspace} placeholder. A star in its name is not a wildcard.
+        workspace = str(self.workspace).replace("*", "[*]")
+        args_pattern = args_pattern.replace("{workspace}", workspace)
         if cmd in FILE_COMMANDS and isinstance(self.workspace, PureWindowsPath):
             # Compare with forward slashes, like the wildcards
             args_pattern = args_pattern.replace("\\", "/")
-
-        # Convert glob pattern to regex
-        # ** matches anything (including / and line breaks)
-        # * matches any characters except /
-        # [*] matches a star
-        regex_pattern = args_pattern
-        regex_pattern = re.escape(regex_pattern)
-        # Restore glob patterns
-        regex_pattern = regex_pattern.replace(r"\[\*\]", "[*]")
-        regex_pattern = regex_pattern.replace(r"\*\*", ".*")
-        regex_pattern = regex_pattern.replace(r"\*", "[^/]*")
-        regex_pattern = f"^{regex_pattern}$"
 
         # `folder/**` covers the folder itself, and `https://site/**` its home page
         candidates = [args]
         if cmd in ("list_folder", "read_webpage"):
             candidates.append(f"{args}/")
 
-        try:
-            return any(re.match(regex_pattern, c, re.DOTALL) for c in candidates)
-        except re.error:
-            return False
+        return any(_matches_glob(args_pattern, c) for c in candidates)
 
     def generalize_pattern(self, command_name: str, args_str: str) -> str:
         """Get the pattern to allow if the user always approves a command like this.
@@ -432,7 +442,7 @@ class CommandPermissionManager:
             if command_name == "list_folder":
                 # Listing is recursive, so this shows nothing that wasn't approved
                 path = path / "**"
-            elif in_workspace:
+            elif in_workspace and not GIT_FOLDER.fullmatch(path.name):
                 # Generalize to the files next to it
                 path = path.parent / "*"
             return f"{command_name}({path.as_posix()})"
@@ -456,8 +466,41 @@ class CommandPermissionManager:
             # Without http(s) there is no site to generalize to
             return f"read_webpage({args_str})"
 
+        # Changes to a .git folder need a pattern that names it
+        if GIT_FOLDER.search(args_str):
+            return f"{command_name}(**.git**)"
+
         # Generic: use ** wildcard to match any arguments including those with /
         return f"{command_name}(**)"
+
+
+def _matches_glob(pattern: str, text: str) -> bool:
+    """Check if all of a text fits a pattern.
+
+    ** is for anything, also slashes and line breaks. * is for anything but slashes, and
+    [*] is for a star.
+
+    This notes up to which places of the text the pattern fits so far, so it can't take
+    long. A pattern can come from anybody, like the folder that it is in.
+    """
+    ends = {0}
+    for part in re.findall(r"\[\*\]|\*\*|\*|[^*\[]+|\[", pattern):
+        if part == "**":
+            ends = set(range(min(ends), len(text) + 1))
+        elif part == "*":
+            reached: set[int] = set()
+            for end in sorted(ends):
+                if end not in reached:
+                    slash = text.find("/", end)
+                    stop = len(text) if slash < 0 else slash
+                    reached.update(range(end, stop + 1))
+            ends = reached
+        else:
+            part = "*" if part == "[*]" else part
+            ends = {end + len(part) for end in ends if text.startswith(part, end)}
+        if not ends:
+            return False
+    return len(text) in ends
 
 
 def _resolve(path: Path) -> Path:
@@ -474,4 +517,4 @@ def _fold(path: Path) -> Path:
 
 def locate(path: Path) -> set[Path]:
     """Get where a path leads: by its name, and if one follows the links in it."""
-    return {_fold(Path(os.path.normpath(path))), _fold(_resolve(path))}
+    return {Path(os.path.normpath(path)), _resolve(path)}

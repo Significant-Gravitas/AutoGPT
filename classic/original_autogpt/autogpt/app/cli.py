@@ -177,6 +177,18 @@ def run(
     )
 
 
+@cli.command(
+    hidden=True,
+    context_settings={"ignore_unknown_options": True, "allow_extra_args": True},
+)
+def serve() -> None:
+    """Tells what to use now, for scripts that still start this."""
+    raise click.ClickException(
+        "`autogpt serve` doesn't exist any more. Use `autogpt acp` instead: "
+        "https://agpt.co/docs/classic/setup/usage#acp-in-your-code-editor"
+    )
+
+
 @cli.command()
 @click.option(
     "--debug", is_flag=True, help="Implies --log-level=DEBUG --log-format=debug"

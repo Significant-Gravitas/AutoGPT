@@ -4,6 +4,8 @@ import importlib
 import ntpath
 import pkgutil
 import re
+import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PureWindowsPath
 from typing import Iterator, cast
@@ -23,6 +25,7 @@ from forge.permissions import (
     ApprovalScope,
     CommandPermissionManager,
     OwnData,
+    _matches_glob,
 )
 
 
@@ -1329,6 +1332,28 @@ class TestOwnData:
             assert not manager.is_allowed("write_file", arguments), name
         assert manager.is_allowed("write_file", {"filename": "a.txt", "contents": "x"})
 
+    def test_git_folders_with_other_names(
+        self, manager: CommandPermissionManager, workspace: Path
+    ):
+        """A .git file says where they are. There can also be one without a worktree."""
+        (workspace / "data").mkdir()
+        for options in (
+            ["--separate-git-dir", "data/git", "module"],
+            ["--bare", "bare"],
+        ):
+            subprocess.run(["git", "init", "-q", *options], cwd=workspace, check=True)
+        assert (workspace / "module/.git").is_file()
+        for name, allowed in (
+            ("module/a.txt", True),
+            ("data/a.txt", True),
+            ("data/git/config", False),
+            ("data/git/hooks/pre-commit", False),
+            ("bare/config", False),
+        ):
+            arguments = {"filename": name, "contents": "x"}
+            assert manager.is_allowed("write_file", arguments) == allowed, name
+            assert manager.is_allowed("read_file", arguments), name
+
     def test_skills_that_are_in_the_workspace(
         self, workspace: Path, agent_dir: Path, monkeypatch: pytest.MonkeyPatch
     ):
@@ -1360,6 +1385,61 @@ class TestOwnData:
         assert manager.check_command("write_file", hook).allowed
         assert manager.is_allowed("write_file", hook)
         assert not manager.is_allowed("write_file", {"filename": ".git/hooks/other"})
+
+        # In a worktree, this is a file
+        assert manager.check_command("write_file", {"filename": "a/.git"}).allowed
+        assert manager.is_allowed("write_file", {"filename": "a/.git"})
+        assert not manager.is_allowed("write_file", {"filename": "a/.git/config"})
+
+        # This names another folder
+        manager.workspace_settings.permissions.allow.append(
+            "write_file({workspace}/a.github/**)"
+        )
+        github = {"filename": "a.github/.git/config"}
+        assert not manager.is_allowed("write_file", github)
+
+        copy = {"source": "a/.git", "destination": "b/.git"}
+        assert manager.check_command("copy_file", copy).allowed
+        assert manager.is_allowed("copy_file", copy)
+        assert not manager.is_allowed("move_file", copy)
+
+
+@pytest.mark.parametrize(
+    "pattern, text, fits",
+    [
+        ("a.txt", "a.txt", True),
+        ("a.txt", "a.txt\n", False),
+        ("a.txt", "a-txt", False),
+        ("a[*].txt", "a*.txt", True),
+        ("a[*].txt", "a[b].txt", False),
+        ("a[b].txt", "a[b].txt", True),
+        ("*/*.txt", "a/b.txt", True),
+        ("*/*.txt", "a/b/c.txt", False),
+        ("**/*.txt", "a/b/c.txt", True),
+        ("**", "", True),
+        ("a**b*c", "a/b/b-c", True),
+        ("a**b*c", "a/b/b/c", False),
+    ],
+)
+def test_patterns(pattern: str, text: str, fits: bool):
+    assert _matches_glob(pattern, text) == fits
+
+
+def test_no_pattern_takes_long():
+    """Anybody can have written it into the settings of a folder."""
+    start = time.monotonic()
+    assert not _matches_glob("**a" * 40 + "b", "a" * 5000)
+    assert not _matches_glob("*a" * 40 + "b", "a" * 5000)
+    assert time.monotonic() - start < 5
+
+
+def test_a_star_in_the_name_of_the_workspace(tmp_path: Path, agent_dir: Path):
+    manager = CommandPermissionManager(
+        tmp_path / "a*b", agent_dir, WorkspaceSettings(), AgentPermissions()
+    )
+    assert manager.is_allowed("read_file", {"filename": "notes.txt"})
+    other = {"filename": f"{tmp_path}/a-other-b/notes.txt"}
+    assert not manager.is_allowed("read_file", other)
 
 
 def test_several_agents_add_permissions(workspace: Path):
