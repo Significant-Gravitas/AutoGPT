@@ -1,7 +1,6 @@
 """One MCP tool's description and input schema, cut to fit the reply."""
 
 import json
-import sys
 from typing import Any
 
 from pydantic_core import PydanticSerializationError, to_json
@@ -12,9 +11,10 @@ from .mcp_discovery_messages import shortened_note
 from .mcp_schema_bounds import bounded_schema
 from .models import MCPToolInfo, MCPToolsDiscoveredResponse
 
+# Both description caps count characters as sent, a JSON string's escapes
+# included, so the expanded description is never shorter than the default one.
 ONE_TOOL_DESCRIPTION_MAX_CHARS = 2000
 ONE_TOOL_SCHEMA_MAX_CHARS = 8000
-# Counted as sent: a JSON string's escapes included.
 EXPANDED_DESCRIPTION_MAX_CHARS = 8000
 # With expand=true the schema gets what the rest of the reply leaves under the
 # tool base's 45,000 characters, past which Otto gets a cut preview and a file.
@@ -35,7 +35,7 @@ def one_tool_reply(
         description = expanded
         schema, cut = _schema_within(match.input_schema, room)
     else:
-        description = match.description[:ONE_TOOL_DESCRIPTION_MAX_CHARS]
+        description = _sent_prefix(match.description, ONE_TOOL_DESCRIPTION_MAX_CHARS)
         schema, cut = _schema_within(match.input_schema, ONE_TOOL_SCHEMA_MAX_CHARS)
     if description != match.description or cut:
         fits_expanded = (
@@ -73,20 +73,23 @@ def _schema_within(
     for _ in range(_CUT_TRIES):
         bounded = bounded_schema(schema, max(cap, 0))
         parsed = json.loads(bounded.text)
-        over = _written_length(parsed) - max_chars
-        if over <= 0:
+        written = _written_length(parsed)
+        if written is not None and written <= max_chars:
             return parsed, bounded.shortened
-        cap = min(cap - over, len(bounded.text) - 1)
+        # Too long as the reply writes it: cut by the excess. Too deep to write
+        # at all: cut it to its top level within the same room.
+        excess = 0 if written is None else written - max_chars
+        cap = min(cap - excess, len(bounded.text) - 1)
     return {}, True
 
 
-def _written_length(value: Any) -> int:
-    """How long the reply writes *value*; one too deep to write counts as
-    longer than any limit."""
+def _written_length(value: Any) -> int | None:
+    """How long the reply writes *value*, or None when it is too deep for the
+    reply to write."""
     try:
         return len(to_json(value, inf_nan_mode="null").decode())
     except PydanticSerializationError:
-        return sys.maxsize
+        return None
 
 
 def _sent_prefix(text: str, max_chars: int) -> str:

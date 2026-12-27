@@ -115,7 +115,16 @@ HOSTILE_SCHEMAS = [
         "Numbers the reply writes longer than json.dumps does.",
         {"type": "object", "properties": {"rate": {"enum": [1e-05] * 5650}}},
     ),
-    tool("nested_too_deep", "Deeper than the reply can write.", _nested(300)),
+    tool(
+        "nested_too_deep",
+        "Deeper than the reply can write.",
+        {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+            "x-extra": _nested(300),
+        },
+    ),
     tool(
         "schema_5000_properties",
         "Many properties.",
@@ -385,6 +394,51 @@ async def test_query_or_tool_on_a_capability_that_is_not_an_mcp_server_is_refuse
         f"{article} {kind}, so nothing was searched. Describe it without them: "
         f"describe_capability(id='{capability_id}')."
     )
+
+
+@pytest.mark.parametrize("era", ERAS)
+@pytest.mark.parametrize("expand", [False, True])
+async def test_a_schema_too_deep_to_write_keeps_its_parameters(
+    account: Account, era: str, expand: bool
+):
+    server = account.servers[era]
+    server.serve(HOSTILE_SCHEMAS)
+
+    response = await DescribeCapabilityTool()._execute(
+        account.user_id,
+        make_session(account.user_id),
+        id=server.url,
+        tool="nested_too_deep",
+        expand=expand,
+    )
+
+    assert isinstance(response, MCPToolsDiscoveredResponse)
+    [info] = response.tools
+    assert info.input_schema is not None
+    assert list(info.input_schema["properties"]) == ["query"]
+    assert info.input_schema["required"] == ["query"]
+
+
+@pytest.mark.parametrize("era", ERAS)
+@pytest.mark.parametrize("name", ["quoted_description", "control_characters"])
+async def test_expand_never_returns_less_of_the_description(
+    account: Account, era: str, name: str
+):
+    server = account.servers[era]
+    server.serve(HOSTILE_SCHEMAS)
+    session = make_session(account.user_id)
+
+    default, expanded = [
+        await DescribeCapabilityTool()._execute(
+            account.user_id, session, id=server.url, tool=name, expand=expand
+        )
+        for expand in (False, True)
+    ]
+
+    assert isinstance(default, MCPToolsDiscoveredResponse)
+    assert isinstance(expanded, MCPToolsDiscoveredResponse)
+    assert expanded.tools[0].description.startswith(default.tools[0].description)
+    assert len(expanded.tools[0].description) > len(default.tools[0].description)
 
 
 @pytest.mark.parametrize("argument", ["query", "tool"])
