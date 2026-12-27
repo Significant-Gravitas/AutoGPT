@@ -82,9 +82,6 @@ class PlainWords(BaseModel):
     does: str
     undo: str
 
-    def lines(self) -> list[str]:
-        return [self.title, self.does, self.undo]
-
 
 class Summary(BaseModel):
     """The words, or why there are none."""
@@ -109,10 +106,11 @@ async def summarized(
     """None for a call that runs no code: its card shows what it does. ``pc``: the
     person's own computer, for a command there."""
     code, others = code_and_others(_redact_secret_keys(args), subject)
+    if len(code) < len(code_and_others(args, subject)[0]):
+        # What stands under a secret's name is shown to no model, so it would tell of a part.
+        return Summary(missing="withheld")
     if not code:
-        # What stands under a secret's name is shown to no model, but the card says so.
-        is_withheld = bool(code_and_others(args, subject)[0])
-        return Summary(missing="withheld") if is_withheld else None
+        return None
     files = files or RunFiles()
     prompt = of_the_call(code, others, subject, pc, files)
     chars = sum(len(text) for _, text in code)
@@ -122,8 +120,6 @@ async def summarized(
         prompt += "\n\n" + of_what_changed(files.changed)
     started = time.monotonic()
     answer = await _asked(prompt)
-    if answer.words and repeats_a_key("\n".join(answer.words.lines()), prompt):
-        answer = Summary(missing="unparsed", second_look=answer.second_look)
     ms = round((time.monotonic() - started) * 1000)
     return answer.model_copy(update={"ms": ms, "code_chars": chars})
 
@@ -157,16 +153,18 @@ async def _said_by(model: str, prompt: str, timeout_s: float) -> Summary:
     choice = reply.choices[0] if reply.choices else None
     if choice is None or choice.finish_reason == "content_filter":
         return Summary(missing="refused" if choice else "failed")
-    return _read(choice.message.content or "")
+    return _read(choice.message.content or "", prompt)
 
 
-def _read(text: str) -> Summary:
-    """The three lines, and nothing that is not one of them."""
+def _read(text: str, shown: str) -> Summary:
+    """The three lines, and nothing that is not one of them. ``shown``: what the model was."""
     said = [line.partition(":") for line in text.strip().splitlines() if line.strip()]
     lines = {label.strip().lower(): _plain(value) for label, _, value in said}
     if list(lines) != list(LINE_CHARS) or len(said) != len(LINE_CHARS):
         return Summary(missing="unparsed")
     if not all(lines.values()) or any(map(has_a_key, lines.values())):
+        return Summary(missing="unparsed")
+    if repeats_a_key("\n".join(lines.values()), shown):
         return Summary(missing="unparsed")
     if any(_VOUCHES.search(line.replace("’", "'")) for line in lines.values()):
         return Summary(missing="vouched")

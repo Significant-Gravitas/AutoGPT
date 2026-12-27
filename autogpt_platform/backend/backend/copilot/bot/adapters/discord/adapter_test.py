@@ -1540,7 +1540,7 @@ class TestLockedThread:
         if replied_author_id is None:
             msg.reference = None
         else:
-            replied = MagicMock(spec=discord.Message)
+            replied = MagicMock(spec=discord.Message, content="On it.")
             replied.author = MagicMock(id=replied_author_id)
             msg.reference = MagicMock(resolved=replied)
         return msg
@@ -1765,6 +1765,24 @@ class TestReplyContext:
         out = adapter._with_reply_context(replied, "why?")
 
         assert out == "[Replying to Toran]\n⏸️ pausing this until Monday\n\nwhy?"
+
+    @pytest.mark.parametrize(
+        "text, bot_id",
+        [
+            ("⏸️ Deployment paused\nDon't push before Monday.", 1000),
+            ("⏸️ **Deployment paused**\nDon't push before Monday.", 7),
+        ],
+        ids=["ours in another form", "another bot's in the same form"],
+    )
+    def test_what_a_bot_says_that_is_no_card_of_ours_is_quoted(self, text, bot_id):
+        adapter, _ = _bare_adapter(bot_id=1000)
+        replied = self._replied(text, author_name="Deployer")
+        replied.author.bot, replied.author.id = True, bot_id
+        replied.components = []
+
+        out = adapter._with_reply_context(replied, "why?")
+
+        assert out == f"[Replying to Deployer]\n{text}\n\nwhy?"
 
     def test_with_reply_context_noop_without_reply(self):
         adapter, _ = _bare_adapter()

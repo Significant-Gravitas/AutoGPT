@@ -58,7 +58,8 @@ class CardView(BaseModel):
 
 def card_for(row: PendingHumanReviewModel) -> CardView:
     payload = row.payload if isinstance(row.payload, dict) else {}
-    headline = payload_headline(payload)
+    # A workflow's name can have more than one line.
+    headline = " ".join(payload_headline(payload).split())
     lines = [f"{CARD_MARK} **{headline}**"]
     reason = _reason_line(payload)
     if reason:

@@ -54,6 +54,13 @@ def test_a_card_the_check_opens_says_in_a_channel_what_it_says_in_the_app():
     ]
 
 
+def test_a_name_of_more_than_one_line_stays_within_the_headline():
+    named = {"ask": "Run your workflow", "object": "Invoices\nof  May"}
+    row: Any = SimpleNamespace(payload={"headline": named})
+
+    assert card_for(row).text == "⏸️ **Run your workflow “Invoices of May”**"
+
+
 _LONGEST = PlainWords(**{line: "x" * most for line, most in LINE_CHARS.items()})
 
 

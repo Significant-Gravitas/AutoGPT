@@ -2,7 +2,8 @@
 
 By their names, as ``ApprovalFields`` tells which to draw as code, and by whose they are:
 what a video block calls its script is read aloud, and what an outside tool calls a code
-can be a coupon's. A query is SQL where it reads as that, whoever's it is.
+can be a coupon's. A query is SQL where it reads as that, whoever's it is, and always
+where the SQL block runs it.
 """
 
 import re
@@ -17,8 +18,9 @@ _ALWAYS = frozenset({"command", "sql"})
 _READS_AS_CODE = re.compile(r"[;{}=]|\w\(")
 # Some tools that run SQL call it a query, as others call what they search for.
 _QUERY = "query"
+_SQL_BLOCK = "block:4dc35c0f-4fd8-465e-9616-5a216f1ba2bc"
 _READS_AS_SQL = re.compile(
-    r"(^|\()\s*(select|insert|update|delete|merge|create|alter|drop|grant|revoke)\b"
+    r"(^|\()\s*(select|insert|update|delete|merge|create|alter|drop|truncate|grant|revoke)\b"
     r".+\b(from|into|set|table|view|index|schema|function|policy|on|as)\b",
     re.IGNORECASE | re.MULTILINE | re.DOTALL,
 )
@@ -71,6 +73,8 @@ def _is_code(key: str, value: Any, subject: Subject | None) -> bool:
         or is_computer_use(subject.key)
     ):
         return named
+    if key == _QUERY and subject.key == _SQL_BLOCK:
+        return True
     start = value[:_START_CHARS]
     is_sql = key == _QUERY and _READS_AS_SQL.search(start) is not None
     if is_sql or not subject.key.startswith("mcp:"):

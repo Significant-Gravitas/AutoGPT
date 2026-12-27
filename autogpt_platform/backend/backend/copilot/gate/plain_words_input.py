@@ -17,7 +17,7 @@ from .classifier import fence
 from .executed_files import RunFiles
 from .file_finder import shortened
 from .local_pc import LocalPC
-from .policy import is_computer_use, is_shell
+from .policy import Effect, is_computer_use, is_shell
 from .subject import Subject
 
 _CLOUD = (
@@ -128,7 +128,7 @@ def _changed_and_unseen(changed: Changed) -> list[str]:
 def _where_it_runs(subject: Subject | None, pc: LocalPC | None) -> str:
     if pc is not None:
         return _THEIR_OWN.format(system=_SYSTEMS.get(pc.system, pc.system))
-    if subject is None or is_shell(subject.key):
+    if subject is None or subject.effect is Effect.SHELL or is_shell(subject.key):
         return _CLOUD
     if is_computer_use(subject.key):
         return _THEIR_APPS

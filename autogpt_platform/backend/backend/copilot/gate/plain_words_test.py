@@ -342,25 +342,46 @@ async def test_files_that_could_not_be_read_for_the_judge_are_not_asked_for_agai
     assert "What the code runs could not be read." in shown
 
 
+def _repeating(password: str) -> str:
+    return SAID.replace(WORDS.undo, f"The password becomes {password}.")
+
+
 @pytest.mark.parametrize(
-    "command, has_words",
+    "command, password, has_words",
     [
-        ("./reset.sh --password=hunter2", False),
-        ("curl -u sam:hunter2 https://x.example", False),
-        ("export DB_TOKEN='hunter2!'", False),
+        ("./reset.sh --password=hunter2", "hunter2", False),
+        ("curl -u sam:hunter2 https://x.example", "hunter2", False),
+        ("export DB_TOKEN='hunter2!'", "hunter2", False),
+        ("export DB_TOKEN='my old key'; ./a.sh --token=k3y-k3y", "my old key", False),
+        ("curl -u sam:aB7:cD8:eF9 https://x.example", "aB7:cD8:eF9", False),
         # It is a word like any other where it stands for something else too.
-        ("./hunter2 --password=hunter2", True),
-        ("./reset.sh hunter2", True),
+        ("./hunter2 --password=hunter2", "hunter2", True),
+        ("./reset.sh hunter2", "hunter2", True),
+        # A part of another word, or too short to tell.
+        ("./reset.sh --password=pass", "a passphrase", True),
+        ("curl -u sam:a https://x.example", "a new one", True),
     ],
 )
-async def test_a_summary_does_not_repeat_a_password_of_the_code(command, has_words):
+async def test_a_summary_does_not_repeat_a_password_of_the_code(
+    command, password, has_words
+):
     chat = ExplainedChat()
-    chat.written[SONNET] = SAID.replace(WORDS.undo, "The password becomes hunter2.")
+    chat.written = dict.fromkeys((SONNET, HAIKU), _repeating(password))
 
     card = await _card(chat, command)
 
     assert (card["plain_words"] is not None) is has_words
     assert card["plain_words_missing"] == (None if has_words else "unparsed")
+
+
+async def test_where_the_first_model_repeats_one_the_second_is_asked():
+    chat = ExplainedChat()
+    chat.written[SONNET] = _repeating("hunter2")
+
+    card = await _card(chat, "./reset.sh --password=hunter2")
+
+    assert [writer for writer, _ in chat.shown] == [SONNET, HAIKU]
+    assert card["plain_words"] == WORDS.model_dump()
 
 
 async def test_code_that_is_too_long_is_not_summed_up_by_its_first_part():

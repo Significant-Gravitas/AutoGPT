@@ -101,7 +101,6 @@ _RANK_PREFIX = 3
 _RAW_MENTION = re.compile(r"<@([!&]?)(\d{15,21})>")
 # So much of a card's headline is told in place of the card.
 _HEADLINE_CHARS = 200
-_HEADS_A_CARD = re.compile(rf"{CARD_MARK} \*\*.+\*\*(\n|$)")
 # First word after an @ that is not inside an email, URL or existing token.
 _MENTION_CANDIDATE = re.compile(r"(?<![\w@<])@([A-Za-z0-9_][\w'\-]{0,31})")
 
@@ -860,7 +859,7 @@ class DiscordAdapter(SocketAdapter):
         """
         if replied is None:
             return message_text
-        if choice_ui.is_card(replied):
+        if choice_ui.is_card(replied, self._client.user):
             prefix = f"[Replying to {_named(replied.content)}]"
             return f"{prefix}\n\n{message_text}" if message_text else prefix
         quoted = _with_attachment_names(self._message_text(replied), replied)
@@ -907,7 +906,7 @@ class DiscordAdapter(SocketAdapter):
         parts: list[str] = []
         for snapshot in snapshots:
             content = (snapshot.content or "").strip()
-            if _HEADS_A_CARD.match(content):
+            if choice_ui.heads_a_card(content):
                 # A forward doesn't say who wrote it. So any that looks like one counts, and
                 # no word in it is taken for the platform's.
                 content = "[an approval card]"
@@ -1137,7 +1136,7 @@ class DiscordAdapter(SocketAdapter):
         session produced it, not to this thread's.
         """
         text = _with_attachment_names(self._strip_mentions(starter), starter)
-        if choice_ui.is_card(starter):
+        if choice_ui.is_card(starter, self._client.user):
             text = f"[This thread was opened on {_named(starter.content)}]"
         if not text:
             return None

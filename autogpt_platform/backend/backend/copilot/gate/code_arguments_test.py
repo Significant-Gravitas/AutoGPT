@@ -132,6 +132,15 @@ async def test_where_nothing_is_the_checks_note_stays_in_view():
     assert (card["folded"], card["details"]) == ({"fields": [], "lines": []}, [_NOTE])
 
 
+async def test_a_code_block_is_told_that_it_runs_on_a_cloud_computer():
+    chat = ExplainedChat()
+
+    await _block_card(chat, ExecuteCodeStepBlock(), {"step_code": "f()"})
+
+    [(_, shown)] = chat.shown
+    assert "A cloud computer that this chat uses." in shown and "The tool" not in shown
+
+
 async def test_a_script_for_the_apps_there_is_told_whose_computer_it_works():
     chat = ExplainedChat()
 
@@ -202,18 +211,19 @@ async def test_no_code_of_a_call_takes_the_place_of_other_code():
 async def test_what_stands_under_a_secrets_name_is_shown_to_no_model():
     chat = ExplainedChat()
 
-    await _outside_card(
-        chat, {"sql": "DROP TABLE x", "credentials": {"command": "k3y"}}
-    )
+    await _outside_card(chat, {"sql": "DROP TABLE x", "credentials": {"user": "k3y"}})
 
     [(_, shown)] = chat.shown
     assert "DROP TABLE x" in shown and "k3y" not in shown
 
 
-async def test_where_that_is_all_there_is_the_card_says_that_it_has_no_summary():
+@pytest.mark.parametrize("beside_it", [{}, {"sql": "DROP TABLE x"}])
+async def test_where_that_is_code_the_card_says_that_it_has_no_summary(beside_it):
     chat = ExplainedChat()
 
-    card = await _outside_card(chat, {"credentials": {"command": "rm -rf old"}})
+    card = await _outside_card(
+        chat, {**beside_it, "credentials": {"command": "rm -rf old"}}
+    )
 
     assert (card["plain_words_missing"], chat.shown) == ("withheld", [])
 
@@ -224,6 +234,7 @@ async def test_where_that_is_all_there_is_the_card_says_that_it_has_no_summary()
         {"query": "DELETE FROM orders"},
         {"query": "-- last year's\n  update orders\n  set shown = false"},
         {"query": "WITH old AS (SELECT * FROM orders) TABLE old"},
+        {"query": "TRUNCATE TABLE orders"},
         {"query": "mutation { issueDelete(id: 4) }"},
         {"script": "send(all)"},
         {"command": "reboot"},
@@ -254,9 +265,11 @@ async def test_what_an_outside_tool_calls_a_code_can_be_none(inputs):
     assert _is_as_it_was(chat, card)
 
 
-async def test_what_the_sql_block_runs_is_explained():
+@pytest.mark.parametrize(
+    "query", ["DELETE FROM orders\nWHERE paid = false", "TRUNCATE orders", "CALL tidy"]
+)
+async def test_what_the_sql_block_runs_is_explained_however_it_reads(query):
     chat = ExplainedChat()
-    query = "DELETE FROM orders\nWHERE paid = false"
 
     card = await _block_card(
         chat, SQLQueryBlock(), {"query": query, "read_only": False}

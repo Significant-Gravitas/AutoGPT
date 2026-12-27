@@ -13,6 +13,7 @@ from .file_kinds import ends_as_code, runs_in_a_shell, sets_up_a_tool
 HIDDEN = "(hidden)"
 # For a word after a blank, which to a shell can be a command: `X=token: this`.
 EITHER = "(hidden: a key, or a command)"
+_MARK = re.compile(f"{re.escape(HIDDEN)}|{re.escape(EITHER)}")
 # In one that is more than this there can be a command. And in any, where a tool or a shell
 # starts or loads what stands there by its name. What starts with a sign can be code that
 # stands between two quotations: `'token='+run+'x'`.
@@ -153,13 +154,34 @@ def has_a_key(text: str) -> bool:
 
 
 def repeats_a_key(said: str, shown: str) -> bool:
-    """Whether it has a word in it that ``shown`` has only as a key or a password."""
-    keys = _words(shown) - _words(without_secrets("", shown))
-    return not keys.isdisjoint(_words(said))
+    """Whether it has a key or a password of ``shown`` in it, or a word of one, that stands
+    for nothing else there."""
+    masked = without_secrets("", shown)
+    keys = _taken_out(shown, masked) | (_words(shown) - _words(masked))
+    return any(_stands_in(key, said) and not _stands_in(key, masked) for key in keys)
+
+
+def _taken_out(shown: str, masked: str) -> set[str]:
+    """What ``shown`` has where ``masked`` has a mark."""
+    parts = _MARK.split(masked)
+    at, taken = len(parts[0]), set[str]()
+    for n, part in enumerate(parts[1:], start=2):
+        is_last = n == len(parts)
+        until = len(shown) - len(part) if is_last else shown.find(part, at)
+        taken.add(shown[at:until])
+        at = until + len(part)
+    return taken
 
 
 def _words(text: str) -> set[str]:
     return {word.strip(".!?") for word in _WORD.findall(text)}
+
+
+def _stands_in(key: str, text: str) -> bool:
+    """As a word of its own, and not one that is too short to tell."""
+    if len(key) < 3 or key not in text:
+        return False
+    return re.search(rf"(?<!\w){re.escape(key)}(?!\w)", text) is not None
 
 
 def without_usual_keys(text: str, stands_for_one: str = HIDDEN) -> str:
