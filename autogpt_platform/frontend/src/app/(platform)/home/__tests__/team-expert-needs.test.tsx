@@ -15,6 +15,8 @@ import { AttentionRowActions } from "../components/NeedsYou/components/Attention
 
 const EXPERT = "*/api/orgs/org/workspaces/team/experts/maria";
 const PROMPT = "Sum up the week from Linear.\nNo more than ten lines.";
+const NOTICE =
+  "It runs on your usage in Acme. It may use Linear (linear). Its instructions let it open news.example.com.";
 
 function need(
   action: HomeTeamExpertAction["action"],
@@ -35,6 +37,7 @@ function need(
       team_id: "team",
       expert_id: "maria",
       routine_id: action === "take_over" ? "digest" : null,
+      paused_by_a_person: false,
     },
   };
 }
@@ -96,6 +99,76 @@ test("a refusal says why", async () => {
   await screen.findByText("That didn't work");
 });
 
+test("a pause that somebody wanted is ended only after a question", async () => {
+  const calls = answers("/resume", {});
+  const paused = need("resume", "Maria is paused");
+  paused.description = "Grace paused it, from outside the team.";
+  if (paused.team_expert) paused.team_expert.paused_by_a_person = true;
+  show(paused);
+  await userEvent.click(screen.getByRole("button", { name: /^Resume/ }));
+
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.textContent).toContain("Resume Maria?");
+  expect(dialog.textContent).toContain(
+    "Grace paused it, from outside the team.",
+  );
+  expect(dialog.textContent).toContain("its limits count from zero");
+  expect(calls).toHaveLength(0);
+  await userEvent.click(within(dialog).getByRole("button", { name: "Resume" }));
+  await screen.findByText("Resumed");
+  expect(calls).toHaveLength(1);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+test("a routine that changed meanwhile is shown again, and that is taken over", async () => {
+  let version = "first";
+  const asked: unknown[] = [];
+  server.use(
+    http.get(`${EXPERT}/routines`, () =>
+      HttpResponse.json({
+        routines: [
+          {
+            id: "digest",
+            expert_id: "maria",
+            title: "Digest",
+            prompt: version === "first" ? PROMPT : "Something else.",
+            crons: ["0 9 * * 1"],
+            timezone: "Europe/Berlin",
+            asks: [],
+            enabled: true,
+            version,
+            notice: NOTICE,
+          },
+        ],
+        permissions: {},
+      }),
+    ),
+    http.post(`${EXPERT}/routines/digest/enable`, async ({ request }) => {
+      asked.push(await request.json());
+      if (asked.length > 1)
+        return HttpResponse.json({ routine: {}, notice: NOTICE });
+      version = "second";
+      return HttpResponse.json(
+        { detail: "Somebody has changed this routine meanwhile." },
+        { status: 409 },
+      );
+    }),
+  );
+  show(need("take_over", "“Digest” needs someone responsible"));
+  await userEvent.click(screen.getByRole("button", { name: /^Take it over/ }));
+  const dialog = await screen.findByRole("dialog");
+  await within(dialog).findByText(/Sum up the week/);
+  const takeOver = within(dialog).getByRole("button", { name: "Take it over" });
+
+  await userEvent.click(takeOver);
+  await within(dialog).findByText("Something else.");
+  within(dialog).getByText(/It has changed since you opened this/);
+
+  await userEvent.click(takeOver);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(asked).toEqual([{ version: "first" }, { version: "second" }]);
+});
+
 test("a routine is taken over once its instructions have been shown", async () => {
   server.use(
     http.get(`${EXPERT}/routines`, () =>
@@ -110,6 +183,8 @@ test("a routine is taken over once its instructions have been shown", async () =
             timezone: "Europe/Berlin",
             asks: [],
             enabled: true,
+            version: "first",
+            notice: NOTICE,
           },
         ],
         permissions: {},
@@ -126,7 +201,8 @@ test("a routine is taken over once its instructions have been shown", async () =
   const dialog = await screen.findByRole("dialog");
   await within(dialog).findByText("Take over “Digest”?");
   expect(within(dialog).getByText(/Sum up the week/).textContent).toBe(PROMPT);
-  expect(dialog.textContent).toContain("runs on your usage");
+  // The accounts it uses and the addresses it opens stand there as well.
+  expect(dialog.textContent).toContain(NOTICE);
   expect(dialog.textContent).toContain("Europe/Berlin");
   expect(calls).toHaveLength(0);
 

@@ -94,6 +94,7 @@ Where spending approval is enabled, an Expert that has spent $2.50 in a week ask
 An Expert that belongs to a team in a company organization has the same weekly budget, daily and 5-hour limits and spending approval, and they count the work of all the team's members together.
 
 - When its weekly budget is used up, it pauses for the whole team.
+- Its limits are also checked before each paid tool it uses in a chat, and before each run of its routines. A run that is left out for that says so in the list of runs.
 - When it needs approval to spend more, its new work is refused until someone approves; nothing waits for review. The people who manage the team's Experts can set the amount for each Expert, or turn the approval off for it.
 - Only the people who manage the team's Experts can set, reset and approve its limits, and resume it.
 - Its thinking in a chat counts toward the chat allowance of the member who chats, not toward these limits. They count what its workflows and tools cost.

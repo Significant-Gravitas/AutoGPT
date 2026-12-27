@@ -26,10 +26,10 @@ export function useTeamExpertAction(item: HomeAttentionItem) {
   const { toast } = useToast();
   const [isPending, setIsPending] = useState(false);
 
-  async function act(action: HomeTeamExpertAction) {
+  async function act(action: HomeTeamExpertAction, version?: string) {
     setIsPending(true);
     try {
-      const said = await callFor(action);
+      const said = await callFor(action, version);
       trackFunnel("home_attention_actioned", {
         kind: item.kind,
         action: "approve",
@@ -58,7 +58,7 @@ export function useTeamExpertAction(item: HomeAttentionItem) {
   return { act, isPending };
 }
 
-async function callFor(action: HomeTeamExpertAction) {
+async function callFor(action: HomeTeamExpertAction, version?: string) {
   const place = [
     action.organization_id,
     action.team_id,
@@ -74,6 +74,8 @@ async function callFor(action: HomeTeamExpertAction) {
   }
   if (!action.routine_id) throw new Error("There is no routine to take over.");
   // With no choice of connections it keeps the ones picked for it.
-  const taken = await enableTeamExpertRoutine(...place, action.routine_id);
+  const taken = await enableTeamExpertRoutine(...place, action.routine_id, {
+    version,
+  });
   return taken.status === 200 ? taken.data.notice : undefined;
 }

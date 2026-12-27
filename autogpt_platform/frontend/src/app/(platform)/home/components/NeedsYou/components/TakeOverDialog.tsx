@@ -6,21 +6,21 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { humanizeCronExpression } from "@/lib/cron-expression-utils";
+import { useState } from "react";
 
 interface Props {
   action: HomeTeamExpertAction;
-  expertName: string;
   isOpen: boolean;
   isPending: boolean;
   onOpenChange: (open: boolean) => void;
-  onTakeOver: () => void;
+  /** Takes over the routine as it is shown, and says whether that worked. */
+  onTakeOver: (version: string) => Promise<boolean>;
 }
 
 /** Shows what the routine does before someone takes responsibility for it: it
  *  runs on their usage from then on, by instructions somebody else wrote. */
 export function TakeOverDialog({
   action,
-  expertName,
   isOpen,
   isPending,
   onOpenChange,
@@ -41,6 +41,14 @@ export function TakeOverDialog({
     },
   );
   const routine = query.data;
+  const [refused, setRefused] = useState<string | null>(null);
+  const hasChanged = !!refused && !!routine && routine.version !== refused;
+
+  async function handleTakeOver(version: string) {
+    if (await onTakeOver(version)) return;
+    setRefused(version);
+    await query.refetch();
+  }
 
   return (
     <Dialog
@@ -50,11 +58,11 @@ export function TakeOverDialog({
     >
       <Dialog.Content>
         <div className="flex flex-col gap-4">
-          <Text variant="body">
-            From now on it runs on your usage, with the accounts that were
-            picked for it. Everyone in the team who can work with {expertName}{" "}
-            can read what it finds.
-          </Text>
+          {hasChanged ? (
+            <Text variant="body" weight="medium" role="status">
+              It has changed since you opened this. Here is how it is now.
+            </Text>
+          ) : null}
           {routine ? (
             <div className="flex flex-col gap-1">
               <Text variant="body" weight="medium">
@@ -77,6 +85,12 @@ export function TakeOverDialog({
                   Once, on {new Date(routine.run_at).toLocaleString()}
                 </Text>
               ) : null}
+              <Text variant="body" weight="medium" className="mt-3">
+                What you take on
+              </Text>
+              <Text variant="body" tone="secondary" className="break-words">
+                {routine.notice}
+              </Text>
             </div>
           ) : query.isLoading ? (
             <Skeleton className="h-24 w-full" />
@@ -99,7 +113,7 @@ export function TakeOverDialog({
             size="small"
             disabled={!routine}
             loading={isPending}
-            onClick={onTakeOver}
+            onClick={() => routine && void handleTakeOver(routine.version)}
           >
             Take it over
           </Button>
