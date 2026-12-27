@@ -29,7 +29,8 @@ async def test_the_summary_of_its_thinking_replaces_missing_thoughts(
     await run_interaction_loop(agent, ui)
 
     first, second = (c.kwargs["thoughts"] for c in ui.display_thoughts.call_args_list)
-    assert first == "I need to know which files there are."
+    assert isinstance(first, AssistantThoughts)
+    assert first.reasoning == "I need to know which files there are."
     assert isinstance(second, AssistantThoughts)
     assert second.reasoning == "There are no files, so I'm done."
     # Claude could refuse a prompt that shows its thinking

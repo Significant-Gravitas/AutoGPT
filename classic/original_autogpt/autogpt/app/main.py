@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Optional
 
 from autogpt.agent_factory.configurators import configure_agent_with_state, create_agent
 from autogpt.agents.agent_manager import AgentManager
+from autogpt.agents.prompt_strategies.one_shot import AssistantThoughts
 from autogpt.app.config import (
     AppConfig,
     ConfigBuilder,
@@ -513,13 +514,13 @@ def _ask_for_follow_up(agent: "Agent") -> None:
         return
     print(f"Agent previously self-terminated; reason: '{finish_reason}'")
     assignment = clean_input("Please give a follow-up question or assignment:")
-    if agent.event_history.current_episode:
-        # Set the result of the `finish` action
+    if assignment.strip():
+        agent.start_next_task(assignment)
+    elif agent.event_history.current_episode:
+        # Go on with the old task
         agent.event_history.register_result(
             ActionInterruptedByHuman(feedback=assignment)
         )
-    if assignment.strip():
-        agent.state.task = assignment
 
 
 def _get_cycle_budget(continuous_mode: bool, continuous_limit: int) -> int | float:
@@ -640,7 +641,12 @@ async def run_interaction_loop(
         thoughts = action_proposal.thoughts
         if isinstance(thoughts, ModelWithSummary) and not thoughts.summary():
             # Some models only give a summary of what they thought before the reply
-            thoughts = action_proposal.explanation
+            explanation = action_proposal.explanation
+            if isinstance(thoughts, AssistantThoughts):
+                # This can have a plan and criticism, which are shown as well
+                thoughts = thoughts.model_copy(update={"reasoning": explanation})
+            else:
+                thoughts = explanation
         await ui_provider.display_thoughts(
             ai_name=ai_profile.ai_name,
             thoughts=thoughts,
