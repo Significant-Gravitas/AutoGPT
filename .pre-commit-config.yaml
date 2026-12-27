@@ -221,7 +221,7 @@ repos:
           else
             git diff --cached --name-only
           fi | grep -qE "^classic/(pyproject\.toml|uv\.lock)$" || exit 0;
-          uv sync --locked --directory classic
+          uv sync --locked --inexact --directory classic
           '
         always_run: true
         language: system
