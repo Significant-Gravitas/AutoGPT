@@ -379,7 +379,8 @@ its reading in this order:
    run that read no account is shown from the start.
 
 Which side a service is on is one list, `backend/integrations/web_accounts.py`. A test
-fails for a new one until it is on it.
+fails for a new one until it is on it. One that searches the web and also keeps things, such
+as Exa, is on both: using it closes the web, and it closes with it.
 
 They have no switch of their own. A routine can be switched on where organizations are on
 and approvals are enforced for the manager.
@@ -387,7 +388,7 @@ and approvals are enforced for the manager.
 **Order of deployment.** The database manager first, then the chat executors, the workflow
 executors and the credential swap service, and the scheduler last: it starts the runs, and
 an executor from before them doesn't know what a run may do. To go back, take the
-scheduler first, and wait until the runs it queued are done.
+scheduler first, and wait until the runs it queued and the workflows they started are done.
 
 ## What a company says about itself
 

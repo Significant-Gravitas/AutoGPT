@@ -443,8 +443,16 @@ async def test_a_run_nothing_pays_for_is_skipped_and_said(
     once = await _on(api, scene, {"crons": None, "run_at": "2099-01-01T09:00:00Z"})
     at = datetime.now(UTC) - timedelta(minutes=1)
     await db.expertroutine.update(where={"id": once.id}, data={"runAt": at})
+    # Not before that could be said, though.
+    post = team_routines.post_notice
+    mocker.patch.object(team_routines, "post_notice", side_effect=RuntimeError("no"))
     await _due(once.id, minutes=1)
     await team_routines.start_due_team_routines()
+    if tells:
+        assert (await _row(once.id)).firedAt is None
+        mocker.patch.object(team_routines, "post_notice", post)
+        await _due(once.id, minutes=1)
+        await team_routines.start_due_team_routines()
     row = await _row(once.id)
     assert ((row.firedAt is None), (row.nextRunAt is not None)) == (
         (refusal.transient,) * 2

@@ -40,10 +40,12 @@ from backend.api.request_path.team_routine_turns_test import (
 )
 from backend.blocks._base import Block
 from backend.blocks.exa.search import ExaSearchBlock
+from backend.blocks.exa.websets_import_export import ExaListImportsBlock
 from backend.blocks.github.issues import GithubListIssuesBlock
 from backend.blocks.llm import AITextGeneratorBlock
 from backend.blocks.persistence import RetrieveInformationBlock
 from backend.blocks.rss import ReadRSSFeedBlock
+from backend.blocks.tavily.search import TavilySearchBlock
 from backend.blocks.text import FileReadBlock, FillTextTemplateBlock
 from backend.copilot import db as chat_db
 from backend.copilot import model as chat_model
@@ -219,14 +221,14 @@ async def test_an_account_that_leads_to_the_web_closes_with_it(
         monkeypatch.setattr(block, "run", run)
 
     answers(AITextGeneratorBlock, "response")
-    answers(ExaSearchBlock, "context")
+    answers(TavilySearchBlock, "answer")
     monkeypatch.setattr(credentials_store.settings.secrets, "open_router_api_key", "x")
     platforms = credentials_store.open_router_credentials
     monkeypatch.setattr(platforms, "api_key", SecretStr("PLATFORM"))
 
     expert_id = await _hired(api, scene, None)
     keys = [await _connection(scene, "GIVEN")]
-    for provider in ("openai", "exa"):
+    for provider in ("openai", "tavily"):
         keys.append(await _connection(scene, provider.upper(), provider))
     await _give(expert_id, *keys)
     routine = await _on(api, scene, {"prompt": PROMPT}, expert_id=expert_id)
@@ -240,7 +242,7 @@ async def test_an_account_that_leads_to_the_web_closes_with_it(
         scene, expert_id, [note, then], [_link(note, "content", then, "prompt")]
     )
     calls: list[tuple[Block, dict[str, Any]]] = [
-        (ExaSearchBlock(), {"query": SECRET}),
+        (TavilySearchBlock(), {"query": SECRET}),
         (AITextGeneratorBlock(), ASKS_A_MODEL),
         # A field that takes eight providers, and this model is the platform's.
         (AITextGeneratorBlock(), {**ASKS_A_MODEL, "model": "perplexity/sonar"}),
@@ -255,7 +257,7 @@ async def test_an_account_that_leads_to_the_web_closes_with_it(
         assert await _marked(chat) is False
         assert await _is_open(chat)
         assert (await _reads(chat))["type"] == "block_output"
-        assert asked == ["SECRET-EXA", "SECRET-OPENAI", "PLATFORM"]
+        assert asked == ["SECRET-TAVILY", "SECRET-OPENAI", "PLATFORM"]
         for block, given in calls:
             answer = await _block(chat, block, given)
             assert answer["error"] == "not_in_a_routines_run", (block.name, answer)
@@ -270,6 +272,38 @@ async def test_an_account_that_leads_to_the_web_closes_with_it(
     await turns.run(routine.id, works)
     assert len(asked) == 3
     assert len(runs) == 2
+
+
+async def test_a_search_account_that_keeps_things_closes_it_too(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    turns: Turns,
+    outside: Outside,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What earlier work left there can be the team's."""
+
+    async def run(_self: Any, _input: Any, **_: Any) -> Any:
+        yield "imports", [{"title": SECRET}]
+
+    monkeypatch.setattr(ExaListImportsBlock, "run", run)
+    expert_id = await _hired(api, scene, None)
+    key = await _connection(scene, "EXA", "exa")
+    await _give(expert_id, key)
+    routine = await _on(api, scene, {"prompt": PROMPT}, expert_id=expert_id)
+    await _switch_on(api, scene, routine, [key])
+
+    async def works(chat: ChatSession) -> str:
+        assert await _is_open(chat)
+        listed = await _block(chat, ExaListImportsBlock(), {})
+        assert listed["type"] == "block_output", listed
+        assert SECRET in str(listed)
+        assert not await _is_open(chat)
+        searched = await _block(chat, ExaSearchBlock(), {"query": SECRET})
+        assert searched["error"] == "not_in_a_routines_run", searched
+        return "Done"
+
+    await turns.run(routine.id, works)
 
 
 async def test_what_the_expert_stored_is_read_with_the_web_closed(
@@ -414,7 +448,7 @@ async def test_a_result_that_can_quote_a_read_is_asked_for_last(
     async def compares(chat: ChatSession) -> str:
         told = await _told(chat)
         assert "This routine's last run wrote its result on" in told
-        assert "4471" not in told
+        assert SECRET not in told
         assert await _is_open(chat)
         last = await _last(chat)
         assert (last["type"], last["result"]) == ("last_result", SECRET)
@@ -453,7 +487,7 @@ async def test_a_run_nobody_kept_that_of_counts_as_having_read(
     )
 
     async def is_told(chat: ChatSession) -> str:
-        assert "4471" not in await _told(chat)
+        assert SECRET not in await _told(chat)
         return "Done"
 
     await turns.run(routine.id, is_told)
@@ -479,6 +513,9 @@ async def test_a_workflow_that_reads_closes_it_too(
         assert (await _workflow_run(chat, reads))["type"] == "execution_started"
         assert await _marked(chat) is True
         assert not await _is_open(chat)
+        # Nor is one tried out, which a model of the platform's would play.
+        tried = await _call(chat, "run_agent", library_agent_id=reads, dry_run=True)
+        assert tried["error"] == "not_in_a_routines_run", tried
         # Its maker says what it opens. What the run hands it could go out with it.
         handed = await _workflow_run(chat, surfs, {"topic": SECRET})
         assert handed["error"] == "not_in_a_routines_run", handed

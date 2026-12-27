@@ -9,7 +9,7 @@ from pydantic import SecretStr
 from backend.blocks import get_blocks
 from backend.blocks._base import Block, BlockEffect
 from backend.blocks.basic import FileStoreBlock
-from backend.blocks.exa.search import ExaSearchBlock
+from backend.blocks.exa.websets_import_export import ExaListImportsBlock
 from backend.blocks.github.issues import GithubListIssuesBlock
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
 from backend.blocks.io import AgentInputBlock
@@ -20,6 +20,7 @@ from backend.blocks.persistence import PersistInformationBlock, RetrieveInformat
 from backend.blocks.rss import ReadRSSFeedBlock
 from backend.blocks.sql_query_block import SQLQueryBlock
 from backend.blocks.stagehand.blocks import StagehandObserveBlock
+from backend.blocks.tavily.search import TavilySearchBlock
 from backend.blocks.text import FillTextTemplateBlock
 from backend.copilot.gate.web_or_own import (
     _LEAVE_THE_WEB_OPEN,
@@ -57,7 +58,8 @@ def _server(url: str) -> Credentials:
 
 
 ACCOUNTS = [
-    _account(name) for name in ("github", "openai", "exa", "database", "google", "http")
+    _account(name)
+    for name in ("github", "openai", "exa", "tavily", "database", "google")
 ]
 
 
@@ -75,9 +77,10 @@ def _key(id: str, provider: str | None = None) -> CredentialsMetaInput:
     [
         (GithubListIssuesBlock(), [_key("github")], OWN),
         (SQLQueryBlock(), [_key("database")], OWN),
-        (ExaSearchBlock(), [_key("exa")], THE_WEB),
+        (TavilySearchBlock(), [_key("tavily")], THE_WEB),
+        # It also hands back what was left there.
+        (ExaListImportsBlock(), [_key("exa")], ANYBODY),
         (AITextGeneratorBlock(), [_key("openai")], THE_WEB),
-        (SQLQueryBlock(), [_key("http")], ANYBODY),
         # Not one of its own, so the platform's.
         (AITextGeneratorBlock(), [_key("platform", "open_router")], THE_WEB),
         (SearchMemoryBlock(), [_key("platform", "mem0")], ANYBODY),

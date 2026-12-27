@@ -5,7 +5,8 @@ A run that nobody watches uses the web first and the team's own things after tha
 addresses up, or asks a model passes on what it is asked, so it goes with the web. Every
 other account answers from what it keeps, a database too.
 
-A service can be on both lists: it keeps things of the team's, and passes questions on.
+A service can be on both lists: it passes questions on, and can hand back what a person
+or an earlier run left there, such as a list, a job, a saved search or a sandbox.
 One that is on neither is treated as if it were on both, and `web_accounts_test.py` fails
 until somebody has put it on one. A catalog server goes by its name in the catalog.
 """
@@ -98,20 +99,35 @@ WAYS_TO_THE_WEB = frozenset(
 KEEPS_WHAT_IS_THE_TEAMS = frozenset(
     {
         # Both: they pass questions on as well.
+        "apollo",
+        "bannerbear",
+        "e2b",
+        "exa",
         "http",
         "microsoft_365_copilot",
         "treg",
+        "mcp_1inch",
+        "mcp_aimlapi",
         "mcp_amplemarket",
         "mcp_apify",
         "mcp_apollo_io",
         "mcp_clay",
+        "mcp_companyenrich",
         "mcp_composio",
+        "mcp_context7",
+        "mcp_context_dev",
+        "mcp_crustdata",
         "mcp_datarobot",
         "mcp_godaddy",
         "mcp_gojiberry_ai",
         "mcp_harmonic",
+        "mcp_higgsfield",
+        "mcp_mobbin",
+        "mcp_monid",
+        "mcp_openseo",
         "mcp_runlayer",
         "mcp_seekout",
+        "mcp_superme",
         "mcp_treg",
         "mcp_zapier",
         "mcp_zoominfo",

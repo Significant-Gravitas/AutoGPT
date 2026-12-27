@@ -481,6 +481,10 @@ async def test_its_chat_runs_the_routines_turn_and_no_other(
     assert not runs(chat, ScheduledTurnOrigin(schedule_id="a-follow-up"))
     assert not runs(chat, None)
     assert runs(plain, None)
+    # Nor does its turn run in a chat whose copy doesn't say that it is a run.
+    assert runs(plain, ScheduledTurnOrigin(routine_id=routine.id))
+    its = ScheduledTurnOrigin(routine_id=routine.id, team_expert_id=routine.expertId)
+    assert runs(chat, its) and not runs(plain, its)
 
 
 async def test_only_a_teams_expert_unattended_gets_such_a_chat(
