@@ -631,7 +631,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         texts = [
             # The reason to finish is not for the prompt, but for the user
             "" if tool.name == FINISH_COMMAND else str(result)
-            for tool, result in zip(tools, results)
+            for tool, result in zip(tools, results, strict=True)
         ]
         # Each token has at least one byte. So this mostly doesn't need the tokenizer,
         # which first has to be downloaded.

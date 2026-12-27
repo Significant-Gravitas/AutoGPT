@@ -43,7 +43,7 @@ PATH_ARGUMENTS = {
 }
 """The arguments of all commands that say which files or folders to use."""
 
-GIT_FOLDER = re.compile(r"(?<![^/\\:(*])\.git(?![^/\\:)*])", re.IGNORECASE)
+GIT_FOLDER = re.compile(r"[/\\:(]\.git[/\\:)]", re.IGNORECASE)
 """Finds the name of such a folder in a pattern."""
 
 USER_DATA = Path.home() / ".autogpt"
@@ -252,10 +252,12 @@ class CommandPermissionManager:
         pattern = self.get_pattern(command_name, arguments)
         scope, feedback = self.prompt_fn(command_name, args_str, arguments)
 
-        if scope == ApprovalScope.DENY:
-            # Denied - feedback goes to agent instead of execution
-            self._session_denied.add(perm_string)
-            return PermissionCheckResult(False, ApprovalScope.DENY, feedback)
+        if not pattern and scope in (ApprovalScope.WORKSPACE, ApprovalScope.AGENT):
+            scope = ApprovalScope.ONCE
+
+        if scope == ApprovalScope.ONCE:
+            # Allow this one time only, don't save anywhere
+            return PermissionCheckResult(True, ApprovalScope.ONCE, feedback)
         elif scope == ApprovalScope.WORKSPACE and pattern:
             self.workspace_settings.add_permission(pattern, self.settings_dir)
             return PermissionCheckResult(True, ApprovalScope.WORKSPACE, feedback)
@@ -263,8 +265,9 @@ class CommandPermissionManager:
             self.agent_permissions.add_permission(pattern, self.agent_dir)
             return PermissionCheckResult(True, ApprovalScope.AGENT, feedback)
         else:
-            # Allow this one time only, don't save anywhere
-            return PermissionCheckResult(True, ApprovalScope.ONCE, feedback)
+            # Denied - feedback goes to agent instead of execution
+            self._session_denied.add(perm_string)
+            return PermissionCheckResult(False, ApprovalScope.DENY, feedback)
 
     def forget_denials(self) -> None:
         """Ask again about commands that the user has denied before."""

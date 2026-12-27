@@ -14,8 +14,8 @@ from .telemetry import setup_telemetry
 @click.group(invoke_without_command=True)
 @click.pass_context
 def cli(ctx: click.Context):
-    # `acp` talks to another program over stdin and stdout, so it can't ask there. Nor
-    # can the scripts that still start `serve`.
+    # `acp` talks to another program over stdin and stdout, so it can't ask there. And
+    # `serve` only says what replaced it.
     setup_telemetry(may_ask=ctx.invoked_subcommand not in ("acp", "serve"))
 
     # Invoke `run` by default

@@ -1449,11 +1449,14 @@ class TestOwnData:
     @pytest.mark.parametrize(
         "pattern, allowed",
         [
-            ("copy_file(**.git**)", True),
             ("copy_file(a:.git/**)", True),
+            ("copy_file(**:.git/config)", True),
+            # These could also be about files like .gitignore
+            ("copy_file(**.git**)", False),
+            ("copy_file(a:.git**)", False),
             ("copy_file(a:**)", False),
             ("copy_file(**.github**)", False),
-            ("move_file(**.git**)", False),
+            ("move_file(**:.git/**)", False),
         ],
     )
     def test_a_pattern_for_git(
