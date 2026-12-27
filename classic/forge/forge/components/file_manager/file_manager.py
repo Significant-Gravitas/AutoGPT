@@ -305,16 +305,27 @@ class FileManagerComponent(
             self.workspace.make_dir(directory)
 
         files = self.workspace.list_files(source)
-        if not any(map(is_in_git_folder, files)):
+        others = [file for file in files if not self._leads_to_git(destination, file)]
+        if len(others) == len(files):
             self.workspace.copy(source, destination)
             return f"Copied '{source}' to '{destination}' successfully."
 
-        for file in files:
-            if not is_in_git_folder(file):
-                self.workspace.copy(source / file, destination / file)
+        for file in others:
+            self.workspace.copy(source / file, destination / file)
         return (
-            f"Copied '{source}' to '{destination}', but without the .git folder in it. "
-            "Copy that separately if you need it, because the user has to allow it."
+            f"Copied '{source}' to '{destination}', except for what belongs to .git "
+            "folders. Copy those separately if you need them, because the user has to "
+            "allow it."
+        )
+
+    def _leads_to_git(self, folder: str | Path, file: Path) -> bool:
+        """Whether a file gets into a .git folder that the name of its folder hides."""
+        if is_in_git_folder(file):
+            return True
+        # There can be a link
+        target = self.workspace.get_path(folder / file)
+        return is_in_git_folder(target) and not is_in_git_folder(
+            self.workspace.get_path(folder)
         )
 
     @command(
