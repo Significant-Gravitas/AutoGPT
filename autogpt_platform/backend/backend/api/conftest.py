@@ -100,22 +100,32 @@ class _RunsInProcess:
 
 @pytest.fixture
 def fresh_registration_limits(monkeypatch: pytest.MonkeyPatch) -> None:
-    """OAuth client registrations count per address for an hour; limits of the
-    test's own keep reruns from reaching the cap."""
-    _fresh_limiters(monkeypatch, oauth_registration, "_per_ip_limiter")
+    """OAuth client registrations count per address for an hour, and a verified
+    client's per client too; limits of the test's own keep reruns from
+    reaching the cap."""
+    _fresh_limiters(
+        monkeypatch,
+        oauth_registration,
+        "_per_ip_limiter",
+        "_overall_limiter",
+        "_verified_ip_limiter",
+        "_verified_client_limiter",
+    )
 
 
 @pytest.fixture
 def fresh_metadata_document_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     """New metadata-document clients count per user for an hour, likewise."""
-    _fresh_limiters(monkeypatch, oauth_client_metadata, "_per_user_limiter")
+    _fresh_limiters(
+        monkeypatch, oauth_client_metadata, "_per_user_limiter", "_overall_limiter"
+    )
 
 
 def _fresh_limiters(
-    monkeypatch: pytest.MonkeyPatch, module: ModuleType, per_caller: str
+    monkeypatch: pytest.MonkeyPatch, module: ModuleType, *names: str
 ) -> None:
     run = uuid.uuid4().hex
-    for name in (per_caller, "_overall_limiter"):
+    for name in names:
         limiter: RateLimiter = getattr(module, name)
         fresh = RateLimiter(
             f"{limiter.name}:test:{run}",

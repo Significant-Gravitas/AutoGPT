@@ -87,6 +87,16 @@ const TOAST_BY_BACKEND_CODE: Record<
     fallbackDescription:
       "Your Local PC executor isn't connected. Start it on your computer, then try again.",
   },
+  local_pc_off_in_organization: {
+    title: "This chat can't reach your computer",
+    fallbackDescription:
+      "This organization doesn't allow members' own computers. An owner or admin can change that in the organization's settings.",
+  },
+  local_pc_organization_unchecked: {
+    title: "Couldn't check your organization's settings",
+    fallbackDescription:
+      "Whether this organization allows members' own computers could not be checked just now. Try again.",
+  },
   max_budget_exhausted: {
     title: "Turn budget reached",
     fallbackDescription:

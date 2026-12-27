@@ -119,8 +119,21 @@ repos:
     hooks:
       - id: black
         name: Format (Black)
-        # local_executor/ is formatted with Ruff (see above).
-        exclude: ^local_executor/
+        # local_executor/ is formatted with Ruff (see above), and classic/ with
+        # its own Black (see below).
+        exclude: ^(local_executor|classic)/
+
+  - repo: local
+    # Classic's CI checks with the Black from its own lock file. Run that version here
+    # too: another one can format the same code differently.
+    hooks:
+      - id: black
+        name: Format (Black) - Classic
+        alias: black-classic
+        entry: poetry -P classic run black
+        files: ^classic/
+        types: [file, python]
+        language: system
 
   - repo: https://github.com/PyCQA/flake8
     rev: 7.0.0

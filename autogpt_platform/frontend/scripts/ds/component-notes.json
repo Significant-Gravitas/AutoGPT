@@ -77,6 +77,7 @@
   "molecules/ScrollableTabs": "Use for tabs over stacked sections where clicking a tab smooth-scrolls the panel to its section. Not for showing one panel at a time (use TabsLine).",
   "molecules/SearchInput": "Use for a controlled search box with a search icon, clear button and loading spinner. Not for general text fields (use Input).",
   "molecules/SecondaryMenu": "Use for styled content, items and separators inside Radix right-click or dropdown menus, with a destructive item. For ordinary menus use DropdownMenu.",
+  "molecules/SettingRow": "Use for one on/off setting: its name, a line under it that says what it does, and the switch beside them. `disabled` dims the row; `readOnly` only the switch, for a setting that is somebody else's to change. Not for a bare toggle (use Switch).",
   "molecules/Sheet": "Use for a panel that slides in from a screen edge (right by default) over a scrim. Not for a centred modal (use Dialog).",
   "molecules/ShowMoreText": "Use for cutting a plain string at a character limit with a small dots pill that expands it; takes a tone. Not for rich content (use Collapsible).",
   "molecules/Sidebar": "Use for low-level collapsible sidebar parts with useSidebar; a sheet on mobile. `resizable` on SidebarProvider turns SidebarRail into a drag handle that settles to the icon rail under the snap width. For the app's own sidebar, use AppSidebar.",

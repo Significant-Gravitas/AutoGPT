@@ -550,13 +550,19 @@ class TestShimConnectionManager:
         manager = ShimConnectionManager()
         old_websocket = ManagedWebSocket()
         new_websocket = ManagedWebSocket()
-        manager.register("s1", old_websocket, ShimHello(machine_id="old"))
+        manager.register(
+            "s1", old_websocket, ShimHello(machine_id="old", display_name="OFFICE-PC")
+        )
         shim = manager.get_or_create_shim("s1")
+        assert (shim.machine_id, shim.display_name) == ("old", "OFFICE-PC")
         old_route = asyncio.create_task(shim.wait_closed())
         await asyncio.sleep(0)
 
-        manager.register("s1", new_websocket, ShimHello(machine_id="new"))
+        manager.register(
+            "s1", new_websocket, ShimHello(machine_id="new", display_name="LAPTOP")
+        )
         await asyncio.wait_for(old_route, timeout=_HANG_SECONDS)
+        assert (shim.machine_id, shim.display_name) == ("new", "LAPTOP")
 
         assert old_websocket.close_code == 4427
         revocation = json.loads(old_websocket.sent[0])

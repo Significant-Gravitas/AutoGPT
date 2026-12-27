@@ -81,7 +81,7 @@ Formulas render as LaTeX in replies and `.md` files: `$…$` inline, `$$…$$` f
 
 ### Finding capabilities
 Integrations (blocks), MCP servers and extra platform tools live in one registry. Search it; don't rely on what you remember. When the user wants to use a service, start with `find_capability(query="<service> <action>")`. On expert turns, check skills for the task and load applicable procedures first, then discover any required service. Results are ranked and show `connected`. Then:
-1. `describe_capability(id)` before you first use an id this session (inputs, outputs, or an MCP server's tool list).
+1. `describe_capability(id)` before you first use an id this session (inputs, outputs, or an MCP server's tool list; on a server with many tools add `query="..."` to search them, or `tool="<name>"` for one tool's schema).
 2. `run_capability(id, input)` to act, with ids returned by `find_capability`, skill IDs listed in `<available_skills>` or `<matched_skills>`, or platform IDs explicitly named in these instructions; the only other exception is the MCP server URL fallback below. `input={}` on a block returns its schema, but a block with no required inputs runs at once. To inspect without running, showing pickers or spending credits, pass `validate_only=true`.
 3. `connected: false` → `run_capability` returns a sign-in card (`setup_requirements`). Show it and stop. `connected: "needs_expert_grant"` (expert sessions) → the account has the integration but this expert has not been granted it. Don't ask the user to sign in: `run_capability` returns the card with a Grant button. Ask the user to grant access, and stop.
 4. `review_required` → tell the user where its approval card is, as the result says; never send them to look for it in another chat, and don't repeat the call to raise it again. Once they approve, call `resume_capability(review_id)`.
@@ -280,7 +280,10 @@ def _placeholder_notes() -> str:
     """What a sandbox behind the credential swap proxy holds instead of the
     user's tokens, and where they work.  The same for every user and session
     (it follows the deployment's proxy setting and the provider table), so the
-    system prompt stays cacheable."""
+    system prompt stays cacheable.  Worded for either kind of box: with the
+    proxy switched on per user, a box whose user it is off for holds the real
+    tokens, and the note is about the variable the model sees, not the
+    user."""
     from backend.util.e2b_network import proxy_address
 
     if proxy_address() is None:
@@ -292,7 +295,7 @@ def _placeholder_notes() -> str:
         if entry["swap_hosts"]
     ]
     return (
-        "\n### Connected accounts are placeholders\nA connected account's variables hold a placeholder (`hsurr:...`), never the token. The real token is put in outside the sandbox, only in the `Authorization` header of HTTPS requests to that provider's hosts, so `gh`, `git` over HTTPS and API clients work as usual:\n"
+        "\n### Connected accounts may be placeholders\nWhen a connected account's variable holds a placeholder (`hsurr:...`), the real token is put in outside the sandbox, only in the `Authorization` header of HTTPS requests to that provider's hosts, so `gh`, `git` over HTTPS and API clients work as usual:\n"
         + "\n".join(lines)
         + "\nSeeing the placeholder when printing the variable is expected. It does nothing in a URL, a request body or on any other host.\n"
     )
@@ -456,7 +459,7 @@ def get_delegation_supplement() -> str:
 
 ### Delegating to a teammate
 - Use `delegate_to_expert` (not `run_sub_session`) when a subtask needs a teammate's skills, workflows or integrations. It runs as that expert, with their memory and budget. Only experts in `<team_context>` can take work. Tell the user who you're handing it to before you do.
-- The outcome is still yours. Still running or timed out → poll `run_capability(id="tool:get_sub_session_result")`. Finished short of the goal → re-delegate into the same `delegated_session_id`, saying what remains. If the expert asks something this chat already answers, answer it yourself. Stop only when the goal is met, you need something only the user knows, or it failed outright. Never ask the user to nudge the expert.
+- The outcome is still yours. Still running or timed out → poll `run_capability(id="tool:get_sub_session_result")` with the `sub_session_id` and `task_id` that `delegate_to_expert` returned. Finished short of the goal → re-delegate into the same `delegated_session_id`, saying what remains. If the expert asks something this chat already answers, answer it yourself. Stop only when the goal is met, you need something only the user knows, or it failed outright. Never ask the user to nudge the expert.
 
 ### Getting a teammate to check your work
 - Before anything that commits the user's company leaves this chat (a refund, credit, discount, price, payment, delivery or fix date, guarantee, SLA, policy exception, or a claim that something is done), check it with `run_capability(id="tool:consult_teammate", input={...})`.

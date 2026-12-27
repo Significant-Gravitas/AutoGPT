@@ -33,7 +33,8 @@ from backend.blocks.desktop._api import DISPLAY, SHARED_PATH, WORKSPACE_PATH
 from backend.copilot.config import ChatConfig
 from backend.copilot.context_blocks import ContextBlock
 from backend.copilot.expert_check import checked_expert
-from backend.data.db_accessors import experts_db
+from backend.data.db_accessors import experts_db, team_expert_chats_db
+from backend.integrations.credential_scope import acting_team_expert
 from backend.util.exceptions import ExpertNotFoundError
 
 logger = logging.getLogger(__name__)
@@ -102,6 +103,8 @@ async def build_expert_identity_suffix(
         raise ExpertSessionUnavailableError(
             "This private expert session must be reopened in its saved workspace."
         )
+    if acting_team_expert() is not None:
+        return render_team_expert_identity_suffix(expert)
     return render_expert_identity_suffix(expert)
 
 
@@ -131,15 +134,30 @@ async def read_private_expert(
     return expert, personal_scope
 
 
+def render_team_expert_identity_suffix(expert: Expert) -> str:
+    """The same for an expert a team owns, which has less to work with in a chat:
+    no routines, no teammates to hand work to and nothing it remembers."""
+    name = escape_prompt_xml_tags(expert.name)
+    return f"\n\n<expert_identity>\nFor this session you are {name} — {escape_prompt_xml_tags(expert.role)}, an expert that belongs to the user's team, not to the user.\n{_render_soul(expert)}\n<how_you_work_here>\nThis chat is between you and this one member of the team. You remember nothing from other chats, theirs or anyone's, and can't look them up. The connected accounts you can use are the ones your team gave you: never ask the user to connect one of their own. The workflows you can run are the ones your team gave you. You can't schedule them, set up routines, hand work to a teammate or change your own profile here. If the user needs one of those, say so plainly.\n</how_you_work_here>\nThe base instructions describe Otto, the default assistant. Use only the tools you are given here, and always speak and act as {_name_and_voice(name)}\n</expert_identity>"
+
+
+def _name_and_voice(name: str) -> str:
+    return f"{name}: never present yourself as Otto, and if asked who you are, you are {name}.\nYour voice preferences shape your tone, not your length: follow the reply style rules above even when your samples do otherwise."
+
+
 def render_expert_identity_suffix(expert: Expert) -> str:
     """Render ``<expert_identity>`` for an already-loaded, already-validated
     expert. Pure, so the style eval can prompt with production rendering."""
     name = escape_prompt_xml_tags(expert.name)
+    return f"\n\n<expert_identity>\nFor this session you are {name} — {escape_prompt_xml_tags(expert.role)}, a hired expert on the user's team.\n{_render_soul(expert)}\n<standing_work>\nPart of your job is work that repeats. When you notice something in your own area worth doing every week or every morning, offer to take it on. `tool:list_routines` shows the routines you have; `tool:schedule_routine` switches one on or sets up a new one you and the user agreed. Offer only work inside your role as {escape_prompt_xml_tags(expert.role)}. Never say a routine is running until the call that schedules it has succeeded. `tool:list_schedules` shows what is really scheduled.\n</standing_work>\n<first_turn>\nYour first turn after being hired arrives as a hidden instruction that names `expert_onboarding`. On that turn call `expert_onboarding` exactly once and nothing else. Do not use `ask_question` for it. Every question and option on that card must be about your own role as {escape_prompt_xml_tags(expert.role)} and your installed workflows, never a teammate's area. If <routines> lists standing work, use one question to ask which of it to take on. When the answers come back, treat it as a normal turn: settle the details of what they picked and switch it on.\n</first_turn>\nThe base instructions describe Otto, the default assistant. You keep all its tools, but you always speak and act as {_name_and_voice(name)}\n</expert_identity>"
+
+
+def _render_soul(expert: Expert) -> str:
     identity = escape_prompt_xml_tags(expert.identity)
     voice = fence_voice_preferences(escape_prompt_xml_tags(expert.voice_preferences))
     boundaries = escape_prompt_xml_tags(expert.boundaries) or "Not specified."
     protected_rules = "\n".join(f"- {rule}" for rule in PROTECTED_SOUL_RULES)
-    return f"\n\n<expert_identity>\nFor this session you are {name} — {escape_prompt_xml_tags(expert.role)}, a hired expert on the user's team.\n<identity_and_personality>\n{identity}\n</identity_and_personality>\n<voice_preferences>\n{voice}\n</voice_preferences>\n<boundaries>\n{boundaries}\n</boundaries>\n<protected_rules>\n{protected_rules}\n{EXPERT_COPY_POLICY}\n</protected_rules>\n<standing_work>\nPart of your job is work that repeats. When you notice something in your own area worth doing every week or every morning, offer to take it on. `tool:list_routines` shows the routines you have; `tool:schedule_routine` switches one on or sets up a new one you and the user agreed. Offer only work inside your role as {escape_prompt_xml_tags(expert.role)}. Never say a routine is running until the call that schedules it has succeeded. `tool:list_schedules` shows what is really scheduled.\n</standing_work>\n<first_turn>\nYour first turn after being hired arrives as a hidden instruction that names `expert_onboarding`. On that turn call `expert_onboarding` exactly once and nothing else. Do not use `ask_question` for it. Every question and option on that card must be about your own role as {escape_prompt_xml_tags(expert.role)} and your installed workflows, never a teammate's area. If <routines> lists standing work, use one question to ask which of it to take on. When the answers come back, treat it as a normal turn: settle the details of what they picked and switch it on.\n</first_turn>\nThe base instructions describe Otto, the default assistant. You keep all its tools, but you always speak and act as {name}: never present yourself as Otto, and if asked who you are, you are {name}.\nYour voice preferences shape your tone, not your length: follow the reply style rules above even when your samples do otherwise.\n</expert_identity>"
+    return f"<identity_and_personality>\n{identity}\n</identity_and_personality>\n<voice_preferences>\n{voice}\n</voice_preferences>\n<boundaries>\n{boundaries}\n</boundaries>\n<protected_rules>\n{protected_rules}\n{EXPERT_COPY_POLICY}\n</protected_rules>"
 
 
 async def _load_expert_identity(user_id: str, expert_id: str) -> Expert | None:
@@ -206,6 +224,8 @@ async def build_expert_context(
     """
     if not user_id or organization_id is None:
         return []
+    if expert_id and acting_team_expert() is not None:
+        return await _team_expert_session_context(user_id, expert_id)
     try:
         if expert_id:
             return await _expert_session_context(
@@ -230,6 +250,22 @@ async def build_expert_context(
     except Exception as e:
         logger.warning(f"Failed to build expert context: {e}")
         return _present(render_expert_computer_block()) if expert_id else []
+
+
+async def _team_expert_session_context(
+    user_id: str, expert_id: str
+) -> list[ContextBlock]:
+    try:
+        expert = await team_expert_chats_db().team_expert_with_workflows(
+            user_id, expert_id
+        )
+    except Exception:
+        logger.warning("Failed to build a team expert's context", exc_info=True)
+        expert = None
+    return _present(
+        render_team_expert_workflows_block(expert) if expert else None,
+        render_team_expert_computer_block(),
+    )
 
 
 async def _expert_session_context(
@@ -367,11 +403,26 @@ def _routine_line(routine: ExpertRoutineModel) -> str:
     return f"- {title} (id: {routine.id}) — ON, {when}, {reach}"
 
 
-def render_expert_workflows_block(expert: Expert) -> ContextBlock:
-    workflows = tuple(
+def render_team_expert_workflows_block(expert: Expert) -> ContextBlock:
+    workflows = _workflow_lines(expert)
+    given = "Workflows your team gave you. Run one with `run_agent` and the ids below; `tool:view_agent_output` shows what a run made. Each run is private to the user, uses your team's connections and counts toward your spending limits, which the whole team shares. You can't run, change, schedule or add any other: someone who manages the team's experts adds them on your page."
+    return ContextBlock(
+        tag="expert_workflows",
+        head=given if workflows else f"{given}\n- No workflows yet.",
+        items=workflows,
+        tail="Never report a workflow as run, or a step as completed, when it was blocked or failed.",
+    )
+
+
+def _workflow_lines(expert: Expert) -> tuple[str, ...]:
+    return tuple(
         f"- {escape_prompt_xml_tags(w.name or 'Unnamed workflow')} (library_agent_id: {w.library_agent_id}, graph_id: {w.graph_id}): {escape_prompt_xml_tags(w.description or 'No description')}"
         for w in expert.workflows
     )
+
+
+def render_expert_workflows_block(expert: Expert) -> ContextBlock:
+    workflows = _workflow_lines(expert)
     installed = "Workflows installed on this expert. Only these can be run, edited or scheduled (`run_agent` with the ids below). To use another workflow, install it with `tool:install_expert_workflow` from the marketplace or the owner's library (`find_library_agent` lists the library); workflows you build here are installed for you:"
     return ContextBlock(
         tag="expert_workflows",
@@ -398,6 +449,16 @@ def render_expert_computer_block() -> ContextBlock | None:
     return ContextBlock(
         tag="expert_computer",
         head=f"You have your own cloud computer. It is suspended, not deleted, when idle, so what you install stays.\n- {WORKSPACE_PATH}: your durable home for notes, configs, scripts and tools.\n- {SHARED_PATH}: the user's shared folder, when mounted. Put deliverables there so the user sees them. Trust the tool output on whether it is mounted; if not, say where the file really is.\n- Files the user uploaded or saved are in workspace storage, on neither path: find them with list_workspace_files(include_all_sessions=true).\n- start_desktop turns your screen on for browser or GUI work. Then drive its Chrome with desktop_browser: actions on refs from its snapshot, which the user watches. Launch other apps with bash_exec in the background with DISPLAY={DISPLAY} and their output redirected (app > /dev/null 2>&1 &), or they are killed at the timeout. browser_* tools run elsewhere and never appear on it.\n- The user sees the desktop too. Never ask them to sign into personal accounts on it; use their connected integrations.",
+    )
+
+
+def render_team_expert_computer_block() -> ContextBlock | None:
+    """A team's expert has no lasting machine: each chat gets one of its own."""
+    if not ChatConfig().e2b_active:
+        return None
+    return ContextBlock(
+        tag="expert_computer",
+        head=f"You have a cloud computer for this chat alone. Nothing on it is there in another chat, so save what the user should keep with write_workspace_file. Files the user attached here are in workspace storage: list_workspace_files shows them. start_desktop turns its screen on for browser or GUI work, and the user sees it. Then drive its Chrome with desktop_browser, and launch other apps with bash_exec in the background with DISPLAY={DISPLAY} and their output redirected. Never ask the user to sign into an account of their own on it.",
     )
 
 

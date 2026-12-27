@@ -25,16 +25,19 @@ on:
 
 permissions: {}
 
+# Timed runs queue behind each other. GitHub keeps only the newest one waiting,
+# which covers whatever the one it replaced would have. A run by hand gets a
+# group of its own, so a timed run can't cancel it while it waits for a runner.
 concurrency:
-  group: pr-label-size-and-scope
+  group: ${{ github.event_name == 'schedule' && 'pr-label-size-and-scope' || format('pr-label-size-and-scope-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
   label:
     if: github.repository == 'Significant-Gravitas/AutoGPT'
     runs-on: ubuntu-latest
-    # Runs share one queue. A scheduled run takes a minute or two; a run by
-    # hand over weeks of pull requests takes longer.
+    # A scheduled run takes a minute or two; a run by hand over weeks of pull
+    # requests takes longer.
     timeout-minutes: 30
     permissions:
       actions: read # find when the last scheduled run started

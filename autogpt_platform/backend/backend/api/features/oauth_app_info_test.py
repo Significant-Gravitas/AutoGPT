@@ -157,6 +157,8 @@ async def test_app_info_accepts_a_desktop_apps_registered_link():
     [
         ("https://claude.ai/oauth/claude-code-client-metadata", "claude.ai", True),
         ("https://agents.example/oauth/client.json", "agents.example", False),
+        ("https://muse.ai/oauth/client.json", "muse.ai", True),
+        ("https://muse.ai/oauth/other.json", "muse.ai", False),
     ],
 )
 async def test_a_client_identified_by_a_metadata_document_is_shown_by_its_host(
@@ -171,6 +173,11 @@ async def test_a_client_identified_by_a_metadata_document_is_shown_by_its_host(
         oauth_client_metadata.settings.config,
         "oauth_verified_client_hosts",
         ["claude.ai", "chatgpt.com"],
+    )
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_verified_client_ids",
+        ["https://muse.ai/oauth/client.json"],
     )
     app = (_app_info_app(None, REGISTERED)).model_copy(update={"client_id": client_id})
     find = AsyncMock(return_value=app)

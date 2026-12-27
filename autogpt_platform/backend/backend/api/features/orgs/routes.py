@@ -229,8 +229,9 @@ async def update_org(
             name=request.name,
             slug=request.slug,
             description=request.description,
-            avatar_url=request.avatar_url,
             memory_hold_buffer=request.memory_hold_buffer,
+            members_computers_allowed=request.members_computers_allowed,
+            members_screens_allowed=request.members_screens_allowed,
         ),
         actor_user_id=ctx.user_id,
     )
