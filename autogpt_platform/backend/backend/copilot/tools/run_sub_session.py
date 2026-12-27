@@ -307,15 +307,8 @@ class RunSubSessionTool(BaseTool):
                     message="codex_session_route_mismatch",
                     session_id=session.session_id,
                 ).from_outside()
-            if session.metadata.for_workflow and not await continue_for_workflow(owned):
-                return ErrorResponse(
-                    message=(
-                        f"sub_autopilot_session_id {sub_session_param} knows what "
-                        "the organization says about itself, which a workflow's "
-                        "chat isn't told. Leave empty to start a fresh sub."
-                    ),
-                    session_id=session.session_id,
-                ).from_outside()
+            if session.metadata.for_workflow:
+                await continue_for_workflow(owned)
             inner_session_id = sub_session_param
             opened_here = False
         else:

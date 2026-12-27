@@ -2924,23 +2924,19 @@ async def _write_autopilot_mode(
     return True
 
 
-async def continue_for_workflow(chat: ChatSessionInfo) -> bool:
+async def continue_for_workflow(chat: ChatSessionInfo) -> None:
     """Mark *chat*, which a workflow is about to go on with, as one a workflow
     opened, so it isn't told what its company says about itself from here on
-    (``ChatSessionInfo.company_organization_id``). False when it was told
-    already: the workflow can't go on with that one."""
+    (``ChatSessionInfo.company_organization_id``). What it was told before stays
+    in its history."""
     if chat.metadata.for_workflow:
-        return True
+        return
     async with _get_session_lock(chat.session_id) as lock_acquired:
         if not lock_acquired:
             raise RedisError(f"Could not serialize marking session {chat.session_id}")
-        marked = await chat_db().mark_chat_session_for_workflow(
-            chat.session_id, chat.user_id
-        )
-        if marked:
-            # The turn reads the chat from the cache first.
-            await invalidate_session_cache(chat.session_id)
-        return marked
+        await chat_db().mark_chat_session_for_workflow(chat.session_id, chat.user_id)
+        # The turn reads the chat from the cache first.
+        await invalidate_session_cache(chat.session_id)
 
 
 async def reserve_session_folder_id(

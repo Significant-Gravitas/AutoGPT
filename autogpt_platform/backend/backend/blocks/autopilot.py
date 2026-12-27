@@ -795,17 +795,7 @@ class AutoPilotBlock(Block):
                 )
                 return
 
-            if not await continue_for_workflow(existing_session):
-                yield "session_id", sid
-                yield (
-                    "error",
-                    (
-                        "That chat with Otto knows what your organization says about "
-                        "itself, which a workflow isn't told. Start a new session "
-                        "for this workflow."
-                    ),
-                )
-                return
+            await continue_for_workflow(existing_session)
 
         # A run outside any organization has nothing to check (the check allows
         # it), so it makes no call to the database manager.

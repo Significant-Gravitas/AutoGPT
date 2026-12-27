@@ -2586,12 +2586,11 @@ class TestHandoffReentry:
         assert mock_turn.await_count == 1, "must not inject a turn into the handoff"
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("marked", [True, False])
-    async def test_a_workflows_chat_goes_on_only_with_a_thread_told_nothing(
-        self, roster, mock_turn, mock_sessions, monkeypatch, marked
+    async def test_a_thread_a_workflows_chat_goes_on_with_is_marked(
+        self, roster, mock_turn, mock_sessions, monkeypatch
     ):
-        """Of what the company says about itself."""
-        goes_on = AsyncMock(return_value=marked)
+        """Not one that a person's own chat goes on with."""
+        goes_on = AsyncMock()
         monkeypatch.setattr(
             "backend.copilot.tools.delegate_to_expert.continue_for_workflow", goes_on
         )
@@ -2609,8 +2608,7 @@ class TestHandoffReentry:
             )
 
         goes_on.assert_awaited_once_with(mock_sessions[0])
-        assert isinstance(r, ErrorResponse) is not marked
-        assert mock_turn.await_count == (3 if marked else 2)
+        assert not isinstance(r, ErrorResponse)
 
 
 class TestPollScope:

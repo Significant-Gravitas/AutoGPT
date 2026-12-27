@@ -268,7 +268,7 @@ async def test_autopilot_block_resumes_every_session_a_person_did_not_start(
         ),
         patch(
             "backend.copilot.model.continue_for_workflow",
-            new=AsyncMock(return_value=True),
+            new=AsyncMock(),
         ),
         patch.object(block, "execute_copilot", execute_copilot),
     ):

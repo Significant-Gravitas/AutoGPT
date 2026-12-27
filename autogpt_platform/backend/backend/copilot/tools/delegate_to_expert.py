@@ -565,13 +565,8 @@ async def _resolve_session(
             "empty to open a fresh one.",
             session,
         )
-    if session.metadata.for_workflow and not await continue_for_workflow(prior):
-        return _error(
-            f"That delegation thread with {target.name} knows what the "
-            "organization says about itself, which a workflow's chat isn't told. "
-            "Leave delegated_session_id empty to open a fresh one.",
-            session,
-        )
+    if session.metadata.for_workflow:
+        await continue_for_workflow(prior)
     return delegated_session_id
 
 

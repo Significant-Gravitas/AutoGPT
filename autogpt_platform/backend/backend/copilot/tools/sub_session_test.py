@@ -356,12 +356,11 @@ class TestRunSubSession:
         assert mock_model["created"][0].metadata.for_workflow is for_workflow
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("marked", [True, False])
-    async def test_a_workflows_chat_goes_on_only_with_a_sub_told_nothing(
-        self, mock_queue, mock_waiter, mock_model, monkeypatch, marked
+    async def test_a_sub_a_workflows_chat_goes_on_with_is_marked(
+        self, mock_queue, mock_waiter, mock_model, monkeypatch
     ):
-        """Of what the company says about itself."""
-        goes_on = AsyncMock(return_value=marked)
+        """Not one that a person's own chat goes on with."""
+        goes_on = AsyncMock()
         monkeypatch.setattr(
             "backend.copilot.tools.run_sub_session.continue_for_workflow", goes_on
         )
@@ -378,7 +377,7 @@ class TestRunSubSession:
             )
 
         goes_on.assert_awaited_once_with(mock_model["created"][0])
-        assert isinstance(r, ErrorResponse) is not marked
+        assert not isinstance(r, ErrorResponse)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

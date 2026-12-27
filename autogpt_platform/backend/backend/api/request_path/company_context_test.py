@@ -505,7 +505,7 @@ async def test_a_chat_a_workflow_starts_gets_none_of_it(
 
 
 @pytest.mark.parametrize("told", [False, True])
-async def test_a_chat_a_workflow_goes_on_with_gets_none_of_it(
+async def test_a_chat_a_workflow_goes_on_with_is_told_nothing_new(
     api: httpx.AsyncClient,
     scene: Scene,
     model: Model,
@@ -513,7 +513,7 @@ async def test_a_chat_a_workflow_goes_on_with_gets_none_of_it(
     told: bool,
 ) -> None:
     """One saved before its chats were marked, and one that a scheduled follow-up
-    opened. The workflow can't go on with one that was told already."""
+    opened, which has the text already and keeps it."""
     place = Place(person=scene.member, org_id=scene.org_id, team_id=scene.team_id)
     if told:
         await _write(api, scene, scene.owner, ABOUT)
@@ -526,8 +526,7 @@ async def test_a_chat_a_workflow_goes_on_with_gets_none_of_it(
     )
     await _say(monkeypatch, place, chat.session_id, "Write to the Hill school")
     assert model.read().count(BLOCK) == int(told)
-    await _write(api, scene, scene.owner, ABOUT)
-
+    await _write(api, scene, scene.owner, "We rent boats.")
     running = await get_chat_session(chat.session_id)
     assert running is not None
 
@@ -548,17 +547,15 @@ async def test_a_chat_a_workflow_goes_on_with_gets_none_of_it(
         )
     }
 
-    assert ran.await_count == int(not told)
-    if told:
-        assert "Start a new session" in outputs["error"]
-        return
+    ran.assert_awaited_once()
     assert "error" not in outputs
     # A turn from before, which ends only now, doesn't undo it, whether the
     # marked chat is cached (the second time) or not.
     for text in ("Say who this company is", "Say it again"):
         await upsert_chat_session(running)
         await _say(monkeypatch, place, chat.session_id, text)
-        assert COMPANY_CONTEXT_TAG not in model.read()
+        assert model.read().count(f"<{COMPANY_CONTEXT_TAG}>") == int(told)
+        assert "We rent boats." not in model.read()
 
 
 async def test_only_the_owner_and_admins_write_it_and_every_member_reads_it(

@@ -401,8 +401,8 @@ organization, as a `<company_context>` block (`backend/copilot/company_context.p
   outside the organization, and its answer goes where the workflow sends it. Such
   a chat, and each one it opens in turn, is marked `for_workflow`. One that a
   workflow goes on with, saved before that mark or opened by a scheduled
-  follow-up, is marked then. If it was told the text already, the workflow is
-  asked to start a new one.
+  follow-up, is marked then and told nothing new. A text it has already stays in
+  its history.
 - **It is background.** The block says so, and `SHARED_TOOL_NOTES` tells the model
   how to read it. It is escaped, capped and quoted line by line. Its tag is one
   only the server writes, so a typed one is removed, and the chat never shows it.
