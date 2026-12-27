@@ -21,6 +21,11 @@ EXPANDED_DESCRIPTION_MAX_CHARS = 8000
 # The reply is counted as the base counts it: as JSON, escapes included.
 EXPANDED_REPLY_MAX_CHARS = 45_000
 _CUT_TRIES = 4
+# What the reply sends when not even the shortest cut of a schema fits.
+_OMITTED = {"$truncated": "schema omitted to fit the reply"}
+# The reply nests the schema three containers down (the reply, its tools,
+# the tool), and pydantic's depth limit counts from the top of the reply.
+_NESTING_CHARS = len(to_json({"tools": [{"input_schema": None}]})) - len("null")
 
 
 def one_tool_reply(
@@ -41,7 +46,7 @@ def one_tool_reply(
         fits_expanded = (
             not expand
             and expanded == match.description
-            and not _schema_within(match.input_schema, room)[1]
+            and _fits_whole(match.input_schema, room)
         )
         message += shortened_note(expand, fits_expanded)
     info = MCPToolInfo(name=match.name, description=description, input_schema=schema)
@@ -66,9 +71,10 @@ def _expanded_room(
 def _schema_within(
     schema: dict[str, Any], max_chars: int
 ) -> tuple[dict[str, Any], bool]:
-    """*schema* parsed for the reply, cut until both ``json.dumps`` and the
-    reply write it in at most *max_chars*, and whether it was cut; with no
-    schema left when no cut fits."""
+    """*schema* parsed for the reply and whether it was cut. ``bounded_schema``
+    cuts it to *max_chars* as ``json.dumps`` writes it, and this cuts further
+    until the reply writes it within that too; past every cut, a marker
+    that the schema was left out, or nothing."""
     cap = max_chars
     for _ in range(_CUT_TRIES):
         bounded = bounded_schema(schema, max(cap, 0))
@@ -80,16 +86,25 @@ def _schema_within(
         # at all: cut it to its top level within the same room.
         excess = 0 if written is None else written - max_chars
         cap = min(cap - excess, len(bounded.text) - 1)
-    return {}, True
+    return (_OMITTED if len(json.dumps(_OMITTED)) <= max_chars else {}), True
+
+
+def _fits_whole(schema: dict[str, Any], max_chars: int) -> bool:
+    """Whether ``_schema_within`` would keep *schema* whole within *max_chars*."""
+    if len(json.dumps(schema)) > max_chars:
+        return False
+    written = _written_length(schema)
+    return written is not None and written <= max_chars
 
 
 def _written_length(value: Any) -> int | None:
-    """How long the reply writes *value*, or None when it is too deep for the
-    reply to write."""
+    """How long the reply writes *value* as a tool's input schema, or None
+    when it is nested too deep for the reply to write."""
     try:
-        return len(to_json(value, inf_nan_mode="null").decode())
+        nested = to_json({"tools": [{"input_schema": value}]}, inf_nan_mode="null")
     except PydanticSerializationError:
         return None
+    return len(nested.decode()) - _NESTING_CHARS
 
 
 def _sent_prefix(text: str, max_chars: int) -> str:

@@ -6,6 +6,7 @@ from typing import Any
 import prisma.models
 import pytest
 import pytest_asyncio
+from pydantic_core import PydanticSerializationError, to_json
 
 from backend.api.features.orgs.db import get_user_default_team
 from backend.blocks.basic import StoreValueBlock
@@ -99,6 +100,18 @@ def _nested(levels: int) -> dict[str, Any]:
     return schema
 
 
+def _deepest_writable() -> int:
+    """The deepest ``_nested`` object pydantic writes on its own, three levels
+    deeper than it can inside a reply (the limit differs by platform)."""
+    levels = 1
+    while True:
+        try:
+            to_json(_nested(levels + 1))
+        except PydanticSerializationError:
+            return levels
+        levels += 1
+
+
 # A description at the expanded cap whose quotes and newlines take two
 # characters each as sent, beside a schema that would fit were it counted raw
 # against 43,000 characters: too much for one reply of 45,000.
@@ -114,6 +127,11 @@ HOSTILE_SCHEMAS = [
         "small_numbers",
         "Numbers the reply writes longer than json.dumps does.",
         {"type": "object", "properties": {"rate": {"enum": [1e-05] * 5650}}},
+    ),
+    tool(
+        "nested_past_the_reply",
+        "Writable alone, too deep once the reply nests it.",
+        _nested(_deepest_writable()),
     ),
     tool(
         "nested_too_deep",
@@ -359,7 +377,8 @@ async def test_a_hostile_schema_is_cut_to_its_cap(
 
     assert isinstance(response, MCPToolsDiscoveredResponse)
     [info] = response.tools
-    assert info.input_schema
+    assert info.input_schema is not None
+    assert info.input_schema.get("type") == "object"
     if not expand:
         assert len(json.dumps(info.input_schema)) <= ONE_TOOL_SCHEMA_MAX_CHARS
     assert len(response.model_dump_json(exclude_none=True)) <= EXPANDED_REPLY_MAX_CHARS
@@ -488,9 +507,10 @@ async def test_a_malformed_required_list_leaves_the_listing_whole(
     )
 
     assert isinstance(response, MCPToolsDiscoveredResponse)
-    assert [(info.name, info.params) for info in response.tools[:1]] == [
-        ("malformed_required", "a*")
+    assert [info.name for info in response.tools] == [
+        listed["name"] for listed in [malformed, *CATALOG[:2]]
     ]
+    assert response.tools[0].params == "a*"
     assert server.calls == []
 
 

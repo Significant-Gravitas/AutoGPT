@@ -21,7 +21,6 @@ _PROPERTIES_LEFT_OUT = (
 class BoundedSchema(BaseModel):
     text: str
     shortened: bool
-    full_length: int
 
 
 def summarize_params(schema: dict | None) -> str | None:
@@ -58,8 +57,8 @@ def bounded_schema_hint(schema: dict | None, max_chars: int) -> str:
 
 
 def bounded_schema(schema: dict | None, max_chars: int) -> BoundedSchema:
-    """*schema* as valid JSON of at most *max_chars*, whether it had to be
-    shortened, and the length of its full JSON.
+    """*schema* as valid JSON of at most *max_chars*, and whether it had to
+    be shortened.
 
     Small schemas pass through verbatim. Oversized ones are reduced
     structurally: top-level properties keep only their ``type`` and a
@@ -69,10 +68,8 @@ def bounded_schema(schema: dict | None, max_chars: int) -> BoundedSchema:
     """
     full = json.dumps(schema)
     if len(full) <= max_chars:
-        return BoundedSchema(text=full, shortened=False, full_length=len(full))
-    return BoundedSchema(
-        text=_shortened(schema, max_chars), shortened=True, full_length=len(full)
-    )
+        return BoundedSchema(text=full, shortened=False)
+    return BoundedSchema(text=_shortened(schema, max_chars), shortened=True)
 
 
 def _shortened(schema: dict | None, max_chars: int) -> str:
