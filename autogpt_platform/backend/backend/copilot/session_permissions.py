@@ -84,8 +84,43 @@ TEAM_EXPERT_ALLOWED_TOOLS: tuple[str, ...] = (
     "web_search",
     "write_workspace_file",
 )
-# Those the SDK brings itself. They work on the chat's own box.
+# What it may do in a run of one of its routines, which nobody watches. Left out of the
+# above: the shell and the desktop, whose computer has a network of its own; asking or
+# showing somebody something; connecting an account; deleting a file; and routines, so
+# that none sets up another. ``gate/unwatched.py`` says which calls of the rest may run.
+_NOT_IN_A_ROUTINES_RUN: frozenset[str] = frozenset(
+    {
+        "ask_question",
+        "bash_exec",
+        "connect_integration",
+        "delete_workspace_file",
+        "desktop_browser",
+        "list_routines",
+        "render_ui",
+        "resume_capability",
+        "schedule_routine",
+        "start_desktop",
+    }
+)
+TEAM_ROUTINE_ALLOWED_TOOLS: tuple[str, ...] = (
+    *(name for name in TEAM_EXPERT_ALLOWED_TOOLS if name not in _NOT_IN_A_ROUTINES_RUN),
+    "read_last_result",
+)
+# Those the SDK brings itself. They work on the chat's own box, by no rule of a run, so a
+# run has none of them.
 _TEAM_EXPERT_SDK_TOOLS: tuple[str, ...] = ("Edit", "Glob", "Grep", "Read", "Write")
+
+
+def is_unwatched_run(session: ChatSessionInfo) -> bool:
+    """Whether the chat is a run of a team expert's routine, with nobody in it."""
+    return bool(session.metadata.team_expert and session.metadata.team_routine_id)
+
+
+def team_expert_tools(session: ChatSessionInfo) -> tuple[str, ...]:
+    """What the team's expert the chat is with may call in it."""
+    if is_unwatched_run(session):
+        return TEAM_ROUTINE_ALLOWED_TOOLS
+    return TEAM_EXPERT_ALLOWED_TOOLS
 
 
 def resolve_session_permissions(
@@ -95,7 +130,7 @@ def resolve_session_permissions(
     (unrestricted) for an ordinary chat.
 
     An onboarding interview gets the :data:`ONBOARDING_INTERVIEW_ALLOWED_TOOLS`
-    whitelist, a chat with a team's expert :data:`TEAM_EXPERT_ALLOWED_TOOLS`; a
+    whitelist, a chat with a team's expert :func:`team_expert_tools`; a
     builder-bound session gets the :data:`BUILDER_BLOCKED_TOOLS` blacklist. Reads
     ``metadata`` only — works on either the bare ``ChatSessionInfo`` (no messages)
     or the full ``ChatSession``.
@@ -108,8 +143,9 @@ def resolve_session_permissions(
             tools_exclude=False,
         )
     if session.metadata.team_expert:
+        from_the_sdk = () if is_unwatched_run(session) else _TEAM_EXPERT_SDK_TOOLS
         return CopilotPermissions(
-            tools=[*TEAM_EXPERT_ALLOWED_TOOLS, *_TEAM_EXPERT_SDK_TOOLS],
+            tools=[*team_expert_tools(session), *from_the_sdk],
             tools_exclude=False,
         )
     if not session.metadata.builder_graph_id:

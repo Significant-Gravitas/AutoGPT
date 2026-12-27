@@ -29,6 +29,7 @@ from backend.copilot.scheduled_chats.failure_notices import (
 from backend.copilot.scheduled_chats.forget import owned_routines, resolve_alert
 from backend.copilot.scheduled_chats.jobs import (
     jobs_paused,
+    may_resume,
     pause_jobs,
     resume_jobs,
     team_routine_key,
@@ -37,7 +38,7 @@ from backend.copilot.scheduled_chats.jobs import (
 from backend.copilot.scheduled_chats.notices import ScheduledChatNotice, post_notice
 from backend.copilot.scheduled_chats.outcomes import RunFailure, RunOutcome
 from backend.copilot.scheduled_chats.streaks import Streak, StreakStep, advance
-from backend.data.expert_access import team_expert_standing
+from backend.data.expert_access import manages_team_experts
 
 logger = logging.getLogger(__name__)
 
@@ -143,12 +144,14 @@ async def resume_scheduled_chat(user_id: str, schedule_key: str) -> bool:
 
     Its jobs are resumed before the streak is cleared, all of them or none:
     a failure keeps the row, so the chat still reads as paused and Resume can
-    be tried again.
+    be tried again. So does one that isn't theirs to resume any more (`may_resume`).
     """
     row = await ScheduledChatStreak.prisma().find_unique(
         where=_key(user_id, schedule_key)
     )
     if row is None or row.pausedAt is None:
+        return False
+    if not await may_resume(user_id, row.scheduleIds):
         return False
     await resume_jobs(user_id, row.scheduleIds)
     await ScheduledChatStreak.prisma().delete(where={"id": row.id})
@@ -197,9 +200,7 @@ async def team_routine_scopes(
     managed = {
         team_id
         for team_id in {row.Expert.teamId for row in rows if row.Expert}
-        if team_id
-        and (standing := await team_expert_standing(user_id, organization_id, team_id))
-        and standing.may_manage
+        if team_id and await manages_team_experts(user_id, organization_id, team_id)
     }
     return {
         row.id: (organization_id, row.Expert.teamId)

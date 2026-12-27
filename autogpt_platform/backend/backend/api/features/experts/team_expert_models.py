@@ -284,6 +284,11 @@ class TeamExpertRoutine(BaseModel):
         "on. It runs on their usage in the organization. Null while it is off, and "
         "once their account is erased."
     )
+    connection_ids: list[str] | None = Field(
+        default=None,
+        description="Which of the expert's connections its runs may use. Null for "
+        "someone outside the team.",
+    )
     stopped_by: Literal["nobody_responsible", "not_a_manager"] | None = Field(
         default=None,
         description="Why it doesn't run although it is on, in the list: whoever was "
@@ -310,6 +315,7 @@ class TeamExpertRoutine(BaseModel):
             from_roster=row.source == ExpertRoutineSource.TEMPLATE,
             enabled=enabled,
             responsible_user_id=row.responsibleUserId if enabled else None,
+            connection_ids=row.connectionIds,
         )
 
 
@@ -329,8 +335,19 @@ class TeamExpertRoutineChanged(BaseModel):
 class TeamExpertRoutineSwitchedOn(BaseModel):
     routine: TeamExpertRoutine
     notice: str = Field(
-        description="Whose usage it runs on and who can read its runs, to show whoever "
-        "switched it on."
+        description="Whose usage it runs on, who can read its runs and which connections "
+        "they use, to show whoever switched it on."
+    )
+
+
+class SwitchTeamExpertRoutineOnRequest(BaseModel):
+    connection_ids: (
+        list[Annotated[str, StringConstraints(min_length=1, max_length=128)]] | None
+    ) = Field(
+        default=None,
+        max_length=100,
+        description="Which of the expert's connections its runs may use, replacing "
+        "those it had. Left out, it keeps them; a new routine has none.",
     )
 
 

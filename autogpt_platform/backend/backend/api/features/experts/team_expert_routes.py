@@ -47,6 +47,7 @@ from backend.api.features.experts.team_expert_models import (
     GiveTeamExpertConnectionRequest,
     HireForTeamRequest,
     RaiseForTeamRequest,
+    SwitchTeamExpertRoutineOnRequest,
     TeamExpertAvatarUpdate,
     TeamExpertConnectionList,
     TeamExpertDetail,
@@ -382,12 +383,22 @@ async def update_team_expert_routine(
     },
 )
 async def enable_team_expert_routine(
-    org_id: str, ws_id: str, expert_id: str, routine_id: str, user_id: Caller
+    org_id: str,
+    ws_id: str,
+    expert_id: str,
+    routine_id: str,
+    user_id: Caller,
+    request: SwitchTeamExpertRoutineOnRequest | None = None,
 ) -> TeamExpertRoutineSwitchedOn:
     """The caller becomes responsible for it, also when it was on already."""
     try:
         return await team_expert_routines.switch_team_routine_on(
-            user_id, org_id, ws_id, expert_id, routine_id
+            user_id,
+            org_id,
+            ws_id,
+            expert_id,
+            routine_id,
+            connection_ids=request.connection_ids if request else None,
         )
     except RoutineUnansweredAsksError as e:
         raise HTTPException(409, detail=str(e)) from e

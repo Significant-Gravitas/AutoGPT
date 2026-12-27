@@ -85,6 +85,7 @@ _READ = frozenset(
         "memory_forget_search",
         "memory_search",
         "read_expert_chat",
+        "read_last_result",
         "request_work_check",
         "read_skill",
         "read_workspace_file",

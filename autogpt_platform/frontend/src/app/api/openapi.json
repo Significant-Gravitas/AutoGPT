@@ -19579,6 +19579,21 @@
             "schema": { "type": "string", "title": "Routine Id" }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/SwitchTeamExpertRoutineOnRequest"
+                  },
+                  { "type": "null" }
+                ],
+                "title": "Request"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -43717,6 +43732,7 @@
           "desktop_stream",
           "web_fetch",
           "web_search",
+          "last_result",
           "feature_request_search",
           "feature_request_created",
           "memory_store",
@@ -47237,6 +47253,24 @@
         "required": ["recent_searches", "providers", "top_blocks"],
         "title": "SuggestionsResponse"
       },
+      "SwitchTeamExpertRoutineOnRequest": {
+        "properties": {
+          "connection_ids": {
+            "anyOf": [
+              {
+                "items": { "type": "string", "maxLength": 128, "minLength": 1 },
+                "type": "array",
+                "maxItems": 100
+              },
+              { "type": "null" }
+            ],
+            "title": "Connection Ids",
+            "description": "Which of the expert's connections its runs may use, replacing those it had. Left out, it keeps them; a new routine has none."
+          }
+        },
+        "type": "object",
+        "title": "SwitchTeamExpertRoutineOnRequest"
+      },
       "TableBlock": {
         "properties": {
           "type": { "type": "string", "const": "table", "title": "Type" },
@@ -47644,6 +47678,14 @@
             "title": "Responsible User Id",
             "description": "Who switched it on, or last changed what it does while it was on. It runs on their usage in the organization. Null while it is off, and once their account is erased."
           },
+          "connection_ids": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Connection Ids",
+            "description": "Which of the expert's connections its runs may use. Null for someone outside the team."
+          },
           "stopped_by": {
             "anyOf": [
               {
@@ -47708,7 +47750,7 @@
           "notice": {
             "type": "string",
             "title": "Notice",
-            "description": "Whose usage it runs on and who can read its runs, to show whoever switched it on."
+            "description": "Whose usage it runs on, who can read its runs and which connections they use, to show whoever switched it on."
           }
         },
         "type": "object",

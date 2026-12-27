@@ -22,13 +22,19 @@ from backend.copilot.gate.subject import (
     graph_cost_credits,
     workflow_subject,
 )
+from backend.copilot.gate.unwatched import (
+    why_workflow_not_now,
+    why_workflow_not_unwatched,
+)
 from backend.copilot.gate.workflow import awaiting_whom, card_chat_for_run
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import denied_graph_providers
 from backend.copilot.providers import SUPPORTED_PROVIDERS
+from backend.copilot.session_permissions import is_unwatched_run
 from backend.copilot.tool_display import emit_tool_display_name
 from backend.copilot.tracking import track_chat_outcome
 from backend.copilot.tree import charge_credits
+from backend.copilot.unwatched_run import NOT_IN_A_ROUTINES_RUN
 from backend.data.db_accessors import (
     execution_db,
     graph_db,
@@ -412,6 +418,8 @@ class RunAgentTool(BaseTool):
         if session.dry_run:
             params.dry_run = True
         session_id = session.session_id
+        if params.dry_run and is_unwatched_run(session):
+            return _not_in_a_run(_NO_TRIAL, session_id)
         if _not_for_team_experts(params):
             return ErrorResponse(
                 message=(
@@ -550,6 +558,13 @@ class RunAgentTool(BaseTool):
                     graph_version=graph.version,
                 ).from_outside()
 
+            if is_unwatched_run(session):
+                asks = library_agent is None or (
+                    library_agent.settings.human_in_the_loop_safe_mode
+                )
+                if why := why_workflow_not_unwatched(graph, params.inputs, asks=asks):
+                    return _not_in_a_run(why, session_id)
+
             # Before the credential and input prompts: no setup card for a
             # run that the ceiling refuses anyway.
             if refusal := _provider_refusal(graph, session_id):
@@ -565,6 +580,13 @@ class RunAgentTool(BaseTool):
             )
             if prereq_error:
                 return prereq_error
+
+            if is_unwatched_run(session) and (
+                why := await why_workflow_not_now(
+                    graph, params.inputs, graph_credentials
+                )
+            ):
+                return _not_in_a_run(why, session_id)
 
             # Step 3: Execute or Schedule
             if is_schedule:
@@ -1695,6 +1717,18 @@ def _unexpected_error(error: Exception, session: ChatSession) -> ErrorResponse:
         error=str(error),
         session_id=session.session_id,
     ).from_outside(str(error))
+
+
+_NO_TRIAL = (
+    "A routine's run doesn't try workflows out. Run it without dry_run, or say in your "
+    "result what it would have needed."
+)
+
+
+def _not_in_a_run(why: str, session_id: str) -> ErrorResponse:
+    return ErrorResponse(
+        message=why, error=NOT_IN_A_ROUTINES_RUN, session_id=session_id
+    )
 
 
 def _provider_refusal(graph: GraphModel, session_id: str) -> ErrorResponse | None:
