@@ -6,7 +6,6 @@ import asyncio
 import difflib
 import json
 from collections.abc import Sequence
-from typing import Any
 
 from pydantic import BaseModel
 
@@ -24,10 +23,10 @@ from .mcp_discovery_messages import (
     partial_note,
     query_set_aside,
     search_message,
-    shortened_note,
     unknown_tool_message,
 )
-from .mcp_schema_bounds import BoundedSchema, bounded_schema, summarize_params
+from .mcp_one_tool import one_tool_reply
+from .mcp_schema_bounds import summarize_params
 from .models import (
     ErrorResponse,
     MCPToolInfo,
@@ -53,13 +52,6 @@ NAME_MAX_CHARS = 128
 NAME_INDEX_MAX_CHARS = 20_000
 # run_capability's listing stays under the tool base's digest threshold.
 RUN_NAME_INDEX_MAX_CHARS = 6_000
-ONE_TOOL_DESCRIPTION_MAX_CHARS = 2000
-ONE_TOOL_SCHEMA_MAX_CHARS = 8000
-EXPANDED_DESCRIPTION_MAX_CHARS = 8000
-# With expand=true the schema gets what the rest of the reply leaves under the
-# tool base's 45,000 characters, past which Otto gets a cut preview and a file.
-# The reply is counted as the base counts it: as JSON, escapes included.
-EXPANDED_REPLY_MAX_CHARS = 45_000
 CLOSEST_NAMES = 10
 UNKNOWN_TOOL_LISTED_NAMES = 40
 
@@ -218,56 +210,8 @@ async def _one_tool(
     message = one_tool_message(lookup.tool, name, capability_id) + query_set_aside(
         lookup.query
     )
-    room = _expanded_room(match, message, server_url, session_id)
-    if lookup.expand:
-        description = match.description[:EXPANDED_DESCRIPTION_MAX_CHARS]
-        schema_cap = room
-    else:
-        description = match.description[:ONE_TOOL_DESCRIPTION_MAX_CHARS]
-        schema_cap = ONE_TOOL_SCHEMA_MAX_CHARS
-    schema, input_schema = await asyncio.to_thread(
-        _parsed_schema, match.input_schema, schema_cap
-    )
-    if description != match.description or schema.shortened:
-        message += shortened_note(
-            lookup.expand,
-            len(match.description) <= EXPANDED_DESCRIPTION_MAX_CHARS
-            and schema.full_length <= room,
-        )
-    info = MCPToolInfo(
-        name=match.name, description=description, input_schema=input_schema
-    )
-    return _tool_reply(message, info, server_url, session_id).from_outside(info)
-
-
-def _expanded_room(
-    match: MCPTool, message: str, server_url: str, session_id: str
-) -> int:
-    """What an expanded reply leaves its schema: the limit less the rest of the
-    reply, the note it may carry included, counted as the tool base counts it."""
-    rest = _tool_reply(
-        message + shortened_note(True, False),
-        MCPToolInfo(
-            name=match.name,
-            description=match.description[:EXPANDED_DESCRIPTION_MAX_CHARS],
-            input_schema={},
-        ),
-        server_url,
-        session_id,
-    )
-    sent = len(rest.model_dump_json(exclude_none=True)) - len("{}")
-    return max(EXPANDED_REPLY_MAX_CHARS - sent, 0)
-
-
-def _tool_reply(
-    message: str, info: MCPToolInfo, server_url: str, session_id: str
-) -> MCPToolsDiscoveredResponse:
-    return MCPToolsDiscoveredResponse(
-        message=message,
-        server_url=server_url,
-        tools=[info],
-        session_id=session_id,
-        listing="tool",
+    return await asyncio.to_thread(
+        one_tool_reply, match, message, lookup.expand, server_url, session_id
     )
 
 
@@ -286,14 +230,6 @@ def _no_such_tool(
         ),
         session_id=session_id,
     ).from_outside(closest)
-
-
-def _parsed_schema(
-    schema: dict[str, Any], max_chars: int
-) -> tuple[BoundedSchema, dict[str, Any]]:
-    """The schema cut to *max_chars*, and that text parsed for the response."""
-    bounded = bounded_schema(schema, max_chars)
-    return bounded, json.loads(bounded.text)
 
 
 def _searchable(tools: Sequence[MCPTool]) -> list[MCPTool]:
