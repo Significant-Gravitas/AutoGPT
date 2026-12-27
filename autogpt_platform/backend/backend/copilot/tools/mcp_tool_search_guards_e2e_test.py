@@ -9,8 +9,9 @@ import pytest_asyncio
 
 from backend.api.features.orgs.db import get_user_default_team
 from backend.blocks.basic import StoreValueBlock
+from backend.copilot.capabilities.models import SKILL_TOOL
 from backend.copilot.context import set_execution_context
-from backend.copilot.permissions import MCP_GATE, CopilotPermissions
+from backend.copilot.permissions import BLOCK_GATE, MCP_GATE, CopilotPermissions
 from backend.copilot.tools.test.mcp_tool_search_catalog import catalog, tool
 from backend.copilot.tools.test.mcp_tool_search_test_support import (
     ERAS,
@@ -26,14 +27,16 @@ from ._test_data import make_session
 from .base import _LARGE_OUTPUT_THRESHOLD
 from .describe_capability import DescribeCapabilityTool
 from .mcp_discovery import (
-    EXPANDED_REPLY_MAX_CHARS,
     NAME_INDEX_MAX_CHARS,
     NAME_MAX_CHARS,
-    ONE_TOOL_DESCRIPTION_MAX_CHARS,
-    ONE_TOOL_SCHEMA_MAX_CHARS,
     RUN_NAME_INDEX_MAX_CHARS,
     SEARCH_MAX_RESULTS,
     TOOL_DESCRIPTION_MAX_CHARS,
+)
+from .mcp_one_tool import (
+    EXPANDED_REPLY_MAX_CHARS,
+    ONE_TOOL_DESCRIPTION_MAX_CHARS,
+    ONE_TOOL_SCHEMA_MAX_CHARS,
 )
 from .mcp_schema_bounds import PARAMS_SUMMARY_MAX_CHARS
 from .models import (
@@ -88,6 +91,14 @@ def _schema_of(length: int) -> dict[str, Any]:
     return {"type": "object", "properties": {"blob": {"description": blob}}}
 
 
+def _nested(levels: int) -> dict[str, Any]:
+    """An object *levels* deep."""
+    schema: dict[str, Any] = {}
+    for _ in range(levels):
+        schema = {"a": schema}
+    return schema
+
+
 # A description at the expanded cap whose quotes and newlines take two
 # characters each as sent, beside a schema that would fit were it counted raw
 # against 43,000 characters: too much for one reply of 45,000.
@@ -98,6 +109,13 @@ HOSTILE_SCHEMAS = [
         QUOTED_DESCRIPTION,
         _schema_of(43_000 - len(QUOTED_DESCRIPTION)),
     ),
+    tool("control_characters", chr(1) * 9000, _schema_of(100)),
+    tool(
+        "small_numbers",
+        "Numbers the reply writes longer than json.dumps does.",
+        {"type": "object", "properties": {"rate": {"enum": [1e-05] * 5650}}},
+    ),
+    tool("nested_too_deep", "Deeper than the reply can write.", _nested(300)),
     tool(
         "schema_5000_properties",
         "Many properties.",
@@ -332,7 +350,7 @@ async def test_a_hostile_schema_is_cut_to_its_cap(
 
     assert isinstance(response, MCPToolsDiscoveredResponse)
     [info] = response.tools
-    assert info.input_schema is not None
+    assert info.input_schema
     if not expand:
         assert len(json.dumps(info.input_schema)) <= ONE_TOOL_SCHEMA_MAX_CHARS
     assert len(response.model_dump_json(exclude_none=True)) <= EXPANDED_REPLY_MAX_CHARS
@@ -367,6 +385,59 @@ async def test_query_or_tool_on_a_capability_that_is_not_an_mcp_server_is_refuse
         f"{article} {kind}, so nothing was searched. Describe it without them: "
         f"describe_capability(id='{capability_id}')."
     )
+
+
+@pytest.mark.parametrize("argument", ["query", "tool"])
+@pytest.mark.parametrize(
+    "capability_id, gate",
+    [
+        (f"block:{StoreValueBlock().id}", BLOCK_GATE),
+        ("skill:agent_building_guide", SKILL_TOOL),
+    ],
+)
+async def test_query_or_tool_on_a_withheld_kind_gets_its_refusal_first(
+    account: Account, capability_id: str, gate: str, argument: str
+):
+    session = make_session(account.user_id)
+    set_execution_context(
+        account.user_id, session, permissions=CopilotPermissions(tools=[gate])
+    )
+    try:
+        plain, with_argument = [
+            await DescribeCapabilityTool()._execute(
+                account.user_id, session, id=capability_id, **arguments
+            )
+            for arguments in ({}, {argument: "list projects"})
+        ]
+    finally:
+        set_execution_context(None, None)
+
+    assert isinstance(with_argument, ErrorResponse)
+    assert with_argument.error == "tool_disabled"
+    assert with_argument.message == plain.message
+
+
+@pytest.mark.parametrize("era", ERAS)
+async def test_a_malformed_required_list_leaves_the_listing_whole(
+    account: Account, era: str
+):
+    server = account.servers[era]
+    malformed = tool(
+        "malformed_required",
+        "Lists one required name as an object.",
+        {"type": "object", "properties": {"a": {}}, "required": [{"name": "a"}, "a"]},
+    )
+    server.serve([malformed, *CATALOG[:2]])
+
+    response = await DescribeCapabilityTool()._execute(
+        account.user_id, make_session(account.user_id), id=server.url
+    )
+
+    assert isinstance(response, MCPToolsDiscoveredResponse)
+    assert [(info.name, info.params) for info in response.tools[:1]] == [
+        ("malformed_required", "a*")
+    ]
+    assert server.calls == []
 
 
 async def test_a_blank_query_on_a_block_describes_it_as_usual(account: Account):

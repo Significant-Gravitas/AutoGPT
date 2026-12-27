@@ -1,0 +1,112 @@
+"""One MCP tool's description and input schema, cut to fit the reply."""
+
+import json
+import sys
+from typing import Any
+
+from pydantic_core import PydanticSerializationError, to_json
+
+from backend.blocks.mcp.client import MCPTool
+
+from .mcp_discovery_messages import shortened_note
+from .mcp_schema_bounds import bounded_schema
+from .models import MCPToolInfo, MCPToolsDiscoveredResponse
+
+ONE_TOOL_DESCRIPTION_MAX_CHARS = 2000
+ONE_TOOL_SCHEMA_MAX_CHARS = 8000
+# Counted as sent: a JSON string's escapes included.
+EXPANDED_DESCRIPTION_MAX_CHARS = 8000
+# With expand=true the schema gets what the rest of the reply leaves under the
+# tool base's 45,000 characters, past which Otto gets a cut preview and a file.
+# The reply is counted as the base counts it: as JSON, escapes included.
+EXPANDED_REPLY_MAX_CHARS = 45_000
+_CUT_TRIES = 4
+
+
+def one_tool_reply(
+    match: MCPTool, message: str, expand: bool, server_url: str, session_id: str
+) -> MCPToolsDiscoveredResponse:
+    """*match*'s description and input schema, cut to fit, with a note on
+    *message* when anything was cut. Heavy for a large schema: run it off the
+    event loop."""
+    expanded = _sent_prefix(match.description, EXPANDED_DESCRIPTION_MAX_CHARS)
+    room = _expanded_room(match.name, expanded, message, server_url, session_id)
+    if expand:
+        description = expanded
+        schema, cut = _schema_within(match.input_schema, room)
+    else:
+        description = match.description[:ONE_TOOL_DESCRIPTION_MAX_CHARS]
+        schema, cut = _schema_within(match.input_schema, ONE_TOOL_SCHEMA_MAX_CHARS)
+    if description != match.description or cut:
+        fits_expanded = (
+            not expand
+            and expanded == match.description
+            and not _schema_within(match.input_schema, room)[1]
+        )
+        message += shortened_note(expand, fits_expanded)
+    info = MCPToolInfo(name=match.name, description=description, input_schema=schema)
+    return _tool_reply(message, info, server_url, session_id).from_outside(info)
+
+
+def _expanded_room(
+    name: str, description: str, message: str, server_url: str, session_id: str
+) -> int:
+    """What an expanded reply leaves its schema: the limit less the rest of the
+    reply, the note it may carry included, counted as the tool base counts it."""
+    rest = _tool_reply(
+        message + shortened_note(True, False),
+        MCPToolInfo(name=name, description=description, input_schema={}),
+        server_url,
+        session_id,
+    )
+    sent = len(rest.model_dump_json(exclude_none=True)) - len("{}")
+    return max(EXPANDED_REPLY_MAX_CHARS - sent, 0)
+
+
+def _schema_within(
+    schema: dict[str, Any], max_chars: int
+) -> tuple[dict[str, Any], bool]:
+    """*schema* parsed for the reply, cut until both ``json.dumps`` and the
+    reply write it in at most *max_chars*, and whether it was cut; with no
+    schema left when no cut fits."""
+    cap = max_chars
+    for _ in range(_CUT_TRIES):
+        bounded = bounded_schema(schema, max(cap, 0))
+        parsed = json.loads(bounded.text)
+        over = _written_length(parsed) - max_chars
+        if over <= 0:
+            return parsed, bounded.shortened
+        cap = min(cap - over, len(bounded.text) - 1)
+    return {}, True
+
+
+def _written_length(value: Any) -> int:
+    """How long the reply writes *value*; one too deep to write counts as
+    longer than any limit."""
+    try:
+        return len(to_json(value, inf_nan_mode="null").decode())
+    except PydanticSerializationError:
+        return sys.maxsize
+
+
+def _sent_prefix(text: str, max_chars: int) -> str:
+    """The longest start of *text* that takes at most *max_chars* inside a
+    JSON string."""
+    size = 0
+    for index, char in enumerate(text):
+        size += 2 if char in '"\\\n\r\t\b\f' else 6 if char < " " else 1
+        if size > max_chars:
+            return text[:index]
+    return text
+
+
+def _tool_reply(
+    message: str, info: MCPToolInfo, server_url: str, session_id: str
+) -> MCPToolsDiscoveredResponse:
+    return MCPToolsDiscoveredResponse(
+        message=message,
+        server_url=server_url,
+        tools=[info],
+        session_id=session_id,
+        listing="tool",
+    )

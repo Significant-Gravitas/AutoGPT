@@ -39,7 +39,11 @@ def summarize_params(schema: dict | None) -> str | None:
     if not isinstance(properties, dict) or not properties:
         return None
     required = schema.get("required")
-    required_names = set(required) if isinstance(required, list) else set()
+    required_names = (
+        {name for name in required if isinstance(name, str)}
+        if isinstance(required, list)
+        else set()
+    )
     summary = ", ".join(
         f"{name}*" if name in required_names else name for name in properties
     )
