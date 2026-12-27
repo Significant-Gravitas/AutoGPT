@@ -136,29 +136,37 @@ see each command and each change to a file, and approve what the
 already allow. This works with every program that supports the
 [Agent Client Protocol](https://agentclientprotocol.com/get-started/clients) (ACP).
 
-The program starts AutoGPT by itself, so you only need to tell it how. Use the path of your `classic` folder.
+**1. Install AutoGPT.** With [uv](https://docs.astral.sh/uv/getting-started/installation/), this takes one command. You don't
+need Poetry or a copy of the repository:
 
-In T3 Code, open **Settings > Providers**, add a provider, and choose **Local ACP command**:
+```shell
+uv tool install --python 3.12 "git+https://github.com/Significant-Gravitas/AutoGPT#subdirectory=classic"
+```
 
-| Field | Value |
-|---|---|
-| Executable | `poetry` |
-| Arguments | `-P`, `/path/to/AutoGPT/classic`, `run`, `autogpt`, `acp` |
+`uv tool upgrade autogpt-classic` updates it later.
 
-In Zed, add this to `settings.json`:
+**2. Tell your program how to start it.** In T3 Code, open **Settings > Providers**, add a provider, and choose
+**Local ACP command**. The executable is `autogpt`, and the only argument is `acp`. In Zed, add this to `settings.json`:
 
 ```json
 {
   "agent_servers": {
     "AutoGPT": {
       "type": "custom",
-      "command": "poetry",
-      "args": ["-P", "/path/to/AutoGPT/classic", "run", "autogpt", "acp"],
+      "command": "autogpt",
+      "args": ["acp"],
       "env": {}
     }
   }
 }
 ```
+
+If your program can't find `autogpt`, use the full path. `uv tool dir --bin` shows the folder that it is in.
+
+To run your own copy of the repository instead, use `poetry` as the command, with the arguments `-P`,
+`/path/to/AutoGPT/classic`, `run`, `autogpt` and `acp`.
+
+**3. Set your API key**, as described below. A few things to know:
 
 * **API keys:** put them in `~/.autogpt/.env`, or in `env` above. If your editor starts AutoGPT in a folder that has
   a `.env` file, AutoGPT reads that one instead.

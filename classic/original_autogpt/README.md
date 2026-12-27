@@ -149,7 +149,8 @@ Options:
 
 
 With `acp`, AutoGPT works inside code editors and other programs that support the
-[Agent Client Protocol](https://agentclientprotocol.com). They start it themselves.
+[Agent Client Protocol](https://agentclientprotocol.com). They start it themselves. The [user guide][docs/usage] shows how
+to install it for that with one command.
 
 For more comprehensive instructions, see the [user guide][docs/usage].
 
