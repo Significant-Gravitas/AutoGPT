@@ -19,8 +19,9 @@ _SET_UP = re.compile(
     r"|danger|tilt|earth|snake|brew)file(\.(?!lock$)[^/\\]*)?|sconstruct|sconscript"
     r"|workspace(\.bazel)?|build(\.bazel)?|(meson|module)\.(build|bazel)|go\.(mod|work)"
     r"|(docker-)?compose[^/\\]*\.ya?ml|build\.gradle(\.kts)?|(lefthook|mkdocs|serverless"
-    r"|pnpm-workspace|action|environment|pubspec|buildspec|cloudbuild|skaffold|dvc)[^/\\]*"
-    r"\.ya?ml|(package|composer|nodemon|nx|turbo|angular|lerna|biome|deno|vercel|firebase"
+    r"|pnpm-workspace|action|environment|pubspec|buildspec|cloudbuild|skaffold|dvc|melos"
+    r"|moon|package-scripts|process-compose)[^/\\]*\.ya?ml"
+    r"|(package|composer|nodemon|nx|turbo|angular|lerna|biome|deno|devbox|vercel|firebase"
     r"|wrangler|cdk|project|workspace|rush|app|eas|nest-cli|import_?map|[jt]sconfig[^/\\]*)"
     r"\.jsonc?|(pom|build|phpunit)\.xml(\.dist)?|[^/\\]+\.conf(ig)?(\.\w+)?"
     r"|[^/\\]+\.(ini|toml|cfg|properties|mk|cmake|props|targets|\w+proj|nix|bzl|gypi?|sbt)"
@@ -50,9 +51,10 @@ _ONLY_SECRETS = re.compile(
     re.IGNORECASE,
 )
 # A tool can take its settings from any of these, and most that are named for secrets are
-# that alone. A compose file says what is started.
+# that alone. A compose file says what is started, and so do a task file and a workflow.
 _OF_SETTINGS = re.compile(
-    r"(^|[/\\])(?!(docker-)?compose)[^/\\]+\.(ini|toml|jsonc?|ya?ml|properties|conf|cfg|xml)$",
+    r"(^|[/\\])(?<![/\\]workflows[/\\])(?!(docker-)?compose|taskfile)[^/\\]+"
+    r"\.(ini|toml|jsonc?|ya?ml|properties|conf|cfg|xml)$",
     re.IGNORECASE,
 )
 _CODE = re.compile(

@@ -14,27 +14,37 @@ HIDDEN = "(hidden)"
 # For a word after a blank, which to a shell can be a command: `X=token: this`.
 EITHER = "(hidden: a key, or a command)"
 # In one that is more than this there can be a command. And in any, where a tool or a shell
-# starts or loads what stands there by its name.
-_NO_COMMAND = re.compile(r"[\w@%+=:,.~!#^*?-]+")
+# starts or loads what stands there by its name. What starts with a sign can be code that
+# stands between two quotations: `'token='+run+'x'`.
+_NO_COMMAND = re.compile(r"[\w@#][\w@%+=:,.~!#^*?-]*")
 NOTHING = re.compile(r"(?!)")
+# Here a name by itself can run what it names: `$token=Stop-Computer`, or in Ruby
+# `authorization: wipe_all_2`.
+_A_NAME_RUNS = re.compile(r"\.(ps[md]?1|rb|exs?|p[lm]|lua)$", re.IGNORECASE)
 
-# In an address, in what a request is sent with, and between tags.
+# In an address, and in what a request is sent with.
 _IN_AN_ADDRESS = (
     r"(?<=://)([^\s/:@\"'`$();&|<>]{0,100}:)[^\s/@\"'`$();&|<>]{1,300}(?=@)"
     r"|(?<=://)()[\w.~+-]{16,300}(?=@)"
 )
 # A name that ends in one of these is one's.
 _NAME = (
-    r"[\w.-]{0,60}?(?:pass(?:word|wd|phrase|code)|pwd|secret|token"
+    r"[\w.-]{0,60}?(?:pass(?:word|wd|phrase|code)|(?<=[_.-])pass|pwd|secret|token"
     r"|(?:api|access|private|secret|auth|signing|encryption|service)[_-]?key)"
 )
 _PASSWORD = re.compile(
     rf"{_IN_AN_ADDRESS}"
     r"|(\bcurl\b(?:\\\r?\n|[^\n;|&]){0,300}?\s(?:-u|--user)[\s=][\"']?[^\s:\"'`$()]{1,100}:)"
-    r"[^\s\"'`$();&|<>/]{1,300}"
-    rf"|(<{_NAME}>)[^<>\n$`]{{4,300}}(?=</)",
+    r"[^\s\"'`$();&|<>/]{1,300}",
     re.IGNORECASE,
 )
+# Between tags: in XML all that stands there, and in any other file one word. To a shell `<`
+# and `>` say where it reads and writes, and in code there can be more code between them.
+_IN_XML = re.compile(rf"(<{_NAME}>)[^<>\n$`]{{4,300}}(?=</)", re.IGNORECASE)
+_BETWEEN_TAGS = re.compile(
+    rf"(<{_NAME}>)[^\s<>$`;&|(){{}}]{{4,300}}(?=</)", re.IGNORECASE
+)
+_IS_XML = re.compile(r"\.xml$", re.IGNORECASE)
 _HEADER = re.compile(
     r"(\b(?:authorization|x-[\w-]{0,40}?(?:key|token|auth|secret)[\w-]{0,40})[\"']?"
     r"(?:\s?(?::\s?[\"']?|=\s?[\"'])(?:basic|bearer|token|digest|apikey)\s"
@@ -50,31 +60,43 @@ _USUAL_KEY = re.compile(
     r"|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*)(?![\w/\\])"
 )
 # What a name is set to: in quotes, as one word to a shell, and as what is on its line. In
-# code one without quotes is another name.
+# code one without quotes is another name, but where it ends a longer quotation.
 _BLANKS = r"[ \t]{0,20}+"
 
 
 def _set_in(quote: str) -> re.Pattern[str]:
     return re.compile(
-        rf"((?<![\w.-]){_NAME}[\"']?(?::[ \t]?[\w.\[\]| ]{{1,40}}(?==))?{_BLANKS}(?:=>|=|:)"
-        rf"{_BLANKS}{quote})(?:[^{quote}\\\n]|\\[^\n]){{4,1000}}+(?={quote})",
+        rf"((?<![\w.-])(?:{_NAME}|pass)[\"']?(?::[ \t]?[\w.\[\]| ]{{1,40}}(?==))?{_BLANKS}"
+        rf"(?:=>|=|:){_BLANKS}{quote})(?:[^{quote}\\\n]|\\[^\n]){{4,1000}}+(?={quote})",
         re.IGNORECASE,
     )
 
 
 _IN_SINGLE_QUOTES, _IN_QUOTES = _set_in("'"), _set_in('"')
-_ONE_WORD = re.compile(
+_A_WORD = (
     rf"((?<![\w.-]){_NAME}(?:=|:[ \t]{{1,20}}|[ \t]{{1,20}}=[ \t]{{1,20}}))"
-    r"[^\s\"'`&;|()<>\[\]\\,]{4,1000}+(?=[\s;,&|)<>]|$)",
-    re.IGNORECASE,
+    r"[^\s\"'`&;|()<>\[\]\\,]{4,1000}+"
 )
-# All of the line but a comment, where it isn't written as a shell has it: `X=y run`.
+_AT_THE_END = r"[\"'](?=[\s;,&|)<>\]}]|$)"
+_ONE_WORD = re.compile(rf"{_A_WORD}(?=[\s;,&|)<>]|$|{_AT_THE_END})", re.IGNORECASE)
+_LAST_WORD = re.compile(rf"{_A_WORD}(?={_AT_THE_END})", re.IGNORECASE)
 _A_NAME_FOR_IT = r"\$?\{{1,3}[^\n{}]{0,300}\}{1,3}"
-_ON_ITS_LINE = re.compile(
-    rf"(^[ \t]*(?:-[ \t]{{1,20}})?{_NAME})(?:({_BLANKS}:{_BLANKS}|[ \t]{{1,20}}+={_BLANKS})"
-    rf"(?![\s\"'(])(?:{_A_NAME_FOR_IT}|(?:[^\s,\]}}]|[,\]}}](?![ \t]*\r?$)|[ \t]+(?![\s#;])){{4,1000}}+)"
-    rf"|(={_BLANKS})(?![\s\"'(])(?:{_A_NAME_FOR_IT}|(?:[^\s,\]}}]|[,\]}}](?=\S)){{4,1000}}+))",
-    re.IGNORECASE | re.MULTILINE,
+
+
+def _on_its_line(is_set_by: str, value: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"(^[ \t]*(?:-[ \t]{{1,20}})?{_NAME}{is_set_by})(?![\s\"'(])"
+        rf"(?:{_A_NAME_FOR_IT}|(?:{value}){{4,1000}}+)",
+        re.IGNORECASE | re.MULTILINE,
+    )
+
+
+# All of the line but a comment, where it isn't written as a shell has it: `X=y run`.
+_ALL_OF_IT = r"[^\s,\]}]|[,\]}](?![ \t]*\r?$)|[ \t]+(?![\s#;])"
+_AFTER_A_COLON = _on_its_line(rf"{_BLANKS}:{_BLANKS}", _ALL_OF_IT)
+_AFTER_EQUALS = (
+    _on_its_line(rf"[ \t]{{1,20}}+={_BLANKS}", _ALL_OF_IT),
+    _on_its_line(rf"={_BLANKS}", r"[^\s,\]}]|[,\]}](?=\S)"),
 )
 # None of these is one: a name for it, a word that says what is allowed, and what runs. In
 # settings `$NAME` is one too, and to a shell each that has such a name in it.
@@ -93,16 +115,23 @@ def without_secrets(path: str, text: str, *, runs: bool = False) -> str:
     """``runs``: the command runs the file as code, whatever its name says."""
     is_code = ends_as_code(path) and not runs_in_a_shell(path)
     is_data = _IS_DATA.search(path) is not None and not runs
-    text = without_passwords(without_usual_keys(text), is_for_a_shell=not is_code)
+    a_name_runs = _A_NAME_RUNS.search(path) is not None
     names_programs = sets_up_a_tool(path) and not ends_as_code(path)
-    one = NOTHING if names_programs else _NO_COMMAND
+    one = NOTHING if a_name_runs or names_programs else _NO_COMMAND
+    text = without_usual_keys(text)
+    if is_data and _IS_XML.search(path):
+        text = hidden_in(_IN_XML, text, one=one, none=_NONE_IN_DATA)
+    text = without_passwords(text, is_for_a_shell=a_name_runs or not is_code)
     if is_code or is_data:
         none = _NONE_IN_CODE if is_code else _NONE_IN_DATA
         for pattern in (_IN_SINGLE_QUOTES, _IN_QUOTES):
             text = hidden_in(pattern, text, one=one, none=none)
         if is_code:
-            return text
-        text = hidden_in(_ON_ITS_LINE, text, one=one, none=none)
+            return hidden_in(_LAST_WORD, text, EITHER, one=one, none=_NONE_TO_A_SHELL)
+        text = hidden_in(_AFTER_A_COLON, text, one=one, none=none)
+        for pattern in _AFTER_EQUALS:
+            # JSON, YAML and XML have no such settings: it is code that stands in them.
+            text = hidden_in(pattern, text, one=NOTHING, none=none)
     # To a shell a word after a blank is a command, and nothing in single quotes a name.
     text = hidden_in(_IN_SINGLE_QUOTES, text, EITHER, one=one, none=_NONE_IN_CODE)
     for pattern in (_IN_QUOTES, _ONE_WORD):
@@ -117,10 +146,12 @@ def without_usual_keys(text: str) -> str:
 def without_passwords(
     text: str, *, is_for_a_shell: bool, one: re.Pattern[str] | None = None
 ) -> str:
-    """Of those that go with an address or a request. To a shell `PATH=x-key:bin2/x` is no
-    header."""
+    """Of those that go with an address or a request, or stand between tags. To a shell
+    `PATH=x-key:bin2/x` is no header, and `sort <token>x</dev/null` has no tags."""
     text = hidden_in(_PASSWORD, text, one=one)
-    return hidden_in(_HEADER, text, one=NOTHING if is_for_a_shell else one)
+    of_code = NOTHING if is_for_a_shell else one
+    text = hidden_in(_BETWEEN_TAGS, text, one=of_code)
+    return hidden_in(_HEADER, text, one=of_code)
 
 
 def hidden_in(

@@ -94,10 +94,12 @@ _SAID_TO_BE_ONE = re.compile(
     r"(?:\"[^\"\s$`]+\"|'[^'\s$`]+'|[^\s\"'`$&;|()<>]+)",
     re.IGNORECASE,
 )
+# In a quotation a private key goes on over lines that have nothing but its letters.
+_LINES_OF_ONE = r"-----BEGIN[^\"'\n]*+(?:\n(?:-----END[ \w-]*+|[\w+/=-]*+)\r?)*+"
 _UNDER_A_KEYS_NAME = re.compile(
     rf"(?<![\w.-])({_NAMES_A_KEY}(?![\w.-])[\"']?(?:=|{_SPACE}++={_SPACE}*+"
-    rf"|:(?=[\s\"']){_SPACE}*+))(?:\"(?:-----BEGIN[^\"]*+|[^\"\n]*+)\""
-    r"|'(?:-----BEGIN[^']*+|[^'\n]*+)'|(?![\"'])[^\s;&|]++)",
+    rf"|:(?=[\s\"']){_SPACE}*+))(?:\"(?:{_LINES_OF_ONE}|[^\"\n]*+)\""
+    rf"|'(?:{_LINES_OF_ONE}|[^'\n]*+)'|(?![\"'])[^\s;&|]++)",
     re.IGNORECASE,
 )
 # What Java gets, in what says what it loads.

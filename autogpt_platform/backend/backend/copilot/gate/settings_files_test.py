@@ -265,8 +265,19 @@ def test_what_a_key_is_set_to_is_no_place_but_for_a_command(path, left):
         ("KEY= /tmp/x.sh", "KEY= /tmp/x.sh"),
         # A quotation takes no more than its line, but for a private key.
         ('echo "key: "\ncd /tmp/w\necho ""', 'echo "key: "\ncd /tmp/w\necho ""'),
-        ('KEY="-----BEGIN A KEY-----\n/k3y\n-----"\nX=/tmp/w', "KEY=\nX=/tmp/w"),
-        ("KEY='-----BEGIN A KEY-----\n/k3y\n-----'\nX=/tmp/w", "KEY=\nX=/tmp/w"),
+        (
+            'KEY="-----BEGIN A KEY-----\n/k3y\n-----END A KEY-----"\nX=/tmp/w',
+            "KEY=\nX=/tmp/w",
+        ),
+        (
+            "KEY='-----BEGIN A KEY-----\r\n/k3y\r\n-----END A KEY-----'\r\nX=/tmp/w",
+            "KEY=\r\nX=/tmp/w",
+        ),
+        # And that has nothing else on its lines.
+        (
+            'X="\nKEY="-----BEGIN\ncd /tmp/w\necho "',
+            'X="\nKEY="-----BEGIN\ncd /tmp/w\necho "',
+        ),
     ],
 )
 def test_however_the_setting_is_written(text, left):
