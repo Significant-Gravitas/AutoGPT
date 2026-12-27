@@ -42,6 +42,10 @@ Lists each product's stock by SKU: on hand, promised to orders and available. It
 ### Possible use case
 <!-- MANUAL: use_case -->
 **Reorder List**: Collect the SKUs that are running low every Monday.
+
+**Stock Check**: See whether a product is available before promising it to a customer.
+
+**Shelf Count**: List what each shelf location should hold, to compare with a count by hand.
 <!-- END MANUAL -->
 
 ---
