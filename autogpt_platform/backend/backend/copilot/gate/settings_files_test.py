@@ -291,11 +291,20 @@ def test_however_the_setting_is_written(text, left):
     assert for_its_places(".npmrc", text) == left
 
 
+def test_a_password_in_settings_that_are_not_run_names_no_place():
+    text = "DB_PASSWORD: C:\\Vault\\k3y\nOUT: C:\\Temp2"
+
+    left = for_its_places("compose.yml", text, runs=False)
+
+    assert left == f"DB_PASSWORD: {EITHER}\nOUT: C:\\Temp2"
+
+
 @pytest.mark.parametrize("runs", [True, False])
 def test_nor_is_a_settings_file_with_one_that_is_not_in_quotes(runs):
     key = f"-----BEGIN PRIVATE KEY-----\n{'Mi1/' * 16}\n-----END PRIVATE KEY-----"
 
     assert for_a_model(".env", f"A=1\nKEY={key}".encode(), runs=runs) is None
+    assert for_its_places(".env", f"A=/tmp/w\nKEY={key}", runs=runs) == ""
     assert (
         for_a_model(".env", f"A=1\nKEY='{key}'".encode()) == "A=(hidden)\nKEY=(hidden)"
     )

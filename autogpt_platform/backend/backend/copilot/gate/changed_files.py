@@ -24,7 +24,7 @@ from .changed_on_disk import Look, changed_there
 from .changed_order import ROOM, Order
 from .executed_files import RunFiles
 from .file_kinds import holds_no_code, holds_secrets, runs_in_a_shell, words
-from .places_outside import Places, places_outside
+from .places_outside import places_outside
 from .run_files import Read
 from .settings_files import for_a_model, for_its_places
 from .shown_before import as_before, at_last_run, digest, to_keep
@@ -69,9 +69,14 @@ async def changed_files(
         digests = {path: digest(text) for path, text in run_files.whole.items()}
         known = as_before(counted, digests, before)
         changed = _shown_and_told(order, counted, known, scripts)
-        run = {_inside(path, pc): text for path, text in run_files.whole.items()}
-        run |= {it.path: it.whole for it in counted if it.path in changed.shown}
-        places = _places(command, run, pc, look)
+        whole = {_inside(path, pc): text for path, text in run_files.whole.items()}
+        texts = {path: for_its_places(path, text) for path, text in whole.items()}
+        texts |= {
+            it.path: for_its_places(it.path, it.whole, runs=order.is_run(it.path))
+            for it in counted
+            if it.path in changed.shown
+        }
+        places = places_outside(command, texts, pc, look)
         return changed.model_copy(
             update={
                 "state": to_keep(command, counted, digests),
@@ -179,12 +184,6 @@ def _shown_and_told(
         else:
             changed.left_out.append(order.name(file.path))
     return changed
-
-
-def _places(command: str, run: dict[str, str], pc: "LocalPCShim", look: Look) -> Places:
-    """``run``: the files that go with it, each with all that is in it."""
-    texts = {path: for_its_places(path, text) for path, text in run.items()}
-    return places_outside(command, texts, pc, look)
 
 
 def _inside(name: str, pc: "LocalPCShim") -> str:
