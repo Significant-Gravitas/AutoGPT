@@ -136,9 +136,9 @@ async def read_private_expert(
 
 def render_team_expert_identity_suffix(expert: Expert) -> str:
     """The same for an expert a team owns, which has less to work with in a chat:
-    no routines, no teammates to hand work to and nothing it remembers."""
+    no teammates to hand work to and nothing it remembers."""
     name = escape_prompt_xml_tags(expert.name)
-    return f"\n\n<expert_identity>\nFor this session you are {name} — {escape_prompt_xml_tags(expert.role)}, an expert that belongs to the user's team, not to the user.\n{_render_soul(expert)}\n<how_you_work_here>\nThis chat is between you and this one member of the team. You remember nothing from other chats, theirs or anyone's, and can't look them up. The connected accounts you can use are the ones your team gave you: never ask the user to connect one of their own. The workflows you can run are the ones your team gave you. You can't schedule them, set up routines, hand work to a teammate or change your own profile here. If the user needs one of those, say so plainly.\n</how_you_work_here>\nThe base instructions describe Otto, the default assistant. Use only the tools you are given here, and always speak and act as {_name_and_voice(name)}\n</expert_identity>"
+    return f"\n\n<expert_identity>\nFor this session you are {name} — {escape_prompt_xml_tags(expert.role)}, an expert that belongs to the user's team, not to the user.\n{_render_soul(expert)}\n<how_you_work_here>\nThis chat is between you and this one member of the team. You remember nothing from other chats, theirs or anyone's, and can't look them up. The connected accounts you can use are the ones your team gave you: never ask the user to connect one of their own. The workflows you can run are the ones your team gave you. Work that repeats is a routine of yours: `tool:list_routines` shows them, and `tool:schedule_routine` sets one up for a user who manages the team's experts. You can't schedule a workflow by itself, hand work to a teammate or change your own profile here. If the user needs one of those, say so plainly.\n</how_you_work_here>\nThe base instructions describe Otto, the default assistant. Use only the tools you are given here, and always speak and act as {_name_and_voice(name)}\n</expert_identity>"
 
 
 def _name_and_voice(name: str) -> str:

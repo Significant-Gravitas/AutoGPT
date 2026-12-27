@@ -1,6 +1,7 @@
 """What a team's expert does on its own, set up through the real app and Postgres:
 by whoever manages the team's experts, on their page's routes or in a chat."""
 
+import asyncio
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -15,10 +16,12 @@ from backend.api.features.experts import (
     routine_jobs,
     routines,
     seed,
+    team_expert_hiring,
     team_expert_routines,
 )
 from backend.api.features.experts.team_expert_models import AddTeamExpertRoutineRequest
-from backend.api.request_path.conftest import Account
+from backend.api.request_path.conftest import LOCK_WAIT, Account
+from backend.api.request_path.team_expert_runs_test import _waiting_for_a_row
 from backend.api.request_path.team_experts_test import (
     Scene,
     _audited,
@@ -27,15 +30,18 @@ from backend.api.request_path.team_experts_test import (
     scene,
 )
 from backend.copilot import tools
+from backend.copilot.context import set_execution_context
 from backend.copilot.gate.references import resolve_references
 from backend.copilot.model import ChatSession, create_chat_session
+from backend.copilot.permissions import denied_tool_names
+from backend.copilot.session_permissions import resolve_session_permissions
 from backend.copilot.tools import team_routines
 from backend.data.db import prisma as db
 from backend.data.org_plan import forget_org_plan
 from backend.data.user import get_user_by_id
 from backend.integrations.credential_scope import acting_as
 from backend.integrations.expert_connections import team_expert_actor
-from backend.util.testing import migration_sql, sql_statements
+from backend.util.testing import cancel_left_running, migration_sql, sql_statements
 
 __all__ = ["organizations_on", "scene"]
 
@@ -81,19 +87,7 @@ async def test_a_new_roster_rewords_only_what_nobody_touched(
     renamed = await _change(api, scene, expert_id, sweep.id, {"title": "Ours"})
     assert renamed.status_code == 200, renamed.text
 
-    entry: Any = {
-        "routines": [
-            {
-                "key": key,
-                "title": "New words",
-                "prompt": "New.",
-                "crons": ["0 7 * * *"],
-                "asks": [],
-                "session_mode": "THREAD",
-            }
-            for key in ("digest", "sweep")
-        ]
-    }
+    entry: Any = {"routines": [_offered(key) for key in ("digest", "sweep")]}
     assert await seed._sync_hired_routines(scene.template_id, entry) == 1
 
     digest, sweep = await _rows(expert_id)
@@ -109,24 +103,93 @@ async def test_a_new_roster_doesnt_reword_one_that_was_ever_switched_on(
     [row] = await _rows(expert_id)
     await _switch(api, scene, expert_id, row.id, "enable")
     await _switch(api, scene, expert_id, row.id, "disable")
-    entry: Any = {
-        "routines": [
-            {
-                "key": "digest",
-                "title": "New words",
-                "prompt": "New.",
-                "crons": ["0 7 * * *"],
-                "asks": [],
-                "session_mode": "THREAD",
-            }
-        ]
-    }
+    entry: Any = {"routines": [_offered("digest")]}
     assert await seed._sync_hired_routines(scene.template_id, entry) == 0
     assert (await _rows(expert_id))[0].title == "Weekly digest"
 
 
-async def test_a_setup_tried_again_brings_back_what_failed_and_not_what_was_removed(
+async def test_a_new_roster_keeps_a_persons_own_hire_in_its_thread(
+    scene: Scene,
+) -> None:
+    own = await db.expert.create(
+        data={
+            "name": "Own",
+            "role": "",
+            "identity": "You are Own.",
+            "ownerUserId": scene.lead.user_id,
+            "sourceTemplateId": scene.template_id,
+            "Routines": {
+                "create": [{"key": "digest", "title": "Old", "prompt": "Old."}]
+            },
+        }
+    )
+    try:
+        entry: Any = {"routines": [_offered("digest")]}
+        assert await seed._sync_hired_routines(scene.template_id, entry) == 1
+        [row] = await _rows(own.id)
+        assert (row.title, row.sessionMode) == ("New words", "THREAD")
+    finally:
+        await db.expert.delete(where={"id": own.id})
+
+
+async def test_a_new_roster_waits_for_a_routine_that_is_being_switched_on(
     api: httpx.AsyncClient, scene: Scene, mocker: MockerFixture
+) -> None:
+    """And then leaves it, with the questions it would have added."""
+    await _offer(scene, "digest", "Weekly digest")
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    [offer] = await _rows(expert_id)
+    read, publishing = team_expert_routines._locked_routine, []
+
+    async def once_read(*args: Any) -> prisma.models.ExpertRoutine:
+        row = await read(*args)
+        entry: Any = {"routines": [{**_offered("digest"), "asks": ["Which one?"]}]}
+        publishing.append(
+            asyncio.create_task(seed._sync_hired_routines(scene.template_id, entry))
+        )
+        async with asyncio.timeout(LOCK_WAIT):
+            while not await _waiting_for_a_row():
+                await asyncio.sleep(0.02)
+        return row
+
+    mocker.patch.object(team_expert_routines, "_locked_routine", once_read)
+    try:
+        switched = await _switch(api, scene, expert_id, offer.id, "enable")
+        assert switched.status_code == 200, switched.text
+        assert await asyncio.wait_for(publishing[0], LOCK_WAIT) == 0
+    finally:
+        await cancel_left_running(*publishing)
+    [row] = await _rows(expert_id)
+    assert (row.title, row.asks) == ("Weekly digest", [])
+    assert row.enabledAt is not None
+
+
+async def test_one_removed_while_a_setup_reads_isnt_brought_back(
+    api: httpx.AsyncClient, scene: Scene, mocker: MockerFixture
+) -> None:
+    await _offer(scene, "digest", "Weekly digest")
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    [offer] = await _rows(expert_id)
+    read = team_expert_hiring.removed_roster_routines
+
+    async def then_it_is_removed(expert_id: str) -> set[str]:
+        removed = await read(expert_id)
+        gone = await api.delete(
+            _path(scene, expert_id, f"/{offer.id}"), headers=scene.headers(scene.lead)
+        )
+        assert gone.status_code == 204, gone.text
+        return removed
+
+    mocker.patch.object(
+        team_expert_hiring, "removed_roster_routines", then_it_is_removed
+    )
+    await db.expert.update(where={"id": expert_id}, data={"setupStatus": "FAILED"})
+    assert (await _hire(api, scene)).json()["expert"]["setup_failures"] == []
+    assert await _rows(expert_id) == []
+
+
+async def test_a_setup_tried_again_brings_back_what_failed_and_not_what_was_removed(
+    api: httpx.AsyncClient, scene: Scene
 ) -> None:
     """Also when another setup of the same hire has just added it."""
     await _offer(scene, "digest", "Weekly digest")
@@ -146,9 +209,17 @@ async def test_a_setup_tried_again_brings_back_what_failed_and_not_what_was_remo
     [back] = await _rows(expert_id)
     assert back.key == "sweep"
 
+    ours = await _change(api, scene, expert_id, back.id, {"title": "Ours"})
+    assert ours.status_code == 200, ours.text
     offered = await db.expertroutine.find_many(where={"expertId": scene.template_id})
-    assert await routines.install_routines(expert_id, offered) == []
-    assert len(await _rows(expert_id)) == 2
+    both = asyncio.gather(
+        *(routines.install_routines(expert_id, offered) for _ in range(2))
+    )
+    assert await asyncio.wait_for(both, LOCK_WAIT) == [[], []]
+    assert sorted(row.title for row in await _rows(expert_id)) == [
+        "Ours",
+        "Weekly digest",
+    ]
 
 
 async def test_experts_hired_before_get_the_rosters_routines_once(
@@ -416,6 +487,8 @@ async def test_an_expert_hired_again_comes_back_with_its_routines_off(
     await api.delete(scene.experts(f"/{expert_id}"), headers=scene.headers(scene.owner))
     gone = await _switch(api, scene, expert_id, routine_id, "enable")
     assert gone.status_code == 404
+    [row] = await _rows(expert_id)
+    assert (row.enabledAt, row.responsibleUserId) == (None, None)
 
     assert (await _hire(api, scene)).json()["expert"]["id"] == expert_id
     [routine] = (await _list(api, scene, expert_id))["routines"]
@@ -509,6 +582,94 @@ async def test_a_manager_sets_one_up_in_a_chat(
     assert (row.title, row.enabledAt) == ("Ours", None)
     # It is the team's: nothing of it is among the person's own.
     assert not await db.expertroutine.count(where={"userId": scene.lead.user_id})
+
+
+async def test_a_chat_hides_the_tools_its_expert_doesnt_have(
+    api: httpx.AsyncClient, scene: Scene, chats_on: None
+) -> None:
+    """As a turn of it does, which leaves it the routines and no other expert tool."""
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    chat = await _chat(scene.lead, expert_id)
+    hidden = tools.tool_names_in_groups(
+        tools.session_expert_groups_disabled(chat.user_id, chat)
+    )
+    assert not {"list_routines", "schedule_routine"} & hidden
+    assert {"install_expert_workflow", "hire_expert", "delegate_to_expert"} <= hidden
+    refused = await _tool(chat, "list_expert_workflows")
+    assert refused["error"] == "not_for_team_experts", refused
+    nobody = tools.session_expert_groups_disabled(None, chat)
+    assert "schedule_routine" in tools.tool_names_in_groups(nobody)
+
+
+async def test_a_change_refused_as_it_is_switched_on_in_a_chat_isnt_made(
+    api: httpx.AsyncClient, scene: Scene, chats_on: None
+) -> None:
+    await _offer(scene, "digest", "Weekly digest", asks=["Which channel?"])
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    [offer] = await _rows(expert_id)
+    chat = await _chat(scene.lead, expert_id)
+
+    refused = await _tool(
+        chat, "schedule_routine", routine_id=offer.id, enabled=True, title="Ours"
+    )
+    assert refused["error"] == "unanswered_asks", refused
+    [row] = await _rows(expert_id)
+    assert (row.title, row.customizedAt) == ("Weekly digest", None)
+
+    answered = await _tool(
+        chat, "schedule_routine", routine_id=offer.id, enabled=True, prompt="In #ops."
+    )
+    assert answered["type"] == "routine", answered
+    [row] = await _rows(expert_id)
+    assert (row.prompt, row.asks) == ("In #ops.", [])
+    assert row.enabledAt is not None
+
+
+async def test_a_new_name_in_a_chat_leaves_it_with_whoever_is_responsible(
+    api: httpx.AsyncClient, scene: Scene, chats_on: None
+) -> None:
+    await _every_member_manages(scene)
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    routine_id = (await _add(api, scene, expert_id)).json()["id"]
+    await _switch(api, scene, expert_id, routine_id, "enable")
+    chat = await _chat(scene.member, expert_id)
+
+    async def named(**asked: Any) -> dict[str, Any]:
+        return await _tool(
+            chat, "schedule_routine", routine_id=routine_id, enabled=True, **asked
+        )
+
+    renamed = await named(title="Ours")
+    assert team_expert_routines.GOES_ON in renamed["message"], renamed
+    [row] = await _rows(expert_id)
+    assert (row.title, row.responsibleUserId) == ("Ours", scene.lead.user_id)
+    changed = await named(title="Ours", prompt="More.")
+    assert "It runs on your usage in" in changed["message"], changed
+    [row] = await _rows(expert_id)
+    assert (row.prompt, row.responsibleUserId) == ("More.", scene.member.user_id)
+
+
+async def test_the_organizations_plan_decides_what_a_chat_sets_up(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    chats_on: None,
+    real_entitlement: None,
+    set_platform_payment: Callable[[bool], None],
+) -> None:
+    expert_id = (await _hire(api, scene)).json()["expert"]["id"]
+    routine_id = (await _add(api, scene, expert_id)).json()["id"]
+    chat = await _chat(scene.lead, expert_id)
+    set_platform_payment(True)
+    forget_org_plan(scene.org_id)
+
+    for asked in ({"enabled": True, **DIGEST}, {"enabled": False, **DIGEST}):
+        refused = await _tool(chat, "schedule_routine", **asked)
+        assert refused["error"] == "subscription_required", refused
+    on = await _tool(chat, "schedule_routine", routine_id=routine_id, enabled=True)
+    assert on["error"] == "subscription_required", on
+    off = await _tool(chat, "schedule_routine", routine_id=routine_id, enabled=False)
+    assert off["type"] == "routine", off
+    assert len(await _rows(expert_id)) == 1
 
 
 async def test_a_member_who_doesnt_manage_is_told_so_in_a_chat(
@@ -743,13 +904,38 @@ async def _chat(person: Account, expert_id: str) -> ChatSession:
 
 
 async def _tool(chat: ChatSession, name: str, **asked: Any) -> dict[str, Any]:
-    answered = await tools.execute_tool(
-        "run_capability",
-        {"id": f"tool:{name}", "input": asked},
+    """What *name* answers in a turn of the chat, which hides what both engines hide."""
+    groups = tools.session_expert_groups_disabled(chat.user_id, chat)
+    permissions = resolve_session_permissions(chat)
+    set_execution_context(
         chat.user_id,
         chat,
-        "call",
-        disabled_groups=(),
-        disabled_tools=(),
+        permissions=permissions,
+        hidden_tools=tools.tool_names_in_groups(groups)
+        | denied_tool_names(permissions),
     )
+    try:
+        answered = await tools.execute_tool(
+            "run_capability",
+            {"id": f"tool:{name}", "input": asked},
+            chat.user_id,
+            chat,
+            "call",
+            disabled_groups=groups,
+            disabled_tools=(),
+        )
+    finally:
+        set_execution_context(None, None)
     return json.loads(str(answered.output))
+
+
+def _offered(key: str) -> dict[str, Any]:
+    """A routine as a new roster words it."""
+    return {
+        "key": key,
+        "title": "New words",
+        "prompt": "New.",
+        "crons": ["0 7 * * *"],
+        "asks": [],
+        "session_mode": "THREAD",
+    }

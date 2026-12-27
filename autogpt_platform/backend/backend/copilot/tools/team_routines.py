@@ -16,11 +16,13 @@ from backend.api.features.experts.team_expert_models import (
     TeamExpertRoutine,
 )
 from backend.data.db_accessors import team_expert_routines_db
+from backend.data.entitlement import require_entitlement
 from backend.integrations.credential_scope import TeamExpertActor
 from backend.util.exceptions import (
     NotAuthorizedError,
     NotFoundError,
     RoutineUnansweredAsksError,
+    UserPaywalledError,
 )
 
 from .models import ErrorResponse, ToolResponseBase
@@ -79,7 +81,14 @@ async def schedule_for_team(
     if given.get("grants_credentials") or given.get("integrations"):
         return refused(NO_CONNECTIONS_YET, "connections_not_available")
     try:
+        if enabled or not routine_id:
+            # As the routes ask: work that runs on its own needs a plan.
+            await require_entitlement(
+                team.user_id, team.organization_id, action="set up routines"
+            )
         routine, message = await _apply(team, routine_id, enabled, given)
+    except UserPaywalledError as e:
+        return refused(str(e), "subscription_required")
     except NotAuthorizedError:
         return refused(
             "The user doesn't manage the team's experts, so nothing changed. Say so "
@@ -110,7 +119,7 @@ async def _apply(
     team: TeamExpertActor, routine_id: str, enabled: bool, given: dict[str, Any]
 ) -> tuple[TeamExpertRoutine, str]:
     """The routine as it is after the call, and what to say about it."""
-    db = team_expert_routines_db()
+    db, wanted = team_expert_routines_db(), None
     place = (team.user_id, team.organization_id, team.team_id, team.expert_id)
     named = {name: given.get(name) for name in ("title", "prompt", "crons")}
     named["run_at"] = run_at_after(given.get("delay_seconds"))
@@ -122,14 +131,14 @@ async def _apply(
             return added, f"'{added.title}' is switched off."
     else:
         wanted = ChangeTeamExpertRoutineRequest.model_validate(named)
-        # The change first: whoever may only switch one off is refused it before
-        # anything is done.
-        if wanted.changed:
-            await db.change_team_routine(*place, routine_id, wanted)
         if not enabled:
+            # The change first: whoever may only switch one off is refused it before
+            # anything is done.
+            if wanted.changed:
+                await db.change_team_routine(*place, routine_id, wanted)
             off = await db.switch_team_routine_off(*place, routine_id)
             return off, f"'{off.title}' is switched off."
-    switched = await db.switch_team_routine_on(*place, routine_id)
+    switched = await db.switch_team_routine_on(*place, routine_id, wanted)
     when = (
         f"{', '.join(switched.routine.crons)} in {switched.routine.timezone}"
         if switched.routine.crons

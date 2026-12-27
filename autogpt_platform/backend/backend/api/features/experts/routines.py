@@ -30,6 +30,7 @@ firing turn makes back to the row — lives in ``routine_jobs``.
 """
 
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 
 import prisma
@@ -212,14 +213,16 @@ async def install_missing_routines(
     template_id: str,
     *,
     session_mode: prisma.enums.ExpertRoutineSession,
-    removed: set[str],
+    removed_from: Callable[[str], Awaitable[set[str]]],
 ) -> list[str]:
     """`install_routines` for those of the template's that the expert doesn't have,
-    in the order the roster declares them. Not the *removed* ones, by key."""
+    in the order the roster declares them. Not those *removed_from* it, by key."""
     rows = await prisma.models.ExpertRoutine.prisma().find_many(
         where={"expertId": {"in": [expert_id, template_id]}},
         order=[{"createdAt": "asc"}, {"id": "asc"}],
     )
+    # Asked after the rows are read: one removed in between is in one of the two.
+    removed = await removed_from(expert_id)
     settled = {row.key for row in rows if row.expertId == expert_id} | removed
     missing = [
         row for row in rows if row.expertId == template_id and row.key not in settled

@@ -204,7 +204,8 @@ async def archive(
         if archived:
             await change.tx.expertcredential.delete_many(where={"expertId": expert_id})
             await change.tx.expertroutine.update_many(
-                where={"expertId": expert_id}, data={"enabledAt": None}
+                where={"expertId": expert_id},
+                data={"enabledAt": None, "responsibleUserId": None},
             )
             await change.record("TEAM_EXPERT_ARCHIVED", expert_id)
             return

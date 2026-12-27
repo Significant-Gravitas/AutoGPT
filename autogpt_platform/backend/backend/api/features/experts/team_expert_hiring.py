@@ -199,7 +199,7 @@ async def _set_up(
         expert_id,
         template.id,
         session_mode=ExpertRoutineSession.FRESH,
-        removed=await removed_roster_routines(expert_id),
+        removed_from=removed_roster_routines,
     )
     # By id alone: the setup is finished, or failed, whoever hired it may
     # manage the team's experts by now or not.

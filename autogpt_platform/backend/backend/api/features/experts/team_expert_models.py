@@ -367,6 +367,10 @@ class ChangeTeamExpertRoutineRequest(_RoutineRequest):
             if getattr(self, name) is not None
         ]
 
+    @property
+    def only_renames(self) -> bool:
+        return self.changed == ["title"]
+
 
 class HireForTeamRequest(BaseModel):
     template_id: str = Field(max_length=128)
