@@ -49,7 +49,7 @@ from backend.copilot.builder_context import (
     build_builder_system_prompt_suffix,
 )
 from backend.copilot.capabilities.dispatch import resolve_tool_dispatch
-from backend.copilot.company_context import company_context_again
+from backend.copilot.company_context import company_context_now
 from backend.copilot.config import CopilotLlmAuthProvider, CopilotLLMModel
 from backend.copilot.constants import BUDGET_EXHAUSTED_NOTICE, EMPTY_COMPLETION_NOTICE
 from backend.copilot.context import (
@@ -172,7 +172,7 @@ from backend.copilot.service import (
     _get_main_client,
     _set_expert_kickoff_title,
     _update_title_async,
-    company_context_update,
+    company_context_after_kickoff,
     config,
     inject_user_context,
     strip_user_context_tags,
@@ -2629,7 +2629,7 @@ async def stream_chat_completion_baseline(
             else:
                 logger.warning("[Baseline] No user message found for context injection")
         elif is_user_message and persisted_invocation is None:
-            transcript_context_prefix = await company_context_update(
+            transcript_context_prefix = await company_context_after_kickoff(
                 session_id,
                 session.messages,
                 user_id=user_id,
@@ -2733,18 +2733,17 @@ async def stream_chat_completion_baseline(
                     _add_message_text(msg, matched_skills_notice, prepend=False)
                 break
 
-    # What the company says about itself, when a compaction dropped the message
-    # that carries it. For this turn's model input only.
-    company_again = await company_context_again(
+    # What the company says about itself now, when the messages say something else
+    # or a compaction dropped the one that has it. For this turn's model input only.
+    company_now = await company_context_now(
         user_id,
-        session.company_organization_id,
-        [msg.content or "" for msg in session.messages if msg.role == "user"],
+        session,
         [_message_text(msg) for msg in openai_messages if msg["role"] == "user"],
     )
-    if company_again:
+    if company_now:
         for msg in reversed(openai_messages):
             if msg["role"] == "user":
-                _add_message_text(msg, company_again, prepend=True)
+                _add_message_text(msg, company_now, prepend=True)
                 break
 
     # Live budget, every turn — the first-turn ``<budget_context>`` above is

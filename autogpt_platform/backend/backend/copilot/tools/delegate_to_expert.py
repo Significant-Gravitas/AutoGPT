@@ -42,7 +42,6 @@ from backend.copilot.gate import child_autopilot_mode
 from backend.copilot.model import (
     ChatSession,
     child_session_origin,
-    continue_for_workflow,
     create_chat_session,
     delete_chat_session,
     get_chat_session,
@@ -565,8 +564,6 @@ async def _resolve_session(
             "empty to open a fresh one.",
             session,
         )
-    if session.metadata.for_workflow:
-        await continue_for_workflow(prior)
     return delegated_session_id
 
 

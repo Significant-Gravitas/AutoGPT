@@ -73,7 +73,6 @@ def _session(
     sess.metadata.llm_credential_id = None
     sess.metadata.delegated_by_session_id = None
     sess.metadata.team_expert = False
-    sess.metadata.for_workflow = False
     sess.metadata.autopilot_mode = None
     sess.metadata.source_platform = source_platform
     # Set explicitly: a bare MagicMock attribute is truthy, so an origin
@@ -2584,31 +2583,6 @@ class TestHandoffReentry:
         assert isinstance(r, ErrorResponse)
         assert "not a delegation you started" in r.message
         assert mock_turn.await_count == 1, "must not inject a turn into the handoff"
-
-    @pytest.mark.asyncio
-    async def test_a_thread_a_workflows_chat_goes_on_with_is_marked(
-        self, roster, mock_turn, mock_sessions, monkeypatch
-    ):
-        """Not one that a person's own chat goes on with."""
-        goes_on = AsyncMock()
-        monkeypatch.setattr(
-            "backend.copilot.tools.delegate_to_expert.continue_for_workflow", goes_on
-        )
-        parent = _session(session_id="s1", expert_id="expert-a")
-        for workflows, prior in ((False, ""), (False, "inner-1"), (True, "inner-1")):
-            goes_on.assert_not_awaited()
-            parent.metadata.for_workflow = workflows
-            r = await DelegateToExpertTool()._execute(
-                user_id="alice",
-                session=parent,
-                expert_id="expert-b",
-                prompt="go on",
-                delegated_session_id=prior,
-                wait_for_result=0,
-            )
-
-        goes_on.assert_awaited_once_with(mock_sessions[0])
-        assert not isinstance(r, ErrorResponse)
 
 
 class TestPollScope:

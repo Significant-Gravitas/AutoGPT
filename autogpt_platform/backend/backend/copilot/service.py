@@ -22,11 +22,7 @@ from openai.types.chat import ChatCompletion
 from pydantic import BaseModel
 
 from backend.copilot.chat_platform_header import strip_chat_platform_header
-from backend.copilot.company_context import (
-    COMPANY_CONTEXT_TAG,
-    company_context_block,
-    company_context_news,
-)
+from backend.copilot.company_context import COMPANY_CONTEXT_TAG, company_context_block
 from backend.copilot.onboarding_interview import INTERVIEW_STATE_TAG
 from backend.copilot.prompting import VOICE_TURN_TAG
 from backend.copilot.sandbox_status import SANDBOX_STATUS_TAG
@@ -798,7 +794,7 @@ async def inject_user_context(
     A hire's kickoff turn (the server-written message that opens the
     onboarding card) gets neither ``<user_context>`` nor ``<company_context>``
     nor the teammate roster. The person's first own message there gets the
-    company's (:func:`company_context_update`).
+    company's (:func:`company_context_after_kickoff`).
     The card must come from the expert's own role, and both blocks are
     exactly the kind of context the model otherwise borrows its questions
     from — a "Finding leads" pain point or a sales teammate's workflows put
@@ -999,30 +995,30 @@ async def _user_context_block(
     )
 
 
-async def company_context_update(
+async def company_context_after_kickoff(
     session_id: str,
     session_messages: list[ChatMessage],
     *,
     user_id: str | None,
     company_organization_id: str | None,
 ) -> str:
-    """What leads the person's words in this turn's model input when the company
-    says something else about itself than the chat was told last, stored with
-    them: a new text, or that there is none any more. A hire's opening chat is
-    told nothing with its kickoff, so the first message after it brings the text.
-
-    ``""`` when nothing changed, for a chat's first message, a kickoff too, and
-    when it can't be read or stored: the next message is asked again then.
-    Messages sent together may be several rows, so it goes by which rows carry a
-    block, never by how many there are."""
+    """What leads the person's words in this turn's model input in a hire's
+    opening chat, whose kickoff carries no ``<company_context>``: the block, for
+    the first of their messages that finds a company text, and stored with it.
+    ``""`` in every other chat, once a message has it, while there is no text,
+    and when it can't be stored, so that the next message is asked instead.
+    Messages sent together may be several rows, so it goes by which rows
+    carry the block, never by how many there are."""
     said = [m for m in session_messages if m.role == "user"]
-    if len(said) < 2:
+    if len(said) < 2 or not is_expert_kickoff_message(said[0]):
         return ""
-    *earlier, current = [m.content or "" for m in said]
+    *earlier, current = [m.content or "" for m in said[1:]]
+    if any(COMPANY_CONTEXT_TAG in leading_blocks(text)[0] for text in earlier):
+        return ""
     # A turn that runs again finds the block its first try stored.
     if stored := leading_blocks(current)[0].get(COMPANY_CONTEXT_TAG):
         return stored
-    block = await company_context_news(user_id, company_organization_id, earlier)
+    block = await company_context_block(user_id, company_organization_id)
     if block is None:
         return ""
     try:
@@ -1030,7 +1026,7 @@ async def company_context_update(
             session_id,
             session_messages,
             block.text + current,
-            "company_context_update",
+            "company_context_after_kickoff",
             require_persistence=True,
         )
     except Exception as e:

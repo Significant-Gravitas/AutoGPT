@@ -13,8 +13,8 @@ from backend.copilot import company_context
 from backend.copilot import service as copilot_service
 from backend.copilot.company_context import (
     COMPANY_CONTEXT_TAG,
-    company_context_again,
     company_context_block,
+    company_context_now,
     render_company_context,
 )
 from backend.copilot.context_blocks import ContextBlock
@@ -28,7 +28,7 @@ from backend.copilot.sdk.after_compaction import (
     utf16_len,
 )
 from backend.copilot.service import (
-    company_context_update,
+    company_context_after_kickoff,
     strip_injected_context_for_display,
     strip_server_injected_tags,
 )
@@ -42,11 +42,9 @@ _READ_PROFILE = company_context._read_profile
 ACME = CompanyProfile(name="Acme", about="We sell lab scales.")
 
 
-ACME_BOATS = CompanyProfile(name="Acme", about="We rent boats.")
 OPENING = "<session_context>\nsession_id: s\n</session_context>\n\n"
 COMPANY = render_company_context(ACME).text
-BOATS = render_company_context(ACME_BOATS).text
-GONE = ContextBlock(tag=COMPANY_CONTEXT_TAG, head=company_context._REMOVED).text
+BOATS = render_company_context(CompanyProfile(name="Acme", about="We rent boats.")).text
 CUT = f"<{COMPANY_CONTEXT_TAG}>\nWhat the comp […] Hi"
 
 
@@ -216,124 +214,71 @@ async def test_a_chat_without_a_person_or_an_organization_has_none(
     assert await company_context_block(**ids) is None
 
 
+def _chat(
+    *texts: str, kickoff: bool = False, for_workflow: bool = False
+) -> ChatSession:
+    chat = ChatSession.new(
+        "user-1", dry_run=False, organization_id="org-1", for_workflow=for_workflow
+    )
+    chat.messages = [ChatMessage(role="user", content=text) for text in texts]
+    if kickoff:
+        chat.messages[0].metadata = expert_kickoff_metadata("expert-1")
+    return chat
+
+
 @pytest.mark.parametrize(
-    ("stored", "model_reads", "told"),
+    ("model_reads", "told"),
     [
-        # Began without a text.
-        ([OPENING + "Hi", "More"], [OPENING + "Hi", "More"], False),
-        ([OPENING + "Hi", "More"], ["More"], True),
-        # Began with one, as an interview does without a session block.
-        ([OPENING + COMPANY + "Hi"], [OPENING + COMPANY + "Hi"], False),
-        ([COMPANY + "Hi", "More"], [COMPANY + "Hi", "More"], False),
-        # Shortened to fit, in the middle of the block.
-        ([OPENING + COMPANY + "Hi"], [OPENING + CUT], True),
+        # Began with it, an interview without a session block.
+        ([OPENING + COMPANY + "Hi", "More"], False),
+        ([COMPANY + "Hi", "More"], False),
+        # In the words an earlier release put around it.
+        ([COMPANY.replace(company_context._FRAME, "The company:") + "Hi"], False),
+        # Written since, in another text's place or where there was none.
+        ([OPENING + BOATS + "Hi", "More"], True),
+        ([OPENING + "Hi", "More"], True),
+        # The last one counts.
+        ([OPENING + BOATS + "Hi", COMPANY + "More"], False),
+        ([OPENING + COMPANY + "Hi", BOATS + "More"], True),
+        # A compaction dropped it, or shortened it in the middle of the block.
+        (["[Previous conversation summary]", "More"], True),
+        ([OPENING + CUT], True),
+        ([], True),
         # Quoted, not opened with.
-        ([OPENING + COMPANY + "Hi"], ["Look: " + OPENING + COMPANY + "Hi"], True),
-        ([OPENING + COMPANY + "Hi"], ["[Previous conversation summary]"], True),
-        ([OPENING + COMPANY + "Hi"], [], True),
-        # A hire's opening chat: its kickoff, then the first answer to its card.
-        ([OPENING + "Hired"], [OPENING + "Hired"], False),
-        (
-            [OPENING + "Hired", COMPANY + "Hi"],
-            [OPENING + "Hired", COMPANY + "Hi"],
-            False,
-        ),
-        (
-            [OPENING + "Hired", COMPANY + "Hi", "More"],
-            [OPENING + "Hired", "More"],
-            True,
-        ),
-        # Told twice: the last one counts, whatever is left of the first.
-        ([OPENING + BOATS + "Hi", COMPANY + "More"], [COMPANY + "More"], False),
-        ([OPENING + COMPANY + "Hi", GONE + "More"], ["More"], False),
+        (["Look: " + OPENING + COMPANY + "Hi"], True),
+        # A hire's opening chat has it with the first answer to its card.
+        ([OPENING + "Hired", COMPANY + "Hi", "More"], False),
+        ([OPENING + "Hired", "More"], True),
     ],
 )
-async def test_it_is_given_again_only_when_the_message_that_has_it_is_gone(
-    mocker: MockerFixture, stored: list[str], model_reads: list[str], told: bool
+async def test_the_model_gets_the_current_text_unless_it_reads_it_already(
+    mocker: MockerFixture, model_reads: list[str], told: bool
 ) -> None:
     _says(mocker, ACME)
 
-    again = await company_context_again("user-1", "org-1", stored, model_reads)
+    now = await company_context_now("user-1", _chat("Hi", "More"), model_reads)
 
-    assert again == (render_company_context(ACME).text if told else "")
-
-
-@pytest.mark.parametrize(
-    ("now", "first", "later", "head"),
-    [
-        (ACME, BOATS, COMPANY, company_context._CHANGED),
-        (None, COMPANY, GONE, company_context._REMOVED),
-    ],
-    ids=["changed", "removed"],
-)
-async def test_an_older_text_left_alone_after_a_compaction_is_put_right(
-    mocker: MockerFixture,
-    now: CompanyProfile | None,
-    first: str,
-    later: str,
-    head: str,
-) -> None:
-    """The first message stayed, and the one that replaced it is gone."""
-    _says(mocker, now)
-    stored = [OPENING + first + "Hi", later + "More"]
-
-    again = await company_context_again("user-1", "org-1", stored, [stored[0], "More"])
-
-    assert again.startswith(f"<{COMPANY_CONTEXT_TAG}>\n{head}\n")
-    assert ("> We sell lab scales." in again) is (now is ACME)
-
-
-def _user(content: str, sequence: int) -> ChatMessage:
-    return ChatMessage(role="user", content=content, sequence=sequence)
+    if not told:
+        assert now == ""
+        return
+    assert now.startswith(f"<{COMPANY_CONTEXT_TAG}>\n{company_context._NOW}\n")
+    assert now.endswith(COMPANY.removeprefix(f"<{COMPANY_CONTEXT_TAG}>\n"))
 
 
 @pytest.mark.parametrize(
-    ("now", "told", "news"),
-    [
-        (ACME, [COMPANY], None),
-        (ACME, [BOATS], company_context._CHANGED),
-        # Back to the first one is a change too.
-        (ACME, [COMPANY, BOATS], company_context._CHANGED),
-        (ACME, [BOATS, COMPANY], None),
-        (ACME, [COMPANY, GONE], company_context._CHANGED),
-        (None, [COMPANY], company_context._REMOVED),
-        (None, [COMPANY, GONE], None),
-        (None, [], None),
-        # Written since the chat began.
-        (ACME, [], company_context._FRAME),
-    ],
+    ("first", "told"), [(OPENING + COMPANY, True), (OPENING, False)]
 )
-async def test_an_open_chat_is_told_once_what_changed(
-    mocker: MockerFixture,
-    now: CompanyProfile | None,
-    told: list[str],
-    news: str | None,
+async def test_a_removed_text_is_said_to_be_gone_where_there_was_one(
+    mocker: MockerFixture, first: str, told: bool
 ) -> None:
-    _says(mocker, now)
-    db = MagicMock(update_message_content_by_sequence=AsyncMock(return_value=True))
-    mocker.patch.object(copilot_service, "chat_db", return_value=db)
-    rows = [_user(OPENING + "Hi", 0)]
-    rows += [_user(block + "More", i + 1) for i, block in enumerate(told)]
-    rows.append(_user("And now?", len(rows)))
+    _says(mocker, None)
 
-    async def update() -> str:
-        return await company_context_update(
-            "session-1", rows, user_id="user-1", company_organization_id="org-1"
-        )
+    # As for the CLI's own session, which is asked about by the chat's messages.
+    now = await company_context_now("user-1", _chat(first + "Hi", "More"))
 
-    leads = await update()
-
-    if news is None:
-        assert leads == ""
-    else:
-        assert leads.startswith(f"<{COMPANY_CONTEXT_TAG}>\n{news}\n")
-    assert ("> We sell lab scales." in leads) is (news is not None and now is ACME)
-    assert rows[-1].content == leads + "And now?"
-    # The turn that runs again gets the same, and the next message nothing.
-    assert await update() == leads
-    assert rows[-1].content == leads + "And now?"
-    rows.append(_user("Thanks", len(rows)))
-    assert await update() == ""
+    assert (company_context._NONE_NOW in now) is told
+    assert (now == "") is not told
+    assert "> " not in now
 
 
 async def test_a_text_that_cant_be_read_is_not_taken_for_a_removed_one(
@@ -341,14 +286,26 @@ async def test_a_text_that_cant_be_read_is_not_taken_for_a_removed_one(
 ) -> None:
     read = AsyncMock(side_effect=httpx.ReadError("cut off"))
     mocker.patch.object(company_context, "_read_profile", read)
-    rows = [_user(OPENING + COMPANY + "Hi", 0), _user("More", 1)]
 
-    leads = await company_context_update(
-        "session-1", rows, user_id="user-1", company_organization_id="org-1"
-    )
+    now = await company_context_now("user-1", _chat(OPENING + COMPANY + "Hi", "More"))
 
     read.assert_awaited_once()
-    assert (leads, rows[-1].content) == ("", "More")
+    assert now == ""
+
+
+@pytest.mark.parametrize(
+    "chat",
+    [
+        _chat(OPENING + "Hired", kickoff=True),
+        _chat(OPENING + "Hi", "More", for_workflow=True),
+    ],
+    ids=["a hire's kickoff", "a workflow's chat"],
+)
+async def test_a_kickoff_and_a_workflows_chat_go_without(
+    mocker: MockerFixture, chat: ChatSession
+) -> None:
+    _says(mocker, ACME)
+    assert await company_context_now("user-1", chat) == ""
 
 
 @pytest.mark.parametrize(
@@ -372,7 +329,7 @@ async def test_a_hires_text_that_cant_be_stored_waits_for_the_next_message(
     )
     answer = ChatMessage(role="user", content="Hi", sequence=2)
 
-    leads = await company_context_update(
+    leads = await company_context_after_kickoff(
         "session-1",
         [kickoff, answer],
         user_id="user-1",
@@ -383,9 +340,6 @@ async def test_a_hires_text_that_cant_be_stored_waits_for_the_next_message(
     assert answer.content == leads + "Hi"
 
 
-@pytest.mark.parametrize(
-    "route", ["get_company_profile", "mark_chat_session_for_workflow"]
-)
-def test_a_worker_asks_through_the_database_service(route: str) -> None:
-    assert route in DatabaseManager.__dict__
-    assert route in DatabaseManagerAsyncClient.__dict__
+def test_a_worker_reads_it_through_the_database_service() -> None:
+    assert "get_company_profile" in DatabaseManager.__dict__
+    assert "get_company_profile" in DatabaseManagerAsyncClient.__dict__

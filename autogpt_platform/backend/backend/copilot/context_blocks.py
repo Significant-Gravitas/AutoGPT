@@ -12,9 +12,6 @@ from collections.abc import Iterable
 
 from pydantic import BaseModel, ConfigDict
 
-# What the company says about itself (``company_context.py``).
-COMPANY_CONTEXT_TAG = "company_context"
-
 
 class ContextBlock(BaseModel):
     """One ``<tag>`` block.

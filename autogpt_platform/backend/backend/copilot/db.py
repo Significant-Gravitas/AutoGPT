@@ -747,19 +747,6 @@ async def update_chat_session_autopilot_mode(
     return result > 0
 
 
-async def mark_chat_session_for_workflow(session_id: str, user_id: str) -> bool:
-    """Merge only ``for_workflow`` into stored metadata, scoped to the owner."""
-    result = await db.execute_raw_with_schema(
-        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
-        "COALESCE(\"metadata\", '{{}}'::jsonb) || "
-        "jsonb_build_object('for_workflow', TRUE) "
-        'WHERE "id" = $1 AND "userId" = $2',
-        session_id,
-        user_id,
-    )
-    return result > 0
-
-
 async def update_chat_session_local_folders(
     session_id: str,
     user_id: str,

@@ -123,7 +123,6 @@ async def test_autopilot_block_routes_new_session_to_selected_codex_connection()
                 expert_id=None,
                 metadata=SimpleNamespace(
                     origin="automation",
-                    for_workflow=True,
                     llm_auth_provider="codex",
                     llm_credential_id="different-credential",
                 ),
@@ -265,10 +264,6 @@ async def test_autopilot_block_resumes_every_session_a_person_did_not_start(
         patch(
             "backend.copilot.model.get_chat_session_metadata",
             new=AsyncMock(return_value=existing),
-        ),
-        patch(
-            "backend.copilot.model.continue_for_workflow",
-            new=AsyncMock(),
         ),
         patch.object(block, "execute_copilot", execute_copilot),
     ):
@@ -492,7 +487,6 @@ async def test_run_rejects_resuming_session_from_another_team():
         expert_id=None,
         metadata=SimpleNamespace(
             origin="automation",
-            for_workflow=True,
             llm_auth_provider="platform",
             llm_credential_id=None,
         ),
@@ -530,7 +524,6 @@ async def test_run_rejects_revoked_scope_before_execute():
         expert_id=None,
         metadata=SimpleNamespace(
             origin="automation",
-            for_workflow=True,
             llm_auth_provider="platform",
             llm_credential_id=None,
         ),

@@ -244,7 +244,6 @@ class TestRunValidation:
             expert_id=None,
             metadata=SimpleNamespace(
                 origin="automation",
-                for_workflow=True,
                 llm_auth_provider="platform",
                 llm_credential_id=None,
             ),
@@ -372,7 +371,6 @@ class TestExpertScope:
             expert_id=session_expert,
             metadata=SimpleNamespace(
                 origin="automation",
-                for_workflow=True,
                 llm_auth_provider="platform",
                 llm_credential_id=None,
             ),

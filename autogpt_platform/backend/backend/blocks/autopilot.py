@@ -712,10 +712,7 @@ class AutoPilotBlock(Block):
             # `use_codex` let an explicit `platform` node resume a session that
             # was created against codex, which then billed the ChatGPT
             # subscription the user had just opted out of.
-            from backend.copilot.model import (
-                continue_for_workflow,
-                get_chat_session_metadata,
-            )
+            from backend.copilot.model import get_chat_session_metadata
 
             existing_session = await get_chat_session_metadata(
                 sid,
@@ -794,8 +791,6 @@ class AutoPilotBlock(Block):
                     ),
                 )
                 return
-
-            await continue_for_workflow(existing_session)
 
         # A run outside any organization has nothing to check (the check allows
         # it), so it makes no call to the database manager.

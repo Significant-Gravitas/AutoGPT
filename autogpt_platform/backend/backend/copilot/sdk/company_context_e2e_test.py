@@ -68,22 +68,29 @@ async def test_the_text_is_sent_once_and_again_when_the_start_is_gone(
 
 
 @pytest.mark.asyncio(loop_scope="function")
-async def test_an_open_chat_is_told_of_a_new_text_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: AsyncMock
+@pytest.mark.parametrize("resumes", [False, True])
+async def test_an_open_chat_is_told_of_a_new_text(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    profile: AsyncMock,
+    resumes: bool,
 ) -> None:
+    acme = profile.return_value
     boats = CompanyProfile(name="Acme", about="We rent boats.")
-    profile.side_effect = [profile.return_value, boats, boats]
+    # The first message reads it for its own block, and then to compare.
+    profile.side_effect = [acme, acme, boats]
 
-    first, second, third = await _ask(
+    first, second = await _ask(
         tmp_path,
         monkeypatch,
-        [("The school.", None), ("The other.", None), ("The last.", None)],
+        [("The school.", None), ("The other.", None)],
+        resumes=resumes,
     )
 
-    assert "We rent boats." not in first
-    for later in (second, third):
-        assert later.count(BLOCK) == 2
-        assert later.count("> We rent boats.") == later.count(SAID) == 1
+    assert (first.count(BLOCK), first.count(SAID)) == (1, 1)
+    assert (second.count(BLOCK), second.count(SAID)) == (2, 1)
+    assert second.count("> We rent boats.") == 1
+    assert ("Now, the user says:" in second) is not resumes
 
 
 @pytest.mark.asyncio(loop_scope="function")
@@ -154,6 +161,7 @@ async def _ask(
     messages: list[tuple[str, dict[str, Any] | None]],
     *,
     sums_up: bool = False,
+    resumes: bool = False,
     rows_before: dict[int, ChatMessage] | None = None,
 ) -> list[str]:
     """What the model was sent for each of *messages*, one after the other."""
@@ -170,6 +178,7 @@ async def _ask(
         config = _config(sdk_service.config, scenario, provider)
         run_turn = _FirstMessageWritten(tmp_path, monkeypatch, provider, config)
         run_turn.sums_up = sums_up
+        run_turn.resumes = resumes
         session = _session(scenario)
         session.organization_id = "org-acme"
         for turn, (text, metadata) in enumerate(messages):
@@ -190,17 +199,19 @@ async def _ask(
 
 
 class _FirstMessageWritten(SdkTurns):
-    """Writes the first message as production does, and never finds the CLI's
-    session again, so each later turn sends the history itself."""
+    """Writes the first message as production does. Unless it *resumes*, it never
+    finds the CLI's session again, so each later turn sends the history itself."""
 
     sums_up = False
+    resumes = False
 
     def _stubs(self, session: ChatSession) -> dict[str, Any]:
         stubs = super()._stubs(session)
         del stubs["inject_user_context"]
         # As every first message has, which tells it is still there.
         stubs["build_session_context"] = AsyncMock(return_value="session_id: s")
-        stubs["download_transcript"] = AsyncMock(return_value=None)
+        if not self.resumes:
+            stubs["download_transcript"] = AsyncMock(return_value=None)
         stubs["_compress_messages"] = AsyncMock(side_effect=self._compress)
         return stubs
 

@@ -30,20 +30,14 @@ from backend.copilot.company_context import COMPANY_CONTEXT_TAG
 from backend.copilot.executor import processor
 from backend.copilot.executor import utils as executor_utils
 from backend.copilot.expert_check import sharing_expert_checks
-from backend.copilot.model import (
-    ChatSession,
-    create_chat_session,
-    get_chat_session,
-    upsert_chat_session,
-)
+from backend.copilot.model import ChatSession, get_chat_session
 from backend.copilot.model_router import ResolvedModel
 from backend.copilot.sdk.first_turn_context import rebuild_first_turn_context
-from backend.copilot.service import company_context_update
+from backend.copilot.service import company_context_after_kickoff
 from backend.copilot.tools import delegate_to_expert, session_context
 from backend.copilot.tree import root_envelope
 from backend.data.company_profile import CompanyProfile
 from backend.data.db import prisma
-from backend.data.execution import ExecutionContext
 from backend.data.understanding import (
     BusinessUnderstandingInput,
     upsert_business_understanding,
@@ -346,22 +340,14 @@ async def test_an_open_chat_is_told_when_the_text_changes_or_goes(
 
     assert await blocks_after("And the Lake school") == 1
 
-    # The next message brings the new text, behind the old one, and once.
+    # Behind the text it began with, and with each message, never piling up.
     assert (await _write(api, scene, scene.admin, "We rent boats.")).status_code == 200
-    assert await blocks_after("And the Moor school") == 2
-    assert company_context._CHANGED in model.read()
-    assert model.read().rindex("> We rent boats.") > model.read().index(BLOCK)
-    assert await blocks_after("And the Dale school") == 2
+    for text in ("And the Moor school", "And the Dale school"):
+        assert await blocks_after(text) == 2
+        assert model.read().index("> We rent boats.") > model.read().index(BLOCK)
+        assert model.read().count(company_context._NOW) == 1
 
-    # A long chat that lost the message with the new one gets it again.
-    kept = AsyncMock(side_effect=lambda messages, **_: [messages[0], messages[-1]])
-    with monkeypatch.context() as long_chat:
-        long_chat.setattr(baseline, "_compress_session_messages", kept)
-        await _say(long_chat, place, chat_id, "And the Hope school")
-    assert "And the Moor school" not in model.read()
-    assert model.read().count("> We rent boats.") == 1
-
-    # And one that lost the start as well, when that was summed up.
+    # As when the start of a long chat was summed up.
     summary = MagicMock(role="assistant", content="They write to schools.")
     summary.tool_calls = summary.tool_call_id = None
     compressed = AsyncMock(side_effect=lambda messages, **_: [summary, messages[-1]])
@@ -371,34 +357,33 @@ async def test_an_open_chat_is_told_when_the_text_changes_or_goes(
     assert model.read().count(f"<{COMPANY_CONTEXT_TAG}>") == 1
     assert "> We rent boats." in model.read()
 
-    # The other engine's own compaction hands the blocks back as they are now.
+    # The other engine's own compaction hands the first message's blocks back.
     chat = await get_chat_session(chat_id)
     assert chat is not None
     blocks = await rebuild_first_turn_context(chat, scene.member.user_id, env_ctx="")
     assert ["> We rent boats." in block.text for block in blocks].count(True) == 1
 
-    # Taken out, the chat is told that there is none, once.
     await _write(api, scene, scene.admin, "")
-    for text in ("And the Cove school", "And the Fern school"):
-        assert await blocks_after(text) == 3
-        assert model.read().count(company_context._REMOVED) == 1
+    assert await blocks_after("And the Cove school") == 2
+    assert company_context._NONE_NOW in model.read()
 
-    # None of it shows in the chat.
-    shown = await api.get(f"{SESSIONS}/{chat_id}", headers=place.headers())
-    typed = [m["content"] for m in shown.json()["messages"] if m["role"] == "user"]
-    assert typed[0] == "Write to the Hill school"
-    assert all(text.startswith("And the ") for text in typed[1:])
+    # Back to the first text, the chat needs nothing more. None of it is stored.
+    await _write(api, scene, scene.owner, ABOUT)
+    assert await blocks_after("And the Fern school") == 1
+    chat = await get_chat_session(chat_id)
+    assert chat is not None
+    rows = [m.content or "" for m in chat.messages if m.role == "user"]
+    assert all(text.startswith("And the ") for text in rows[1:])
 
+    # A chat from before there was a text learns of it, too.
+    await _say(monkeypatch, place, before, "And the Lake school")
+    assert model.read().count(f"<{COMPANY_CONTEXT_TAG}>") == 1
+    assert "lab scales" in model.read()
+
+    await _write(api, scene, scene.admin, "")
     await _first_message(api, monkeypatch, place)
     assert COMPANY_CONTEXT_TAG not in model.read()
     assert all(said in model.read() for said in OLD_COMPANY)
-
-    # A chat from before there was a text learns of one, too.
-    await _say(monkeypatch, place, before, "And the Lake school")
-    assert COMPANY_CONTEXT_TAG not in model.read()
-    await _write(api, scene, scene.owner, ABOUT)
-    await _say(monkeypatch, place, before, "And the Moor school")
-    assert model.read().count(BLOCK) == 1
 
 
 async def test_a_persons_own_expert_hears_of_it_after_its_getting_started_card(
@@ -442,7 +427,7 @@ async def test_a_persons_own_expert_hears_of_it_after_its_getting_started_card(
     assert [row.count(BLOCK) for row in rows] == [0, 1, 0]
     del chat.messages[-1:]
     answering = [m for m in chat.messages if m.role == "user"][:2]
-    again = await company_context_update(
+    again = await company_context_after_kickoff(
         chat_id,
         answering,
         user_id=scene.member.user_id,
@@ -456,7 +441,7 @@ async def test_a_persons_own_expert_hears_of_it_after_its_getting_started_card(
         long_chat.setattr(baseline, "_compress_session_messages", dropped)
         await _say(long_chat, place, chat_id, "And the Moor school")
     assert "Start with the Hill school" not in model.read()
-    assert model.read().count(BLOCK) == 1
+    assert model.read().count("lab scales") == 1
 
     # A chat with it that starts otherwise is like any other.
     await _first_message(api, monkeypatch, place)
@@ -502,60 +487,6 @@ async def test_a_chat_a_workflow_starts_gets_none_of_it(
     assert chat is not None
     blocks = await rebuild_first_turn_context(chat, scene.member.user_id, env_ctx="")
     assert COMPANY_CONTEXT_TAG not in {block.tag for block in blocks}
-
-
-@pytest.mark.parametrize("told", [False, True])
-async def test_a_chat_a_workflow_goes_on_with_is_told_nothing_new(
-    api: httpx.AsyncClient,
-    scene: Scene,
-    model: Model,
-    monkeypatch: pytest.MonkeyPatch,
-    told: bool,
-) -> None:
-    """One saved before its chats were marked, and one that a scheduled follow-up
-    opened, which has the text already and keeps it."""
-    place = Place(person=scene.member, org_id=scene.org_id, team_id=scene.team_id)
-    if told:
-        await _write(api, scene, scene.owner, ABOUT)
-    chat = await create_chat_session(
-        scene.member.user_id,
-        dry_run=False,
-        organization_id=scene.org_id,
-        team_id=scene.team_id,
-        origin="automation",
-    )
-    await _say(monkeypatch, place, chat.session_id, "Write to the Hill school")
-    assert model.read().count(BLOCK) == int(told)
-    await _write(api, scene, scene.owner, "We rent boats.")
-    running = await get_chat_session(chat.session_id)
-    assert running is not None
-
-    block = AutoPilotBlock()
-    ran = AsyncMock(return_value=("Done", [], "[]", chat.session_id, {}))
-    monkeypatch.setattr(block, "execute_copilot", ran)
-    outputs = {
-        name: value
-        async for name, value in block.run(
-            AutoPilotBlock.Input(
-                prompt="Say who this company is", session_id=chat.session_id
-            ),
-            execution_context=ExecutionContext(
-                user_id=scene.member.user_id,
-                organization_id=scene.org_id,
-                team_id=scene.team_id,
-            ),
-        )
-    }
-
-    ran.assert_awaited_once()
-    assert "error" not in outputs
-    # A turn from before, which ends only now, doesn't undo it, whether the
-    # marked chat is cached (the second time) or not.
-    for text in ("Say who this company is", "Say it again"):
-        await upsert_chat_session(running)
-        await _say(monkeypatch, place, chat.session_id, text)
-        assert model.read().count(f"<{COMPANY_CONTEXT_TAG}>") == int(told)
-        assert "We rent boats." not in model.read()
 
 
 async def test_only_the_owner_and_admins_write_it_and_every_member_reads_it(

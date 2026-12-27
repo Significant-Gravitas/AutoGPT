@@ -247,14 +247,14 @@ from ..builder_context import (
     build_builder_context_turn_prefix,
     build_builder_system_prompt_suffix,
 )
-from ..company_context import company_context_again
+from ..company_context import company_context_now
 from ..expert_context import build_expert_identity_suffix, build_team_workflows_update
 from ..expert_kickoff import is_expert_kickoff_turn, is_hidden_chat_message
 from ..service import (
     _build_system_prompt,
     _set_expert_kickoff_title,
     _update_title_async,
-    company_context_update,
+    company_context_after_kickoff,
     first_message_expert_context,
     inject_user_context,
     strip_user_context_tags,
@@ -5020,20 +5020,11 @@ async def _maybe_prepend_builder_context(
 async def _maybe_prepend_company_context(
     session: ChatSession, user_id: str | None, use_resume: bool, query_message: str
 ) -> str:
-    """Lead the query with the company's text when it carries a history rebuilt
-    without the message that has it. A resumed session holds
-    that message, or is handed its blocks back after the CLI compacts."""
-    if use_resume:
-        return query_message
-    return (
-        await company_context_again(
-            user_id,
-            session.company_organization_id,
-            [msg.content or "" for msg in session.messages if msg.role == "user"],
-            _MESSAGE_START_RE.split(query_message),
-        )
-        + query_message
-    )
+    """Lead the query with what the company says about itself now, unless the
+    model has it. A resumed session holds the chat's messages, or is handed their
+    first blocks back after the CLI compacts; without one the query carries them."""
+    reads = None if use_resume else _MESSAGE_START_RE.split(query_message)
+    return await company_context_now(user_id, session, reads) + query_message
 
 
 async def _maybe_prepend_interview_state(
@@ -6940,7 +6931,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     env_context_sent = True
             elif is_user_message and persisted_invocation is None:
                 current_message = (
-                    await company_context_update(
+                    await company_context_after_kickoff(
                         session_id,
                         session.messages,
                         user_id=user_id,

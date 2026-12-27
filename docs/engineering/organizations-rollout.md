@@ -388,21 +388,18 @@ organization, as a `<company_context>` block (`backend/copilot/company_context.p
   after it does. It is read only for an active member of the chat's own
   organization.
 - **An open chat** learns of a changed, removed or newly written text with the
-  person's next message. The block comes again in front of that message, once,
-  and says that it replaces the earlier one, or that there is no text any more.
-  It is stored with the message, so the last block in a chat is the one that
-  counts. When a compaction or a rebuilt history drops the message that has it,
-  the chat gets the text of the moment again.
+  person's next message. Its first message is stored with the text it began with
+  and sent again with every turn, so for as long as that says something else, the
+  current text goes with each message, or that there is none any more. It isn't
+  stored. The same happens when a compaction or a rebuilt history drops the
+  message that has the text.
 - **The person's own answers.** Where there is a company text, the company name,
   industry and size the person gave are left out of `<user_context>`: they may be
   an earlier job's. Everything else they said still goes along. A team's expert
   gets nothing about the person either way.
 - **A workflow's chat doesn't get it.** The prompt of an Otto block can come from
   outside the organization, and its answer goes where the workflow sends it. Such
-  a chat, and each one it opens in turn, is marked `for_workflow`. One that a
-  workflow goes on with, saved before that mark or opened by a scheduled
-  follow-up, is marked then and told nothing new. A text it has already stays in
-  its history.
+  a chat, and each one it opens in turn, is marked `for_workflow`.
 - **It is background.** The block says so, and `SHARED_TOOL_NOTES` tells the model
   how to read it. It is escaped, capped and quoted line by line. Its tag is one
   only the server writes, so a typed one is removed, and the chat never shows it.
