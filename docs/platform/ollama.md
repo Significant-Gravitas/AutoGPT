@@ -121,7 +121,7 @@ Blocks list only the models in AutoGPT's model catalog. To add another Ollama mo
 
 ## Troubleshooting
 
-**"Access to blocked or private IP address … is not allowed."**
+**"… could not be found, or is on a private network, which is not allowed."**
 The block's **Ollama Host** doesn't match `OLLAMA_HOST` on AutoGPT's server: the host name and port must both match. That includes the block's default, `localhost:11434`, once `OLLAMA_HOST` names another address. Set `OLLAMA_HOST` (step 3), restart AutoGPT, and put the same address in the block.
 
 **"Failed to connect to Ollama."**
