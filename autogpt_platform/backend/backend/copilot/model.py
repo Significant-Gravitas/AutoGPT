@@ -307,11 +307,6 @@ class ChatSessionMetadata(BaseModel):
         """Those connections, or None for a chat that isn't such a run."""
         return self.team_routine_connection_ids if self.team_routine_id else None
 
-    @property
-    def is_routine_run(self) -> bool:
-        """The chat is a run of a team expert's routine."""
-        return self.team_expert and self.team_routine_id is not None
-
     # Session kind — distinguishes regular chats from dream-pass and
     # daydream artifacts so the frontend can render them differently
     # (and so analytics / retention rules can filter them out).
@@ -366,6 +361,11 @@ class ChatSessionMetadata(BaseModel):
     # what the person said, and shown only to them. None for an interview
     # the end signal did not close, and on every other kind of session.
     onboarding_interview_first_task: str | None = None
+
+
+def is_routine_run(metadata: ChatSessionMetadata) -> bool:
+    """Whether the chat is a run of a team expert's routine."""
+    return bool(metadata.team_expert and metadata.team_routine_id)
 
 
 def child_session_origin(parent: ChatSessionMetadata) -> ChatSessionOrigin:
@@ -461,7 +461,7 @@ class PublicChatSessionMetadata(BaseModel):
             origin=metadata.origin,
             autopilot_mode=metadata.autopilot_mode,
             team_expert=metadata.team_expert,
-            team_routine_run=metadata.is_routine_run,
+            team_routine_run=is_routine_run(metadata),
             kind=metadata.kind,
             dream_pass_id=metadata.dream_pass_id,
             delegated_by_expert_id=metadata.delegated_by_expert_id,

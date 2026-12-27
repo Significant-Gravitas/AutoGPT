@@ -164,6 +164,7 @@ export function useChatSession({
   adoptLatestExpertThread = true,
 }: UseChatSessionOptions = {}) {
   const [sessionId, setSessionId] = useQueryState("sessionId", parseAsString);
+  const [begunHereID, setBegunHereID] = useState<string | null>(null);
   const [{ organizationId, teamId }] = useQueryStates({
     organizationId: parseAsString,
     teamId: parseAsString,
@@ -522,6 +523,7 @@ export function useChatSession({
         .getState()
         .bindPendingFirstSendToSession(newSessionId);
       useAutopilotModeStore.getState().bindNewChatToSession(newSessionId);
+      setBegunHereID(newSessionId);
       setSessionId(newSessionId);
       // Taken on every new chat, so a source never outlives its send.
       const source = takeExpertThreadSource();
@@ -715,9 +717,10 @@ export function useChatSession({
   const isRoutineRun =
     sessionQuery.data?.status === 200 &&
     !!sessionQuery.data.data.metadata?.team_routine_run;
-  // One whose session isn't read yet can be one too.
+  // One whose session isn't read yet can be one too, but for a chat begun here.
+  const isUnread = !!sessionId && sessionQuery.data?.status !== 200;
   const mayBeRoutineRun =
-    isRoutineRun || (!!sessionId && sessionQuery.data?.status !== 200);
+    isRoutineRun || (isUnread && sessionId !== begunHereID);
 
   // Several people talk in a multiplayer chat.
   const sessionIsMultiplayer =

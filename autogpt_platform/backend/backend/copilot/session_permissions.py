@@ -8,7 +8,11 @@ is what lets ``copilot/tools/message_session.py`` reuse it without closing an
 import cycle.
 """
 
-from backend.copilot.model import ONBOARDING_INTERVIEW_KIND, ChatSessionInfo
+from backend.copilot.model import (
+    ONBOARDING_INTERVIEW_KIND,
+    ChatSessionInfo,
+    is_routine_run,
+)
 from backend.copilot.permissions import CopilotPermissions
 
 # Tools hidden from builder-bound sessions: ``create_agent`` /
@@ -113,7 +117,7 @@ _TEAM_EXPERT_SDK_TOOLS: tuple[str, ...] = ("Edit", "Glob", "Grep", "Read", "Writ
 
 def is_unwatched_run(session: ChatSessionInfo) -> bool:
     """Whether the chat is a run of a team expert's routine, with nobody in it."""
-    return session.metadata.is_routine_run
+    return is_routine_run(session.metadata)
 
 
 def team_expert_tools(session: ChatSessionInfo) -> tuple[str, ...]:
