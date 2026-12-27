@@ -411,16 +411,19 @@ class TestSecrets:
         chat = _Chat()
         chat.writes(".env", "KEY=sk-1\nOUT=./dist\nrm -rf old")
         chat.writes("server.pem", "sk-1")
+        chat.writes("secrets.ini", "password = sk-1")
+        chat.writes("config.toml", 'password = "sk-1"')
         chat.writes("secrets_helper.py", "x = 1")
 
         files = await chat.files_with("npm start")
 
         assert "sk-1" not in files.model_dump_json()
         assert files.changed is not None
-        assert files.changed.secret == ["server.pem"]
+        assert sorted(files.changed.secret) == ["secrets.ini", "server.pem"]
         # Code, whatever it is called and wherever it stands.
         assert files.changed.shown == {
             chat.disk.at("secrets_helper.py"): "x = 1",
+            chat.disk.at("config.toml"): 'password = "(hidden)"',
             chat.disk.at(".env"): "KEY=(hidden)\nOUT=(hidden)\nrm -rf old",
         }
 
