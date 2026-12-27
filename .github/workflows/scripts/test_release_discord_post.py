@@ -107,6 +107,8 @@ class FakeWorld:
         self.created: list[dict] = []
         self.after_create = None  # called with each new post's id, to change the world mid-run
         self.delete_refused: set[str] = set()  # message ids Discord refuses to delete
+        self.before_ping_record = None  # one-shot: runs as a ping record is made, before it
+        self.after_ping_record = None  # one-shot: runs just after a ping record is made
         # The team notice webhook.
         self.notices: list[dict] = []
         self.notice_mode = "ok"  # ok, refuse, timeout, 500
@@ -223,6 +225,9 @@ class FakeWorld:
             assert payload["auto_merge"] is False and payload["required_contexts"] == []
             if self.ping_record_create_fails and payload["task"] == rdp.PING_TASK:
                 return self._json(502, {"message": "Bad Gateway"})
+            if payload["task"] == rdp.PING_TASK and self.before_ping_record:
+                hook, self.before_ping_record = self.before_ping_record, None
+                hook()  # another run reserves its ping first
             deployment_id = self.next_id
             self.next_id += 1
             self.deployments.append({
@@ -233,6 +238,9 @@ class FakeWorld:
                 "description": payload.get("description"),
             })
             self.statuses[deployment_id] = []
+            if payload["task"] == rdp.PING_TASK and self.after_ping_record:
+                hook, self.after_ping_record = self.after_ping_record, None
+                hook()  # another run reserves its ping just after
             return self._json(201, {"id": deployment_id})
         if method == "POST" and match:
             assert payload["auto_inactive"] is False, "every status must send auto_inactive: false"
@@ -2313,6 +2321,43 @@ class PingCap(unittest.TestCase):
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="deleted", ANNOUNCE_RELEASE_ID=str(self.release["id"]), **PING), 0)
         self.assertEqual(self.world.messages, {})
 
+    # The review bot on #18744: another run's ping reserved between the cap's read and this one's.
+
+    def test_a_ping_reserved_first_by_another_run_holds_this_one_back(self):
+        self.world.before_ping_record = lambda: ping_record(self.world, NOW, "v1 pinged 923456789012345675")
+        self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
+        self.assertFalse(pinged(self.world))
+        [ours] = [d for d in ping_records(self.world) if d["ref"] == TAG]
+        self.assertEqual(self.world.newest_state(ours["id"]), "v1 unpinged")
+        self.assertEqual((self.world.notices, self.runner.outputs), ([], {}))  # inside the floor: no offer
+
+    def test_a_ping_reserved_just_after_this_one_doesnt_hold_it_back(self):
+        self.world.after_ping_record = lambda: ping_record(self.world, NOW, "v1 pinged 923456789012345675")
+        self.assertEqual(self.runner.run(**PING), 0)
+        self.assertTrue(pinged(self.world))
+
+    def test_a_ledger_that_cant_be_read_again_holds_the_ping_back_and_offers_it(self):
+        self.world.after_ping_record = lambda: setattr(self.world, "ping_ledger_unreadable", True)
+        self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
+        self.assertFalse(pinged(self.world))
+        [offer] = self.world.notices
+        self.assertIn("The job couldn't record a ping, so it didn't send one.", offer["content"])
+
+    def test_a_post_record_written_late_still_records_the_ping_or_the_offer(self):
+        self.world.status_write_lost = 1
+        self.assertEqual(self.runner.run(**PING), 0)
+        self.assertTrue(pinged(self.world))
+        [record] = ping_records(self.world)
+        self.assertTrue(self.world.newest_state(record["id"]).startswith("v1 pinged "))
+        capped = FakeWorld()
+        capped.add_release()
+        ping_record(capped, NOW - datetime.timedelta(days=2), "v1 pinged 923456789012345671")
+        capped.status_write_lost = 1
+        runner = Runner(capped)
+        self.assertEqual(runner.run(**PING, **NOTIFY), 0)
+        self.assertEqual(len(capped.notices), 1)
+        self.assertIn("offer", runner.outputs)
+
     def test_a_first_posts_ping_is_taken_down_with_its_post(self):
         self.assertEqual(self.runner.run(**PING), 0)
         del self.world.releases[TAG]
@@ -2502,6 +2547,26 @@ class Anyway(unittest.TestCase):
         self.setUp()
         self.assertEqual(self.go(["500"] * (rdp.ANYWAY_READ_FAILURES - 1) + [BELL, BELL]), 0)
         self.assertEqual(len(self.ping_messages()), 1)
+
+    def test_a_good_read_resets_the_failure_count(self):
+        reads = ["timeout"] * (rdp.ANYWAY_READ_FAILURES - 1) + [{}] + ["timeout"] * (rdp.ANYWAY_READ_FAILURES - 1) + [BELL, BELL]
+        self.assertEqual(self.go(reads), 0)
+        self.assertEqual(len(self.ping_messages()), 1)
+
+    def test_a_ping_reserved_first_by_another_run_stops_this_one(self):
+        self.world.before_ping_record = lambda: ping_record(self.world, NOW, "v1 pinged 923456789012345675",
+                                                            tag="autogpt-platform-beta-v0.12.4")
+        self.assertEqual(self.go([BELL, BELL]), 0)
+        self.assertEqual(self.ping_messages(), {})
+        [ours] = [d for d in ping_records(self.world) if d["ref"] == TAG]
+        self.assertEqual(self.world.newest_state(ours["id"]), "v1 unpinged")
+        self.assertTrue(self.lines()[0].startswith("**AutoGPT Platform v0.12.1 wasn't pinged.** Alert was pinged <t:"))
+
+    def test_a_ledger_that_cant_be_read_again_stops_this_one_red(self):
+        self.world.after_ping_record = lambda: setattr(self.world, "ping_ledger_unreadable", True)
+        self.assertEqual(self.go([BELL, BELL]), 1)
+        self.assertEqual(self.ping_messages(), {})
+        self.assertIn("could not be read again after this ping's was made", self.lines()[0])
 
     def test_a_failed_read_between_two_bells_starts_the_count_again(self):
         self.assertEqual(self.go([BELL, "timeout", BELL, {}]), 0)

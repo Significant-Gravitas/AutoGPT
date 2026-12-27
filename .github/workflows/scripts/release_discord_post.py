@@ -769,7 +769,7 @@ class GitHub:
         return [item for item in data if isinstance(item, dict)]
 
     def create_deployment(self, tag: str, environment: str, release_id: int, task: str = TASK,
-                          description: str = "Discord post for this release") -> int:
+                          description: str = "Discord post for this release", noun: str = "post record") -> int:
         # Not retried: a retry after a lost answer could leave a second record.
         response = self._call(
             "POST",
@@ -789,7 +789,7 @@ class GitHub:
         )
         data = response.json()
         if response.status != 201 or not isinstance(data, dict) or not isinstance(data.get("id"), int):
-            raise AnnounceError("Could not create the post record on GitHub.")
+            raise AnnounceError(f"Could not create the {noun} on GitHub.")
         return data["id"]
 
     def add_status(self, deployment_id: int, state: str, description: str, environment_url: str | None, log_url: str | None) -> None:
@@ -1128,6 +1128,31 @@ def release_pings(github: GitHub, tag: str, environment: str, release_id: int | 
     return records
 
 
+def pinged_first(ctx: "Context", ping_id: int, within: datetime.timedelta,
+                 now: datetime.datetime) -> tuple[PingRecord | None, bool]:
+    """After this run's ping record is made: whether another run's counting
+    record, made earlier (a lower id), appeared within `within` in the
+    meantime. Two runs that both passed the cap then each see the other, and
+    only the older goes on. Returns that record, and whether the ledger could
+    be read at all; an unreadable one counts as no."""
+    try:
+        recent = recent_pings(ctx.github, ctx.record_environment, now, within)
+    except AnnounceError:
+        return None, False
+    if recent is None:
+        return None, False
+    earlier = [record for record in recent if record.counts and record.deployment_id < ping_id]
+    return (earlier[0] if earlier else None), True
+
+
+def _withdraw_ping_record(ctx: "Context", ping_id: int) -> None:
+    """A ping record whose ping will not go out: it stops counting."""
+    try:
+        write_ping_status(ctx, ping_id, "v1 unpinged")
+    except AnnounceError:
+        pass  # no status: it counts, which only holds pings back
+
+
 def snowflake_time(message_id: str) -> datetime.datetime:
     """When Discord created a message, from its id."""
     millis = (int(message_id) >> 22) + DISCORD_EPOCH_MS
@@ -1249,9 +1274,17 @@ def post(ctx: Context, release: dict, rendered: Rendered, record: Record | None)
         try:
             ping_id = ctx.github.create_deployment(
                 ctx.tag, ctx.record_environment, release["id"], task=PING_TASK, description=PING_ON_POST,
+                noun="ping record",
             )
         except AnnounceError:
             ping, capped, ctx.offer_reason = None, True, "unrecorded"
+    if ping_id is not None:
+        first, readable = pinged_first(ctx, ping_id, PING_GAP, ctx.now)
+        if first is not None or not readable:
+            ping, capped = None, True
+            ctx.last_ping, ctx.offer_reason = first, ("cap" if readable else "unrecorded")
+            _withdraw_ping_record(ctx, ping_id)
+            ping_id = None
     try:
         message = ctx.discord.create(payload_for_create(rendered, ping))
     except DiscordRefused:
@@ -1762,8 +1795,10 @@ def offer_client(env: Mapping[str, str], transport: Transport, sleep: Callable[[
 def make_offer(ctx: Context, env: Mapping[str, str], transport: Transport, sleep: Callable[[float], None]) -> int:
     """After a capped first post, as the post job's last Discord call: one
     line in the offer channel offering the ping, and the job output that hands
-    it to `anyway`. Returns the exit code it adds. The offer's id goes nowhere
-    public: not the log, the summary or a record."""
+    it to `anyway`. Returns the exit code it adds. The script never prints the
+    offer's id or puts it in a record; the `anyway` step's environment, which
+    the job log lists, does show it, and that is harmless: reading the offer
+    takes the webhook's token."""
     try:
         notifier = offer_client(env, transport, sleep)
     except AnnounceError as error:
@@ -1903,8 +1938,15 @@ def ping_anyway(ctx: Context, notifier: NoticeWebhook, offer_id: str, post_id: s
         return stop("the reaction was taken back during the last checks.")
 
     ping_id = ctx.github.create_deployment(
-        ctx.tag, ctx.record_environment, release["id"], task=PING_TASK, description=PING_MESSAGE,
+        ctx.tag, ctx.record_environment, release["id"], task=PING_TASK, description=PING_MESSAGE, noun="ping record",
     )
+    first, readable = pinged_first(ctx, ping_id, ANYWAY_GAP, clock())
+    if not readable:
+        _withdraw_ping_record(ctx, ping_id)
+        raise AnnounceError("The ping records could not be read again after this ping's was made, so nothing was sent.")
+    if first is not None:
+        _withdraw_ping_record(ctx, ping_id)
+        return stop("another ping was reserved first.", f"Alert was pinged <t:{int(first.created_at.timestamp())}:R>.")
     link_base = f"https://discord.com/channels/{place[0]}/{place[1]}/"
     post_link = link_base + post_id
     payload = {
