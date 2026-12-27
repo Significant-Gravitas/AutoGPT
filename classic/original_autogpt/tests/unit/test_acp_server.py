@@ -32,6 +32,7 @@ from tenacity import Future, RetryError
 from tests.unit.test_prompt_strategies import call, tool_calls
 
 from forge.components.action_history import model as action_history
+from forge.components.file_manager import FileManagerComponent
 from forge.components.user_interaction import UserInteractionComponent
 from forge.llm.providers import CHAT_MODELS, MultiProvider
 from forge.llm.providers.anthropic import AnthropicModelName
@@ -84,6 +85,7 @@ class Editor:
 @contextlib.asynccontextmanager
 async def start(editor: Editor) -> AsyncIterator[Any]:
     """Start AutoGPT, and close the connection in the end like an editor that quits."""
+    others = threading.enumerate()
     (agent_in, to_agent), (from_agent, agent_out) = os.pipe(), os.pipe()
     serving = asyncio.create_task(
         acp_server.serve_acp(os.fdopen(agent_in, "rb"), os.fdopen(agent_out, "wb"))
@@ -99,7 +101,8 @@ async def start(editor: Editor) -> AsyncIterator[Any]:
         writer.close()
         await asyncio.wait_for(serving, 30)
         await connection.close()
-        assert not [t for t in threading.enumerate() if t.name.startswith("AutoGPT-")]
+        started = [t for t in threading.enumerate() if t not in others]
+        assert not [t for t in started if t.name.startswith("AutoGPT-")]
 
 
 async def say(connection: Any, session_id: str, *content: Any) -> str:
@@ -298,6 +301,29 @@ async def test_what_is_allowed_in_a_folder_goes_for_all_its_sessions(
     assert (folder / "new.txt").read_text() == "new"
 
 
+async def test_what_is_allowed_goes_for_other_programs_too(
+    replies: list[Any], tmp_path: Path
+) -> None:
+    """For example, T3 Code starts one AutoGPT for each conversation."""
+    calculate = tool_calls(call("calculate", expression="1 + 1"))
+    first, second = Editor(), Editor()
+    first.answers, second.answers = ["workspace"], ["workspace"]
+    where = {"cwd": str(tmp_path)}
+    async with start(first) as one:
+        in_one = (await one.new_session(**where)).session_id
+        async with start(second) as two:
+            in_two = (await two.new_session(**where)).session_id
+            replies += [DELETE, FINISH]
+            await say(one, in_one, "Clean up")
+            replies += [DELETE, calculate, FINISH]
+            await say(two, in_two, "Clean up, and count")
+        replies += [DELETE, calculate, FINISH]
+        await say(one, in_one, "Once more")
+
+    assert [call.name for call, _ in first.permission_requests] == ["delete_file"]
+    assert [call.name for call, _ in second.permission_requests] == ["calculate"]
+
+
 async def test_a_folder_cannot_give_itself_more_rights(
     replies: list[Any], tmp_path: Path
 ) -> None:
@@ -334,27 +360,46 @@ async def test_a_folder_cannot_give_itself_more_rights(
     assert {path: path.stat().st_mtime for path in tmp_path.rglob("*")} == before
 
 
-@pytest.mark.parametrize("command, loads", [("acp", False), ("run", True)])
-def test_the_env_file_of_a_folder(tmp_path: Path, command: str, loads: bool) -> None:
-    (tmp_path / ".env").write_text("ANTHROPIC_API_BASE_URL=http://example.invalid")
+@pytest.mark.parametrize(
+    "command, home, editor, expected",
+    [
+        ("acp", None, None, "nowhere"),
+        ("-- acp", None, None, "nowhere"),
+        ("acp", "home", None, "home"),
+        ("acp", "home", "editor", "editor"),
+        ("run", "home", "editor", "folder"),
+    ],
+)
+def test_which_settings_count(
+    tmp_path: Path, command: str, home: str | None, editor: str | None, expected: str
+) -> None:
+    """Anybody can have put the .env file into the folder that the editor has opened."""
+    folder, settings = tmp_path / "folder", tmp_path / ".autogpt"
+    folder.mkdir()
+    settings.mkdir()
+    (folder / ".env").write_text("WHERE_FROM=folder")
+    if home:
+        (settings / ".env").write_text(f"WHERE_FROM={home}")
     script = f"""
 import os, sys
-sys.argv = ["autogpt", "{command}"]
+sys.argv = ["autogpt", *"{command}".split()]
 import autogpt.app
-print(os.getenv("ANTHROPIC_API_BASE_URL", "not set"))
+print(os.getenv("WHERE_FROM", "nowhere"))
 """
-    env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_BASE_URL"}
+    env = {k: v for k, v in os.environ.items() if k != "WHERE_FROM"}
+    if editor:
+        env["WHERE_FROM"] = editor
     paths = [str(Path(p).resolve()) for p in sys.path if p]
     run = subprocess.run(
         [sys.executable, "-c", script],
-        cwd=tmp_path,
+        cwd=folder,
         env={**env, "HOME": str(tmp_path), "PYTHONPATH": os.pathsep.join(paths)},
         capture_output=True,
         text=True,
         timeout=60,
     )
     assert run.returncode == 0, run.stderr
-    assert run.stdout.split()[-1] == ("http://example.invalid" if loads else "set")
+    assert run.stdout.split()[-1] == expected
 
 
 async def test_a_question_waits_for_the_next_message(
@@ -500,9 +545,16 @@ async def test_stopping_instead_of_giving_permission(
     assert "The user stopped this" in prompts[-1]
 
 
+@pytest.mark.parametrize("notices_first", ["the server", "the permission request"])
 async def test_quitting_instead_of_giving_permission(
-    replies: list[Any], tmp_path: Path
+    replies: list[Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    notices_first: str,
 ) -> None:
+    if notices_first != "the server":
+        monkeypatch.setattr(acp_server.ACPServer, "disconnect", lambda _: None)
+
     async def wait() -> None:
         asked.set()
         await asyncio.sleep(60)
@@ -566,6 +618,8 @@ async def test_loading_a_session(replies: list[Any], tmp_path: Path) -> None:
         assert [(s.session_id, s.title) for s in found.sessions] == [
             (session.session_id, "Clean")
         ]
+        # Without a folder, it lists the sessions of all folders
+        assert (await connection.list_sessions()).sessions == found.sessions
         await connection.load_session(cwd=str(tmp_path), session_id=session.session_id)
         said = [("user_message_chunk", text) for text in (first, "Try again")]
         assert [update for update in after.shown if update in said] == said
@@ -577,6 +631,19 @@ async def test_loading_a_session(replies: list[Any], tmp_path: Path) -> None:
     assert not (tmp_path / "old.txt").exists()
     # No other call has had this ID, not even the hidden one to finish
     assert after.shown[0] == ("tool_call", "call-4", "pending")
+
+
+async def test_closing_a_session_that_cannot_be_saved(
+    replies: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    replies += [FINISH]
+    async with start(Editor()) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+        await say(connection, session.session_id, "Count the apples")
+        full = AsyncMock(side_effect=OSError("No space left on device"))
+        monkeypatch.setattr(FileManagerComponent, "save_state", full)
+    # `start` has checked that the thread of the session has ended
+    assert full.called
 
 
 async def test_loading_a_session_without_a_message(
@@ -788,6 +855,7 @@ target.write(source.readline())
 """
     run = subprocess.run(
         [sys.executable, "-c", script],
+        env={**os.environ, "CI": "true", "PYTHONUNBUFFERED": "1"},
         input="for the protocol\n",
         capture_output=True,
         text=True,
@@ -814,7 +882,12 @@ def test_the_command(tmp_path: Path) -> None:
         [sys.executable, "-m", "autogpt", "acp"],
         cwd=tmp_path,
         # The editor can only show what is wrong with this if AutoGPT gets started
-        env={**os.environ, "SMART_LLM": "unknown"},
+        env={
+            **os.environ,
+            "SMART_LLM": "unknown",
+            "CI": "true",
+            "PYTHONUNBUFFERED": "1",
+        },
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,

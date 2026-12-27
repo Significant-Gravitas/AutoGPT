@@ -50,7 +50,7 @@ from .base import (
 SCORE_PATTERN = re.compile(
     r"[^\w\[(]{0,9}[\[(](?:score\W{0,3})?(\d+(?:\.\d+)?)(?: ?/ ?10)?[\])]"
     # What can be around it, but not how the description starts, as in "./run.sh"
-    r"\*{0,3}(?::\*{0,3}| ?[-–—](?= )|\.$)?",
+    r"\*{0,3}(?: {0,3}(?::\*{0,3}|[-–—](?= ))|\.$)?",
     re.IGNORECASE,
 )
 

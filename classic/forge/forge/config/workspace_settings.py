@@ -76,6 +76,11 @@ class WorkspaceSettings(BaseModel):
                 self.model_dump(), f, default_flow_style=False, sort_keys=False
             )
 
+    def reload(self, workspace: Path) -> None:
+        """Take over what the user or another AutoGPT has saved in the meantime."""
+        if (workspace / ".autogpt" / "autogpt.yaml").exists():
+            self.permissions = self.load_or_create(workspace).permissions
+
     def add_permission(self, pattern: str, workspace: Path) -> None:
         """Add a permission pattern to the allow list.
 
@@ -83,6 +88,7 @@ class WorkspaceSettings(BaseModel):
             pattern: The permission pattern to add.
             workspace: Path to the workspace directory for saving.
         """
+        self.reload(workspace)
         if pattern not in self.permissions.allow:
             self.permissions.allow.append(pattern)
             self.save(workspace)

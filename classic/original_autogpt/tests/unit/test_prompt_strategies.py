@@ -1151,6 +1151,8 @@ async def test_tree_of_thoughts_backtracks_when_an_approach_keeps_failing(
         ("[8]: Do it", 8, "Do it"),
         ("**[8]:** Do it", 8, "Do it"),
         ("[8] - Do it", 8, "Do it"),
+        ("[8]  -  Do it", 8, "Do it"),
+        ("[8] : Do it", 8, "Do it"),
         ("[8] ./run.sh does it", 8, "./run.sh does it"),
         ("[8] /tmp has it", 8, "/tmp has it"),
         ("[8] -v shows it", 8, "-v shows it"),

@@ -117,6 +117,8 @@ if the user has cloned a repository. So it must not decide what AutoGPT may do.
 """
 MAX_MESSAGE_SIZE = 50 * 1024 * 1024
 MAX_UNUSABLE_REPLIES = 3
+WORKSPACE_FILE = "workspace.txt"
+"""Says which folder the data is about"""
 TRANSCRIPT = "acp.jsonl"
 """Has everything that a session has shown, to show it again when it is loaded"""
 
@@ -449,11 +451,11 @@ class Session:
             await asyncio.wait({self.turn}, timeout=timeout)
             if not self.turn.done():
                 return
-        if self._agent:
-            await self._run(self._save())
-            await self._run(self._agent.web_browser.close())
-        self._loop.call_soon_threadsafe(self._loop.stop)
-        await asyncio.to_thread(self._thread.join)
+        try:
+            await self._run(self._clean_up())
+        finally:
+            self._loop.call_soon_threadsafe(self._loop.stop)
+            await asyncio.to_thread(self._thread.join)
 
     def _run_loop(self) -> None:
         self._loop.run_forever()
@@ -471,6 +473,7 @@ class Session:
 
     async def _take_turn(self, message: str) -> bool:
         self._permissions.forget_denials()
+        self._permissions.workspace_settings.reload(self._data_dir)
         self._work = asyncio.create_task(self._answer(message))
         await asyncio.wait({self._work})
         if self._work.cancelled():
@@ -549,6 +552,13 @@ class Session:
         if component_config := self._config.component_config_file:
             agent.load_component_configs(component_config.read_text())
         return agent
+
+    async def _clean_up(self) -> None:
+        try:
+            await self._save()
+        finally:
+            if self._agent:
+                await self._agent.web_browser.close()
 
     async def _save(self) -> None:
         if self._agent:
@@ -648,7 +658,7 @@ class Session:
         for call in self._calls:
             if not call.ended:
                 # The client may have gone. Then this is only for the transcript.
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(Exception, asyncio.CancelledError):
                     self._report_result(call, result)
         agent.state.task = _as_stopped(agent.state.task)
         if history := agent.event_history:
@@ -750,8 +760,8 @@ class Session:
             self._question.cancel()
         try:
             outcome = self._question.result().outcome
-        except concurrent.futures.CancelledError:
-            raise asyncio.CancelledError from None
+        except (concurrent.futures.CancelledError, ConnectionError):
+            raise asyncio.CancelledError from None  # Stopped, or the client has gone
         finally:
             self._question = None
         if outcome.outcome == "cancelled":
@@ -812,10 +822,13 @@ class Session:
 
     def _tell(self, update: Any) -> None:
         self._record(update)
-        # Waiting for it keeps everything in order
-        asyncio.run_coroutine_threadsafe(
+        sending = asyncio.run_coroutine_threadsafe(
             self._client.session_update(self.id, update), self._client_loop
-        ).result()
+        )
+        try:
+            sending.result()  # Waiting for it keeps everything in order
+        except ConnectionError:
+            raise asyncio.CancelledError from None  # The client has gone
 
     def _record(self, update: Any) -> None:
         self._folder.mkdir(parents=True, exist_ok=True)
@@ -850,7 +863,10 @@ class ACPServer:
             session.stop()
 
     async def close(self) -> None:
-        await asyncio.gather(*(s.close(timeout=2) for s in self._sessions.values()))
+        closing = [s.close(timeout=2) for s in self._sessions.values()]
+        for error in await asyncio.gather(*closing, return_exceptions=True):
+            if error:
+                logger.error("Could not close a session", exc_info=error)
 
     async def initialize(
         self, protocol_version: int, **kwargs: Any
@@ -915,11 +931,16 @@ class ACPServer:
         if cwd and not Path(cwd).is_absolute():
             raise acp.RequestError.invalid_params({"cwd": "This has to be absolute"})
         folders = (
-            {Path(cwd)}
+            [Path(cwd)]
             if cwd
-            else {Path.cwd(), *(s.workspace for s in self._sessions.values())}
+            else [Path(f.read_text("utf-8")) for f in DATA.glob(f"*/{WORKSPACE_FILE}")]
         )
-        sessions = [info for folder in folders for info in _find_sessions(folder)]
+        sessions = [
+            session
+            for folder in folders
+            if folder.is_dir()
+            for session in _find_sessions(folder)
+        ]
         sessions.sort(key=lambda info: info.updated_at or "", reverse=True)
         return ListSessionsResponse(sessions=sessions)
 
@@ -999,6 +1020,8 @@ class ACPServer:
         workspace = workspace.resolve()
         # Nobody else on this computer needs to read the conversations
         DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
+        get_data_dir(workspace).mkdir(exist_ok=True)
+        (get_data_dir(workspace) / WORKSPACE_FILE).write_text(str(workspace), "utf-8")
         try:
             # It would also look for settings in the workspace
             config = ConfigBuilder.build_config_from_env(workspace=DATA.parent)

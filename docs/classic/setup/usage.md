@@ -131,7 +131,7 @@ To exit the program, press Ctrl+C
 ### `acp` &ndash; in your code editor
 
 With `acp`, AutoGPT works inside another program, like [T3 Code](https://t3.codes) or the code editor [Zed](https://zed.dev). You give it tasks there,
-see each command and each change to a file, and approve what the
+see each command, with a diff if it writes a file, and approve what the
 [permission settings](https://github.com/Significant-Gravitas/AutoGPT/blob/master/classic/README.md#permissions) don't
 already allow. This works with every program that supports the
 [Agent Client Protocol](https://agentclientprotocol.com/get-started/clients) (ACP).
@@ -167,7 +167,8 @@ To run your own copy of the repository instead, use `poetry` as the command, wit
 `/path/to/AutoGPT/classic`, `run`, `autogpt` and `acp`.
 
 **3. Set your API key** in `~/.autogpt/.env`, or in the environment variables that your program gives AutoGPT (`env`
-above). AutoGPT doesn't read a `.env` file in the folder that you open.
+above). If a setting is in both, your program's counts. AutoGPT doesn't read a `.env` file in the folder that you open,
+unless that is AutoGPT's own.
 
 A few things to know:
 
