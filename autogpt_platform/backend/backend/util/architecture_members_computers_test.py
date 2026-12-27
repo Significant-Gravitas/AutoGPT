@@ -46,6 +46,10 @@ _ASKING = frozenset(
 
 _LETS_GO = "only lets go of the computer"
 _THE_PERSONS = "the computer's connection is its person's, not an organization's"
+_ONLY_SEES_IT_CONNECTED = (
+    "only reads whether the chat's computer is connected, to turn a message away "
+    "before it is stored; the turn asks before it reaches the computer"
+)
 _NEED_NOT_ASK = {
     ("api/features/chat/routes.py", "_best_effort_close_folder_channel"): _LETS_GO,
     ("api/features/chat/routes.py", "_best_effort_detach_local_session"): _LETS_GO,
@@ -59,6 +63,10 @@ _NEED_NOT_ASK = {
     ("api/features/local_executor/websocket.py", "local_executor_ws"): _THE_PERSONS,
     ("api/features/oauth.py", "_push_shim_revocation"): _THE_PERSONS,
     ("copilot/sdk/service.py", "_detach_turn_local_executor_unshielded"): _LETS_GO,
+    (
+        "copilot/chats/admission.py",
+        "refuse_disconnected_computer",
+    ): _ONLY_SEES_IT_CONNECTED,
 }
 
 

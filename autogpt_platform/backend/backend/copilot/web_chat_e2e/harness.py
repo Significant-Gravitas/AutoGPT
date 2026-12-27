@@ -55,7 +55,7 @@ from backend.data.user import get_or_create_user
 from backend.util.background import _background_tasks
 from backend.util.settings import BehaveAs, Settings
 
-from .computer import connected_computer, register_local_pc_app
+from .computer_test_support import connected_computer, register_local_pc_app
 from .records import UNRECORDED_HEADERS, recorded
 from .transport import StreamingASGITransport, opens_a_turn, read_frames
 from .turns import TurnTap

@@ -526,7 +526,11 @@ class TestExecutorSetup:
             ),
         ):
             result = await _setup_local_pc_executor(
-                "session-1", "user-1", chat_config, self._local_target()
+                "session-1",
+                "user-1",
+                chat_config,
+                self._local_target(),
+                organization_id=None,
             )
 
         assert result is None
@@ -547,7 +551,11 @@ class TestExecutorSetup:
         ):
             with pytest.raises(RuntimeError, match="flags unreadable"):
                 await _setup_local_pc_executor(
-                    "session-1", "user-1", MagicMock(), self._local_target()
+                    "session-1",
+                    "user-1",
+                    MagicMock(),
+                    self._local_target(),
+                    organization_id=None,
                 )
 
         get_manager.assert_not_called()

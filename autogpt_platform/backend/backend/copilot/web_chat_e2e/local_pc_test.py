@@ -5,7 +5,7 @@ A Local PC chat runs its turns on a computer the person connected, in a
 folder they picked there. The web send asks nothing about that computer: it
 takes the message and starts the turn, and a turn that finds no computer
 ends with ``local_pc_executor_unavailable``. The computer is connected the
-way the desktop app connects it (``computer.py``). Like ``send_test.py``,
+way the desktop app connects it (``computer_test_support.py``). Like ``send_test.py``,
 each scenario records the answer, the turns handed to the copilot executor
 and the chat as its owner then loads it, against ``dev_answers/``.
 """
