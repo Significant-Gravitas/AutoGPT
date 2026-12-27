@@ -464,7 +464,6 @@ async def test_three_failures_in_a_row_switch_it_off_until_its_manager_resumes_i
     api: httpx.AsyncClient, scene: Scene, mocker: MockerFixture
 ) -> None:
     told = mocker.patch.object(scheduled_chats, "post_notice", AsyncMock())
-    await _every_member_manages(scene)
     routine = await _on(api, scene)
     expert_id, lead = str(routine.expertId), scene.lead.user_id
 
@@ -492,9 +491,16 @@ async def test_three_failures_in_a_row_switch_it_off_until_its_manager_resumes_i
     assert (off.enabledAt, off.nextRunAt) == (None, None)
     assert told.await_args is not None
     assert told.await_args.kwargs["user_id"] == lead
-    # Whoever is responsible finds and resumes it in the app, and nobody else does.
+    # Whoever is responsible finds and resumes it in the app while they manage the
+    # team's experts, and nobody else does.
     mocker.patch.object(schedule_routes, "get_scheduler_client", _no_jobs)
-    for person, finds in ((scene.member, False), (scene.lead, True)):
+    seat = {"teamId_userId": {"teamId": scene.squad, "userId": lead}}
+    for person, leads, finds in (
+        (scene.lead, False, False),
+        (scene.member, True, False),
+        (scene.lead, True, True),
+    ):
+        await db.teammember.update(where=seat, data={"isAdmin": leads})
         headers = person.headers(scene.org_id, scene.squad)
         listed = await api.get(f"{FOLLOWUPS}/paused", headers=headers)
         assert [(p["schedule_key"], p["routine"]) for p in listed.json()] == (
@@ -507,6 +513,7 @@ async def test_three_failures_in_a_row_switch_it_off_until_its_manager_resumes_i
 
     # Paused again, and switched on by somebody else: it is theirs now, and the
     # failures of the one before don't count against it.
+    await _every_member_manages(scene)
     await fails(3)
     assert (await _row(routine.id)).enabledAt is None
     await _switch(api, scene, expert_id, routine.id, "enable", scene.member)

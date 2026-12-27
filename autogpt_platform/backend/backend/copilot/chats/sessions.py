@@ -120,7 +120,8 @@ A_ROUTINES_RUN = (
 
 
 def _refuse_a_routines_run(session: ChatSessionInfo) -> None:
-    if session.metadata.team_routine_id is not None:
+    metadata = session.metadata
+    if metadata.team_expert and metadata.team_routine_id is not None:
         raise HTTPException(status_code=409, detail=A_ROUTINES_RUN)
 
 

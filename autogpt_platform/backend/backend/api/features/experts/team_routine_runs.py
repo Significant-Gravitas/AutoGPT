@@ -236,7 +236,9 @@ async def _last_result(row: prisma.models.ExpertRoutine) -> str | None:
     message = await prisma.models.ChatMessage.prisma().find_first(
         where={"id": message_id, "sessionId": run.sessionId}
     )
-    return (message.content or "")[:MAX_LAST_RESULT] or None if message else None
+    if message is None or not message.content:
+        return None
+    return message.content[:MAX_LAST_RESULT]
 
 
 async def team_routine_to_run(routine_id: str) -> TeamRoutineCheck:
