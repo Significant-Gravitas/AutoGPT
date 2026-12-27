@@ -5379,24 +5379,13 @@ async def _detach_turn_local_executor_unshielded(
 
 
 class _ScreenTools(BaseModel):
-    """The turn's tools for the screen of the computer it runs on: ``computer_use`` and
-    ``recording`` say which groups Otto gets."""
+    """The turn's tools for the screen of the computer it runs on: which groups Otto
+    gets. One that the chat's organization keeps off the screen gets them too, and each
+    call says why it doesn't run. Without them Otto could only tell the person that he
+    doesn't know."""
 
-    # What the computer, the account and the person's answers give the chat, which
-    # is what a call that waited goes by.
-    has_computer_use: bool = False
-    has_recording: bool = False
-    # The chat's organization keeps Otto off the screen, or could not be asked:
-    # the turn has neither group.
-    refused: bool = False
-
-    @property
-    def computer_use(self) -> bool:
-        return self.has_computer_use and not self.refused
-
-    @property
-    def recording(self) -> bool:
-        return self.has_recording and not self.refused
+    computer_use: bool = False
+    recording: bool = False
 
     def held_handlers(
         self,
@@ -5404,12 +5393,10 @@ class _ScreenTools(BaseModel):
         local_pc_computer_tool_names: frozenset[str] | None = None,
         hidden_tool_names: frozenset[str] = frozenset(),
     ) -> dict[str, McpHandler]:
-        """What runs a call the user approved after an earlier turn. One the
-        organization refuses by now goes to its handler too, which says why:
-        without one it reads as a tool that no longer exists."""
+        """What runs a call the user approved after an earlier turn."""
         return held_call_handlers(
-            use_local_pc_computer=self.has_computer_use,
-            use_recording=self.has_recording,
+            use_local_pc_computer=self.computer_use,
+            use_recording=self.recording,
             local_pc_computer_tool_names=local_pc_computer_tool_names,
             hidden_tool_names=hidden_tool_names,
         )
@@ -5422,11 +5409,10 @@ async def _screen_tools(
     if not isinstance(sandbox, LocalPCShim):
         return _ScreenTools()
     return _ScreenTools(
-        refused=await screens_refused_to_otto(session.organization_id) is not None,
-        has_computer_use=await _offers_local_pc_computer(sandbox, session, user_id),
+        computer_use=await _offers_local_pc_computer(sandbox, session, user_id),
         # Behind its own flag, off by default. The shim connects only for users
         # the LOCAL_PC_EXECUTOR flag lets in.
-        has_recording="recording" in (sandbox.capabilities or [])
+        recording="recording" in (sandbox.capabilities or [])
         and await is_feature_enabled(
             Flag.WORKFLOW_RECORDING, user_id or "anonymous", default=False
         ),
@@ -5440,7 +5426,8 @@ async def _offers_local_pc_computer(
 ) -> bool:
     """Whether the turn has the computer-use tools. Where a card asks, wherever
     the computer offers them, from the chat's first turn: each call then asks.
-    Where the pop-up asks, once its answer is yes."""
+    Where the pop-up asks, once its answer is yes. It never opens where the
+    organization keeps Otto off the screen, and there each call says so."""
     if not (
         user_id
         and isinstance(sandbox, LocalPCShim)
@@ -5452,8 +5439,10 @@ async def _offers_local_pc_computer(
     scope = guard_scope(guard, sandbox.capability_set)
     if scope is None:
         return False
-    asking = await how_it_asks(user_id, session, scope)
-    return asking.may_use and sandbox.connection_guard_matches(guard)
+    may_use = (await how_it_asks(user_id, session, scope)).may_use
+    if not may_use:
+        may_use = await screens_refused_to_otto(session.organization_id) is not None
+    return may_use and sandbox.connection_guard_matches(guard)
 
 
 async def _maybe_prepend_skills_update(

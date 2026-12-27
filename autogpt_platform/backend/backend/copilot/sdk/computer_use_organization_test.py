@@ -1,8 +1,9 @@
 """A chat whose organization keeps Otto off its members' screens.
 
-No tool for the screen is there in its turns, no card and no pop-up asks about
-one, and a call that arrives all the same is answered with why, whatever the
-person allowed before. Played as a person meets it (``computer_use_harness_test``).
+Its turns have the tools for the screen all the same: each call is answered with
+why it doesn't run, whatever the person allowed before, so that Otto can tell them.
+No card and no pop-up asks about one. Played as a person meets it
+(``computer_use_harness_test``).
 """
 
 from collections.abc import AsyncIterator
@@ -59,24 +60,42 @@ async def scene() -> AsyncIterator[Scene]:
         await scene.settle()
 
 
-@pytest.mark.parametrize(("says", "_code"), NO)
+@pytest.mark.parametrize(("says", "code"), NO)
 @pytest.mark.parametrize("approvals", [True, False], ids=["card", "popup"])
-async def test_the_turn_has_no_tool_for_the_screen_and_nobody_is_asked(
-    scene: Scene, approvals: bool, says: OrgComputers | None, _code: str
+@pytest.mark.parametrize("allowed_before", [True, False])
+async def test_the_next_turns_calls_are_told_why_and_nobody_is_asked(
+    scene: Scene,
+    approvals: bool,
+    allowed_before: bool,
+    says: OrgComputers | None,
+    code: str,
 ) -> None:
+    """Also in a chat where the pop-up never asked, as it doesn't open there."""
     scene.approvals = approvals
     chat = scene.chat(organization=ACME)
-    await scene.answer_the_popup(chat, allow=True)
-    assert set((await scene.turn(chat)).tools) == EVERY_SCREEN_TOOL
-
+    if allowed_before:
+        await scene.answer_the_popup(chat, allow=True)
     scene.rule = says
 
-    assert (await scene.turn(chat)).tools == {}
+    turn = await scene.turn(chat)
+
+    assert set(turn.tools) == EVERY_SCREEN_TOOL
+    for tool in EVERY_SCREEN_TOOL:
+        answer = read(await turn.tools[tool]({**SEE, "recording_id": "rec-1"}))
+        assert answer["code"] == code, tool
     assert scene.cards.waiting() == []
-    # The person's own organization has no such setting.
-    own = scene.chat(id="session-2", organization=OWN)
-    await scene.answer_the_popup(own, allow=True)
-    assert set((await scene.turn(own)).tools) == EVERY_SCREEN_TOOL
+    assert scene.sent() == []
+
+
+async def test_where_nobody_refuses_the_popups_answer_decides(scene: Scene) -> None:
+    """In the organization while it allows screens, and in the person's own, which has
+    no such setting: no yes yet, no tools."""
+    scene.approvals = False
+    for id, organization_id in (("session-1", ACME), ("session-2", OWN)):
+        chat = scene.chat(id=id, organization=organization_id)
+        assert LOCAL_PC_COMPUTER_TOOL not in (await scene.turn(chat)).tools
+        await scene.answer_the_popup(chat, allow=True)
+        assert set((await scene.turn(chat)).tools) == EVERY_SCREEN_TOOL
 
 
 @pytest.mark.parametrize(("says", "code"), NO)
@@ -185,19 +204,13 @@ async def test_the_page_never_opens_the_popup_there(
     assert (await scene.status(chat)).kind == "shim"
 
 
-@pytest.mark.parametrize(
-    ("says", "offered"),
-    [
-        (OrgComputers(name="Acme"), EVERY_SCREEN_TOOL),
-        (OrgComputers(name="Acme", screens=False), set()),
-    ],
-    ids=["allowed", "screens-off"],
-)
-async def test_the_engine_launches_a_turn_with_those_tools_and_no_others(
-    says: OrgComputers, offered: set[str], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("screens", [True, False], ids=["allowed", "screens-off"])
+async def test_the_engine_launches_a_turn_with_those_tools(
+    screens: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The engine's own turn, up to what it hands the model. Either way a call
-    approved earlier still reaches what runs it, or says why it doesn't."""
+    """The engine's own turn, up to what it hands the model, and what runs a call that
+    was approved earlier."""
+    says = OrgComputers(name="Acme", screens=screens)
     for flag in (
         "LOCAL_PC_EXECUTOR",
         "LOCAL_PC_COMPUTER_USE",
@@ -248,7 +261,7 @@ async def test_the_engine_launches_a_turn_with_those_tools_and_no_others(
 
     (launch,) = launched
     allowed = {name.removeprefix(MCP_TOOL_PREFIX) for name in launch.allowed_tools}
-    assert allowed & EVERY_SCREEN_TOOL == offered
+    assert EVERY_SCREEN_TOOL <= allowed
     groups = ("use_local_pc_computer", "use_recording")
-    assert [served.call_args.kwargs[group] for group in groups] == [bool(offered)] * 2
+    assert [served.call_args.kwargs[group] for group in groups] == [True] * 2
     assert ran_with == [EVERY_SCREEN_TOOL]
