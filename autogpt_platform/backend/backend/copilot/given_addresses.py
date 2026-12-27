@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import urljoin
 
 from backend.integrations.mcp_catalog import get_mcp_catalog_entry_for_url
+from backend.util.file import is_data_uri
 
 _WITH_SCHEME = re.compile(r"(?<![a-z0-9+.-])[a-z0-9+.-]+://\S+", re.IGNORECASE)
 _ON_A_PAGE = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
@@ -28,6 +29,10 @@ _BARE = re.compile(
 # A link in the text of a page or in its HTML, which may leave out the page's own host.
 _LINK = re.compile(
     r"\]\(\s*<?([^\s<>\"]+)|\b(?:href|src)\s*=\s*[\"']([^\"'<>]+)", re.IGNORECASE
+)
+_A_FILES_NAME = re.compile(
+    r"[^/?#:]+\.(?:csv|docx?|html?|jpe?g|json|md|pdf|png|pptx?|tsv|txt|xlsx?|ya?ml)",
+    re.IGNORECASE,
 )
 # What can follow an address in a text without being part of it.
 _AFTER_IT = ".,;:!?)]}>*_|'\""
@@ -72,7 +77,7 @@ _NAMES_ONE = frozenset(
     }
 )
 # Of the platform itself, which opens nothing on the web.
-_THE_PLATFORMS = ("workspace://", "data:")
+_THE_PLATFORMS = "workspace://"
 
 
 def names_an_address(field: str) -> bool:
@@ -85,10 +90,12 @@ def _names_a_mailbox(field: str) -> bool:
 
 
 def addresses_in(text: str) -> list[str]:
-    """The addresses somebody wrote in *text*, each once, without the marks after them."""
+    """The addresses somebody wrote in *text*, each once, without the marks after them,
+    and without what is more likely a file's name."""
     found = [m.group() for m in _ON_A_PAGE.finditer(text)]
     found += [m.group() for m in _BARE.finditer(text)]
-    return list(dict.fromkeys(one.rstrip(_AFTER_IT) for one in found))
+    written = dict.fromkeys(one.rstrip(_AFTER_IT) for one in found)
+    return [one for one in written if not _A_FILES_NAME.fullmatch(one)]
 
 
 class GivenAddresses:
@@ -161,8 +168,10 @@ def _addresses(value: Any, *, field: str = "") -> Iterator[str]:
                 yield from _addresses(json.loads(text), field=field)
             except ValueError:
                 pass  # a text after all
-        if (names_an_address(field) and _could_be_one(text, field)) or (
-            _BEGINS_WITH_ONE.match(text)
+        if (
+            (names_an_address(field) and _could_be_one(text, field))
+            or _BEGINS_WITH_ONE.match(text)
+            or is_data_uri(text)
         ):
             # Whole: what follows a space or a quote would be opened with it.
             yield text

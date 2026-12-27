@@ -164,6 +164,21 @@ async def test_one_that_runs_once_waits_until_it_could_start(
     assert (await team_routine_to_run(routine.id)).not_now == "off"
 
 
+async def test_one_that_waited_still_runs_at_its_next_time(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """Hourly, and started ten minutes late, it doesn't leave the next hour out."""
+    routine = await _on(api, scene)
+    time = datetime.now(UTC).replace(second=0, microsecond=0) - timedelta(minutes=10)
+    await db.expertroutine.update(
+        where={"id": routine.id},
+        data={"crons": [f"{time.minute} * * * *"], "timezone": "UTC"},
+    )
+    await _due(routine.id, minutes=0)
+    assert routine.id in await claim_due_team_routines(ALL)
+    assert (await _row(routine.id)).nextRunAt == time + timedelta(hours=1)
+
+
 async def test_one_that_never_could_start_is_given_up(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
@@ -181,6 +196,7 @@ async def test_each_organization_has_its_turn(
     api: httpx.AsyncClient, scene: Scene, accounts: Accounts
 ) -> None:
     """One with many routines, due for longer, doesn't fill the minute."""
+    await claim_due_team_routines(ALL)  # Those that other tests left.
     many = [await _on(api, scene)]
     expert_id = str(many[0].expertId)
     many += [await _on(api, scene, expert_id=expert_id) for _ in range(3)]
@@ -231,7 +247,9 @@ async def test_starting_a_repeating_one_doesnt_end_it(
 async def test_one_switched_on_before_the_row_said_when_gets_its_time(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
-    routine = await _on(api, scene)
+    # Hours away, so that its next time can't pass meanwhile.
+    later = datetime.now(UTC) + timedelta(hours=6)
+    routine = await _on(api, scene, {"crons": [f"0 {later.hour} * * *"]})
     expert_id = str(routine.expertId)
     once = await _on(
         api,
@@ -739,6 +757,7 @@ async def test_two_times_that_meet_rarely_are_kept_apart_as_they_are_claimed(
     assert routine.id in await claim_due_team_routines(ALL)
     moved = (await _row(routine.id)).nextRunAt
     assert was is not None and moved is not None
+    was = was.replace(second=0, microsecond=0)  # its times are whole minutes
     assert timedelta(minutes=59) <= moved - was <= timedelta(minutes=61)
 
 

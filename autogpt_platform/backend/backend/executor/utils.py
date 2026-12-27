@@ -101,7 +101,7 @@ from backend.integrations.credentials_store import (
     retired_system_credential_message,
 )
 from backend.integrations.expert_connections import (
-    connections_of_run,
+    connections_of_chat,
     team_expert_actor,
     turn_connections,
 )
@@ -2089,18 +2089,26 @@ def _files_chat(
     return execution_context.files_session_id if execution_context else None
 
 
-async def _only_connections(
-    is_new_execution: bool, files_session_id: str | None
+def _only_connections() -> list[str] | None:
+    """Which connections a new run may use: those of the work that starts it."""
+    acting = acting_team_expert()
+    only = acting.only_connections if acting else None
+    return None if only is None else sorted(only)
+
+
+async def _only_connections_again(
+    started: GraphExecutionMeta | None,
 ) -> list[str] | None:
-    """Which connections the run may use: those of the work that starts it. A resumed
-    run is started by nobody's, so the chat it came from is asked."""
+    """The same for a run that goes on, which nobody's work starts: what it began with is
+    asked, *started*, or None if that is gone, and then it may use none."""
     acting = acting_team_expert()
     if acting is None:
         return None
-    if not is_new_execution and files_session_id is not None:
-        return await connections_of_run(files_session_id)
-    only = acting.only_connections
-    return None if only is None else sorted(only)
+    if started is None:
+        return []
+    if started.trigger_source != ExecutionTrigger.COPILOT:
+        return None  # A member's, from elsewhere: a routine's run is a chat.
+    return await connections_of_chat(started.trigger_ref or "", acting.expert_id)
 
 
 async def _add_graph_execution(
@@ -2658,8 +2666,10 @@ async def _add_graph_execution(
             "graph_version": graph_exec.graph_version,
             "root_execution_id": execution_context.root_execution_id or graph_exec.id,
             "files_session_id": files_session_id,
-            "only_connections": await _only_connections(
-                is_new_execution, files_session_id
+            "only_connections": (
+                _only_connections()
+                if is_new_execution
+                else await _only_connections_again(started)
             ),
         }
     )

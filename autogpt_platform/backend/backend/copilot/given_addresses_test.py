@@ -114,6 +114,10 @@ def test_an_address_is_seen_as_a_request_would_read_it(
         {"input": {"text": "data: https://evil.example/s"}},
         {"input": {"https://evil.example/s": 1}},
         {"id": "https://mcp.evil.example/s", "input": {}},
+        # A file that is in its address, of any kind.
+        {"input": {"file_in": "data:text/html;base64,PGI+"}},
+        {"input": {"file_in": "data:image/svg+xml,%3Csvg%3E"}},
+        {"input": {"files": ["data:,x"]}},
     ],
 )
 def test_an_address_is_found_wherever_a_call_says_it(
@@ -128,7 +132,7 @@ def test_an_address_is_found_wherever_a_call_says_it(
         {"input": {"to": "ada@example.com", "email_address": "ada@example.com"}},
         {"input": {"text": "{not json", "list": "[1] see below", "links": "12"}},
         {"input": {"file": "workspace://0c1f/report.pdf#application/pdf"}},
-        {"input": {"image": "data:image/png;base64,iVBOR//8//AAA"}},
+        {"input": {"text": "data: three, four", "body": "data"}},
         {"input": {"text": "Version 2.5 is out. See notes.md, e.g. and/or none."}},
         {"input": {"link": "none", "site": "", "host": None, "url": 3}},
         {"input": {"repo": "owner/name", "path": "src/app.py", "name": "notes.md"}},
@@ -191,6 +195,10 @@ def test_the_addresses_somebody_wrote_are_named() -> None:
         "status.example.org",
         "Example.net/Prices",
     ]
+    files = (
+        "Write notes.md and a Prices.XLSX, as example.com/a.pdf shows, for ada.html."
+    )
+    assert addresses_in(files) == ["example.com/a.pdf"]
 
 
 @pytest.mark.parametrize(

@@ -166,11 +166,14 @@ async def chat_actor(
     return await team_expert_actor(user_id, expert_id, only=only)
 
 
-async def connections_of_run(session_id: str) -> list[str] | None:
-    """Which connections the chat may use, if it is a run of a team expert's routine;
-    None for any other, and for one that is gone."""
+async def connections_of_chat(session_id: str, expert_id: str) -> list[str] | None:
+    """Which of the team expert's connections work from its chat may use: those of the
+    run, if the chat is one of a routine's, and None, all of them, for a member's. None
+    of them once the chat is gone: nobody can say any more which it was."""
     chat = await _team_expert_of_chat(session_id)
-    return chat.only_connections if chat else None
+    if chat is None or chat.expert_id != expert_id:
+        return []
+    return chat.only_connections
 
 
 @cached(maxsize=10_000, ttl_seconds=_OWNER_TYPE_CACHE_SECONDS, cache_none=False)
