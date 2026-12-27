@@ -103,17 +103,19 @@ class StoreValueBlock(Block):
             test_input=[
                 {"input": "Hello, World!"},
                 {"input": "Hello, World!", "data": "Existing Data"},
+                {"input": True, "data": False},
             ],
             test_output=[
                 ("output", "Hello, World!"),  # No data provided, so trigger is returned
                 ("output", "Existing Data"),  # Data is provided, so data is returned.
+                ("output", False),
             ],
             static_output=True,
             effect=BlockEffect.NONE,
         )
 
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:
-        yield "output", input_data.data or input_data.input
+        yield "output", input_data.input if input_data.data is None else input_data.data
 
 
 class PrintToConsoleBlock(Block):
