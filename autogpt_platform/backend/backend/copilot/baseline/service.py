@@ -59,7 +59,10 @@ from backend.copilot.context import (
     turn_sandbox,
 )
 from backend.copilot.continuation import send_trailing_note_as_user
-from backend.copilot.expert_context import build_expert_identity_suffix
+from backend.copilot.expert_context import (
+    build_expert_identity_suffix,
+    build_team_workflows_update,
+)
 from backend.copilot.expert_kickoff import (
     is_expert_kickoff_turn,
     is_hidden_chat_message,
@@ -190,11 +193,11 @@ from backend.copilot.tool_display import tool_calls_for_provider, tool_display_c
 from backend.copilot.tools import (
     ToolGroup,
     execute_tool,
-    expert_tool_disabled_groups,
     get_available_tools,
     interview_disabled_tools,
     kickoff_turn_disabled_tools,
     origin_disabled_tools,
+    session_expert_groups_disabled,
     tool_names_in_groups,
 )
 from backend.copilot.tools.e2b_sandbox import (
@@ -2808,6 +2811,16 @@ async def stream_chat_completion_baseline(
         _prepend_skills_notice_to_current_message(openai_messages, skills_notice)
         # NOTE: keep the helper above in sync with _maybe_prepend_skills_update
         # in sdk/service.py — both engines share the query-only contract.
+        # What a team's expert may run, when that changed — same contract, see
+        # _maybe_prepend_workflows_update in sdk/service.py.
+        _prepend_skills_notice_to_current_message(
+            openai_messages,
+            await build_team_workflows_update(
+                user_id,
+                session.expert_id,
+                next((m.content for m in session.messages if m.role == "user"), None),
+            ),
+        )
         # Already-seen capability record (SECRT-2791) — same contract, see
         # _maybe_prepend_seen_capabilities in sdk/service.py.
         _prepend_skills_notice_to_current_message(
@@ -2913,13 +2926,7 @@ async def stream_chat_completion_baseline(
     disabled_tool_groups: list[ToolGroup] = []
     if not graphiti_enabled:
         disabled_tool_groups.append("graphiti")
-    # ``experts_enabled`` was resolved with the system-prompt supplements
-    # above; the role split lives in the shared helper.
-    disabled_tool_groups.extend(
-        expert_tool_disabled_groups(
-            experts_enabled=experts_enabled, expert_id=session.expert_id
-        )
-    )
+    disabled_tool_groups.extend(session_expert_groups_disabled(user_id, session))
     # A hire's kickoff turn is a server-sent control message, so nothing on
     # it was asked for: narrow it to the onboarding card and nothing else.
     # Otherwise hide what the origin gate would refuse anyway. The onboarding

@@ -143,6 +143,7 @@ from backend.util.sandbox_limits import SandboxLimitError
 
 from ..config import ChatConfig, CopilotLLMModel
 from ..constants import (
+    ANOTHER_PERSONS_COMPUTER,
     AUTOPILOT_NAME,
     COPILOT_ERROR_PREFIX,
     COPILOT_RETRYABLE_ERROR_PREFIX,
@@ -246,7 +247,7 @@ from ..builder_context import (
     build_builder_context_turn_prefix,
     build_builder_system_prompt_suffix,
 )
-from ..expert_context import build_expert_identity_suffix
+from ..expert_context import build_expert_identity_suffix, build_team_workflows_update
 from ..expert_kickoff import is_expert_kickoff_turn, is_hidden_chat_message
 from ..service import (
     _build_system_prompt,
@@ -265,7 +266,7 @@ from ..thinking_stripper import ThinkingStripper
 from ..token_tracking import persist_and_record_usage
 from ..tools import (
     ToolGroup,
-    expert_tool_disabled_groups,
+    session_expert_groups_disabled,
     interview_disabled_tools,
     kickoff_turn_disabled_tools,
     origin_disabled_tools,
@@ -5032,6 +5033,11 @@ _LOCAL_PC_FOLDER_CHANGED = (
     f"can't be reached, so {AUTOPILOT_NAME} can't work in it. Start a new chat "
     "and pick the folder again."
 )
+# What a Local PC chat says when its turn finds no computer to run on.
+_LOCAL_PC_NOT_CONNECTED = (
+    "Your Local PC executor isn't connected. Start it on your computer, then "
+    "try again."
+)
 
 
 # How long a turn waits for a folder added after the first, to be restored and
@@ -5490,6 +5496,25 @@ async def _maybe_prepend_skills_update(
     return notice + query_message if notice else query_message
 
 
+async def _maybe_prepend_workflows_update(
+    session: ChatSession,
+    user_id: str | None,
+    is_user_message: bool,
+    query_message: str,
+) -> str:
+    """Prepend the current ``<expert_workflows>`` of a team's expert, if its team
+    changed them since the chat started. Same query-only contract as the
+    skills-update notice."""
+    if not is_user_message:
+        return query_message
+    notice = await build_team_workflows_update(
+        user_id,
+        session.expert_id,
+        next((m.content for m in session.messages if m.role == "user"), None),
+    )
+    return notice + query_message
+
+
 def _discard_pending_refresh(
     pending: context_refresh.PendingRefresh | None,
 ) -> None:
@@ -5764,6 +5789,14 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
 
     # Type narrowing: session is guaranteed ChatSession after the check above
     session = cast(ChatSession, session)
+
+    # Told to the sender only, before anything of the chat changes: its history
+    # and its open question are its creator's too.
+    if session.is_on_someone_elses_computer(user_id):
+        yield StreamError(
+            errorText=ANOTHER_PERSONS_COMPUTER, code="local_pc_is_the_creators"
+        )
+        return
 
     expert_session_suffix = await build_expert_identity_suffix(
         session.user_id,
@@ -6249,11 +6282,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 errorText=organization_refusal.message, code=organization_refusal.code
             )
         elif execution_target.kind == "local" and e2b_sandbox is None:
+            # Saved so a reloaded chat still says why the message has no reply.
+            # Retryable because connecting the computer fixes it; the web's
+            # RETRYABLE_ERROR_CODES lists this code for the live card.
+            _append_error_marker(session, _LOCAL_PC_NOT_CONNECTED, retryable=True)
             setup_failure = StreamError(
-                errorText=(
-                    "Your Local PC executor is not connected. Start it for this "
-                    "chat session and try again."
-                ),
+                errorText=_LOCAL_PC_NOT_CONNECTED,
                 code="local_pc_executor_unavailable",
             )
         if setup_failure is not None:
@@ -6389,13 +6423,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         disabled_tool_groups: list[ToolGroup] = []
         if not graphiti_enabled:
             disabled_tool_groups.append("graphiti")
-        # ``experts_enabled`` was resolved with the system-prompt supplements
-        # above; the role split lives in the shared helper.
-        disabled_tool_groups.extend(
-            expert_tool_disabled_groups(
-                experts_enabled=experts_enabled, expert_id=session.expert_id
-            )
-        )
+        disabled_tool_groups.extend(session_expert_groups_disabled(user_id, session))
 
         # Hide both permission-denied tools AND group-disabled tools at
         # registration. ``allowed_tools`` filtering alone routes group-
@@ -7072,6 +7100,11 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         query_message = await _maybe_prepend_skills_update(
             session, user_id, is_user_message, query_message
         )
+        # What a team's expert may run, when that changed — same query-only
+        # contract.
+        query_message = await _maybe_prepend_workflows_update(
+            session, user_id, is_user_message, query_message
+        )
         # Already-seen capability record — same query-only contract.
         query_message = _maybe_prepend_seen_capabilities(
             session, is_user_message, query_message
@@ -7316,6 +7349,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     session, user_id, state.query_message
                 )
                 state.query_message = await _maybe_prepend_skills_update(
+                    session, user_id, is_user_message, state.query_message
+                )
+                state.query_message = await _maybe_prepend_workflows_update(
                     session, user_id, is_user_message, state.query_message
                 )
                 state.query_message = _maybe_prepend_seen_capabilities(

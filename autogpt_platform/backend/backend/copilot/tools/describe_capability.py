@@ -46,6 +46,12 @@ _KIND_LABELS = {
     "skill": "a skill",
     "expert": "an expert",
 }
+# The gate each withholdable kind answers to, and its name in the refusal.
+_DESCRIBE_GATES = {
+    "block": (BLOCK_GATE, "blocks"),
+    "skill": (SKILL_TOOL, SKILL_TOOL),
+    "mcp_server": (MCP_GATE, "MCP servers"),
+}
 
 # Input shape for run_capability on an MCP server entry.
 MCP_RUN_PARAMETERS: dict[str, Any] = {
@@ -141,6 +147,12 @@ class DescribeCapabilityTool(BaseTool):
             entry = custom_mcp_entry(id.strip())
         if entry is None:
             return ErrorResponse(message=UNKNOWN_ID_HINT, session_id=session_id)
+        # Describing answers to the gate that running does. An MCP
+        # description is not a local lookup -- it connects to the server to
+        # list its tools -- and a block's schema is what a withheld block
+        # was withheld from revealing.
+        if denied := _describing_denied(entry, session_id):
+            return denied
         if (query.strip() or tool.strip()) and entry.kind != "mcp_server":
             kind = _KIND_LABELS.get(entry.kind, f"a {entry.kind}")
             return ErrorResponse(
@@ -151,30 +163,28 @@ class DescribeCapabilityTool(BaseTool):
                 ),
                 session_id=session_id,
             ).from_outside()
-        # Describing answers to the gate that running does. An MCP
-        # description is not a local lookup -- it connects to the server to
-        # list its tools -- and a block's schema is what a withheld block
-        # was withheld from revealing.
         if entry.kind == "block":
-            if gate_denied(BLOCK_GATE):
-                return gate_denied_error("blocks", session_id, describing=True)
             return await _describe_block(entry, user_id, session, expand)
         if entry.kind == "skill":
-            if gate_denied(SKILL_TOOL):
-                return gate_denied_error(SKILL_TOOL, session_id, describing=True)
             return describe_skill(entry, session_id)
         if entry.kind == "expert":
             return describe_expert(entry, session_id)
         if entry.kind == "tool":
             return _describe_tool(entry, session_id, expand)
         if entry.kind == "mcp_server":
-            if gate_denied(MCP_GATE):
-                return gate_denied_error("MCP servers", session_id, describing=True)
             return await _describe_mcp(entry, user_id, session, query, tool, expand)
         return ErrorResponse(
             message=f"Capabilities of kind '{entry.kind}' cannot be described yet.",
             session_id=session_id,
         )
+
+
+def _describing_denied(entry: CapabilityEntry, session_id: str) -> ErrorResponse | None:
+    """The refusal for describing *entry* when its kind is withheld."""
+    gate = _DESCRIBE_GATES.get(entry.kind)
+    if gate is None or not gate_denied(gate[0]):
+        return None
+    return gate_denied_error(gate[1], session_id, describing=True)
 
 
 async def _describe_block(

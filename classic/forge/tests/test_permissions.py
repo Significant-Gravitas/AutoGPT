@@ -1,17 +1,29 @@
 """Tests for the permission management system."""
 
+import importlib
 import ntpath
+import pkgutil
+import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PureWindowsPath
-from typing import cast
+from typing import Iterator, cast
+from unittest.mock import Mock
 
 import pytest
 
+from forge import components
+from forge.command import Command
 from forge.config.workspace_settings import (
     AgentPermissions,
     PermissionsConfig,
     WorkspaceSettings,
 )
-from forge.permissions import ApprovalScope, CommandPermissionManager
+from forge.permissions import (
+    PATH_ARGUMENTS,
+    ApprovalScope,
+    CommandPermissionManager,
+    OwnData,
+)
 
 
 @pytest.fixture
@@ -269,7 +281,7 @@ class TestPatternMatches:
 
 
 class TestGeneralizePattern:
-    """Tests for _generalize_pattern() method."""
+    """Tests for generalize_pattern() method."""
 
     def test_generalize_file_in_workspace(
         self, permission_manager: CommandPermissionManager
@@ -277,7 +289,7 @@ class TestGeneralizePattern:
         """File in workspace should use {workspace} placeholder."""
         workspace_path = permission_manager.workspace
         file_path = str(workspace_path / "subdir" / "test.txt")
-        result = permission_manager._generalize_pattern("read_file", file_path)
+        result = permission_manager.generalize_pattern("read_file", file_path)
         assert result == "read_file({workspace}/subdir/*)"
 
     def test_generalize_file_in_workspace_root(
@@ -285,14 +297,14 @@ class TestGeneralizePattern:
     ):
         """File directly in the workspace should allow the files next to it."""
         file_path = str(permission_manager.workspace / "test.txt")
-        result = permission_manager._generalize_pattern("read_file", file_path)
+        result = permission_manager.generalize_pattern("read_file", file_path)
         assert result == "read_file({workspace}/*)"
 
     def test_generalize_file_outside_workspace(
         self, permission_manager: CommandPermissionManager
     ):
         """File outside workspace should use exact path."""
-        result = permission_manager._generalize_pattern(
+        result = permission_manager.generalize_pattern(
             "read_file", "/outside/path/test.txt"
         )
         assert result == "read_file(/outside/path/test.txt)"
@@ -301,7 +313,7 @@ class TestGeneralizePattern:
         self, permission_manager: CommandPermissionManager
     ):
         """Shell command should extract executable."""
-        result = permission_manager._generalize_pattern(
+        result = permission_manager.generalize_pattern(
             "execute_shell", "rm:-rf /tmp/foo"
         )
         assert result == "execute_shell(rm:**)"
@@ -310,19 +322,19 @@ class TestGeneralizePattern:
         self, permission_manager: CommandPermissionManager
     ):
         """Shell command without colon should return wildcard."""
-        result = permission_manager._generalize_pattern("execute_shell", "invalid")
+        result = permission_manager.generalize_pattern("execute_shell", "invalid")
         assert result == "execute_shell(*)"
 
     def test_generalize_web_search(self, permission_manager: CommandPermissionManager):
         """Web search should generalize to double wildcard (matches anything incl /)."""
-        result = permission_manager._generalize_pattern("web_search", "python tutorial")
+        result = permission_manager.generalize_pattern("web_search", "python tutorial")
         assert result == "web_search(**)"
 
     def test_generalize_read_webpage(
         self, permission_manager: CommandPermissionManager
     ):
         """Read webpage should generalize to the same site."""
-        result = permission_manager._generalize_pattern(
+        result = permission_manager.generalize_pattern(
             "read_webpage", "https://example.com/page"
         )
         assert result == "read_webpage(https://example.com/**)"
@@ -331,7 +343,7 @@ class TestGeneralizePattern:
         self, permission_manager: CommandPermissionManager
     ):
         """An address that has no site to generalize to should not allow all sites."""
-        result = permission_manager._generalize_pattern(
+        result = permission_manager.generalize_pattern(
             "read_webpage", "example.com/page"
         )
         assert result == "read_webpage(example.com/page)"
@@ -340,7 +352,7 @@ class TestGeneralizePattern:
         self, permission_manager: CommandPermissionManager
     ):
         """Unknown command should use double wildcard (matches anything incl /)."""
-        result = permission_manager._generalize_pattern("unknown_cmd", "some:args")
+        result = permission_manager.generalize_pattern("unknown_cmd", "some:args")
         assert result == "unknown_cmd(**)"
 
 
@@ -757,6 +769,10 @@ class TestCheckCommand:
         assert not result.allowed
         assert len(denied_commands) == 1  # Still 1, no new prompt
 
+        manager.forget_denials()
+        manager.check_command("execute_shell", {"command_line": "bad_cmd"})
+        assert len(denied_commands) == 2
+
 
 class TestApprovalScopes:
     """Tests for different approval scopes."""
@@ -1028,6 +1044,24 @@ class TestDefaultDenyPatterns:
         )
         assert not result.allowed
 
+    def test_is_allowed_never_asks(self, workspace: Path, agent_dir: Path):
+        asked, approved = [], []
+        permissions = PermissionsConfig(allow=["a(**)", "b(**)"], deny=["b(**)"])
+        manager = CommandPermissionManager(
+            workspace=workspace,
+            agent_dir=agent_dir,
+            workspace_settings=WorkspaceSettings(permissions=permissions),
+            agent_permissions=AgentPermissions(),
+            prompt_fn=lambda *args: asked.append(args) or (ApprovalScope.ONCE, None),
+            on_auto_approve=lambda *args: approved.append(args),
+        )
+        assert [manager.is_allowed(name, {"x": "1"}) for name in "abc"] == [
+            True,
+            False,
+            False,
+        ]
+        assert not asked and not approved
+
 
 class TestWorkspaceSettings:
     """Tests for WorkspaceSettings class."""
@@ -1133,3 +1167,256 @@ permissions:
         # Reload and verify persisted
         loaded = AgentPermissions.load_or_create(agent_dir)
         assert "new_agent_pattern(*)" in loaded.permissions.allow
+
+
+def get_commands() -> Iterator[Command]:
+    """Get the commands of all components."""
+    for module in pkgutil.walk_packages(components.__path__, "forge.components."):
+        if not module.name.split(".")[-1].startswith("test_"):
+            for item in vars(importlib.import_module(module.name)).values():
+                # Not those that it has imported
+                if getattr(item, "__module__", "") == module.name:
+                    for value in getattr(item, "__dict__", {}).values():
+                        if isinstance(value, Command):
+                            yield value
+
+
+COMMANDS = {command.names[0]: command for command in get_commands()}
+PATH_PARAMETERS = [
+    (name, parameter.name)
+    for name, command in COMMANDS.items()
+    for parameter in command.parameters
+    if re.search(
+        r"\b(path|files?|folder|director(y|ies)|filename)\b",
+        parameter.spec.description or "",
+        re.IGNORECASE,
+    )
+    # These are about something in a file, or in the folder that another one names
+    and parameter.name not in ("contents", "file_pattern", "members")
+]
+
+
+def test_all_paths_are_checked():
+    """If this fails after a change to a command, PATH_ARGUMENTS needs it as well."""
+    assert {parameter for _, parameter in PATH_PARAMETERS} == PATH_ARGUMENTS
+
+
+class TestOwnData:
+    """The agent can't change what it may do, or look up what has happened before."""
+
+    @pytest.fixture
+    def manager(self, workspace: Path, agent_dir: Path) -> CommandPermissionManager:
+        """The user has allowed everything, in settings from before this rule."""
+        (workspace / ".autogpt" / "agents").mkdir(parents=True)
+        permissions = PermissionsConfig(allow=[f"{name}(**)" for name in COMMANDS])
+        return CommandPermissionManager(
+            workspace=workspace,
+            agent_dir=agent_dir,
+            workspace_settings=WorkspaceSettings(permissions=permissions),
+            agent_permissions=AgentPermissions(),
+        )
+
+    @pytest.mark.parametrize("command, parameter", PATH_PARAMETERS)
+    def test_is_out_of_reach(
+        self,
+        manager: CommandPermissionManager,
+        workspace: Path,
+        command: str,
+        parameter: str,
+    ):
+        (workspace / "link").symlink_to(workspace / ".autogpt")
+        for path in (
+            ".autogpt",
+            ".autogpt/autogpt.yaml",
+            ".autogpt/agents/AutoGPT-1/state.json",
+            "a/../.autogpt/autogpt.yaml",
+            "a\n/../.autogpt/autogpt.yaml",
+            ".AutoGPT/AUTOGPT.yaml",
+            f"{workspace}/.autogpt/autogpt.yaml",
+            "link/autogpt.yaml",
+        ):
+            for value in (path, ["notes.txt", path]):
+                arguments = {"contents": "x", parameter: value}
+                if isinstance(value, str) or parameter in ("files", "source_paths"):
+                    assert not manager.is_allowed(command, arguments), value
+                    assert not manager.check_command(command, arguments).allowed
+
+    @pytest.mark.parametrize(
+        "command, arguments",
+        [
+            ("read_file", {"filename": ".autogpt/skills/a/SKILL.md"}),
+            ("write_file", {"filename": "notes.txt", "contents": ".autogpt"}),
+            ("write_file", {"filename": "autogpt.yaml", "contents": "a\n/.git/b"}),
+            ("git_commit", {"message": ".autogpt/autogpt.yaml", "repo_path": None}),
+            ("search_in_files", {"pattern": ".git/config"}),
+            ("web_search", {"query": ".git/hooks explained", "num_results": 5}),
+            # The command itself says best what is wrong with this one
+            ("write_file", {"filename": "a\0b", "contents": "x"}),
+        ],
+    )
+    def test_nothing_else_is(
+        self, manager: CommandPermissionManager, command: str, arguments: dict
+    ):
+        assert manager.check_command(command, arguments).allowed
+
+    def test_in_the_home_folder(
+        self,
+        workspace: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        request: pytest.FixtureRequest,
+    ):
+        """The settings for all other workspaces are in there, too."""
+        monkeypatch.setattr("forge.permissions.USER_DATA", workspace / ".autogpt")
+        other = workspace / ".config/autogpt"
+        monkeypatch.setattr("forge.permissions.OTHER_SETTINGS", other)
+        manager = request.getfixturevalue("manager")
+        for name, allowed in (
+            (".config/autogpt/.env", False),
+            (".config/other/.env", True),
+            (".autogpt/.env", False),
+            (".autogpt/acp/project-1/.autogpt/autogpt.yaml", False),
+            (".autogpt/skills/a/SKILL.md", True),
+            ("notes.txt", True),
+        ):
+            arguments = {"filename": name, "contents": "x"}
+            assert manager.is_allowed("write_file", arguments) == allowed, name
+
+    @pytest.mark.parametrize("command, parameter", PATH_PARAMETERS)
+    def test_changes_to_git_need_a_pattern_of_their_own(
+        self,
+        manager: CommandPermissionManager,
+        command: str,
+        parameter: str,
+    ):
+        """Git runs programs that are set up in its folder."""
+        reads = ("read_file", "list_folder", "get_file_info", "search_in_files")
+        for path in (
+            ".git",
+            "module/.git/hooks/pre-commit",
+            ".GIT/config",
+            "a\n/../.git/config",
+        ):
+            arguments = {"contents": "x", parameter: path}
+            assert manager.is_allowed(command, arguments) == (command in reads), path
+
+    def test_links(self, workspace: Path, request: pytest.FixtureRequest):
+        """Neither the name of a link nor that of its target is a way around this."""
+        for name in ("settings.yaml", "history/A/state.json", "metadata/config"):
+            (workspace / name).parent.mkdir(parents=True, exist_ok=True)
+            (workspace / name).touch()
+        manager = request.getfixturevalue("manager")
+        own = workspace / ".autogpt"
+        (own / "agents").rmdir()
+        (own / "agents").symlink_to("../history")
+        (own / "autogpt.yaml").symlink_to("../settings.yaml")
+        (workspace / ".git").symlink_to("metadata")
+        manager = CommandPermissionManager(
+            workspace=workspace,
+            agent_dir=manager.agent_dir,
+            workspace_settings=manager.workspace_settings,
+            agent_permissions=AgentPermissions(),
+        )
+
+        for name in (
+            ".autogpt/autogpt.yaml",
+            "settings.yaml",
+            ".autogpt/agents/A/state.json",
+            "history/A/state.json",
+            ".git/config",
+            "metadata/config",
+        ):
+            arguments = {"filename": name, "contents": "x"}
+            assert not manager.is_allowed("write_file", arguments), name
+        assert manager.is_allowed("write_file", {"filename": "a.txt", "contents": "x"})
+
+    def test_skills_that_are_in_the_workspace(
+        self, workspace: Path, agent_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """This link doesn't make everything in there a skill."""
+        home = workspace.parent / "home"
+        home.mkdir()
+        (home / "skills").symlink_to(workspace)
+        monkeypatch.setattr("forge.permissions.USER_DATA", home)
+        own_data = OwnData(workspace)
+        assert own_data.includes(workspace / ".autogpt/agents/A/state.json")
+        assert own_data.includes(workspace / ".autogpt/autogpt.yaml")
+        assert own_data.includes(home / "acp")
+        assert not own_data.includes(workspace / "a/SKILL.md")
+
+        monkeypatch.setattr("forge.permissions.OTHER_SETTINGS", workspace / "other")
+        assert OwnData(workspace).includes(workspace / "other/.env")
+
+        (home / "skills").unlink()
+        (home / "skills").symlink_to("acp")
+        own_data = OwnData(workspace)
+        assert own_data.includes(home / "acp/folder/.autogpt/autogpt.yaml")
+        assert not own_data.includes(home / "skills/a/SKILL.md")
+
+    def test_a_pattern_for_git(
+        self, manager: CommandPermissionManager, workspace: Path
+    ):
+        hook = {"filename": "module/.git/hooks/pre-commit", "contents": "x"}
+        manager.prompt_fn = lambda *_: (ApprovalScope.WORKSPACE, None)
+        assert manager.check_command("write_file", hook).allowed
+        assert manager.is_allowed("write_file", hook)
+        assert not manager.is_allowed("write_file", {"filename": ".git/hooks/other"})
+
+
+def test_several_agents_add_permissions(workspace: Path):
+    """They work in different threads, and share the settings of their folder."""
+    settings = WorkspaceSettings.load_or_create(workspace)
+    with ThreadPoolExecutor(8) as pool:
+        for i in range(100):
+            pool.submit(settings.add_permission, f"command_{i}(**)", workspace)
+            pool.submit(settings.reload, workspace)
+    saved = WorkspaceSettings.load_or_create(workspace).permissions.allow
+    assert {f"command_{i}(**)" for i in range(100)} <= set(saved)
+
+
+def test_deleted_settings(workspace: Path):
+    settings = WorkspaceSettings.load_or_create(workspace)
+    settings.add_permission("calculate(**)", workspace)
+    (workspace / ".autogpt/autogpt.yaml").unlink()
+    settings.reload(workspace)
+    assert settings == WorkspaceSettings()
+
+
+def test_ending_while_saving(workspace: Path, monkeypatch: pytest.MonkeyPatch):
+    settings = WorkspaceSettings.load_or_create(workspace)
+    settings.permissions.deny.append("read_file(**.pdf)")
+    settings.save(workspace)
+    crash = Mock(side_effect=KeyboardInterrupt)
+    monkeypatch.setattr("forge.config.workspace_settings.yaml.safe_dump", crash)
+    with pytest.raises(KeyboardInterrupt):
+        settings.add_permission("calculate(**)", workspace)
+    saved = WorkspaceSettings.load_or_create(workspace).permissions
+    assert "read_file(**.pdf)" in saved.deny
+
+
+def test_settings_that_are_a_link(workspace: Path, tmp_path: Path):
+    """For example, to keep them together with other settings"""
+    folder = workspace / ".autogpt"
+    folder.mkdir(parents=True)
+    (tmp_path / "settings.yaml").write_text("permissions: {allow: []}")
+    (folder / "autogpt.yaml").symlink_to(tmp_path / "settings.yaml")
+    WorkspaceSettings.load_or_create(workspace).add_permission("a(**)", workspace)
+    assert (folder / "autogpt.yaml").is_symlink()
+    assert "a(**)" in (tmp_path / "settings.yaml").read_text()
+
+
+def test_what_else_is_denied(workspace: Path, agent_dir: Path):
+    """This doesn't get into the settings when they are saved."""
+    settings = WorkspaceSettings()
+    manager = CommandPermissionManager(
+        workspace=workspace,
+        agent_dir=agent_dir,
+        workspace_settings=settings,
+        agent_permissions=AgentPermissions(),
+        prompt_fn=lambda *_: (ApprovalScope.WORKSPACE, None),
+        also_deny=["read_file(**.pdf)"],
+    )
+    assert not manager.check_command("read_file", {"filename": "a.pdf"}).allowed
+    assert manager.check_command("calculate", {"expression": "1 + 1"}).allowed
+    saved = WorkspaceSettings.load_or_create(workspace).permissions
+    assert "calculate(**)" in saved.allow
+    assert "read_file(**.pdf)" not in saved.deny

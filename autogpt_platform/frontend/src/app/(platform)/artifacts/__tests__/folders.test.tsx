@@ -9,6 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { server } from "@/mocks/mock-server";
 import { currentFolderParam, resetNavigation } from "./navigation-mock";
+import { signIn } from "./signed-in";
 import { http, HttpResponse } from "msw";
 import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import {
@@ -24,6 +25,7 @@ import { FILE_DRAG_MIME } from "../components/WorkspaceFolders/drag";
 // random filter tabs on the page under test.
 beforeEach(() => {
   resetNavigation();
+  signIn();
   server.use(getListExpertIdentitiesMockHandler([]));
 });
 

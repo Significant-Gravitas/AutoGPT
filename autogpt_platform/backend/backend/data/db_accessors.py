@@ -408,6 +408,19 @@ def experts_db():
     return experts_db
 
 
+def team_expert_routines_db():
+    if db.is_connected():
+        from backend.api.features.experts import team_expert_routines as _routines_db
+
+        routines_db = _routines_db
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        routines_db = get_database_manager_async_client()
+
+    return routines_db
+
+
 def team_expert_chats_db():
     if db.is_connected():
         from backend.api.features.experts import team_expert_chats as _chats_db
@@ -527,6 +540,19 @@ def triggers_db():
         triggers_db = get_database_manager_async_client()
 
     return triggers_db
+
+
+def run_sharing_db():
+    if db.is_connected():
+        from backend.api.features.graph_executions import sharing as _sharing
+
+        run_sharing_db = _sharing
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        run_sharing_db = get_database_manager_async_client()
+
+    return run_sharing_db
 
 
 def search():

@@ -18,7 +18,7 @@ from backend.copilot.context import is_unattended_turn
 from backend.copilot.model import ChatSession
 from backend.data.db_accessors import experts_db, team_expert_chats_db
 from backend.data.model import Credentials, CredentialsFieldInfo, CredentialsType
-from backend.integrations.credential_scope import acting_team_expert
+from backend.integrations.credential_scope import TeamExpertActor, acting_team_expert
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.providers import ProviderName
 from backend.integrations.service_identity import credential_display_name
@@ -203,9 +203,12 @@ class RoutineOwner(BaseModel):
     the platform's default assistant rather than a row in ``Expert``, so its
     routines hang off the owner, and a personal AutoPilot session that names no
     expert is asking about its own.
+
+    ``team`` is set for a team's expert, whose routines are its team's.
     """
 
     expert_id: str | None = None
+    team: TeamExpertActor | None = None
 
 
 async def resolve_routine_owner(
@@ -226,6 +229,9 @@ async def resolve_routine_owner(
                 session_id=session.session_id,
             )
         requested_expert_id = session.expert_id
+        team = acting_team_expert()
+        if team is not None:
+            return RoutineOwner(expert_id=team.expert_id, team=team)
     if not requested_expert_id:
         return RoutineOwner()
     expert = await experts_db().get_expert(

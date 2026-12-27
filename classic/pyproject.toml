@@ -30,7 +30,6 @@ packages = [
 
 [tool.poetry.scripts]
 autogpt = "autogpt.app.cli:cli"
-serve = "autogpt.app.cli:serve"
 direct-benchmark = "direct_benchmark.__main__:main"
 
 [tool.poetry.dependencies]
@@ -42,6 +41,9 @@ beautifulsoup4 = "^4.12.2"
 requests = "*"
 trafilatura = "^2.0"
 
+# Agent Client Protocol
+agent-client-protocol = { version = "^1.1.0", python = "<3.16" }
+
 # LLM providers
 anthropic = "^0.45.0"
 groq = "^1.7.0"
@@ -50,7 +52,6 @@ tiktoken = ">=0.7.0,<1.0.0"
 
 # Web frameworks
 fastapi = "^0.168.1"
-hypercorn = "^0.14.4"
 uvicorn = { extras = ["standard"], version = ">=0.23.2,<1" }
 python-multipart = "^0.0.31"
 
