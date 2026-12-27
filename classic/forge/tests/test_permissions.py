@@ -7,6 +7,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PureWindowsPath
 from typing import Iterator, cast
+from unittest.mock import Mock
 
 import pytest
 
@@ -1370,6 +1371,37 @@ def test_several_agents_add_permissions(workspace: Path):
             pool.submit(settings.reload, workspace)
     saved = WorkspaceSettings.load_or_create(workspace).permissions.allow
     assert {f"command_{i}(**)" for i in range(100)} <= set(saved)
+
+
+def test_deleted_settings(workspace: Path):
+    settings = WorkspaceSettings.load_or_create(workspace)
+    settings.add_permission("calculate(**)", workspace)
+    (workspace / ".autogpt/autogpt.yaml").unlink()
+    settings.reload(workspace)
+    assert settings == WorkspaceSettings()
+
+
+def test_ending_while_saving(workspace: Path, monkeypatch: pytest.MonkeyPatch):
+    settings = WorkspaceSettings.load_or_create(workspace)
+    settings.permissions.deny.append("read_file(**.pdf)")
+    settings.save(workspace)
+    crash = Mock(side_effect=KeyboardInterrupt)
+    monkeypatch.setattr("forge.config.workspace_settings.yaml.safe_dump", crash)
+    with pytest.raises(KeyboardInterrupt):
+        settings.add_permission("calculate(**)", workspace)
+    saved = WorkspaceSettings.load_or_create(workspace).permissions
+    assert "read_file(**.pdf)" in saved.deny
+
+
+def test_settings_that_are_a_link(workspace: Path, tmp_path: Path):
+    """For example, to keep them together with other settings"""
+    folder = workspace / ".autogpt"
+    folder.mkdir(parents=True)
+    (tmp_path / "settings.yaml").write_text("permissions: {allow: []}")
+    (folder / "autogpt.yaml").symlink_to(tmp_path / "settings.yaml")
+    WorkspaceSettings.load_or_create(workspace).add_permission("a(**)", workspace)
+    assert (folder / "autogpt.yaml").is_symlink()
+    assert "a(**)" in (tmp_path / "settings.yaml").read_text()
 
 
 def test_what_else_is_denied(workspace: Path, agent_dir: Path):

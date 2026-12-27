@@ -169,7 +169,7 @@ class LocalFileStorage(FileStorage):
             files = list(source.rglob("*"))
             destination.mkdir(exist_ok=True, parents=True)
             for file in files:
-                if file.is_file() and not self.is_protected(file):
+                if file.is_file() and self.can_use(file):
                     target = self.get_path(destination / file.relative_to(source))
                     target.parent.mkdir(exist_ok=True, parents=True)
                     target.write_bytes(file.read_bytes())

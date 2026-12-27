@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from forge.file_storage.base import FileStorage
+from forge.file_storage.base import FileStorage, FileStorageConfiguration
+from forge.file_storage.local import LocalFileStorage
 from forge.utils.exceptions import CommandExecutionError
 
 from . import ArchiveHandlerComponent
@@ -137,3 +138,20 @@ def test_extracting_harmless_links(
         add(archive, "run.sh")
     archive_handler.extract_archive("good.tar", "out")
     assert (workspace / "out/tools/run").read_text() == "changed"
+
+
+@pytest.mark.parametrize("suffix", ["zip", "tar"])
+def test_a_link_out_of_the_workspace(tmp_path: Path, suffix: str):
+    """The archive must not have what the agent can't read."""
+    root = tmp_path / "workspace"
+    archive_handler = ArchiveHandlerComponent(
+        LocalFileStorage(FileStorageConfiguration(root=root))
+    )
+    (tmp_path / "key").write_text("the content")
+    (root / "key").symlink_to(tmp_path / "key")
+    (root / "a.txt").write_text("a")
+    archive_handler.create_archive(f"all.{suffix}", ["."])
+    assert b"the content" not in (root / f"all.{suffix}").read_bytes()
+    if suffix == "zip":
+        with zipfile.ZipFile(root / "all.zip") as archive:
+            assert archive.namelist() == ["a.txt"]

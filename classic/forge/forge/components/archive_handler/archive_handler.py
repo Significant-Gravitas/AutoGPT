@@ -131,7 +131,8 @@ class ArchiveHandlerComponent(
             if archive_type == "zip":
                 with zipfile.ZipFile(full_output, "w", zipfile.ZIP_DEFLATED) as zf:
                     for path, name in contents:
-                        if path.is_file():
+                        # This would pack what a link leads to
+                        if path.is_file() and self.workspace.can_use(path):
                             zf.write(path, name)
                             file_count += 1
                             total_size += path.stat().st_size

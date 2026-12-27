@@ -159,6 +159,27 @@ async def test_copying_a_repository(file_manager_component: FileManagerComponent
     }
 
 
+def test_copying_a_link_out_of_the_workspace(tmp_path: Path):
+    """The agent can't read this file, so it can't get a copy that it can read."""
+    file_manager = FileManagerComponent(
+        LocalFileStorage(FileStorageConfiguration(root=tmp_path / "workspace")),
+        BaseAgentSettings(agent_id="A", name="A", description=""),
+        workspace_root=tmp_path / "workspace",
+    )
+    folder = tmp_path / "workspace/folder"
+    folder.mkdir()
+    (folder / "a.txt").write_text("a")
+    (tmp_path / "key").write_text("secret")
+    (folder / "key").symlink_to(tmp_path / "key")
+    with pytest.raises(ValueError):
+        file_manager.read_file("folder/key")
+
+    assert "except for" in file_manager.copy_file("folder", "copy")
+    assert file_manager.list_folder("copy") == ["a.txt"]
+    file_manager.workspace.copy("folder", "copy")
+    assert file_manager.list_folder("copy") == ["a.txt"]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("git_folder", [".git", "git-data"])
 async def test_copying_onto_a_link(

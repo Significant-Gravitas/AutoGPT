@@ -177,6 +177,14 @@ class FileStorage(ABC):
             follow_links and self.protected(Path(os.path.realpath(path)))
         )
 
+    def can_use(self, path: str | Path) -> bool:
+        """Check if a path is in the storage and not protected, links included."""
+        try:
+            self.get_path(path)
+        except ValueError:
+            return False
+        return True
+
     @contextmanager
     def mount(self, path: str | Path = ".") -> Generator[Path, Any, None]:
         """Mount the file storage and provide a local path."""

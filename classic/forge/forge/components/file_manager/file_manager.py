@@ -305,7 +305,12 @@ class FileManagerComponent(
             self.workspace.make_dir(directory)
 
         files = self.workspace.list_files(source)
-        others = [file for file in files if not self._leads_to_git(destination, file)]
+        others = [
+            file
+            for file in files
+            if self.workspace.can_use(source / file)
+            and not self._leads_to_git(destination, file)
+        ]
         if len(others) == len(files):
             self.workspace.copy(source, destination)
             return f"Copied '{source}' to '{destination}' successfully."
@@ -313,9 +318,9 @@ class FileManagerComponent(
         for file in others:
             self.workspace.copy(source / file, destination / file)
         return (
-            f"Copied '{source}' to '{destination}', except for what belongs to .git "
-            "folders. Copy those separately if you need them, because the user has to "
-            "allow it."
+            f"Copied '{source}' to '{destination}', except for links that lead out of "
+            "the workspace, and for .git folders. Copy such a folder separately if you "
+            "need it, because the user has to allow that."
         )
 
     def _leads_to_git(self, folder: str | Path, file: Path) -> bool:
