@@ -4665,16 +4665,24 @@ class Scheduler(AppService):
     ) -> bool | None:
         """Whether *user_id*'s schedule is still stored, paused or not; None
         when the job can't be attributed to them. Unlike
-        ``get_execution_schedule``, a job whose kwargs no longer parse, or one
-        outside the caller's workspace, is not reported as missing. A
-        different workflow under the same key is a replacement, since a
-        schedule's graph cannot be changed in place."""
+        ``get_execution_schedule``, a job whose row can't be restored or whose
+        kwargs no longer parse, or one outside the caller's workspace, is not
+        reported as missing. A different workflow under the same key is a
+        replacement, since a schedule's graph cannot be changed in place."""
         # Home's RPC deadline cannot interrupt SQL holding APScheduler's
         # jobstore lock. Bound the statement at the database as well.
-        with limited_reads(config.schedule_read_timeout_seconds):
-            job = self.scheduler.get_job(
-                schedule_id, jobstore=Jobstores.EXECUTION.value
+        try:
+            with limited_reads(config.schedule_read_timeout_seconds):
+                job = self.scheduler.get_job(
+                    schedule_id, jobstore=Jobstores.EXECUTION.value
+                )
+        except UnreadableJobError:
+            # The row is still there; a listing parks it and reports the
+            # restore failure, so Home keeps its row and logs no traceback.
+            logger.warning(
+                f"Schedule {schedule_id} is unreadable; answering as unknown"
             )
+            return None
         if not job:
             return False
         info = _job_to_info(job)

@@ -932,14 +932,17 @@ async def test_recent_work_keeps_other_answers_when_one_lookup_times_out(
 ):
     """Each lookup has its own deadline: a slow one is kept as unknown and
     does not undo a deletion another lookup already confirmed."""
+    # Long enough that the quick lookup never races the deadline; the slow
+    # one waits on an event nothing sets, so only the deadline ends it.
     mocker.patch.object(
-        home_service.settings.config, "schedule_read_timeout_seconds", 0.05
+        home_service.settings.config, "schedule_read_timeout_seconds", 1.0
     )
     scheduler = _scheduler(mocker)
+    never = asyncio.Event()
 
     async def exists(schedule_id: str, **_) -> bool:
         if schedule_id == "slow":
-            await asyncio.sleep(1)
+            await never.wait()
             return True
         return False
 
