@@ -370,21 +370,27 @@ async def _without_deleted_schedules(
     Home reads active schedules only, so a row whose schedule isn't among
     them is looked up by its id, paused ones included. A point read neither
     scans the jobstore nor restores parked jobs, as a paused listing would.
-    Only an absent job drops a row; a read that fails or times out, or a job
+    A missing or replaced job drops a row; a read that fails or times out, or a job
     the scheduler can't read, keeps it: a deleted schedule listed a while
     longer beats a live one hidden.
     """
     if schedules is None:
         return events
-    judged = {
-        event.schedule_id
-        for event in events
-        if event.schedule_id
-        and scheduled_graph_id(event)
-        and (
-            organization_id is None or event.organization_id in (None, organization_id)
-        )
-    }
+
+    def event_key(event: activity_db.ActivityEvent) -> tuple[str, str] | None:
+        if organization_id is not None and event.organization_id not in (
+            None,
+            organization_id,
+        ):
+            return None
+        graph_id = scheduled_graph_id(event)
+        if not event.schedule_id or not graph_id:
+            return None
+        # A caller can reuse a deleted job's ID for another workflow. A
+        # schedule's graph, unlike its name or timing, never changes in place.
+        return event.schedule_id, graph_id
+
+    judged = {key for event in events if (key := event_key(event)) is not None}
     missing = sorted(judged - _graph_schedule_ids(schedules))
     if not missing:
         return events
@@ -392,8 +398,10 @@ async def _without_deleted_schedules(
     checked = missing[:_MAX_SCHEDULE_LOOKUPS]
     found = await asyncio.gather(
         *(
-            _schedule_exists(schedule_id=schedule_id, user_id=user_id)
-            for schedule_id in checked
+            _schedule_exists(
+                schedule_id=schedule_id, graph_id=graph_id, user_id=user_id
+            )
+            for schedule_id, graph_id in checked
         )
     )
     if None in found:
@@ -401,28 +409,23 @@ async def _without_deleted_schedules(
             "Home could not check every schedule for user %s",
             user_id[:_LOG_ID_CHARS],
         )
-    deleted = {
-        schedule_id for schedule_id, exists in zip(checked, found) if exists is False
-    }
+    deleted = {key for key, exists in zip(checked, found) if exists is False}
     if not deleted:
         return events
-    return [
-        event
-        for event in events
-        if not (event.schedule_id in deleted and scheduled_graph_id(event))
-    ]
+    return [event for event in events if event_key(event) not in deleted]
 
 
-async def _schedule_exists(*, schedule_id: str, user_id: str) -> bool | None:
+async def _schedule_exists(
+    *, schedule_id: str, graph_id: str, user_id: str
+) -> bool | None:
     """Whether the schedule is still stored, paused or not; None when the
     scheduler can't say. Each lookup has its own deadline, so one slow
-    lookup leaves the others' answers. Only an absent job means it was
-    deleted: one the scheduler can't parse or attribute is kept, and so is
-    one in another workspace, since it still exists."""
+    lookup leaves the others' answers. Only an absent job or a job the
+    owner recreated for a different workflow drops the row."""
     try:
         return await asyncio.wait_for(
             get_scheduler_client().execution_schedule_exists(
-                schedule_id=schedule_id, user_id=user_id
+                schedule_id=schedule_id, graph_id=graph_id, user_id=user_id
             ),
             timeout=settings.config.schedule_read_timeout_seconds,
         )
@@ -432,11 +435,11 @@ async def _schedule_exists(*, schedule_id: str, user_id: str) -> bool | None:
 
 def _graph_schedule_ids(
     schedules: list[GraphExecutionJobInfo | CopilotTurnJobInfo],
-) -> set[str]:
+) -> set[tuple[str, str]]:
     # A job is stored under its schedule id; legacy jobs carry none in their
     # kwargs but also never recorded a ``schedule.created`` row.
     return {
-        schedule_id
+        (schedule_id, schedule.graph_id)
         for schedule in schedules
         if isinstance(schedule, GraphExecutionJobInfo)
         for schedule_id in (schedule.id, schedule.schedule_id)

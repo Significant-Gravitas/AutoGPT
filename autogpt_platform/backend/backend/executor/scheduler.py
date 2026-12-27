@@ -4660,18 +4660,28 @@ class Scheduler(AppService):
         return info
 
     @expose
-    def execution_schedule_exists(self, schedule_id: str, user_id: str) -> bool | None:
+    def execution_schedule_exists(
+        self, schedule_id: str, user_id: str, graph_id: str | None = None
+    ) -> bool | None:
         """Whether *user_id*'s schedule is still stored, paused or not; None
         when the job can't be attributed to them. Unlike
         ``get_execution_schedule``, a job whose kwargs no longer parse, or one
-        outside the caller's workspace, is not reported as missing: only an
-        absent job is. For callers deciding whether a schedule was deleted."""
-        job = self.scheduler.get_job(schedule_id, jobstore=Jobstores.EXECUTION.value)
+        outside the caller's workspace, is not reported as missing. A
+        different workflow under the same key is a replacement, since a
+        schedule's graph cannot be changed in place."""
+        # Home's RPC deadline cannot interrupt SQL holding APScheduler's
+        # jobstore lock. Bound the statement at the database as well.
+        with limited_reads(config.schedule_read_timeout_seconds):
+            job = self.scheduler.get_job(
+                schedule_id, jobstore=Jobstores.EXECUTION.value
+            )
         if not job:
             return False
         info = _job_to_info(job)
         if info is None or info.user_id != user_id:
             return None
+        if graph_id is not None:
+            return isinstance(info, GraphExecutionJobInfo) and info.graph_id == graph_id
         return True
 
     @expose

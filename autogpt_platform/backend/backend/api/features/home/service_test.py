@@ -843,7 +843,7 @@ async def test_recent_work_drops_deleted_schedules_and_keeps_paused_ones(
         for call in scheduler.execution_schedule_exists.await_args_list
     ) == ["deleted", "paused"]
     scheduler.execution_schedule_exists.assert_any_await(
-        schedule_id="deleted", user_id="user-1"
+        schedule_id="deleted", graph_id="graph-scheduled", user_id="user-1"
     )
     scheduler.get_execution_schedules.assert_not_awaited()
 
@@ -1020,3 +1020,65 @@ async def test_home_names_a_scheduled_workflow_from_the_library(
     assert sorted(refs.await_args.args[1]) == ["graph-1", "graph-scheduled"]
     [group] = [g for g in dashboard.recent_work.groups if g.schedule_count]
     assert group.actor.kind == "workflow"
+
+
+@pytest.mark.asyncio
+async def test_deletion_only_filters_events_in_the_checked_workspace(
+    mocker: MockerFixture,
+):
+    scheduler = _scheduler(mocker)
+    scheduler.execution_schedule_exists.return_value = False
+    local = _schedule_event("shared", organization_id="org-1")
+    elsewhere = _schedule_event("shared", organization_id="org-2")
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id="org-1",
+        events=[local, elsewhere],
+        schedules=[],
+    )
+
+    assert kept == [elsewhere]
+    scheduler.execution_schedule_exists.assert_awaited_once_with(
+        schedule_id="shared", graph_id="graph-scheduled", user_id="user-1"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_reused_schedule_id_does_not_retain_the_old_workflow(
+    mocker: MockerFixture,
+):
+    scheduler = _scheduler(mocker)
+    scheduler.execution_schedule_exists.return_value = False
+    previous = _schedule_event("shared").model_copy(
+        update={"object_id": "deleted-graph"}
+    )
+    current = _schedule_event("shared")
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1",
+        organization_id=None,
+        events=[current, previous],
+        schedules=[_graph_schedule("shared")],
+    )
+
+    assert kept == [current]
+    scheduler.execution_schedule_exists.assert_awaited_once_with(
+        schedule_id="shared", graph_id="deleted-graph", user_id="user-1"
+    )
+
+
+@pytest.mark.asyncio
+async def test_recent_work_matches_the_schedule_id_when_the_job_id_differs(
+    mocker: MockerFixture,
+):
+    scheduler = _scheduler(mocker)
+    job = _graph_schedule("active").model_copy(update={"id": "job-1"})
+    event = _schedule_event("active", organization_id="org-1")
+
+    kept = await _without_deleted_schedules(
+        user_id="user-1", organization_id="org-1", events=[event], schedules=[job]
+    )
+
+    assert kept == [event]
+    scheduler.execution_schedule_exists.assert_not_awaited()
