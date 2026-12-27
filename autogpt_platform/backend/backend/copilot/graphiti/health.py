@@ -102,6 +102,11 @@ USER_MODEL_NOT_FOUND = (
     "to use, or its address is wrong. Ask whoever runs this instance to check "
     "the memory settings."
 )
+USER_REQUEST_NOT_TAKEN = (
+    "Memory isn't working: the AI provider refuses its requests, which usually "
+    "means the model is set wrong. Ask whoever runs this instance to check the "
+    "memory settings."
+)
 
 # How long a repeated failure stays quiet in the logs.
 _LOG_INTERVAL_SECONDS = 600.0
@@ -117,21 +122,32 @@ ProbeStatus = Literal["ok", "missing_key", "rejected", "refused", "unreachable"]
 # What a provider's refusal means for whoever runs the instance. Its own text
 # stays out: it can quote the key or the request.
 _REFUSALS = {
+    400: "it does not take memory's requests; the model name may be wrong",
     402: "the account has no credit left, or reached its spending limit",
     403: "the key is not allowed to use this model, or its spending limit is used up",
     404: "it does not have this model, or the address is wrong",
     429: "there were too many requests, or the quota is used up",
 }
 _OWN_PROBLEM = "it has a problem of its own"
+# The same for an answer that failed after the request was taken.
+_FAILED_ANSWERS = {
+    "rate_limit_exceeded": _REFUSALS[429],
+    "content_filter": "its content filter stopped the answer",
+}
 # The refusals that waiting does not fix: the ingest worker would drop the
-# memory, so a save says so instead. The others may pass, or like a 400 do not
-# say what is wrong, and are queued.
+# memory, so a save says so instead. The others may pass, and are queued. A 400
+# is one because the check sends the same kind of request as extraction: OpenRouter
+# answers it for a model it does not have. Only the check's own fixed sentence is
+# judged here, never someone's memory, so one memory the provider will not take
+# stops no other save.
 _LASTING_REFUSALS = {
+    400: USER_REQUEST_NOT_TAKEN,
     402: USER_NO_CREDIT,
     403: USER_MODEL_NOT_ALLOWED,
     404: USER_MODEL_NOT_FOUND,
 }
-# The same for the ingest log, which can name the settings.
+# The same for the ingest log, which can name the settings. Not a 400: there it
+# can be about that one memory's text.
 _LOGGED_REFUSALS = {402: NO_CREDIT, 403: REQUEST_REFUSED, 404: MODEL_NOT_FOUND}
 # OpenRouter's 402 for too many requests at once on a small balance. It clears
 # as they finish. https://openrouter.ai/docs/api_reference/limits
@@ -209,7 +225,7 @@ def _logged_refusal(exc: BaseException) -> str | None:
     for error in _chain(exc):
         if isinstance(error, openai.APIStatusError):
             code = _lasting_refusal(error)
-            return None if code is None else _LOGGED_REFUSALS[code]
+            return None if code is None else _LOGGED_REFUSALS.get(code)
     return None
 
 
@@ -527,7 +543,7 @@ async def _run_llm_probe(now: float, deadline: float) -> ProbeResult:
         return _probe_refused("The extraction service", exc, now)
     except FailedAnswer as exc:
         logger.warning("Memory extraction probe failed: the answer failed")
-        reason = _REFUSALS[429] if exc.code == "rate_limit_exceeded" else _OWN_PROBLEM
+        reason = _FAILED_ANSWERS.get(exc.code or "", _OWN_PROBLEM)
         return ProbeResult(
             "refused",
             f"The extraction service took a test request but failed to answer it: {reason}.",

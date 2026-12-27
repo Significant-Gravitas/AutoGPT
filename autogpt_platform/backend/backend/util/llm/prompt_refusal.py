@@ -38,7 +38,7 @@ def is_prompt_refused(error: BaseException) -> bool:
     """
     if not isinstance(error, openai.APIStatusError):
         return False
-    if error.code in _OPENAI_REFUSAL_CODES:
+    if isinstance(error.code, str) and error.code in _OPENAI_REFUSAL_CODES:
         return True
     return error.status_code == 403 and _is_openrouter_moderation(error.body)
 

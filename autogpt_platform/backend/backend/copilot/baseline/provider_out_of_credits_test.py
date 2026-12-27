@@ -108,6 +108,26 @@ async def _run_turn() -> tuple[list[object], ChatSession]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("body", [{"code": ["x"]}, {"type": {"a": 1}}])
+async def test_an_error_code_that_is_not_text_still_ends_the_turn_with_an_error(
+    baseline_io: list[ChatSession], monkeypatch: pytest.MonkeyPatch, body: dict
+) -> None:
+    """A proxy can send any JSON there. The turn must still say what happened."""
+    response = httpx.Response(
+        500, request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat")
+    )
+    error = openai.APIStatusError("upstream broke", response=response, body=body)
+    monkeypatch.setattr(service, "call_provider_stream", AsyncMock(side_effect=error))
+
+    async with asyncio.timeout(10):
+        events, _ = await _run_turn()
+
+    [shown] = [e for e in events if isinstance(e, StreamError)]
+    assert "upstream broke" in shown.errorText
+    assert shown.code != "provider_unavailable"
+
+
+@pytest.mark.asyncio
 async def test_platform_402_shows_the_platform_message(
     baseline_io: list[ChatSession],
 ) -> None:

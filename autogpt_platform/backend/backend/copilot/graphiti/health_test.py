@@ -290,7 +290,7 @@ class TestLogging:
         assert len(caplog.records) == 1
 
 
-_COMPLETED = MagicMock(status="completed", error=None)
+_COMPLETED = MagicMock(status="completed", error=None, incomplete_details=None)
 
 
 def _openai_client(create: AsyncMock) -> MagicMock:
@@ -495,15 +495,14 @@ class TestProbeLlm:
             return httpx.Response(200, json=_answered('{"ok": true}'))
 
         client = _client_answering(answer)
+        config = _config(embedder_key="k", llm_model=model)
         extraction = GraphitiOpenAIClient(config=LLMConfig(model=model), client=client)
         await extraction.generate_response(
             [Message(role="system", content="s"), Message(role="user", content="u")],
             _Fact,
         )
         with (
-            patch.object(
-                health, "graphiti_config", _config(embedder_key="k", llm_model=model)
-            ),
+            patch.object(health, "graphiti_config", config),
             patch.object(health.openai, "AsyncOpenAI", return_value=client),
         ):
             result = await health.probe_llm()
@@ -541,6 +540,29 @@ class TestProbeLlm:
         assert (result.status, result.message) == ("ok", None)
 
     @pytest.mark.asyncio
+    async def test_a_400_only_the_checks_low_limit_gets_is_no_failure(self):
+        """OpenRouter's docs give a 400 for an answer that reaches its limit
+        (``max_tokens_exceeded``). Extraction's limit is far higher."""
+        limits: list[int] = []
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            limits.append(json.loads(request.content)["max_output_tokens"])
+            if limits[-1] == 16:
+                return httpx.Response(400, json={"error": {"message": "limit"}})
+            return httpx.Response(200, json=_answered('{"ok": true}'))
+
+        with (
+            patch.object(health, "graphiti_config", _config(embedder_key="k")),
+            patch.object(
+                health.openai, "AsyncOpenAI", return_value=_client_answering(answer)
+            ),
+        ):
+            result = await health.probe_llm()
+        assert result.status == "ok"
+        assert limits == [16, 16384]
+        assert health.user_save_problem(result) is None
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("text", ['{"ok', None])
     @pytest.mark.parametrize(
         ("failure", "says"),
@@ -560,6 +582,13 @@ class TestProbeLlm:
                 "too many requests",
             ),
             ({"status": "cancelled"}, "a problem of its own"),
+            (
+                {
+                    "status": "incomplete",
+                    "incomplete_details": {"reason": "content_filter"},
+                },
+                "its content filter stopped the answer",
+            ),
         ],
     )
     async def test_a_failed_answer_is_not_a_working_model(self, failure, says, text):
@@ -661,7 +690,8 @@ class TestAnAnsweredRefusal:
             (403, "not allowed to use this model"),
             (404, "does not have this model"),
             (429, "too many requests, or the quota is used up"),
-            (400, "refused the request"),
+            (400, "the model name may be wrong"),
+            (422, "refused the request"),
             (503, "a problem of its own"),
         ],
     )
@@ -721,6 +751,14 @@ class TestAnEmptyAccountOrABusyOne:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("probe", ["probe_embedder", "probe_llm"])
+    async def test_a_code_that_is_not_text_does_not_break_the_check(self, probe):
+        result = await self._probe(probe, {"code": ["x"], "type": {"a": 1}}, 500)
+        assert result.status == "refused"
+        assert "HTTP 500" in result.message
+        assert health.user_save_problem(result) is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("probe", ["probe_embedder", "probe_llm"])
     async def test_an_ordinary_rate_limit_does_not(self, probe):
         result = await self._probe(probe, ORDINARY_RATE_LIMIT)
         assert result.status == "refused"
@@ -747,7 +785,7 @@ class TestUserSaveProblem:
             (402, health.USER_NO_CREDIT),
             (403, health.USER_MODEL_NOT_ALLOWED),
             (404, health.USER_MODEL_NOT_FOUND),
-            (400, None),
+            (400, health.USER_REQUEST_NOT_TAKEN),
             (429, None),
             (500, None),
             (503, None),

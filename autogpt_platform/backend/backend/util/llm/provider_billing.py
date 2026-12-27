@@ -97,7 +97,9 @@ def _typed_error_is_billing(error: openai.APIError | anthropic.APIError) -> bool
     if isinstance(error, openai.APIError) and error.code in (402, "402"):
         return True
     nested = _error_object(error.body)
-    if {nested.get("code"), nested.get("type")} & _BILLING_ERROR_CODES:
+    # Compared only as text: a proxy can send a list or an object there.
+    named = (nested.get("code"), nested.get("type"))
+    if any(isinstance(name, str) and name in _BILLING_ERROR_CODES for name in named):
         return True
     if isinstance(error, anthropic.APIError):
         message = nested.get("message")
