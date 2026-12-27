@@ -20,6 +20,7 @@ from prisma.enums import ReviewStatus
 from backend.copilot.context import turn_sandbox
 from backend.copilot.gate import (
     action_shadow,
+    changed_on_disk,
     chat_rules,
     check_action,
     held,
@@ -198,9 +199,12 @@ async def test_a_command_it_will_not_look_at_there_asks_the_person():
     assert "nobody has checked it" in chat.card()["reason"]
 
 
-async def test_one_stopped_there_is_judged_again_where_the_look_went_otherwise():
-    """It can have been stopped for what could not be looked at by then."""
-    chat, pc = _chat(), _computer()
+async def test_one_stopped_there_is_judged_again_where_the_look_went_otherwise(
+    monkeypatch,
+):
+    """It can have been stopped for what could not be looked at by then. How long that
+    took, and what the judge is not told of it, makes no difference."""
+    chat, pc = _chat(), _computer(**{"tests/x.py": ""})
     chat.says("consequential", "own_idea")
     lists = pc.files.list.side_effect
 
@@ -208,14 +212,20 @@ async def test_one_stopped_there_is_judged_again_where_the_look_went_otherwise()
         await asyncio.sleep(0.02)
         return await lists(*args, **kwargs)
 
-    stopped = []
     with _on(pc, chat):
-        for number, looks in enumerate((lists, slowly, OSError("not now"))):
-            pc.files.list.side_effect = looks
-            told = await chat.tell("pytest", tool_call_id=f"call-{number}")
-            stopped.append(told["stopped"])
+        first = await chat.tell("pytest", tool_call_id="call-1")
+        pc.files.list.side_effect = slowly
+        # None is left for the folders where nothing says that something changed.
+        monkeypatch.setattr(changed_on_disk, "_SECONDS_FOR_THE_REST", -1.0)
+        same = await chat.tell("pytest", tool_call_id="call-2")
+        pc.files.list.side_effect = OSError("not now")
+        other = await chat.tell("pytest", tool_call_id="call-3")
 
-    assert stopped == ["own_idea", "refused_again", "own_idea"]
+    assert [told["stopped"] for told in (first, same, other)] == [
+        "own_idea",
+        "refused_again",
+        "own_idea",
+    ]
     assert chat.sonnet_says.await_count == 2
 
 

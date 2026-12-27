@@ -4,13 +4,13 @@ What the assistant called in the chat does not tell of them all: not of what is 
 that it moved, or of what a program or `git` wrote. So the app there is asked to list the
 folder that a command starts in, and from there each folder where a tool that it starts
 would look, with all that is in it: the ones that the command names, those that lead to
-where the chat went and those of tests, as a folder's own time does not tell that a file in
-it was written to in place, and those that did change. Of what `git` keeps, only its hooks
-and its settings count. Many tools run it without saying so.
+where the chat went and those of tests at its top, as a folder's own time does not tell that
+a file in it was written to in place, and those that did change. Of what `git` keeps, only
+its hooks and its settings count. Many tools run it without saying so.
 
 There is only so much time and so many lists, and it is told where one of these was left. Not
 found is a file that arrived with an old time, as from an archive, or that was written to in
-place in any other old folder which neither the chat nor a script names.
+place in any other old folder which neither the chat nor a script names, as `src/tests`.
 """
 
 import asyncio

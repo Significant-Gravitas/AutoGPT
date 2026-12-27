@@ -186,12 +186,12 @@ async def _answer(
 
 def _told_of(call: ArmCall) -> Any:
     """What the judge is told of the call itself: of one on the person's own computer also
-    what it is not shown there."""
+    what it is not shown there, and not how the look for that went."""
     if call.local_pc is None:
         return call.args
-    how_that_went = {"look_ms", "by_words", "on_disk"}
+    how_that_went = {"look", "look_ms", "by_words", "on_disk"}
     told = call.local_pc.model_dump(mode="json", exclude={"changed": how_that_went})
-    return [call.args, told]
+    return [call.args, told, call.local_pc.changed.can_be_more]
 
 
 async def _refused_again(session_id: str, review_id: str, before: Refusal) -> Judgement:

@@ -423,7 +423,7 @@ class TestSecrets:
         # Code, whatever it is called and wherever it stands.
         assert files.changed.shown == {
             chat.disk.at("secrets_helper.py"): "x = 1",
-            chat.disk.at("config.toml"): 'password = "(hidden)"',
+            chat.disk.at("config.toml"): ('password = "(hidden: a key, or a command)"'),
             chat.disk.at(".env"): "KEY=(hidden)\nOUT=(hidden)\nrm -rf old",
         }
 

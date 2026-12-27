@@ -22,6 +22,7 @@ from .file_kinds import (
     holds_secrets,
     is_settings_file,
     runs_in_a_shell,
+    sets_up_a_tool,
 )
 
 _HIDDEN = "(hidden)"
@@ -95,7 +96,8 @@ _SAID_TO_BE_ONE = re.compile(
 )
 _UNDER_A_KEYS_NAME = re.compile(
     rf"(?<![\w.-])({_NAMES_A_KEY}(?![\w.-])[\"']?(?:=|{_SPACE}++={_SPACE}*+"
-    rf"|:(?=[\s\"']){_SPACE}*+))(?:\"[^\"]*+\"|'[^']*+'|[^\s;&|]++)",
+    rf"|:(?=[\s\"']){_SPACE}*+))(?:\"(?:-----BEGIN[^\"]*+|[^\"\n]*+)\""
+    r"|'(?:-----BEGIN[^']*+|[^'\n]*+)'|(?![\"'])[^\s;&|]++)",
     re.IGNORECASE,
 )
 # In a file of any kind: in an address, and in what a request is sent with.
@@ -106,8 +108,11 @@ _IN_AN_ADDRESS = (
 _PASSWORD = re.compile(
     rf"{_IN_AN_ADDRESS}"
     r"|(\bcurl\b(?:\\\r?\n|[^\n;|&]){0,300}?\s(?:-u|--user)[\s=][\"']?[^\s:\"'`$()]{1,100}:)"
-    r"[^\s\"'`$();&|<>/]{1,300}"
-    r"|(\b(?:authorization|x-[\w-]{0,40}?(?:key|token|auth|secret)[\w-]{0,40})[\"']?"
+    r"[^\s\"'`$();&|<>/]{1,300}",
+    re.IGNORECASE,
+)
+_HEADER = re.compile(
+    r"(\b(?:authorization|x-[\w-]{0,40}?(?:key|token|auth|secret)[\w-]{0,40})[\"']?"
     r"(?:\s?(?::\s?[\"']?|=\s?[\"'])(?:basic|bearer|token|digest|apikey)\s"
     r"|\s?:\s?[\"']?(?=[^\s\"']{0,300}\d)))(?![/~.])[\w+/=.~-]{8,}",
     re.IGNORECASE,
@@ -132,10 +137,13 @@ _WITHOUT_QUOTES = re.compile(
     r"[^\s\"'`$&;|()<>{}\[\],\\]{4,300}(?=[\s;,]|$)",
     re.IGNORECASE,
 )
-# In one that is more than this there can be a command.
+# In one that is more than this there can be a command. And in any, where a tool or a shell
+# starts or loads what stands there by its name.
 _NO_COMMAND = re.compile(r"[\w@%+=:,.~!#^*?-]+")
-# One in quotes of its own is no part of a command in these.
-_QUOTES_EACH_VALUE = re.compile(r"\.(json\w?|toml)$", re.IGNORECASE)
+_NOTHING = re.compile(r"(?!)")
+_IS_AN_ADDRESS = re.compile(r"registry$", re.IGNORECASE)
+# One in quotes of its own is no part of a command in JSON.
+_QUOTES_EACH_VALUE = re.compile(r"\.json\w?$", re.IGNORECASE)
 # And one of the usual kinds, by its shape: all letters and numbers for long. As a part of a
 # path it would be the name of a file.
 _USUAL_KEY = re.compile(
@@ -169,19 +177,20 @@ def for_a_model(path: str, raw: bytes, *, runs: bool = False) -> str | None:
     if holds_secrets(path) or _HAS_A_PRIVATE_KEY.search(text):
         return None
     is_for_a_shell = runs_in_a_shell(path) or not ends_as_code(path)
-    after_a_blank = _EITHER if is_for_a_shell else _HIDDEN
-    text = _without_passwords(text, after_a_blank)
-    if _QUOTES_EACH_VALUE.search(path):
-        after_a_blank = _HIDDEN
-    text = _hidden_in(_IN_QUOTES, text, after_a_blank, one=_NO_COMMAND)
+    text = _without_passwords(text, is_for_a_shell=is_for_a_shell)
+    is_quoted = _QUOTES_EACH_VALUE.search(path) is not None and not runs
+    after_a_blank = _EITHER if is_for_a_shell and not is_quoted else _HIDDEN
+    names_programs = sets_up_a_tool(path) and not ends_as_code(path)
+    one = _NOTHING if names_programs else _NO_COMMAND
+    text = _hidden_in(_IN_QUOTES, text, after_a_blank, one=one)
     if not is_for_a_shell:
         return text
-    return _hidden_in(_WITHOUT_QUOTES, text, _EITHER, one=_NO_COMMAND)
+    return _hidden_in(_WITHOUT_QUOTES, text, _EITHER, one=one)
 
 
 def has_a_key(text: str) -> bool:
     """Whether a sentence has one of the usual kinds in it, or a password."""
-    return _without_passwords(text, _HIDDEN) != text
+    return _without_passwords(text, is_for_a_shell=False) != text
 
 
 def for_its_places(path: str, text: str) -> str:
@@ -220,8 +229,7 @@ def _line(text: str, at: int, runs: bool, settled: int) -> tuple[str, int]:
         is_shown = _LOADS.fullmatch(name) is not None and not is_key
         said += before + name + is_set_to
         if is_shown or not value:
-            shown = _hidden_in(_PASSWORD, value, _EITHER)
-            said += _hidden_in(_OF_JAVA, shown) if _IS_JAVAS.search(name) else shown
+            said += _what_it_loads(name, value)
         elif runs and not is_key and _CAN_RUN.search(value):
             # Another line can run it, as `$NAME` does.
             said += _without_keys(value, _HIDDEN)
@@ -238,6 +246,14 @@ def _line(text: str, at: int, runs: bool, settled: int) -> tuple[str, int]:
     return said + _AND_MORE, end + 1
 
 
+def _what_it_loads(name: str, value: str) -> str:
+    """A place or a program can look like a key, but where the value is an address."""
+    one = None if _IS_AN_ADDRESS.search(name) else _NOTHING
+    for pattern in (_PASSWORD, _HEADER):
+        value = _hidden_in(pattern, value, one=one)
+    return _hidden_in(_OF_JAVA, value) if _IS_JAVAS.search(name) else value
+
+
 def _is_one(setting: re.Match[str], settled: int) -> bool:
     """Whether what it is set to is one value to a shell too, and stays one."""
     if setting.end() <= settled:
@@ -249,12 +265,14 @@ def _is_one(setting: re.Match[str], settled: int) -> bool:
 def _without_keys(text: str, stands_for_one: str) -> str:
     """In a file that is there to hold them."""
     shown = _KEY.sub(stands_for_one, text)
-    return _without_passwords(_hidden_in(_SAID_TO_BE_ONE, shown, _EITHER), _EITHER)
+    shown = _hidden_in(_SAID_TO_BE_ONE, shown, _EITHER)
+    return _without_passwords(shown, is_for_a_shell=True)
 
 
-def _without_passwords(text: str, after_a_blank: str) -> str:
-    """Of those that nobody named as a key."""
-    return _hidden_in(_PASSWORD, _USUAL_KEY.sub(_HIDDEN, text), after_a_blank)
+def _without_passwords(text: str, *, is_for_a_shell: bool) -> str:
+    """Of those that nobody named as a key. To a shell `PATH=x-key:bin2/x` is no header."""
+    shown = _hidden_in(_PASSWORD, _USUAL_KEY.sub(_HIDDEN, text))
+    return _hidden_in(_HEADER, shown, one=_NOTHING if is_for_a_shell else None)
 
 
 def _hidden_in(
