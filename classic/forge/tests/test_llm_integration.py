@@ -84,7 +84,7 @@ class TestOpenAIIntegration:
 
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("Reply with exactly: PONG")],
-            model_name=OpenAIModelName.GPT4_O_MINI,
+            model_name=OpenAIModelName.GPT6_LUNA,
             completion_parser=_parse_to_dict,
             max_output_tokens=50,
         )
@@ -99,7 +99,7 @@ class TestOpenAIIntegration:
 
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("What's the weather in Paris?")],
-            model_name=OpenAIModelName.GPT4_O_MINI,
+            model_name=OpenAIModelName.GPT6_LUNA,
             completion_parser=_parse_to_dict,
             functions=[SIMPLE_FUNCTION],
             max_output_tokens=100,
@@ -114,18 +114,18 @@ class TestOpenAIIntegration:
 
     @pytest.mark.asyncio
     async def test_gpt5_text_completion(self, provider):
-        """GPT-5 class model — validates no-text-content handling."""
+        """GPT-5 class model — basic text completion."""
         from forge.llm.providers.openai import OpenAIModelName
 
-        # Use the cheapest GPT-5 variant
-        model = OpenAIModelName.GPT5_NANO
+        # The cheapest GPT-5 variant that OpenAI has not scheduled for shutdown
+        model = OpenAIModelName.GPT5_4_MINI
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("Reply with exactly: HELLO")],
             model_name=model,
             completion_parser=_parse_to_dict,
             max_output_tokens=50,
         )
-        assert result.parsed_result is not None
+        assert "HELLO" in result.parsed_result["content"].upper()
 
     @pytest.mark.asyncio
     @pytest.mark.flaky(reruns=2)
@@ -133,7 +133,7 @@ class TestOpenAIIntegration:
         """GPT-5 with tool calls — the exact scenario that broke GPT-5.2."""
         from forge.llm.providers.openai import OpenAIModelName
 
-        model = OpenAIModelName.GPT5_MINI
+        model = OpenAIModelName.GPT5_4_MINI
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("What's the weather in Tokyo?")],
             model_name=model,
@@ -153,7 +153,7 @@ class TestOpenAIIntegration:
         from forge.llm.providers.openai import OpenAIModelName
         from forge.llm.providers.schema import ToolResultMessage
 
-        model = OpenAIModelName.GPT4_O_MINI
+        model = OpenAIModelName.GPT6_2_SOL
 
         # First call: get a tool call
         r1 = await provider.create_chat_completion(
@@ -185,6 +185,21 @@ class TestOpenAIIntegration:
         )
         assert r2.parsed_result["content"]  # Should have text response
 
+    @pytest.mark.asyncio
+    async def test_tool_call_with_reasoning_effort(self, provider):
+        """OpenAI only accepts both for this model in the Responses API."""
+        from forge.llm.providers.openai import OpenAIModelName
+
+        result = await provider.create_chat_completion(
+            model_prompt=[ChatMessage.user("What's the weather in Oslo?")],
+            model_name=OpenAIModelName.GPT6_2_SOL,
+            completion_parser=_parse_to_dict,
+            functions=[SIMPLE_FUNCTION],
+            max_output_tokens=1000,
+            reasoning_effort="low",
+        )
+        assert result.parsed_result["tool_calls"][0]["name"] == "get_weather"
+
 
 # ---------------------------------------------------------------------------
 # Anthropic integration tests
@@ -209,7 +224,7 @@ class TestAnthropicIntegration:
                 ChatMessage.system("You are helpful."),
                 ChatMessage.user("Reply with exactly: PONG"),
             ],
-            model_name=AnthropicModelName.CLAUDE4_5_HAIKU_v1,
+            model_name=AnthropicModelName.CLAUDE_HAIKU,
             completion_parser=_parse_to_dict,
             max_output_tokens=50,
         )
@@ -226,7 +241,7 @@ class TestAnthropicIntegration:
                 ChatMessage.system("Use the get_weather tool to answer."),
                 ChatMessage.user("What's the weather in Berlin?"),
             ],
-            model_name=AnthropicModelName.CLAUDE4_5_HAIKU_v1,
+            model_name=AnthropicModelName.CLAUDE_HAIKU,
             completion_parser=_parse_to_dict,
             functions=[SIMPLE_FUNCTION],
             max_output_tokens=200,
@@ -243,7 +258,7 @@ class TestAnthropicIntegration:
         from forge.llm.providers.anthropic import AnthropicModelName
         from forge.llm.providers.schema import ToolResultMessage
 
-        model = AnthropicModelName.CLAUDE4_5_HAIKU_v1
+        model = AnthropicModelName.CLAUDE_HAIKU
 
         r1 = await provider.create_chat_completion(
             model_prompt=[
@@ -283,7 +298,7 @@ class TestAnthropicIntegration:
 
         count = provider.count_tokens(
             "This is a test sentence for token counting.",
-            AnthropicModelName.CLAUDE4_5_HAIKU_v1,
+            AnthropicModelName.CLAUDE_HAIKU,
         )
         assert count > 5  # Should be ~9 tokens
 
@@ -307,7 +322,7 @@ class TestMultiProviderIntegration:
 
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("Reply with: OK")],
-            model_name=OpenAIModelName.GPT4_O_MINI,
+            model_name=OpenAIModelName.GPT6_LUNA,
             completion_parser=_parse_to_dict,
             max_output_tokens=10,
         )
@@ -323,7 +338,7 @@ class TestMultiProviderIntegration:
                 ChatMessage.system("Be brief."),
                 ChatMessage.user("Reply with: OK"),
             ],
-            model_name=AnthropicModelName.CLAUDE4_5_HAIKU_v1,
+            model_name=AnthropicModelName.CLAUDE_HAIKU,
             completion_parser=_parse_to_dict,
             max_output_tokens=10,
         )

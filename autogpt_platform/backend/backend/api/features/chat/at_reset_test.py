@@ -73,7 +73,7 @@ def session(mocker: pytest_mock.MockerFixture) -> MagicMock:
         session_id=SESSION, organization_id="org-1", team_id="team-1", expert_id=None
     )
     chat.metadata.llm_auth_provider = "platform"
-    for check in ("_validate_and_get_writable_session", "_validate_and_get_session"):
+    for check in ("get_writable_chat", "get_owned_chat"):
         mocker.patch.object(at_reset_routes, check, AsyncMock(return_value=chat))
     return chat
 
@@ -266,7 +266,7 @@ def test_an_unknown_session_is_404(
 ):
     mocker.patch.object(
         at_reset_routes,
-        "_validate_and_get_writable_session",
+        "get_writable_chat",
         AsyncMock(side_effect=NotFoundError(f"Session {SESSION} not found.")),
     )
 
@@ -420,7 +420,7 @@ def test_cancel_on_an_unknown_session_is_404(
 ):
     mocker.patch.object(
         at_reset_routes,
-        "_validate_and_get_session",
+        "get_owned_chat",
         AsyncMock(side_effect=NotFoundError(f"Session {SESSION} not found.")),
     )
 

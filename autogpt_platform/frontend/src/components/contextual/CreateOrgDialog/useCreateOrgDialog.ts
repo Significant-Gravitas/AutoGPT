@@ -2,7 +2,7 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 
 import {
   getGetV2GetPersonalOrganizationContextQueryKey,
@@ -25,12 +25,14 @@ interface Args {
   onClose: () => void;
   forTeamPlan: boolean;
   requiredName: string;
+  about: string;
 }
 
 export function useCreateOrgDialog({
   onClose,
   forTeamPlan,
   requiredName,
+  about,
 }: Args) {
   const queryClient = useQueryClient();
   const { setOrgs } = useOrgTeamStore();
@@ -41,10 +43,12 @@ export function useCreateOrgDialog({
     defaultValues: {
       name: requiredName,
       slug: slugForRequiredName(requiredName),
-      description: "",
+      description: about,
     },
     mode: "onChange",
   });
+
+  const name = useWatch({ control: form.control, name: "name" });
 
   const { mutateAsync: createOrg, isPending } = usePostV2CreateOrganization({
     mutation: {
@@ -78,7 +82,10 @@ export function useCreateOrgDialog({
         data: {
           name: values.name,
           slug: values.slug,
-          description: values.description || null,
+          // Null leaves it to the server, which may hold a text AutoGPT wrote
+          // that this form didn't show. One it did show and that was emptied
+          // stays empty.
+          description: values.description || (about ? "" : null),
           for_team_plan: forTeamPlan,
         },
       });
@@ -108,6 +115,8 @@ export function useCreateOrgDialog({
 
   return {
     form,
+    name,
+    isPrefilled: !!about,
     isPending,
     handleNameChange,
     handleSubmit,

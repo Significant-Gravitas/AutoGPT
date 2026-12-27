@@ -10,6 +10,7 @@ import {
 import { describeChatError } from "@/app/(platform)/copilot/chatErrorGuidance";
 import { useHydratedChatSession } from "@/hooks/useHydratedChatSession";
 import { queueFollowUpMessage } from "@/app/(platform)/copilot/helpers/queueFollowUpMessage";
+import { SessionStartingError } from "@/app/(platform)/copilot/helpers/sessionStartingError";
 import { ReportedSendError } from "@/app/(platform)/copilot/helpers/reportedSendError";
 import { toastSendFailure } from "@/app/(platform)/copilot/helpers/sendFailureToast";
 import { isPaywallError } from "@/components/contextual/PaywallToast/helpers";
@@ -45,8 +46,6 @@ import { useEffect, useRef, useState } from "react";
 import { textMessage, type ChatTarget } from "./helpers";
 import { recoverUnsentMessage, useExpertChatSend } from "./useExpertChatSend";
 import type { UploadTenantScope } from "@/lib/direct-upload";
-
-class SessionStartingError extends Error {}
 
 function notifyStartFailed(error: unknown) {
   toast({

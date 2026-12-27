@@ -29,6 +29,7 @@ from backend.blocks.desktop._common import (
     user_volume_name,
     workspace_volume_mounts,
 )
+from backend.copilot.model import ChatSession
 from backend.copilot.sandbox_status import (
     REPLACED_FLAG_TTL,
     build_sandbox_replaced_notice,
@@ -764,6 +765,9 @@ class TestGetOrCreateSandbox:
 # ---------------------------------------------------------------------------
 
 
+_CHAT_ITSELF = SandboxOwner(kind="session", id=_SESSION_ID)
+
+
 @pytest.fixture
 def no_wait():
     """The pause between two tries at a kill, or at a reconnect."""
@@ -793,7 +797,7 @@ class TestKillSandbox:
     ) -> bool:
         with _patch_redis(redis or _mock_redis()):
             return await kill_sandbox(
-                _SESSION_ID, _API_KEY, user_id=_USER_ID, sandbox_id=sandbox_id
+                _CHAT_ITSELF, _API_KEY, user_id=_USER_ID, sandbox_id=sandbox_id
             )
 
     async def test_kills_the_box_by_id_without_waking_it(self):
@@ -1690,7 +1694,7 @@ class TestExpertShellBox:
         sb.commands = MagicMock()
         sb.commands.run = AsyncMock()
         redis = _keyed_redis({})
-        mounts = workspace_volume_mounts(_USER_ID, _EXPERT_ID)
+        mounts = workspace_volume_mounts(_USER_ID, _EXPERT_ID, team_expert=False)
         with (
             _patch_sdk() as mock_cls,
             # Volumes already exist -> mounted by name.  Patched where the
@@ -1887,6 +1891,33 @@ class TestExpertPause:
         redis.eval.assert_not_awaited()
 
 
+class TestWhoseComputerAChatRunsOn:
+    @staticmethod
+    def _chat(expert_id: str | None, team_expert: bool) -> ChatSession:
+        chat = ChatSession.new(_USER_ID, dry_run=False, session_id=_SESSION_ID)
+        chat.expert_id = expert_id
+        chat.metadata.team_expert = team_expert
+        return chat
+
+    def test_a_private_experts_is_the_experts_and_a_team_experts_the_chats(self):
+        plain = SandboxOwner(kind="session", id=_SESSION_ID)
+        teams = plain.model_copy(update={"teams_expert": _EXPERT_ID})
+        theirs = SandboxOwner(kind="expert", id=_EXPERT_ID)
+        for chat, runs_on, goes_with_it in (
+            (self._chat(None, False), plain, plain),
+            (self._chat(_EXPERT_ID, False), theirs, plain),
+            (self._chat(_EXPERT_ID, True), teams, teams),
+        ):
+            assert SandboxOwner.for_chat(chat) == runs_on
+            assert SandboxOwner.of_the_chat_itself(chat) == goes_with_it
+
+    async def test_an_experts_computer_never_goes_with_a_chat(self):
+        with pytest.raises(ValueError, match="doesn't go with a chat"):
+            await kill_sandbox(
+                SandboxOwner(kind="expert", id=_EXPERT_ID), _API_KEY, user_id=_USER_ID
+            )
+
+
 class TestExpertKill:
     async def test_deleting_an_expert_chat_leaves_the_expert_box_alone(self):
         """kill_sandbox only looks for session boxes; an expert's is none."""
@@ -1895,7 +1926,7 @@ class TestExpertKill:
             _patch_sdk() as mock_cls,
             _patch_redis(redis),
         ):
-            ok = await kill_sandbox(_SESSION_ID, _API_KEY, user_id=_USER_ID)
+            ok = await kill_sandbox(_CHAT_ITSELF, _API_KEY, user_id=_USER_ID)
         assert ok is False
         mock_cls.kill.assert_not_awaited()
         for listed in mock_cls.list.call_args_list:
@@ -1972,7 +2003,7 @@ class TestLegacyDesktopSweep:
             )
             mock_cls.connect = AsyncMock()
             ok = await kill_sandbox(
-                _SESSION_ID, _API_KEY, user_id=_USER_ID, sandbox_id="sb-box"
+                _CHAT_ITSELF, _API_KEY, user_id=_USER_ID, sandbox_id="sb-box"
             )
         assert ok is True
         killed = [call.args[0] for call in mock_cls.kill.await_args_list]
@@ -2026,7 +2057,7 @@ class TestLegacyDesktopSweep:
             )
             mock_cls.kill = AsyncMock(side_effect=_kill)
             ok = await kill_sandbox(
-                _SESSION_ID, _API_KEY, user_id=_USER_ID, sandbox_id="sb-box"
+                _CHAT_ITSELF, _API_KEY, user_id=_USER_ID, sandbox_id="sb-box"
             )
         assert ok is False
         assert mock_cls.kill.await_args.args == ("sb-old-desktop",)
@@ -2111,7 +2142,7 @@ class TestExpertBoxRecovery:
         sb.commands = MagicMock()
         sb.commands.run = AsyncMock()
         redis = _keyed_redis({})
-        mounts = workspace_volume_mounts(_USER_ID, _EXPERT_ID)
+        mounts = workspace_volume_mounts(_USER_ID, _EXPERT_ID, team_expert=False)
         with (
             _patch_sdk() as mock_cls,
             patch(
@@ -2171,7 +2202,7 @@ class TestProxyCredentialIsRevoked:
             patch(self._FORGET, AsyncMock()) as forget,
         ):
             killed = await kill_sandbox(
-                _SESSION_ID, _API_KEY, user_id=_USER_ID, sandbox_id=_SANDBOX_ID
+                _CHAT_ITSELF, _API_KEY, user_id=_USER_ID, sandbox_id=_SANDBOX_ID
             )
         assert killed is True
         forget.assert_awaited_once_with(_SANDBOX_ID)
@@ -2206,7 +2237,7 @@ class TestProxyCredentialIsRevoked:
         ):
             mock_cls.kill = AsyncMock(side_effect=RuntimeError("e2b error"))
             killed = await kill_sandbox(
-                _SESSION_ID, _API_KEY, user_id=_USER_ID, sandbox_id=_SANDBOX_ID
+                _CHAT_ITSELF, _API_KEY, user_id=_USER_ID, sandbox_id=_SANDBOX_ID
             )
         assert killed is False
         mock_cls.kill.assert_awaited_with(_SANDBOX_ID, api_key=_API_KEY)
@@ -2227,6 +2258,13 @@ class TestCreationEnvBehindTheSwapProxy:
     what does not run through a command, and those credentials are granted to
     it; without the proxy it starts with no integration env at all, as
     before."""
+
+    @pytest.fixture(autouse=True)
+    def _no_teams_expert(self):
+        with patch(
+            "backend.copilot.tools.e2b_sandbox.chat_actor", AsyncMock(return_value=None)
+        ):
+            yield
 
     def _create(self, *, proxy: str | None, user_id: str | None) -> dict:
         new_sb = _mock_sandbox("sb-new")

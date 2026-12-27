@@ -253,6 +253,7 @@ model User {
 
 
   ExpertRoutines       ExpertRoutine[]
+  RoutinesResponsible  ExpertRoutine[]          @relation("RoutineResponsible")
   DreamPasses          DreamPass[]
   ScheduledChatStreaks ScheduledChatStreak[]
   MemoryScopeSchedules MemoryScopeSchedule[]
@@ -2047,10 +2048,27 @@ model ExpertRoutine {
   // what archiving paused, never one the owner had switched off themselves.
   pausedByExpertArchive Boolean   @default(false)
 
+  // The time zone its `crons` are in for a team's expert: that of whoever set
+  // them, so the hour stays when somebody else becomes responsible. Null for a
+  // person's own expert, whose jobs say it.
+  timezone          String?
+  // When one of a team's expert runs next. It has no scheduler jobs: one check a
+  // minute claims what is due by moving this on. Null while it is off, and for a
+  // person's own.
+  nextRunAt DateTime?
+  // For a team's expert, whichever of the managers of the team's experts
+  // switched it on, or last changed what it does while it was on. It runs on
+  // their usage in the organization. Null for a person's own expert, and once
+  // their account is erased.
+  responsibleUserId String?
+  Responsible       User?   @relation("RoutineResponsible", fields: [responsibleUserId], references: [id], onDelete: SetNull)
+
   @@unique([expertId, key])
   @@index([expertId, createdAt, id])
   @@index([userId, createdAt, id])
   @@index([userId, organizationId])
+  @@index([responsibleUserId])
+  @@index([nextRunAt])
 }
 
 // The runs a scheduled chat (an Expert routine or a follow-up) has failed the
@@ -2611,6 +2629,12 @@ model AgentGraphExecution {
   inputs           Json?
   credentialInputs Json?
   nodesInputMasks  Json?
+
+  // Whether the run was queued with the human-in-the-loop safe mode on, for a
+  // nested run the one it took over. Written once, so a run that is picked up
+  // again keeps it. Null until it is first queued, and for runs queued before
+  // the column existed.
+  humanInTheLoopSafeMode Boolean?
 
   NodeExecutions AgentNodeExecution[]
 
@@ -4455,6 +4479,9 @@ model OrgCustomerSetup {
   // one of this name. With neither, the one they create.
   organizationId   String?
   organizationName String?
+  // What the company does, for its organization's description; the note above
+  // is AutoGPT's own.
+  about            String?
 
   // The admin who saved it last; kept when that account goes away.
   setByUserId     String

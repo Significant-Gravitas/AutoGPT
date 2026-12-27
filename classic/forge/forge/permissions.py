@@ -2,12 +2,49 @@
 
 from __future__ import annotations
 
+import os
 import re
 from enum import Enum
-from pathlib import Path
-from typing import Any, Callable
+from pathlib import Path, PureWindowsPath
+from typing import Any, Callable, Iterable
 
 from forge.config.workspace_settings import AgentPermissions, WorkspaceSettings
+from forge.utils.const import FINISH_COMMAND
+
+FILE_COMMANDS = (
+    "read_file",
+    "write_file",
+    "write_to_file",
+    "create_file",
+    "list_folder",
+)
+"""Commands whose patterns are about the path of a file or folder."""
+
+READING_COMMANDS = ("read_file", "list_folder", "get_file_info", "search_in_files")
+
+PATH_ARGUMENTS = {
+    "archive_path",
+    "clone_path",
+    "destination",
+    "directory",
+    "file",
+    "file_path",
+    "filename",
+    "files",
+    "folder",
+    "output_path",
+    "path",
+    "repo_path",
+    "source",
+    "source_paths",
+    "working_dir",
+}
+"""The arguments of all commands that say which files or folders to use."""
+
+USER_DATA = Path.home() / ".autogpt"
+"""Has settings for all workspaces, which matters if the home folder is one, too."""
+OTHER_SETTINGS = Path.home() / ".config" / "autogpt"
+"""The other place where users can have such settings"""
 
 
 class ApprovalScope(str, Enum):
@@ -53,15 +90,66 @@ class PermissionCheckResult:
         self.feedback = feedback
 
 
+class OwnData:
+    """The files that say what the agent may do, and what has happened.
+
+    Commands that work with files can't use them, whatever the lists of permissions say.
+    Otherwise, the agent could change those lists. This can't limit shell commands and
+    code, which the user has to allow with that in mind.
+    """
+
+    def __init__(self, workspace: Path):
+        folder = workspace / ".autogpt"
+        self._paths = locate(folder) | locate(folder / "autogpt.yaml")
+        self._folders = locate(folder / "agents") | locate(OTHER_SETTINGS)
+        self._user_data = locate(USER_DATA)
+        # If this is a link, it must not open something else in the same folder
+        self._skills = {path / "skills" for path in self._user_data} | {
+            path
+            for path in locate(USER_DATA / "skills")
+            if not any(map(path.is_relative_to, self._user_data))
+        }
+
+    def includes(self, path: Path) -> bool:
+        """Whether a path belongs to it. This doesn't follow links, see `locate`."""
+        path = _fold(path)
+        return (
+            path in self._paths
+            or any(map(path.is_relative_to, self._folders))
+            or any(map(path.is_relative_to, self._user_data))
+            and not any(map(path.is_relative_to, self._skills))
+        )
+
+
+class GitData:
+    """The .git folders, with everything in them.
+
+    Git runs programs that are set up there. So allowing the agent to change other files
+    doesn't include that, unless the user or a pattern says so.
+    """
+
+    def __init__(self, workspace: Path):
+        # This can be a link
+        self._folder = _fold(_resolve(workspace / ".git"))
+
+    def includes(self, path: Path) -> bool:
+        """Whether a path belongs to it. This doesn't follow links, see `locate`."""
+        path = _fold(path)
+        return path.is_relative_to(self._folder) or any(
+            part.rstrip(". ") == ".git" for part in path.parts
+        )
+
+
 class CommandPermissionManager:
     """Manages layered permissions for agent command execution.
 
     Check order (first match wins):
-    1. Agent deny list → block
-    2. Workspace deny list → block
-    3. Agent allow list → allow
-    4. Workspace allow list → allow
-    5. No match → prompt user
+    1. The agent's own data → block
+    2. Agent deny list → block
+    3. Workspace deny list → block
+    4. Agent allow list → allow
+    5. Workspace allow list → allow
+    6. No match → prompt user
     """
 
     def __init__(
@@ -74,6 +162,8 @@ class CommandPermissionManager:
             Callable[[str, str, dict], tuple[ApprovalScope, str | None]] | None
         ) = None,
         on_auto_approve: Callable[[str, str, dict, ApprovalScope], None] | None = None,
+        settings_dir: Path | None = None,
+        also_deny: Iterable[str] = (),
     ):
         """Initialize the permission manager.
 
@@ -88,13 +178,20 @@ class CommandPermissionManager:
             on_auto_approve: Callback fired when a command is auto-approved
                 from the allow lists (not prompted). Takes (command_name,
                 args_str, arguments, scope).
+            settings_dir: Where to save the workspace settings, if not in the
+                workspace.
+            also_deny: Patterns to deny that are not in the settings.
         """
         self.workspace = workspace.resolve()
+        self.settings_dir = settings_dir or self.workspace
         self.agent_dir = agent_dir
         self.workspace_settings = workspace_settings
         self.agent_permissions = agent_permissions
         self.prompt_fn = prompt_fn
         self.on_auto_approve = on_auto_approve
+        self.also_deny = list(also_deny)
+        self._own_data = OwnData(self.workspace)
+        self._git_data = GitData(self.workspace)
         self._session_denied: set[str] = set()
 
     def check_command(
@@ -112,54 +209,28 @@ class CommandPermissionManager:
         args_str = self._format_args(command_name, arguments)
         perm_string = f"{command_name}({args_str})"
 
-        # 1. Check agent deny list
-        if self._matches_patterns(
-            command_name, args_str, self.agent_permissions.permissions.deny
-        ):
-            return PermissionCheckResult(False, ApprovalScope.DENY)
+        listed = self._check_lists(command_name, args_str, arguments)
+        if listed:
+            if listed.allowed and self.on_auto_approve:
+                self.on_auto_approve(command_name, args_str, arguments, listed.scope)
+            return listed
 
-        # 2. Check workspace deny list
-        if self._matches_patterns(
-            command_name, args_str, self.workspace_settings.permissions.deny
-        ):
-            return PermissionCheckResult(False, ApprovalScope.DENY)
-
-        # 3. Check agent allow list
-        if self._matches_patterns(
-            command_name, args_str, self.agent_permissions.permissions.allow
-        ):
-            if self.on_auto_approve:
-                self.on_auto_approve(
-                    command_name, args_str, arguments, ApprovalScope.AGENT
-                )
-            return PermissionCheckResult(True, ApprovalScope.AGENT)
-
-        # 4. Check workspace allow list
-        if self._matches_patterns(
-            command_name, args_str, self.workspace_settings.permissions.allow
-        ):
-            if self.on_auto_approve:
-                self.on_auto_approve(
-                    command_name, args_str, arguments, ApprovalScope.WORKSPACE
-                )
-            return PermissionCheckResult(True, ApprovalScope.WORKSPACE)
-
-        # 5. Check session denials
+        # Check session denials
         if perm_string in self._session_denied:
             return PermissionCheckResult(False, ApprovalScope.DENY)
 
-        # 6. Prompt user
+        # Prompt user
         if self.prompt_fn is None:
             return PermissionCheckResult(False, ApprovalScope.DENY)
 
         scope, feedback = self.prompt_fn(command_name, args_str, arguments)
-        pattern = self._generalize_pattern(command_name, args_str)
+        pattern = self.generalize_pattern(command_name, args_str)
 
         if scope == ApprovalScope.ONCE:
             # Allow this one time only, don't save anywhere
             return PermissionCheckResult(True, ApprovalScope.ONCE, feedback)
         elif scope == ApprovalScope.WORKSPACE:
-            self.workspace_settings.add_permission(pattern, self.workspace)
+            self.workspace_settings.add_permission(pattern, self.settings_dir)
             return PermissionCheckResult(True, ApprovalScope.WORKSPACE, feedback)
         elif scope == ApprovalScope.AGENT:
             self.agent_permissions.add_permission(pattern, self.agent_dir)
@@ -168,6 +239,60 @@ class CommandPermissionManager:
             # Denied - feedback goes to agent instead of execution
             self._session_denied.add(perm_string)
             return PermissionCheckResult(False, ApprovalScope.DENY, feedback)
+
+    def forget_denials(self) -> None:
+        """Ask again about commands that the user has denied before."""
+        self._session_denied.clear()
+
+    def is_allowed(self, command_name: str, arguments: dict[str, Any]) -> bool:
+        """Whether a command can be used without asking the user."""
+        args_str = self._format_args(command_name, arguments)
+        listed = self._check_lists(command_name, args_str, arguments)
+        return listed is not None and listed.allowed
+
+    def _check_lists(
+        self, command_name: str, args_str: str, arguments: dict[str, Any]
+    ) -> PermissionCheckResult | None:
+        """Look a command up in the saved permissions. A deny list always wins."""
+        paths = self._get_paths(arguments)
+        if any(map(self._own_data.includes, paths)):
+            return PermissionCheckResult(False, ApprovalScope.DENY)
+
+        agent = self.agent_permissions.permissions
+        workspace = self.workspace_settings.permissions
+        for patterns, scope in (
+            (agent.deny, ApprovalScope.DENY),
+            (workspace.deny, ApprovalScope.DENY),
+            (self.also_deny, ApprovalScope.DENY),
+            (agent.allow, ApprovalScope.AGENT),
+            (workspace.allow, ApprovalScope.WORKSPACE),
+        ):
+            allowed = scope != ApprovalScope.DENY
+            if (
+                allowed
+                and command_name not in READING_COMMANDS
+                and any(map(self._git_data.includes, paths))
+            ):
+                patterns = [pattern for pattern in patterns if "/.git/" in pattern]
+            if self._matches_patterns(command_name, args_str, patterns):
+                return PermissionCheckResult(allowed, scope)
+        return None
+
+    def _get_paths(self, arguments: dict[str, Any]) -> set[Path]:
+        """Get the files and folders that a command is about."""
+        paths: list[Any] = []
+        for name in PATH_ARGUMENTS & arguments.keys():
+            value = arguments[name]
+            paths += value if isinstance(value, list) else [value]
+        return set().union(*(locate(self.workspace / str(p)) for p in paths if p))
+
+    def get_allowed_commands(self) -> list[str]:
+        """Names of the commands on the allow lists, whatever arguments they allow"""
+        patterns = (
+            self.agent_permissions.permissions.allow
+            + self.workspace_settings.permissions.allow
+        )
+        return sorted({pattern.split("(")[0] for pattern in patterns})
 
     def _format_args(self, command_name: str, arguments: dict[str, Any]) -> str:
         """Format command arguments for pattern matching.
@@ -180,19 +305,16 @@ class CommandPermissionManager:
             Formatted arguments string.
         """
         # For file operations, use the resolved file path for symlink handling
-        if command_name in (
-            "read_file",
-            "write_file",
-            "write_to_file",
-            "create_file",
-            "list_folder",
-        ):
-            path = arguments.get("filename") or arguments.get("path") or ""
+        if command_name in FILE_COMMANDS:
+            path = (
+                arguments.get("filename")
+                or arguments.get("folder")
+                or arguments.get("path")
+                # No folder means the workspace itself
+                or ("." if command_name == "list_folder" else "")
+            )
             if path:
-                p = Path(path)
-                if not p.is_absolute():
-                    p = self.workspace / p
-                return str(p.resolve())
+                return _resolve(self.workspace / path).as_posix()
             return ""
 
         # For shell commands, format as "executable:args" (first word is executable)
@@ -256,26 +378,40 @@ class CommandPermissionManager:
         if pattern_cmd != cmd:
             return False
 
+        # The reason to finish is prose, in which a slash doesn't mean anything
+        if cmd == FINISH_COMMAND and args_pattern == "*":
+            return True
+
         # Expand {workspace} placeholder
         args_pattern = args_pattern.replace("{workspace}", str(self.workspace))
+        if cmd in FILE_COMMANDS and isinstance(self.workspace, PureWindowsPath):
+            # Compare with forward slashes, like the wildcards
+            args_pattern = args_pattern.replace("\\", "/")
 
         # Convert glob pattern to regex
-        # ** matches any path (including /)
+        # ** matches anything (including / and line breaks)
         # * matches any characters except /
+        # [*] matches a star
         regex_pattern = args_pattern
         regex_pattern = re.escape(regex_pattern)
         # Restore glob patterns
+        regex_pattern = regex_pattern.replace(r"\[\*\]", "[*]")
         regex_pattern = regex_pattern.replace(r"\*\*", ".*")
         regex_pattern = regex_pattern.replace(r"\*", "[^/]*")
         regex_pattern = f"^{regex_pattern}$"
 
+        # `folder/**` covers the folder itself, and `https://site/**` its home page
+        candidates = [args]
+        if cmd in ("list_folder", "read_webpage"):
+            candidates.append(f"{args}/")
+
         try:
-            return bool(re.match(regex_pattern, args))
+            return any(re.match(regex_pattern, c, re.DOTALL) for c in candidates)
         except re.error:
             return False
 
-    def _generalize_pattern(self, command_name: str, args_str: str) -> str:
-        """Create a generalized pattern from specific command args.
+    def generalize_pattern(self, command_name: str, args_str: str) -> str:
+        """Get the pattern to allow if the user always approves a command like this.
 
         Args:
             command_name: Name of the command.
@@ -284,16 +420,22 @@ class CommandPermissionManager:
         Returns:
             Generalized permission pattern.
         """
-        # For file paths, generalize to parent directory
-        if command_name in ("read_file", "write_to_file", "list_folder"):
+        # A star in a name is not a wildcard
+        args_str = args_str.replace("*", "[*]")
+
+        if command_name in FILE_COMMANDS:
             path = Path(args_str)
             # If within workspace, use {workspace} placeholder
-            try:
-                rel = path.resolve().relative_to(self.workspace)
-                return f"{command_name}({{workspace}}/{rel.parent}/*)"
-            except ValueError:
-                # Outside workspace, use exact path
-                return f"{command_name}({path})"
+            in_workspace = path.is_relative_to(self.workspace)
+            if in_workspace:
+                path = "{workspace}" / path.relative_to(self.workspace)
+            if command_name == "list_folder":
+                # Listing is recursive, so this shows nothing that wasn't approved
+                path = path / "**"
+            elif in_workspace:
+                # Generalize to the files next to it
+                path = path.parent / "*"
+            return f"{command_name}({path.as_posix()})"
 
         # For shell commands, use executable:** pattern
         if command_name in ("execute_shell", "execute_python"):
@@ -307,12 +449,29 @@ class CommandPermissionManager:
         if command_name == "web_search":
             return "web_search(**)"
         if command_name == "read_webpage":
-            # Extract domain
-            match = re.match(r"https?://([^/]+)", args_str)
+            # Generalize to the pages of the same site
+            match = re.match(r"https?://[^/]+", args_str)
             if match:
-                domain = match.group(1)
-                return f"read_webpage(*{domain}*)"
-            return "read_webpage(**)"
+                return f"read_webpage({match.group()}/**)"
+            # Without http(s) there is no site to generalize to
+            return f"read_webpage({args_str})"
 
         # Generic: use ** wildcard to match any arguments including those with /
         return f"{command_name}(**)"
+
+
+def _resolve(path: Path) -> Path:
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return path.absolute()  # There can't be such a file, so no command can use it
+
+
+def _fold(path: Path) -> Path:
+    """Make paths comparable, also in file systems that ignore case."""
+    return Path(path.as_posix().casefold())
+
+
+def locate(path: Path) -> set[Path]:
+    """Get where a path leads: by its name, and if one follows the links in it."""
+    return {_fold(Path(os.path.normpath(path))), _fold(_resolve(path))}

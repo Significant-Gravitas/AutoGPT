@@ -217,8 +217,29 @@ class ScheduledTurnWatch:
             title=self._title(),
             status=status,
             reason=reason,
+            result_message_id=await self._result(),
         )
         await self._log(draft, _RECORD_TIMEOUT_SECONDS)
+
+    async def _result(self) -> str | None:
+        """Which message a team expert's routine wrote as its result, which the next
+        run is handed. Best effort: without it the log still says how it ended."""
+        if not self._origin.team_routine:
+            return None
+        try:
+            return await asyncio.wait_for(
+                get_database_manager_async_client().team_routine_result(
+                    self._entry.session_id
+                ),
+                timeout=_RECORD_TIMEOUT_SECONDS,
+            )
+        except Exception:
+            logger.warning(
+                "Could not find the result of routine run %s",
+                self._entry.turn_id,
+                exc_info=True,
+            )
+            return None
 
     def _routine_id(self) -> str | None:
         if self._origin.purpose != "followup" or self._entry.user_id is None:
