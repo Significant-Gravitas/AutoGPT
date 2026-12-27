@@ -119,16 +119,19 @@ async def _apply(
     team: TeamExpertActor, routine_id: str, enabled: bool, given: dict[str, Any]
 ) -> tuple[TeamExpertRoutine, str]:
     """The routine as it is after the call, and what to say about it."""
-    db, wanted = team_expert_routines_db(), None
+    db = team_expert_routines_db()
     place = (team.user_id, team.organization_id, team.team_id, team.expert_id)
     named = {name: given.get(name) for name in ("title", "prompt", "crons")}
     named["run_at"] = run_at_after(given.get("delay_seconds"))
     if not routine_id:
         routine_id = str(uuid.uuid4())
         new = AddTeamExpertRoutineRequest.model_validate(named)
-        added = await db.add_team_routine(*place, new, routine_id=routine_id)
         if not enabled:
+            added = await db.add_team_routine(*place, new, routine_id=routine_id)
             return added, f"'{added.title}' is switched off."
+        switched = await db.add_team_routine_switched_on(
+            *place, new, routine_id=routine_id
+        )
     else:
         wanted = ChangeTeamExpertRoutineRequest.model_validate(named)
         if not enabled:
@@ -138,7 +141,7 @@ async def _apply(
                 await db.change_team_routine(*place, routine_id, wanted)
             off = await db.switch_team_routine_off(*place, routine_id)
             return off, f"'{off.title}' is switched off."
-    switched = await db.switch_team_routine_on(*place, routine_id, wanted)
+        switched = await db.switch_team_routine_on(*place, routine_id, wanted)
     when = (
         f"{', '.join(switched.routine.crons)} in {switched.routine.timezone}"
         if switched.routine.crons

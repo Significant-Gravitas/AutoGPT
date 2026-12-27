@@ -33,7 +33,9 @@ from backend.api.features.orgs.rollout import (
     team_expert_chats_enabled,
 )
 from backend.copilot.autopilot_mode import AutopilotMode
+from backend.copilot.scheduled_chats.forget import forget_failures
 from backend.data.expert_access import (
+    ROUTINES_WHEN_ARCHIVED,
     TeamExpertStanding,
     expert_access,
     team_expert_standing,
@@ -193,6 +195,7 @@ async def archive(
         user_id, organization_id, team_id, "stop"
     ) as change:
         await change.lock_team()
+        routines: list[prisma.models.ExpertRoutine] = []
         archived = await change.tx.expert.update_many(
             where={
                 "id": expert_id,
@@ -203,16 +206,19 @@ async def archive(
         )
         if archived:
             await change.tx.expertcredential.delete_many(where={"expertId": expert_id})
+            routines = await change.tx.expertroutine.find_many(
+                where={"expertId": expert_id}
+            )
             await change.tx.expertroutine.update_many(
-                where={"expertId": expert_id},
-                data={"enabledAt": None, "responsibleUserId": None},
+                where={"expertId": expert_id}, data=ROUTINES_WHEN_ARCHIVED
             )
             await change.record("TEAM_EXPERT_ARCHIVED", expert_id)
-            return
-        if not await change.tx.expert.count(
+        elif not await change.tx.expert.count(
             where={"id": expert_id, **team_experts_where(change.standing)}
         ):
             raise NotFoundError(EXPERT_NOT_FOUND)
+    for routine in routines:
+        await forget_failures(routine)
 
 
 class TeamExpertChatRefused(Exception):
