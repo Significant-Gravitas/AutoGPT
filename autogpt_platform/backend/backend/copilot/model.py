@@ -404,8 +404,9 @@ class PublicChatSessionMetadata(BaseModel):
     autopilot_mode: AutopilotMode | None = None
     # The chat's expert is one a team owns, not the person's own.
     team_expert: bool = False
-    # It is a run of a routine of that expert's, which nobody writes in.
-    team_routine_run: bool = False
+    # It is a run of a routine of that expert's, which nobody writes in. Left out of
+    # the answer about any other chat.
+    team_routine_run: bool = Field(default=False, exclude_if=lambda run: not run)
     kind: str = "normal"
     dream_pass_id: str | None = None
     delegated_by_expert_id: str | None = None
