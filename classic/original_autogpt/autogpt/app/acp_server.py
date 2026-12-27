@@ -176,11 +176,6 @@ def _shorten(text: str) -> str:
     return f"{text[:MAX_SHOWN]}\n… and {more:,} more characters" if more > 0 else text
 
 
-def _to_line(text: str, max_length: int = 100) -> str:
-    line = " ".join(text.split())
-    return line if len(line) <= max_length else f"{line[: max_length - 1]}…"
-
-
 def _to_path(uri: str) -> str:
     parsed = urlparse(uri)
     return url2pathname(parsed.path) if parsed.scheme == "file" else uri
@@ -746,8 +741,8 @@ class Session:
             raw_input = {"filename": arguments["filename"]}  # the diff has the rest
         else:
             raw_input = arguments
-            # The title of a long command doesn't have all of it
-            rest = dict(raw_input)
+            # In full, because the title of a long command doesn't have all of it
+            rest = dict(arguments)
             code = rest.pop("command_line", None) or rest.pop("code", None)
             parts = [str(code)] if code else []
             if rest or not code:
@@ -756,12 +751,13 @@ class Session:
                 content=_text("\n\n".join(map(_fence, parts)))
             )
 
+        title = " ".join(str(tool).split())
         self._call_count += 1
         return _Call(
             id=f"call-{self._call_count}",
             tool=tool,
             details={
-                "title": _to_line(str(tool)),
+                "title": title if len(title) <= 100 else f"{title[:99]}…",
                 "name": tool.name,
                 "kind": KINDS.get(tool.name, "other"),
                 "raw_input": raw_input,
@@ -793,27 +789,27 @@ class Session:
         self, command: str, args: str, arguments: dict[str, Any]
     ) -> tuple[ApprovalScope, Optional[str]]:
         call = self._get_call(arguments)
-        pattern = self._permissions.get_pattern(command, arguments)
-        pattern = pattern.replace("{workspace}/", "").removesuffix("(**)")
-        pattern = _to_line(pattern, 500)  # The request has all of it
         options = [
             PermissionOption(
                 option_id=ApprovalScope.ONCE, name="Allow once", kind="allow_once"
             ),
             PermissionOption(
-                option_id=ApprovalScope.AGENT,
-                name=f"Always allow {pattern} in this session",
-                kind="allow_always",
-            ),
-            PermissionOption(
-                option_id=ApprovalScope.WORKSPACE,
-                name=f"Always allow {pattern} in this folder",
-                kind="allow_always",
-            ),
-            PermissionOption(
                 option_id=ApprovalScope.DENY, name="Deny", kind="reject_once"
             ),
         ]
+        if pattern := self._permissions.get_pattern(command, arguments):
+            pattern = pattern.replace("{workspace}/", "").removesuffix("(**)")
+            options[1:1] = [
+                PermissionOption(
+                    option_id=scope,
+                    name=f"Always allow {pattern} in this {where}",
+                    kind="allow_always",
+                )
+                for scope, where in (
+                    (ApprovalScope.AGENT, "session"),
+                    (ApprovalScope.WORKSPACE, "folder"),
+                )
+            ]
         self._question = asyncio.run_coroutine_threadsafe(
             self._client.request_permission(
                 session_id=self.id,
@@ -1079,8 +1075,9 @@ class ACPServer:
         # The agent compares this with other paths, in which links are resolved
         workspace = workspace.resolve()
         # Nobody else on this computer needs to read the conversations
-        DATA.mkdir(parents=True, exist_ok=True)
-        DATA.chmod(0o700)
+        DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):  # Not every file system can change this
+            DATA.chmod(0o700)
         get_data_dir(workspace).mkdir(exist_ok=True)
         (get_data_dir(workspace) / WORKSPACE_FILE).write_text(str(workspace), "utf-8")
         try:

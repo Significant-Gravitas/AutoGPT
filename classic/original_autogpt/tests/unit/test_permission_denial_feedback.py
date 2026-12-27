@@ -24,6 +24,7 @@ def mock_agent():
     agent = MagicMock(spec=Agent)
     agent.permission_manager = MagicMock()
     agent.event_history = MagicMock()
+    agent.on_command_end = MagicMock()
 
     # Wire up do_not_execute to return ActionInterruptedByHuman
     async def fake_do_not_execute(proposal, feedback):

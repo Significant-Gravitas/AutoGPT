@@ -11,8 +11,9 @@ from autogpt.app.utils import (
     get_current_git_branch,
     get_latest_bulletin,
     set_env_config_value,
+    vcs_state_diverges_from_master,
 )
-from git import InvalidGitRepositoryError
+from git import InvalidGitRepositoryError, Repo
 from tests.utils import skip_in_ci
 
 from forge.json.parsing import extract_dict_from_json
@@ -168,6 +169,16 @@ def test_get_current_git_branch_failure(mock_repo):
     branch_name = get_current_git_branch()
 
     assert branch_name == ""
+
+
+def test_a_clone_without_the_master_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Telemetry asks for this, so an error here would keep AutoGPT from starting."""
+    url = "https://github.com/Significant-Gravitas/AutoGPT.git"
+    Repo.init(tmp_path).create_remote("origin", url)
+    monkeypatch.chdir(tmp_path)
+    assert vcs_state_diverges_from_master()
 
 
 def test_extract_json_from_response(valid_json_response: dict):

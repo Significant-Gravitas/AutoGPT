@@ -8,7 +8,7 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PureWindowsPath
-from typing import Iterator, cast
+from typing import Any, Iterator, cast
 from unittest.mock import Mock
 
 import pytest
@@ -1382,50 +1382,69 @@ class TestOwnData:
         assert own_data.includes(home / "acp/folder/.autogpt/autogpt.yaml")
         assert not own_data.includes(home / "skills/a/SKILL.md")
 
+    @pytest.mark.parametrize("scope", [ApprovalScope.AGENT, ApprovalScope.WORKSPACE])
     @pytest.mark.parametrize(
-        "command, arguments, others",
+        "command, arguments, pattern",
         [
-            ("write_file", {"filename": ".git/config"}, {"filename": ".git/HEAD"}),
-            # In a worktree, this is a file
-            ("write_file", {"filename": "a/.git"}, {"filename": "a/.git/config"}),
-            ("write_file", {"filename": "bare/a*b"}, {"filename": "bare/a-b"}),
             (
-                "append_to_file",
-                {"filename": "bare/config", "contents": "a\nb\n"},
-                {"contents": "a\nc\n"},
+                "write_file",
+                {"filename": "a/.git/hooks/update"},
+                "write_file({workspace}/a/.git/hooks/*)",
             ),
-            (
-                "copy_file",
-                {"source": "a", "destination": "link/update"},
-                {"source": "link/update", "destination": "a"},
-            ),
+            # The patterns for these don't say that they are about Git
+            ("write_file", {"filename": "a/.git"}, None),
+            ("write_file", {"filename": "bare/config"}, None),
+            ("copy_file", {"source": "a", "destination": ".git/config"}, None),
+            ("delete_file", {"filename": "link/update"}, None),
         ],
     )
     def test_always_allowing_a_change_to_git(
         self,
         manager: CommandPermissionManager,
         workspace: Path,
+        scope: ApprovalScope,
         command: str,
         arguments: dict[str, str],
-        others: dict[str, str],
+        pattern: str | None,
     ):
-        """This is only about exactly the same command."""
+        """This only gets saved if it has an effect. Otherwise, it is for once."""
         git_init = ["git", "init", "-q", "--bare", "bare"]
         subprocess.run(git_init, cwd=workspace, check=True)
         (workspace / "link").symlink_to("bare/hooks")
-        manager.prompt_fn = lambda *_: (ApprovalScope.WORKSPACE, None)
-        assert not manager.is_allowed(command, arguments)
+        manager.prompt_fn = lambda *_: (scope, None)
+        saved = (
+            manager.agent_permissions
+            if scope == ApprovalScope.AGENT
+            else manager.workspace_settings
+        ).permissions.allow
+        before = saved.copy()
+        assert manager.get_pattern(command, arguments) == pattern
         assert manager.check_command(command, arguments).allowed
-        manager.workspace_settings = WorkspaceSettings.load_or_create(workspace)
-        assert manager.is_allowed(command, arguments)
-        assert not manager.is_allowed(command, {**arguments, **others})
+        assert saved == before + ([pattern] if pattern else [])
+        assert manager.is_allowed(command, arguments) == bool(pattern)
+
+    def test_a_link_that_changes_during_the_question(
+        self, manager: CommandPermissionManager, workspace: Path
+    ):
+        """What gets saved is what the user has seen."""
+        link = workspace / "link"
+        link.symlink_to(".git/hooks")
+
+        def answer(*_: Any) -> tuple[ApprovalScope, None]:
+            link.unlink()
+            link.symlink_to(".git/info")
+            return ApprovalScope.WORKSPACE, None
+
+        manager.prompt_fn = answer
+        manager.check_command("write_file", {"filename": "link/update"})
+        saved = manager.workspace_settings.permissions.allow[-1]
+        assert saved == "write_file({workspace}/.git/hooks/*)"
 
     @pytest.mark.parametrize(
         "pattern, allowed",
         [
             ("copy_file(**.git**)", True),
             ("copy_file(a:.git/**)", True),
-            ("copy_file(a:.git/config)", True),
             ("copy_file(a:**)", False),
             ("copy_file(**.github**)", False),
             ("move_file(**.git**)", False),

@@ -177,7 +177,8 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         self.on_command_end: Callable[
             [AssistantFunctionCall, ActionSuccessResult | ActionErrorResult], None
         ] = _ignore
-        """Hears about each result, even if the user stops the agent after that"""
+        """Hears about each result, even if the user stops the agent after that. This
+        includes commands that were denied, which never start."""
 
         # Create or use provided execution context
         if execution_context:
@@ -469,6 +470,7 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
                         "Try a different approach. These commands are on the allow "
                         f"list: {allowed or 'none'}."
                     )
+                    self.on_command_end(tool, ActionErrorResult(reason=denials[i]))
             if len(denials) == len(tools):
                 reasons = "\n".join(dict.fromkeys(denials.values()))
                 return await self.do_not_execute(proposal, reasons)
@@ -625,15 +627,18 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         This leaves out the longest outputs if there is too much for the prompt.
         """
         results = results.copy()
-        sizes = [
-            (
-                0  # The reason to finish is not for the prompt, but for the user
-                if tool.name == FINISH_COMMAND
-                else self.llm_provider.count_tokens(str(result), self.llm.name)
-            )
+        limit = self.send_token_limit // 3
+        texts = [
+            # The reason to finish is not for the prompt, but for the user
+            "" if tool.name == FINISH_COMMAND else str(result)
             for tool, result in zip(tools, results)
         ]
-        while sum(sizes) > self.send_token_limit // 3:
+        # Each token has at least one byte. So this mostly doesn't need the tokenizer,
+        # which first has to be downloaded.
+        sizes = [len(text.encode(errors="surrogatepass")) for text in texts]
+        if sum(sizes) > limit:
+            sizes = [self.llm_provider.count_tokens(t, self.llm.name) for t in texts]
+        while sum(sizes) > limit:
             longest = sizes.index(max(sizes))
             sizes[longest] = 0
             results[longest] = ActionErrorResult(

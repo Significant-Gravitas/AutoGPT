@@ -385,6 +385,20 @@ async def test_only_the_longest_output_is_left_out_if_there_is_too_much(
     assert isinstance(long, ActionErrorResult) and "too much output" in long.reason
 
 
+def test_short_outputs_need_no_tokenizer(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first use of one downloads it, and a stop must not wait for that."""
+    count_tokens = Mock(side_effect=ConnectionError)
+    monkeypatch.setattr(type(agent.llm_provider), "count_tokens", count_tokens)
+    agent.config.send_token_limit = 300
+    read = call("read_file", filename="a.txt")
+    for text, works in (("a" * 100, True), ("é" * 50, True), ("é" * 51, False)):
+        result = ActionSuccessResult(outputs=text)
+        with contextlib.nullcontext() if works else pytest.raises(ConnectionError):
+            assert agent.combine_results([read], [result]) == result
+
+
 @pytest.mark.parametrize("other_calls", [0, 1])
 async def test_lats_hears_which_action_failed(
     other_calls: int,

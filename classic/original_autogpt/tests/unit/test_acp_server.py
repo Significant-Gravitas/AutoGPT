@@ -236,6 +236,27 @@ async def test_permissions(
     assert [state for *_, state in first] == states
 
 
+async def test_a_change_to_git_is_only_allowed_once(
+    replies: list[Any], tmp_path: Path
+) -> None:
+    """A general permission wouldn't include it, so it isn't on offer."""
+    for name in ("a.txt", ".git/config"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(f"This is {name}")
+    copy = tool_calls(call("copy_file", source="a.txt", destination=".git/config"))
+    replies += [copy, copy, FINISH]
+    editor = Editor()
+    editor.answers = ["once", "once"]
+    async with start(editor) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+        await say(connection, session.session_id, "Copy it twice")
+
+    assert (tmp_path / ".git/config").read_text() == "This is a.txt"
+    assert len(editor.permission_requests) == 2
+    for _, options in editor.permission_requests:
+        assert [option.kind for option in options] == ["allow_once", "reject_once"]
+
+
 async def test_permission_requests_show_everything(
     replies: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -708,7 +729,8 @@ async def test_stopping_instead_of_giving_permission(
     replies: list[Any], tmp_path: Path
 ) -> None:
     (tmp_path / "old.txt").touch()
-    replies += [DELETE, FINISH]
+    names = ("denied.txt", "old.txt")
+    replies += [tool_calls(*(call("delete_file", filename=n) for n in names)), FINISH]
     editor = Editor()
     async with start(editor) as connection:
         session = await connection.new_session(cwd=str(tmp_path))
@@ -716,13 +738,15 @@ async def test_stopping_instead_of_giving_permission(
         async def stop() -> None:
             await connection.cancel(session_id=session.session_id)
 
-        editor.answers = [stop]
+        editor.answers = ["deny", stop]
         assert await say(connection, session.session_id, "Clean up") == "cancelled"
-        assert editor.shown[-1] == ("tool_call_update", "call-1", "failed")
+        assert editor.shown[-1] == ("tool_call_update", "call-2", "failed")
         assert await say(connection, session.session_id, "Go on") == "end_turn"
 
     assert (tmp_path / "old.txt").exists()
-    assert "Not carried out, because the user stopped you" in prompts[-1]
+    # It knows which of them the user didn't want at all
+    assert prompts[-1].count("Permission denied for command 'delete_file'") == 1
+    assert prompts[-1].count("Not carried out, because the user stopped you") == 1
 
 
 @pytest.mark.parametrize("notices_first", ["the server", "the permission request"])

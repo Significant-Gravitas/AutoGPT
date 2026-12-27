@@ -247,22 +247,22 @@ class CommandPermissionManager:
         if self.prompt_fn is None:
             return PermissionCheckResult(False, ApprovalScope.DENY)
 
-        scope, feedback = self.prompt_fn(command_name, args_str, arguments)
         pattern = self.get_pattern(command_name, arguments)
+        scope, feedback = self.prompt_fn(command_name, args_str, arguments)
 
-        if scope == ApprovalScope.ONCE:
-            # Allow this one time only, don't save anywhere
-            return PermissionCheckResult(True, ApprovalScope.ONCE, feedback)
-        elif scope == ApprovalScope.WORKSPACE:
-            self.workspace_settings.add_permission(pattern, self.settings_dir)
-            return PermissionCheckResult(True, ApprovalScope.WORKSPACE, feedback)
-        elif scope == ApprovalScope.AGENT:
-            self.agent_permissions.add_permission(pattern, self.agent_dir)
-            return PermissionCheckResult(True, ApprovalScope.AGENT, feedback)
-        else:
+        if scope == ApprovalScope.DENY:
             # Denied - feedback goes to agent instead of execution
             self._session_denied.add(perm_string)
             return PermissionCheckResult(False, ApprovalScope.DENY, feedback)
+        elif scope == ApprovalScope.WORKSPACE and pattern:
+            self.workspace_settings.add_permission(pattern, self.settings_dir)
+            return PermissionCheckResult(True, ApprovalScope.WORKSPACE, feedback)
+        elif scope == ApprovalScope.AGENT and pattern:
+            self.agent_permissions.add_permission(pattern, self.agent_dir)
+            return PermissionCheckResult(True, ApprovalScope.AGENT, feedback)
+        else:
+            # Allow this one time only, don't save anywhere
+            return PermissionCheckResult(True, ApprovalScope.ONCE, feedback)
 
     def forget_denials(self) -> None:
         """Ask again about commands that the user has denied before."""
@@ -294,7 +294,7 @@ class CommandPermissionManager:
         ):
             allowed = scope != ApprovalScope.DENY
             if allowed and changes_git:
-                patterns = list(filter(_may_change_git, patterns))
+                patterns = list(filter(GIT_FOLDER.search, patterns))
             if self._matches_patterns(command_name, args_str, patterns):
                 return PermissionCheckResult(allowed, scope)
         return None
@@ -394,7 +394,7 @@ class CommandPermissionManager:
             True if pattern matches.
         """
         # Parse pattern: command_name(args_pattern)
-        match = re.match(r"^(\w+)\((.+)\)$", pattern, re.DOTALL)
+        match = re.match(r"^(\w+)\((.+)\)$", pattern)
         if not match:
             return False
 
@@ -423,20 +423,19 @@ class CommandPermissionManager:
 
         return any(_matches_glob(args_pattern, c) for c in candidates)
 
-    def get_pattern(self, command_name: str, arguments: dict[str, Any]) -> str:
-        """Get the pattern to allow if the user always approves a command like this."""
+    def get_pattern(self, command_name: str, arguments: dict[str, Any]) -> str | None:
+        """Get the pattern to allow if the user always approves a command like this.
+
+        There is none for most changes to a .git folder, because it wouldn't include
+        them. See GitData.
+        """
         args_str = self._format_args(command_name, arguments)
-        if self._changes_git(command_name, self._get_paths(arguments)):
-            # Too important to allow anything else along with it
-            args_str = args_str.replace("*", "[*]")
-            if command_name in FILE_COMMANDS:
-                folder = f"{self.workspace.as_posix()}/"
-                args_str = args_str.replace(folder, "{workspace}/", 1)
-            return f"{command_name}({args_str})"
-        return self.generalize_pattern(command_name, args_str)
+        pattern = self.generalize_pattern(command_name, args_str)
+        changes_git = self._changes_git(command_name, self._get_paths(arguments))
+        return None if changes_git and not GIT_FOLDER.search(pattern) else pattern
 
     def generalize_pattern(self, command_name: str, args_str: str) -> str:
-        """Get a pattern for a command and others like it.
+        """Get the pattern for a command and others like it.
 
         Args:
             command_name: Name of the command.
@@ -483,12 +482,6 @@ class CommandPermissionManager:
 
         # Generic: use ** wildcard to match any arguments including those with /
         return f"{command_name}(**)"
-
-
-def _may_change_git(pattern: str) -> bool:
-    """Whether a pattern names a .git folder, or allows nothing but one command."""
-    has_wildcard = "*" in pattern.replace("[*]", "")
-    return GIT_FOLDER.search(pattern) is not None or not has_wildcard
 
 
 def _matches_glob(pattern: str, text: str) -> bool:
