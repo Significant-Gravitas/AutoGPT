@@ -29,13 +29,19 @@ def script_call(directory: str = "") -> re.Pattern:
     return re.compile(r'bash "' + re.escape(prefix + SCRIPT_PATH) + r'" "\$\w+"')
 
 
-def all_workflows() -> list[Path]:
-    return sorted((GITHUB_DIR / "workflows").glob("*.y*ml"))
+def is_classic_workflow(path: Path) -> bool:
+    """The classic/ project's own CI, which uses uv instead."""
+    return path.parent == GITHUB_DIR / "workflows" and path.name.startswith("classic-")
+
+
+def platform_workflows() -> list[Path]:
+    workflows = sorted((GITHUB_DIR / "workflows").glob("*.y*ml"))
+    return [path for path in workflows if not is_classic_workflow(path)]
 
 
 def install_steps():
-    """Each step named Install Poetry, with its job's steps."""
-    for path in all_workflows():
+    """Each platform step named Install Poetry, with its job's steps."""
+    for path in platform_workflows():
         workflow = yaml.safe_load(path.read_text()) or {}
         for job_name, job in (workflow.get("jobs") or {}).items():
             steps = job.get("steps") or []
@@ -57,6 +63,8 @@ class WorkflowsInstallPoetryWithTheScriptTests(unittest.TestCase):
         offenders = []
         for path in sorted(GITHUB_DIR.rglob("*")):
             if not path.is_file() or path in (SCRIPT, Path(__file__).resolve()):
+                continue
+            if is_classic_workflow(path):
                 continue
             if "__pycache__" in path.parts or path.suffix == ".pyc":
                 continue
@@ -121,7 +129,7 @@ class WorkflowsInstallPoetryWithTheScriptTests(unittest.TestCase):
         Deploys and publishes don't run on pull requests, and a script change
         shouldn't start one."""
         checked = 0
-        for path in all_workflows():
+        for path in platform_workflows():
             text = path.read_text()
             if SCRIPT_PATH not in text:
                 continue
