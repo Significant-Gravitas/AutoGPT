@@ -104,6 +104,11 @@ def compose_recent_work(
             else None
         )
         target = bucket(key, actor)
+        if actor is not None and target.actor.link != actor.link:
+            # The workflow's runs made this group first. A schedule that can't
+            # be pinned to the same installation leaves the group unlinked
+            # rather than linked to the wrong one.
+            target.actor = target.actor.model_copy(update={"link": None})
         target.items.append(_compose_item(event, session_titles))
         target.touch(event.created_at)
 

@@ -464,6 +464,28 @@ def test_a_schedule_with_several_team_installations_is_not_linked() -> None:
     assert [item.id for item in group.items] == ["e1"]
 
 
+def test_a_workflows_runs_lose_the_link_to_an_ambiguous_schedule() -> None:
+    """A run made the workflow's group first; a schedule that can't be pinned
+    to one installation still joins it, and the group is not linked to an
+    installation the schedule may not belong to."""
+    work = _compose(
+        executions=[_execution(exec_id="run-1", minutes_ago=5)],
+        events=[
+            _schedule_event(
+                event_id="e1", graph_id="graph-notes", organization_id="org-1"
+            )
+        ],
+        organization_id="org-1",
+        agents=_team_refs("team-a", "team-b"),
+    )
+
+    (group,) = work.groups
+    assert group.actor.kind == "workflow"
+    assert group.run_count == 1
+    assert [item.id for item in group.items] == ["e1"]
+    assert group.actor.link is None
+
+
 def test_a_schedule_with_one_installation_links_to_it() -> None:
     work = _compose(
         events=[
