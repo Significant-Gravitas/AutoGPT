@@ -60,10 +60,10 @@ _OF_A_USUAL_KIND = (
     r"|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*)(?![\w/\\])"
 )
 _USUAL_KEY = re.compile(_OF_A_USUAL_KIND)
-_STARTS_A_COMMAND = re.compile(rf"((?:^|[\n;&|({{`])[ \t]{{0,20}}+){_OF_A_USUAL_KIND}")
+_STARTS_A_COMMAND = re.compile(rf"((?:^|[\n;&|({{`])[ \t]*+){_OF_A_USUAL_KIND}")
 # What a name is set to: in quotes, as one word to a shell, and as what is on its line. In
 # code one without quotes is another name, but where it ends a longer quotation.
-_BLANKS = r"[ \t]{0,20}+"
+_BLANKS = r"[ \t]*+"
 
 
 def _set_in(quote: str) -> re.Pattern[str]:
@@ -76,7 +76,7 @@ def _set_in(quote: str) -> re.Pattern[str]:
 
 _IN_SINGLE_QUOTES, _IN_QUOTES = _set_in("'"), _set_in('"')
 _A_WORD = (
-    rf"((?<![\w.-]){_NAME}(?:=|:[ \t]{{1,20}}|[ \t]{{1,20}}=[ \t]{{1,20}}))"
+    rf"((?<![\w.-]){_NAME}(?:=|:[ \t]++|[ \t]++=[ \t]++))"
     r"[^\s\"'`&;|()<>\[\]\\,]{4,1000}+"
 )
 _AT_THE_END = r"[\"'](?=[\s;,&|)<>\]}]|$)"
@@ -87,7 +87,7 @@ _A_NAME_FOR_IT = r"\$?\{{1,3}[^\n{}]{0,300}\}{1,3}"
 
 def _on_its_line(is_set_by: str, value: str) -> re.Pattern[str]:
     return re.compile(
-        rf"(^[ \t]*(?:-[ \t]{{1,20}})?{_NAME}{is_set_by})(?![\s\"'(])"
+        rf"(^[ \t]*+(?:-[ \t]++)?{_NAME}{is_set_by})(?![\s\"'(])"
         rf"(?:{_A_NAME_FOR_IT}|(?:{value}){{4,1000}}+)",
         re.IGNORECASE | re.MULTILINE,
     )
@@ -97,7 +97,7 @@ def _on_its_line(is_set_by: str, value: str) -> re.Pattern[str]:
 _ALL_OF_IT = r"[^\s,\]}]|[,\]}](?![ \t]*\r?$)|[ \t]+(?![\s#;])"
 _AFTER_A_COLON = _on_its_line(rf"{_BLANKS}:{_BLANKS}", _ALL_OF_IT)
 _AFTER_EQUALS = (
-    _on_its_line(rf"[ \t]{{1,20}}+={_BLANKS}", _ALL_OF_IT),
+    _on_its_line(rf"[ \t]++={_BLANKS}", _ALL_OF_IT),
     _on_its_line(rf"={_BLANKS}", r"[^\s,\]}]|[,\]}](?=\S)"),
 )
 # None of these is one: a name for it, what is all filled in later, a word that says what is

@@ -64,6 +64,20 @@ def test_what_looks_like_a_header_can_be_a_command_to_a_shell(text, shown):
         ("app.py", "PASSWORD: str = 'hunter2'", "PASSWORD: str = '*'"),
         ("app.py", "{'db_password': 'hunter2'}", "{'db_password': '*'}"),
         ("app.py", "PASSWORD  =\t 'hunter2'", "PASSWORD  =\t '*'"),
+        ("app.py", f"TOKEN{' ' * 30}= 'k3y-k3y'", f"TOKEN{' ' * 30}= '*'"),
+        ("app.py", f"TOKEN ={' ' * 30}'k3y-k3y'", f"TOKEN ={' ' * 30}'*'"),
+        (
+            "app.yaml",
+            f"- {' ' * 30}token:{' ' * 30}k3y-k3y",
+            f"- {' ' * 30}token:{' ' * 30}*",
+        ),
+        (
+            "app.ini",
+            f"token{' ' * 30}={' ' * 30}k3y k3y",
+            f"token{' ' * 30}={' ' * 30}?",
+        ),
+        ("x.sh", f"X=token:{' ' * 30}k3y-k3y", f"X=token:{' ' * 30}?"),
+        ("x.sh", f"token{' ' * 30}={' ' * 30}k3y-k3y", f"token{' ' * 30}={' ' * 30}?"),
         ("app.py", "PASSWORD = 'pa$$word'", "PASSWORD = '?'"),
         ("app.py", "PASSWORD = '$ecret12'", "PASSWORD = '?'"),
         ("app.py", 'PASSWORD = "it\'s-me"', 'PASSWORD = "?"'),
@@ -227,9 +241,13 @@ def test_what_can_run_is_not_taken_for_a_key(text):
         "token = " + "a," * 30_000,
         "<token>" * 9_000,
         "\ntoken" + " " * 30 + "=" * 60_000,
+        ("token" + " " * 200) * 300,
+        "token" + " " * 60_000 + "=" + " " * 60_000,
         "a.b-c" * 12_000,
     ],
-    ids="signs single double colons word quote commas tags blanks names".split(),
+    ids=(
+        "signs single double colons word quote commas tags blanks columns gap names"
+    ).split(),
 )
 def test_a_long_text_takes_no_time(path, text):
     started = time.thread_time()
