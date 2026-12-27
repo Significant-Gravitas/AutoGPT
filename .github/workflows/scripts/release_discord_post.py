@@ -181,6 +181,7 @@ LATE = (
 # What a held release's line says once its hold is over: why the post went
 # out without the ping, or why it wasn't posted.
 HOLD_NO_ANSWER = "Nobody reacted in time."
+HOLD_TAKEN_BACK = f"The {HOLD_EMOJI} was taken back."
 HOLD_SKIPPED = f"Someone reacted {HOLD_SKIP_EMOJI}."
 HOLD_UNRECORDED = "The ping couldn't be recorded."
 HOLD_CHANGED = "This line was changed, so its reactions weren't counted."
@@ -1553,7 +1554,7 @@ def _after_post(ctx: Context, message_id: str, ping_id: int | None, ping: str | 
         close_hold(ctx, hold, ("pinged", None, message_id))
         return
     why = HOLD_MANUAL_POST if ctx.event == "manual" else ctx.hold_why
-    close_hold(ctx, hold, ("unpinged", why, message_id) if why else ("announced", None, message_id))
+    close_hold(ctx, hold, ("unpinged", why, message_id))
 
 
 def _hold_needs_person(ctx: Context) -> None:
@@ -2132,7 +2133,7 @@ def outcome_text(ctx: Context, tag: str, outcome: tuple[str, str | None, str | N
     if kind == "pinged":
         return f"**{name} was announced with the Alert ping.** {post_link}"
     if kind == "unpinged":
-        return f"**{name} was announced without the Alert ping.** {why} {post_link}"
+        return f"**{name} was announced without the Alert ping.** {why + ' ' if why else ''}{post_link}"
     if kind == "announced":
         return f"**{name} was announced.** {post_link}"
     if kind == "unannounced":
@@ -2320,7 +2321,7 @@ def last_read(ctx: Context, hold: Hold, sleep: Callable[[float], None]) -> str |
     if skip_count(data) >= 1:
         return HOLD_SKIPPED
     if reaction_count(data, HOLD_EMOJI) < HOLD_MIN_REACTIONS:
-        return HOLD_NO_ANSWER
+        return HOLD_TAKEN_BACK
     return None
 
 

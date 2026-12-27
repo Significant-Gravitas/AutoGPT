@@ -2784,7 +2784,7 @@ class HoldChecksAfterABell(unittest.TestCase):
 
     def test_a_last_read_without_the_bell(self):
         for name, last, code, why in (
-            ("no 🔔", [{}], 0, "Nobody reacted in time."),
+            ("no 🔔", [{}], 0, "The \U0001F514 was taken back."),
             ("a 🔕", [BOTH], 0, "Someone reacted \U0001F515."),
             ("an edit", [{**EDITED, **BELL}], 1, "This line was changed, so its reactions weren't counted."),
             ("a deletion", ["gone", "gone", {}], 0, "Its line was removed."),
@@ -3203,6 +3203,17 @@ class HoldFailures(unittest.TestCase):
         self.assertTrue(pinged(world))
         self.assertEqual(world.offer_ids, [line_id])
 
+    def test_a_pick_up_after_the_role_is_cleared_posts_without_the_ping_and_says_so(self):
+        world, release, runner = held_world([{}] * 18 + [BELL])
+        world.github_down = (NOW + datetime.timedelta(minutes=9), NOW + datetime.timedelta(days=1))
+        self.assertEqual(runner.run(**HELD), 1)
+        world.github_down = None
+        self.assertEqual(runner.run(ANNOUNCE_EVENT="released", **{**HELD, "DISCORD_PING_ROLE_ID": ""}), 0)
+        self.assertFalse(pinged(world))
+        [post_id] = world.messages
+        self.assertEqual(outcome(world),
+                         f"**AutoGPT Platform v0.12.1 was announced without the Alert ping.** <{POST_LINK}{post_id}>")
+
     def test_a_post_whose_hold_cant_be_closed_leaves_the_line_for_the_next_run(self):
         world, release, runner = held_world()
         world.status_write_failure_re = re.compile(r"v1 closed ")
@@ -3329,6 +3340,8 @@ class HoldTexts(unittest.TestCase):
         for given, text in (
             (("pinged", None, post_id), f"**AutoGPT Platform v0.12.1 was announced with the Alert ping.** {self.POST}"),
             (("unpinged", rdp.HOLD_NO_ANSWER, post_id), f"{without} Nobody reacted in time. {self.POST}"),
+            (("unpinged", rdp.HOLD_TAKEN_BACK, post_id), f"{without} The \U0001F514 was taken back. {self.POST}"),
+            (("unpinged", None, post_id), f"{without} {self.POST}"),
             (("unpinged", rdp.HOLD_SKIPPED, post_id), f"{without} Someone reacted \U0001F515. {self.POST}"),
             (("unpinged", rdp._ping_line(last_ping()), post_id),
              f"{without} Alert was pinged <t:{self.LAST}:R>. {self.POST}"),
