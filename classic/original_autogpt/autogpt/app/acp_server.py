@@ -92,7 +92,7 @@ from tenacity import RetryError
 
 from forge.config.ai_profile import AIProfile
 from forge.config.workspace_settings import AgentPermissions, WorkspaceSettings
-from forge.file_storage import FileStorageBackendName, get_storage
+from forge.file_storage import FileStorage, FileStorageBackendName, get_storage
 from forge.llm.providers import CHAT_MODELS, ModelName, MultiProvider
 from forge.llm.providers.schema import AssistantFunctionCall
 from forge.models.action import (
@@ -102,7 +102,7 @@ from forge.models.action import (
     ActionSuccessResult,
     combine_results,
 )
-from forge.permissions import ApprovalScope, CommandPermissionManager
+from forge.permissions import PATH_ARGUMENTS, ApprovalScope, CommandPermissionManager
 from forge.utils.const import FINISH_COMMAND, QUESTION_COMMANDS
 from forge.utils.exceptions import AgentFinished, InvalidAgentResponseError
 
@@ -118,6 +118,9 @@ if the user has cloned a repository. So it must not decide what AutoGPT may do.
 """
 MAX_MESSAGE_SIZE = 50 * 1024 * 1024
 MAX_UNUSABLE_REPLIES = 3
+STOPPED_HERE = "(I stopped you here.)"
+MAX_SHOWN = 100_000
+"""How many characters of an output the client gets. Longer files have no diff."""
 WORKSPACE_FILE = "workspace.txt"
 """Says which folder the data is about"""
 TRANSCRIPT = "acp.jsonl"
@@ -168,6 +171,11 @@ def _text(text: str) -> TextContentBlock:
     return TextContentBlock(text=text)
 
 
+def _shorten(text: str) -> str:
+    more = len(text) - MAX_SHOWN
+    return f"{text[:MAX_SHOWN]}\n… and {more:,} more characters" if more > 0 else text
+
+
 def _to_path(uri: str) -> str:
     parsed = urlparse(uri)
     return url2pathname(parsed.path) if parsed.scheme == "file" else uri
@@ -189,15 +197,16 @@ def _read_message(blocks: list[Any]) -> str:
     return text.strip()
 
 
-def _as_stopped(request: str) -> str:
-    """Quote a request that the user has stopped.
+def _as_stopped(text: str) -> str:
+    """Quote what the user has asked for since the last stop, if any.
 
     If it still reads like something to do, small models do it.
     """
-    return (
-        f'(I had asked you: "{request}"\n'
-        "Then I stopped you. So leave that, unless I ask you to go on with it.)"
-    )
+    note = "Then I stopped you. So leave that, unless I ask you to go on with it.)"
+    ends = "|".join(map(re.escape, (note, STOPPED_HERE)))
+    before = re.match(rf".*(?:{ends})\n\n", text, re.DOTALL)
+    start = before.end() if before else 0
+    return f'{text[:start]}(I had asked you: "{text[start:]}"\n{note}'
 
 
 def _show_question(tool: AssistantFunctionCall) -> str:
@@ -304,7 +313,9 @@ class _Call:
     id: str
     tool: AssistantFunctionCall
     details: dict[str, Any]
-    ended: bool = False
+    started: bool = False
+    result: Optional[ActionSuccessResult | ActionErrorResult] = None
+    reported: bool = False
 
     @property
     def shows_diff(self) -> bool:
@@ -349,7 +360,6 @@ class Session:
             workspace_settings=workspace_settings,
             agent_permissions=AgentPermissions.load_or_create(self._folder),
             prompt_fn=self._ask_permission,
-            on_auto_approve=lambda _, __, args, ___: self._report_start(args),
             settings_dir=self._data_dir,
             also_deny=_get_denied(self.workspace),
         )
@@ -562,7 +572,8 @@ class Session:
     def _configure(self, agent: Agent) -> Agent:
         if component_config := self._config.component_config_file:
             agent.load_component_configs(component_config.read_text())
-        agent.is_stopped = lambda: self._stopped
+        agent.on_command_start = self._note_start
+        agent.on_command_end = self._note_result
         return agent
 
     async def _clean_up(self) -> None:
@@ -628,6 +639,7 @@ class Session:
             self._tell(AgentThoughtChunk(content=_text(proposal.explanation)))
         self._tell_plan(agent)
 
+        self._calls = []
         tools = proposal.get_tools()
         questions = [tool for tool in tools if tool.name in QUESTION_COMMANDS]
         if questions:
@@ -653,33 +665,60 @@ class Session:
         await agent.file_manager.save_state()
         if result:
             for call, (_, outcome) in zip(self._calls, proposal.match_results(result)):
-                self._report_result(call, outcome)
+                self._report_result(call, call.result or outcome)
 
         self._tell_plan(agent)
         return finished
 
+    def _note_start(self, tool: AssistantFunctionCall) -> None:
+        call = self._get_call(tool.arguments)
+        finishes = tool.name == FINISH_COMMAND
+        if not finishes and not self._stopped:
+            self._tell(ToolCallProgress(tool_call_id=call.id, status="in_progress"))
+        if self._stopped:  # maybe while the client was told
+            raise asyncio.CancelledError
+        # If the user stops commands next to it, the agent hasn't finished
+        call.started = not finishes
+
+    def _note_result(
+        self,
+        tool: AssistantFunctionCall,
+        result: ActionSuccessResult | ActionErrorResult,
+    ) -> None:
+        self._get_call(tool.arguments).result = result
+
     async def _note_stop(self) -> None:
-        """Tell the agent that the user has stopped it."""
+        """Tell the agent and the client what the user has stopped, and what not."""
         if not (agent := self._agent):
             return
-        result = ActionErrorResult(
+        interrupted = ActionErrorResult(
             reason="The user stopped this. It may already have been carried out, "
             "completely or in part."
         )
+        not_started = ActionErrorResult(
+            reason="Not carried out, because the user stopped you before that."
+        )
+        results = {
+            call.id: call.result or (interrupted if call.started else not_started)
+            for call in self._calls
+            if not call.reported
+        }
         episode = agent.event_history.current_episode
         if episode and not episode.result:
-            await agent.register_result(episode.action, result)
+            tools = episode.action.get_tools()
+            outcomes = [*results.values()] or [not_started] * len(tools)
+            await agent.register_result(
+                episode.action, agent.combine_for_prompt(tools, outcomes)
+            )
         for call in self._calls:
-            if not call.ended:
+            if call.id in results:
                 # The client may have gone. Then this is only for the transcript.
                 with contextlib.suppress(Exception, asyncio.CancelledError):
-                    self._report_result(call, result)
+                    self._report_result(call, results[call.id])
         agent.state.task = _as_stopped(agent.state.task)
         if history := agent.event_history:
             request = history[-1].user_message  # if nothing has been done about it yet
-            history[-1].user_message = (
-                _as_stopped(request) if request else "(I stopped you here.)"
-            )
+            history[-1].user_message = _as_stopped(request) if request else STOPPED_HERE
 
     ##################################
     # What the client gets to see #
@@ -689,27 +728,17 @@ class Session:
         files = agent.file_manager.workspace
         arguments = tool.arguments
         paths = []
-        for name in ("filename", "folder", "source", "destination"):
-            try:
-                paths.append(str(files.get_path(arguments[name]).resolve()))
-            except (KeyError, TypeError, ValueError):
-                pass  # not there, or outside of the workspace
+        for name, value in arguments.items():
+            values = value if isinstance(value, list) else [value]
+            for path in values if name in PATH_ARGUMENTS else []:
+                try:
+                    paths.append(str(files.get_path(path).resolve()))
+                except (TypeError, ValueError):
+                    pass  # not a path, or outside of the workspace
 
-        file = Path(paths[0]) if tool.name == "write_file" and paths else None
-        # The agent could read this in the transcript, so it must be allowed to know it
-        if file and (
-            not file.exists()
-            or self._permissions.is_allowed("read_file", {"filename": str(file)})
-        ):
-            try:
-                old_text = file.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                old_text = None
-            content = FileEditToolCallContent(
-                path=str(file),
-                old_text=old_text,
-                new_text=str(arguments.get("contents", "")),
-            )
+        writes = tool.name == "write_file"
+        content = self._make_diff(files, arguments) if writes else None
+        if content:
             raw_input = {"filename": arguments["filename"]}  # the diff has the rest
         else:
             raw_input = arguments
@@ -738,30 +767,54 @@ class Session:
             },
         )
 
+    def _make_diff(
+        self, files: FileStorage, arguments: dict[str, Any]
+    ) -> Optional[Any]:
+        """Show what changes in a file, if that is possible."""
+        old_text = None
+        try:
+            file = files.get_path(arguments["filename"]).resolve()
+            if file.exists():
+                # The agent could read this in the transcript
+                if not self._permissions.is_allowed(
+                    "read_file", {"filename": str(file)}
+                ):
+                    return None
+                if file.stat().st_size > MAX_SHOWN:
+                    return None
+                old_text = file.read_text(encoding="utf-8")
+        except (KeyError, OSError, TypeError, ValueError):
+            return None  # There is no such file, or it isn't text
+        new_text = str(arguments.get("contents", ""))
+        return FileEditToolCallContent(
+            path=str(file), old_text=old_text, new_text=new_text
+        )
+
     def _ask_permission(
         self, command: str, args: str, arguments: dict[str, Any]
     ) -> tuple[ApprovalScope, Optional[str]]:
         call = self._get_call(arguments)
-        pattern = self._permissions.generalize_pattern(command, args)
-        pattern = pattern.replace("{workspace}/", "").removesuffix("(**)")
         options = [
             PermissionOption(
                 option_id=ApprovalScope.ONCE, name="Allow once", kind="allow_once"
             ),
             PermissionOption(
-                option_id=ApprovalScope.AGENT,
-                name=f"Always allow {pattern} in this session",
-                kind="allow_always",
-            ),
-            PermissionOption(
-                option_id=ApprovalScope.WORKSPACE,
-                name=f"Always allow {pattern} in this folder",
-                kind="allow_always",
-            ),
-            PermissionOption(
                 option_id=ApprovalScope.DENY, name="Deny", kind="reject_once"
             ),
         ]
+        if pattern := self._permissions.get_pattern(command, arguments):
+            pattern = pattern.replace("{workspace}/", "").removesuffix("(**)")
+            options[1:1] = [
+                PermissionOption(
+                    option_id=scope,
+                    name=f"Always allow {pattern} in this {where}",
+                    kind="allow_always",
+                )
+                for scope, where in (
+                    (ApprovalScope.AGENT, "session"),
+                    (ApprovalScope.WORKSPACE, "folder"),
+                )
+            ]
         self._question = asyncio.run_coroutine_threadsafe(
             self._client.request_permission(
                 session_id=self.id,
@@ -782,10 +835,7 @@ class Session:
             raise asyncio.CancelledError
 
         scopes = {scope.value: scope for scope in ApprovalScope}
-        scope = scopes.get(outcome.option_id, ApprovalScope.DENY)
-        if scope != ApprovalScope.DENY:
-            self._report_start(arguments)
-        return scope, None
+        return scopes.get(outcome.option_id, ApprovalScope.DENY), None
 
     def _get_call(self, arguments: dict[str, Any]) -> _Call:
         """Find a call by its arguments, because the permission manager has no IDs"""
@@ -794,13 +844,8 @@ class Session:
                 return call
         raise LookupError("This is not one of the commands that the agent proposed")
 
-    def _report_start(self, arguments: dict[str, Any]) -> None:
-        call = self._get_call(arguments)
-        if call.tool.name != FINISH_COMMAND:
-            self._tell(ToolCallProgress(tool_call_id=call.id, status="in_progress"))
-
     def _report_result(self, call: _Call, result: ActionResult) -> None:
-        call.ended = True
+        call.reported = True
         if call.tool.name == FINISH_COMMAND:
             return
         if result.status == "success":
@@ -812,7 +857,7 @@ class Session:
             tool_call_id=call.id, status="completed" if done else "failed"
         )
         if not (done and call.shows_diff):  # A diff says more than "written"
-            update.content = [ContentToolCallContent(content=_text(text))]
+            update.content = [ContentToolCallContent(content=_text(_shorten(text)))]
         self._tell(update)
 
     def _tell_plan(self, agent: Agent) -> None:
@@ -1036,6 +1081,8 @@ class ACPServer:
         workspace = workspace.resolve()
         # Nobody else on this computer needs to read the conversations
         DATA.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with contextlib.suppress(OSError):  # Not every file system can change this
+            DATA.chmod(0o700)
         get_data_dir(workspace).mkdir(exist_ok=True)
         (get_data_dir(workspace) / WORKSPACE_FILE).write_text(str(workspace), "utf-8")
         try:
