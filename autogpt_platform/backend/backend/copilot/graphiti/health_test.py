@@ -582,6 +582,18 @@ class TestProbeLlm:
                 "too many requests",
             ),
             ({"status": "cancelled"}, "a problem of its own"),
+            # A proxy can send any JSON as the code.
+            (
+                {"status": "failed", "error": {"code": ["x"], "message": "raw text"}},
+                "a problem of its own",
+            ),
+            (
+                {
+                    "status": "failed",
+                    "error": {"code": {"a": 1}, "message": "raw text"},
+                },
+                "a problem of its own",
+            ),
             (
                 {
                     "status": "incomplete",

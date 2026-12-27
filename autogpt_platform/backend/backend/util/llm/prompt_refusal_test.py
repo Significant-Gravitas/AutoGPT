@@ -83,6 +83,10 @@ async def openai_sdk_error(status: int, body: dict) -> openai.APIStatusError:
         ),
         (403, {"error": {"code": 403, "message": "Key lacks access"}}, False),
         (403, openrouter_error_body("permission_denied"), False),
+        # A proxy can send any JSON in these fields.
+        (400, {"error": {"code": ["x"], "message": "m"}}, False),
+        (403, {"error": {"metadata": {"error_type": ["x"]}, "message": "m"}}, False),
+        (403, {"error": {"metadata": {"error_type": {"a": 1}}, "message": "m"}}, False),
     ],
     ids=[
         "openai-invalid-prompt",
@@ -93,6 +97,9 @@ async def openai_sdk_error(status: int, body: dict) -> openai.APIStatusError:
         "other-400-quoting-the-wording",
         "openrouter-403-not-moderation",
         "openrouter-permission",
+        "code-not-text",
+        "error-type-a-list",
+        "error-type-an-object",
     ],
 )
 async def test_only_a_content_refusal_is_classified(

@@ -27,7 +27,7 @@ class _Ready(BaseModel):
 class FailedAnswer(Exception):
     """The provider took the request (HTTP 200) and then failed to answer it."""
 
-    def __init__(self, code: str | None):
+    def __init__(self, code: object):
         super().__init__("the provider failed to answer")
         self.code = code
 

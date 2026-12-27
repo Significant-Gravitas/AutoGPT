@@ -34,6 +34,7 @@ import openai
 
 from backend.util.clients import OPENROUTER_BASE_URL
 from backend.util.llm.provider_billing import is_provider_out_of_credits
+from backend.util.llm.provider_names import is_one_of
 
 from .config import graphiti_config
 
@@ -543,7 +544,11 @@ async def _run_llm_probe(now: float, deadline: float) -> ProbeResult:
         return _probe_refused("The extraction service", exc, now)
     except FailedAnswer as exc:
         logger.warning("Memory extraction probe failed: the answer failed")
-        reason = _FAILED_ANSWERS.get(exc.code or "", _OWN_PROBLEM)
+        reason = (
+            _FAILED_ANSWERS[exc.code]
+            if is_one_of(exc.code, _FAILED_ANSWERS)
+            else _OWN_PROBLEM
+        )
         return ProbeResult(
             "refused",
             f"The extraction service took a test request but failed to answer it: {reason}.",

@@ -202,6 +202,13 @@ async def test_an_error_code_that_is_not_text_keeps_the_providers_error(model, f
     assert "upstream broke" in message
 
 
+async def test_an_error_type_that_is_not_text_keeps_the_providers_error():
+    body = {"message": "upstream broke", "metadata": {"error_type": ["x"]}}
+    _, _, _, message = await _run_error(403, {"error": body}, LLMModel.GPT4O_MINI)
+
+    assert "upstream broke" in message
+
+
 async def test_prompt_refusal_takes_precedence_over_model_message():
     _, _, requests, message = await _run_error(
         400,
