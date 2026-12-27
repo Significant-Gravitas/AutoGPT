@@ -21,7 +21,7 @@ Looks up the shifts first: if any can't be found, nothing is published, and thos
 
 A shift is published as it is in Deputy at that moment, so a change made after someone approved the draft goes out too. Use the same Deputy connection that made the draft.
 
-Deputy publishes in the background, so the block looks again for up to about 15 seconds. Shifts it saw published are in `published_ids`; the others are in `unconfirmed_ids`, to check in Deputy before trying again.
+Deputy publishes in the background, so the block looks again up to four times, waiting a little longer before each look. Shifts it saw published are in `published_ids`; the others are in `unconfirmed_ids`, to check in Deputy before trying again.
 <!-- END MANUAL -->
 
 ### Inputs
