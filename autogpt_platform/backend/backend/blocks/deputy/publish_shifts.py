@@ -1,7 +1,7 @@
 """Publish Deputy shifts, which shows them to staff."""
 
 import logging
-from asyncio import sleep
+from asyncio import sleep, timeout
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -45,6 +45,8 @@ _MODES: dict[Notify, str] = {
 }
 # Deputy publishes in the background; how long to wait between looks.
 CHECK_AFTER_SECONDS = (1, 2, 4, 8)
+# Slow replies must not cost the run its answer, since the shifts are out by then.
+CHECK_FOR_SECONDS = 60
 
 
 class PublishResult(BaseModel):
@@ -184,16 +186,16 @@ async def _confirmed(api: DeputyAPI, ids: list[int]) -> set[int]:
     """Which shifts show as published. Failing to look is no failure to
     publish, so whatever could not be seen is left unconfirmed."""
     done: set[int] = set()
-    for seconds in CHECK_AFTER_SECONDS:
-        await sleep(seconds)
-        try:
-            shifts = await query_shifts(api, [("Id", "in", ids)])
-        except (DeputyError, DeputyUnavailableError, HTTPServerError) as e:
-            logger.warning(f"Deputy publish check failed: {type(e).__name__}")
-            break
-        done = {shift.id for shift in shifts if shift.published}
-        if done.issuperset(ids):
-            break
+    try:
+        async with timeout(CHECK_FOR_SECONDS):
+            for seconds in CHECK_AFTER_SECONDS:
+                await sleep(seconds)
+                shifts = await query_shifts(api, [("Id", "in", ids)])
+                done = {shift.id for shift in shifts if shift.published}
+                if done.issuperset(ids):
+                    break
+    except (DeputyError, DeputyUnavailableError, HTTPServerError, TimeoutError) as e:
+        logger.warning(f"Deputy publish check failed: {type(e).__name__}")
     return done
 
 

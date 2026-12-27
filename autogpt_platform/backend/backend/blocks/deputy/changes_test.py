@@ -1,9 +1,12 @@
 """Creating draft shifts and publishing them."""
 
+from asyncio import Event
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
+from backend.blocks.deputy import publish_shifts
 from backend.blocks.deputy._api import CHECK_BEFORE_RETRY
 from backend.blocks.deputy._fake_deputy_test import (
     AREAS,
@@ -369,6 +372,20 @@ async def test_a_failed_check_does_not_make_publishing_look_failed(deputy):
     outputs = await publish(1)
 
     assert (outputs["published_ids"], outputs["unconfirmed_ids"]) == ([], [1])
+
+
+async def test_checks_that_never_finish_do_not_hold_up_the_answer(deputy):
+    async def never(seconds: float) -> None:
+        await Event().wait()
+
+    deputy.on(SHIFTS, [shift(1)])
+    deputy.sleep.side_effect = never
+
+    with patch.object(publish_shifts, "CHECK_FOR_SECONDS", 0):
+        outputs = await publish(1)
+
+    assert (outputs["published_ids"], outputs["unconfirmed_ids"]) == ([], [1])
+    assert len(deputy.sent(PUBLISH)) == 1
 
 
 async def test_a_publish_of_unknown_outcome_is_not_sent_again(deputy):

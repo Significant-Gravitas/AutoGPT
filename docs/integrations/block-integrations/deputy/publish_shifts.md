@@ -21,7 +21,7 @@ Looks up the shifts first: if any can't be found, nothing is published, and thos
 
 A shift is published as it is in Deputy at that moment, so a change made after someone approved the draft goes out too. Use the same Deputy connection that made the draft.
 
-Deputy publishes in the background, so the block looks again up to four times, waiting a little longer before each look. Shifts it saw published are in `published_ids`; the others are in `unconfirmed_ids`, to check in Deputy before trying again.
+Deputy publishes in the background, so the block looks again up to four times, waiting a little longer before each look, for a minute at most. Shifts it saw published are in `published_ids`; the others are in `unconfirmed_ids`, to check in Deputy before trying again.
 <!-- END MANUAL -->
 
 ### Inputs
@@ -45,6 +45,8 @@ Deputy publishes in the background, so the block looks again up to four times, w
 **Approve, Then Publish**: Draft the week, let a manager approve it, and publish on their yes.
 
 **Last-Minute Cover**: Publish an open shift so that staff can claim it right away.
+
+**Quiet Correction**: Publish a small fix to the schedule without notifying anyone.
 <!-- END MANUAL -->
 
 ---
