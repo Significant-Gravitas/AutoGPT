@@ -747,11 +747,14 @@ class GitHub:
             raise AnnounceError("Could not read the post records from GitHub.")
         return [item for item in data if isinstance(item, dict)]
 
-    def deployment_page(self, environment: str, task: str, page: int) -> tuple[list[dict], bool]:
-        """One page of the environment's records for a task, on every tag, and
-        whether GitHub filled it: "full" counts what came back, before any
-        filter, so records that don't count can't hide one that does."""
-        query = urllib.parse.urlencode({"task": task, "environment": environment, "per_page": 100, "page": int(page)})
+    def deployment_page(self, environment: str, task: str, page: int, tag: str | None = None) -> tuple[list[dict], bool]:
+        """One page of the environment's records for a task, on every tag or
+        on one, and whether GitHub filled it: "full" counts what came back,
+        before any filter, so records that don't count can't hide one that does."""
+        params = {"task": task, "environment": environment, "per_page": 100, "page": int(page)}
+        if tag is not None:
+            params = {"ref": tag, **params}
+        query = urllib.parse.urlencode(params)
         response = self._call("GET", f"/repos/{REPOSITORY}/deployments?{query}")
         data = response.json()
         if response.status != 200 or not isinstance(data, list):
@@ -1116,16 +1119,22 @@ def newest_counting(records: list[PingRecord]) -> PingRecord | None:
     return next((record for record in records if record.counts), None)
 
 
-def release_pings(github: GitHub, tag: str, environment: str, release_id: int | None) -> list[PingRecord]:
-    """This release's ping records; without an id, every one on the tag."""
+def release_pings(github: GitHub, tag: str, environment: str,
+                  release_id: int | None) -> tuple[list[PingRecord], bool]:
+    """This release's ping records (without an id, every one on the tag), and
+    whether the listing was read to its end, up to LEDGER_PAGES pages."""
     records = []
-    for deployment in github.deployments(tag, environment, PING_TASK):
-        if deployment.get("ref") != tag or (release_id is not None and _release_id(deployment) != release_id):
-            continue
-        record = _ping_record(github, deployment)
-        if record is not None:
-            records.append(record)
-    return records
+    for page in range(1, LEDGER_PAGES + 1):
+        deployments, full = github.deployment_page(environment, PING_TASK, page, tag=tag)
+        for deployment in deployments:
+            if deployment.get("ref") != tag or (release_id is not None and _release_id(deployment) != release_id):
+                continue
+            record = _ping_record(github, deployment)
+            if record is not None:
+                records.append(record)
+        if not full:
+            return records, True
+    return records, False
 
 
 def pinged_first(ctx: "Context", ping_id: int, within: datetime.timedelta,
@@ -1431,7 +1440,9 @@ def remove_pings(ctx: Context, release_id: int | None, post_ids: set[str]) -> No
     ping message may be left behind, the run fails and says how to finish."""
     left = []
     try:
-        pings = release_pings(ctx.github, ctx.tag, ctx.record_environment, release_id)
+        pings, complete = release_pings(ctx.github, ctx.tag, ctx.record_environment, release_id)
+        if not complete:
+            left.append("its ping records are more than the job reads")
     except AnnounceError:
         pings, left = [], ["its ping records could not be read"]
     for ping in pings:
@@ -1916,10 +1927,11 @@ def ping_anyway(ctx: Context, notifier: NoticeWebhook, offer_id: str, post_id: s
         return stop("the release's post record has changed since the offer.")
     if not ctx.discord.exists(post_id):  # any answer but 200 or "Unknown Message" raises: red, no ping
         return stop("the post was deleted in Discord.", "Its post is no longer in the channel.")
-    own = [ping for ping in release_pings(ctx.github, ctx.tag, ctx.record_environment, release["id"]) if ping.counts]
+    own_records, complete = release_pings(ctx.github, ctx.tag, ctx.record_environment, release["id"])
+    own = [ping for ping in own_records if ping.counts]
     recent = recent_pings(ctx.github, ctx.record_environment, clock(), ANYWAY_GAP)
     last = newest_counting(recent) if recent is not None else None
-    if own or recent is None or last is not None:
+    if own or not complete or recent is None or last is not None:
         newest = last or (max(own, key=lambda ping: ping.created_at) if own else None)
         when = f"<t:{int(newest.created_at.timestamp())}:R>" if newest is not None else "recently"
         return stop("another ping is too recent, or this release was already pinged.", f"Alert was pinged {when}.")

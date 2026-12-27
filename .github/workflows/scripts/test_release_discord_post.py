@@ -2087,8 +2087,8 @@ class PingCap(unittest.TestCase):
                            tag=TAG, release_id=self.release["id"])
         self.assertEqual([r.deployment_id for r in rdp.read_records(github, TAG, PRODUCTION_RECORDS, self.release["id"])],
                          [post_record])
-        self.assertEqual([r.deployment_id for r in rdp.release_pings(github, TAG, PRODUCTION_RECORDS, self.release["id"])],
-                         [ping])
+        records, complete = rdp.release_pings(github, TAG, PRODUCTION_RECORDS, self.release["id"])
+        self.assertEqual(([r.deployment_id for r in records], complete), ([ping], True))
 
     # Re-check 4, S6: every page, any order, and doubt reads as capped.
 
@@ -2642,6 +2642,15 @@ class Anyway(unittest.TestCase):
         self.world.delete_refused = set()
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual", ANNOUNCE_ACTION="remove", **PING), 0)
         self.assertEqual(self.world.messages, {})
+
+    def test_more_ping_records_than_are_read_fail_the_take_down(self):
+        self.assertEqual(self.go([BELL, BELL]), 0)
+        for _ in range(100):
+            ping_record(self.world, NOW, "v1 unpinged", tag=TAG, release_id=self.release["id"])
+        with mock.patch.object(rdp, "LEDGER_PAGES", 1):
+            self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual", ANNOUNCE_ACTION="remove", **PING), 1)
+        self.assertNotIn(self.post_id, self.world.messages)
+        self.assertIn("its ping records are more than the job reads", self.runner.out.getvalue())
 
     def test_unreadable_ping_records_fail_the_take_down_after_the_post_goes(self):
         self.assertEqual(self.go([BELL, BELL]), 0)
