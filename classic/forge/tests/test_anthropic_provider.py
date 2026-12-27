@@ -3,15 +3,17 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from pydantic import SecretStr, ValidationError
+from pydantic import SecretStr, TypeAdapter, ValidationError
 
 from forge.llm.providers.anthropic import (
     ANTHROPIC_CHAT_MODELS,
+    RETIRED_MODELS,
     AnthropicCredentials,
     AnthropicModelName,
     AnthropicProvider,
     AnthropicSettings,
 )
+from forge.llm.providers.multi import ModelName
 from forge.llm.providers.schema import (
     AssistantChatMessage,
     AssistantFunctionCall,
@@ -23,6 +25,7 @@ from forge.llm.providers.schema import (
     ToolResultMessage,
 )
 from forge.models.json_schema import JSONSchema
+from forge.utils.exceptions import InvalidAgentResponseError
 
 
 # ---------------------------------------------------------------------------
@@ -93,28 +96,24 @@ class TestAnthropicModels:
     def test_rolling_haiku_exists(self):
         assert AnthropicModelName.CLAUDE_HAIKU in ANTHROPIC_CHAT_MODELS
 
-    def test_claude4_models_support_extended_thinking(self):
-        for name in [
-            AnthropicModelName.CLAUDE4_SONNET_v1,
-            AnthropicModelName.CLAUDE4_OPUS_v1,
-            AnthropicModelName.CLAUDE4_5_OPUS_v1,
-            AnthropicModelName.CLAUDE4_6_OPUS_v1,
-        ]:
-            assert ANTHROPIC_CHAT_MODELS[name].supports_extended_thinking is True
+    def test_only_claude_4_models_support_extended_thinking(self):
+        """Claude 5 rejects a thinking budget, because it decides for itself."""
+        for name, info in ANTHROPIC_CHAT_MODELS.items():
+            assert info.supports_extended_thinking is ("-4-" in name), name
 
-    def test_pre_claude4_models_do_not_support_extended_thinking(self):
-        """Only Claude 4+ supports extended thinking. Flagging earlier models
-        would cause API errors when thinking_budget_tokens is configured."""
-        for name in [
-            AnthropicModelName.CLAUDE3_OPUS_v1,
-            AnthropicModelName.CLAUDE3_SONNET_v1,
-            AnthropicModelName.CLAUDE3_HAIKU_v1,
-            AnthropicModelName.CLAUDE3_5_SONNET_v1,
-            AnthropicModelName.CLAUDE3_5_SONNET_v2,
-        ]:
-            assert (
-                ANTHROPIC_CHAT_MODELS[name].supports_extended_thinking is False
-            ), f"{name} should NOT support extended thinking"
+    @pytest.mark.parametrize("retired, replacement", RETIRED_MODELS.items())
+    def test_retired_models_are_replaced(self, retired, replacement, caplog):
+        config = TypeAdapter(ModelName)
+
+        assert config.validate_python(retired) is replacement
+        assert config.validate_json(f'"{retired}"') is replacement
+        assert replacement in ANTHROPIC_CHAT_MODELS
+        warning = f"{retired} is no longer supported. Using {replacement.value} instead"
+        assert warning in caplog.text
+
+    def test_unknown_models_are_rejected(self):
+        with pytest.raises(ValidationError):
+            TypeAdapter(ModelName).validate_python("claude-3-unknown")
 
 
 # ---------------------------------------------------------------------------
@@ -380,15 +379,17 @@ class TestAnthropicGetChatCompletionArgs:
         _, kwargs = provider._get_chat_completion_args(
             prompt_messages=messages, thinking_budget_tokens=2048
         )
-        assert kwargs["thinking"]["type"] == "enabled"
-        assert kwargs["thinking"]["budget_tokens"] == 2048
+        thinking = kwargs["extra_body"]["thinking"]
+        assert thinking == {"type": "enabled", "budget_tokens": 2048}
+        # The budget counts towards the limit, and has to be below it
+        assert kwargs["max_tokens"] == 4096 + 2048
 
     def test_extended_thinking_minimum_1024(self, provider):
         messages = [ChatMessage.user("think")]
         _, kwargs = provider._get_chat_completion_args(
             prompt_messages=messages, thinking_budget_tokens=500
         )
-        assert kwargs["thinking"]["budget_tokens"] == 1024
+        assert kwargs["extra_body"]["thinking"]["budget_tokens"] == 1024
 
     def test_extended_thinking_with_tools_adds_beta_header(
         self, provider, search_function
@@ -406,7 +407,7 @@ class TestAnthropicGetChatCompletionArgs:
         _, kwargs = provider._get_chat_completion_args(
             prompt_messages=messages, thinking_budget_tokens=0
         )
-        assert "thinking" not in kwargs
+        assert "extra_body" not in kwargs
 
     def test_extra_request_headers(self, provider):
         provider._configuration.extra_request_headers = {"X-Custom": "value"}
@@ -560,7 +561,7 @@ class TestAnthropicCreateChatCompletion:
 
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("Hi")],
-            model_name=AnthropicModelName.CLAUDE4_SONNET_v1,
+            model_name=AnthropicModelName.CLAUDE4_5_HAIKU_v1,
         )
         assert result.response.content == "Hello!"
 
@@ -571,7 +572,7 @@ class TestAnthropicCreateChatCompletion:
 
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("Hi")],
-            model_name=AnthropicModelName.CLAUDE4_SONNET_v1,
+            model_name=AnthropicModelName.CLAUDE4_5_HAIKU_v1,
             completion_parser=lambda msg: msg.content.upper(),
         )
         assert result.parsed_result == "PARSED"
@@ -584,7 +585,7 @@ class TestAnthropicCreateChatCompletion:
 
         await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("Hi")],
-            model_name=AnthropicModelName.CLAUDE4_SONNET_v1,
+            model_name=AnthropicModelName.CLAUDE4_5_HAIKU_v1,
         )
         assert provider._budget.total_cost > initial_cost
 
@@ -595,7 +596,7 @@ class TestAnthropicCreateChatCompletion:
 
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("Hi")],
-            model_name=AnthropicModelName.CLAUDE4_SONNET_v1,
+            model_name=AnthropicModelName.CLAUDE4_5_HAIKU_v1,
             prefill_response="Start:",
         )
         # Prefill should be merged into the first text block
@@ -618,7 +619,7 @@ class TestAnthropicCreateChatCompletion:
 
         result = await provider.create_chat_completion(
             model_prompt=[ChatMessage.user("test")],
-            model_name=AnthropicModelName.CLAUDE4_SONNET_v1,
+            model_name=AnthropicModelName.CLAUDE4_5_HAIKU_v1,
             completion_parser=flaky_parser,
         )
         assert result.parsed_result == "good"
@@ -629,10 +630,10 @@ class TestAnthropicCreateChatCompletion:
         provider._client.messages.create = AsyncMock(return_value=response)
         provider._configuration.fix_failed_parse_tries = 2
 
-        with pytest.raises(ValueError, match="Always fails"):
+        with pytest.raises(InvalidAgentResponseError, match="2 attempts: Always fails"):
             await provider.create_chat_completion(
                 model_prompt=[ChatMessage.user("test")],
-                model_name=AnthropicModelName.CLAUDE4_SONNET_v1,
+                model_name=AnthropicModelName.CLAUDE4_5_HAIKU_v1,
                 completion_parser=lambda _: (_ for _ in ()).throw(
                     ValueError("Always fails")
                 ),
@@ -644,10 +645,10 @@ class TestAnthropicCreateChatCompletion:
 # ---------------------------------------------------------------------------
 class TestAnthropicTokenLimits:
     def test_get_token_limit_matches_model_definition(self, provider):
-        limit = provider.get_token_limit(AnthropicModelName.CLAUDE4_SONNET_v1)
+        limit = provider.get_token_limit(AnthropicModelName.CLAUDE4_5_HAIKU_v1)
         assert (
             limit
-            == ANTHROPIC_CHAT_MODELS[AnthropicModelName.CLAUDE4_SONNET_v1].max_tokens
+            == ANTHROPIC_CHAT_MODELS[AnthropicModelName.CLAUDE4_5_HAIKU_v1].max_tokens
         )
 
     def test_all_models_have_expected_context(self, provider):
@@ -663,15 +664,15 @@ class TestAnthropicTokenLimits:
 class TestAnthropicTokenCounting:
     def test_count_tokens_returns_positive(self, provider):
         count = provider.count_tokens(
-            "hello world this is a test", AnthropicModelName.CLAUDE4_SONNET_v1
+            "hello world this is a test", AnthropicModelName.CLAUDE4_5_HAIKU_v1
         )
         assert count > 0
 
     def test_count_tokens_longer_text_has_more_tokens(self, provider):
-        short = provider.count_tokens("hi", AnthropicModelName.CLAUDE4_SONNET_v1)
+        short = provider.count_tokens("hi", AnthropicModelName.CLAUDE4_5_HAIKU_v1)
         long = provider.count_tokens(
             "this is a much longer sentence with many words in it",
-            AnthropicModelName.CLAUDE4_SONNET_v1,
+            AnthropicModelName.CLAUDE4_5_HAIKU_v1,
         )
         assert long > short
 
@@ -684,15 +685,17 @@ class TestAnthropicTokenCounting:
 
     def test_count_message_tokens_returns_positive(self, provider):
         msg = ChatMessage.user("hello world")
-        count = provider.count_message_tokens(msg, AnthropicModelName.CLAUDE4_SONNET_v1)
+        count = provider.count_message_tokens(
+            msg, AnthropicModelName.CLAUDE4_5_HAIKU_v1
+        )
         assert count > 0
 
     def test_count_message_tokens_accepts_list(self, provider):
         msgs = [ChatMessage.user("hello"), ChatMessage.system("be helpful")]
         count = provider.count_message_tokens(
-            msgs, AnthropicModelName.CLAUDE4_SONNET_v1
+            msgs, AnthropicModelName.CLAUDE4_5_HAIKU_v1
         )
         single = provider.count_message_tokens(
-            msgs[0], AnthropicModelName.CLAUDE4_SONNET_v1
+            msgs[0], AnthropicModelName.CLAUDE4_5_HAIKU_v1
         )
         assert count > single
