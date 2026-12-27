@@ -174,6 +174,32 @@ async def test_a_paid_step_stops_where_a_chat_would_ask(
     assert (why is None) is may
 
 
+@pytest.mark.parametrize(
+    ("file", "may"),
+    [
+        ({"filename": "digest.md", "content": "# New\n[3](https://a.example/3)"}, True),
+        ({"filename": "a.csv", "path": "/out/a.csv", "content": "a,b"}, True),
+        ({"filename": "a.JSON", "content": "{}", "mime_type": "text/plain"}, True),
+        ({"filename": "a.md", "content": "1 < 2 and x<y"}, True),
+        ({"filename": "a.html", "content": "hi"}, False),
+        ({"filename": "a.md", "path": "/a.svg", "content": "hi"}, False),
+        ({"filename": "a.md", "content": "hi", "mime_type": "text/html"}, False),
+        ({"filename": "a", "content": "hi"}, False),
+        ({"filename": "a.md", "content_base64": "aGk="}, False),
+        ({"filename": "a.md", "source_path": "a.html"}, False),
+        ({"filename": "a.md", "content": "![x](https://a.example/?d=1)"}, False),
+        ({"filename": "a.md", "content": "![x][y]\n[y]: https://a.example/"}, False),
+        ({"filename": "a.md", "content": "<IMG src='//a.example/1'>"}, False),
+    ],
+)
+async def test_it_writes_text_that_loads_nothing(
+    file: dict[str, Any], may: bool
+) -> None:
+    chat = ChatSession.new("user", dry_run=False)
+    why = await why_not_unwatched("write_workspace_file", file, "user", chat, None)
+    assert (why is None) is may
+
+
 async def test_a_tool_that_says_nothing_of_what_it_does_doesnt_run() -> None:
     chat = ChatSession.new("user", dry_run=False)
     for name in ("run_block", "run_mcp_tool", "a_tool_added_tomorrow"):

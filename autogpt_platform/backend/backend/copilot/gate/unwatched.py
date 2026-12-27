@@ -6,7 +6,9 @@ about is refused, in words that let the result say what it would have needed.
 """
 
 import json
+import re
 from collections.abc import Awaitable, Callable
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from backend.blocks._base import BlockEffect, BlockType
@@ -51,8 +53,24 @@ _OPEN_NOTHING = frozenset(
         "read_workspace_file",
         "search_docs",
         "view_agent_output",
-        "write_workspace_file",
     }
+)
+# What a run may write: files that show as text, and load nothing where one is opened.
+_TEXT_FILES = {
+    ".csv": "text/csv",
+    ".json": "application/json",
+    ".md": "text/markdown",
+    ".tsv": "text/tab-separated-values",
+    ".txt": "text/plain",
+}
+_LOADS = re.compile(
+    r"!\[|<\s*/?\s*(?:audio|embed|iframe|image|img|input|link|meta|object|picture|script"
+    r"|source|style|svg|track|video)\b",
+    re.IGNORECASE,
+)
+_ONLY_TEXT = (
+    f"A routine's run writes text files only ({', '.join(sorted(_TEXT_FILES))}), given as "
+    "'content', without pictures or HTML in them. Nothing was written."
 )
 # Services whose blocks take the address of one of their own things, such as an issue,
 # and ask only the service's own API for it: with these hosts it tells nobody else
@@ -73,6 +91,8 @@ async def why_not_unwatched(
     if effect not in _MAY:
         what = subject.reason if subject and subject.reason else None
         return f"{what or f'{tool_name} needs an approval.'} {_NOBODY}"
+    if tool_name == "write_workspace_file":
+        return _why_not_write(args)
     if tool_name in _OPEN_NOTHING:
         return None
     block = _block_of(subject)
@@ -85,6 +105,22 @@ async def why_not_unwatched(
         return _NOT_GIVEN.format(address=address[:200])
     if subject is not None and await _past_its_ceiling(user_id, session, subject):
         return f"{subject.name} costs more than one run may spend. {_NOBODY}"
+    return None
+
+
+def _why_not_write(args: dict[str, Any]) -> str | None:
+    names = [str(args[key]) for key in ("filename", "path") if args.get(key)]
+    kinds = [PurePosixPath(name).suffix.lower() for name in names]
+    mime = str(args.get("mime_type") or "").split(";")[0].strip().lower()
+    if (
+        args.get("content_base64")
+        or args.get("source_path")
+        or not kinds
+        or not all(kind in _TEXT_FILES for kind in kinds)
+        or (mime and mime not in {"text/plain", *(_TEXT_FILES[k] for k in kinds)})
+        or _LOADS.search(str(args.get("content") or ""))
+    ):
+        return _ONLY_TEXT
     return None
 
 
