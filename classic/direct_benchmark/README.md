@@ -17,48 +17,48 @@ All commands run from the `classic/` directory (parent of this directory):
 
 ```bash
 cd classic
-poetry install
+uv sync
 ```
 
 ## Usage
 
 ```bash
 # Run benchmarks with default settings
-poetry run direct-benchmark run
+uv run direct-benchmark run
 
 # Run specific strategies and models
-poetry run direct-benchmark run \
+uv run direct-benchmark run \
     --strategies one_shot,rewoo \
     --models claude,openai \
     --parallel 4
 
 # Run a single test
-poetry run direct-benchmark run \
+uv run direct-benchmark run \
     --strategies one_shot \
     --tests ReadFile
 
 # Run multiple attempts per challenge
-poetry run direct-benchmark run \
+uv run direct-benchmark run \
     --strategies one_shot \
     --attempts 3
 
 # Run only regression tests (previously beaten)
-poetry run direct-benchmark run --maintain
+uv run direct-benchmark run --maintain
 
 # Run only non-regression tests (not consistently beaten)
-poetry run direct-benchmark run --improve
+uv run direct-benchmark run --improve
 
 # Run only never-beaten challenges
-poetry run direct-benchmark run --explore
+uv run direct-benchmark run --explore
 
 # List available challenges
-poetry run direct-benchmark list-challenges
+uv run direct-benchmark list-challenges
 
 # List model presets
-poetry run direct-benchmark list-models
+uv run direct-benchmark list-models
 
 # List strategies
-poetry run direct-benchmark list-strategies
+uv run direct-benchmark list-strategies
 ```
 
 ## CLI Options

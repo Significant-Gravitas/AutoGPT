@@ -126,28 +126,15 @@ async def run_auto_gpt(
         """
         from autogpt.app.ui.rich_select import RichSelect
 
-        choices = [
-            "Once",
-            "Always (this agent)",
-            "Always (all agents)",
-            "Deny",
-        ]
-
-        scope_map = {
-            0: ApprovalScope.ONCE,
-            1: ApprovalScope.AGENT,
-            2: ApprovalScope.WORKSPACE,
-            3: ApprovalScope.DENY,
-        }
-
+        choices = _get_approval_choices(perm_manager.get_pattern(cmd, args))
         selector = RichSelect(
-            choices=choices,
+            choices=list(choices),
             title="Approve command execution?",
             subtitle=f"{cmd}({args_str})",
         )
         result = selector.run()
 
-        scope = scope_map.get(result.index, ApprovalScope.DENY)
+        scope = choices.get(result.choice, ApprovalScope.DENY)
         feedback = result.feedback if result.has_feedback else None
         return (scope, feedback)
 
@@ -505,6 +492,23 @@ def _configure_llm_provider(config: AppConfig) -> MultiProvider:
         # Ensure model providers for configured LLMs are available
         multi_provider.get_model_provider(model)
     return multi_provider
+
+
+def _get_approval_choices(pattern: Optional[str]) -> dict[str, ApprovalScope]:
+    """Get what the user can answer if a command needs a permission.
+
+    Args:
+        pattern: What "Always" would save. Without it, that would have no effect.
+    """
+    always = {
+        "Always (this agent)": ApprovalScope.AGENT,
+        "Always (all agents)": ApprovalScope.WORKSPACE,
+    }
+    return {
+        "Once": ApprovalScope.ONCE,
+        **(always if pattern else {}),
+        "Deny": ApprovalScope.DENY,
+    }
 
 
 def _ask_for_follow_up(agent: "Agent") -> None:

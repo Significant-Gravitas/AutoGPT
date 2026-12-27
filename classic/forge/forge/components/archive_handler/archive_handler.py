@@ -304,7 +304,7 @@ class ArchiveHandlerComponent(
         if self.workspace.is_protected(destination / name):
             raise CommandExecutionError(f"Unsafe archive: '{name}' is protected")
         git_data = GitData(self.workspace.root)
-        if git_data.includes(Path(name)) or (
+        if git_data.is_named_in(Path(name)) or (
             git_data.includes(target) and not git_data.includes(destination)
         ):
             # The permission to extract an archive doesn't say that it has this in it

@@ -3,6 +3,7 @@ with: the "About" text in its organization settings, kept in
 ``Organization.description``. How a chat gets it is in
 ``backend.copilot.company_context``."""
 
+from datetime import datetime
 from typing import Annotated
 
 import prisma.types
@@ -14,18 +15,26 @@ from backend.util.invisible_characters import as_shown
 from backend.util.json import SafeJson
 from backend.util.text_limits import MAX_DESCRIPTION_LENGTH
 
+_CHANGED_ACTION = "ORGANIZATION_ABOUT_CHANGED"
+
 
 class CompanyProfile(BaseModel):
     name: str
     about: str
+    # Whether the text was written, changed or taken out after the time asked
+    # about. Only then can ``about`` be empty.
+    changed: bool = False
 
 
 async def get_company_profile(
-    organization_id: str, user_id: str
+    organization_id: str, user_id: str, since: datetime | None = None
 ) -> CompanyProfile | None:
     """What *organization_id* says about itself, read live, for *user_id*, an
-    active member. None for a company that wrote nothing, a personal or deleted
-    organization, and anyone who isn't a member."""
+    active member, and whether that changed after *since*. None for a company
+    that says nothing and didn't since then, a personal or deleted organization,
+    and anyone who isn't a member."""
+    # Before the text: a change in between shows the new one at worst.
+    changed = since is not None and await _changed_after(organization_id, since)
     org = await Organization.prisma().find_first(
         where={
             "id": organization_id,
@@ -34,10 +43,24 @@ async def get_company_profile(
             "Members": {"some": {"userId": user_id, "status": "ACTIVE"}},
         }
     )
-    about = as_company_text(org.description) if org else None
-    if org is None or about is None:
+    if org is None:
         return None
-    return CompanyProfile(name=org.name, about=about)
+    about = as_company_text(org.description)
+    if about is None and not changed:
+        return None
+    return CompanyProfile(name=org.name, about=about or "", changed=changed)
+
+
+async def _changed_after(organization_id: str, since: datetime) -> bool:
+    """Every write of the text leaves a row (:func:`log_company_text`)."""
+    row = await AuditLog.prisma().find_first(
+        where={
+            "organizationId": organization_id,
+            "createdAt": {"gt": since},
+            "action": _CHANGED_ACTION,
+        }
+    )
+    return row is not None
 
 
 def as_company_text(typed: str | None, *, for_model: bool = False) -> str | None:
@@ -97,7 +120,7 @@ async def log_company_text(
         "actorUserId": actor_user_id,
         "entityType": "Organization",
         "entityId": organization_id,
-        "action": "ORGANIZATION_ABOUT_CHANGED",
+        "action": _CHANGED_ACTION,
         "beforeJson": SafeJson({"characters": len(before or "")}),
         "afterJson": SafeJson({"characters": len(after or "")}),
     }
