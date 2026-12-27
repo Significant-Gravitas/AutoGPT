@@ -157,8 +157,10 @@ def repeats_a_key(said: str, shown: str) -> bool:
     """Whether it has a key or a password of ``shown`` in it, or a word of one, that stands
     for nothing else there."""
     masked = without_secrets("", shown)
-    keys = _taken_out(shown, masked) | (_words(shown) - _words(masked))
-    return any(_stands_in(key, said) and not _stands_in(key, masked) for key in keys)
+    whole = {" ".join(key.split()) for key in _taken_out(shown, masked)}
+    keys = whole | (_words(shown) - _words(masked))
+    others = " ".join(masked.split())
+    return any(_stands_in(key, said) and not _stands_in(key, others) for key in keys)
 
 
 def _taken_out(shown: str, masked: str) -> set[str]:
