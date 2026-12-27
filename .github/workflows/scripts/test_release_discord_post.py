@@ -3703,7 +3703,7 @@ class WorkflowJobs(unittest.TestCase):
                   "&& github.repository == 'Significant-Gravitas/AutoGPT'",
             "name": "Post, edit or remove the release's message",
             "runs-on": "ubuntu-latest",
-            "timeout-minutes": 80,
+            "timeout-minutes": 90,
             "permissions": {"contents": "read", "deployments": "write"},
             "environment": environment,
             "concurrency": {"group": "release-announce-${{ inputs.target }}-${{ inputs.tag }}",
