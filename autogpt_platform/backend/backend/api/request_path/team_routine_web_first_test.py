@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import httpx
 import prisma.models
 import pytest
+from pydantic import SecretStr
 
 from backend.api.request_path.team_routine_turns_test import (
     PROMPT,
@@ -36,10 +37,15 @@ from backend.api.request_path.team_routine_turns_test import (
     scene,
     turns,
 )
+from backend.blocks._base import Block
+from backend.blocks.exa.search import ExaSearchBlock
 from backend.blocks.github.issues import GithubListIssuesBlock
+from backend.blocks.llm import AITextGeneratorBlock
+from backend.blocks.persistence import RetrieveInformationBlock
 from backend.blocks.rss import ReadRSSFeedBlock
 from backend.blocks.text import FillTextTemplateBlock
 from backend.copilot import db as chat_db
+from backend.copilot import model as chat_model
 from backend.copilot.model import ChatSession
 from backend.copilot.tools import (
     session_expert_groups_disabled,
@@ -48,6 +54,7 @@ from backend.copilot.tools import (
 )
 from backend.copilot.tools.models import WebSearchResponse
 from backend.data.db import prisma as db
+from backend.integrations import credentials_store
 from backend.util.testing import cancel_left_running
 
 __all__ = ["chats_on", "organizations_on", "runs", "scene", "turns"]
@@ -189,6 +196,112 @@ async def test_the_web_first_and_then_what_is_the_teams(
     assert outside.read == 2
 
 
+ASKS_A_MODEL = {"prompt": SECRET, "model": "gpt-5-2025-08-07"}
+
+
+async def test_an_account_that_leads_to_the_web_closes_with_it(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    turns: Turns,
+    outside: Outside,
+    runs: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its own as well as the platform's, whichever the call says it uses."""
+    asked: list[str] = []
+
+    def answers(block: type[Block], output: str) -> None:
+        async def run(_self: Any, _input: Any, *, credentials: Any, **_: Any) -> Any:
+            asked.append(credentials.api_key.get_secret_value())
+            yield output, "Something"
+
+        monkeypatch.setattr(block, "run", run)
+
+    answers(AITextGeneratorBlock, "response")
+    answers(ExaSearchBlock, "context")
+    monkeypatch.setattr(credentials_store.settings.secrets, "open_router_api_key", "x")
+    platforms = credentials_store.open_router_credentials
+    monkeypatch.setattr(platforms, "api_key", SecretStr("PLATFORM"))
+
+    expert_id = await _hired(api, scene, None)
+    keys = [await _connection(scene, "GIVEN")]
+    for provider in ("openai", "exa"):
+        keys.append(await _connection(scene, provider.upper(), provider))
+    await _give(expert_id, *keys)
+    routine = await _on(api, scene, {"prompt": PROMPT}, expert_id=expert_id)
+    await _switch_on(api, scene, routine, keys)
+    step = _node(AITextGeneratorBlock(), prompt="Sum up", model="perplexity/sonar")
+    sums_up = await _workflow(scene, expert_id, [step, _asks_for("topic")])
+    calls: list[tuple[Block, dict[str, Any]]] = [
+        (ExaSearchBlock(), {"query": SECRET}),
+        (AITextGeneratorBlock(), ASKS_A_MODEL),
+        # A field that takes eight providers, and this model is the platform's.
+        (AITextGeneratorBlock(), {**ASKS_A_MODEL, "model": "perplexity/sonar"}),
+    ]
+
+    async def works(chat: ChatSession) -> str:
+        for block, given in calls:
+            answer = await _block(chat, block, given)
+            assert answer["type"] == "block_output", (block.name, answer)
+        started = await _workflow_run(chat, sums_up, {"topic": "news"})
+        assert started["type"] == "execution_started", started
+        assert await _marked(chat) is False
+        assert await _is_open(chat)
+        assert (await _reads(chat))["type"] == "block_output"
+        assert asked == ["SECRET-EXA", "SECRET-OPENAI", "PLATFORM"]
+        for block, given in calls:
+            answer = await _block(chat, block, given)
+            assert answer["error"] == "not_in_a_routines_run", (block.name, answer)
+            assert "the web is closed" in answer["message"]
+        handed = await _workflow_run(chat, sums_up, {"topic": SECRET})
+        assert handed["error"] == "not_in_a_routines_run", handed
+        assert (await _reads(chat))["type"] == "block_output"
+        return "Done"
+
+    await turns.run(routine.id, works)
+    assert len(asked) == 3
+    assert len(runs) == 1
+
+
+async def test_what_the_expert_stored_is_read_with_the_web_closed(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    turns: Turns,
+    outside: Outside,
+    runs: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run before this one can have put there what it read."""
+    kept = AsyncMock(return_value=SECRET)
+    monkeypatch.setattr(RetrieveInformationBlock, "_retrieve_data", kept)
+    routine, _ = await _with_a_connection(api, scene)
+    stored = _node(RetrieveInformationBlock(), key="seen")
+    looks = await _workflow(scene, str(routine.expertId), [stored])
+
+    async def works(chat: ChatSession) -> str:
+        # What doesn't run closes nothing.
+        nothing = await _block(chat, ExaSearchBlock(), {"query": "news"})
+        assert nothing["type"] == "error", nothing
+        assert nothing.get("error") != "not_in_a_routines_run", nothing
+        assert await _is_open(chat)
+        for _ in range(2):
+            read = await _block(chat, RetrieveInformationBlock(), {"key": "seen"})
+            assert read["type"] == "block_output", read
+            assert SECRET in str(read)
+            assert not await _is_open(chat)
+        return "Done"
+
+    async def starts(chat: ChatSession) -> str:
+        assert await _is_open(chat)
+        started = await _workflow_run(chat, looks)
+        assert started["type"] == "execution_started", started
+        assert not await _is_open(chat)
+        return "Done"
+
+    await turns.run(routine.id, works)
+    await turns.run(routine.id, starts)
+
+
 async def test_it_is_closed_before_the_read_has_answered(
     api: httpx.AsyncClient, scene: Scene, turns: Turns, outside: Outside
 ) -> None:
@@ -197,9 +310,9 @@ async def test_it_is_closed_before_the_read_has_answered(
 
     async def works(chat: ChatSession) -> str:
         reading = asyncio.create_task(_reads(chat))
-        async with asyncio.timeout(20):
-            await outside.reading.wait()
         try:
+            async with asyncio.timeout(20):
+                await outside.reading.wait()
             assert outside.read == 0
             assert await _marked(chat) is True
             assert not await _is_open(chat)
@@ -252,6 +365,27 @@ async def test_a_turn_that_is_started_again_finds_it_closed(
     await turns.play(entry, reads)
     await turns.play(entry, again)
     assert outside.opened == []
+
+
+async def test_a_mark_that_cant_be_read_counts_as_one(
+    api: httpx.AsyncClient,
+    scene: Scene,
+    turns: Turns,
+    outside: Outside,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The copy at hand can be from before the read."""
+    routine = await _on(api, scene, {"prompt": PROMPT})
+    entry = await turns.start(routine.id)
+    unreadable = AsyncMock(return_value=None)
+    monkeypatch.setattr(chat_model, "get_chat_session_metadata", unreadable)
+
+    async def works(chat: ChatSession) -> str:
+        assert chat.metadata.team_routine_has_read is False
+        assert not await _is_open(chat)
+        return "Done"
+
+    await turns.play(entry, works)
 
 
 async def test_a_result_that_can_quote_a_read_is_asked_for_last(

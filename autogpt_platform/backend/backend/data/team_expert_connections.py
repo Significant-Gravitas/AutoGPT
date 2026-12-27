@@ -57,9 +57,6 @@ async def team_expert_of_chat(session_id: str) -> ChatTeamExpert | None:
     """Which team's expert the chat is with; None when there is no such chat.
     Says nothing about who may work with it. A chat's expert never changes.
 
-    Of a deleted chat that was a run of a routine the run log still knows. Which
-    connections it might use went with it, so what it started may use none any more.
-
     Raises:
         ExpertNotFoundError: the chat was with one, which is gone.
     """
@@ -67,10 +64,7 @@ async def team_expert_of_chat(session_id: str) -> ChatTeamExpert | None:
         where={"id": session_id}, include={"Expert": True}
     )
     if chat is None:
-        was_a_run = await _was_a_routines_run(session_id)
-        return (
-            ChatTeamExpert(expert_id=None, only_connections=[]) if was_a_run else None
-        )
+        return None
     metadata = _metadata(chat)
     if chat.expertId is None and metadata.team_expert:
         raise ExpertNotFoundError(session_id)
@@ -80,20 +74,6 @@ async def team_expert_of_chat(session_id: str) -> ChatTeamExpert | None:
         expert_id=chat.expertId if teams else None,
         only_connections=metadata.run_connection_ids,
     )
-
-
-async def _was_a_routines_run(session_id: str) -> bool:
-    # Imported here: the run log imports the turns, which import this module.
-    from backend.copilot.scheduled_chats.run_log import RUN_STARTED
-
-    logged = await prisma.activityevent.count(
-        where={
-            "sessionId": session_id,
-            "eventType": RUN_STARTED,
-            "NOT": [{"expertId": None}],
-        }
-    )
-    return logged > 0
 
 
 def _metadata(chat: ChatSession) -> "ChatSessionMetadata":

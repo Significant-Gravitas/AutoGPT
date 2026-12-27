@@ -369,11 +369,16 @@ manager who is responsible for it. Nobody is there to ask, so a run only reads, 
 its reading in this order:
 
 1. **The web.** It opens the addresses its instructions name, and those that a search or a
-   page it opened gave it, exactly as they stood there.
-2. **The team's accounts,** those picked for the routine. From the first read on, the web
-   is closed for the rest of the run.
+   page it opened gave it, exactly as they stood there. An account that itself searches,
+   opens pages, looks things up or asks a model counts as the web, the platform's own
+   included.
+2. **The team's accounts,** those picked for the routine, and what the expert stored. From
+   the first read on, the web is closed for the rest of the run, and those accounts with it.
 3. **The last result.** The run asks for it, which closes the web as well. A result of a
    run that read no account is shown from the start.
+
+Which side a service is on is one list, `backend/integrations/web_accounts.py`. A test
+fails for a new one until it is on it.
 
 They have no switch of their own. A routine can be switched on where organizations are on
 and approvals are enforced for the manager.

@@ -570,7 +570,11 @@ async def _notice(change: TeamExpertChange, row: prisma.models.ExpertRoutine) ->
         f"can work with {expert.name} can read its runs. It reads and writes its "
         "result, and sends or changes nothing. "
         + (
-            f"It may use {', '.join(uses)}."
+            f"It may use {', '.join(uses)}. Before it uses these accounts it may search "
+            "the web and open pages. After that it can ask each account anything, also "
+            "with what it read in the others. An account that searches or looks things "
+            "up on the web, opens pages or asks a model is closed from then on, like the "
+            "web itself."
             if uses
             else "It may use no connected account."
         )

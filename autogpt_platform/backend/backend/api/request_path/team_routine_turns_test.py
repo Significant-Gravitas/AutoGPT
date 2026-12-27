@@ -69,6 +69,7 @@ from backend.copilot.model import (
     append_and_save_message,
     get_chat_session,
 )
+from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.response_model import StreamTextDelta
 from backend.copilot.scheduled_chats.run_log import RUN_FINISHED
 from backend.copilot.session_permissions import (
@@ -90,7 +91,7 @@ from backend.executor import utils as execution_utils
 from backend.integrations.credential_scope import acting_as
 from backend.integrations.expert_connections import (
     chat_actor,
-    connections_of_run,
+    connections_of_chat,
     team_expert_actor,
 )
 from backend.util import service as service_module
@@ -115,6 +116,8 @@ class Turns:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, published: AsyncMock) -> None:
         self._monkeypatch = monkeypatch
         self._published = published
+        # What the model was allowed in the last turn.
+        self.allowed: CopilotPermissions | None = None
 
     def queued(self) -> list[CoPilotExecutionEntry]:
         return [
@@ -146,7 +149,8 @@ class Turns:
         chats: list[ChatSession] = []
         failed: list[BaseException] = []
 
-        async def model(**_: Any) -> Any:
+        async def model(**given: Any) -> Any:
+            self.allowed = given["permissions"]
             chat = await get_chat_session(entry.session_id, entry.user_id)
             assert chat is not None
             chats.append(chat)
@@ -327,6 +331,13 @@ async def test_one_that_runs_once_never_does_twice(
         assert await db.chatsession.count(where={"expertId": refused.expertId}) == 1
     assert not await team_routine_runs.start_team_routine_once(unsure.id)
 
+    # Another start was first, just before this one's turn is queued.
+    mocker.patch.object(
+        db_manager, "start_team_routine_once", AsyncMock(return_value=False)
+    )
+    second = await once(queue)
+    assert await db.chatsession.count(where={"expertId": second.expertId}) == 1
+
 
 async def test_one_that_cant_start_holds_up_no_other(
     api: httpx.AsyncClient, scene: Scene, turns: Turns, mocker: MockerFixture
@@ -456,6 +467,9 @@ async def test_only_the_tools_that_need_nobody_are_there(
             await probe.execute(chat.user_id, chat, "call")
             ran += [name] if probe.ran else []
         assert set(ran) == set(TEAM_ROUTINE_ALLOWED_TOOLS) & {*tools.TOOL_REGISTRY}
+        # Nor is it offered any of the others, those that the SDK brings among them.
+        assert turns.allowed is not None and not turns.allowed.tools_exclude
+        assert turns.allowed.tools == [*TEAM_ROUTINE_ALLOWED_TOOLS]
         assert not {"bash_exec", "start_desktop", "schedule_routine"} & set(ran)
         return "Done"
 
@@ -519,17 +533,19 @@ async def test_it_reads_with_the_connections_it_was_given_and_changes_nothing(
     chat = await turns.run(routine.id, works)
     assert set(used) == {"SECRET-GIVEN"}
     comment.assert_not_awaited()
-    # Nor for what it started once its chat is deleted, unlike a member's chat.
+    # Nor for what either chat started, once it is deleted and nobody can say which it was.
     members = await _chat(scene.member, expert_id)
-    assert await connections_of_run(members.session_id) is None
+    assert await connections_of_chat(members.session_id, expert_id) is None
+    assert await connections_of_chat(chat.session_id, expert_id) == [given]
+    assert await connections_of_chat(chat.session_id, "another") == []
     for session_id in (chat.session_id, members.session_id):
         await db.chatmessage.delete_many(where={"sessionId": session_id})
     actor = await chat_actor(scene.lead.user_id, chat.session_id)
     await db.chatsession.delete_many(
         where={"id": {"in": [chat.session_id, members.session_id]}}
     )
-    assert await connections_of_run(chat.session_id) == []
-    assert await connections_of_run(members.session_id) is None
+    for session_id in (chat.session_id, members.session_id):
+        assert await connections_of_chat(session_id, expert_id) == []
     # Nor was there another for the chat's computer.
     assert actor is not None and actor.only_connections == {given}
 
@@ -666,15 +682,28 @@ async def test_it_starts_a_workflow_that_only_reads_with_no_more_than_it_has(
     ]
     assert cast(dict[str, Any], used)["id"] == given
 
-    # Queued again by nobody of the run's: its chat says what it may use.
-    await execution_utils.add_graph_execution(
-        graph_id=plain,
-        user_id=scene.lead.user_id,
-        graph_exec_id=runs[0].graph_exec_id,
-        bypass_paywall=True,
-        admin_requeue=True,
-    )
-    assert _only(runs[-1]) == [given]
+    async def again(run_id: str) -> list[str] | None:
+        # Queued by nobody of the run's: what it began with says what it may use.
+        await execution_utils.add_graph_execution(
+            graph_id=plain,
+            user_id=scene.lead.user_id,
+            graph_exec_id=run_id,
+            bypass_paywall=True,
+            admin_requeue=True,
+        )
+        return _only(runs[-1])
+
+    ran = runs[0].graph_exec_id
+    assert await again(ran) == [given]
+    await db.chatmessage.delete_many(where={"sessionId": chat.session_id})
+    await db.chatsession.delete(where={"id": chat.session_id})
+    assert await again(ran) == []
+    # Inside another run that is gone, and started by a member somewhere else.
+    for source, of, may in (("subgraph", "gone", []), ("manual", None, None)):
+        await db.agentgraphexecution.update(
+            where={"id": ran}, data={"triggerSource": source, "triggerRef": of}
+        )
+        assert await again(ran) == may
 
 
 async def test_it_reads_the_runs_it_started_and_no_other_of_its_persons(
@@ -937,11 +966,11 @@ async def _hired(api: httpx.AsyncClient, scene: Scene, mode: str | None) -> str:
     return expert_id
 
 
-async def _connection(scene: Scene, name: str) -> str:
-    """A GitHub key of the team's."""
+async def _connection(scene: Scene, name: str, provider: str = "github") -> str:
+    """A key of the team's."""
     added = await shared_credential_access.add_shared_credential(
         APIKeyCredentials(
-            provider="github", title=name, api_key=SecretStr(f"SECRET-{name}")
+            provider=provider, title=name, api_key=SecretStr(f"SECRET-{name}")
         ),
         user_id=scene.lead.user_id,
         organization_id=scene.org_id,

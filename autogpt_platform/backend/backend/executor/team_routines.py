@@ -67,6 +67,7 @@ async def _start(routine_id: str) -> None:
         team_routine_connection_ids=run.connection_ids,
     )
     if not await db.start_team_routine_once(run.routine_id):
+        await delete_chat_session(chat.session_id, run.user_id)
         return
     try:
         started = await _queue(db, run, chat)

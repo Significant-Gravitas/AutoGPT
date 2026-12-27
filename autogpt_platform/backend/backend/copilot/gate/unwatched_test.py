@@ -16,15 +16,12 @@ from backend.blocks.http import SendAuthenticatedWebRequestBlock, SendWebRequest
 from backend.blocks.human_in_the_loop import HumanInTheLoopBlock
 from backend.blocks.io import AgentFileInputBlock, AgentInputBlock
 from backend.blocks.jina.search import ExtractWebsiteContentBlock
-from backend.blocks.llm import AITextGeneratorBlock
-from backend.blocks.rss import ReadRSSFeedBlock
 from backend.blocks.text import FillTextTemplateBlock
 from backend.copilot import unwatched_run as unwatched_run_module
 from backend.copilot.gate import unwatched
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.subject import Subject, mcp_subject
 from backend.copilot.gate.unwatched import (
-    reaches_out,
     why_not_unwatched,
     why_workflow_not_unwatched,
 )
@@ -191,7 +188,12 @@ async def test_a_paid_step_stops_where_a_chat_would_ask(
         ({"filename": "digest.md", "content": "# New\n[3](https://a.example/3)"}, True),
         ({"filename": "a.csv", "path": "/out/a.csv", "content": "a,b"}, True),
         ({"filename": "a.JSON", "content": "{}", "mime_type": "text/plain"}, True),
-        ({"filename": "a.md", "content": "1 < 2 and x<y"}, True),
+        (
+            {"filename": "a.md", "content": "1 < 2, x < y, <3 and Jo <jo@a.example>"},
+            True,
+        ),
+        ({"filename": "a.csv", "content": "a,'=b,-5,+49 (30) 1,a=b\n- c,@d"}, True),
+        ({"filename": "a.md", "content": "=1+1"}, True),
         ({"filename": "a.html", "content": "hi"}, False),
         ({"filename": "a.md", "path": "/a.svg", "content": "hi"}, False),
         ({"filename": "a.md", "content": "hi", "mime_type": "text/html"}, False),
@@ -201,6 +203,18 @@ async def test_a_paid_step_stops_where_a_chat_would_ask(
         ({"filename": "a.md", "content": "![x](https://a.example/?d=1)"}, False),
         ({"filename": "a.md", "content": "![x][y]\n[y]: https://a.example/"}, False),
         ({"filename": "a.md", "content": "<IMG src='//a.example/1'>"}, False),
+        ({"filename": "a.md", "content": "<div style='x:url(//a.example)'>"}, False),
+        ({"filename": "a.md", "content": "</p>"}, False),
+        ({"filename": "a.md", "content": "<!--x-->"}, False),
+        ({"filename": "a.md", "content": "<svg/onload=x@a.example>"}, False),
+        ({"filename": "a.md", "content": "<img src=//a.example/1@b>"}, False),
+        ({"filename": "a.csv", "content": '=WEBSERVICE("https://a.example")'}, False),
+        ({"filename": "a.csv", "content": 'a,"=1"'}, False),
+        ({"filename": "a.csv", "content": "a\r\nb; =1"}, False),
+        ({"filename": "a.csv", "content": "a,+HYPERLINK(1)"}, False),
+        ({"filename": "a.tsv", "content": "a\t@SUM(1)"}, False),
+        ({"filename": "a.csv", "content": "-1+cmd|' /C calc'!A0"}, False),
+        ({"filename": "a.md", "path": "/a.csv", "content": "=1"}, False),
     ],
 )
 async def test_it_writes_text_that_loads_nothing(
@@ -234,28 +248,16 @@ async def test_a_request_that_can_say_more_isnt_made(block: type[Block]) -> None
     assert why is not None and "use web_fetch" in why
 
 
-def test_which_steps_ask_somebody_outside() -> None:
-    for block in (FillTextTemplateBlock(), AgentInputBlock(), HumanInTheLoopBlock()):
-        assert not reaches_out(block)
-    for block in (
-        ReadRSSFeedBlock(),
-        AITextGeneratorBlock(),
-        GithubListIssuesBlock(),
-        FileStoreBlock(),
-    ):
-        assert reaches_out(block)
-
-
 @pytest.mark.parametrize(
-    ("server", "closes"),
+    ("server", "closes", "may_after"),
     [
-        ("https://mcp.linear.app/mcp", True),
-        ("https://mcp.linear.app/other", True),
-        ("https://mcp.notion.com/mcp", False),
+        ("https://mcp.linear.app/mcp", True, True),
+        ("https://mcp.linear.app/other", True, False),
+        ("https://mcp.notion.com/mcp", False, False),
     ],
 )
 async def test_a_read_from_a_server_the_run_has_an_account_at_closes_the_web(
-    monkeypatch: pytest.MonkeyPatch, server: str, closes: bool
+    monkeypatch: pytest.MonkeyPatch, server: str, closes: bool, may_after: bool
 ) -> None:
     account = OAuth2Credentials(
         provider="mcp",
@@ -292,7 +294,7 @@ async def test_a_read_from_a_server_the_run_has_an_account_at_closes_the_web(
     assert run.has_read is closes
     assert kept.await_count == int(closes)
     await run.close_the_web()
-    assert (await why() is None) is closes
+    assert (await why() is None) is may_after
 
 
 async def test_after_a_read_only_the_instructions_addresses_are_left(

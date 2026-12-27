@@ -4,9 +4,11 @@ Less than the gate lets through in a chat in any mode: it reads, works in its ch
 files, and starts workflows that do no more than that. Whatever somebody could be asked
 about is refused, in words that let the result say what it would have needed.
 
-The web comes first. A call that reads with one of the run's connections closes it for
-the rest of the run (`copilot/unwatched_run.py`), and so does reading the last result.
-From then on nothing leaves the run but what one of its own connections is asked.
+The web comes first. A call that can read what is the team's closes it for the rest of
+the run (`copilot/unwatched_run.py`): one with a connection, one that reads what the
+expert stored, reading the last result, and any that isn't known to read only what is
+public. From then on nothing leaves the run but what its own connections are asked, and
+of those only the ones that don't pass it on (`web_or_own.py`).
 """
 
 import json
@@ -29,12 +31,13 @@ from backend.integrations.expert_connections import own_connections
 from .effects import STRUCTURAL_TYPES, block_effect
 from .policy import DEFAULT_MODE, Effect, effect_for
 from .subject import MCP_PREFIX as _MCP
-from .subject import Subject, display_name, mcp_key
+from .subject import Subject, display_name
+from .web_or_own import Asks, asks_in, asks_server, asks_with
 
 if TYPE_CHECKING:
     from backend.blocks._base import AnyBlockSchema
     from backend.data.graph import GraphModel, Link, Node
-    from backend.data.model import Credentials
+    from backend.data.model import CredentialsMetaInput
 
 _MAY = frozenset({Effect.READ, Effect.WORKSPACE, Effect.UNGATED})
 _NOBODY = (
@@ -47,9 +50,10 @@ _NOT_GIVEN = (
     "them. Search for the page instead, or say in your result what you couldn't open."
 )
 _CLOSED = (
-    "This run has read with a connection, or read the last result, so the web is closed "
-    "for the rest of it: what it read could go out with an address or a search. Nothing "
-    "ran. Go on with what you have, and say in your result what you couldn't look up."
+    "This run has read something of the team's, so the web is closed for the rest of it, "
+    "and with it every account that searches, opens pages, looks things up or asks a "
+    "model: what it read could go out with a question. Nothing ran. Go on with what you "
+    "have, and say in your result what you couldn't look up."
 )
 _NO_FILE_REFS = "In a routine's run give the value itself, not a reference to a file."
 _PLAIN_REQUEST = (
@@ -70,7 +74,7 @@ _OPEN_NOTHING = frozenset(
     }
 )
 _THE_WEB = frozenset({"web_fetch", "web_search"})
-# What a run may write: files that show as text, and load nothing where one is opened.
+# What a run may write: files that show as text, and load nothing where they are opened.
 _TEXT_FILES = {
     ".csv": "text/csv",
     ".json": "application/json",
@@ -78,14 +82,17 @@ _TEXT_FILES = {
     ".tsv": "text/tab-separated-values",
     ".txt": "text/plain",
 }
-_LOADS = re.compile(
-    r"!\[|<\s*/?\s*(?:audio|embed|iframe|image|img|input|link|meta|object|picture|script"
-    r"|source|style|svg|track|video)\b",
+# A picture, or anything that HTML could take for a tag. "<jane@example.com>" isn't one.
+_LOADS = re.compile(r"!\[|<(?![^\s<>@/]+@[^\s<>/]+>)[a-z/!?]", re.IGNORECASE)
+# A cell that a spreadsheet works out, wherever it takes one to begin.
+_FORMULA = re.compile(
+    r"(?:^|[,;\t\r\n])[ \"\ufeff]*(?:=|[+@-][^,;\t\r\n]*?(?:[a-z.]\(|\|))",
     re.IGNORECASE,
 )
 _ONLY_TEXT = (
     f"A routine's run writes text files only ({', '.join(sorted(_TEXT_FILES))}), given as "
-    "'content', without pictures or HTML in them. Nothing was written."
+    "'content', without pictures or HTML in them, and without table cells that begin with "
+    "'='. Put a space after a '<' that is only a sign. Nothing was written."
 )
 # Services whose blocks take the address of one of their own things, such as an issue,
 # and ask only the service's own API for it: with these hosts it tells nobody else
@@ -128,12 +135,8 @@ async def why_not_unwatched(
         return _CLOSED if _run_going_on().has_read else None
     if subject is None or not (block or subject.key.startswith(_MCP)):
         return None
-    if await _asks_an_own_connection(subject, block):
-        await _run_going_on().close_the_web()
-        return None
-    if _run_going_on().has_read and (block is None or reaches_out(block)):
-        return _CLOSED
-    return None
+    asks = await _asks(subject, block, args.get("input") or {}, user_id, session)
+    return await _why_not_ask(asks)
 
 
 def _run_going_on() -> UnwatchedRun:
@@ -143,67 +146,67 @@ def _run_going_on() -> UnwatchedRun:
     return run
 
 
-def reaches_out(block: "AnyBlockSchema") -> bool:
-    """Whether the step asks anybody outside, a model of the platform's included."""
-    if block.block_type in STRUCTURAL_TYPES:
-        return False
-    return block.effect is not BlockEffect.NONE or bool(
-        block.input_schema.get_credentials_fields_info()
-    )
-
-
-async def _asks_an_own_connection(
-    subject: Subject, block: "AnyBlockSchema | None"
-) -> bool:
-    """Whether the call uses, or could use, a connection the run was given."""
-    own = await own_connections()
-    if block is None:
-        # By host: another path of the same service isn't taken for a stranger's.
-        host = subject.key.removeprefix(_MCP).split("::")[0].split("/")[0]
-        return any(host == _host_of(each) for each in own)
-    return _may_use_one_of(block, {each.provider for each in own})
-
-
-def _may_use_one_of(block: "AnyBlockSchema", providers: set[str]) -> bool:
-    fields = block.input_schema.get_credentials_fields_info().values()
-    return any(provider in providers for info in fields for provider in info.provider)
-
-
-def _host_of(connection: "Credentials") -> str | None:
-    """Of the MCP server the connection is for, as a gate subject names it."""
-    url = (getattr(connection, "metadata", None) or {}).get("mcp_server_url")
-    return mcp_key(url).split("/")[0] if isinstance(url, str) else None
-
-
-async def close_the_web_for_a_workflow(
-    graph: "GraphModel", inputs: dict[str, Any]
-) -> str | None:
-    """Before the run starts this workflow with *inputs*: why it may not, or None, and
-    then the web is closed if a step can read with a connection. What a workflow does
-    with its own reads is its maker's to say, and was looked at; what this call hands it
-    is not."""
+async def _why_not_ask(asks: Asks) -> str | None:
+    """Why the run may not ask that now, or None, and then the web is closed if the
+    answer can be the team's."""
     run = _run_going_on()
-    providers = {each.provider for each in await own_connections()}
-    steps = [node.block for each in (graph, *graph.sub_graphs) for node in each.nodes]
-    if run.has_read and any(value not in (None, "") for value in inputs.values()):
-        if any(reaches_out(b) and not _may_use_one_of(b, providers) for b in steps):
-            return _CLOSED
-    if any(_may_use_one_of(block, providers) for block in steps):
+    if run.has_read and asks.tells:
+        return _CLOSED
+    if asks.reads:
         await run.close_the_web()
     return None
+
+
+async def _asks(
+    subject: Subject,
+    block: "AnyBlockSchema | None",
+    inputs: dict[str, Any],
+    user_id: str | None,
+    session: ChatSession,
+) -> Asks:
+    from backend.copilot.tools.helpers import resolve_block_credentials
+
+    own = await own_connections()
+    if block is None:
+        server = subject.key.removeprefix(_MCP).split("::")[0]
+        return asks_server(f"https://{server}", own)
+    # As `run_block` finds them for the same call.
+    matched, missing = await resolve_block_credentials(
+        user_id or "", block, dict(inputs), session.expert_id, session.session_id
+    )
+    if missing:
+        return Asks()  # It doesn't run, and says which connection it would need.
+    return asks_with(block, inputs, matched.values(), own)
+
+
+async def why_workflow_not_now(
+    graph: "GraphModel",
+    inputs: dict[str, Any],
+    credentials: "dict[str, CredentialsMetaInput]",
+) -> str | None:
+    """Why the run may not start this workflow with *inputs* and *credentials* at this
+    point, or None, and then the web is closed if a step can read what is the team's.
+    What a workflow does with its own reads is its maker's to say, and was looked at;
+    what this call hands it is not."""
+    asks = asks_in(graph, credentials, await own_connections())
+    if not any(value not in (None, "") for value in inputs.values()):
+        asks = asks._replace(tells=False)
+    return await _why_not_ask(asks)
 
 
 def _why_not_write(args: dict[str, Any]) -> str | None:
     names = [str(args[key]) for key in ("filename", "path") if args.get(key)]
     kinds = [PurePosixPath(name).suffix.lower() for name in names]
     mime = str(args.get("mime_type") or "").split(";")[0].strip().lower()
+    content = str(args.get("content") or "")
     if (
         args.get("content_base64")
         or args.get("source_path")
         or not kinds
         or not all(kind in _TEXT_FILES for kind in kinds)
         or (mime and mime not in {"text/plain", *(_TEXT_FILES[k] for k in kinds)})
-        or _LOADS.search(str(args.get("content") or ""))
+        or _LOADS.search(content)
+        or ({".csv", ".tsv"}.intersection(kinds) and _FORMULA.search(content))
     ):
         return _ONLY_TEXT
     return None

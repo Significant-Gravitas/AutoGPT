@@ -82,7 +82,10 @@ from backend.copilot.response_model import (
 from backend.copilot.sdk import service as sdk_service
 from backend.copilot.sdk.dummy import stream_chat_completion_dummy
 from backend.copilot.service import strip_user_context_tags
-from backend.copilot.session_permissions import is_unwatched_run
+from backend.copilot.session_permissions import (
+    is_unwatched_run,
+    resolve_session_permissions,
+)
 from backend.copilot.stream_heartbeat import wrap_stream_with_heartbeat
 from backend.copilot.tools.agent_browser import (
     browser_daemon_may_run,
@@ -1086,13 +1089,19 @@ class CoPilotProcessor:
                 if entry.scheduled is None:
                     # `_may_run_in` lets no turn but the routine's own get here.
                     raise RuntimeError("team_routine_without_its_schedule")
+                from backend.copilot.model import get_chat_session_metadata
+
                 # As stored: a turn that is started again goes on where it was.
-                stored = await _as_stored(session)
+                stored = await get_chat_session_metadata(
+                    session.session_id, session.user_id
+                )
                 run = UnwatchedRun(
                     session.session_id,
                     entry.message,
                     entry.scheduled.last_result,
-                    has_read=stored.metadata.team_routine_has_read is not False,
+                    # What can't be read there counts as read.
+                    has_read=stored is None
+                    or stored.metadata.team_routine_has_read is not False,
                 )
                 cost_context_stack.enter_context(running_unwatched(run))
             # The allowance, budget and tier checks that set up the turn share
@@ -1347,7 +1356,12 @@ class CoPilotProcessor:
                 file_ids=entry.file_ids,
                 message_metadata=entry.message_metadata,
                 model=entry.model,
-                permissions=entry.permissions,
+                permissions=(
+                    # Its chat says what a run has, whatever queued the turn.
+                    resolve_session_permissions(session)
+                    if is_unwatched_run(session)
+                    else entry.permissions
+                ),
                 envelope=envelope,
                 request_arrival_at=entry.request_arrival_at,
                 organization_id=session.organization_id,

@@ -50,6 +50,7 @@ SHORTEST_INTERVAL = timedelta(hours=1)
 TRY_AGAIN = timedelta(hours=1)
 # As one is whose responsible person has too many chats going.
 WAIT_FOR_A_CHAT = timedelta(minutes=5)
+_A_MINUTE = timedelta(minutes=1)
 # Enough of the last result to compare with. The whole text is in its chat.
 MAX_LAST_RESULT = 8_000
 # A run's result among its chat's last messages, which end in calls of tools and notes.
@@ -149,8 +150,8 @@ async def _claimed(row: prisma.models.ExpertRoutine, now: datetime) -> bool:
         return False
     data: ExpertRoutineUpdateManyMutationInput = {}
     if row.runAt is None:
-        # From when it was due, not from now: a late run doesn't move the next one.
-        after = max(now, was_due + SHORTEST_INTERVAL - timedelta(minutes=1))
+        # From the time it is a run of, not from now: a late one doesn't move the next.
+        after = max(now, _time_of(row, was_due) + SHORTEST_INTERVAL - _A_MINUTE)
         data["nextRunAt"] = next_run(
             row.crons, None, row.timezone or "UTC", after=after
         )
@@ -169,6 +170,17 @@ async def _claimed(row: prisma.models.ExpertRoutine, now: datetime) -> bool:
         data=data,
     )
     return moved > 0 and now - (row.runAt or was_due) <= LATEST
+
+
+def _time_of(row: prisma.models.ExpertRoutine, was_due: datetime) -> datetime:
+    """Which of the routine's times the run due at *was_due* is for: that one, or the one
+    before it, if it waited (`_wait_for_a_chat`)."""
+    time, before = was_due, was_due - LATEST - _A_MINUTE
+    while True:
+        at = next_run(row.crons, None, row.timezone or "UTC", after=before)
+        if at is None or at > was_due:
+            return time
+        time, before = at, at + _A_MINUTE
 
 
 async def start_team_routine_once(routine_id: str) -> bool:

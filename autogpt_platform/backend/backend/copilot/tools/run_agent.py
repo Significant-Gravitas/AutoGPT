@@ -23,7 +23,7 @@ from backend.copilot.gate.subject import (
     workflow_subject,
 )
 from backend.copilot.gate.unwatched import (
-    close_the_web_for_a_workflow,
+    why_workflow_not_now,
     why_workflow_not_unwatched,
 )
 from backend.copilot.gate.workflow import awaiting_whom, card_chat_for_run
@@ -560,15 +560,8 @@ class RunAgentTool(BaseTool):
                 asks = library_agent is None or (
                     library_agent.settings.human_in_the_loop_safe_mode
                 )
-                why = why_workflow_not_unwatched(
-                    graph, params.inputs, asks=asks
-                ) or await close_the_web_for_a_workflow(graph, params.inputs)
-                if why is not None:
-                    return ErrorResponse(
-                        message=why,
-                        error=NOT_IN_A_ROUTINES_RUN,
-                        session_id=session_id,
-                    )
+                if why := why_workflow_not_unwatched(graph, params.inputs, asks=asks):
+                    return _not_in_a_run(why, session_id)
 
             # Before the credential and input prompts: no setup card for a
             # run that the ceiling refuses anyway.
@@ -585,6 +578,13 @@ class RunAgentTool(BaseTool):
             )
             if prereq_error:
                 return prereq_error
+
+            if is_unwatched_run(session) and (
+                why := await why_workflow_not_now(
+                    graph, params.inputs, graph_credentials
+                )
+            ):
+                return _not_in_a_run(why, session_id)
 
             # Step 3: Execute or Schedule
             if is_schedule:
@@ -1715,6 +1715,12 @@ def _unexpected_error(error: Exception, session: ChatSession) -> ErrorResponse:
         error=str(error),
         session_id=session.session_id,
     ).from_outside(str(error))
+
+
+def _not_in_a_run(why: str, session_id: str) -> ErrorResponse:
+    return ErrorResponse(
+        message=why, error=NOT_IN_A_ROUTINES_RUN, session_id=session_id
+    )
 
 
 def _provider_refusal(graph: GraphModel, session_id: str) -> ErrorResponse | None:
