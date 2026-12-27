@@ -117,7 +117,7 @@ jobs:
     name: Post, edit or remove the release's message
     runs-on: ubuntu-latest
     # A held first post waits up to an hour for the team (runbook).
-    timeout-minutes: 80
+    timeout-minutes: 90
     permissions:
       contents: read
       deployments: write # the record of which message belongs to which release

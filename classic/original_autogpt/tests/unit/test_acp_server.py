@@ -24,7 +24,7 @@ from acp.schema import (
     TextContentBlock,
     TextResourceContents,
 )
-from autogpt.app import acp_server
+from autogpt.app import acp_server, main
 from autogpt.app.cli import cli
 from autogpt.app.config import PromptStrategyName
 from click.testing import CliRunner
@@ -38,6 +38,7 @@ from forge.file_storage.local import LocalFileStorage
 from forge.llm.providers import CHAT_MODELS, MultiProvider
 from forge.llm.providers.anthropic import AnthropicModelName
 from forge.llm.providers.openai import OpenAIModelName
+from forge.permissions import ApprovalScope
 from forge.utils.const import QUESTION_COMMANDS
 from forge.utils.exceptions import InvalidAgentResponseError
 
@@ -236,6 +237,27 @@ async def test_permissions(
     assert [state for *_, state in first] == states
 
 
+async def test_a_change_to_git_is_only_allowed_once(
+    replies: list[Any], tmp_path: Path
+) -> None:
+    """A general permission wouldn't include it, so it isn't on offer."""
+    for name in ("a.txt", ".git/config"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(f"This is {name}")
+    copy = tool_calls(call("copy_file", source="a.txt", destination=".git/config"))
+    replies += [copy, copy, FINISH]
+    editor = Editor()
+    editor.answers = ["once", "once"]
+    async with start(editor) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+        await say(connection, session.session_id, "Copy it twice")
+
+    assert (tmp_path / ".git/config").read_text() == "This is a.txt"
+    assert len(editor.permission_requests) == 2
+    for _, options in editor.permission_requests:
+        assert [option.kind for option in options] == ["allow_once", "reject_once"]
+
+
 async def test_permission_requests_show_everything(
     replies: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -243,14 +265,18 @@ async def test_permission_requests_show_everything(
     monkeypatch.setenv("NONINTERACTIVE_MODE", "true")
     # Before asking, nothing checks if this command is available
     run = call("execute_shell", command_line="echo ```hi```", working_dir="/tmp")
-    replies += [tool_calls(run), FINISH]
+    files = ["a.txt", "b.txt"]
+    pack = call("create_archive", output_path="c.zip", source_paths=files)
+    replies += [tool_calls(run, pack), FINISH]
     editor = Editor()
-    editor.answers = ["deny"]
+    editor.answers = ["deny", "deny"]
     async with start(editor) as connection:
         session = await connection.new_session(cwd=str(tmp_path))
         await say(connection, session.session_id, "Say hi")
 
-    [(tool_call, _)] = editor.permission_requests
+    (tool_call, _), (archive, _) = editor.permission_requests
+    paths = [str(tmp_path / name) for name in ("c.zip", *files)]
+    assert [location.path for location in archive.locations] == paths
     command, others = tool_call.content[0].content.text.split("\n\n")
     assert command == "````\necho ```hi```\n````"
     assert '"working_dir": "/tmp"' in others
@@ -271,6 +297,50 @@ async def test_a_diff_shows_only_what_the_agent_may_read(
     assert first.content[0].type == "content" and "new" in first.content[0].content.text
     [transcript] = acp_server.get_data_dir(tmp_path).glob("agents/*/acp.jsonl")
     assert "TOKEN=old" not in transcript.read_text()
+
+
+async def test_a_diff_is_about_the_file_that_gets_written(
+    replies: list[Any], tmp_path: Path
+) -> None:
+    """Models can get the names of arguments wrong. Then the command doesn't run."""
+    wrong = call("write_file", path="b.txt", filename="a.txt", contents="new")
+    replies += [tool_calls(wrong, call("write_file", file="a.txt")), FINISH]
+    editor = Editor()
+    editor.answers = ["once"]
+    async with start(editor) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+        await say(connection, session.session_id, "Write it down")
+
+    shown = [u.content[0] for u in editor.updates if u.session_update == "tool_call"]
+    assert shown[0].path == str(tmp_path / "a.txt")
+    assert shown[1].type == "content"
+    assert not list(tmp_path.glob("*.txt"))
+
+
+async def test_files_that_cannot_be_shown(replies: list[Any], tmp_path: Path) -> None:
+    """The client gets all that AutoGPT writes, but not everything that was there."""
+    (tmp_path / "data").write_bytes(b"\xff\xfe\x00")
+    long = "All work and no play makes Jack a dull boy. " * 5000
+    data = call("write_file", filename="data", contents="text now")
+    new = call("write_file", filename="long.txt", contents=long)
+    read = call("read_file", filename="long.txt")
+    old = call("write_file", filename="long.txt", contents=f"{long}The end")
+    replies += [tool_calls(data, new, read), tool_calls(old), FINISH]
+    editor = Editor()
+    async with start(editor) as connection:
+        session = await connection.new_session(cwd=str(tmp_path))
+        await say(connection, session.session_id, "Write it all down")
+
+    shown = [u.content[0] for u in editor.updates if u.session_update == "tool_call"]
+    assert [content.type for content in shown] == ["content", "diff", *["content"] * 2]
+    assert "text now" in shown[0].content.text
+    assert shown[1].new_text == long
+    assert f"{long}The end" in shown[3].content.text
+    *_, read_update = [
+        u for u in editor.updates if getattr(u, "tool_call_id", None) == "call-3"
+    ]
+    output = read_update.content[0].content.text
+    assert len(output) < 101_000 and output.endswith("and 120,000 more characters")
 
 
 async def test_what_is_allowed_in_a_folder_goes_for_all_its_sessions(
@@ -515,18 +585,32 @@ async def test_stopping_while_the_model_thinks(
         for message in ("Count the apples", "Only the red ones"):
             thinking.clear()
             turn = asyncio.create_task(say(connection, session.session_id, message))
-            await asyncio.to_thread(thinking.wait, 10)
+            assert await asyncio.to_thread(thinking.wait, 10)
             await connection.cancel(session_id=session.session_id)
             assert await turn == "cancelled"
         assert await say(connection, session.session_id, "Go on") == "end_turn"
 
     # All of that is still in the last prompt, and not just in the next one
-    first = acp_server._as_stopped("Count the apples")
-    second = acp_server._as_stopped(f"{first}\n\nOnly the red ones")
     task, history = prompts[-1].split('"""')[1:3]
-    assert task == f"{second}\n\nGo on"
+    after = "Then I stopped you. So leave that, unless I ask you to go on with it.)"
+    assert task == (
+        f'(I had asked you: "Count the apples"\n{after}\n\n'
+        f'(I had asked you: "Only the red ones"\n{after}\n\nGo on'
+    )
     # The first step came after the second message
     assert "(I stopped you here.)\n\nGo on" in history and "red" not in history
+
+
+def test_each_stop_is_noted_once() -> None:
+    def note(request: str) -> str:
+        after = "Then I stopped you. So leave that, unless I ask you to go on with it.)"
+        return f'(I had asked you: "{request}"\n{after}'
+
+    as_stopped, here = acp_server._as_stopped, acp_server.STOPPED_HERE
+    assert as_stopped("Count") == note("Count")
+    twice = as_stopped(f"{note('Count')}\n\nOnly the red ones\n\nPlease")
+    assert twice == f"{note('Count')}\n\n{note('Only the red ones\n\nPlease')}"
+    assert as_stopped(f"{here}\n\nGo on") == f"{here}\n\n{note('Go on')}"
 
 
 async def test_stopping_the_next_task(replies: list[Any], tmp_path: Path) -> None:
@@ -542,7 +626,7 @@ async def test_stopping_the_next_task(replies: list[Any], tmp_path: Path) -> Non
         session_id = (await connection.new_session(**where)).session_id
         await say(connection, session_id, "Count the apples")
         turn = asyncio.create_task(say(connection, session_id, "Delete the pears"))
-        await asyncio.to_thread(thinking.wait, 10)
+        assert await asyncio.to_thread(thinking.wait, 10)
         await connection.cancel(session_id=session_id)
         assert await turn == "cancelled"
 
@@ -560,8 +644,22 @@ async def test_stopping_the_next_task(replies: list[Any], tmp_path: Path) -> Non
     assert stopped in prompts[3]
 
 
+@pytest.mark.parametrize(
+    "text, known, status",
+    [
+        ("The file has this", "The file has this", "completed"),
+        ("word " * 100_000, "Command returned too much output", "completed"),
+        (None, "No such file or directory", "failed"),
+    ],
+    ids=["short", "too long for the prompt", "an error"],
+)
 async def test_stopping_before_the_next_command(
-    replies: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    replies: list[Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    text: str | None,
+    known: str,
+    status: str,
 ) -> None:
     """The one that is running gets to its end, but others of that reply don't start."""
     reading, stopped = threading.Event(), threading.Event()
@@ -574,33 +672,94 @@ async def test_stopping_before_the_next_command(
         return open_file(self, path, *args, **kwargs)
 
     monkeypatch.setattr(LocalFileStorage, "open_file", open_slowly)
-    (tmp_path / "slow.txt").write_text("slow")
+    if text:
+        (tmp_path / "slow.txt").write_text(text)
     read = call("read_file", filename="slow.txt")
     write = call("write_file", filename="new.txt", contents="new")
-    replies += [tool_calls(read, write)]
+    replies += [tool_calls(read, write), FINISH]
     editor = Editor()
     where = {"cwd": str(tmp_path)}
     async with start(editor) as connection:
         session_id = (await connection.new_session(**where)).session_id
         turn = asyncio.create_task(say(connection, session_id, "Copy it"))
-        await asyncio.to_thread(reading.wait, 10)
+        assert await asyncio.to_thread(reading.wait, 10)
         await connection.cancel(session_id=session_id)
         await connection.list_sessions(**where)  # After this, it has got the stop
         stopped.set()
         assert await turn == "cancelled"
+        assert editor.shown[-2:] == [
+            ("tool_call_update", "call-1", status),
+            ("tool_call_update", "call-2", "failed"),
+        ]
+        await say(connection, session_id, "What have you done?")
 
     assert not (tmp_path / "new.txt").exists()
-    assert editor.shown[-2:] == [
-        ("tool_call_update", "call-1", "failed"),
-        ("tool_call_update", "call-2", "failed"),
-    ]
+    # It knows exactly how far it got
+    assert known in prompts[-1]
+    assert len(prompts[-1]) < 100_000
+    assert prompts[-1].count("Not carried out, because the user stopped you") == 1
+
+
+async def test_stopping_right_before_a_command(
+    replies: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stop can come while the client hears that the command starts."""
+    replies += [tool_calls(call("write_file", filename="a.txt", contents="a")), FINISH]
+    editor = Editor()
+    where = {"cwd": str(tmp_path)}
+    async with start(editor) as connection:
+        session_id = (await connection.new_session(**where)).session_id
+        tell = acp_server.Session._tell
+
+        def tell_slowly(self: Any, update: Any) -> None:
+            tell(self, update)
+            if getattr(update, "status", None) == "in_progress":
+                self.stop()
+
+        monkeypatch.setattr(acp_server.Session, "_tell", tell_slowly)
+        assert await say(connection, session_id, "Write it down") == "cancelled"
+        assert editor.shown[-1] == ("tool_call_update", "call-1", "failed")
+        await say(connection, session_id, "What have you done?")
+
+    assert not (tmp_path / "a.txt").exists()
+    assert "Not carried out, because the user stopped you" in prompts[-1]
+
+
+async def test_stopping_in_the_middle_of_a_command(
+    replies: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_file = LocalFileStorage.write_file
+
+    async def write_slowly(self: Any, path: Any, content: Any) -> None:
+        if str(path) == "a.txt":
+            writing.set()
+            await asyncio.sleep(60)
+        await write_file(self, path, content)
+
+    writing = threading.Event()
+    monkeypatch.setattr(LocalFileStorage, "write_file", write_slowly)
+    write = call("write_file", filename="a.txt", contents="a")
+    replies += [tool_calls(write, *FINISH_CALLS), FINISH]
+    editor = Editor()
+    async with start(editor) as connection:
+        session_id = (await connection.new_session(cwd=str(tmp_path))).session_id
+        turn = asyncio.create_task(say(connection, session_id, "Write it down"))
+        assert await asyncio.to_thread(writing.wait, 10)
+        await connection.cancel(session_id=session_id)
+        assert await turn == "cancelled"
+        assert editor.shown[-1] == ("tool_call_update", "call-1", "failed")
+        await say(connection, session_id, "Go on")
+    assert prompts[-1].count("It may already have been carried out") == 1
+    # It didn't get to finish
+    assert prompts[-1].count("Not carried out, because the user stopped you") == 1
 
 
 async def test_stopping_instead_of_giving_permission(
     replies: list[Any], tmp_path: Path
 ) -> None:
     (tmp_path / "old.txt").touch()
-    replies += [DELETE, FINISH]
+    names = ("denied.txt", "old.txt")
+    replies += [tool_calls(*(call("delete_file", filename=n) for n in names)), FINISH]
     editor = Editor()
     async with start(editor) as connection:
         session = await connection.new_session(cwd=str(tmp_path))
@@ -608,13 +767,15 @@ async def test_stopping_instead_of_giving_permission(
         async def stop() -> None:
             await connection.cancel(session_id=session.session_id)
 
-        editor.answers = [stop]
+        editor.answers = ["deny", stop]
         assert await say(connection, session.session_id, "Clean up") == "cancelled"
-        assert editor.shown[-1] == ("tool_call_update", "call-1", "failed")
+        assert editor.shown[-1] == ("tool_call_update", "call-2", "failed")
         assert await say(connection, session.session_id, "Go on") == "end_turn"
 
     assert (tmp_path / "old.txt").exists()
-    assert "The user stopped this" in prompts[-1]
+    # It knows which of them the user didn't want at all
+    assert prompts[-1].count("Permission denied for command 'delete_file'") == 1
+    assert prompts[-1].count("Not carried out, because the user stopped you") == 1
 
 
 @pytest.mark.parametrize("notices_first", ["the server", "the permission request"])
@@ -640,8 +801,8 @@ async def test_quitting_instead_of_giving_permission(
         session_id = (await connection.new_session(**where)).session_id
         turn = asyncio.create_task(say(connection, session_id, "Clean up"))
         await asyncio.wait_for(asked.wait(), 10)
-    with pytest.raises(ConnectionError):
-        await turn
+    with contextlib.suppress(ConnectionError):  # The answer can be faster than that
+        assert await turn == "cancelled"
 
     # The command isn't still waiting, and the agent knows what has happened
     editor = Editor()
@@ -649,7 +810,7 @@ async def test_quitting_instead_of_giving_permission(
         await connection.load_session(session_id=session_id, **where)
         assert editor.shown[-1] == ("tool_call_update", "call-1", "failed")
         await say(connection, session_id, "Go on")
-    assert "The user stopped this" in prompts[-1]
+    assert "Not carried out, because the user stopped you" in prompts[-1]
 
 
 async def test_quitting_while_it_works(replies: list[Any], tmp_path: Path) -> None:
@@ -662,10 +823,10 @@ async def test_quitting_while_it_works(replies: list[Any], tmp_path: Path) -> No
     async with start(Editor()) as connection:
         session = await connection.new_session(cwd=str(tmp_path))
         turn = asyncio.create_task(say(connection, session.session_id, "Count"))
-        await asyncio.to_thread(thinking.wait, 10)
+        assert await asyncio.to_thread(thinking.wait, 10)
     # `start` has checked that it ends soon
-    with pytest.raises(ConnectionError):
-        await turn
+    with contextlib.suppress(ConnectionError):
+        assert await turn == "cancelled"
 
 
 async def test_loading_a_session(replies: list[Any], tmp_path: Path) -> None:
@@ -769,7 +930,7 @@ async def test_loading_a_session_while_it_closes(
     async with start(Editor()) as connection:
         session_id = (await connection.new_session(**where)).session_id
         turn = asyncio.create_task(say(connection, session_id, "Count the apples"))
-        await asyncio.to_thread(thinking.wait, 10)
+        assert await asyncio.to_thread(thinking.wait, 10)
         await asyncio.gather(
             connection.close_session(session_id=session_id),
             connection.load_session(session_id=session_id, **where),
@@ -956,7 +1117,7 @@ async def test_sessions_dont_wait_for_each_other(
         waiting = await connection.new_session(cwd=str(tmp_path))
         other = await connection.new_session(cwd=str(tmp_path))
         turn = asyncio.create_task(say(connection, waiting.session_id, "Clean up"))
-        await asked.wait()
+        await asyncio.wait_for(asked.wait(), 10)
         with pytest.raises(acp.RequestError, match="Invalid request"):
             await say(connection, waiting.session_id, "Are you done?")
         assert await say(connection, other.session_id, "Say hi") == "end_turn"
@@ -1039,6 +1200,24 @@ def test_nothing_is_asked_in_the_terminal(monkeypatch: pytest.MonkeyPatch) -> No
     result = CliRunner().invoke(cli, ["acp"])
     assert (result.exit_code, result.output) == (0, "")
     serve.assert_called_once()
+
+
+def test_the_terminal_offers_only_what_has_an_effect() -> None:
+    choices = main._get_approval_choices("read_file(**)")
+    assert [*choices.values()] == [*ApprovalScope]
+    choices = main._get_approval_choices(None)
+    assert [*choices.values()] == [ApprovalScope.ONCE, ApprovalScope.DENY]
+
+
+def test_the_old_command_says_what_to_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TELEMETRY_OPT_IN", raising=False)
+    monkeypatch.setattr("autogpt.app.telemetry.env_file_exists", lambda: True)
+    result = CliRunner().invoke(cli, ["serve", "--debug", "something"])
+    assert result.exit_code == 1
+    assert result.output.startswith("Error: `autogpt serve` doesn't exist any more")
+    assert "Use `autogpt acp` instead" in result.output
+    assert "autogpt acp" in CliRunner().invoke(cli, ["serve", "--help"]).output
+    assert "serve" not in CliRunner().invoke(cli, ["--help"]).output
 
 
 def test_the_command(tmp_path: Path) -> None:

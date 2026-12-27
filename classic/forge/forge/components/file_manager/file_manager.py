@@ -326,7 +326,7 @@ class FileManagerComponent(
     def _leads_to_git(self, folder: str | Path, file: Path) -> bool:
         """Whether a file gets into a .git folder that the name of its folder hides."""
         git_data = GitData(self.workspace.root)
-        if git_data.includes(file):
+        if git_data.is_named_in(file):
             return True
         # There can be a link
         target = self.workspace.get_path(folder / file)
