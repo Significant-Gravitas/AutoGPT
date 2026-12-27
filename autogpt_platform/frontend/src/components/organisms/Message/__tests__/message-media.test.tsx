@@ -74,6 +74,15 @@ describe("images Otto writes as HTML", () => {
     expect(container.innerHTML).not.toContain("/anything");
   });
 
+  it.each([
+    `<code><img src="${OUTSIDE}" alt="cat"></code>`,
+    `<pre><code class="language-text"><b><img src="${OUTSIDE}" alt="cat"></b></code></pre>`,
+    `<pre><code class="language-mermaid"><img src="${OUTSIDE}" alt="cat"></code></pre>`,
+  ])("are links on a shared page wherever they stand: %s", async (html) => {
+    const container = await renderBubble(`Look\n\n${html}`, { shared: true });
+    expect(addressesDrawn(container)).toEqual([]);
+  });
+
   it("don't put a link in a link", async () => {
     const container = await renderBubble(
       `Look [![cat](${OUTSIDE})](https://example.com/cat)`,

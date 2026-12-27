@@ -30,10 +30,10 @@ function treatChildren(parent: HastNode, options: Options, inLink: boolean) {
     .filter((child) => child.tagName !== "source")
     .map((child) => {
       if (child.tagName === "img") return treatImage(child, options, inLink);
-      if (child.tagName === "code" && !options.allowOutside)
-        return treatDiagram(child);
       treatChildren(child, options, inLink || child.tagName === "a");
-      return child;
+      return child.tagName === "code" && !options.allowOutside
+        ? treatDiagram(child)
+        : child;
     });
 }
 
