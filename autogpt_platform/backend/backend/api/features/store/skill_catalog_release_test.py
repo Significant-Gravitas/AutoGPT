@@ -221,6 +221,13 @@ def test_without_hashes_a_wrong_executable_list_fails(
         load_release(tmp_path)
 
 
+def test_without_hashes_a_catalog_with_no_experts_folder_loads(tmp_path: Path):
+    drop_hashes(write_catalog(tmp_path, {"demo": {}}))
+    (tmp_path / "experts").rmdir()
+
+    assert load_release(tmp_path).experts == []
+
+
 def test_an_unknown_schema_is_refused(tmp_path: Path):
     write_catalog(tmp_path, {"demo": {}})
     manifest = json.loads((tmp_path / "release.json").read_text(encoding="utf-8"))

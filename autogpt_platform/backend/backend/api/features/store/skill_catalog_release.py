@@ -227,7 +227,7 @@ def _with_hashes(root: Path, manifest: dict) -> dict:
     if executable:
         raise CatalogError(f"executable_files not found: {sorted(executable)}")
     try:
-        roster = load_roster(root)
+        roster = load_roster(root) if (root / EXPERTS_DIR).is_dir() else []
     except (RosterError, UnicodeDecodeError) as exc:
         raise CatalogError(str(exc)) from exc
     return {
