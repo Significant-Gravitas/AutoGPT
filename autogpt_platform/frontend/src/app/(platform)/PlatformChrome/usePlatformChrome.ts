@@ -47,6 +47,13 @@ export function usePlatformChrome() {
 
   const isBuilderRoute = matchesRoute(pathname, "/build");
 
+  // Pages sized to the viewport show the plan banner in their own notice
+  // area, so it can't push them past the fold; the builder keeps its canvas.
+  const placesOwnOrgPlanBanner =
+    isCopilotRoute ||
+    isBuilderRoute ||
+    matchesRoute(pathname, "/library/agents");
+
   // Logged-out marketplace visitors get public navigation and a trial CTA.
   // Waits for the session check so it never flashes at logged-in users.
   const showTourSidebar =
@@ -69,5 +76,6 @@ export function usePlatformChrome() {
     // (defaultOpen seed for hard loads; BuilderSidebarAutoClose handles
     // client-side navigation).
     isBuilderRoute,
+    showOrgPlanBanner: !placesOwnOrgPlanBanner,
   };
 }

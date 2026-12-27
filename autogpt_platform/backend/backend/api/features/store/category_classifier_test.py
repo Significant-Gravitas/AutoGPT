@@ -1,3 +1,4 @@
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -5,6 +6,11 @@ import httpx
 import pytest
 
 from backend.util.clients import OPENROUTER_BASE_URL
+from backend.util.local_model_test_helpers import (
+    LOCAL_MODEL,
+    LocalModelServer,
+    local_transport,
+)
 
 from . import category_classifier
 from .categories import StoreCategory
@@ -102,3 +108,24 @@ async def test_a_long_description_is_truncated_before_it_is_sent(monkeypatch):
     prompt = client.chat.completions.create.await_args.kwargs["messages"][0]["content"]
     assert "x" * 2000 in prompt
     assert "x" * 2001 not in prompt
+
+
+@pytest.fixture
+async def local_model() -> AsyncIterator[LocalModelServer]:
+    async with local_transport() as server:
+        yield server
+
+
+async def test_a_local_model_server_classifies_on_its_own_model(
+    local_model: LocalModelServer,
+):
+    # Self-hosted under CHAT_USE_LOCAL, the server has no model by the cloud
+    # name STORE_CATEGORY_MODEL defaults to, and answers it with a 404 (#17523).
+    local_model.replies[LOCAL_MODEL] = "finance"
+
+    category = await classify_category(
+        "Invoice Chaser", "Chases invoices", "Emails debtors."
+    )
+
+    assert category is StoreCategory.FINANCE
+    assert local_model.models == [LOCAL_MODEL]

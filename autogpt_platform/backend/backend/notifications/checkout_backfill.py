@@ -20,8 +20,8 @@ That also makes a run resumable: an interrupted or repeated one picks up
 where the last one stopped.
 """
 
-import asyncio
 import logging
+from asyncio import sleep
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 
@@ -199,7 +199,7 @@ async def apply(
     succeeded = failed = skipped = 0
     for index, change in enumerate(changes):
         if index:
-            await asyncio.sleep(WRITE_INTERVAL_SECONDS)
+            await sleep(WRITE_INTERVAL_SECONDS)
         if on_progress and index and index % 100 == 0:
             on_progress(index, len(changes))
         email = change.opener.person.email

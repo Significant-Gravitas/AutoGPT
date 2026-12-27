@@ -17,19 +17,19 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
     category: "web",
     running: "Searching the web for",
     done: "Searched the web for",
-    subject: (input) => quoted(input, "query"),
+    subject: (input, context) => quoted(input, "query", 50, context),
   },
   web_fetch: {
     category: "web",
     running: "Fetching",
     done: "Fetched",
-    subject: (input) => quoted(input, "url", 60),
+    subject: (input, context) => quoted(input, "url", 60, context),
   },
   browser_navigate: {
     category: "browser",
     running: "Opening",
     done: "Opened",
-    subject: (input) => quoted(input, "url", 60),
+    subject: (input, context) => quoted(input, "url", 60, context),
   },
   browser_act: {
     category: "browser",
@@ -45,12 +45,17 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
     category: "bash",
     running: "Running command",
     done: "Ran command",
-    subject: (input) => quoted(input, "command", 60),
+    subject: (input, context) => quoted(input, "command", 60, context),
   },
   start_desktop: {
     category: "browser",
     running: "Starting desktop",
     done: "Started desktop",
+  },
+  desktop_browser: {
+    category: "browser",
+    running: "Using the desktop browser",
+    done: "Used the desktop browser",
   },
   list_workspace_files: {
     category: "file-list",
@@ -62,15 +67,17 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
     category: "file-read",
     running: "Reading",
     done: "Read",
-    subject: (input) =>
-      quoted(input, "path", 60) ?? quoted(input, "filename", 60),
+    subject: (input, context) =>
+      quoted(input, "path", 60, context) ??
+      quoted(input, "filename", 60, context),
   },
   write_workspace_file: {
     category: "file-write",
     running: "Writing",
     done: "Wrote",
-    subject: (input) =>
-      quoted(input, "path", 60) ?? quoted(input, "filename", 60),
+    subject: (input, context) =>
+      quoted(input, "path", 60, context) ??
+      quoted(input, "filename", 60, context),
   },
   read_tool_result: {
     category: "file-read",
@@ -81,8 +88,9 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
     category: "file-delete",
     running: "Deleting",
     done: "Deleted",
-    subject: (input) =>
-      quoted(input, "path", 60) ?? quoted(input, "filename", 60),
+    subject: (input, context) =>
+      quoted(input, "path", 60, context) ??
+      quoted(input, "filename", 60, context),
   },
   list_schedules: {
     category: "schedule",
@@ -110,7 +118,7 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
     category: "schedule",
     running: "Saving routine",
     done: "Saved routine",
-    subject: (input) => quoted(input, "title"),
+    subject: (input, context) => quoted(input, "title", 50, context),
   },
   delete_schedule: {
     category: "schedule",
@@ -126,7 +134,7 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
     category: "chat",
     running: "Posting to",
     done: "Posted to",
-    subject: (input) => quoted(input, "channel"),
+    subject: (input, context) => quoted(input, "channel", 50, context),
   },
   edit_chat_platform_message: {
     category: "chat",
@@ -171,19 +179,23 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
     running: "Running block",
     done: "Ran block",
     subject: (_input, context) =>
-      quotedName(getBlockDisplayName(context.displayName, context.output)),
+      quotedName(
+        getBlockDisplayName(context.displayName, context.output),
+        50,
+        context,
+      ),
   },
   find_capability: {
     category: "block",
     running: "Searching capabilities for",
     done: "Searched capabilities for",
-    subject: (input) => quoted(input, "query"),
+    subject: (input, context) => quoted(input, "query", 50, context),
   },
   describe_capability: {
     category: "block",
     running: "Reading capability",
     done: "Read capability",
-    subject: (input) => quotedName(strField(input, "id")),
+    subject: (input, context) => quotedName(strField(input, "id"), 50, context),
   },
   run_capability: {
     category: "block",
@@ -193,6 +205,8 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
       quotedName(
         getBlockDisplayName(context.displayName, context.output) ??
           strField(input, "id"),
+        50,
+        context,
       ),
   },
   resume_capability: {
@@ -200,7 +214,11 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
     running: "Resuming",
     done: "Resumed",
     subject: (_input, context) =>
-      quotedName(getBlockDisplayName(context.displayName, context.output)),
+      quotedName(
+        getBlockDisplayName(context.displayName, context.output),
+        50,
+        context,
+      ),
   },
   schedule_agent: {
     category: "agent",
@@ -212,13 +230,17 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
     running: "Continuing block run",
     done: "Continued block run",
     subject: (_input, context) =>
-      quotedName(getBlockDisplayName(context.displayName, context.output)),
+      quotedName(
+        getBlockDisplayName(context.displayName, context.output),
+        50,
+        context,
+      ),
   },
   run_mcp_tool: {
     category: "mcp",
     running: "Running MCP tool",
     done: "Ran MCP tool",
-    subject: (input) => quoted(input, "tool_name"),
+    subject: (input, context) => quoted(input, "tool_name", 50, context),
   },
   get_mcp_guide: {
     category: "docs",
@@ -229,7 +251,7 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
     category: "docs",
     running: "Searching docs for",
     done: "Searched docs for",
-    subject: (input) => quoted(input, "query"),
+    subject: (input, context) => quoted(input, "query", 50, context),
   },
   get_doc_page: {
     category: "docs",
@@ -241,19 +263,19 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
     category: "skill",
     running: "Saving skill",
     done: "Saved skill",
-    subject: (input) => quoted(input, "name"),
+    subject: (input, context) => quoted(input, "name", 50, context),
   },
   read_skill: {
     category: "skill",
     running: "Reading skill",
     done: "Read skill",
-    subject: (input) => quoted(input, "name"),
+    subject: (input, context) => quoted(input, "name", 50, context),
   },
   delete_skill: {
     category: "skill",
     running: "Deleting skill",
     done: "Deleted skill",
-    subject: (input) => quoted(input, "name"),
+    subject: (input, context) => quoted(input, "name", 50, context),
   },
   list_skills: {
     category: "skill",
@@ -271,13 +293,13 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
     category: "feature",
     running: "Searching feature requests for",
     done: "Searched feature requests for",
-    subject: (input) => quoted(input, "query"),
+    subject: (input, context) => quoted(input, "query", 50, context),
   },
   create_feature_request: {
     category: "feature",
     running: "Filing feature request",
     done: "Filed feature request",
-    subject: (input) => quoted(input, "title"),
+    subject: (input, context) => quoted(input, "title", 50, context),
   },
   get_platform_info: {
     category: "info",
@@ -303,15 +325,20 @@ export const PLATFORM_TOOL_CATALOG: Record<string, ToolMeta> = {
     category: "question",
     running: "Asking you a question",
     done: "Asked you a question",
-    subject: (input) => {
-      const direct = quoted(input, "question", 60);
+    subject: (input, context) => {
+      const direct = quoted(input, "question", 60, context);
       if (direct) return direct;
       const first = Array.isArray(input.questions)
         ? (input.questions as unknown[])[0]
         : null;
       return first && typeof first === "object"
-        ? quoted(first as ToolInput, "question", 60)
+        ? quoted(first as ToolInput, "question", 60, context)
         : null;
     },
+  },
+  end_interview: {
+    category: "team",
+    running: "Wrapping up",
+    done: "Wrapped up",
   },
 };

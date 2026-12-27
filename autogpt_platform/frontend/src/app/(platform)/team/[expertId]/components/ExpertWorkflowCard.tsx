@@ -15,13 +15,14 @@ import { useState } from "react";
 import { ExpertCover } from "../../components/ExpertTeamCard/components/ExpertCover";
 import { ExpertWorkflowActions } from "./ExpertWorkflowActions";
 import { ExpertWorkflowRunButton } from "./ExpertWorkflowRunButton";
-import { useExpertWorkflowCard } from "./useExpertWorkflowCard";
+import { NOT_LOADED, useExpertWorkflowCard } from "./useExpertWorkflowCard";
 import { WorkflowChain } from "./WorkflowChain";
 import { WorkflowCredentialStack } from "./WorkflowCredentialStack";
 
 interface Props {
   workflow: ExpertWorkflowRef;
   libraryAgent: LibraryAgent | undefined;
+  isLibraryLoaded: boolean;
   expertId?: string;
   coverColor: string | undefined;
   onAsk?: (prompt: string) => void;
@@ -30,12 +31,14 @@ interface Props {
 export function ExpertWorkflowCard({
   workflow,
   libraryAgent,
+  isLibraryLoaded,
   expertId,
   coverColor,
   onAsk,
 }: Props) {
   const {
     name,
+    isLeftOut,
     runCount,
     isTriggerWorkflow,
     status,
@@ -49,6 +52,7 @@ export function ExpertWorkflowCard({
   } = useExpertWorkflowCard({
     workflow,
     libraryAgent,
+    isLibraryLoaded,
     expertId,
   });
   const [hasImageError, setHasImageError] = useState(false);
@@ -62,7 +66,7 @@ export function ExpertWorkflowCard({
         <NextLink
           href={libraryHref}
           aria-label={`Open ${name} tasks`}
-          className="absolute inset-0 z-0 rounded-xl"
+          className="absolute inset-0 z-base rounded-xl"
         />
       ) : null}
 
@@ -88,7 +92,7 @@ export function ExpertWorkflowCard({
             </div>
           </>
         )}
-        <div className="pointer-events-auto absolute top-2 right-2 z-10 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100">
+        <div className="pointer-events-auto absolute top-2 right-2 z-raised flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100">
           <ExpertWorkflowActions
             workflow={workflow}
             expertId={expertId}
@@ -104,7 +108,8 @@ export function ExpertWorkflowCard({
       <div className="pointer-events-none relative flex flex-1 flex-col px-3 pt-2.5 pb-3">
         <div className="hyphens-auto">
           <Text
-            variant="large-medium"
+            variant="large"
+            weight="medium"
             tone="primary"
             className="line-clamp-2 break-words"
           >
@@ -140,7 +145,7 @@ export function ExpertWorkflowCard({
           </span>
         </div>
         {libraryAgent ? (
-          <div className="relative z-10 mt-auto flex items-center justify-between gap-3 pt-3">
+          <div className="relative z-raised mt-auto flex items-center justify-between gap-3 pt-3">
             <WorkflowCredentialStack providers={credentialProviders} />
             <span className="pointer-events-auto ml-auto">
               <ExpertWorkflowRunButton
@@ -151,6 +156,10 @@ export function ExpertWorkflowCard({
               />
             </span>
           </div>
+        ) : isLeftOut ? (
+          <Text variant="small" tone="muted" className="mt-3">
+            {NOT_LOADED}
+          </Text>
         ) : null}
       </div>
     </div>

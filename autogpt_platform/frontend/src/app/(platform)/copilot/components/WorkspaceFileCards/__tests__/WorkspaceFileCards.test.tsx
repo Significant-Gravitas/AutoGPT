@@ -24,7 +24,7 @@ vi.mock("../../ArtifactPanel/downloadArtifact", () => ({
     downloadArtifactMock(...(args as [])),
 }));
 
-const downloadFilesAsZipMock = vi.fn(() => Promise.resolve());
+const downloadFilesAsZipMock = vi.fn<() => Promise<string[]>>(async () => []);
 vi.mock(
   "../../ContextPanel/components/FilesTab/helpers",
   async (importOriginal) => {
@@ -115,10 +115,15 @@ function activityMessages(): UIMessage[] {
 
 beforeEach(() => {
   server.use(getListWorkspaceFilesMockHandler200(listResponse()));
+  // The chat page sets the open chat's saved scope; the files load in it.
+  useCopilotUIStore.setState({
+    artifactTenantScope: { organizationId: null, teamId: null },
+  });
 });
 
 afterEach(() => {
   useCopilotUIStore.setState({
+    artifactTenantScope: null,
     artifactPanel: {
       isOpen: false,
       activeArtifact: null,
@@ -134,7 +139,7 @@ afterEach(() => {
   downloadArtifactMock.mockClear();
   downloadArtifactMock.mockImplementation(() => Promise.resolve());
   downloadFilesAsZipMock.mockClear();
-  downloadFilesAsZipMock.mockImplementation(() => Promise.resolve());
+  downloadFilesAsZipMock.mockResolvedValue([]);
   toastSpy.mockClear();
 });
 
@@ -259,6 +264,61 @@ describe("WorkspaceFileCards", () => {
     await waitFor(() => expect(deleted).toBe(true));
   });
 
+  it("deletes an expert's document in the team it is kept in", async () => {
+    let isDeleted = false;
+    const deletedIn: (string | null)[][] = [];
+    server.use(
+      http.get("*/api/workspace/files", ({ request }) => {
+        const isExperts = new URL(request.url).searchParams.has("expert_id");
+        if (!isExperts) return HttpResponse.json(listResponse());
+        return HttpResponse.json({
+          files: isDeleted
+            ? []
+            : [
+                {
+                  id: "alpha-document",
+                  name: "alpha-brief.md",
+                  path: "/sessions/alpha-chat/alpha-brief.md",
+                  mime_type: "text/markdown",
+                  size_bytes: 128,
+                  origin: "generated",
+                  created_at: "2026-12-01T10:00:00Z",
+                  expert_id: "expert-maria",
+                  organization_id: "org-acme",
+                  team_id: "team-alpha",
+                },
+              ],
+          offset: 0,
+          has_more: false,
+        });
+      }),
+      http.delete("*/api/workspace/files/alpha-document", ({ request }) => {
+        isDeleted = true;
+        deletedIn.push([
+          request.headers.get("X-Org-Id"),
+          request.headers.get("X-Team-Id"),
+        ]);
+        return HttpResponse.json({ deleted: true });
+      }),
+    );
+    render(
+      <WorkspaceFileCards
+        sessionId={SESSION}
+        expert={{ id: "expert-maria", name: "Maria" }}
+      />,
+    );
+
+    fireEvent.click(await screen.findByLabelText("Delete alpha-brief.md"));
+    fireEvent.click(await screen.findByRole("button", { name: /^Delete$/ }));
+
+    await waitFor(() =>
+      expect(deletedIn).toEqual([["org-acme", "team-alpha"]]),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText("alpha-brief.md")).toBeNull(),
+    );
+  });
+
   it("offers no delete for uploaded files", async () => {
     render(<WorkspaceFileCards sessionId={SESSION} />);
 
@@ -311,6 +371,20 @@ describe("WorkspaceFileCards", () => {
       expect(downloadFilesAsZipMock).toHaveBeenCalledTimes(1),
     );
     expect(toastSpy).not.toHaveBeenCalled();
+  });
+
+  it("names unavailable files when Download all saves a partial archive", async () => {
+    downloadFilesAsZipMock.mockResolvedValue(["uploaded.png"]);
+    render(<WorkspaceFileCards sessionId={SESSION} />);
+
+    fireEvent.click(await screen.findByLabelText("Download all"));
+
+    await waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith({
+        title: "Downloaded 1 of 2 files",
+        description: "Couldn't download: uploaded.png",
+      }),
+    );
   });
 
   it("toasts when Download all fails", async () => {

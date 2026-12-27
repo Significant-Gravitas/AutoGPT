@@ -9,6 +9,10 @@ import {
   CreditCardIcon,
   InformationCircleIcon,
 } from "@hugeicons/core-free-icons";
+import {
+  ORG_CREDITS_MANAGED_MESSAGE,
+  TEAM_ORG_TOP_UP_REFUSED_MESSAGE,
+} from "@/services/org-team/org-wallet";
 import { useTrialStatus } from "@/services/trials/useTrialStatus";
 import { useId } from "react";
 import { TaskGroup } from "../helpers";
@@ -20,6 +24,8 @@ interface Props {
   groups: TaskGroup[];
   completedSteps: string[] | undefined;
   formattedCredits: string;
+  isCreditsForbidden?: boolean;
+  isTeamOrg?: boolean;
   trialNoteID: string;
   onAddCredits: () => void;
   onOpenExplainer: () => void;
@@ -30,6 +36,8 @@ export function WalletCompactPanel({
   groups,
   completedSteps,
   formattedCredits,
+  isCreditsForbidden = false,
+  isTeamOrg = false,
   trialNoteID,
   onAddCredits,
   onOpenExplainer,
@@ -41,7 +49,7 @@ export function WalletCompactPanel({
 
   return (
     <div className="flex flex-col">
-      <WalletTrialNote id={trialNoteID} trial={trial} />
+      <WalletTrialNote id={trialNoteID} trial={isTeamOrg ? undefined : trial} />
       <div className="px-5 py-4">
         <WalletCopilotUsage />
       </div>
@@ -53,16 +61,27 @@ export function WalletCompactPanel({
           <Text
             as="h2"
             id={creditsHeadingID}
-            variant="large-medium"
+            variant="large"
+            weight="medium"
             tone="primary"
           >
             Automation credits
           </Text>
-          <Text variant="large-semibold" tone="primary" tabular>
-            {formattedCredits}
-          </Text>
+          {isCreditsForbidden ? null : (
+            <Text variant="large" weight="semibold" tone="primary" tabular>
+              {formattedCredits}
+            </Text>
+          )}
         </div>
-        {isPaymentEnabled && (
+        {isCreditsForbidden ? (
+          <Text variant="small" tone="muted">
+            {ORG_CREDITS_MANAGED_MESSAGE}
+          </Text>
+        ) : isPaymentEnabled && isTeamOrg ? (
+          <Text variant="small" tone="muted">
+            {TEAM_ORG_TOP_UP_REFUSED_MESSAGE}
+          </Text>
+        ) : isPaymentEnabled ? (
           <Button
             type="button"
             variant="secondary"
@@ -73,7 +92,7 @@ export function WalletCompactPanel({
           >
             Add credits
           </Button>
-        )}
+        ) : null}
       </section>
       <WalletEarnCredits groups={groups} completedSteps={completedSteps} />
       <div className="sticky bottom-0 flex items-center justify-between gap-2 border-t border-separator bg-surface px-3 py-2">
@@ -81,6 +100,7 @@ export function WalletCompactPanel({
           type="button"
           variant="ghost"
           size="xs"
+          shape="sharp"
           leadingIcon={InformationCircleIcon}
           onClick={onOpenExplainer}
         >
@@ -91,6 +111,7 @@ export function WalletCompactPanel({
           href="/settings/billing"
           variant="ghost"
           size="xs"
+          shape="sharp"
           rightIcon={<Icon icon={ArrowRight01Icon} size={14} aria-hidden />}
           onClick={onNavigate}
         >

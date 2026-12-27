@@ -6,8 +6,10 @@
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now autogpt-shim.service
 #
-# For headless / no-login start-at-boot, also run:
+# To keep it running after you log out, also run:
 #   loginctl enable-linger $USER
+# After a restart it connects once the keychain is unlocked, which a
+# desktop's own keychain is when you log in at the desktop.
 
 [Unit]
 Description=AutoGPT Local PC Executor shim

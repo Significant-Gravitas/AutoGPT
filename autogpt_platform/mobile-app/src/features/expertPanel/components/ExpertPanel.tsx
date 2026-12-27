@@ -8,6 +8,7 @@ import { FileLibrary } from "@/features/files/components/FileLibrary";
 import { createStyles, spacing, useColors } from "@/lib/theme";
 
 import { ActivityTab } from "./ActivityTab";
+import { NotificationsRow } from "./NotificationsRow";
 import { PanelTopBar } from "./PanelTopBar";
 import { PanelTabs, type PanelTab } from "./PanelTabs";
 
@@ -20,6 +21,8 @@ interface Props {
   tint: string | null;
   isOpen: boolean;
   onClose: () => void;
+  /** Puts text in the chat's composer and closes the panel. */
+  onCompose: (text: string) => void;
 }
 
 /** The panel in an expert's chat: who they are, what they do, their files and connections. */
@@ -32,6 +35,7 @@ export function ExpertPanel({
   tint,
   isOpen,
   onClose,
+  onCompose,
 }: Props) {
   const [tab, setTab] = useState<PanelTab>("activity");
   const insets = useSafeAreaInsets();
@@ -45,7 +49,12 @@ export function ExpertPanel({
         { paddingTop: insets.top + spacing.xs, paddingBottom: insets.bottom + spacing.xl },
       ]}
     >
-      <PanelTopBar sessionID={sessionID} onClose={onClose} />
+      <PanelTopBar
+        sessionID={sessionID}
+        expertID={expertID}
+        expertName={name}
+        onClose={onClose}
+      />
       <View style={styles.identity}>
         <ExpertAvatar
           name={name}
@@ -63,9 +72,15 @@ export function ExpertPanel({
           </Text>
         ) : null}
       </View>
+      <NotificationsRow expertID={expertID} expertName={name} isOpen={isOpen} />
       <PanelTabs selected={tab} onSelect={setTab} />
       {tab === "activity" ? (
-        <ActivityTab expertID={expertID} expertName={name} isOpen={isOpen} />
+        <ActivityTab
+          expertID={expertID}
+          expertName={name}
+          isOpen={isOpen}
+          onCompose={onCompose}
+        />
       ) : null}
       {tab === "library" ? (
         <FileLibrary

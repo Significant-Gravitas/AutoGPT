@@ -23,8 +23,9 @@ const PROMPTS = {
 
 // Every sign-up from this file claims its own client address on a local or
 // CI stack, as journey-user.ts does for API sign-ups (the app caps sign-ups
-// per address).
-test.use({ extraHTTPHeaders: authHeaders() });
+// per address). The out-of-credits prompt may open on its own here, as it
+// would for a new account: that's what these tests watch for.
+test.use({ extraHTTPHeaders: authHeaders(), topUpPromptOpens: true });
 
 test.describe("a new account goes to onboarding first", () => {
   test("signing up from the app root lands on onboarding without Home, the paywall or the out-of-credits prompt", async ({

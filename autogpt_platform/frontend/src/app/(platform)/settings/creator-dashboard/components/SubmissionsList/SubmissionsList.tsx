@@ -4,15 +4,14 @@ import { motion, useReducedMotion } from "framer-motion";
 
 import type { Pagination as PaginationModel } from "@/app/api/__generated__/models/pagination";
 import type { StoreSubmission } from "@/app/api/__generated__/models/storeSubmission";
-import type { StoreSubmissionEditRequest } from "@/app/api/__generated__/models/storeSubmissionEditRequest";
 import type { SubmissionStatus } from "@/app/api/__generated__/models/submissionStatus";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { SearchInput } from "@/components/molecules/SearchInput/SearchInput";
 
 import {
-  EASE_OUT,
   type FilterState,
+  type EditPayload,
   type SortDir,
   type SortKey,
 } from "../../helpers";
@@ -21,11 +20,7 @@ import { SubmissionItem } from "../SubmissionItem/SubmissionItem";
 import { ColumnHeader } from "./columns/ColumnHeader";
 import { SortColumnFilter } from "./columns/SortColumnFilter";
 import { StatusColumnFilter } from "./columns/StatusColumnFilter";
-
-interface EditPayload extends StoreSubmissionEditRequest {
-  store_listing_version_id: string;
-  graph_id: string;
-}
+import { duration, ease } from "@/components/styles/motion";
 
 interface Props {
   submissions: StoreSubmission[];
@@ -41,7 +36,7 @@ interface Props {
   debouncedSearch: string;
   onView: (submission: StoreSubmission) => void;
   onEdit: (payload: EditPayload) => void;
-  onDelete: (submissionId: string) => Promise<void>;
+  onDelete: (submission: StoreSubmission) => Promise<void>;
   creatorUsername?: string;
   index?: number;
 }
@@ -83,14 +78,18 @@ export function SubmissionsList({
       transition={
         reduceMotion
           ? undefined
-          : { duration: 0.28, ease: EASE_OUT, delay: 0.04 + index * 0.05 }
+          : {
+              duration: duration.slow,
+              ease: ease.emphasized,
+              delay: 0.04 + index * 0.05,
+            }
       }
       className="flex w-full flex-col gap-3"
       data-testid="submissions-list"
     >
       <div className="flex items-center justify-between pr-1 pl-4">
         <div className="flex items-center gap-2">
-          <Text variant="body-medium" as="span">
+          <Text variant="body" weight="medium" as="span">
             Submissions
           </Text>
         </div>
@@ -180,7 +179,7 @@ export function SubmissionsList({
                 <tr>
                   <td colSpan={COLUMN_COUNT} className="px-4 py-12">
                     <div className="flex flex-col items-center justify-center gap-3 text-center">
-                      <Text variant="body-medium">
+                      <Text variant="body" weight="medium">
                         {debouncedSearch
                           ? `No submissions match "${debouncedSearch}"`
                           : "No submissions match these filters"}

@@ -1,7 +1,16 @@
+---
+description: Create, update and delete Twitter/X lists.
+layout:
+  description:
+    visible: false
+---
+
 # Twitter Manage Lists
 <!-- MANUAL: file_description -->
 Blocks for creating, updating, and deleting Twitter/X lists.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Twitter Create List
 

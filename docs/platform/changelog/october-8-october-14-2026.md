@@ -1,3 +1,10 @@
+---
+description: "AutoGPT Platform updates from 8 to 14 October 2026: one wallet for chat usage and credits, canceled trials that last to the end and shorter replies."
+layout:
+  description:
+    visible: false
+---
+
 # A clearer wallet, a kinder trial, and shorter replies from Otto
 
 *October 8 – October 14, 2026*

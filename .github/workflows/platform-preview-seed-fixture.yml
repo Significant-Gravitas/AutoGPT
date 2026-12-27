@@ -117,11 +117,22 @@ jobs:
         with:
           python-version: "3.12"
 
+      # The checkout above is always dev, not this workflow's own commit, so it
+      # may predate install_poetry.sh, or move it. Run the script from this
+      # workflow's own commit instead.
+      - name: Check out this workflow's scripts
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-scripts
+          sparse-checkout: .github/workflows/scripts
+          persist-credentials: false
+
       - name: Install Poetry
         run: |
           HEAD_POETRY_VERSION=$(python ../../.github/workflows/scripts/get_package_version_from_lockfile.py poetry)
           echo "Using Poetry version ${HEAD_POETRY_VERSION}"
-          curl -sSL https://install.python-poetry.org | POETRY_VERSION=$HEAD_POETRY_VERSION python3 -
+          bash "$GITHUB_WORKSPACE/.workflow-scripts/.github/workflows/scripts/install_poetry.sh" "$HEAD_POETRY_VERSION"
 
       - name: Install Python dependencies
         run: poetry install

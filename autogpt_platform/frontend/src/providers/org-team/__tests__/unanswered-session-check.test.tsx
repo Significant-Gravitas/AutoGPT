@@ -1,8 +1,11 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { http, HttpResponse } from "msw";
 import {
   getGetV2ListUserOrganizationsMockHandler,
   getGetV2ListUserOrganizationsMockHandler401,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
+import { resetClientRequestFailureLog } from "@/app/api/mutators/request-failure-log";
 import { SESSION_CHECK_DEADLINE_MS } from "@/lib/auth/hooks/session-check-deadline";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
@@ -13,7 +16,15 @@ import { useOrgTeamStore } from "@/services/org-team/store";
 import { Key, storage } from "@/services/storage/local-storage";
 import { act, cleanup, render } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import OrgTeamProvider from "../OrgTeamProvider";
 
 // Only the server actions are faked: the auth store, its session checks and
@@ -58,6 +69,12 @@ const OTHER_PERSONAL_ORG: OrgResponse = {
   name: "Sam's org",
   slug: "sam",
 };
+const OTHER_TEAM_ORG: OrgResponse = {
+  ...TEAM_ORG,
+  id: "org-globex",
+  name: "Globex",
+  slug: "globex",
+};
 const TEAM_ID = "team-design";
 
 const signedIn = { user: member, isValid: true };
@@ -71,11 +88,17 @@ function AnotherPage() {
 }
 
 function renderApp() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  onTestFinished(() => queryClient.clear());
   function app(page: ReactNode) {
     return (
-      <BackendAPIProvider>
-        <OrgTeamProvider>{page}</OrgTeamProvider>
-      </BackendAPIProvider>
+      <QueryClientProvider client={queryClient}>
+        <BackendAPIProvider>
+          <OrgTeamProvider>{page}</OrgTeamProvider>
+        </BackendAPIProvider>
+      </QueryClientProvider>
     );
   }
   const { rerender } = render(app(null));
@@ -144,7 +167,17 @@ function signOutInAnotherTab() {
   window.dispatchEvent(new StorageEvent("storage", { key: Key.LOGOUT }));
 }
 
+// Records each org the provider switches to, and still switches.
+function recordOrgSwitches() {
+  const { setActiveOrg } = useOrgTeamStore.getState();
+  const switches = vi.fn(setActiveOrg);
+  useOrgTeamStore.setState({ setActiveOrg: switches });
+  onTestFinished(() => useOrgTeamStore.setState({ setActiveOrg }));
+  return switches;
+}
+
 beforeEach(() => {
+  vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   Object.values(actions).forEach((action) => action.mockReset());
@@ -161,11 +194,30 @@ beforeEach(() => {
   });
   server.use(
     getGetV2ListUserOrganizationsMockHandler([PERSONAL_ORG, TEAM_ORG]),
+    http.get("*/api/orgs/:orgId/workspaces", ({ params }) =>
+      HttpResponse.json({
+        data:
+          params.orgId === TEAM_ORG.id
+            ? [
+                {
+                  id: TEAM_ID,
+                  name: "Design",
+                  slug: "design",
+                  is_default: false,
+                  join_policy: "OPEN",
+                  org_id: TEAM_ORG.id,
+                  is_member: true,
+                },
+              ]
+            : [],
+      }),
+    ),
   );
 });
 
 afterEach(() => {
   cleanup();
+  resetClientRequestFailureLog();
   useAuthStore.getState().cleanup();
   useAuthStore.setState({
     user: null,
@@ -181,6 +233,7 @@ afterEach(() => {
     initializationPromise: null,
     sessionEpoch: useAuthStore.getState().sessionEpoch + 1,
   });
+  vi.unstubAllEnvs();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -348,12 +401,18 @@ describe("the active org and team when a signed-in session ends", () => {
 });
 
 describe("a stored active org the signed-in user isn't in", () => {
-  it("gives way to their own org when someone else signs in after a session nobody could check", async () => {
+  it("gives way to their personal org when someone else signs in after a session nobody could check", async () => {
     actions.getCurrentUser.mockRejectedValue(networkError);
     actions.validateSession
       .mockRejectedValueOnce(networkError)
       .mockResolvedValue({ user: otherUser, isValid: true });
-    server.use(getGetV2ListUserOrganizationsMockHandler([OTHER_PERSONAL_ORG]));
+    // Their first membership is a team org; the personal org comes second.
+    server.use(
+      getGetV2ListUserOrganizationsMockHandler([
+        OTHER_TEAM_ORG,
+        OTHER_PERSONAL_ORG,
+      ]),
+    );
 
     await run(renderApp);
     expectTeamContext();
@@ -388,10 +447,12 @@ describe("a stored active org the signed-in user isn't in", () => {
     },
   ])("is kept when their org list $list", async ({ handler }) => {
     server.use(handler());
+    const switches = recordOrgSwitches();
 
     await signIn(otherUser);
 
     expectTeamContext();
+    expect(switches).not.toHaveBeenCalled();
   });
 });
 
@@ -475,4 +536,39 @@ describe("start-up when the session changes while it waits", () => {
     });
     expectNoContext();
   });
+});
+
+describe("stored team membership", () => {
+  it.each(["missing", "revoked"])(
+    "clears a saved team whose membership is %s",
+    async (state) => {
+      server.use(
+        http.get("*/api/orgs/:orgId/workspaces", () =>
+          HttpResponse.json({
+            data:
+              state === "missing"
+                ? []
+                : [
+                    {
+                      id: TEAM_ID,
+                      name: "Design",
+                      slug: "design",
+                      is_default: false,
+                      join_policy: "PRIVATE",
+                      org_id: TEAM_ORG.id,
+                      is_member: false,
+                    },
+                  ],
+          }),
+        ),
+      );
+      await signIn(member);
+      await act(() =>
+        vi.waitFor(() => {
+          expect(useOrgTeamStore.getState().activeOrgID).toBe(TEAM_ORG.id);
+          expect(useOrgTeamStore.getState().activeTeamID).toBeNull();
+        }),
+      );
+    },
+  );
 });

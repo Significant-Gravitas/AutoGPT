@@ -58,6 +58,8 @@ async def _remove_seed() -> None:
     await prisma.models.SkillListing.prisma().delete_many(
         where={"slug": {"in": [skill.slug for skill in SKILLS]}}
     )
+    # Then the graphs, which sit in the seeded creators' teams.
+    await prisma.models.AgentGraph.prisma().delete_many(where={"id": {"in": graph_ids}})
     await prisma.models.Organization.prisma().delete_many(
         where={"bootstrapUserId": {"in": user_ids}}
     )
@@ -97,7 +99,9 @@ async def test_the_seed_registers_the_local_pc_companions_oauth_app(seeded):
     # the ports `autogpt-shim auth` may listen on.
     for port in (41899, 41910):
         found = await oauth._get_valid_authorization_app(
-            LOCAL_EXECUTOR_CLIENT_ID, f"http://localhost:{port}/callback"
+            LOCAL_EXECUTOR_CLIENT_ID,
+            f"http://localhost:{port}/callback",
+            preview_seed.seed_user_id(ADMIN),
         )
         assert found.is_public
 

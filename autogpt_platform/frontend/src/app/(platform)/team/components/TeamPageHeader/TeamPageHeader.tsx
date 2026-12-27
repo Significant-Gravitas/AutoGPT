@@ -5,6 +5,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { AutopilotAvatar } from "@/components/molecules/AutopilotAvatar/AutopilotAvatar";
 import { ExpertAvatar } from "@/components/molecules/ExpertAvatar/ExpertAvatar";
 import { cn } from "@/lib/utils";
+import { useExpertsLabels } from "@/services/experts/experts-label";
 import { TeamHeaderActions } from "../TeamHeaderActions";
 
 interface Props {
@@ -18,14 +19,15 @@ const AVATAR_CLASS =
 // Same motion as the side panel's empty-state tiles: the outer two lean out
 // and spread a little further on hover.
 const POSITIONS = [
-  "left-0 top-1 z-0 -rotate-6 group-hover:-translate-x-1 group-hover:-rotate-12",
-  "right-0 top-1 z-0 rotate-6 group-hover:translate-x-1 group-hover:rotate-12",
+  "left-0 top-1 z-base -rotate-6 group-hover:-translate-x-1 group-hover:-rotate-12",
+  "right-0 top-1 z-base rotate-6 group-hover:translate-x-1 group-hover:rotate-12",
 ];
 
 /** Otto flanked by the first two hires, over the page title and a line on
  *  what the team is for. */
 export function TeamPageHeader({ experts }: Props) {
   const flank = experts.slice(0, 2);
+  const labels = useExpertsLabels();
 
   return (
     <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -48,13 +50,13 @@ export function TeamPageHeader({ experts }: Props) {
               />
             </span>
           ))}
-          <span className="absolute top-0 left-1/2 z-10 -translate-x-1/2 transition-transform duration-300 ease-out group-hover:-translate-y-0.5 motion-reduce:transition-none">
+          <span className="absolute top-0 left-1/2 z-raised -translate-x-1/2 transition-transform duration-300 ease-out group-hover:-translate-y-0.5 motion-reduce:transition-none">
             <AutopilotAvatar size={52} className={AVATAR_CLASS} />
           </span>
         </div>
         <div className="flex min-w-0 flex-col gap-0.5">
           <Text variant="h4" as="h1" tone="primary">
-            Team
+            {labels.name}
           </Text>
           <Text variant="body" tone="muted">
             Otto and your hired experts, ready to work.

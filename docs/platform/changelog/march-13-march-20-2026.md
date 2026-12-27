@@ -1,3 +1,10 @@
+---
+description: "AutoGPT Platform updates from 13 to 20 March 2026: a redesigned Marketplace, a credit and token usage monitor and a feedback button in the header."
+layout:
+  description:
+    visible: false
+---
+
 # Explore a new marketplace, track usage, and give instant feedback
 
 *March 13 – March 20, 2026*

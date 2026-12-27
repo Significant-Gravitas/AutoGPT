@@ -108,3 +108,24 @@ def test_fallback_key_is_never_written_where_the_filesystem_ignores_the_mode(
         crypto._fallback_recording_key()
 
     assert list(fallback_dir.iterdir()) == []
+
+
+def test_the_folder_that_is_set_is_used_with_no_home_folder_to_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The recording key's file is in the folder the setting names, for an
+    account that has no home folder as for any other: the home folder is
+    looked up only where the setting is not there."""
+
+    def no_home() -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", no_home)
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "kept"))
+
+    assert crypto._fallback_path() == tmp_path / "kept" / "recording-key.enc"
+
+    monkeypatch.delenv("AUTOGPT_SHIM_FALLBACK_DIR")
+
+    with pytest.raises(RuntimeError):
+        crypto._fallback_path()

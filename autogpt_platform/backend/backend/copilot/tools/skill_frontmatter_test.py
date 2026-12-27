@@ -1,7 +1,9 @@
 """SKILL.md frontmatter is parsed within fixed limits."""
 
 import pytest
+import yaml
 
+from backend.copilot.tools.skill_frontmatter import load_skill_frontmatter
 from backend.copilot.tools.skills import (
     ParsedSkill,
     parse_skill_markdown,
@@ -104,3 +106,8 @@ def test_a_value_used_twice_renders_without_aliases_and_reads_back() -> None:
     assert "&" not in rendered and "*" not in rendered
     assert parsed is not None
     assert parsed.extra == {"metadata": shared, "compatibility": shared}
+
+
+def test_malformed_yaml_scalar_in_frontmatter(malformed_yaml_scalar: str) -> None:
+    with pytest.raises(yaml.YAMLError, match=r"SKILL\.md frontmatter"):
+        load_skill_frontmatter(malformed_yaml_scalar)

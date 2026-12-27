@@ -1,17 +1,34 @@
+import { useNavigation } from "expo-router";
 import { RefreshControl, ScrollView, Text, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 
 import { ScreenHeader } from "@/components/ScreenHeader";
 import { Composer } from "@/features/chat/components/Composer";
+import type { DictationShortcut } from "@/features/chat/useDictation";
 import { HomeRows } from "@/features/home/components/HomeRows";
+import { HomeViewed } from "@/features/home/components/HomeViewed";
 import { RecipientPicker } from "@/features/home/components/RecipientPicker";
 import { useHomeScreen } from "@/features/home/useHomeScreen";
+import { takeHeldDictation } from "@/features/promptLink/heldPrompt";
+import { UsageDataSheet } from "@/features/settings/components/UsageDataSheet";
 import { createStyles, spacing, type, useColors } from "@/lib/theme";
 
 export default function HomeScreen() {
   const home = useHomeScreen();
+  const navigation = useNavigation();
+  const draft = home.draft;
   const styles = useStyles();
   const colors = useColors();
+
+  function takeDictationShortcut(): DictationShortcut | undefined {
+    const expiresAt = draft ? takeHeldDictation(draft.key) : undefined;
+    if (expiresAt === undefined) return undefined;
+    return {
+      expiresAt,
+      isFocused: () => navigation.isFocused(),
+      onBlur: (listener) => navigation.addListener("blur", listener),
+    };
+  }
 
   function handleSend(text: string) {
     void home.submit(text);
@@ -62,8 +79,12 @@ export default function HomeScreen() {
           </Text>
         ) : null}
         <Composer
+          key={draft?.key ?? "home"}
+          initialText={draft?.text}
+          takeDictationShortcut={takeDictationShortcut}
           onSend={home.submit}
           isDisabled={home.isStarting}
+          isSendDisabled={home.isResolvingRecipient}
           placeholder={home.placeholder}
           onAttach={handleAttach}
           attachments={home.files.attachments}
@@ -71,6 +92,8 @@ export default function HomeScreen() {
           onRetryAttachment={home.files.retry}
         />
       </KeyboardAvoidingView>
+      {home.hasDashboard ? <HomeViewed /> : null}
+      {home.asksConsent ? <UsageDataSheet onAnswer={home.answerConsent} /> : null}
     </View>
   );
 }

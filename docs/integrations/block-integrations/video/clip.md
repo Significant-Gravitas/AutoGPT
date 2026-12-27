@@ -1,3 +1,10 @@
+---
+description: Extract a time segment from a video file, trimming it to precise start and end times.
+layout:
+  description:
+    visible: false
+---
+
 # Video Clip
 <!-- MANUAL: file_description -->
 This block extracts a specific time segment from a video file, allowing you to trim videos to precise start and end times.

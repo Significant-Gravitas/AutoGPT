@@ -67,6 +67,14 @@ function toolPart(
   } as MessagePart;
 }
 
+function commandPart(id: string, command: string, stdout = "out") {
+  return toolPart("bash_exec", "output-available", {
+    toolCallId: id,
+    input: { command },
+    output: { stdout, exit_code: 0 },
+  });
+}
+
 function getPanel(header: HTMLElement): HTMLElement | null {
   const panelId = header.getAttribute("aria-controls");
   return panelId ? document.getElementById(panelId) : null;
@@ -195,6 +203,173 @@ describe("ToolChain", () => {
       name: /running command "ls"/i,
     });
     expect(header.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("keeps a row the user opened on screen when new output pushes it out of the window", async () => {
+    const user = userEvent.setup();
+    const first = commandPart("call-1", "echo first", "first-output-marker");
+    const second = commandPart("call-2", "echo second");
+
+    const { rerender } = render(
+      <ToolChain parts={[first, second]} isStreaming />,
+    );
+    await user.click(getRowToggle(/echo first/i));
+    expect(getRowToggle(/echo first/i).getAttribute("aria-expanded")).toBe(
+      "true",
+    );
+
+    rerender(
+      <ToolChain
+        parts={[
+          first,
+          second,
+          commandPart("call-3", "echo third"),
+          commandPart("call-4", "echo fourth"),
+        ]}
+        isStreaming
+      />,
+    );
+    // The rows leaving the window go together once their exit animation
+    // ends, so the opened row would be gone by now if it weren't kept.
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /echo second/i })).toBeNull(),
+    );
+
+    expect(getRowToggle(/echo first/i).getAttribute("aria-expanded")).toBe(
+      "true",
+    );
+    expect(screen.getByText(/first-output-marker/)).toBeDefined();
+  });
+
+  it("lets a closed row slide out of the window again", async () => {
+    const user = userEvent.setup();
+    const first = commandPart("call-1", "echo first");
+    const second = commandPart("call-2", "echo second");
+    const third = commandPart("call-3", "echo third");
+
+    const { rerender } = render(
+      <ToolChain parts={[first, second]} isStreaming />,
+    );
+    await user.click(getRowToggle(/echo first/i));
+    await user.click(getRowToggle(/echo first/i));
+
+    rerender(<ToolChain parts={[first, second, third]} isStreaming />);
+
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /echo first/i })).toBeNull(),
+    );
+  });
+
+  it("lets rows that opened themselves slide out of the window", async () => {
+    useCopilotUIStore.setState((state) => ({
+      artifactPanel: { ...state.artifactPanel, isOpen: true },
+    }));
+    const pages = [1, 2, 3, 4, 5, 6].map((n) =>
+      toolPart("browser_navigate", "output-available", {
+        toolCallId: `call-${n}`,
+        input: { url: `https://example.com/${n}` },
+        output: { title: `Page ${n}` },
+      }),
+    );
+
+    const { rerender } = render(
+      <ToolChain parts={pages.slice(0, 1)} isStreaming />,
+    );
+    // Browser steps open themselves while the artifact panel is open.
+    expect(getRowToggle(/example\.com\/1/).getAttribute("aria-expanded")).toBe(
+      "true",
+    );
+
+    // One step at a time, as a stream adds them: each passes through the
+    // window and opens itself there.
+    for (let shown = 2; shown <= pages.length; shown++) {
+      rerender(<ToolChain parts={pages.slice(0, shown)} isStreaming />);
+    }
+
+    await waitFor(() =>
+      expect(
+        screen.queryAllByRole("button", { name: /example\.com\/\d/ }),
+      ).toHaveLength(2),
+    );
+    expect(getRowToggle(/example\.com\/5/).getAttribute("aria-expanded")).toBe(
+      "true",
+    );
+    expect(getRowToggle(/example\.com\/6/).getAttribute("aria-expanded")).toBe(
+      "true",
+    );
+  });
+
+  it("lets an opened row leave the window once a later poll takes over its card", async () => {
+    const user = userEvent.setup();
+    const result = {
+      status: "completed",
+      sub_session_id: "sub-1",
+      response: "Drafted the post.",
+    };
+    const delegate = toolPart("run_sub_session", "output-available", {
+      toolCallId: "call-delegate",
+      input: { prompt: "Draft the launch post" },
+      output: result,
+    });
+    const first = commandPart("call-1", "echo first");
+
+    const { rerender } = render(
+      <ToolChain parts={[delegate, first]} isStreaming />,
+    );
+    await user.click(getRowToggle(/draft the launch post/i));
+    expect(
+      getRowToggle(/draft the launch post/i).getAttribute("aria-expanded"),
+    ).toBe("true");
+
+    rerender(
+      <ToolChain
+        parts={[
+          delegate,
+          first,
+          toolPart("get_sub_session_result", "output-available", {
+            toolCallId: "call-poll",
+            input: { sub_session_id: "sub-1" },
+            output: result,
+          }),
+          commandPart("call-2", "echo second"),
+        ]}
+        isStreaming
+      />,
+    );
+
+    // The poll's row shows the card now, so the delegate row has nothing to
+    // open and no toggle to close it with: it leaves like any other row.
+    await waitFor(() =>
+      expect(screen.queryByText(/draft the launch post/i)).toBeNull(),
+    );
+  });
+
+  it("shows a row the user opened still open when the chain brings it back", async () => {
+    const user = userEvent.setup();
+    const first = commandPart("call-1", "echo first", "first-output-marker");
+    const second = commandPart("call-2", "echo second");
+    const review = toolPart("run_block", "output-available", {
+      output: { type: "review_required", block_name: "Send Email" },
+    });
+
+    const { rerender } = render(
+      <ToolChain parts={[first, second]} isStreaming />,
+    );
+    await user.click(getRowToggle(/echo first/i));
+
+    // The stream ends on a step that needs the user, so the collapsed chain
+    // shows only that step and the opened row unmounts.
+    rerender(<ToolChain parts={[first, second, review]} isStreaming={false} />);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /echo first/i })).toBeNull(),
+    );
+
+    await user.click(getChainHeader(/review send email/i));
+
+    expect(getRowToggle(/echo first/i).getAttribute("aria-expanded")).toBe(
+      "true",
+    );
+    expect(screen.getByText(/first-output-marker/)).toBeDefined();
   });
 
   it("streams live reasoning inline without needing a click", () => {
@@ -672,6 +847,77 @@ describe("ToolChain", () => {
     await user.click(screen.getByRole("button", { name: "Proceed" }));
 
     expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("offers no confirm-only step on a card in an earlier answer", () => {
+    render(
+      <ToolChain
+        parts={[
+          toolPart("connect_integration", "output-available", {
+            output: {
+              type: "setup_requirements",
+              setup_info: { agent_name: "GitHub" },
+            },
+          }),
+        ]}
+        isStreaming={false}
+        isLatestAnswer={false}
+      />,
+    );
+
+    // The card has registered by now: in the newest answer this same render
+    // shows the step.
+    expect(screen.getByText("setup-card-GitHub")).toBeDefined();
+    expect(screen.queryByText("Everything's filled in")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Proceed" })).toBeNull();
+  });
+
+  // A question is pending by its own rule, so answering it is never held back
+  // by the answer it sits in. The earlier answer's other cards still send
+  // nothing, so their lines stay out of the reply.
+  it("sends a pending question's answers from a chain in an earlier answer", async () => {
+    const user = userEvent.setup();
+    const pending: PendingQuestions = {
+      dockId: "m1:call-ask_question",
+      callIds: ["call-ask_question"],
+      questions: [
+        { question: "Which region?", keyword: "region", example: "Europe" },
+      ],
+    };
+
+    render(
+      <PendingQuestionsContext.Provider value={pending}>
+        <ToolChain
+          parts={[
+            toolPart("connect_integration", "output-available", {
+              output: {
+                type: "setup_requirements",
+                setup_info: { agent_name: "GitHub" },
+              },
+            }),
+            toolPart("ask_question", "output-available", {
+              output: {
+                type: "agent_builder_clarification_needed",
+                questions: pending.questions,
+              },
+            }),
+          ]}
+          isStreaming={false}
+          isLatestAnswer={false}
+        />
+      </PendingQuestionsContext.Provider>,
+    );
+
+    await user.type(
+      screen.getByPlaceholderText("e.g. Europe"),
+      "Western Europe",
+    );
+    await user.click(screen.getByRole("button", { name: "Send answers" }));
+
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+    expect(onSend).toHaveBeenCalledWith(
+      "**Here are my answers:**\n\n> Which region?\n\nWestern Europe\n\nPlease proceed.",
+    );
   });
 });
 

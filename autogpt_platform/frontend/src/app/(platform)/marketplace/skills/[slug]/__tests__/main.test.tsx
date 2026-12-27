@@ -1,5 +1,7 @@
 import {
   getGetV2GetMarketplaceSkillMockHandler200,
+  getGetV2ListMarketplaceSkillsMockHandler200,
+  getGetV2ListMarketplaceSkillsResponseMock,
   getPostV2InstallMarketplaceSkillMockHandler200,
   getGetV2GetMarketplaceSkillMockHandler404,
   getPostV2InstallMarketplaceSkillMockHandler401,
@@ -8,8 +10,10 @@ import { getGetV1ListCredentialsMockHandler200 } from "@/app/api/__generated__/e
 import type { CredentialsMetaResponse } from "@/app/api/__generated__/models/credentialsMetaResponse";
 import type { MarketplaceSkillDetails } from "@/app/api/__generated__/models/marketplaceSkillDetails";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { HttpResponse, http } from "msw";
 import {
+  act,
   configure,
   render,
   screen,
@@ -150,6 +154,38 @@ describe("Marketplace skill page", () => {
     expect(await screen.findByText("License: MIT")).toBeDefined();
   });
 
+  test("names the MCP services it works with as the catalog does, with the first one's logo", async () => {
+    // Added already, so the page also offers to connect them.
+    userSkills.push({ name: "outreach-playbook", description: "Installed" });
+    server.use(
+      getGetV2GetMarketplaceSkillMockHandler200({
+        ...outreach,
+        // The catalog calls mcp_apollo_io "Apollo.io", not "Apollo Io".
+        required_providers: ["mcp_amplitude", "mcp_apollo_io"],
+      }),
+      // No "More skills" shelf, whose cards say "Works with" too.
+      getGetV2ListMarketplaceSkillsMockHandler200(
+        getGetV2ListMarketplaceSkillsResponseMock({ skills: [] }),
+      ),
+      getGetV1ListCredentialsMockHandler200([]),
+      userSkillsHandler(),
+    );
+    render(<SkillPage slug="outreach-playbook" />);
+
+    const worksWith = await screen.findByText(/^Works with/);
+    expect(worksWith.textContent).toMatch(
+      /^Works with\s*Amplitude and Apollo\.io$/,
+    );
+    expect(
+      worksWith
+        .querySelector('[data-slot="integration-logo"]')
+        ?.getAttribute("src"),
+    ).toBe("/integrations/amplitude.png");
+    expect(
+      (await screen.findByTestId("skill-connect-step")).textContent,
+    ).toContain("Its steps use Amplitude and Apollo.io.");
+  });
+
   test("shows a creator skill license without a source repo", async () => {
     server.use(
       getGetV2GetMarketplaceSkillMockHandler200({
@@ -239,6 +275,24 @@ describe("Marketplace skill page", () => {
     expect(screen.queryByTestId("skill-install-button")).toBeNull();
   });
 
+  // The page renders before the workspace has loaded, and the user's own
+  // skills wait for it: until they answer, Add would install it again.
+  test("offers no install before the workspace loads, then marks a skill the user already has", async () => {
+    userSkills.push({ name: "outreach-playbook", description: "Installed" });
+    useOrgTeamStore.setState({ isLoaded: false });
+    renderPage([]);
+
+    expect(
+      await screen.findByRole("heading", { name: "Outreach playbook" }),
+    ).toBeDefined();
+    expect(screen.queryByTestId("skill-install-button")).toBeNull();
+
+    act(() => useOrgTeamStore.setState({ isLoaded: true }));
+
+    expect(await screen.findByText("Installed")).toBeDefined();
+    expect(screen.queryByTestId("skill-install-button")).toBeNull();
+  });
+
   test("renders every part of the SKILL.md, not just its paragraphs", async () => {
     renderPage([]);
 
@@ -286,4 +340,69 @@ describe("Marketplace skill page", () => {
 
     expect(screen.queryByTestId("skill-connect-step")).toBeNull();
   });
+
+  test("stops offering an MCP service once the user has signed in to it", async () => {
+    userSkills.push({ name: "outreach-playbook", description: "Installed" });
+    server.use(
+      getGetV2GetMarketplaceSkillMockHandler200({
+        ...outreach,
+        required_providers: ["mcp_amplitude"],
+      }),
+      getGetV1ListCredentialsMockHandler200([]),
+    );
+    const firstVisit = render(<SkillPage slug="outreach-playbook" />);
+    expect(
+      (await screen.findByTestId("skill-connect-step")).textContent,
+    ).toMatch(/Amplitude/);
+    firstVisit.unmount();
+
+    // Signed in to Amplitude's EU server, one of its catalog entry's URLs.
+    server.use(
+      getGetV1ListCredentialsMockHandler200([
+        mcpSignIn("https://mcp.eu.amplitude.com/mcp", "mcp_amplitude"),
+      ]),
+    );
+    render(<SkillPage slug="outreach-playbook" />);
+
+    expect(await screen.findByText("Installed")).toBeDefined();
+    await waitFor(() =>
+      expect(screen.queryByTestId("skill-connect-step")).toBeNull(),
+    );
+  });
+
+  test("still offers an MCP service when the sign-in is to another server", async () => {
+    userSkills.push({ name: "outreach-playbook", description: "Installed" });
+    server.use(
+      getGetV2GetMarketplaceSkillMockHandler200({
+        ...outreach,
+        required_providers: ["mcp_amplitude", "mcp_linear"],
+      }),
+      getGetV1ListCredentialsMockHandler200([
+        mcpSignIn("https://mcp.linear.app/mcp", "mcp_linear"),
+      ]),
+    );
+    render(<SkillPage slug="outreach-playbook" />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("skill-connect-step").textContent).not.toMatch(
+        /Linear/,
+      ),
+    );
+    expect(screen.getByTestId("skill-connect-step").textContent).toMatch(
+      /Amplitude/,
+    );
+  });
 });
+
+/** An MCP sign-in as the credentials list returns it: provider "mcp", its
+ *  server as the host, and the catalog entry the backend matched it to. */
+function mcpSignIn(host: string, catalogEntry: string) {
+  return {
+    id: `cred-${catalogEntry}`,
+    provider: "mcp",
+    type: "oauth2",
+    title: `MCP: ${new URL(host).hostname}`,
+    host,
+    mcp_catalog_entry: catalogEntry,
+  } as CredentialsMetaResponse;
+}

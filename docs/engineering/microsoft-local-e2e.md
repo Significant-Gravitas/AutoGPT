@@ -9,7 +9,7 @@ and workflows, Work IQ, and "Continue with Microsoft" on the login page.
 **Continue with Microsoft** signs in with the account picker. Because sign-in
 uses the same Entra app as the connection, it also asks for mail, calendar and
 files and makes the connection itself (see
-[Connecting at sign-in](oauth-integration-flow.md#connecting-at-sign-in)).
+[Connecting at sign-in](../contribute/oauth-integration-flow-documentation.md#connecting-at-sign-in)).
 When it didn't (the person declined, their admin blocks it, or the
 deployment's sign-in has an app of its own and asks only for name and email),
 a new account's onboarding opens with an access step that offers the data

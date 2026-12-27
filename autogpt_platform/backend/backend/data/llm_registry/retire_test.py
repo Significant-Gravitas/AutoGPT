@@ -38,6 +38,7 @@ from backend.data.llm_registry.retire import (
     retire_model,
     revert_model_migration,
 )
+from backend.util.test import join_test_org
 
 # Prisma's client is bound to the session-scoped server fixture's loop.
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -103,8 +104,10 @@ async def _seed_graph(
     block = await prisma.models.AgentBlock.prisma().find_unique(where={"id": block_id})
     assert block is not None, "blocks must be initialized by the server fixture"
     graph_id = str(uuid.uuid4())
+    await join_test_org(_TEST_USER_ID)
     await prisma.models.AgentGraph.prisma().create(
         data={
+            "organizationId": "org-test",
             "id": graph_id,
             "version": 1,
             "name": "retire-test",
@@ -133,6 +136,7 @@ async def _seed_preset(graph_id: str, inputs: dict[str, Any]) -> dict[str, str]:
             "name": "retire-test",
             "description": "retire-test",
             "userId": _TEST_USER_ID,
+            "organizationId": "org-test",
             "agentGraphId": graph_id,
             "agentGraphVersion": 1,
             "InputPresets": {
@@ -326,7 +330,8 @@ async def test_boot_pass_moves_shut_down_models_once_and_nothing_else(
     in either stored spelling, o1-mini included, and logs what it moved. It
     leaves a model still being served (the retire CLI moves those), a live
     model and other blocks' values alone: the Codex node's ``gpt-5.1-codex``
-    (a legacy key in Codex's own list) and an image node's model outside
+    (which the Codex block reads as its own ``gpt-6.2-sol``) and an image
+    node's model outside
     ``LLMModel`` too. A second boot changes nothing and logs no move."""
     nodes = {
         "o3-mini": await _seed_node(retirement_env, "o3-mini"),
@@ -382,8 +387,9 @@ async def test_boot_pass_rewrites_only_llm_block_preset_overrides(
     retirement_env, caplog
 ):
     """A preset's override of an LLM node moves off a model OpenAI has shut
-    down. The same value in a Codex node's override (Codex's own list offers
-    gpt-5.1-codex), an image node's override, and objects a workflow input
+    down. The same value in a Codex node's override (the Codex block reads
+    gpt-5.1-codex as its own gpt-6.2-sol), an image node's override, and
+    objects a workflow input
     holds stay as they are, also under the catch-all that sends values outside
     ``LLMModel`` to the default model."""
     llm_graph, llm_node = await _seed_graph(retirement_env, "gpt-6.1-sol")

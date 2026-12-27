@@ -191,23 +191,25 @@ class FailureAnalyzer:
             if not results:
                 continue
 
-            result = results[0]
-            success = result.get("success", False)
-            n_steps = result.get("n_steps", 0)
-            cost = result.get("cost", 0)
+            # A report from a multi-attempt run holds one entry per attempt;
+            # count and analyse every attempt, not just the first.
+            for result in results:
+                success = result.get("success", False)
+                n_steps = result.get("n_steps", 0)
+                cost = result.get("cost", 0)
 
-            total_steps += n_steps
-            total_cost += cost or 0
+                total_steps += n_steps
+                total_cost += cost or 0
 
-            if success:
-                passed += 1
-            else:
-                failed += 1
-                test_result = self._parse_test_result(
-                    test_name, strategy, test_data, result
-                )
-                failed_tests.append(test_result)
-                self.test_comparison[test_name][strategy] = test_result
+                if success:
+                    passed += 1
+                else:
+                    failed += 1
+                    test_result = self._parse_test_result(
+                        test_name, strategy, test_data, result
+                    )
+                    failed_tests.append(test_result)
+                    self.test_comparison[test_name].setdefault(strategy, test_result)
 
         total_tests = passed + failed
         return StrategyAnalysis(
@@ -235,16 +237,29 @@ class FailureAnalyzer:
             last_action = ao.get("last_action") or {}
             thoughts = ao.get("thoughts") or {}
 
-            tool_name = use_tool.get("name", "none")
+            # ReportGenerator writes flat tool_name/tool_args/result/cost
+            # fields; older reports nest them under additional_output.
+            tool_name = step.get("tool_name") or use_tool.get("name", "none")
             tool_distribution[tool_name] += 1
+            if "result" in step:
+                # Flat results are strings with a separate is_error flag;
+                # normalise to the dict shape _detect_patterns expects.
+                tool_result = {
+                    "status": "error" if step.get("is_error") else "success",
+                    "result": step["result"],
+                }
+            elif last_action:
+                tool_result = last_action.get("result")
+            else:
+                tool_result = None
 
             step_info = StepInfo(
-                step_num=i + 1,
+                step_num=step.get("step_num", i + 1),
                 tool_name=tool_name,
-                tool_args=use_tool.get("arguments", {}),
-                tool_result=last_action.get("result") if last_action else None,
+                tool_args=step.get("tool_args", use_tool.get("arguments", {})),
+                tool_result=tool_result,
                 thoughts=thoughts,
-                cumulative_cost=ao.get("task_cumulative_cost", 0),
+                cumulative_cost=step.get("cost", ao.get("task_cumulative_cost", 0)),
                 output=step.get("output", ""),
             )
             steps.append(step_info)
@@ -285,21 +300,16 @@ class FailureAnalyzer:
             test.tool_distribution.get(t, 0) for t in execution_tools
         )
 
-        if test.n_steps > 0:
-            planning_ratio = planning_count / test.n_steps
-            if planning_ratio > 0.5 and test.n_steps > 1:
-                patterns.append(FailurePattern.OVER_PLANNING)
+        if len(test.steps) > 1 and planning_count / len(test.steps) > 0.5:
+            patterns.append(FailurePattern.OVER_PLANNING)
 
-        # Pattern 2: Tool loops (same tool used 3+ times consecutively)
-        if len(test.steps) >= 3:
-            for i in range(len(test.steps) - 2):
-                if (
-                    test.steps[i].tool_name
-                    == test.steps[i + 1].tool_name
-                    == test.steps[i + 2].tool_name
-                ):
-                    patterns.append(FailurePattern.TOOL_LOOP)
-                    break
+        # Pattern 2: Tool loops (same tool used in 3+ consecutive steps)
+        tools_by_step: dict[int, set[str]] = defaultdict(set)
+        for step in test.steps:
+            tools_by_step[step.step_num].add(step.tool_name)
+        tools = list(tools_by_step.values())
+        if any(a & b & c for a, b, c in zip(tools, tools[1:], tools[2:])):
+            patterns.append(FailurePattern.TOOL_LOOP)
 
         # Pattern 3: Missing critical action
         # If task mentions "write" or "create" but no write_file was used
@@ -651,18 +661,23 @@ class FailureAnalyzer:
             )
             return
 
-        if step_num < 1 or step_num > len(test.steps):
+        # There are several if the model called several commands at once
+        steps = [step for step in test.steps if step.step_num == step_num]
+        if not steps:
+            last_step = test.steps[-1].step_num if test.steps else 0
             self._print(
-                f"[red]Step {step_num} out of range (1-{len(test.steps)})[/red]"
+                f"[red]Step {step_num} out of range (1-{last_step})[/red]"
                 if RICH_AVAILABLE
-                else f"Step {step_num} out of range (1-{len(test.steps)})"
+                else f"Step {step_num} out of range (1-{last_step})"
             )
             return
 
-        step = test.steps[step_num - 1]
+        for step in steps:
+            self._print_step(step)
 
+    def _print_step(self, step: StepInfo) -> None:
         if RICH_AVAILABLE:
-            self.console.print(Panel(f"[bold]Step {step_num} Details[/bold]"))
+            self.console.print(Panel(f"[bold]Step {step.step_num} Details[/bold]"))
             self.console.print(f"[cyan]Tool:[/cyan] {step.tool_name}")
             self.console.print(
                 f"[cyan]Arguments:[/cyan] {json.dumps(step.tool_args, indent=2)}"
@@ -681,7 +696,7 @@ class FailureAnalyzer:
                 f"\n[cyan]Cumulative Cost:[/cyan] ${step.cumulative_cost:.4f}"
             )
         else:
-            print(f"\n=== Step {step_num} Details ===")
+            print(f"\n=== Step {step.step_num} Details ===")
             print(f"Tool: {step.tool_name}")
             print(f"Arguments: {json.dumps(step.tool_args, indent=2)}")
             if step.thoughts:

@@ -6,6 +6,7 @@ from typing import Any, Awaitable, Callable
 from prisma.enums import ReviewStatus
 
 from backend.blocks import get_block
+from backend.blocks._base import AnyBlockSchema
 from backend.copilot.constants import COPILOT_NODE_PREFIX, parse_node_id_from_exec_id
 from backend.copilot.model import ChatSession
 from backend.copilot.tool_display import emit_tool_display_name
@@ -112,7 +113,7 @@ class ContinueRunBlockTool(BaseTool):
                 message=f"Block '{block_id}' not found", session_id=session_id
             ).from_outside()
         if block.disabled:
-            return await refuse_disabled_block(block_id, review_id, user_id, session_id)
+            return await refuse_disabled_block(block, review_id, user_id, session_id)
         if refusal := block_run_refusal(block, block_id, session_id):
             return refusal
 
@@ -193,12 +194,12 @@ async def run_claimed(
 
 
 async def refuse_disabled_block(
-    block_id: str, review_id: str, user_id: str, session_id: str
+    block: AnyBlockSchema, review_id: str, user_id: str, session_id: str
 ) -> ErrorResponse:
     """Refuse an approved review whose block has since been disabled, and use
     the approval up: it outlives the turn that asked for it, and must not run
     the block once the block is enabled again."""
     await review_db().delete_review_by_node_exec_id(review_id, user_id)
     return ErrorResponse(
-        message=f"Block '{block_id}' is disabled", session_id=session_id
+        message=block.disabled_message(), session_id=session_id
     ).from_outside()

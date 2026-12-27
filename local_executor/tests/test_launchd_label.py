@@ -16,6 +16,8 @@ its file, and say nothing when there is none.
 
 from __future__ import annotations
 
+import dataclasses
+import io
 import plistlib
 import re
 import shlex
@@ -58,6 +60,9 @@ class _Launchd:
             if target in self.loaded:
                 return _result(0, f"{target} = {{\n\tstate = running\n}}\n")
             return _result(113, f'Could not find service "{target}"\n')
+        if verb == "print-disabled":
+            # What `status` asks as well: nothing is kept off.
+            return _result(0, "disabled services = {\n}\n")
         assert verb == "bootout"
         if target not in self.loaded:
             return _result(3, "Boot-out failed: 3: No such process\n")
@@ -111,6 +116,37 @@ def _run_cli(monkeypatch: pytest.MonkeyPatch, run: Any, *arguments: str) -> int:
     return 0
 
 
+def test_install_reports_a_path_its_output_cant_encode(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With its output piped on Windows, stdout is in the console's code
+    page, which has no character for most of the world's alphabets. The
+    entry is written before anything is printed, so a profile folder named
+    in one must not turn the command into an error: the path is printed
+    with what can't be carried written as escapes."""
+    written = install_mod.install_autostart(home=home, platform_name="darwin", run=_Launchd())
+    elsewhere = Path("/Users/山田/Library/LaunchAgents/co.agpt.shim.plist")
+    reported = dataclasses.replace(
+        written,
+        target_path=elsewhere,
+        enable_command=f"launchctl load {elsewhere}",
+        notes=("config is read from /Users/山田/config.toml",),
+    )
+    monkeypatch.setattr(install_mod, "install_autostart", lambda **_given: reported)
+    piped = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", newline="\n")
+    monkeypatch.setattr(sys, "stdout", piped)
+
+    assert _run_cli(monkeypatch, _Launchd(), "install") == 0
+
+    piped.flush()
+    out = piped.buffer.getvalue().decode("cp1252")
+    # The path as this OS spells it, with the two characters as escapes.
+    spelled = str(elsewhere).replace("山田", "\\u5c71\\u7530")
+    assert f"Wrote autostart entry: {spelled}\n" in out
+    assert f"  launchctl load {spelled}\n" in out
+    assert "Note: config is read from /Users/\\u5c71\\u7530/config.toml" in out
+
+
 # ── The label ────────────────────────────────────────────────────────────────
 
 
@@ -144,6 +180,7 @@ def test_install_and_status_print_the_file_under_the_label(
     assert f"Wrote autostart entry: {plist}" in out
     assert f"  launchctl load {shlex.quote(str(plist))}" in out
 
+    # launchd has nothing of it loaded: the step that loads it is offered.
     cli._print_autostart_status()
 
     assert f"  enable: launchctl load {shlex.quote(str(plist))}" in capsys.readouterr().out
@@ -355,6 +392,47 @@ def test_uninstall_fails_when_the_earlier_service_cannot_be_stopped(
     assert f"  launchctl bootout gui/$(id -u)/{FORMER}" in err
     # What did go through is still said.
     assert f"launchd unloaded {LABEL} from gui/501" in out
+
+
+def test_the_earlier_entrys_command_is_read_where_this_versions_is_not_there(home: Path) -> None:
+    """Until this version's entry takes its place, the earlier one is what
+    a login starts. `connect` reads what its command holds here, so that
+    the entry it writes holds as much (tests/test_connect.py)."""
+    former = _agents(home) / f"{FORMER}.plist"
+    former.parent.mkdir(parents=True)
+    held = ["--config", "/Users/me/mine.toml", "start", "--disable-shell"]
+    former.write_bytes(
+        plistlib.dumps({"Label": FORMER, "ProgramArguments": ["/opt/autogpt-shim", *held]})
+    )
+
+    assert install_mod.autostart_command(home=home, platform_name="darwin") == (former, held)
+    # What answers for this version's entry alone still finds none.
+    assert install_mod.autostart_arguments(home=home, platform_name="darwin") is None
+
+    # This version's own entry is the entry once it is there.
+    current = _agents(home) / f"{LABEL}.plist"
+    current.write_bytes(
+        plistlib.dumps({"Label": LABEL, "ProgramArguments": ["/opt/autogpt-shim", "start"]})
+    )
+    assert install_mod.autostart_command(home=home, platform_name="darwin") == (current, ["start"])
+    assert install_mod.autostart_arguments(home=home, platform_name="darwin") == ["start"]
+
+    # One that can't be read is said as that, by its own file's name, and
+    # is never taken for no entry.
+    current.unlink()
+    former.write_bytes(b"not a property list")
+    with pytest.raises(ValueError, match=re.escape(str(former))):
+        install_mod.autostart_command(home=home, platform_name="darwin")
+
+
+def test_no_other_os_reads_an_entry_under_the_earlier_label(home: Path) -> None:
+    _former_plist(home)
+
+    assert install_mod.autostart_command(home=home, platform_name="linux") is None
+    # Windows has no file to read: its entry is a task, which
+    # autostart_arguments asks Task Scheduler for.
+    with pytest.raises(ValueError, match="a registered task"):
+        install_mod.autostart_command(home=home, platform_name="windows")
 
 
 def test_no_other_os_looks_for_it(home: Path) -> None:

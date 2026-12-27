@@ -1,26 +1,45 @@
 "use client";
 
-import { useGetWorkspaceStorageUsage } from "@/app/api/__generated__/endpoints/workspace/workspace";
+import {
+  getGetWorkspaceStorageUsageQueryKey,
+  useGetWorkspaceStorageUsage,
+} from "@/app/api/__generated__/endpoints/workspace/workspace";
 import { Progress } from "@/components/atoms/Progress/Progress";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
-import { cn } from "@/lib/utils";
 import { formatFileSize } from "../ArtifactsList/helpers";
+import {
+  getTeamScopedQueryKey,
+  getTenantRequestInit,
+} from "@/components/contextual/TeamPicker/helpers";
+import { isWorkspaceOpen, useOrgTeamStore } from "@/services/org-team/store";
 
 export function StorageUsage() {
+  const activeOrgID = useOrgTeamStore((s) => s.activeOrgID);
+  const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
+  const isTenantReady = useOrgTeamStore(isWorkspaceOpen);
   const { data, isLoading, isError } = useGetWorkspaceStorageUsage({
     query: {
+      enabled: isTenantReady,
+      queryKey: getTeamScopedQueryKey(
+        getGetWorkspaceStorageUsageQueryKey(),
+        activeOrgID,
+        activeTeamID,
+      ),
       select: (res) => (res.status === 200 ? res.data : null),
     },
+    request: getTenantRequestInit(activeOrgID, activeTeamID, isTenantReady),
   });
 
-  if (isLoading) {
+  // Until the workspace loads the query waits, which it reports as not
+  // loading; that wait is loading too.
+  if (isLoading || !isTenantReady) {
     return (
       <div
         className="flex items-center gap-3"
         data-testid="storage-usage-loading"
       >
-        <Skeleton className="h-1.5 w-32 rounded-full" />
+        <Skeleton className="h-1.5 w-32 rounded-pill" />
         <Skeleton className="h-3 w-28" />
       </div>
     );
@@ -48,12 +67,9 @@ export function StorageUsage() {
         aria-valuemin={0}
         aria-valuemax={100}
         aria-label={usedLabel}
-        className={cn(
-          // oxlint-disable-next-line design-system/no-restyle -- a slim grey meter; Progress has no size or tone variants
-          "h-1.5 w-32 bg-surface-hover",
-          // oxlint-disable-next-line design-system/no-restyle -- the meter turns red near the quota
-          percent > 95 ? "[&>div]:bg-error" : "[&>div]:bg-foreground-subtle",
-        )}
+        track="subtle"
+        tone={percent > 95 ? "error" : "muted"}
+        className="h-1.5 w-32"
       />
       <Text variant="small" as="span" tone="secondary">
         <span className="font-medium text-foreground-body">

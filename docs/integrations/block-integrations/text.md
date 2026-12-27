@@ -1,3 +1,10 @@
+---
+description: AutoGPT blocks for text processing, including formatting, extraction, transformation, splitting, combining and template rendering.
+layout:
+  description:
+    visible: false
+---
+
 # Text
 <!-- MANUAL: file_description -->
 Blocks for text processing including formatting, extraction, transformation, splitting, combining, and template rendering.

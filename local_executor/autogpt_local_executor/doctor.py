@@ -2,19 +2,25 @@
 `autogpt-shim doctor` — preflight checks for the shim.
 
 Probes the keychain and the directory browser (or a legacy allowed_root).
-With computer use on, it runs cua-driver's own `doctor`, starts the driver
-the way the daemon does, and on macOS reports the Accessibility and Screen
+With computer use on, which it is unless the config or the environment
+turns it off, it runs cua-driver's own `doctor`, starts the driver the way
+the daemon does, and on macOS reports the Accessibility and Screen
 Recording grants of the app that runs the shim, asking macOS to show its
 prompts when they are missing. See docs/CUA_DRIVER.md.
 
 Returns exit 0 when everything required is healthy, 78 (EX_CONFIG) when
-computer use is requested but a prerequisite is missing.
+computer use is requested but a prerequisite is missing. Requested is
+`enable_computer_use = true` in the config or the environment. Where it is
+on only because nothing turned it off, what keeps it from working is
+reported as a warning and the exit is 0: the daemon connects there, for
+files and commands, without it.
 
 Output has no emoji. A character stdout's encoding can't carry (a legacy
 Windows code page has no em dash, nor most of a path's characters) prints
 as an escape. The markers are:
   OK    everything good
-  WARN  degraded but won't block (e.g. computer-use not requested)
+  WARN  degraded but won't block (e.g. computer use that is on by default
+        and can't work on this computer)
   FAIL  required and missing
   INFO  context-only
 """
@@ -25,16 +31,23 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import platform_info
+from . import packaged, platform_info
 from .computer_use import CuaDriverBridge, DriverUnavailable, find_driver_binary, offered_tools
 from .computer_use.catalog import REVIEWED_DRIVER_VERSION, same_minor
-from .computer_use.driver import COMPUTER_USE_INSTALL, driver_environment, ensure_executable
+from .computer_use.driver import (
+    COMPUTER_USE_INSTALL,
+    driver_environment,
+    driver_path_problem,
+    ensure_executable,
+    without_the_driver,
+)
 from .computer_use.mcp_client import McpError
 from .config import ShimConfig
 from .directory_browser import DirectoryBrowser
@@ -54,21 +67,55 @@ class CheckResult:
 
 def run_doctor(config: ShimConfig) -> int:
     """Run all checks, print results, return shell exit code."""
-    checks: list[CheckResult] = []
+    checks: list[CheckResult] = [_which_shim()]
     if config.session_id and config.session_id.strip():
         checks.append(_check_allowed_root(config))
     else:
         checks.append(_check_directory_browser())
     checks.append(_check_keychain())
     plat = platform_info.detect_platform()
-    if config.enable_computer_use:
+    if not config.enable_computer_use:
+        checks.append(CheckResult("INFO", "computer_use", "turned off in config"))
+    elif "enable_computer_use" in config.model_fields_set:
         checks.extend(_check_computer_use(config, plat))
     else:
-        checks.append(CheckResult("INFO", "computer_use", "not requested in config"))
+        checks.extend(_on_by_default(_check_computer_use(config, plat)))
     _print_checks(checks)
     if any(c.blocking for c in checks):
         return EX_CONFIG
     return 0
+
+
+def _on_by_default(found: list[CheckResult]) -> list[CheckResult]:
+    """What the computer-use checks found, for a computer that has computer
+    use on only because nothing turned it off: what keeps it from working
+    is a warning, and stops nothing. The daemon connects there without it
+    (daemon.ShimDaemon._preflight_computer_use), so a computer with no
+    desktop, or an install without the driver, is not one doctor fails."""
+    if not any(check.blocking for check in found):
+        return found
+    return [
+        *(
+            replace(check, marker="WARN", blocking=False) if check.blocking else check
+            for check in found
+        ),
+        CheckResult(
+            "INFO",
+            "computer_use",
+            "on by default, and not working here (above). This computer still connects, "
+            "for files and commands. To turn it off: enable_computer_use = false in config",
+        ),
+    ]
+
+
+def _which_shim() -> CheckResult:
+    """The shim that is reporting, as `--version` names it: its version
+    and, in a build made for a release, that release's tag. The version is
+    the same from one weekly release to the next, so the tag is what says
+    which download an install came from."""
+    from ._version import __version__
+
+    return CheckResult("INFO", "autogpt-shim", packaged.version_line(__version__))
 
 
 def _print_checks(checks: list[CheckResult]) -> None:
@@ -216,16 +263,29 @@ def _check_computer_use(config: ShimConfig, plat: str) -> list[CheckResult]:
         ]
     binary = find_driver_binary(config.cua_driver_path)
     if binary is None:
+        # A driver the config names that can't be found is not one to add:
+        # what is wrong with the path is what there is to say.
+        why = driver_path_problem(config.cua_driver_path)
+        if why is not None:
+            return [CheckResult("FAIL", "cua-driver", f"not found: {why}", blocking=True)]
         return [
             CheckResult(
                 "FAIL",
                 "cua-driver",
-                "not installed — add computer use's packages to this install with "
-                f"`{COMPUTER_USE_INSTALL}`",
+                "not installed — "
+                + without_the_driver(
+                    f"add computer use's packages to this install with `{COMPUTER_USE_INSTALL}`"
+                ),
                 blocking=True,
             )
         ]
-    out = _driver_doctor(binary)
+    # cua-driver's own `doctor` is not run on macOS. There it also tidies up
+    # after older installs of cua-driver: it unloads and deletes the updater
+    # a cua-driver the person installed themselves may still be using (a
+    # LaunchAgent and a script), and no setting turns that off. The driver
+    # is asked its version instead, and the start below and the checks after
+    # it give the screen and the permissions.
+    out = _driver_by_its_version(binary) if plat == "darwin" else _driver_doctor(binary)
     if any(check.blocking for check in out):
         return out
     if plat == "linux":
@@ -241,6 +301,63 @@ def _check_computer_use(config: ShimConfig, plat: str) -> list[CheckResult]:
     if plat == "windows":
         out.append(_check_windows_elevation())
     return out
+
+
+# A version as cua-driver writes one: 0.38.0, and 0.38 as well.
+_VERSION = re.compile(r"\d+(?:\.\d+)+")
+
+
+def _another_version(binary: Path, version: str) -> CheckResult:
+    """What doctor says of a cua-driver that isn't the release the shim
+    works with, however its version was asked."""
+    return CheckResult(
+        "FAIL",
+        "cua-driver",
+        f"{binary} is {version or 'an unknown version'}; this shim works with "
+        f"cua-driver {REVIEWED_DRIVER_VERSION}",
+        blocking=True,
+    )
+
+
+def _driver_by_its_version(binary: Path) -> list[CheckResult]:
+    """Which cua-driver this is, from what `--version` prints: asking that
+    changes nothing on the computer, which the driver's `doctor` on macOS
+    does (_check_computer_use)."""
+    ensure_executable(binary)
+    try:
+        completed = subprocess.run(
+            [str(binary), "--version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=DRIVER_COMMAND_SECONDS,
+            env=driver_environment(None),
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [
+            CheckResult("FAIL", "cua-driver", f"`{binary} --version` failed: {exc}", blocking=True)
+        ]
+    # It prints its name and then its version, and a build may print more
+    # after that. The version is the first thing written as one (numbers
+    # with dots between them), whatever is around it: a `v`, brackets, a
+    # full stop. Only that one is held to the release the shim works with:
+    # one that a later part of the line happens to name is not the
+    # driver's.
+    written = _VERSION.search(completed.stdout) if completed.returncode == 0 else None
+    version = written.group() if written else ""
+    if not same_minor(version):
+        return [_another_version(binary, version)]
+    return [
+        CheckResult("OK", "cua-driver", f"{version} at {binary}"),
+        CheckResult(
+            "INFO",
+            "cua-driver probes",
+            "cua-driver's own doctor is not run on macOS: it removes an older "
+            "cua-driver's updater (docs/CUA_DRIVER.md)",
+        ),
+    ]
 
 
 def _driver_doctor(binary: Path) -> list[CheckResult]:
@@ -261,23 +378,22 @@ def _driver_doctor(binary: Path) -> list[CheckResult]:
         )
         report = json.loads(completed.stdout)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        return [CheckResult("FAIL", "cua-driver", f"`{binary} doctor` failed: {exc}", True)]
-    if not isinstance(report, dict):
         return [
-            CheckResult("FAIL", "cua-driver", f"`{binary} doctor` printed no report object", True)
+            CheckResult("FAIL", "cua-driver", f"`{binary} doctor` failed: {exc}", blocking=True)
         ]
-    build = report.get("build")
-    version = str(build.get("version") or "") if isinstance(build, dict) else ""
-    if not same_minor(version):
+    if not isinstance(report, dict):
         return [
             CheckResult(
                 "FAIL",
                 "cua-driver",
-                f"{binary} is {version or 'an unknown version'}; this shim works with "
-                f"cua-driver {REVIEWED_DRIVER_VERSION}",
+                f"`{binary} doctor` printed no report object",
                 blocking=True,
             )
         ]
+    build = report.get("build")
+    version = str(build.get("version") or "") if isinstance(build, dict) else ""
+    if not same_minor(version):
+        return [_another_version(binary, version)]
     out = [CheckResult("OK", "cua-driver", f"{version} at {binary}")]
     probes = report.get("probes") or []
     readable = (
@@ -410,19 +526,23 @@ async def _check_macos_permissions(bridge: CuaDriverBridge) -> list[CheckResult]
                     "FAIL",
                     label,
                     f"not granted — System Settings → Privacy & Security → {label}, enable "
-                    f"{MACOS_GRANT_HOLDER}, then restart the local executor",
+                    f"{macos_grant_holder()}, then restart the local executor",
                     blocking=True,
                 )
             )
     return out
 
 
-# Who holds the macOS grants: the driver is a child of the shim, so macOS
-# asks for the app that started the shim.
-MACOS_GRANT_HOLDER = (
-    "the app that runs the local executor (your terminal, or for the autostart "
-    "service, the Python that runs it)"
-)
+def macos_grant_holder() -> str:
+    """Who holds the macOS grants: the driver is a child of the shim, so
+    macOS asks for the app that started the shim. Under launchd that is the
+    program the service starts: a Python, or the packaged shim itself,
+    which has none."""
+    service = "`autogpt-shim` itself" if packaged.is_packaged() else "the Python that runs it"
+    return (
+        "the app that runs the local executor (your terminal, or for the autostart "
+        f"service, {service})"
+    )
 
 
 def _request_macos_grants(missing: list[str]) -> None:
@@ -479,11 +599,11 @@ def _check_windows_elevation() -> CheckResult:
     except Exception:
         elevated = False
     if elevated:
-        return CheckResult("OK", "UAC", "running elevated — can drive UAC-elevated windows")
+        return CheckResult("OK", "UAC", "running elevated: can drive UAC-elevated windows")
     return CheckResult(
         "INFO",
         "UAC",
-        "not elevated — computer use cannot drive windows of apps running as Administrator",
+        "not elevated: computer use cannot drive windows of apps running as Administrator",
     )
 
 

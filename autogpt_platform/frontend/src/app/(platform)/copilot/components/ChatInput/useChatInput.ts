@@ -1,5 +1,6 @@
 import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
 import { isTouchDevice } from "@/lib/platform";
+import { useChatUsageOrganization } from "../../ChatUsageOrganizationContext";
 import { toastSendFailure } from "../../helpers/sendFailureToast";
 import { focusComposer } from "./helpers";
 import { useChatDraft } from "./useChatDraft";
@@ -91,6 +92,8 @@ export function useChatInput({
     [autoFocus, disabled, inputId],
   );
 
+  const organizationId = useChatUsageOrganization();
+
   async function handleSend(message = value) {
     const trimmedMessage = message.trim();
     if (disabled || isSending || (!trimmedMessage && !canSendEmpty)) return;
@@ -117,6 +120,7 @@ export function useChatInput({
               : failureTitle,
           error,
           recovery: "your message is back in the composer",
+          organizationId,
         });
       })
       .finally(() => {
@@ -148,6 +152,7 @@ export function useChatInput({
           title: "Couldn't send message",
           error,
           recovery: "your message is back in the composer",
+          organizationId,
         });
       })
       .finally(() => {
@@ -195,7 +200,7 @@ export function useChatInput({
  *  cleared eagerly, so the failed message goes back in — and if they started
  *  a new draft during the stream, BOTH are kept: silently picking a winner
  *  deletes the other one for good. */
-function restoreFailedDraft(current: string, failed: string) {
+export function restoreFailedDraft(current: string, failed: string) {
   if (!current.trim() || current === failed) return failed;
   return `${failed}\n\n${current}`;
 }

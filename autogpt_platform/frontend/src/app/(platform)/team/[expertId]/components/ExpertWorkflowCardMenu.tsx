@@ -1,9 +1,7 @@
 "use client";
 
-import {
-  getGetExpertQueryKey,
-  useRemoveExpertWorkflow,
-} from "@/app/api/__generated__/endpoints/experts/experts";
+import { getGetExpertQueryKey } from "@/app/api/__generated__/endpoints/experts/experts";
+import { useRemoveExpertWorkflow } from "@/services/experts/scoped-mutations";
 import { ExpertWorkflowRef } from "@/app/api/__generated__/models/expertWorkflowRef";
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
@@ -80,6 +78,7 @@ export function ExpertWorkflowCardMenu({
             type="button"
             variant={variant}
             size={size}
+            shape={size === "icon-sm" ? "soft" : "sharp"}
             aria-label="More actions"
             leadingIcon={MoreHorizontalIcon}
           />

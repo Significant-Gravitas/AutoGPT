@@ -7,13 +7,39 @@ from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel
 
 from .extraction_prompts import prepare_extraction_messages
-from .models import is_luna_model
+from .models import bare_model, is_luna_model, is_reasoning_model
 
 
 class GraphitiOpenAIClient(OpenAIClient):
-    """Preserve non-reasoning extraction on Luna with graphiti-core 0.30.2."""
+    """Preserve non-reasoning extraction on Luna with graphiti-core 0.30.2,
+    and send any other model a request it takes: graphiti-core knows only
+    the gpt-5, o1 and o3 families as reasoning models, so it would send a
+    gpt-6 model ``temperature``, and its ``"auto"`` effort as is."""
 
+    # Set by a subclass to route every call onto that OpenAI service tier.
     SERVICE_TIER: str | None = None
+
+    @classmethod
+    def _effort(cls, model: str, reasoning: str | None) -> str | None:
+        """The effort sent for *reasoning*. graphiti-core's default,
+        ``"auto"``, is a sentinel the API refuses: it becomes the model's
+        least effort when we know it, else graphiti-core's own pick."""
+        if reasoning == "auto":
+            # Imported here: the providers module loads the database client,
+            # which the scripted-model test harness imports this one without.
+            from backend.util.llm.providers import OPENAI_LEAST_REASONING_EFFORT
+
+            least = OPENAI_LEAST_REASONING_EFFORT.get(bare_model(model))
+            if least is not None:
+                return least
+        return cls._resolve_reasoning_effort(model, reasoning)
+
+    def _service_tier(self) -> dict[str, Any]:
+        return (
+            {"extra_body": {"service_tier": self.SERVICE_TIER}}
+            if self.SERVICE_TIER
+            else {}
+        )
 
     async def generate_response(
         self,
@@ -55,15 +81,22 @@ class GraphitiOpenAIClient(OpenAIClient):
         verbosity: str | None = None,
     ):
         if not is_luna_model(model):
-            return await super()._create_structured_completion(
-                model,
-                messages,
-                temperature,
-                max_tokens,
-                response_model,
-                reasoning,
-                verbosity,
-            )
+            reasoning_model = is_reasoning_model(model)
+            request: dict[str, Any] = {
+                "model": model,
+                "input": messages,
+                "max_output_tokens": max_tokens,
+                "text_format": response_model,
+                **self._service_tier(),
+            }
+            if temperature is not None and not reasoning_model:
+                request["temperature"] = temperature
+            effort = self._effort(model, reasoning)
+            if reasoning_model and effort:
+                request["reasoning"] = {"effort": effort}
+            if reasoning_model and verbosity is not None:
+                request["text"] = {"verbosity": verbosity}
+            return await self.client.responses.parse(**request)
 
         kwargs: dict[str, Any] = {
             "model": model,
@@ -74,8 +107,7 @@ class GraphitiOpenAIClient(OpenAIClient):
         }
         if temperature is not None:
             kwargs["temperature"] = temperature
-        if self.SERVICE_TIER:
-            kwargs["extra_body"] = {"service_tier": self.SERVICE_TIER}
+        kwargs.update(self._service_tier())
         return await self.client.responses.parse(**kwargs)
 
     async def _create_completion(
@@ -89,15 +121,16 @@ class GraphitiOpenAIClient(OpenAIClient):
         verbosity: str | None = None,
     ):
         if not is_luna_model(model):
-            return await super()._create_completion(
-                model,
-                messages,
-                temperature,
-                max_tokens,
-                response_model,
-                reasoning,
-                verbosity,
-            )
+            request = {
+                "model": model,
+                "messages": messages,
+                "max_tokens": max_tokens,
+                "response_format": {"type": "json_object"},
+                **self._service_tier(),
+            }
+            if temperature is not None and not is_reasoning_model(model):
+                request["temperature"] = temperature
+            return await self.client.chat.completions.create(**request)
 
         kwargs: dict[str, Any] = {
             "model": model,
@@ -108,6 +141,5 @@ class GraphitiOpenAIClient(OpenAIClient):
         }
         if temperature is not None:
             kwargs["temperature"] = temperature
-        if self.SERVICE_TIER:
-            kwargs["extra_body"] = {"service_tier": self.SERVICE_TIER}
+        kwargs.update(self._service_tier())
         return await self.client.chat.completions.create(**kwargs)

@@ -15,6 +15,7 @@ from backend.platform_linking.models import (
     WorkspaceUploadResult,
 )
 from backend.util.exceptions import DuplicateChatMessageError, NotFoundError
+from backend.util.testing import no_local_database
 
 from .adapters.base import (
     ChannelType,
@@ -23,7 +24,12 @@ from .adapters.base import (
     MessageHistoryEntry,
     ReferencedConversation,
 )
-from .bot_backend import ChatTurnDeniedError, LinkTokenResult, ResolveResult
+from .bot_backend import (
+    BotBackend,
+    ChatTurnDeniedError,
+    LinkTokenResult,
+    ResolveResult,
+)
 from .handler import MAX_TURN_FILE_IDS, MessageHandler, TargetState
 from .prompt import PendingMessage, build_thread_name, clamp_thread_name
 
@@ -99,6 +105,7 @@ def _api(*, server_linked: bool = True, user_linked: bool = True) -> MagicMock:
     api.ensure_session = AsyncMock(
         return_value=EnsureSessionResult(session_id="session-ensured")
     )
+    api.is_platform_link_owner = AsyncMock(return_value=True)
 
     async def _empty_stream(*args, **kwargs):
         if False:
@@ -106,6 +113,14 @@ def _api(*, server_linked: bool = True, user_linked: bool = True) -> MagicMock:
 
     api.stream_chat = _empty_stream
     return api
+
+
+def _chat_session(title: str | None):
+    return MagicMock(
+        title=title,
+        organization_id="org-1",
+        team_id="team-1",
+    )
 
 
 @contextlib.contextmanager
@@ -769,6 +784,7 @@ class TestBatching:
                 "connect_integration",
             )
             yield "Once connected, I can retry."
+            await kwargs["on_finish"]()
 
         api.stream_chat = setup_stream
         handler = MessageHandler(api)
@@ -786,6 +802,10 @@ class TestBatching:
             patch(
                 "backend.copilot.bot.turn_stream.Settings", return_value=fake_settings
             ),
+            patch(
+                "backend.copilot.bot.turn_stream.get_chat_session",
+                new=AsyncMock(return_value=_chat_session("Chat")),
+            ),
         ):
             await handler._stream_batch(
                 [PendingMessage(username="Bently", user_id="u1", text="hi")],
@@ -798,7 +818,8 @@ class TestBatching:
         assert adapter.send_link.await_args.kwargs["link_label"] == "Open AutoGPT"
         assert (
             adapter.send_link.await_args.kwargs["link_url"]
-            == "https://app.example.com/copilot?sessionId=session-1"
+            == "https://app.example.com/copilot?organizationId=org-1"
+            "&teamId=team-1&sessionId=session-1"
         )
         assert "Connect GitHub" in adapter.send_link.await_args.args[1]
         # Trailing yield after on_setup_required still flushes at end-of-stream.
@@ -837,6 +858,10 @@ class TestBatching:
             patch(
                 "backend.copilot.bot.turn_stream.Settings", return_value=fake_settings
             ),
+            patch(
+                "backend.copilot.bot.turn_stream.get_chat_session",
+                new=AsyncMock(return_value=_chat_session("Chat")),
+            ),
         ):
             await handler._stream_batch(
                 [PendingMessage(username="Bently", user_id="u1", text="hi")],
@@ -869,6 +894,7 @@ class TestBatching:
                 "ask_question",
             )
             yield "Once you pick, I'll continue."
+            await kwargs["on_finish"]()
 
         api.stream_chat = clarification_stream
         handler = MessageHandler(api)
@@ -995,14 +1021,18 @@ class TestBatching:
 
     @pytest.mark.asyncio
     async def test_channel_thread_renames_from_generated_chat_title(self):
+        """Its chat is in an org: the access check goes to the database
+        manager, and nothing here touches Prisma."""
         api = _api()
 
         async def title_stream(*args, **kwargs):
             await kwargs["on_session_id"]("session-1")
+            await kwargs["on_owner_user_id"]("owner-1")
             yield "Done"
+            await kwargs["on_finish"]()
 
         api.stream_chat = title_stream
-        api.get_session_title = AsyncMock(return_value="Generated Web Title")
+        get_session = AsyncMock(return_value=_chat_session("Generated Web Title"))
         handler = MessageHandler(api)
         adapter = _adapter()
         redis = AsyncMock(get=AsyncMock(return_value=None), set=AsyncMock())
@@ -1013,10 +1043,21 @@ class TestBatching:
                 new=AsyncMock(return_value=redis),
             ),
             patch(
-                "backend.copilot.bot.handler.asyncio.sleep",
+                "backend.copilot.bot.turn_stream.get_chat_session",
+                new=get_session,
+            ),
+            patch(
+                "backend.copilot.bot.turn_stream.credit_db",
+                return_value=MagicMock(
+                    has_live_resource_access=AsyncMock(return_value=True)
+                ),
+            ),
+            patch(
+                "backend.copilot.bot.turn_stream.sleep",
                 new=AsyncMock(),
             ),
             _capture_handler_tasks() as captured,
+            no_local_database(),
         ):
             await handler._stream_batch(
                 [PendingMessage(username="Bently", user_id="u1", text="hi")],
@@ -1026,7 +1067,13 @@ class TestBatching:
             )
             await asyncio.gather(*captured, return_exceptions=True)
 
-        api.get_session_title.assert_awaited_once_with("session-1")
+        assert get_session.await_count == 2
+        get_session.assert_awaited_with("session-1", "owner-1")
+        # Checked before the rename and after it, holding nothing.
+        api.is_platform_link_owner.assert_awaited_with(
+            "discord", "guild-1", "user-1", "owner-1"
+        )
+        assert api.is_platform_link_owner.await_count == 2
         adapter.rename_thread.assert_awaited_once_with(
             "thread-1", "Generated Web Title"
         )
@@ -1037,12 +1084,21 @@ class TestBatching:
 
         async def title_stream(*args, **kwargs):
             await kwargs["on_session_id"]("session-2")
+            await kwargs["on_owner_user_id"]("owner-1")
             yield "Done"
+            await kwargs["on_finish"]()
 
         api.stream_chat = title_stream
-        # First two polls return None (title not generated yet), third
-        # returns the real title.
-        api.get_session_title = AsyncMock(side_effect=[None, None, "Late Title"])
+        titles = [None, None, "Late Title"]
+        title_reads = 0
+
+        def read_session(*_args):
+            nonlocal title_reads
+            title = titles[min(title_reads // 2, len(titles) - 1)]
+            title_reads += 1
+            return _chat_session(title)
+
+        get_session = AsyncMock(side_effect=read_session)
         handler = MessageHandler(api)
         adapter = _adapter()
         redis = AsyncMock(get=AsyncMock(return_value=None), set=AsyncMock())
@@ -1053,7 +1109,17 @@ class TestBatching:
                 new=AsyncMock(return_value=redis),
             ),
             patch(
-                "backend.copilot.bot.handler.asyncio.sleep",
+                "backend.copilot.bot.turn_stream.get_chat_session",
+                new=get_session,
+            ),
+            patch(
+                "backend.copilot.bot.turn_stream.credit_db",
+                return_value=MagicMock(
+                    has_live_resource_access=AsyncMock(return_value=True)
+                ),
+            ),
+            patch(
+                "backend.copilot.bot.turn_stream.sleep",
                 new=AsyncMock(),
             ),
             _capture_handler_tasks() as captured,
@@ -1066,7 +1132,7 @@ class TestBatching:
             )
             await asyncio.gather(*captured, return_exceptions=True)
 
-        assert api.get_session_title.await_count == 3
+        assert get_session.await_count == 6
         adapter.rename_thread.assert_awaited_once_with("thread-2", "Late Title")
 
     @pytest.mark.asyncio
@@ -1075,13 +1141,17 @@ class TestBatching:
 
         async def title_stream(*args, **kwargs):
             await kwargs["on_session_id"]("session-3")
+            await kwargs["on_owner_user_id"]("owner-1")
             yield "Done"
+            await kwargs["on_finish"]()
 
         api.stream_chat = title_stream
-        # Simulate a transient backend error on the first attempt; the
-        # retry should still go through and pick up the title.
-        api.get_session_title = AsyncMock(
-            side_effect=[RuntimeError("transient"), "Recovered Title"]
+        get_session = AsyncMock(
+            side_effect=[
+                RuntimeError("transient"),
+                _chat_session("Recovered Title"),
+                _chat_session("Recovered Title"),
+            ]
         )
         handler = MessageHandler(api)
         adapter = _adapter()
@@ -1093,7 +1163,17 @@ class TestBatching:
                 new=AsyncMock(return_value=redis),
             ),
             patch(
-                "backend.copilot.bot.handler.asyncio.sleep",
+                "backend.copilot.bot.turn_stream.get_chat_session",
+                new=get_session,
+            ),
+            patch(
+                "backend.copilot.bot.turn_stream.credit_db",
+                return_value=MagicMock(
+                    has_live_resource_access=AsyncMock(return_value=True)
+                ),
+            ),
+            patch(
+                "backend.copilot.bot.turn_stream.sleep",
                 new=AsyncMock(),
             ),
             _capture_handler_tasks() as captured,
@@ -1106,8 +1186,148 @@ class TestBatching:
             )
             await asyncio.gather(*captured, return_exceptions=True)
 
-        assert api.get_session_title.await_count == 2
+        assert get_session.await_count == 3
         adapter.rename_thread.assert_awaited_once_with("thread-3", "Recovered Title")
+
+    @pytest.mark.asyncio
+    async def test_thread_rename_stops_when_platform_link_is_revoked(self):
+        api = _api()
+
+        async def title_stream(*args, **kwargs):
+            await kwargs["on_session_id"]("session-4")
+            await kwargs["on_owner_user_id"]("owner-1")
+            yield "Done"
+            await kwargs["on_finish"]()
+
+        api.stream_chat = title_stream
+        api.is_platform_link_owner = AsyncMock(return_value=False)
+        handler = MessageHandler(api)
+        adapter = _adapter()
+        redis = AsyncMock(get=AsyncMock(return_value=None), set=AsyncMock())
+        get_session = AsyncMock()
+
+        with (
+            patch(
+                "backend.copilot.bot.turn_stream.get_redis_async",
+                new=AsyncMock(return_value=redis),
+            ),
+            patch(
+                "backend.copilot.bot.turn_stream.get_chat_session",
+                new=get_session,
+            ),
+            _capture_handler_tasks() as captured,
+        ):
+            await handler._stream_batch(
+                [PendingMessage(username="Bently", user_id="u1", text="hi")],
+                _ctx(channel_type="channel", channel_id="parent-1"),
+                adapter,
+                "thread-4",
+            )
+            await asyncio.gather(*captured, return_exceptions=True)
+
+        api.is_platform_link_owner.assert_awaited_once_with(
+            "discord", "guild-1", "user-1", "owner-1"
+        )
+        get_session.assert_not_awaited()
+        adapter.rename_thread.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_thread_rename_retries_after_one_unanswered_link_check(self):
+        """The link's check before the rename gets no answer: no sign the
+        link is gone, so the rename is tried again, and goes through once
+        the check answers."""
+        api = _api()
+
+        async def title_stream(*args, **kwargs):
+            await kwargs["on_session_id"]("session-5")
+            await kwargs["on_owner_user_id"]("owner-1")
+            yield "Done"
+            await kwargs["on_finish"]()
+
+        api.stream_chat = title_stream
+        api.is_platform_link_owner = AsyncMock(
+            side_effect=[ConnectionError("out of reach"), True, True]
+        )
+        handler = MessageHandler(api)
+        adapter = _adapter()
+        redis = AsyncMock(get=AsyncMock(return_value=None), set=AsyncMock())
+
+        with (
+            patch(
+                "backend.copilot.bot.turn_stream.get_redis_async",
+                new=AsyncMock(return_value=redis),
+            ),
+            patch(
+                "backend.copilot.bot.turn_stream.get_chat_session",
+                new=AsyncMock(return_value=_chat_session("Retried Title")),
+            ),
+            patch(
+                "backend.copilot.bot.turn_stream.credit_db",
+                return_value=MagicMock(
+                    has_live_resource_access=AsyncMock(return_value=True)
+                ),
+            ),
+            patch("backend.copilot.bot.turn_stream.sleep", new=AsyncMock()),
+            _capture_handler_tasks() as captured,
+        ):
+            # Bounded, so a regression fails here rather than hanging.
+            async with asyncio.timeout(10):
+                await handler._stream_batch(
+                    [PendingMessage(username="Bently", user_id="u1", text="hi")],
+                    _ctx(channel_type="channel", channel_id="parent-1"),
+                    adapter,
+                    "thread-5",
+                )
+                await asyncio.gather(*captured, return_exceptions=True)
+
+        assert api.is_platform_link_owner.await_count == 3
+        adapter.rename_thread.assert_awaited_once_with("thread-5", "Retried Title")
+
+
+class TestTheLinkCheckedAsAReplyStarts:
+    @pytest.mark.asyncio
+    async def test_an_unanswered_check_tells_the_user_the_reply_failed(self):
+        """The platform link's check as the reply starts gets no answer: no
+        sign the link is gone, so the user is told the reply failed and why
+        (the account link couldn't be checked), not left with no reply."""
+        with patch(
+            "backend.copilot.bot.bot_backend.get_platform_linking_manager_client"
+        ):
+            api = BotBackend()
+        api._client = MagicMock()
+        api._client.record_bot_event = AsyncMock()
+        api._client.start_chat_turn = AsyncMock(
+            return_value=ChatTurnHandle(
+                session_id="sess", turn_id="turn", user_id="owner-1"
+            )
+        )
+        api._client.is_platform_link_owner = AsyncMock(
+            side_effect=ConnectionError("the platform-linking service is out of reach")
+        )
+        handler = MessageHandler(api)
+        adapter = _adapter()
+
+        with (
+            TestStreamFallback._redis_patch(),
+            patch(
+                "backend.copilot.bot.bot_backend.stream_registry.subscribe_to_turn",
+                new=AsyncMock(return_value=asyncio.Queue()),
+            ),
+            patch(
+                "backend.copilot.bot.bot_backend.stream_registry.unsubscribe_from_session",
+                new=AsyncMock(),
+            ),
+        ):
+            async with asyncio.timeout(10):
+                await handler._stream_batch(
+                    [PendingMessage(username="Bently", user_id="u1", text="hi")],
+                    _ctx(),
+                    adapter,
+                    "target-1",
+                )
+
+        replies = [call.args[1] for call in adapter.send_message.await_args_list]
+        assert any("the account link couldn't be checked" in reply for reply in replies)
 
 
 class TestStreamFallback:
@@ -1128,6 +1348,7 @@ class TestStreamFallback:
         api = _api()
 
         async def empty(*args, **kwargs):
+            await kwargs["on_finish"]()
             if False:
                 yield ""
 
@@ -1153,6 +1374,7 @@ class TestStreamFallback:
         async def whitespace(*args, **kwargs):
             yield "   "
             yield "\n\n"
+            await kwargs["on_finish"]()
 
         api.stream_chat = whitespace
         handler = MessageHandler(api)
@@ -1185,6 +1407,7 @@ class TestStreamFallback:
             # with buffer == "". That USED to fall into the `elif not buffer`
             # branch and send the "didn't produce a response" fallback.
             yield "x" * 50
+            await kwargs["on_finish"]()
 
         api.stream_chat = streaming_content
         handler = MessageHandler(api)
@@ -1300,8 +1523,15 @@ class TestDeliverArtifact:
         fake_settings.config.frontend_base_url = "https://app.example.com"
         fake_settings.config.platform_base_url = ""
 
-        with patch(
-            "backend.copilot.bot.turn_stream.Settings", return_value=fake_settings
+        with (
+            patch(
+                "backend.copilot.bot.turn_stream.Settings",
+                return_value=fake_settings,
+            ),
+            patch(
+                "backend.copilot.bot.turn_stream.get_chat_session",
+                new=AsyncMock(return_value=_chat_session("Chat")),
+            ),
         ):
             await handler._streamer._send_text_and_artifacts(
                 adapter,
@@ -1321,7 +1551,10 @@ class TestDeliverArtifact:
         # send_link(target_id, text, link_label=..., link_url=...) — text is
         # positional arg[1], the URL is a kwarg.
         assert "big.zip" in adapter.send_link.await_args.args[1]
-        assert "sess-42" in adapter.send_link.await_args.kwargs["link_url"]
+        assert adapter.send_link.await_args.kwargs["link_url"] == (
+            "https://app.example.com/copilot?organizationId=org-1"
+            "&teamId=team-1&sessionId=sess-42"
+        )
 
     @pytest.mark.asyncio
     async def test_fetch_failure_falls_back_to_link_button(self):
@@ -1337,8 +1570,15 @@ class TestDeliverArtifact:
         fake_settings.config.frontend_base_url = "https://app.example.com"
         fake_settings.config.platform_base_url = ""
 
-        with patch(
-            "backend.copilot.bot.turn_stream.Settings", return_value=fake_settings
+        with (
+            patch(
+                "backend.copilot.bot.turn_stream.Settings",
+                return_value=fake_settings,
+            ),
+            patch(
+                "backend.copilot.bot.turn_stream.get_chat_session",
+                new=AsyncMock(return_value=_chat_session("Chat")),
+            ),
         ):
             await handler._streamer._send_text_and_artifacts(
                 adapter, "target-1", "[x.png](workspace://x)", _ctx(), "sess-1"
@@ -2012,6 +2252,7 @@ def _stream_with_card(card: dict, text: str):
     async def stream(*args, **kwargs):
         await kwargs["on_setup_required"]("session-1", card, "run_block")
         yield text
+        await kwargs["on_finish"]()
 
     return stream
 
@@ -2048,6 +2289,10 @@ class TestSetupCardIsPostedOncePerThread:
                 patch(
                     "backend.copilot.bot.turn_stream.Settings",
                     return_value=self._settings(),
+                ),
+                patch(
+                    "backend.copilot.bot.turn_stream.get_chat_session",
+                    new=AsyncMock(return_value=_chat_session("Chat")),
                 ),
             ):
                 await handler._stream_batch(
@@ -2130,6 +2375,7 @@ class TestSetupCardIsPostedOncePerThread:
                 )
                 await kwargs["on_approval_needed"]("session-1", f"review-{_n}")
                 yield f"reply {_n}"
+                await kwargs["on_finish"]()
 
             api.stream_chat = stream
             with (
@@ -2140,6 +2386,10 @@ class TestSetupCardIsPostedOncePerThread:
                 patch(
                     "backend.copilot.bot.turn_stream.Settings",
                     return_value=self._settings(),
+                ),
+                patch(
+                    "backend.copilot.bot.turn_stream.get_chat_session",
+                    new=AsyncMock(return_value=_chat_session("Chat")),
                 ),
             ):
                 await MessageHandler(api)._stream_batch(

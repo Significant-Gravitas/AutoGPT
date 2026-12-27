@@ -1,3 +1,10 @@
+---
+description: Run local models with Ollama, on self-hosted AutoGPT only, by exposing Ollama to your network and entering its address as the Ollama Host of an AI block.
+layout:
+  description:
+    visible: false
+---
+
 # Running Ollama with AutoGPT
 
 > **Important**: Ollama integration is only available when self-hosting the AutoGPT platform. It cannot be used with the cloud-hosted version.

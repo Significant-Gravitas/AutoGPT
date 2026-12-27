@@ -1,3 +1,4 @@
+import gc
 import time
 
 import pytest
@@ -105,12 +106,22 @@ def test_checking_many_headers_stays_linear():
     event loop; comparing each name with every earlier one took about 6 s
     for 16,000 headers."""
     submitted = _host_scoped({f"X-Header-{i}": "v" for i in range(20_000)})
-    started = time.thread_time()
+    # A full garbage collection of everything earlier tests left behind can
+    # land inside the check and take over a second, depending on which tests
+    # ran before; it isn't the check's own time.
+    gc.collect()
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        started = time.thread_time()
+        normalize_user_supplied_credentials(submitted)
+        # CPU time on this thread, so a runner that pauses the test doesn't count.
+        elapsed = time.thread_time() - started
+    finally:
+        if was_enabled:
+            gc.enable()
 
-    normalize_user_supplied_credentials(submitted)
-
-    # CPU time on this thread, so a runner that pauses the test doesn't count.
-    assert time.thread_time() - started < 1
+    assert elapsed < 1
     assert len(submitted.headers) == 20_000
 
 
@@ -151,3 +162,28 @@ def test_values_are_stripped_in_place(submitted: Credentials, stored: Credential
     normalize_user_supplied_credentials(submitted)
 
     assert submitted == stored
+
+
+@pytest.mark.parametrize("offset", [-3600, 0])
+def test_api_key_expiry_not_in_future_rejected(offset: int):
+    creds = APIKeyCredentials(
+        provider="openai",
+        api_key=SecretStr("k"),
+        expires_at=int(time.time()) + offset,
+    )
+
+    with pytest.raises(
+        InvalidCredentialInputError, match="Expiry must be in the future"
+    ):
+        normalize_user_supplied_credentials(creds)
+
+
+@pytest.mark.parametrize("expires_at", [None, int(time.time()) + 86400])
+def test_api_key_future_or_no_expiry_kept(expires_at: int | None):
+    creds = APIKeyCredentials(
+        provider="openai", api_key=SecretStr("k"), expires_at=expires_at
+    )
+
+    normalize_user_supplied_credentials(creds)
+
+    assert creds.expires_at == expires_at

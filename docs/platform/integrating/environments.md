@@ -59,7 +59,7 @@ The endpoints, requests and responses are the same. What differs is the account 
 | AI model blocks | Platform-provided model access is available. | Blocks that call model providers need provider keys configured on the instance, or credentials each user adds. See [AutoPilot on a self-hosted LLM](../copilot-local-llm.md) and [Advanced Setup](../advanced_setup.md). |
 | Marketplace | The public AutoGPT marketplace. | The instance's own marketplace, separate from AutoGPT Cloud's. |
 | Search (`GET /search`) | Indexed. | Uses the instance's own search index. A new instance may return few or no results until it's indexed. |
-| OAuth apps | Registered by the AutoGPT team. | Register your own with `poetry run oauth-tool generate-app` in the backend. See [OAuth & SSO](oauth-guide.md). |
+| OAuth apps | Registered by the AutoGPT team. | Register your own as an administrator, under **Admin › OAuth Apps**. See [OAuth & SSO](oauth-guide.md). |
 | Share links | `https://platform.agpt.co/share/...` | Built from the instance's public URL (`FRONTEND_BASE_URL` with Docker Compose, `AUTOGPT_PUBLIC_URL` in the single container), so set it to an address your readers can open. |
 | Rate limits | As documented. | The same limits. |
 

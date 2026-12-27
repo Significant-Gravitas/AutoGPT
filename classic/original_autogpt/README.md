@@ -37,7 +37,7 @@ All commands run from the `classic/` directory (parent of this directory):
 ```bash
 cd classic
 poetry install
-cp .env.template .env
+cp original_autogpt/.env.template .env
 # Edit .env with your OPENAI_API_KEY
 ```
 
@@ -52,8 +52,8 @@ AutoGPT uses a **layered configuration system**:
 OPENAI_API_KEY=sk-...
 
 # Optional LLM settings
-SMART_LLM=gpt-4o                    # Model for complex reasoning
-FAST_LLM=gpt-4o-mini                # Model for simple tasks
+SMART_LLM=gpt-6.2-sol               # Model for complex reasoning
+FAST_LLM=gpt-6-luna                 # Model for simple tasks
 
 # Optional search providers
 TAVILY_API_KEY=tvly-...
@@ -70,14 +70,15 @@ FILE_STORAGE_BACKEND=local          # local, s3, or gcs
 Workspace-wide permissions for all agents:
 
 ```yaml
-allow:
-  - read_file({workspace}/**)
-  - write_to_file({workspace}/**)
-  - web_search(*)
-
-deny:
-  - read_file(**.env)
-  - execute_shell(sudo:*)
+permissions:
+  allow:
+    - read_file({workspace}/**)
+    - write_file({workspace}/**)
+    - web_search(**)
+    - finish(*)
+  deny:
+    - read_file(**.env)
+    - execute_shell(sudo:**)
 ```
 
 #### 3. Agent Settings (`.autogpt/agents/{id}/permissions.yaml`)
@@ -215,7 +216,7 @@ Format: `command_name(glob_pattern)`
 |---------|-------------|
 | `read_file({workspace}/**)` | Read any file in workspace |
 | `execute_shell(python:**)` | Execute Python commands |
-| `web_search(*)` | All web searches |
+| `web_search(**)` | All web searches |
 
 ### Interactive Approval Scopes
 
@@ -223,7 +224,7 @@ When prompted for permission:
 - **Once** - Allow this one time only
 - **Agent** - Always allow for this agent (saves to `permissions.yaml`)
 - **Workspace** - Always allow for all agents (saves to `autogpt.yaml`)
-- **Deny** - Block this command
+- **Deny** - Block this command. If the agent called several at once, the others still run, unless you add a comment
 
 ### Default Security
 
@@ -232,10 +233,9 @@ Denied by default:
 - Destructive commands (`rm -rf`, `sudo`)
 - Operations outside the workspace
 
-[docs]: https://docs.agpt.co/autogpt
-[docs/setup]: https://docs.agpt.co/classic/original_autogpt/setup
-[docs/usage]: https://docs.agpt.co/classic/original_autogpt/usage
-[docs/plugins]: https://docs.agpt.co/classic/original_autogpt/plugins
+[docs]: https://agpt.co/docs/classic
+[docs/setup]: https://agpt.co/docs/classic/setup/autogpt-classic-agent-setup
+[docs/usage]: https://agpt.co/docs/classic/setup/usage
 
 ## 📚 Resources
 * 📔 AutoGPT [project wiki](https://github.com/Significant-Gravitas/AutoGPT/wiki)

@@ -1,7 +1,16 @@
+---
+description: Search for projects in Linear.
+layout:
+  description:
+    visible: false
+---
+
 # Linear Projects
 <!-- MANUAL: file_description -->
 Blocks for searching and managing Linear projects.
 <!-- END MANUAL -->
+
+[Linear on AutoGPT](https://agpt.co/integrations/linear/)
 
 ## Linear Search Projects
 

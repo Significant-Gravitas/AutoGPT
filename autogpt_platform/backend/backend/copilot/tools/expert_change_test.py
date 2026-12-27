@@ -122,6 +122,7 @@ def _env(
     *,
     redis: _FakeRedis | None = None,
     templates: list | None = None,
+    held_template=None,
     active_count: int = 0,
     raised_count: int = 0,
     hire_result=None,
@@ -131,6 +132,7 @@ def _env(
 ):
     db = MagicMock()
     db.list_templates = AsyncMock(return_value=templates or [_template()])
+    db.get_held_template = AsyncMock(return_value=held_template)
     db.count_active_experts = AsyncMock(return_value=active_count)
     db.count_raised_experts = AsyncMock(return_value=raised_count)
     db.hire_expert = AsyncMock(
@@ -152,6 +154,10 @@ def _env(
         patch(f"{_RAISE_MODULE}.experts_db", MagicMock(return_value=db)),
         patch(f"{_UPDATE_MODULE}.experts_db", MagicMock(return_value=db)),
         patch(f"{_PROPOSAL_MODULE}.experts_db", MagicMock(return_value=db)),
+        patch(
+            f"{_PROPOSAL_MODULE}.get_chat_session",
+            AsyncMock(return_value=make_session(_USER, organization_id="saved-org")),
+        ),
         patch(f"{_CONFIRM_MODULE}.expert_kickoff_db", MagicMock(return_value=db)),
         patch(f"{_PARK_MODULE}.get_redis_async", shared_redis),
         patch(f"{_UPDATE_MODULE}.get_redis_async", shared_redis),
@@ -277,6 +283,16 @@ class TestPreviewNeverWrites:
         db.hire_expert.assert_not_called()
 
     @pytest.mark.asyncio(loop_scope="session")
+    async def test_a_hidden_template_whose_hire_the_user_holds_can_be_rehired(self):
+        """Off the roster for this user now, but their hire of it can still
+        start its failed setup again, as the REST hire allows."""
+        with _env(held_template=_template("tpl-draft")) as db:
+            resp = await _hire(make_session(_USER), template_id="tpl-draft")
+        assert isinstance(resp, ExpertChangeProposedResponse)
+        assert resp.preview.template_id == "tpl-draft"
+        db.get_held_template.assert_awaited_once_with("tpl-draft", _USER)
+
+    @pytest.mark.asyncio(loop_scope="session")
     async def test_raise_without_boundaries_is_refused(self):
         with _env() as db:
             resp = await _raise(
@@ -369,6 +385,15 @@ class TestPreviewTimeLimits:
         assert isinstance(resp, ErrorResponse)
         assert str(ACTIVE_EXPERT_LIMIT) in resp.message
         db.hire_expert.assert_not_called()
+
+    @pytest.mark.asyncio(loop_scope="session")
+    async def test_a_full_team_can_still_rehire_an_expert_it_holds(self):
+        """Re-hiring a held expert takes no new slot, as the hire's own
+        transaction knows, so a full team may still retry its setup."""
+        with _env(active_count=ACTIVE_EXPERT_LIMIT, held_template=_template()) as db:
+            resp = await _hire(make_session(_USER), template_id="tpl-scout")
+        assert isinstance(resp, ExpertChangeProposedResponse)
+        db.count_active_experts.assert_not_called()
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_lifetime_raised_limit_surfaces_at_preview(self):
@@ -534,7 +559,9 @@ class TestConfirm:
         assert isinstance(resp, ExpertChangeAppliedResponse)
         assert resp.applied is True
         assert resp.kind == "hire"
-        db.hire_expert.assert_awaited_once_with(_USER, "tpl-scout", "Recon", "copilot")
+        db.hire_expert.assert_awaited_once_with(
+            _USER, "tpl-scout", "Recon", "copilot", organization_id="saved-org"
+        )
 
     @pytest.mark.asyncio(loop_scope="session")
     async def test_confirm_raises_exactly_what_was_previewed(self):
@@ -566,6 +593,7 @@ class TestConfirm:
             about=_CHARTER["about"],
             boundaries=_CHARTER["boundaries"],
             weekly_budget=2000,
+            organization_id="saved-org",
         )
 
     @pytest.mark.asyncio(loop_scope="session")

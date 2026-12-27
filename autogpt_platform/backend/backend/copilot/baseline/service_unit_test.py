@@ -55,8 +55,8 @@ from backend.copilot.expert_context import ExpertSessionUnavailableError
 from backend.copilot.graphiti import context as graphiti_context
 from backend.copilot.graphiti import context_refresh
 from backend.copilot.graphiti.context_marker import (
-    INJECTED_MEMORY_BLOCK_RE,
     INJECTED_MEMORY_MARKER,
+    injected_memory_spans,
 )
 from backend.copilot.legacy_first_turn_memory_test_data import (
     BUDGET_BLOCK,
@@ -83,6 +83,7 @@ from backend.copilot.response_model import (
 from backend.copilot.token_tracking import _extract_cache_creation_tokens
 from backend.copilot.transcript import TranscriptDownload
 from backend.copilot.transcript_builder import TranscriptBuilder
+from backend.copilot.tree import TurnEnvelope, root_envelope
 from backend.util.prompt import CompressResult, estimate_token_count_str
 from backend.util.tool_call_loop import LLMLoopResponse, LLMToolCall, ToolCallResult
 
@@ -141,6 +142,8 @@ async def test_fetch_graphiti_context_uses_expert_session_scope() -> None:
         "user-1",
         "first prompt",
         expert_id="expert-1",
+        organization_id=None,
+        team_id=None,
     )
 
 
@@ -162,15 +165,14 @@ async def test_enqueue_graphiti_turn_uses_expert_session_scope() -> None:
             session,
             "session-1",
             "private prompt",
-            "private response",
         )
 
     enqueue_mock.assert_awaited_once_with(
         "user-1",
         "session-1",
         "private prompt",
-        assistant_msg="private response",
         expert_id="expert-1",
+        organization_id=None,
         bridge_origin=False,
     )
 
@@ -1596,6 +1598,8 @@ class TestBuilderContextSplit:
 
         session = MagicMock(spec=ChatSession)
         session.session_id = "s"
+        session.organization_id = None
+        session.team_id = None
         session.metadata = MagicMock()
         session.metadata.builder_graph_id = "graph-1"
 
@@ -2622,6 +2626,15 @@ class TestBudgetExhaustedNoticeText:
         assert "tool-call budget" in _BUDGET_EXHAUSTED_FALLBACK_TEXT
         assert "follow-up" in _BUDGET_EXHAUSTED_FALLBACK_TEXT
 
+    def test_an_interview_gets_ottos_own_line(self):
+        from backend.copilot.onboarding_interview import INTERVIEW_LOST_PLACE_REPLY
+
+        assert (
+            _budget_exhausted_notice_text("", interview=True)
+            == INTERVIEW_LOST_PLACE_REPLY
+        )
+        assert _budget_exhausted_notice_text("Got it.", interview=True) is None
+
 
 class TestBuildBudgetExhaustedFallbackEvents:
     """Tests for the helper that produces the stream events + text mutation
@@ -2678,6 +2691,34 @@ class TestNaturalFinishEmptyNoticeText:
 
     def test_cards_shown_this_turn_count_as_an_answer(self):
         assert _natural_finish_empty_notice_text("", presented_cards=True) is None
+
+    def test_an_interview_keeps_what_otto_said_earlier_in_the_turn(self):
+        assert (
+            _natural_finish_empty_notice_text(
+                "", interview=True, earlier_text="Let me check that."
+            )
+            is None
+        )
+
+    def test_an_interview_turn_with_nothing_said_gets_ottos_own_line(self):
+        from backend.copilot.onboarding_interview import INTERVIEW_LOST_PLACE_REPLY
+
+        assert (
+            _natural_finish_empty_notice_text("", interview=True)
+            == INTERVIEW_LOST_PLACE_REPLY
+        )
+        assert (
+            _natural_finish_empty_notice_text(
+                " \n", interview=True, earlier_text="  \t"
+            )
+            == INTERVIEW_LOST_PLACE_REPLY
+        )
+
+    def test_earlier_text_changes_nothing_outside_an_interview(self):
+        assert (
+            _natural_finish_empty_notice_text("", earlier_text="Working on it.")
+            == EMPTY_COMPLETION_NOTICE
+        )
 
     def test_fallback_text_is_user_facing(self):
         """Guard against shipping an empty / internal string."""
@@ -3298,7 +3339,12 @@ class TestRefreshFollowUpWarmContext:
         assert out == "<temporal_context>fresh</temporal_context>"
         # The baseline cannot tell it compacted, so it never forces.
         mock_refresh.assert_awaited_once_with(
-            "u-1", "deploy the staging environment now", expert_id=None, force=False
+            "u-1",
+            "deploy the staging environment now",
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
         )
 
     @pytest.mark.asyncio
@@ -3395,13 +3441,33 @@ class TestRefreshFollowUpWarmContext:
 
 
 _GRACE_MS = 300
-# How much later than the grace a join may return: the event loop's timer
-# granularity (about 16 ms on Windows) and the task's cancellation.
-_JOIN_SLACK_S = 0.25
+# Caps a wait the tests expect to end well before it, so a join that waits
+# too long fails the test instead of hanging it. Far longer than a CI runner
+# stalls a test (#16920), and far shorter than the two below.
+_HANG_SECONDS = 10
+# A grace that no fast search outlasts, even on a stalled runner.
+_LONG_GRACE_MS = 60_000
+# The refresh's own deadline, out of the way: only the grace can end a join.
+_LONG_REFRESH_TIMEOUT_S = 60.0
+# How much sooner than its delay the event loop may run a timer: its clock's
+# resolution, about 16 ms on Windows.
+_TIMER_SLACK_S = 0.05
 
 
-async def _search_that_never_answers(*_args, **_kwargs):
-    await asyncio.Event().wait()
+class _HungSearch:
+    """A graph search that never answers, and when its wait was cancelled."""
+
+    def __init__(self) -> None:
+        self.cancelled = asyncio.Event()
+        self.cancelled_at = 0.0
+
+    async def __call__(self, *_args, **_kwargs):
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled_at = asyncio.get_running_loop().time()
+            self.cancelled.set()
+            raise
 
 
 def _staging_edge() -> EntityEdge:
@@ -3422,14 +3488,23 @@ class TestFollowUpRefreshJoinGrace:
     """The baseline engine starts the refresh after the pending fold, with
     nothing to overlap, so ``warm_context_refresh_join_grace_ms`` is its
     whole budget: the most it adds to time-to-first-token. Driven through
-    the real ``refresh_warm_context`` with the graph reads stubbed."""
+    the real ``refresh_warm_context`` with the graph reads stubbed.
 
-    async def _refresh(self, search) -> tuple[str | None, float]:
+    Neither test bounds the join's elapsed time from above, which a stalled
+    CI runner fails while the join is fine; one that waits too long runs
+    into ``_HANG_SECONDS`` instead."""
+
+    async def _refresh(self, search, *, grace_ms: int) -> str | None:
         with (
             patch.object(
                 context_refresh.graphiti_config,
                 "warm_context_refresh_join_grace_ms",
-                _GRACE_MS,
+                grace_ms,
+            ),
+            patch.object(
+                context_refresh.graphiti_config,
+                "context_refresh_timeout",
+                _LONG_REFRESH_TIMEOUT_S,
             ),
             patch.object(graphiti_context, "search_facts", new=search),
             patch.object(
@@ -3443,9 +3518,7 @@ class TestFollowUpRefreshJoinGrace:
                 new=AsyncMock(side_effect=lambda _scope, edges, eps: (edges, eps)),
             ),
         ):
-            loop = asyncio.get_running_loop()
-            started = loop.time()
-            out = await _refresh_follow_up_warm_context(
+            return await _refresh_follow_up_warm_context(
                 None,
                 graphiti_enabled=True,
                 user_id="u-1",
@@ -3454,28 +3527,37 @@ class TestFollowUpRefreshJoinGrace:
                 pre_drain_msg_count=4,
                 message="deploy the staging environment now",
             )
-            return out, loop.time() - started
 
     @pytest.mark.asyncio
-    async def test_a_hung_search_adds_at_most_the_grace(self, caplog):
+    async def test_a_hung_search_is_cancelled_at_the_grace(self, caplog):
         caplog.set_level(logging.INFO, logger=context_refresh.__name__)
+        search = _HungSearch()
+        started = asyncio.get_running_loop().time()
 
-        out, waited = await self._refresh(_search_that_never_answers)
+        async with asyncio.timeout(_HANG_SECONDS):
+            out = await self._refresh(search, grace_ms=_GRACE_MS)
+            await search.cancelled.wait()
 
         assert out is None
-        assert _GRACE_MS / 1000 - 0.05 <= waited <= _GRACE_MS / 1000 + _JOIN_SLACK_S
         late = [r for r in caplog.records if "refresh late, skipped" in r.message]
         assert len(late) == 1 and late[0].levelno == logging.INFO
+        # Not before the grace. Only a lower bound: a stall makes it longer.
+        assert search.cancelled_at - started >= _GRACE_MS / 1000 - _TIMER_SLACK_S
 
     @pytest.mark.asyncio
-    async def test_a_fast_search_is_still_injected(self, caplog):
+    async def test_a_fast_search_is_injected_without_waiting_out_the_grace(
+        self, caplog
+    ):
         caplog.set_level(logging.INFO, logger=context_refresh.__name__)
 
-        out, waited = await self._refresh(AsyncMock(return_value=[_staging_edge()]))
+        # A join that waited out the grace would reach _HANG_SECONDS first.
+        async with asyncio.timeout(_HANG_SECONDS):
+            out = await self._refresh(
+                AsyncMock(return_value=[_staging_edge()]), grace_ms=_LONG_GRACE_MS
+            )
 
         assert out is not None
         assert "the staging environment runs on k3s" in out
-        assert waited < _GRACE_MS / 1000
         assert "refresh late" not in caplog.text
 
 
@@ -3512,7 +3594,7 @@ async def _run_baseline_until_experts_gate(*, user_id: str | None) -> AsyncMock:
             new=MagicMock(side_effect=lambda model, cfg=None: model),
         ),
         patch(
-            "backend.copilot.tools.e2b_sandbox.get_or_create_sandbox",
+            "backend.copilot.baseline.service.get_or_create_sandbox",
             new=AsyncMock(return_value=None),
         ),
         patch(
@@ -3579,7 +3661,7 @@ async def test_execution_context_is_set_before_attachments_are_prepared() -> Non
             new=MagicMock(side_effect=lambda model, cfg=None: model),
         ),
         patch(
-            "backend.copilot.tools.e2b_sandbox.get_or_create_sandbox",
+            "backend.copilot.baseline.service.get_or_create_sandbox",
             new=AsyncMock(return_value=None),
         ),
         patch(
@@ -3834,6 +3916,7 @@ async def _run_baseline_turn(
     message: str | None = None,
     is_user_message: bool = True,
     extra: list[tuple[str, dict[str, Any]]] | None = None,
+    envelope: TurnEnvelope | None = None,
 ) -> _BaselineTurn:
     """Drive one baseline turn to completion, the model answering "done".
     Its prior transcript is ``download``; with ``storage``, the real
@@ -3934,14 +4017,35 @@ async def _run_baseline_turn(
             is_user_message=is_user_message,
             user_id="user-1",
             session=session,
+            envelope=envelope,
         ):
             pass
     assert turn.sent, "the turn reached the model"
     return turn
 
 
-async def _refresh_nothing(user_id, message, *, expert_id=None, force=False):
+async def _refresh_nothing(
+    user_id, message, *, expert_id=None, organization_id=None, team_id=None, force=False
+):
     return None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limited", [False, True])
+async def test_the_first_turn_reads_the_roster_under_the_turns_limit(limited: bool):
+    roster = AsyncMock(return_value="")
+    envelope = root_envelope("t-1").model_copy(update={"own_team_only": limited})
+
+    await _run_baseline_turn(
+        _baseline_session("hand this to Noor"),
+        first_block=None,
+        refresh=_refresh_nothing,
+        extra=[("backend.copilot.service.build_expert_context", dict(new=roster))],
+        envelope=envelope,
+    )
+
+    assert roster.await_args is not None
+    assert roster.await_args.kwargs["others_read"] is limited
 
 
 class TestBaselineFirstTurnWarmContextIsEphemeral:
@@ -3959,7 +4063,7 @@ class TestBaselineFirstTurnWarmContextIsEphemeral:
 
         current = str(turn.sent[0][-1]["content"])
         assert turn.sent[0][-1]["role"] == "user"
-        assert len(INJECTED_MEMORY_BLOCK_RE.findall(current)) == 1
+        assert len(injected_memory_spans(current)) == 1
         assert current.count("<temporal_context") == 1
         assert INJECTED_MEMORY_MARKER in current
         assert _ALICE in current
@@ -3986,7 +4090,15 @@ class TestBaselineFirstTurnWarmContextIsEphemeral:
         fact is in nothing turn 2 sends the model, nor in what it uploads."""
         forgotten: list[bool] = []
 
-        async def _refresh(user_id, message, *, expert_id=None, force=False):
+        async def _refresh(
+            user_id,
+            message,
+            *,
+            expert_id=None,
+            organization_id=None,
+            team_id=None,
+            force=False,
+        ):
             if forgotten:
                 return _block(_NOVA_KEPT)
             return _block(_NOVA_FORGOTTEN, _NOVA_KEPT)
@@ -4024,7 +4136,7 @@ class TestBaselineFirstTurnWarmContextIsEphemeral:
         assert "retrieve the Nova recovery details" in read
         assert "violet-913" not in read
         assert read.count(_NOVA_KEPT) == 1
-        assert len(INJECTED_MEMORY_BLOCK_RE.findall(read)) == 1
+        assert len(injected_memory_spans(read)) == 1
         assert b"violet-913" not in turn_two.uploaded()
         for content in turn_one.stored():
             assert "violet-913" not in content
@@ -4231,10 +4343,6 @@ async def test_skill_invocation_keeps_one_first_turn_context_in_transcript():
                 dict(new=AsyncMock(return_value=skills_context)),
             ),
             (
-                "backend.copilot.skill_invocation.is_skills_feature_enabled",
-                dict(new=AsyncMock(return_value=True)),
-            ),
-            (
                 "backend.copilot.skill_invocation.resolve_invocable_skill",
                 dict(new=AsyncMock(return_value=found)),
             ),
@@ -4272,10 +4380,6 @@ async def test_a_command_runs_with_the_turns_sandbox_bound():
                 dict(new=AsyncMock(return_value=sandbox)),
             ),
             (
-                "backend.copilot.skill_invocation.is_skills_feature_enabled",
-                dict(new=AsyncMock(return_value=True)),
-            ),
-            (
                 "backend.copilot.skill_invocation.resolve_invocable_skill",
                 dict(new=AsyncMock(side_effect=resolve)),
             ),
@@ -4306,10 +4410,6 @@ async def test_retry_keeps_persisted_skill_in_model_and_transcript(
         first_block=None,
         refresh=_refresh_nothing,
         extra=[
-            (
-                "backend.copilot.skill_invocation.is_skills_feature_enabled",
-                dict(new=AsyncMock(return_value=True)),
-            ),
             (
                 "backend.copilot.skill_invocation.resolve_invocable_skill",
                 dict(new=resolve),

@@ -89,8 +89,11 @@ export default function SignupPage() {
       </div>
 
       <FormProvider {...form}>
+        {/* A submit before the page hydrates (a password manager's) posts
+            what was typed rather than putting it in the URL. */}
         <form
           ref={formRef}
+          method="post"
           onSubmit={handleSubmit}
           className="flex w-full flex-col gap-1"
         >

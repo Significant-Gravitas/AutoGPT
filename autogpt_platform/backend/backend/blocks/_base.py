@@ -19,8 +19,6 @@ from typing import (
 )
 
 import jsonref
-import jsonschema
-from jsonschema.validators import validator_for as _jsonschema_validator_for
 from pydantic import BaseModel, Field
 
 from backend.data.block import BlockInput, BlockOutput, BlockOutputEntry
@@ -38,6 +36,7 @@ from backend.data.model import (
     SchemaField,
     is_credentials_field_name,
 )
+from backend.integrations.credential_scope import acting_team_expert
 from backend.integrations.providers import ProviderName
 from backend.util import json
 from backend.util.exceptions import (
@@ -52,6 +51,7 @@ from backend.util.settings import Config
 from backend.util.text import split_camelcase
 from backend.util.type import ConversionError, coerce_inputs_to_schema
 
+from ._person import PersonUse, refusal_for_a_teams_expert
 from ._preview import ChangePreview
 
 logger = logging.getLogger(__name__)
@@ -208,6 +208,9 @@ class BlockCost(BaseModel):
     # entries whose model isn't in TOKEN_COST yet (those render
     # "Pay-as-you-go" / flat-tier).
     token_rate: Optional[TokenRateDisplay] = None
+    # SECOND / ITEMS / COST_USD: credits held before a run whose inputs don't bound
+    # its usage (``Block.max_usage``), settled against the real cost afterwards.
+    max_cost: Optional[int] = None
 
     def __init__(
         self,
@@ -340,17 +343,16 @@ class BlockSchema(BaseModel):
         inline on the offending block field via the standard ``node_errors``
         path, rather than as a single string raised at execute time.
         """
-        schema = cls.jsonschema()
-        cleaned = {k: v for k, v in data.items() if v is not None}
-        validator_cls = _jsonschema_validator_for(schema)
+        schema = _bound_checks(cls.jsonschema(), cls._INLINE_FIELD_ERROR_KEYWORDS)
+        validator_cls = json.bounded_validator_for(schema)
         errors: dict[str, str] = {}
-        for err in validator_cls(schema).iter_errors(cleaned):
-            if err.validator not in cls._INLINE_FIELD_ERROR_KEYWORDS:
+        for field, field_schema in schema.get("properties", {}).items():
+            if data.get(field) is None:
                 continue
-            if not err.absolute_path:
-                continue
-            field = str(err.absolute_path[0])
-            errors.setdefault(field, err.message)
+            # Only the first is shown, and a list can hold one per item.
+            error = next(validator_cls(field_schema).iter_errors(data[field]), None)
+            if error is not None:
+                errors[field] = error.message
         return errors
 
     @classmethod
@@ -371,12 +373,10 @@ class BlockSchema(BaseModel):
         Validate the data against a specific property (one of the input/output name).
         Returns the validation error message if the data does not match the schema.
         """
-        try:
-            property_schema = cls.get_field_schema(field_name)
-            jsonschema.validate(json.to_dict(data), property_schema)
-            return None
-        except jsonschema.ValidationError as e:
-            return json.describe_validation_error(e, field_name=field_name)
+        property_schema = cls.get_field_schema(field_name)
+        return json.validate_with_jsonschema(
+            property_schema, json.to_dict(data), field_name=field_name
+        )
 
     @classmethod
     def get_fields(cls) -> set[str]:
@@ -512,6 +512,15 @@ class BlockSchema(BaseModel):
         return data  # Return as is, by default.
 
     @classmethod
+    def fill_omitted_input(cls, data: BlockInput) -> BlockInput:
+        """*data* with the inputs this schema fills from the others when a saved
+        node, a link or a call leaves them out, before the schema's defaults: as
+        given, by default. Applied where a saved node is read (``NodeModel.from_db``,
+        after its own-model replacements), priced (``_with_schema_defaults``) and
+        run (``Block._execute``)."""
+        return data
+
+    @classmethod
     def get_missing_links(cls, data: BlockInput, links: list["Link"]) -> set[str]:
         input_fields_from_nodes = {link.sink_name for link in links}
         return input_fields_from_nodes - set(data)
@@ -519,6 +528,45 @@ class BlockSchema(BaseModel):
     @classmethod
     def get_missing_input(cls, data: BlockInput) -> set[str]:
         return cls.get_required_fields() - set(data)
+
+
+# Keywords that pass a subschema's errors up as they are; any other keyword
+# fails only with an error of its own, which get_field_errors never reports.
+_SUBSCHEMA_MAPS = frozenset({"properties", "patternProperties", "dependentSchemas"})
+_SUBSCHEMAS = frozenset(
+    {"items", "prefixItems", "allOf", "additionalProperties", "propertyNames"}
+    | {"then", "else"}
+)
+
+
+def _bound_checks(schema: Any, keywords: frozenset[str]) -> Any:
+    """*schema* reduced to the *keywords* checks and the subschemas leading to
+    them, in its own key order, which sets the error reported first. `if` stays
+    whole: its condition is judged in full."""
+    if not isinstance(schema, dict):
+        return {}
+    reduced: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key in keywords or key == "if":
+            reduced[key] = value
+        elif key in _SUBSCHEMA_MAPS and isinstance(value, dict):
+            reduced[key] = {k: _bound_checks(v, keywords) for k, v in value.items()}
+        elif key in _SUBSCHEMAS and isinstance(value, list):
+            reduced[key] = [_bound_checks(v, keywords) for v in value]
+        elif key in _SUBSCHEMAS and isinstance(value, dict):
+            reduced[key] = _bound_checks(value, keywords)
+
+    # Drop what checks nothing, so a list without bounds is not walked item by item,
+    # but keep the property names additionalProperties tells its keys apart by.
+    names_needed = bool(reduced.get("additionalProperties"))
+    for key, value in list(reduced.items()):
+        if key in _SUBSCHEMA_MAPS and not (names_needed and key != "dependentSchemas"):
+            value = reduced[key] = {k: v for k, v in value.items() if v}
+        if value == {} and key != "if":
+            del reduced[key]
+    if "then" not in reduced and "else" not in reduced:
+        reduced.pop("if", None)
+    return reduced
 
 
 class BlockSchemaInput(BlockSchema):
@@ -557,7 +605,6 @@ class EmptyOutputSchema(BlockSchemaOutput):
 EmptySchema = EmptyOutputSchema
 
 
-# --8<-- [start:BlockWebhookConfig]
 class BlockManualWebhookConfig(BaseModel):
     """
     Configuration model for webhook-triggered blocks on which
@@ -604,7 +651,6 @@ class BlockWebhookConfig(BlockManualWebhookConfig):
 
     Only for use in the corresponding `WebhooksManager`.
     """
-    # --8<-- [end:BlockWebhookConfig]
 
 
 # Default wall-clock cap on a single block-run invocation. Leaf compute blocks
@@ -614,10 +660,15 @@ class BlockWebhookConfig(BlockManualWebhookConfig):
 # the value is not None.
 DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS: int = 30 * 60
 
+# How long a block run on its own, outside a workflow, may take; a block whose own
+# work takes longer sets a longer `direct_run_timeout_seconds` (see rate-limits.md).
+DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS: int = 300
+
 
 class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
     _optimized_description: ClassVar[str | None] = None
     execution_timeout_seconds: int | None = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
+    direct_run_timeout_seconds: ClassVar[int] = DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
     # The block keeps what it creates in the vendor account behind its key, so
     # it can't run on the platform's shared keys (a "Use Credits for X" system
     # credential or an SDK ``<provider>-default``). Graph validation refuses
@@ -625,6 +676,12 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
     # block's own ``refuse_platform_credentials`` call in ``run`` is the
     # backstop. See ``backend.blocks._platform_credentials``.
     refuses_platform_credentials: ClassVar[bool] = False
+    # A switched-off block's next step for the person who still has it in a
+    # workflow, e.g. which block replaces it. Read by ``disabled_message``.
+    disabled_hint: ClassVar[str | None] = None
+    # What the block does with the person it runs for: set it on a new block, or an
+    # expert a team owns is refused it (``_person.py``).
+    person_use: ClassVar[PersonUse | None] = None
 
     def __init__(
         self,
@@ -642,7 +699,6 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         static_output: bool = False,
         block_type: BlockType = BlockType.STANDARD,
         webhook_config: Optional[BlockWebhookConfig | BlockManualWebhookConfig] = None,
-        is_irreversible_action: bool = False,
         capability_kind: CapabilityKind | None = None,
         effect: BlockEffect | None = None,
         display_name: str | None = None,
@@ -663,16 +719,11 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
             test_mock: function names on the block implementation to mock on test run.
             disabled: If the block is disabled, it will not be available for execution.
             static_output: Whether the output links of the block are static by default.
-            is_irreversible_action: The effect has reached someone outside the platform
-                by the time the block returns (a send, public post, payment or order,
-                external permanent delete, access grant, on-call page); an external
-                write the user can edit back is not one.
             capability_kind: How the copilot ranks this block as a capability.
                 Defaults to ``service`` when the block's credentials name exactly
                 one provider and ``primitive`` otherwise; set it explicitly on
                 provider-backed generic blocks (code sandboxes, SQL, HTTP).
-            effect: What running the block does; see BlockEffect. Irreversible
-                implies EXTERNAL or EXTERNAL_JUDGED.
+            effect: What running the block does; see BlockEffect.
             display_name: The block's name as people read it, e.g. "Create
                 Airtable table". Undeclared, it is read off the class name.
         """
@@ -690,7 +741,6 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         self.static_output = static_output
         self.block_type = block_type
         self.webhook_config = webhook_config
-        self.is_irreversible_action = is_irreversible_action
         self._capability_kind: CapabilityKind | None = capability_kind
         self.effect = effect
         self._display_name = display_name
@@ -780,6 +830,21 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         self.execution_stats += stats
         return self.execution_stats
 
+    def max_usage(self, input_data: BlockInput) -> NodeExecutionStats | None:
+        """The most usage one run with *input_data* can report, for a block priced
+        on its usage (SECOND, ITEMS, COST_USD); None when its inputs don't bound it."""
+        return None
+
+    def walltime_bound(self, seconds: float | None) -> NodeExecutionStats | None:
+        """A ``max_usage`` for a block priced per second: *seconds* when positive,
+        never past the executor's wall-clock cap, which bounds the run otherwise."""
+        cap = self.execution_timeout_seconds
+        if seconds is None or seconds <= 0:
+            return None if cap is None else NodeExecutionStats(walltime=float(cap))
+        return NodeExecutionStats(
+            walltime=float(seconds if cap is None else min(seconds, cap))
+        )
+
     @property
     def name(self):
         return self.__class__.__name__
@@ -794,6 +859,12 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         if self._display_name:
             return self._display_name
         return split_camelcase(self.name).removesuffix(" Block")
+
+    def disabled_message(self) -> str:
+        """Why a workflow, a run or Otto can't use this block while it is
+        switched off, with its ``disabled_hint`` when it has one."""
+        message = f'The "{self.display_name}" step is switched off and can\'t run.'
+        return f"{message} {self.disabled_hint}" if self.disabled_hint else message
 
     @property
     def capability_kind(self) -> CapabilityKind:
@@ -893,6 +964,9 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         **kwargs,
     ) -> BlockOutput:
         try:
+            if acting_team_expert() is not None:
+                if refusal := refusal_for_a_teams_expert(self):
+                    raise ValueError(refusal)
             async for output_name, output_data in self._execute(
                 input_data, execution_context=execution_context, **kwargs
             ):
@@ -929,24 +1003,27 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         graph_id: str | None,
         graph_version: int | None,
         execution_context: "ExecutionContext",
-        is_graph_execution: bool = True,
+        resumed_from_review: bool = False,
         **kwargs,
     ) -> tuple[bool, BlockInput]:
-        """
-        Check if this block execution needs human review and handle the review process.
+        """Hold a step dispatched again to the review stored for it: a review
+        still waiting holds it, a rejection stops it, and an approval runs it
+        with the input the reviewer approved. "Dispatched again" means from
+        REVIEW (after a pause) or from RUNNING (after a crash, which can fall
+        between marking the step RUNNING and reading its review), so
+        ``resumed_from_review`` is also true for a step that never paused. A
+        step with no stored review runs on its own input, and this never opens
+        a review. Human In The Loop blocks are left alone: they read and open
+        their own review in ``run``.
 
         Returns:
             Tuple of (should_pause, input_data_to_use)
-            - should_pause: True if execution should be paused for review
-            - input_data_to_use: The input data to use (may be modified by reviewer)
         """
-        if not self.is_irreversible_action:
+        if not resumed_from_review or self.block_type == BlockType.HUMAN_IN_THE_LOOP:
             return False, input_data
 
         from backend.blocks.helpers.review import HITLReviewHelper
 
-        # A reviewer's answer on this step decides it even with the safe mode
-        # off; the safe mode only decides whether a step with none asks.
         decision = await HITLReviewHelper.handle_review_decision(
             input_data=input_data,
             user_id=user_id,
@@ -957,15 +1034,9 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
             graph_version=graph_version,
             block_name=self.name,
             editable=True,
-            is_graph_execution=is_graph_execution,
             organization_id=execution_context.organization_id,
             team_id=execution_context.team_id,
-            chat_session_id=(
-                None if is_graph_execution else execution_context.session_id
-            ),
-            block=self,
-            execution_context=execution_context,
-            ask=execution_context.sensitive_action_safe_mode,
+            ask=False,
         )
 
         if decision is None:
@@ -990,8 +1061,8 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
                 block_id=self.id,
             )
         if reviewed_data == input_data:
-            # Safe mode off, an "approve future", or an approval with nothing
-            # changed: the run's own input, already coerced, runs as it is.
+            # No stored review, or an approval with nothing changed: the
+            # run's own input, already coerced, runs as it is.
             return False, input_data
         return False, self._approved_input(input_data, reviewed_data)
 
@@ -1093,14 +1164,22 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         input_data: BlockInput,
         *,
         execution_context: "ExecutionContext",
+        resumed_from_review: bool = False,
         **kwargs,
     ) -> BlockOutput:
-        # Review is only meaningful inside a graph execution. Direct block
+        # Only a workflow step dispatched again, after a review pause or after
+        # a crash mid-step, can have a stored review to honour. Direct block
         # execution (e.g. from the /blocks/{id}/execute API) has no graph
-        # context and skips the review path.
-        if execution_context.graph_exec_id is not None:
+        # context and never paused. A transition path: outside Human In The
+        # Loop blocks, which read their own, only steps paused by the removed
+        # per-block review store one. Once none is left in REVIEW, this check
+        # and the executor's marker can go.
+        if resumed_from_review and execution_context.graph_exec_id is not None:
             should_pause, input_data = await self.is_block_exec_need_review(
-                input_data, execution_context=execution_context, **kwargs
+                input_data,
+                execution_context=execution_context,
+                resumed_from_review=True,
+                **kwargs,
             )
             if should_pause:
                 return
@@ -1120,6 +1199,7 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
             )
             input_data = serving
         self._record_resolved_model(input_data)
+        input_data = self.input_schema.fill_omitted_input(input_data)
 
         # Validate the input data (original or reviewer-modified) once.
         # In dry-run mode, credential fields may contain sentinel None values

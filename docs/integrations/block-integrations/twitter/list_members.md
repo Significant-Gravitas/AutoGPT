@@ -1,7 +1,16 @@
+---
+description: Add and remove members of your Twitter/X lists, and get a list's members or a user's list memberships.
+layout:
+  description:
+    visible: false
+---
+
 # Twitter List Members
 <!-- MANUAL: file_description -->
 Blocks for managing members of Twitter/X lists.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Twitter Add List Member
 

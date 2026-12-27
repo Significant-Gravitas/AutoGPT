@@ -7,8 +7,7 @@ import { PlusSignIcon, Upload03Icon } from "@hugeicons/core-free-icons";
 import { motion, useReducedMotion } from "framer-motion";
 import { useNewMenu } from "../NewMenu/useNewMenu";
 import type { EmptyStateContent } from "./helpers";
-
-const EASE_OUT_QUINT = [0.22, 1, 0.36, 1] as const;
+import { duration, ease } from "@/components/styles/motion";
 
 interface Props {
   content: EmptyStateContent;
@@ -19,8 +18,13 @@ interface Props {
 
 export function EmptyState({ content, compact = false }: Props) {
   const shouldReduceMotion = useReducedMotion();
-  const { fileInputRef, isUploading, openFilePicker, handleFilesSelected } =
-    useNewMenu(content.uploadFolderId);
+  const {
+    fileInputRef,
+    isUploading,
+    canUpload,
+    openFilePicker,
+    handleFilesSelected,
+  } = useNewMenu(content.uploadFolderId);
 
   if (compact) {
     return (
@@ -37,13 +41,13 @@ export function EmptyState({ content, compact = false }: Props) {
       return {
         initial: { opacity: 0 },
         animate: { opacity: 1 },
-        transition: { duration: 0.2, delay: 0 },
+        transition: { duration: duration.base, delay: 0 },
       };
     }
     return {
       initial: { opacity: 0, y: 8 },
       animate: { opacity: 1, y: 0 },
-      transition: { duration: 0.35, ease: EASE_OUT_QUINT, delay },
+      transition: { duration: duration.slow, ease: ease.glide, delay },
     };
   }
 
@@ -79,7 +83,7 @@ export function EmptyState({ content, compact = false }: Props) {
                 variant="primary"
                 size="large"
                 onClick={openFilePicker}
-                disabled={isUploading}
+                disabled={!canUpload}
                 leftIcon={<Icon icon={Upload03Icon} className="h-4 w-4" />}
               >
                 {isUploading ? "Uploading…" : "Upload a file"}
@@ -150,8 +154,8 @@ function StackedFilesIllustration() {
               : { opacity: sheet.opacity, y: 0, scale: 1 }
           }
           transition={{
-            duration: shouldReduceMotion ? 0.2 : 0.45,
-            ease: EASE_OUT_QUINT,
+            duration: shouldReduceMotion ? duration.base : duration.slower,
+            ease: ease.glide,
             delay: shouldReduceMotion ? 0 : i * 0.08,
           }}
           // oxlint-disable-next-line design-system/no-inline-styles -- framer-motion writes the SVG transform origin inline, so a class would be overridden

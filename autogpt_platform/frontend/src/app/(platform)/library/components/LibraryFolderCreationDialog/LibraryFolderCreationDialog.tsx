@@ -21,10 +21,14 @@ import {
   getGetV2ListLibraryFoldersQueryKey,
 } from "@/app/api/__generated__/endpoints/folders/folders";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import { FOLDER_COLORS } from "../folder-constants";
 import { Folder01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { TeamPicker } from "@/components/contextual/TeamPicker/TeamPicker";
+import { useCreateTeamSelection } from "@/components/contextual/TeamPicker/useCreateTeamSelection";
+import { CreateSurface } from "@/components/contextual/TeamPicker/helpers";
 
 const LazyEmojiPicker = dynamic(
   () =>
@@ -47,8 +51,11 @@ export default function LibraryFolderCreationDialog() {
   const [isOpen, setIsOpen] = useState(false);
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const { teamId, setTeamId, hasTeams, teamRequestInit, isReady } =
+    useCreateTeamSelection(CreateSurface.LibraryFolder);
 
   const { mutate: createFolder, isPending } = usePostV2CreateFolder({
+    request: teamRequestInit,
     mutation: {
       onSuccess: () => {
         queryClient.invalidateQueries({
@@ -61,10 +68,14 @@ export default function LibraryFolderCreationDialog() {
           description: "Your folder has been created successfully.",
         });
       },
-      onError: () => {
+      onError: (error: unknown) => {
         toast({
           title: "Error",
-          description: "Failed to create folder. Please try again.",
+          // A 400 or 409 says why the folder can't be made; a retry won't help.
+          description:
+            error instanceof ApiError && [400, 409].includes(error.status)
+              ? error.message
+              : "Failed to create folder. Please try again.",
           variant: "destructive",
         });
       },
@@ -117,8 +128,9 @@ export default function LibraryFolderCreationDialog() {
         <Form
           form={form}
           onSubmit={(values) => onSubmit(values)}
-          // oxlint-disable-next-line design-system/no-restyle -- the folder form spaces its fields; Form has no gap or padding option
-          className="flex flex-col justify-center gap-2 px-1"
+          spacing="stack-tight"
+          focusInset
+          className="justify-center"
         >
           <FormField
             control={form.control}
@@ -138,6 +150,14 @@ export default function LibraryFolderCreationDialog() {
                 <FormMessage />
               </FormItem>
             )}
+          />
+
+          <TeamPicker
+            surfaceKey={CreateSurface.LibraryFolder}
+            hasTeams={hasTeams}
+            value={teamId}
+            onChange={setTeamId}
+            wrapperClassName="!mb-0"
           />
 
           <FormField
@@ -183,7 +203,7 @@ export default function LibraryFolderCreationDialog() {
             render={({ field }) => (
               <FormItem>
                 <div className="flex flex-col gap-2">
-                  <Text variant="large-medium" as="span">
+                  <Text variant="large" weight="medium" as="span">
                     Folder icon
                   </Text>
                   <div className="flex flex-col gap-3">
@@ -217,7 +237,7 @@ export default function LibraryFolderCreationDialog() {
             type="submit"
             variant="primary"
             className="mt-2 min-w-[18rem]"
-            disabled={!form.formState.isValid || isPending}
+            disabled={!form.formState.isValid || isPending || !isReady}
             loading={isPending}
           >
             Create

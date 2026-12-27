@@ -10,10 +10,13 @@ from pydantic.alias_generators import to_camel
 from backend.copilot.config import CopilotLlmAuthProvider
 from backend.copilot.credential_selection import CredentialPins
 from backend.copilot.permissions import CopilotPermissions
-from backend.copilot.tree import TurnEnvelope
+from backend.copilot.tree import ENVELOPE_KEY, TREE_KEY, TurnEnvelope
 from backend.copilot.trial_cost_context import TrialCostContext
 
 BACKGROUND_TASK_KEY = "background_task_id"
+# On what a finished subtask leaves in the chat that started it: the follow-up, or a
+# note that there is none.
+BACKGROUND_NOTICE_KEY = "background_task_notice"
 BACKGROUND_STAGE_KEY = "background_task_stage"
 BACKGROUND_TIMEOUT_MESSAGE = "Background work reached its deadline."
 
@@ -71,6 +74,8 @@ class BackgroundChildResult(BaseModel):
     # answer, if any. The files the sub wrote in it are the result's.
     written_from: datetime | None = None
     written_until: datetime | None = None
+    # The chat whose completion follow-up this record wakes.
+    parent_session_id: str | None = None
 
 
 class BackgroundSessionState(BaseModel):
@@ -92,8 +97,8 @@ def task_metadata(
         BACKGROUND_TASK_KEY: task.id,
         BACKGROUND_STAGE_KEY: stage,
         "turn_id": task.child_turn_id if stage == "child" else task.wake_id,
-        "envelope": envelope.model_dump(mode="json"),
-        "envelope_tree_id": envelope.tree_id,
+        ENVELOPE_KEY: envelope.model_dump(mode="json"),
+        TREE_KEY: envelope.tree_id,
         "permissions": (
             permissions.model_dump(mode="json")
             if (permissions := task.context.permissions)

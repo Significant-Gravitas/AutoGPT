@@ -1,3 +1,10 @@
+---
+description: Build a question-and-answer agent and a calculator agent in the AutoGPT builder, and see where API keys go on cloud and self-hosted installs.
+layout:
+  description:
+    visible: false
+---
+
 # **Creating a Basic AI Agent with AutoGPT**
 
 ## **Overview**

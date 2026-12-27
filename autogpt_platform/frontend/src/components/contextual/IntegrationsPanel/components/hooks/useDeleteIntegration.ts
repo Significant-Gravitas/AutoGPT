@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 
 import { deleteV1DeleteCredentials } from "@/app/api/__generated__/endpoints/integrations/integrations";
+import { getWebhooksLeftNotice } from "@/components/contextual/IntegrationsPanel/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { invalidateConnectionQueries } from "@/lib/react-query/invalidateConnections";
 
@@ -58,6 +59,7 @@ export function useDeleteIntegration() {
         needsConfirmation: [],
       };
 
+      const keptWebhooks: string[] = [];
       results.forEach((r, idx) => {
         const target = targets[idx];
         if (r.status === "rejected") {
@@ -69,15 +71,22 @@ export function useDeleteIntegration() {
           out.needsConfirmation.push({ target, message: body.message });
           return;
         }
+        if (body && "webhooks_left" in body && body.webhooks_left) {
+          keptWebhooks.push(target.provider);
+        }
         out.succeeded.push(target);
       });
 
       const successCount = out.succeeded.length;
+      const webhooksLeft = keptWebhooks.length
+        ? getWebhooksLeftNotice(keptWebhooks)
+        : undefined;
 
       if (successCount === 1) {
         const only = out.succeeded[0];
         toast({
           title: only.name ? `Removed ${only.name}` : "Integration removed",
+          description: webhooksLeft,
           variant: "success",
         });
       } else if (successCount > 1) {
@@ -88,7 +97,9 @@ export function useDeleteIntegration() {
           .join(", ");
         toast({
           title: `${successCount} integrations removed`,
-          description: previewNames || undefined,
+          description:
+            [previewNames, webhooksLeft].filter(Boolean).join(". ") ||
+            undefined,
           variant: "success",
         });
       }

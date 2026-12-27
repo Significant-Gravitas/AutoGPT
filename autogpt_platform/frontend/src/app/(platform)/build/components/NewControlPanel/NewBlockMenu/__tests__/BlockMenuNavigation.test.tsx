@@ -115,6 +115,40 @@ describe("block menu default view", () => {
     expect(await screen.findByText("GitHub blocks")).toBeDefined();
   });
 
+  test("a provider whose logo is not a .png still shows it in every view", async () => {
+    server.use(
+      getGetV2GetBuilderSuggestionsMockHandler({
+        recent_searches: [],
+        providers: ["microsoft"],
+        top_blocks: [],
+      }),
+      getGetV2GetBuilderIntegrationProvidersMockHandler({
+        providers: [
+          {
+            name: "microsoft",
+            description: "Outlook blocks",
+            integration_count: 1,
+          },
+        ],
+        pagination,
+      }),
+    );
+    render(<BlockMenuDefault />);
+
+    async function expectLogo() {
+      const logo = await screen.findByAltText("integration-icon");
+      expect(decodeURIComponent(logo.getAttribute("src") ?? "")).toContain(
+        "/integrations/microsoft.webp",
+      );
+    }
+
+    await expectLogo();
+    fireEvent.click(await findMenuItem("integrations"));
+    fireEvent.click(await screen.findByText("Outlook blocks"));
+    expect(await screen.findByText("Reads one GitHub issue")).toBeDefined();
+    await expectLogo();
+  });
+
   test("a store change made elsewhere switches the view", async () => {
     render(<BlockMenuDefault />);
     await findMenuItem("integrations");
@@ -150,5 +184,16 @@ describe("block menu filters", () => {
 
     fireEvent.click(screen.getByText("Blocks"));
     expect(useBlockMenuStore.getState().filters).toEqual([]);
+  });
+
+  // An icon alone, so a screen reader needs its name (#17608)
+  test("the filters panel's close button is named", async () => {
+    render(<BlockMenuFilters />);
+
+    fireEvent.click(screen.getByRole("button", { name: "All filters" }));
+
+    expect(
+      await screen.findByRole("button", { name: "Close filters" }),
+    ).toBeDefined();
   });
 });

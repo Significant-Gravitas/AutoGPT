@@ -13,6 +13,7 @@ from backend.data.model import OAuth2Credentials
 
 from ._test_data import make_session
 from .models import (
+    CredentialRejection,
     ErrorResponse,
     MCPToolOutputResponse,
     MCPToolsDiscoveredResponse,
@@ -1262,8 +1263,8 @@ async def test_credential_lookup_normalizes_trailing_slash():
                 )
             # Credential lookup should use the normalized URL (no trailing slash),
             # and a personal session narrows by nothing.
-            mock_lookup.assert_called_once_with(
-                _USER_ID, "https://mcp.example.com/mcp", allowed_ids=None
+            mock_lookup.assert_awaited_once_with(
+                _USER_ID, "https://mcp.example.com/mcp", [], allowed_ids=None
             )
 
 
@@ -1288,6 +1289,71 @@ async def test_build_setup_requirements_returns_setup_response():
         entry["discriminator_values"] == [normalize_mcp_url(_SERVER_URL)]
         for entry in missing.values()
     )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_build_setup_requirements_names_a_token_only_catalog_server():
+    """A catalogued token-only server is named by the catalog and asks for a
+    token, so the card offers no sign-in the server would refuse."""
+    server_url = "https://api.githubcopilot.com/mcp/"
+    result = await RunMCPToolTool()._build_setup_requirements(
+        server_url=server_url, session_id="test-session"
+    )
+    assert isinstance(result, SetupRequirementsResponse)
+    assert result.setup_info.agent_name == "GitHub"
+    assert result.message == "To continue, add your GitHub access token."
+    assert result.mcp_catalog is not None
+    assert result.mcp_catalog.auth_methods == ["bearer"]
+    assert result.mcp_catalog.icon_id == "github"
+    assert "personal access token" in (result.mcp_catalog.setup_instructions or "")
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_build_setup_requirements_keeps_sign_in_for_oauth_catalog_server():
+    result = await RunMCPToolTool()._build_setup_requirements(
+        server_url="https://mcp.notion.com/mcp", session_id="test-session"
+    )
+    assert isinstance(result, SetupRequirementsResponse)
+    assert result.setup_info.agent_name == "Notion"
+    assert "sign in to Notion" in result.message
+    assert result.mcp_catalog is not None
+    assert "oauth" in result.mcp_catalog.auth_methods
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_build_setup_requirements_asks_token_only_server_for_a_new_token():
+    result = await RunMCPToolTool()._build_setup_requirements(
+        server_url="https://api.githubcopilot.com/mcp/",
+        session_id="test-session",
+        rejection=CredentialRejection(
+            provider="mcp", detail="Bad credentials", status_code=401
+        ),
+    )
+    assert isinstance(result, SetupRequirementsResponse)
+    assert "Add a new token" in result.message
+    assert "Sign in" not in result.message
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_build_setup_requirements_does_not_ask_for_a_token_without_auth():
+    """A catalogued server that needs no credential is not token-only."""
+    result = await RunMCPToolTool()._build_setup_requirements(
+        server_url="https://knowledge-mcp.global.api.aws", session_id="test-session"
+    )
+    assert isinstance(result, SetupRequirementsResponse)
+    assert result.mcp_catalog is not None
+    assert result.mcp_catalog.auth_methods == ["none"]
+    assert "access token" not in result.message
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_build_setup_requirements_without_catalog_entry_uses_host():
+    result = await RunMCPToolTool()._build_setup_requirements(
+        server_url=_SERVER_URL, session_id="test-session"
+    )
+    assert isinstance(result, SetupRequirementsResponse)
+    assert result.setup_info.agent_name == server_host(_SERVER_URL)
+    assert result.mcp_catalog is None
 
 
 # ---------------------------------------------------------------------------
@@ -1575,8 +1641,9 @@ async def _run_with_grants(allowed: list[str]):
     client.list_tools = AsyncMock(return_value=_make_tool_list("fetch"))
 
     # The real lookup narrows by allowed_ids before ranking, so the stub has to
-    # as well — otherwise the tool never sees the filter it now relies on.
-    async def _lookup(_user_id, _url, allowed_ids=None):
+    # as well — otherwise the tool never sees the filter it now relies on. It
+    # takes the list the credential's lease is kept in, as the real one does.
+    async def _lookup(_user_id, _url, _lease_sink=None, allowed_ids=None):
         if allowed_ids is not None and creds.id not in allowed_ids:
             return None
         return creds
@@ -1624,7 +1691,7 @@ async def test_ungranted_stored_credential_returns_a_grantable_connect_card():
 
     # The lookup narrows by allowed_ids before ranking, so the granted-set call
     # finds nothing and the unfiltered one still sees the account's credential.
-    async def lookup(_user_id, _url, allowed_ids=None):
+    async def lookup(_user_id, _url, _lease_sink=None, allowed_ids=None):
         return None if allowed_ids is not None else stored
 
     async def annotate(user_id, expert_id, missing):
