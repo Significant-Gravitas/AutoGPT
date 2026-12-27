@@ -37,9 +37,6 @@ function passThrough({ children }: { children?: ReactNode }) {
 
 // The layout's chrome and the chat itself aren't under test: only whether the
 // page gets past its sign-in gate.
-vi.mock("@/contexts/AutoPilotBridgeContext", () => ({
-  AutoPilotBridgeProvider: passThrough,
-}));
 vi.mock("@/services/network-status/NetworkStatusMonitor", () => ({
   NetworkStatusMonitor: () => null,
 }));

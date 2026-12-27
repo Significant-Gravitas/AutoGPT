@@ -385,7 +385,7 @@ def _stop_a_turn(
     mocker.patch.object(
         processor.ScheduledTurnWatch,
         "for_entry",
-        return_value=MagicMock(record=record),
+        return_value=MagicMock(start=AsyncMock(), record=record),
     )
     mocker.patch.object(processor, "ChatConfig", return_value=MagicMock(test_mode=True))
     mocker.patch.object(processor, "stream_chat_completion_dummy", return_value=None)

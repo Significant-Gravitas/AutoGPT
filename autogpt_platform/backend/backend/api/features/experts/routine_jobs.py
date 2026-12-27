@@ -14,6 +14,10 @@ from datetime import datetime, timezone
 import prisma.models
 import prisma.types
 
+from backend.api.features.experts.routine_scope import (
+    personal_routine_scope,
+    saved_personal_org,
+)
 from backend.copilot.permissions import CopilotPermissions
 from backend.util.clients import get_scheduler_client
 
@@ -191,6 +195,10 @@ async def create_routine_schedules(
     replaces: list[str],
     permissions: CopilotPermissions | None,
 ) -> list[str]:
+    organization_id = await saved_personal_org(row)
+    team_id = None
+    if organization_id is not None:
+        _, team_id = await personal_routine_scope(user_id, organization_id, "execute")
     scheduler = get_scheduler_client()
     if permissions is None and replaces:
         permissions = await _replaced_jobs_permissions(user_id, replaces)
@@ -213,6 +221,8 @@ async def create_routine_schedules(
                 user_timezone=user_timezone,
                 expert_id=expert_id,
                 routine_id=row.id,
+                organization_id=organization_id,
+                team_id=team_id,
                 # Deleted once the row names the new jobs, so both sets
                 # exist for a moment and only one of them counts.
                 replaces_schedule_ids=replaces,

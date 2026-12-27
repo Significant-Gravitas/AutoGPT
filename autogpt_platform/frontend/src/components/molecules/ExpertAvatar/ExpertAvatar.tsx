@@ -1,3 +1,5 @@
+"use client";
+
 import {
   Avatar,
   AvatarFallback,
@@ -7,8 +9,9 @@ import type { AvatarStatus } from "@/components/molecules/NotionAvatar/status";
 import { StatusDot } from "@/components/molecules/NotionAvatar/StatusDot";
 import { expertPastel } from "./colors";
 import { cn } from "@/lib/utils";
-import type { CSSProperties } from "react";
+import { useContext, type CSSProperties } from "react";
 import { getManagedAvatar, resolveExpertAvatarUrl } from "./helpers";
+import { OutsidePicturesContext } from "@/providers/known-pictures/known-pictures";
 
 import { ManagedExpertImage } from "./components/ManagedExpertImage";
 
@@ -36,7 +39,7 @@ interface Props {
 
 /** An Expert's saved appearance. The image never depends on the name, role,
  *  category or the marketplace filter: a managed identity is served from its
- *  versioned library path, anything else is shown exactly as saved. */
+ *  versioned library path, any other known picture is shown exactly as saved. */
 export function ExpertAvatar({
   name,
   avatarUrl,
@@ -49,7 +52,8 @@ export function ExpertAvatar({
   const className = frame
     ? cn(AVATAR_FRAMES[frame], callerClassName)
     : callerClassName;
-  const src = resolveExpertAvatarUrl(avatarUrl);
+  const allowOutside = useContext(OutsidePicturesContext);
+  const src = resolveExpertAvatarUrl(avatarUrl, { allowOutside });
   const managed = getManagedAvatar(src, size);
   if (managed) {
     return (

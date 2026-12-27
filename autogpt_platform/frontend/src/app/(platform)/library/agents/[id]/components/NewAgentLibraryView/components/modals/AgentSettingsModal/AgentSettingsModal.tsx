@@ -36,9 +36,6 @@ export function AgentSettingsModal({
     currentHITLSafeMode,
     showHITLToggle,
     handleHITLToggle,
-    currentSensitiveActionSafeMode,
-    showSensitiveActionToggle,
-    handleSensitiveActionToggle,
     isPending,
     shouldShowToggle,
   } = useAgentSafeMode(agent);
@@ -75,15 +72,6 @@ export function AgentSettingsModal({
               description="The workflow will pause at human-in-the-loop blocks and wait for your review before continuing"
               checked={currentHITLSafeMode || false}
               onCheckedChange={handleHITLToggle}
-              disabled={isPending}
-            />
-          )}
-          {showSensitiveActionToggle && (
-            <SafeModeSetting
-              label="Sensitive action approval"
-              description="The workflow will pause at sensitive action blocks and wait for your review before continuing"
-              checked={currentSensitiveActionSafeMode}
-              onCheckedChange={handleSensitiveActionToggle}
               disabled={isPending}
             />
           )}

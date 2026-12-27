@@ -68,6 +68,10 @@ EAGER_CORE: frozenset[str] = frozenset(
         # the card it exists to open is unreachable, and so is the
         # ``run_capability`` that would reach it.
         "expert_onboarding",
+        # The onboarding interview's end signal. An interview is offered no
+        # ``run_capability``, so a deferred end signal could never be called;
+        # every other chat has it hidden (``interview_disabled_tools``).
+        "end_interview",
         # Both open a chat card, and a deferred tool renders as a generic
         # tool row instead of its card.
         "request_work_check",
@@ -114,4 +118,5 @@ def _tool_entry(name: str, tool: "BaseTool", group: str | None) -> CapabilityEnt
         argument_names=list(properties),
         schema_ref=f"tool:{name}",
         eager=name in EAGER_CORE,
+        answers_to=tool.answers_to(None),
     )

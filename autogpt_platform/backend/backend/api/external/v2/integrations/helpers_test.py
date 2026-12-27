@@ -38,7 +38,10 @@ async def test_a_page_of_requirements_builds_each_credential_once() -> None:
         ) as built,
     ):
         page = await helpers.get_credential_requirements(
-            schema, "user-1", PageRequest(limit=2, cursor=encode_page_cursor(2))
+            schema,
+            "user-1",
+            "org-1",
+            PageRequest(limit=2, cursor=encode_page_cursor(2)),
         )
 
     assert [r.field_name for r in page.items] == [

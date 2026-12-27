@@ -58,6 +58,16 @@ describe("useScheduleDetailHeader", () => {
     invalidateSpy.mockRestore();
   });
 
+  test("openInBuilderHref opens the latest workflow in its saved scope", () => {
+    const { result } = renderHook(
+      () => useScheduleDetailHeader("graph-xyz", undefined, 3),
+      { wrapper },
+    );
+    expect(result.current.openInBuilderHref).toBe(
+      "/build?flowID=graph-xyz&organizationId=__personal__&teamId=__org_home__",
+    );
+  });
+
   test("deleteSchedule is a no-op when scheduleId is undefined", () => {
     const { result } = renderHook(
       () => useScheduleDetailHeader("graph-xyz", undefined),

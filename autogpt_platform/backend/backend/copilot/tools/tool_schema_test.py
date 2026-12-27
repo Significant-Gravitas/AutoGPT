@@ -316,8 +316,14 @@ from ._test_data import make_session
 #     dev 7ca3671f6a                              77,726 (89 tools)
 #     + #11220's two arguments        +178        77,904 (89 tools)
 #     + headroom                      +300        78,204
-# render_ui's block schema adds its whole size. Only sessions with
-# copilot-visual-answers on declare it:
+# Raised 78_204 -> 78_693 for end_interview, the onboarding interview's end
+# signal. Every other kind of session hides it (``interview_disabled_tools``),
+# so the wire budget below does not move. Measured on this branch, which is
+# dev a8af1a85568 plus the interview:
+#     merged tree                                 78,393 (90 tools)
+#     + headroom                      +300        78,693
+# render_ui's block schema adds its whole size. Only sessions a person
+# reads declare it:
 #     dev + render_ui                 +4,402      82,606
 # Raised for request_work_check and flag_mistake, the two tools this PR adds:
 # both open a chat card, so they must be eager. Measured on this branch,
@@ -330,14 +336,31 @@ from ._test_data import make_session
 # Measured on PR #16677 merged with latest dev:
 #     merged tree                                 83,410
 #     + headroom                       +300       83,710
+# Re-measured on the onboarding interview merged with dev 93d5ab1abb, which
+# carries every line above: end_interview beside render_ui.
+#     merged tree                                 83,904
+#     + headroom                       +300       84,204
 # Raised for desktop_browser (SECRT-2652): Otto drives the desktop's Chrome
 # through a fixed action set. It must be eager, since the computer note names
 # it next to start_desktop. Measured on this branch, dev 40072102bf plus the tool:
 #     dev 40072102bf                              83,394 (92 tools)
 #     + desktop_browser                +1,653     85,047 (93 tools)
 #     + headroom                         +300     85,347
+# Re-measured with both on one tree: end_interview beside desktop_browser.
+#     merged tree                                 85,774
+#     + headroom                       +300       86,074
+# Raised for describe_capability's query and tool arguments (SECRT-4271):
+# Otto searches an MCP server's tools and reads one tool's schema. Measured on
+# this branch, dev d45d9be08e plus the arguments:
+#     dev d45d9be08e                              85,820
+#     + query and tool                 +392       86,212
+#     + headroom                       +300       86,512
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 85_347
+# Dev 8671b3d10d plus Orgs: measured 86,881, plus 300 headroom.
+# Re-measured with both on one tree, SECRT-4271 merged with dev 504d4c3f5c:
+#     merged tree                                 87,319
+#     + headroom                       +300       87,619
+_CHAR_BUDGET = 87_619
 
 
 @pytest.fixture(scope="module")
@@ -589,8 +612,13 @@ def test_total_schema_char_budget() -> None:
 #     dev 40072102bf                              75,370
 #     + desktop_browser                +1,509     76,879
 #     + headroom                         +300     77,179
+# describe_capability's query and tool arguments, the same as ``_CHAR_BUDGET``
+# above, are in the largest session. Measured on this branch, dev d45d9be08e:
+#     dev d45d9be08e                              77,141
+#     + query and tool                   +382     77,523
+#     + headroom                         +300     77,823
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 77_179
+_SESSION_WIRE_BUDGET = 77_823
 
 
 def test_largest_declared_session_wire_budget() -> None:
@@ -621,6 +649,7 @@ def _largest_session_wire_chars() -> int:
     )
     from backend.copilot.tools import (
         expert_tool_disabled_groups,
+        interview_disabled_tools,
         origin_disabled_tools,
         tool_names_in_groups,
     )
@@ -640,6 +669,7 @@ def _largest_session_wire_chars() -> int:
     )
     hidden |= set(BASELINE_ONLY_MCP_TOOLS) | {"get_agent_building_guide"}
     hidden |= origin_disabled_tools("interactive")
+    hidden |= interview_disabled_tools("normal")
 
     total = sum(
         wire(name, tool.description, _build_input_schema(tool))
@@ -685,6 +715,32 @@ def test_get_available_tools_hides_graphiti_when_disabled() -> None:
     # Non-graphiti tools stay visible.
     assert "find_capability" in filtered
     assert "TodoWrite" in filtered
+
+
+@pytest.mark.parametrize("shared_memory", [False, True])
+def test_get_available_tools_sends_no_card_hints(shared_memory: bool) -> None:
+    """The card's display hints (``title``, ``format``, ``entity``) stay out
+    of the schemas the model is sent, with the memory tools' shared-tier
+    arguments shown or hidden."""
+    from backend.copilot.tools import ensure_tools_loaded, get_available_tools
+    from backend.copilot.tools.base import CARD_HINTS
+
+    def hinted(parameters: dict[str, Any]) -> set[str]:
+        return {
+            key
+            for key, spec in parameters.get("properties", {}).items()
+            if CARD_HINTS & spec.keys()
+        }
+
+    assert any(
+        hinted(tool.parameters) for tool in ensure_tools_loaded().values()
+    ), "sanity: some tool's arguments carry card hints"
+
+    for schema in get_available_tools(
+        shared_memory=shared_memory, include_deferred=True
+    ):
+        function = schema["function"]
+        assert not hinted(function.get("parameters", {})), function["name"]
 
 
 def test_get_copilot_tool_names_hides_graphiti_when_disabled() -> None:

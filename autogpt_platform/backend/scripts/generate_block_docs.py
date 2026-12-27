@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Type
 
+import yaml
+
 if TYPE_CHECKING:
     from backend.blocks._base import AnyBlockSchema
 
@@ -304,6 +306,7 @@ def file_path_to_title(file_path: str) -> str:
         "Hubspot": "HubSpot",
         "Allquiet": "All Quiet",
         "Anysearch": "AnySearch",
+        "Heygen": "HeyGen",
         "Linkedin": "LinkedIn",
         "Tiktok": "TikTok",
         "Youtube": "YouTube",
@@ -452,6 +455,37 @@ def split_frontmatter(existing_content: str) -> tuple[str, str]:
     return match.group(0) + "\n", existing_content[match.end() :].lstrip("\n")
 
 
+def description_frontmatter(file_description: str) -> str:
+    """Frontmatter whose hidden description is the file description's first sentence."""
+    text = " ".join(file_description.split())
+    first_sentence = re.split(r"(?<=[.!?])\s+(?=[A-Z])", text)[0]
+    fields = {
+        "description": first_sentence,
+        "layout": {"description": {"visible": False}},
+    }
+    dumped = yaml.safe_dump(fields, allow_unicode=True, width=sys.maxsize)
+    return f"---\n{dumped}---\n\n"
+
+
+def description_problem(frontmatter: str) -> tuple[str, str] | None:
+    """Why a page has no usable description, as (label, hint), or None if it has one."""
+    if not frontmatter:
+        return (
+            "NO DESCRIPTION",
+            "Write the page's file description (its MANUAL file_description section), "
+            "then run the generator to add a description from it",
+        )
+    try:
+        fields = next(yaml.safe_load_all(frontmatter), None)
+    except (yaml.YAMLError, ValueError) as e:
+        first_line = str(e).splitlines()[0] if str(e) else type(e).__name__
+        return ("INVALID FRONTMATTER", f"Fix the page's YAML frontmatter: {first_line}")
+    description = fields.get("description") if isinstance(fields, dict) else None
+    if not isinstance(description, str) or not description.strip():
+        return ("NO DESCRIPTION", "Add a description: line to the page's frontmatter")
+    return None
+
+
 def integration_link(file_path: str) -> str | None:
     """Link to the agpt.co integration page of the service a doc file covers."""
     folder = file_path.rpartition("/")[0] + "/"
@@ -582,12 +616,15 @@ def generate_overview_table(blocks: list[BlockDoc], block_dir_prefix: str = "") 
 
     # GitBook YAML frontmatter
     lines.append("---")
+    lines.append(
+        "description: A list of every AutoGPT block, grouped by what it does, with a one-line summary of each and a link to its inputs, outputs and use cases."
+    )
     lines.append("layout:")
     lines.append("  width: default")
     lines.append("  title:")
     lines.append("    visible: true")
     lines.append("  description:")
-    lines.append("    visible: true")
+    lines.append("    visible: false")
     lines.append("  tableOfContents:")
     lines.append("    visible: false")
     lines.append("  outline:")
@@ -758,10 +795,12 @@ def generate_summary_md(
 
 
 def load_all_blocks_for_docs() -> list[BlockDoc]:
-    """Load all blocks and extract documentation."""
-    from backend.blocks import load_all_blocks
+    """Load every block and extract documentation. The docs describe each
+    block whatever the machine generating them has configured: an OAuth-only
+    provider's blocks are documented without its client id and secret."""
+    from backend.blocks import load_every_block
 
-    block_classes = load_all_blocks()
+    block_classes = load_every_block()
     blocks = []
 
     for _block_id, block_cls in block_classes.items():
@@ -826,6 +865,8 @@ def write_block_docs(
             file_description = file_header_match.group(1)
         else:
             file_description = FILE_DESCRIPTION_PLACEHOLDER
+        if not frontmatter and file_description != FILE_DESCRIPTION_PLACEHOLDER:
+            frontmatter = description_frontmatter(file_description)
 
         # Generate file header
         file_header = f"# {file_title}\n"
@@ -922,7 +963,13 @@ def check_docs_in_sync(
             continue
 
         existing_content = full_path.read_text(encoding="utf-8")
-        _, existing_content = split_frontmatter(existing_content)
+        frontmatter, existing_content = split_frontmatter(existing_content)
+        problem = description_problem(frontmatter)
+        if problem:
+            label, hint = problem
+            print(f"{label}: {file_path}")
+            print(f"  {hint}")
+            all_match = False
 
         # Always generate title from file path (with fixes applied)
         file_title = file_path_to_title(file_path)

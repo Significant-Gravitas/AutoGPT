@@ -11,7 +11,9 @@ from unittest.mock import AsyncMock
 import fastapi
 import fastapi.testclient
 import pytest
+from autogpt_libs.auth.dependencies import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
+from autogpt_libs.auth.models import RequestContext
 from prisma.enums import BrainDumpInputMode, BrainDumpStatus
 from prisma.models import OnboardingBrainDump
 from pytest_mock import MockerFixture
@@ -33,6 +35,8 @@ app.include_router(routes.router)
 client = fastapi.testclient.TestClient(app)
 
 URL = "/onboarding/brain-dump/suggested-tasks"
+# The organization `mock_jwt_user`'s requests work in.
+ORG = "test-org"
 INTRO_URL = "/onboarding/brain-dump/intro"
 
 STORED = [
@@ -94,6 +98,7 @@ class RowStore:
 @pytest.fixture(autouse=True)
 def setup_app_auth(mock_jwt_user):
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
     yield
     app.dependency_overrides.clear()
 
@@ -324,6 +329,44 @@ def _hired(template_id: str, expert_id: str) -> Expert:
     )
 
 
+def test_each_task_names_the_owner_hired_in_the_organization_the_request_works_in(
+    rows: RowStore, wizard: dict[str, AsyncMock], test_user_id: str
+):
+    """Onboarding hires the team into the organization it ran in, so Home
+    there finds them; a hire in another organization isn't this one's."""
+    rows.put(OWNED)
+    hires = {"company-org": [_hired("tpl-max", "expert-max")]}
+    wizard["list_experts"].side_effect = lambda *_, organization_id=None, **__: (
+        hires.get(organization_id, [])
+    )
+
+    app.dependency_overrides[get_request_context] = lambda: _context(
+        test_user_id, "company-org"
+    )
+    in_the_company = client.get(URL).json()["tasks"]
+    app.dependency_overrides[get_request_context] = lambda: _context(
+        test_user_id, "personal-org"
+    )
+    in_their_own = client.get(URL).json()["tasks"]
+
+    assert in_the_company[0]["expert_id"] == "expert-max"
+    assert in_their_own[0]["expert_id"] is None
+
+
+def _context(user_id: str, org_id: str) -> RequestContext:
+    return RequestContext(
+        user_id=user_id,
+        org_id=org_id,
+        team_id=None,
+        is_org_owner=False,
+        is_org_admin=False,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+
+
 def test_each_owned_task_names_its_hired_expert(
     rows: RowStore, wizard: dict[str, AsyncMock]
 ):
@@ -364,7 +407,7 @@ async def test_an_unreadable_roster_fails_the_read_rather_than_hand_owned_tasks_
     wizard["list_experts"].side_effect = RuntimeError("database down")
 
     with pytest.raises(RuntimeError):
-        await suggested_tasks.get_suggested_tasks("test-user-id")
+        await suggested_tasks.get_suggested_tasks("test-user-id", organization_id=ORG)
 
 
 async def test_a_change_stores_then_fails_its_answer_when_the_roster_cannot_be_read(
@@ -377,7 +420,9 @@ async def test_a_change_stores_then_fails_its_answer_when_the_roster_cannot_be_r
 
     with pytest.raises(RuntimeError):
         await suggested_tasks.update_suggested_tasks(
-            "test-user-id", SuggestedTasksUpdate(task_ids=["2"], state="dismissed")
+            "test-user-id",
+            SuggestedTasksUpdate(task_ids=["2"], state="dismissed"),
+            organization_id=ORG,
         )
 
     assert rows.writes == 1
@@ -471,7 +516,7 @@ async def test_a_failed_role_read_hands_out_no_ids_rather_than_another_list(
     wizard["read_wizard_answers"].side_effect = RuntimeError("database down")
 
     with pytest.raises(RuntimeError):
-        await suggested_tasks.get_suggested_tasks("test-user-id")
+        await suggested_tasks.get_suggested_tasks("test-user-id", organization_id=ORG)
 
     assert rows.writes == 0
 
@@ -487,7 +532,9 @@ async def test_a_change_to_the_starters_stores_nothing_when_a_read_fails(
 
     with pytest.raises(RuntimeError):
         await suggested_tasks.update_suggested_tasks(
-            "test-user-id", SuggestedTasksUpdate(task_ids=["0"], state="dismissed")
+            "test-user-id",
+            SuggestedTasksUpdate(task_ids=["0"], state="dismissed"),
+            organization_id=ORG,
         )
 
     assert rows.writes == 0
@@ -502,9 +549,9 @@ async def test_the_roster_is_keyed_by_the_template_each_expert_was_hired_from(
     own = Expert.model_construct(id="expert-own", name="Own", source_template_id=None)
     wizard["list_experts"].return_value = [max_hire, own]
 
-    assert await suggested_tasks.roster_by_template("test-user-id") == {
-        "tpl-max": max_hire
-    }
+    assert await suggested_tasks.roster_by_template(
+        "test-user-id", organization_id=ORG
+    ) == {"tpl-max": max_hire}
 
 
 async def test_an_unreadable_roster_reads_as_nobody_hired(
@@ -512,7 +559,10 @@ async def test_an_unreadable_roster_reads_as_nobody_hired(
 ):
     wizard["list_experts"].side_effect = RuntimeError("database down")
 
-    assert await suggested_tasks.roster_by_template("test-user-id") == {}
+    assert (
+        await suggested_tasks.roster_by_template("test-user-id", organization_id=ORG)
+        == {}
+    )
 
 
 def _template(template_id: str, role: str) -> Expert:

@@ -9,11 +9,19 @@ from typing import Any
 from unittest import mock
 
 import pytest
-from autogpt.app.config import GPT_3_MODEL, GPT_4_MODEL, AppConfig, ConfigBuilder
+from autogpt.app.config import (
+    GPT_3_MODEL,
+    GPT_4_MODEL,
+    AppConfig,
+    ConfigBuilder,
+    assert_config_has_required_llm_api_keys,
+)
 from autogpt.app.configurator import apply_overrides_to_config
 from openai.pagination import AsyncPage
 from openai.types import Model
 from pydantic import SecretStr
+
+from forge.llm.providers.anthropic import AnthropicModelName
 
 
 def test_initial_values(config: AppConfig) -> None:
@@ -33,7 +41,7 @@ async def test_fallback_to_gpt3_if_gpt4_not_available(
     mock_list_models: Any, config: AppConfig
 ) -> None:
     """
-    Test if models update to gpt-3.5-turbo if gpt-4 is not available.
+    Test if models update to GPT_3_MODEL if GPT_4_MODEL is not available.
     """
     config.fast_llm = GPT_4_MODEL
     config.smart_llm = GPT_4_MODEL
@@ -50,6 +58,40 @@ async def test_fallback_to_gpt3_if_gpt4_not_available(
 
     assert config.fast_llm == GPT_3_MODEL
     assert config.smart_llm == GPT_3_MODEL
+
+
+@pytest.mark.asyncio
+async def test_claude_needs_only_an_auth_token(
+    config: AppConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CI has no Anthropic API key, only a short-lived ANTHROPIC_AUTH_TOKEN."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "sk-ant-oat01-test")
+    config.smart_llm = config.fast_llm = AnthropicModelName.CLAUDE_SONNET
+
+    with mock.patch("autogpt.app.config.logger") as logger:
+        await assert_config_has_required_llm_api_keys(config)
+
+    logger.warning.assert_not_called()
+    logger.error.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_claude_without_a_credential_says_what_to_set(
+    config: AppConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An empty variable counts as unset, as when a CI job got no token.
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "")
+    config.smart_llm = config.fast_llm = AnthropicModelName.CLAUDE_SONNET
+
+    with mock.patch("autogpt.app.config.logger") as logger:
+        with pytest.raises(ValueError, match="Anthropic is unavailable"):
+            await assert_config_has_required_llm_api_keys(config)
+
+    logger.error.assert_called_once_with(
+        "Set your Anthropic API key in .env or as an environment variable"
+    )
 
 
 def test_missing_azure_config(config: AppConfig) -> None:
@@ -71,8 +113,7 @@ def test_missing_azure_config(config: AppConfig) -> None:
 @pytest.fixture
 def config_with_azure(config: AppConfig):
     config_file = config.app_data_dir / "azure_config.yaml"
-    config_file.write_text(
-        f"""
+    config_file.write_text(f"""
 azure_api_type: azure
 azure_api_version: 2023-06-01-preview
 azure_endpoint: https://dummy.openai.azure.com
@@ -80,8 +121,7 @@ azure_model_map:
     {config.fast_llm}: FAST-LLM_ID
     {config.smart_llm}: SMART-LLM_ID
     {config.embedding_model}: embedding-deployment-id-for-azure
-"""
-    )
+""")
     os.environ["USE_AZURE"] = "True"
     os.environ["AZURE_CONFIG_FILE"] = str(config_file)
     config_with_azure = ConfigBuilder.build_config_from_env(workspace=config.workspace)

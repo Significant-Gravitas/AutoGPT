@@ -10,10 +10,7 @@ from autogpt_libs import auth
 from fastapi import APIRouter, Depends, HTTPException, Security, status
 from pydantic import ValidationError
 
-from backend.api.features.local_executor.consent import (
-    get_computer_use_consent,
-    set_computer_use_consent,
-)
+from backend.api.features.local_executor.consent import set_computer_use_consent
 from backend.api.features.local_executor.gating import (
     is_computer_use_enabled,
     is_local_executor_enabled,
@@ -42,10 +39,11 @@ from backend.api.features.local_executor.websocket import router as websocket_ro
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import (
     CHAT_STATUS_RUNNING,
+    ChatSession,
     ChatSessionInfo,
     get_chat_session_metadata,
 )
-from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.copilot.sdk.computer_use_asking import how_it_asks
 from backend.copilot.sdk.computer_use_policy import computer_use_scope
 from backend.copilot.sdk.recording_tools import (
     RecordingStateUnavailable,
@@ -73,6 +71,7 @@ from backend.copilot.tools.local_pc_shim import (
     get_shim_manager,
 )
 from backend.copilot.tools.recording_models import RecordingReviewApplied
+from backend.data.entitlement import enforce_entitlement, enforce_payment_paywall
 
 router = APIRouter()
 router.include_router(websocket_router)
@@ -186,18 +185,22 @@ async def get_session_executor(
     # Outside the computer-use rollout the machine shows no computer use, so
     # the consent dialog never opens.
     computer = hello if await is_computer_use_enabled(user_id) else None
-    consent = await get_computer_use_consent(
-        session_id,
+    asking = await how_it_asks(
         user_id,
-        machine_id=hello.machine_id if hello else None,
-        driver=_computer_use_driver_label(computer),
-        tools=_grantable_computer_use_tools(computer),
+        # The gate reads the chat's metadata, never its messages.
+        ChatSession(**session.model_dump(), messages=[]),
+        computer_use_scope(computer) if computer is not None else None,
     )
     if hello is None:
-        return ExecutorStatus(kind="none", computer_use_consent=consent)
+        return ExecutorStatus(
+            kind="none",
+            computer_use_consent=asking.consent,
+            computer_use_asks_on_a_card=asking.on_a_card,
+        )
     return ExecutorStatus(
         kind="shim",
-        computer_use_consent=consent,
+        computer_use_consent=asking.consent,
+        computer_use_asks_on_a_card=asking.on_a_card,
         platform=hello.platform or None,
         arch=hello.arch or None,
         allowed_root=hello.allowed_root or None,
@@ -263,15 +266,17 @@ async def set_session_computer_use_consent(
 @router.post(
     "/api/copilot/sessions/{session_id}/executor/recording/start",
     tags=["copilot"],
-    dependencies=[Depends(enforce_payment_paywall)],
 )
 async def start_session_recording(
     session_id: SessionID,
     request: RecordingStartRequest,
     user_id: Annotated[str, Security(auth.get_user_id)],
+    ctx: Annotated[auth.RequestContext, Security(auth.get_request_context)],
 ) -> RecordingStartResponse:
-    """Request native shim consent, then start recording without exposing its token."""
-    shim = await _require_owned_shim(session_id, user_id, recording=True)
+    """Request native shim consent, then start recording without exposing its
+    token. A paid feature of the chat: the plan of the organization the chat
+    runs in decides, whichever one the request names."""
+    shim = await _require_owned_shim(session_id, user_id, recording=True, paid_from=ctx)
     _require_recording_capability(shim)
     try:
         recording_id = await start_recording(
@@ -503,9 +508,23 @@ async def _release_reviewed_local_shim(
 
 
 async def _require_owned_shim(
-    session_id: str, user_id: str, *, recording: bool = False
+    session_id: str,
+    user_id: str,
+    *,
+    recording: bool = False,
+    paid_from: auth.RequestContext | None = None,
 ) -> LocalPCShim:
+    """The chat's connected Local PC. *paid_from*, the request of a paid
+    feature, first has the plan of the organization the chat runs in decide,
+    whichever one the request names."""
     session = await _require_owned_session(session_id, user_id)
+    if paid_from is not None:
+        await enforce_entitlement(
+            user_id,
+            session.organization_id,
+            name_the_owner=True,
+            on_screen=paid_from.org_id,
+        )
     target = session.metadata.execution_target
     if target.kind != "local":
         raise HTTPException(

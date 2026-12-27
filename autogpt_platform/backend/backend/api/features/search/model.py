@@ -14,6 +14,9 @@ SearchItemType = Literal[
     "chat_session",
 ]
 
+# The response's buckets, by the name of their field.
+SearchBucket = Literal["agents", "files", "chats"]
+
 
 class SearchResultItem(pydantic.BaseModel):
     """One row in a /search/global bucket.
@@ -32,6 +35,8 @@ class SearchResultItem(pydantic.BaseModel):
     # just newest-first. Populated for hybrid-search responses.
     score: float | None = None
     updated_at: datetime | None = None
+    organization_id: str | None = None
+    team_id: str | None = None
 
 
 class GlobalSearchResponse(pydantic.BaseModel):

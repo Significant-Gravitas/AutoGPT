@@ -65,8 +65,8 @@ Key environment variables:
 OPENAI_API_KEY=sk-...
 
 # Optional LLM settings
-SMART_LLM=gpt-4o                    # Model for complex reasoning
-FAST_LLM=gpt-4o-mini                # Model for simple tasks
+SMART_LLM=gpt-6.2-sol               # Model for complex reasoning
+FAST_LLM=gpt-6-luna                 # Model for simple tasks
 
 # Optional search providers
 TAVILY_API_KEY=tvly-...
@@ -144,14 +144,15 @@ AutoGPT uses a **layered permission system** with pattern matching:
 ### Permission Format
 
 ```yaml
-allow:
-  - read_file({workspace}/**)     # Read any file in workspace
-  - write_to_file({workspace}/**) # Write any file in workspace
-  - web_search(*)                 # All web searches
-
-deny:
-  - read_file(**.env)             # Block .env files
-  - execute_shell(sudo:*)         # Block sudo commands
+permissions:
+  allow:
+    - read_file({workspace}/**)   # Read any file in workspace
+    - write_file({workspace}/**)  # Write any file in workspace
+    - web_search(**)              # All web searches
+    - finish(*)                   # Stop when the task is done
+  deny:
+    - read_file(**.env)           # Block .env files
+    - execute_shell(sudo:**)      # Block sudo commands
 ```
 
 ### Check Order (First Match Wins)

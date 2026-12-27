@@ -5,6 +5,7 @@ changes a row that is already there.
 Needs only the database (no ``server`` fixture): the fixture connects itself.
 """
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -25,8 +26,12 @@ from prisma.models import (
     OAuthRefreshToken,
 )
 
+from backend.api.external.v2 import mcp_host
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.features import oauth_registration
+from backend.api.features.local_executor.oauth_app import (
+    ensure_local_executor_oauth_app,
+)
 from backend.api.rest_api import app as rest_app
 from backend.data import db
 from backend.data.auth import oauth as oauth_data
@@ -227,9 +232,10 @@ async def test_a_refresh_under_way_cannot_keep_a_scope_taken_away(
     api: httpx.AsyncClient, admin_id: str, mocker: pytest_mock.MockerFixture
 ):
     """A refresh claims its token, then mints the replacements with the same
-    scopes. The scope is taken away between the two here: the claimed token
-    no longer looks live, and the pair is minted after the clean-up ran, so
-    only ending the whole family reaches it."""
+    scopes. The scope is taken away between the two here. The claim and the
+    mint are one transaction, so the clean-up waits on the claimed token until
+    the pair is committed; it then ends the whole family, the new pair with
+    it, whether or not the refresh saw the family end."""
     app = (await api.post("/admin/apps", json=_NEW_APP)).json()
     held = await oauth_data.create_refresh_token(
         app["id"],
@@ -237,20 +243,28 @@ async def test_a_refresh_under_way_cannot_keep_a_scope_taken_away(
         [APIKeyPermission.EXECUTE_GRAPH, APIKeyPermission.READ_GRAPH],
     )
     mint = oauth_data.create_refresh_token
+    narrowing: list[asyncio.Task[httpx.Response]] = []
 
     async def narrow_then_mint(*args, **kwargs):
-        narrowed = await api.patch(
-            f"/admin/apps/{app['id']}", json={"scopes": ["READ_GRAPH"]}
+        narrowing.append(
+            asyncio.create_task(
+                api.patch(f"/admin/apps/{app['id']}", json={"scopes": ["READ_GRAPH"]})
+            )
         )
-        assert narrowed.status_code == 200
+        # Let the clean-up start, so it reaches the claimed token first.
+        await asyncio.sleep(0.5)
         return await mint(*args, **kwargs)
 
     mocker.patch.object(
         oauth_data, "create_refresh_token", side_effect=narrow_then_mint
     )
 
-    with pytest.raises(oauth_data.RefreshTokenFamilyRevokedError):
+    try:
         await oauth_data.refresh_tokens(held.token.get_secret_value(), app["id"])
+    except oauth_data.RefreshTokenFamilyRevokedError:
+        pass
+    [narrowed] = [await task for task in narrowing]
+    assert narrowed.status_code == 200
 
     assert (
         await OAuthRefreshToken.prisma().count(
@@ -602,6 +616,37 @@ async def test_an_executor_row_with_a_problem_is_reported_and_left_alone(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_the_executor_row_an_install_registered_is_ready_and_left_alone(
+    api: httpx.AsyncClient, executor_client_id: str
+):
+    """The installer registers the app before any account exists, so with no
+    owner. That row is the deployment's own app, which a computer signs in
+    through (oauth_local_pc_app_test.py), so there is nothing to repair: the
+    card reports it ready and registering here leaves it as it is."""
+    assert await ensure_local_executor_oauth_app(None) == "created"
+    try:
+        row = await OAuthApplication.prisma().find_unique_or_raise(
+            where={"clientId": executor_client_id}
+        )
+        checked = (await api.get("/admin/local-executor")).json()
+        registered = (await api.post("/admin/local-executor")).json()
+        after = await OAuthApplication.prisma().find_unique_or_raise(
+            where={"clientId": executor_client_id}
+        )
+    finally:
+        await OAuthApplication.prisma().delete_many(
+            where={"clientId": executor_client_id}
+        )
+
+    for answer in (checked, registered):
+        assert answer["registered"] is True
+        assert answer["problems"] == []
+    assert registered["outcome"] == "existing"
+    assert row.ownerId is None
+    assert after == row
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_the_mcp_check_lists_an_app_only_while_a_client_can_sign_in_through_it(
     api: httpx.AsyncClient,
 ):
@@ -677,3 +722,18 @@ async def test_a_client_that_registered_itself_is_listed_with_no_owner_and_is_no
     assert (off["self_registration"], on["self_registration"]) == (False, True)
     for check in (off, on):
         assert registered.client_id not in [app["client_id"] for app in check["apps"]]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_mcp_check_names_the_servers_own_host_when_it_has_one(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+):
+    config = mcp_host.settings.config
+    monkeypatch.setattr(config, "mcp_base_url", "https://mcp.example.com")
+    own_host = (await api.get("/admin/mcp")).json()
+    monkeypatch.setattr(config, "mcp_base_url", "")
+    platform_host = (await api.get("/admin/mcp")).json()
+
+    assert own_host["server_url"] == "https://mcp.example.com/mcp"
+    assert platform_host["server_url"].endswith("/api/v2/mcp/")
+    assert "mcp.example.com" not in platform_host["server_url"]

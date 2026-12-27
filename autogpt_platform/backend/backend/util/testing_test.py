@@ -13,6 +13,7 @@ from backend.util.testing import (
     is_tcp_port_reachable,
     run_on_a_controlled_clock,
     unreachable_tcp_endpoints,
+    wait_for_background_tasks,
 )
 
 
@@ -212,3 +213,80 @@ async def test_an_upstream_that_answers_after_the_proxy_closed_is_hung_up_on(
     client.close.assert_called_once()
     upstream_writer.close.assert_called_once()
     assert not [task for task in proxy._tasks if task is not asyncio.current_task()]
+
+
+def test_no_local_database_fails_any_use_of_prisma():
+    from backend.data import db
+
+    with testing.no_local_database():
+        with pytest.raises(AssertionError, match="no database"):
+            db.prisma.query_raw("SELECT 1")
+
+
+def test_no_local_database_fails_loudly_when_prisma_renamed_a_method(monkeypatch):
+    """A method it stands in for that Prisma no longer has would be left to
+    work, so the tests using it would prove nothing: it refuses to start."""
+    monkeypatch.setattr(
+        testing, "_PRISMA_ENTRY_POINTS", ("query_raw", "a_method_prisma_renamed")
+    )
+
+    with pytest.raises(AssertionError, match="a_method_prisma_renamed"):
+        with testing.no_local_database():
+            pass
+
+
+class _ReadAtMost(set[asyncio.Task[None]]):
+    """A set that fails whoever reads it too often: a loop that never yields
+    can't be stopped by a timeout on its own event loop."""
+
+    reads_left = 10
+
+    def __iter__(self) -> Iterator[asyncio.Task[None]]:
+        self.reads_left -= 1
+        assert self.reads_left >= 0, "the wait spins"
+        return super().__iter__()
+
+
+async def test_background_tasks_whose_callbacks_are_due_are_waited_for() -> None:
+    tasks = _ReadAtMost()
+    task = asyncio.create_task(asyncio.sleep(0))
+    tasks.add(task)
+    while not task.done():
+        await asyncio.sleep(0)
+    # Due on the loop's next turn, as when the waiter resumes just before it.
+    task.add_done_callback(tasks.discard)
+
+    await wait_for_background_tasks(tasks)
+
+    assert len(tasks) == 0
+
+
+async def test_a_background_task_that_another_one_starts_is_waited_for() -> None:
+    tasks = _ReadAtMost()
+    ended: list[str] = []
+
+    def start(name: str, then: str | None = None) -> None:
+        async def run() -> None:
+            await asyncio.sleep(0)
+            if then is not None:
+                start(then)
+            ended.append(name)
+
+        task = asyncio.create_task(run())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    start("first", then="second")
+
+    await wait_for_background_tasks(tasks)
+
+    assert ended == ["first", "second"]
+
+
+async def test_a_background_task_that_never_ends_fails_the_wait() -> None:
+    task = asyncio.create_task(asyncio.Event().wait())
+
+    with pytest.raises(TimeoutError):
+        await wait_for_background_tasks({task}, within=0.05)
+
+    assert task.cancelled()

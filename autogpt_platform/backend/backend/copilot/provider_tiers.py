@@ -65,12 +65,11 @@ class ProviderTiersResponse(BaseModel):
 async def describe_provider_tiers(user_id: str) -> list[ProviderTiers]:
     """What every provider's tiers resolve to for this user's engine.
 
-    User-scoped only because the engine is: which models a tier maps to
-    depends on whether the turn will run on the SDK path. It says nothing
-    about whether the user may use either provider.
+    Which models a tier maps to depends on whether the turn will run on the
+    SDK path. It says nothing about whether the user may use either provider.
     """
     config = ChatConfig()
-    mode = await resolve_engine_mode(user_id, config)
+    mode = resolve_engine_mode(config)
     platform = await platform_tier_models(mode, user_id, config)
     codex = codex_tier_models(mode)
     return [
@@ -87,14 +86,13 @@ async def describe_provider_tiers(user_id: str) -> list[ProviderTiers]:
     ]
 
 
-async def resolve_engine_mode(user_id: str, config: ChatConfig) -> ModelMode:
+def resolve_engine_mode(config: ChatConfig) -> ModelMode:
     """One engine decision per response.
 
-    It is a property of the deployment and the user, not of which connection
-    they pick, so it is resolved once rather than per provider.
+    It is a property of the deployment, not of which connection the user
+    picks, so it is resolved once rather than per provider.
     """
-    use_sdk = await resolve_use_sdk(
-        user_id,
+    use_sdk = resolve_use_sdk(
         use_claude_code_subscription=config.use_claude_code_subscription,
         config_default=config.use_claude_agent_sdk,
         thinking_available=config.thinking_available,

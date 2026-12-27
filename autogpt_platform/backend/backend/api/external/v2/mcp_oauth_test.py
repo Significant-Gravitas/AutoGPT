@@ -3,56 +3,35 @@
 Driven by the MCP SDK's own OAuth client against the real app and database:
 it discovers the provider from the 401, registers itself if it has no client
 ID, sends the user to consent, redeems the code at the token endpoint the way
-RFC 6749 clients do, and then calls the MCP server with the token it got.
+RFC 6749 clients do, and then calls the MCP server with the token it got. The
+same sign-in at the server's own host is in mcp_host_oauth_test.py.
 """
 
 import secrets
 import uuid
 from collections.abc import AsyncGenerator
-from typing import Any, Optional
+from typing import Any
 from unittest.mock import AsyncMock
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 
-import httpx
 import pytest
 import pytest_asyncio
 from autogpt_libs.api_key.keysmith import APIKeySmith
-from autogpt_libs.auth import get_user_id
-from mcp.client.auth import OAuthClientProvider
-from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
+from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata
 from prisma.enums import APIKeyPermission
 from prisma.models import OAuthApplication as PrismaOAuthApplication
 
+from backend.api.external.v2.mcp_oauth_test_helpers import (
+    REDIRECT_URI,
+    Storage,
+    sign_in,
+)
 from backend.api.external.v2.mcp_scopes import mcp_scopes
-from backend.api.external.v2.mcp_server import mcp_mount, protected_resource_metadata
+from backend.api.external.v2.mcp_server import protected_resource_metadata
 from backend.api.features import oauth_client_metadata, oauth_registration
 from backend.api.features.oauth_client_metadata import ClientMetadataDocument
 from backend.api.features.oauth_metadata import AUTHORIZE_PAGE_PATH
-from backend.api.rest_api import app
 from backend.data.auth.oauth import ACCESS_TOKEN_TTL
-from backend.data.user import get_or_create_user_with_status
-
-# Fixed, so reruns reuse one user instead of adding one per run.
-USER_ID = "3c1a6c0e-6b51-4f0e-9a51-7d1c2f9e4a10"
-REDIRECT_URI = "http://localhost:8765/callback"
-INITIALIZE = {
-    "jsonrpc": "2.0",
-    "id": 1,
-    "method": "initialize",
-    "params": {
-        "protocolVersion": "2025-06-18",
-        "capabilities": {},
-        "clientInfo": {"name": "test", "version": "1"},
-    },
-}
-
-
-@pytest_asyncio.fixture(loop_scope="session")
-async def mcp_user(server) -> str:
-    await get_or_create_user_with_status(
-        {"sub": USER_ID, "email": "mcp-oauth-test@example.com"}
-    )
-    return USER_ID
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -70,7 +49,7 @@ async def oauth_app(mcp_user: str) -> AsyncGenerator[OAuthClientInformationFull,
             "clientSecretSalt": secret_salt,
             "redirectUris": [REDIRECT_URI],
             "scopes": [APIKeyPermission(s) for s in mcp_scopes()],
-            "ownerId": USER_ID,
+            "ownerId": mcp_user,
         }
     )
     yield OAuthClientInformationFull(
@@ -82,15 +61,19 @@ async def oauth_app(mcp_user: str) -> AsyncGenerator[OAuthClientInformationFull,
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("auth_method", ["client_secret_basic", "client_secret_post"])
 async def test_an_mcp_client_signs_in_with_a_pre_registered_app(
+    mcp_user: str,
     oauth_app: OAuthClientInformationFull,
     auth_method: str,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    storage = _Storage(
+    storage = Storage(
         oauth_app.model_copy(update={"token_endpoint_auth_method": auth_method})
     )
-    consent = await _sign_in(
-        storage, OAuthClientMetadata(redirect_uris=[REDIRECT_URI]), monkeypatch
+    consent = await sign_in(
+        mcp_user,
+        storage,
+        OAuthClientMetadata(redirect_uris=[REDIRECT_URI]),
+        monkeypatch,
     )
 
     assert urlparse(consent.authorization_url).path == AUTHORIZE_PAGE_PATH
@@ -101,17 +84,20 @@ async def test_an_mcp_client_signs_in_with_a_pre_registered_app(
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_an_mcp_client_signs_in_at_the_url_without_its_trailing_slash(
-    oauth_app: OAuthClientInformationFull, monkeypatch: pytest.MonkeyPatch
+    mcp_user: str,
+    oauth_app: OAuthClientInformationFull,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     """Claude's connector sends the server URL without its trailing slash and
     follows no redirect. The URL the resource document names is that one."""
-    storage = _Storage(
+    storage = Storage(
         oauth_app.model_copy(
             update={"token_endpoint_auth_method": "client_secret_post"}
         )
     )
 
-    await _sign_in(
+    await sign_in(
+        mcp_user,
         storage,
         OAuthClientMetadata(redirect_uris=[REDIRECT_URI]),
         monkeypatch,
@@ -137,9 +123,10 @@ async def test_an_mcp_client_registers_itself_and_signs_in(
     monkeypatch.setattr(
         oauth_registration.settings.config, "oauth_dynamic_client_registration", True
     )
-    storage = _Storage(None)
+    storage = Storage(None)
     try:
-        await _sign_in(
+        await sign_in(
+            mcp_user,
             storage,
             OAuthClientMetadata(
                 redirect_uris=[redirect_uri],
@@ -206,9 +193,10 @@ async def test_an_mcp_client_signs_in_with_a_metadata_document(
     )
     fetch = AsyncMock(return_value=(document, 300))
     monkeypatch.setattr(oauth_client_metadata, "_fetch", fetch)
-    storage = _Storage(None)
+    storage = Storage(None)
     try:
-        await _sign_in(
+        await sign_in(
+            mcp_user,
             storage,
             OAuthClientMetadata(
                 redirect_uris=[REDIRECT_URI],
@@ -226,102 +214,3 @@ async def test_an_mcp_client_signs_in_with_a_metadata_document(
     assert storage.client_info.client_id == client_id
     assert storage.tokens is not None
     assert set((storage.tokens.scope or "").split()) == set(mcp_scopes())
-
-
-async def _sign_in(
-    storage: "_Storage",
-    client_metadata: OAuthClientMetadata,
-    monkeypatch: pytest.MonkeyPatch,
-    client_metadata_url: Optional[str] = None,
-    trailing_slash: str = "/",
-) -> "_ConsentPage":
-    """Call the MCP server as a signed-out client; it must sign in to get a 200.
-    Like Claude, the client follows no redirect."""
-    server_url = str(protected_resource_metadata().resource)
-    consent = _ConsentPage()
-    provider = OAuthClientProvider(
-        server_url=server_url,
-        client_metadata=client_metadata,
-        storage=storage,
-        redirect_handler=consent.open,
-        callback_handler=consent.callback,
-        client_metadata_url=client_metadata_url,
-    )
-    # Put back, not removed: the session's server fixture sets its own.
-    monkeypatch.setitem(app.dependency_overrides, get_user_id, lambda: USER_ID)
-    # An address of its own: the first call carries no token, and v2 allows 5
-    # such calls a minute per address, a budget the default address shares
-    # with every other test in the shard.
-    transport = httpx.ASGITransport(app=app, client=(_own_address(), 1234))
-    async with mcp_mount.running(), httpx.AsyncClient(
-        transport=transport, auth=provider
-    ) as client:
-        response = await client.post(
-            f"{server_url}{trailing_slash}",
-            json=INITIALIZE,
-            headers={"Accept": "application/json, text/event-stream"},
-        )
-
-    assert response.status_code == 200, response.text
-    assert "autogpt-platform" in response.text
-    return consent
-
-
-def _own_address() -> str:
-    """A random address in 2001:db8::/32, the range kept for documentation, so
-    no other test's calls count against the same per-address limits."""
-    token = uuid.uuid4().hex
-    return "2001:db8:" + ":".join(token[i : i + 4] for i in range(0, 24, 4))
-
-
-class _ConsentPage:
-    """What the frontend's consent page does when the user approves."""
-
-    def __init__(self) -> None:
-        self.authorization_url = ""
-        self._redirect_url = ""
-
-    async def open(self, authorization_url: str) -> None:
-        self.authorization_url = authorization_url
-        query = {
-            k: v[0] for k, v in parse_qs(urlparse(authorization_url).query).items()
-        }
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
-        ) as client:
-            response = await client.post(
-                "/api/oauth/authorize",
-                json={
-                    "client_id": query["client_id"],
-                    "redirect_uri": query["redirect_uri"],
-                    "scopes": query["scope"].split(),
-                    "state": query["state"],
-                    "response_type": query["response_type"],
-                    "code_challenge": query["code_challenge"],
-                    "code_challenge_method": query["code_challenge_method"],
-                },
-            )
-        assert response.status_code == 200, response.text
-        self._redirect_url = response.json()["redirect_url"]
-
-    async def callback(self) -> tuple[str, str | None]:
-        query = parse_qs(urlparse(self._redirect_url).query)
-        return query["code"][0], query["state"][0]
-
-
-class _Storage:
-    def __init__(self, client_info: OAuthClientInformationFull | None) -> None:
-        self.client_info = client_info
-        self.tokens: OAuthToken | None = None
-
-    async def get_tokens(self) -> OAuthToken | None:
-        return self.tokens
-
-    async def set_tokens(self, tokens: OAuthToken) -> None:
-        self.tokens = tokens
-
-    async def get_client_info(self) -> OAuthClientInformationFull | None:
-        return self.client_info
-
-    async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
-        self.client_info = client_info

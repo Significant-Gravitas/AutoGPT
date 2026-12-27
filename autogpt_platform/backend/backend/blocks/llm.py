@@ -30,6 +30,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks._person import PersonUse
 from backend.blocks.llm_errors import format_llm_error_message, is_invalid_model_error
 from backend.data.llm_registry.llm_models import DEFAULT_LLM_MODEL as DEFAULT_LLM_MODEL
 from backend.data.llm_registry.llm_models import (
@@ -134,6 +135,9 @@ USER_ERROR_STATUS_CODES = (401, 403, 429)
 # Non-streaming calls emit no bytes until the completion is done, so this
 # budget has to span the entire generation, not time-to-first-byte.
 LLM_REQUEST_TIMEOUT_SECONDS: int = settings.config.llm_request_timeout_seconds
+
+# A run makes at most this many attempts, whatever its Retry Count says.
+MAX_LLM_RETRIES = 10
 
 # Only a cutoff that ate most of the budget was mid-inference; a fast fail burns
 # nothing, and paging on those during an outage would bury the ones that cost.
@@ -639,6 +643,8 @@ async def _llm_call(
         ),
         ollama_host=ollama_host,
         timeout_seconds=LLM_REQUEST_TIMEOUT_SECONDS,
+        # A small call's reasoning floor must still fit beside the prompt.
+        max_tokens_ceiling=max(min(available_tokens, model_max_output), 1),
     )
     # Block layer never opts into batch mode (that lives on the
     # orchestrator side for the dream pass and any future async
@@ -690,6 +696,8 @@ class AIBlockBase(Block, ABC):
 
 
 class AIStructuredResponseGeneratorBlock(AIBlockBase):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         prompt: str = SchemaField(
             description="The prompt to send to the language model.",
@@ -941,7 +949,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
         deadline = _now() + per_attempt_timeout
 
         attempt_timeout = per_attempt_timeout
-        for retry_count in range(input_data.retry):
+        for retry_count in range(min(input_data.retry, MAX_LLM_RETRIES)):
             if retry_count:
                 attempt_timeout = remaining_attempt_timeout(
                     deadline, per_attempt_timeout, _now()
@@ -1038,7 +1046,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
 
                     validation_error = validate_response(
                         response_obj
-                        if isinstance(response_obj, list)
+                        if input_data.list_result and isinstance(response_obj, list)
                         else [response_obj]
                     )
 
@@ -1382,6 +1390,8 @@ def _block_timeout_error(
 
 
 class AITextGeneratorBlock(AIBlockBase):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         prompt: str = SchemaField(
             description="The prompt to send to the language model. You can use any of the {keys} from Prompt Values to fill in the prompt with values from the prompt values dictionary by putting them in curly braces.",
@@ -1492,6 +1502,8 @@ class SummaryStyle(Enum):
 
 
 class AITextSummarizerBlock(AIBlockBase):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         text: str = SchemaField(
             description="The text to summarize.",
@@ -1734,6 +1746,8 @@ class AITextSummarizerBlock(AIBlockBase):
 
 
 class AIConversationBlock(AIBlockBase):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         prompt: str = SchemaField(
             description="The prompt to send to the language model.",
@@ -1857,6 +1871,8 @@ class AIConversationBlock(AIBlockBase):
 
 
 class AIListGeneratorBlock(AIBlockBase):
+    person_use = PersonUse.NOTHING_OF_THEIRS
+
     class Input(BlockSchemaInput):
         focus: str | None = SchemaField(
             description="The focus of the list to generate.",

@@ -76,6 +76,7 @@ vi.mock("../../../../stores/graphStore", () => ({
 }));
 
 vi.mock("@/app/api/__generated__/endpoints/graphs/graphs", () => ({
+  getGetV1GetSpecificGraphQueryKey: vi.fn(() => ["specific-graph"]),
   useGetV1GetSpecificGraph: () => ({ data: { id: "graph-1" } }),
 }));
 
@@ -94,8 +95,8 @@ vi.mock("../../../NewControlPanel/NewControlPanel", () => ({
     <div data-testid="control-panel" data-readonly={String(!!isReadOnly)} />
   ),
 }));
-vi.mock("../../../ReadOnlyBanner/ReadOnlyBanner", () => ({
-  ReadOnlyBanner: () => <div data-testid="read-only-banner" />,
+vi.mock("../../../ReadOnlyControls/ReadOnlyControls", () => ({
+  ReadOnlyControls: () => <div data-testid="read-only-banner" />,
 }));
 vi.mock("../../../BuilderActions/BuilderActions", () => ({
   BuilderActions: () => <div data-testid="builder-actions" />,

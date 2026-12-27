@@ -519,13 +519,13 @@ async def test_a_rejected_held_read_never_arrives_and_sets_no_chat_rule(rows):
     (call,) = rows.held
     rows.answer(ReviewStatus.REJECTED)
 
-    set_ask = AsyncMock()
-    with patch.object(held.chat_rules, "set_ask", set_ask):
+    decline = AsyncMock()
+    with patch.object(held.declined, "decline", decline):
         [late] = await _resolved(session)
 
     assert late.metadata["held_call"]["outcome"] == "rejected"
     assert _MARKER not in late.content and "declined" in late.content
-    set_ask.assert_not_awaited()
+    decline.assert_not_awaited()
     assert tool.runs == 1
 
 
@@ -1371,13 +1371,13 @@ async def test_a_declared_part_in_a_digest_is_judged_as_its_outline_shows_it(row
 
     part = f"é{_MARKER} " + "z" * 9_000
     manager = AsyncMock()
-    workspace = AsyncMock()
-    workspace.get_or_create_workspace = AsyncMock(return_value=SimpleNamespace(id="w"))
     judge = _judge(_CLEAN)
     with (
         patch(f"{_READS}.judge_content", judge),
-        patch("backend.copilot.tools.base.workspace_db", lambda: workspace),
-        patch("backend.copilot.tools.base.WorkspaceManager", lambda *a: manager),
+        patch(
+            "backend.copilot.tools.base.get_workspace_manager",
+            AsyncMock(return_value=manager),
+        ),
     ):
         result = await _call(_Digested(part, (part,)), _session())
 
@@ -1392,8 +1392,6 @@ async def test_the_persisted_copy_of_a_cut_read_is_judged_when_read_back(rows):
     a window of it read back either way is judged whole."""
     part = "a" * 50_000 + f" {_MARKER} " + "b" * 50_000
     manager = AsyncMock()
-    workspace = AsyncMock()
-    workspace.get_or_create_workspace = AsyncMock(return_value=SimpleNamespace(id="w"))
 
     async def judge(*, source, text, images):
         return _HELD if _MARKER in text else _CLEAN
@@ -1401,8 +1399,10 @@ async def test_the_persisted_copy_of_a_cut_read_is_judged_when_read_back(rows):
     session = _session()
     with (
         patch(f"{_READS}.judge_content", judge),
-        patch("backend.copilot.tools.base.workspace_db", lambda: workspace),
-        patch("backend.copilot.tools.base.WorkspaceManager", lambda *a: manager),
+        patch(
+            "backend.copilot.tools.base.get_workspace_manager",
+            AsyncMock(return_value=manager),
+        ),
     ):
         first = await _call(_Declared(part, (part,)), session)
         assert first.success and rows.rows == {}
@@ -1541,6 +1541,7 @@ def _library_with_graph(owned: bool = False, copied: bool = False):
         output_schema={},
         trigger_setup_info=None,
         organization_id=None,
+        team_id=None,
     )
     node = NodeModel(
         id="node-1",

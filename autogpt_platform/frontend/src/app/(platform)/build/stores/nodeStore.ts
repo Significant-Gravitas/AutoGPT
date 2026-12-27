@@ -713,10 +713,13 @@ function withExecutionResult(
   const outputDataUnchanged =
     reuseUnchanged(oldResult.output_data, result.output_data) ===
     oldResult.output_data;
-  if (inputDataUnchanged && outputDataUnchanged) return null;
+  const sameData = inputDataUnchanged && outputDataUnchanged;
+  if (sameData && oldResult.status === result.status) return null;
 
   const updatedResults = [...existingResults];
   updatedResults[duplicateIndex] = result;
+  if (sameData) return { nodeExecutionResults: updatedResults };
+
   const mostRecentResult = updatedResults[updatedResults.length - 1];
 
   return {

@@ -1,19 +1,43 @@
 """The effect table and the per-mode decision — the part no model decides."""
 
+import hashlib
+import json
+from typing import get_args
+
 import pytest
 
+from backend.copilot.autopilot_mode import AutopilotMode
+from backend.copilot.gate import action_shadow, repeat
 from backend.copilot.gate.policy import (
     MCP_COMPUTER_READ_TOOLS,
     MCP_FILE_READ_TOOLS,
     MCP_FILE_WRITE_TOOLS,
+    POLICY_VERSION,
     Effect,
     Verdict,
     classified_tools,
     effect_for,
+    is_shell,
     strictest_mode,
     verdict_for,
+    verdict_for_effect,
 )
 from backend.copilot.tools import TOOL_REGISTRY
+
+# The mode table each policy version decided with. Shadow decisions are counted
+# by version, so a new table is a new policy: raise POLICY_VERSION and add it.
+# Version 2 kept the table: it finds the script in commands version 1 asked about.
+# So did version 3, which reads more of the files a command runs, and version 4, where a
+# rejection in the shell holds that command and not every later one.
+_TABLE_OF_POLICY_VERSION = {
+    1: "4aebe009aea2",
+    2: "4aebe009aea2",
+    3: "4aebe009aea2",
+    4: "4aebe009aea2",
+}
+# The words each compared a command by with those the user rejected (``repeat``). They were
+# measured, so others are a new policy as well.
+_WORDS_OF_POLICY_VERSION = {4: "e8d5b3da883b"}
 
 
 def test_every_registry_tool_has_an_effect():
@@ -50,6 +74,43 @@ def test_each_modes_column(tool, ask_first, auto, unsupervised):
     assert verdict_for("ask_first", tool) is ask_first
     assert verdict_for("auto", tool) is auto
     assert verdict_for("unsupervised", tool) is unsupervised
+
+
+def test_a_change_to_the_mode_table_comes_with_a_new_policy_version():
+    table = {
+        mode: {
+            effect.value: verdict_for_effect(mode, effect).value for effect in Effect
+        }
+        for mode in get_args(AutopilotMode)
+    }
+    fingerprint = hashlib.sha256(
+        json.dumps(table, sort_keys=True).encode()
+    ).hexdigest()[:12]
+
+    assert _TABLE_OF_POLICY_VERSION.get(POLICY_VERSION) == fingerprint, (
+        f"The mode table is now {fingerprint}: raise POLICY_VERSION and map the "
+        "new version to it, so shadow verdicts from each table stay apart."
+    )
+
+
+def test_other_words_to_compare_by_come_with_a_new_policy_version():
+    question = repeat._question(1).instructions
+    words = "\0".join([repeat.JEV_RUBRIC, repeat.LLM_RUBRIC, question])
+    fingerprint = hashlib.sha256(words.encode()).hexdigest()[:12]
+    assert _WORDS_OF_POLICY_VERSION.get(POLICY_VERSION) == fingerprint, (
+        f"The words are now {fingerprint}: measure them, raise POLICY_VERSION and map "
+        "the new version to them."
+    )
+
+
+def test_the_supervisors_rubric_is_as_it_was_measured():
+    """The comparison is a question of its own, so as not to change this one."""
+    assert action_shadow.RUBRIC_VERSION == "57e043a1c5cd"
+
+
+def test_only_a_rule_on_the_shell_is_one_on_every_command():
+    assert [tool for tool in classified_tools() if is_shell(tool)] == ["bash_exec"]
+    assert not is_shell("some_new_tool")
 
 
 def test_an_unclassified_tool_is_a_platform_edit():

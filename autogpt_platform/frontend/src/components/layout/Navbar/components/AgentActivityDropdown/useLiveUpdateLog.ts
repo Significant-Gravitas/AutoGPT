@@ -1,7 +1,7 @@
 import { getGetV1ListAllExecutionsQueryKey } from "@/app/api/__generated__/endpoints/graphs/graphs";
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import type { GraphExecution } from "@/lib/autogpt-server-api/types";
-import { hashKey, useQueryClient } from "@tanstack/react-query";
+import { hashKey, useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 const MAX_TRACKED_LISTS = 10;
@@ -21,12 +21,22 @@ type RunStatus = GraphExecution | GraphExecutionMeta;
  * read of a single run takes the next number in one sequence, which tells
  * them apart.
  */
-export function useLiveUpdateLog() {
+export function useLiveUpdateLog(
+  queryKey: QueryKey = getGetV1ListAllExecutionsQueryKey(),
+) {
   const queryClient = useQueryClient();
-  const [log] = useState(createLiveUpdateLog);
+  const listHash = hashKey(queryKey);
+  const [stored, setStored] = useState(() => ({
+    listHash,
+    log: createLiveUpdateLog(),
+  }));
+  let { log } = stored;
+  if (stored.listHash !== listHash) {
+    log = createLiveUpdateLog();
+    setStored({ listHash, log });
+  }
 
   useEffect(() => {
-    const listHash = hashKey(getGetV1ListAllExecutionsQueryKey());
     return queryClient.getQueryCache().subscribe((event) => {
       if (event.type !== "updated" || event.query.queryHash !== listHash)
         return;
@@ -35,7 +45,7 @@ export function useLiveUpdateLog() {
         log.recordFetchSuccess(event.query.state.dataUpdatedAt);
       }
     });
-  }, [log, queryClient]);
+  }, [log, queryClient, listHash]);
 
   return log;
 }

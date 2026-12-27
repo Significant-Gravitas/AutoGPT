@@ -35,6 +35,7 @@ def has_api_keys() -> bool:
     return bool(
         os.environ.get("OPENAI_API_KEY")
         or os.environ.get("ANTHROPIC_API_KEY")
+        or os.environ.get("ANTHROPIC_AUTH_TOKEN")
         or os.environ.get("GROQ_API_KEY")
     )
 

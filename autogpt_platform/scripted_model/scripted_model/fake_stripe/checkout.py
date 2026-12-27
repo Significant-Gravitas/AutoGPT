@@ -117,7 +117,7 @@ class Checkout:
         # customer for the payments to come.
         card = resources.card(session["customer"], allow_redisplay="limited")
         try:
-            subscription, invoice, payment = self._subscriptions.start(session, card)
+            subscription, invoice, payments = self._subscriptions.start(session, card)
         except ApiError as error:
             message = html.escape(str(error))
             return Response.html(error.status, "Checkout", f"<p>{message}</p>")
@@ -141,7 +141,7 @@ class Checkout:
         return self._complete(
             session["id"],
             complete,
-            (card, subscription, invoice, payment),
+            (card, subscription, invoice, *payments),
             before_completed=announce,
         )
 

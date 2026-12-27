@@ -1,0 +1,16 @@
+-- An old unique key goes, now that the key per organization or scope stands
+-- beside it. One live root folder name per workspace, from before
+-- organizations; UserWorkspaceFolder_workspace_scope_root_name_key
+-- (20261219120007) keys it per scope. A server from before 20261219120007
+-- relies on the old key, so it goes only once no such server runs.
+--
+-- Dropped CONCURRENTLY, so no read or write of the table waits for it, which is
+-- why this is the only statement in the file: Prisma sends a migration's
+-- statements together, and a second one would put both in a transaction. An
+-- interrupted drop can leave the index INVALID; IF EXISTS then finishes it. To
+-- recover: mark this migration rolled back (prisma migrate resolve
+-- --rolled-back 20261222120002_drop_workspace_folder_root_name_key) and deploy
+-- again.
+--
+-- From 20260827120000_share_tenancy_validation_locks, line 1.
+DROP INDEX CONCURRENTLY IF EXISTS "UserWorkspaceFolder_workspaceId_name_root_key";

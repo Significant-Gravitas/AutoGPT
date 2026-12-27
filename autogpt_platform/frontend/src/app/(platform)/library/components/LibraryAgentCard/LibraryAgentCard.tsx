@@ -2,7 +2,6 @@
 
 import { Text } from "@/components/atoms/Text/Text";
 import Image from "next/image";
-import { isLocalStoreMediaUrl } from "@/lib/store-media";
 import { stashCopilotPrompt } from "@/services/copilot/prompt-handoff";
 import NextLink from "next/link";
 import { useRouter } from "next/navigation";
@@ -13,6 +12,7 @@ import { cn } from "@/lib/utils";
 import { AgentCardMenu } from "./components/AgentCardMenu";
 import { FavoriteButton } from "./components/FavoriteButton";
 import { useImageFallback } from "@/hooks/useImageFallback";
+import { isInAPersonsLibrary } from "./helpers";
 import { useLibraryAgentCard } from "./useLibraryAgentCard";
 import { useFavoriteAnimation } from "../../context/FavoriteAnimationContext";
 import { StatusBadge } from "../StatusBadge/StatusBadge";
@@ -26,6 +26,11 @@ import {
 } from "@/components/atoms/Tooltip/BaseTooltip";
 import { Chatting01Icon, EyeIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import {
+  getCopilotStartHref,
+  getLibraryAgentHref,
+} from "@/services/org-team/builder";
+import { shouldBypassImageOptimization } from "@/lib/utils/image";
 import { spring } from "@/components/styles/motion";
 
 const PLACEHOLDER_GRADIENTS = [
@@ -48,6 +53,11 @@ export function LibraryAgentCard({
   draggable = true,
 }: Props) {
   const { id, name, image_url } = agent;
+  const agentHref = getLibraryAgentHref(
+    id,
+    agent.organization_id ?? null,
+    agent.team_id ?? null,
+  );
   const { showImage, handleImageError } = useImageFallback(image_url);
   const router = useRouter();
   const { triggerFavoriteAnimation } = useFavoriteAnimation();
@@ -63,12 +73,18 @@ export function LibraryAgentCard({
   });
 
   const hasError = statusInfo.status === "error";
+  // A card is dragged into a folder, so one that can't go in any stays put.
+  const isDraggable = draggable && isInAPersonsLibrary(agent);
 
   const card = (
     <div
-      draggable={draggable}
+      draggable={isDraggable}
       onDragStart={handleDragStart}
-      className="[@media(pointer:fine)]:cursor-grab [@media(pointer:fine)]:active:cursor-grabbing"
+      className={
+        isDraggable
+          ? "[@media(pointer:fine)]:cursor-grab [@media(pointer:fine)]:active:cursor-grabbing"
+          : undefined
+      }
     >
       <motion.div
         layoutId={`agent-card-${id}`}
@@ -83,7 +99,7 @@ export function LibraryAgentCard({
           ...spring.gentle,
         }}
       >
-        <NextLink href={`/library/agents/${id}`} className="flex-shrink-0">
+        <NextLink href={agentHref} className="flex-shrink-0">
           <div
             className={cn(
               "relative flex items-center gap-3 pt-3 pr-4",
@@ -94,7 +110,7 @@ export function LibraryAgentCard({
               <StatusBadge status={statusInfo.status} />
             )}
             <Text variant="small" tone="subtle">
-              {statusInfo.totalRuns} tasks
+              {`${statusInfo.totalRuns} ${statusInfo.totalRuns === 1 ? "task" : "tasks"}`}
             </Text>
           </div>
         </NextLink>
@@ -107,7 +123,7 @@ export function LibraryAgentCard({
 
         <div className="flex w-full flex-1 flex-col px-4 pb-2">
           <NextLink
-            href={`/library/agents/${id}`}
+            href={agentHref}
             className="flex w-full items-start justify-between gap-2 hyphens-auto no-underline hover:no-underline focus:ring-0"
           >
             <Text
@@ -127,10 +143,10 @@ export function LibraryAgentCard({
             ) : (
               <Image
                 src={image_url}
-                unoptimized={isLocalStoreMediaUrl(image_url)}
                 alt={`${name} preview image`}
                 width={107}
                 height={58}
+                unoptimized={shouldBypassImageOptimization(image_url)}
                 className="flex-shrink-0 rounded-small object-cover"
                 onError={handleImageError}
               />
@@ -140,7 +156,7 @@ export function LibraryAgentCard({
           <div className="mt-4 flex w-full items-center justify-end gap-1 border-t border-separator pt-2 pb-0">
             <button
               type="button"
-              onClick={() => router.push(`/library/agents/${id}`)}
+              onClick={() => router.push(agentHref)}
               data-testid="library-agent-card-see-runs-link"
               className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-body-sm leading-inherit font-medium whitespace-nowrap text-foreground-secondary transition-colors hover:bg-surface-muted hover:text-foreground-emphasis"
             >
@@ -151,6 +167,8 @@ export function LibraryAgentCard({
               status={statusInfo.status}
               agentID={id}
               executionID={statusInfo.activeExecutionID ?? undefined}
+              organizationID={agent.organization_id ?? null}
+              teamID={agent.team_id ?? null}
             />
             <button
               type="button"
@@ -159,7 +177,12 @@ export function LibraryAgentCard({
                   prompt: `Tell me about my workflow with library workflow ID ${id}. Use find_library_agent with this exact agent_id to look it up, then summarize its current status, recent runs, and how I can get the most out of it.`,
                   autosubmit: true,
                 });
-                router.push("/home");
+                router.push(
+                  getCopilotStartHref(
+                    agent.organization_id ?? null,
+                    agent.team_id ?? null,
+                  ),
+                );
               }}
               className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-body-sm leading-inherit font-medium whitespace-nowrap text-foreground-secondary transition-colors hover:bg-surface-muted hover:text-foreground-emphasis"
             >

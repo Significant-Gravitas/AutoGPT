@@ -9,6 +9,7 @@ import {
 } from "@/lib/api/chat";
 import { expertKeys, listExperts } from "@/lib/api/experts";
 import { openHome } from "@/features/home/openHome";
+import { saveDraft } from "@/features/chat/drafts";
 import { avatarSource, avatarTint, roleLine } from "@/features/team/helpers";
 import { OTTO_AVATAR_URL, OTTO_NAME, OTTO_ROLE, OTTO_TINT } from "@/lib/otto";
 
@@ -16,6 +17,11 @@ import { OTTO_AVATAR_URL, OTTO_NAME, OTTO_ROLE, OTTO_TINT } from "@/lib/otto";
 export function useChatScreen(routeSessionID: unknown) {
   const sessionID = isSessionID(routeSessionID) ? routeSessionID : null;
   const [isFilesOpen, setIsFilesOpen] = useState(false);
+  // The panel saved text as one chat's draft; a new key starts that chat's
+  // composer afresh with it, focused until it is sent.
+  const [draft, setDraft] = useState<{ key: number; focus: boolean; sessionID: string } | null>(
+    null,
+  );
   const detail = useQuery({
     queryKey: chatKeys.session(sessionID ?? ""),
     queryFn: sessionID ? () => getSession(sessionID) : skipToken,
@@ -63,6 +69,20 @@ export function useChatScreen(routeSessionID: unknown) {
     setIsFilesOpen(false);
   }
 
+  function compose(text: string) {
+    if (sessionID) {
+      saveDraft(sessionID, text);
+      setDraft({ key: Date.now(), focus: true, sessionID });
+    }
+    setIsFilesOpen(false);
+  }
+
+  // Sent, it's spent: the same key keeps the composer as it is, and coming back
+  // to this chat later doesn't pull the keyboard up.
+  function clearDraft() {
+    setDraft((current) => current && { ...current, focus: false });
+  }
+
   return {
     sessionID,
     detail: detail.data,
@@ -77,5 +97,8 @@ export function useChatScreen(routeSessionID: unknown) {
     isFilesOpen,
     openFiles,
     closeFiles,
+    draft: draft?.sessionID === sessionID ? { key: draft.key, focus: draft.focus } : null,
+    compose,
+    clearDraft,
   };
 }

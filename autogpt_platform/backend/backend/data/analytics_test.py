@@ -11,7 +11,7 @@ from prisma.models import AgentGraph, AgentGraphExecution, User
 
 from backend.data.analytics import get_accuracy_trends_and_alerts
 from backend.util.json import SafeJson
-from backend.util.test import SpinTestServer
+from backend.util.test import SpinTestServer, join_test_org
 
 logger = logging.getLogger(__name__)
 
@@ -39,8 +39,10 @@ async def _setup() -> tuple[str, str]:
             "name": "Accuracy Trends Test",
         }
     )
+    await join_test_org(user_id)
     await AgentGraph.prisma().create(
         data={
+            "organizationId": "org-test",
             "id": graph_id,
             "version": 1,
             "name": "Accuracy Trends Test",
@@ -60,6 +62,7 @@ async def _run(
         stats["correctness_score"] = score
     await AgentGraphExecution.prisma().create(
         data={
+            "organizationId": "org-test",
             "id": str(uuid4()),
             "agentGraphId": graph_id,
             "agentGraphVersion": 1,
