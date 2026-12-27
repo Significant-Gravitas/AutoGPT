@@ -128,6 +128,9 @@ poetry run direct-benchmark list-strategies
 ### OpenAI Reasoning Models
 - `gpt6-low`, `gpt6-medium`, `gpt6-high`: gpt-6.2-sol with reasoning effort
 
+### Groq
+- `groq`: gpt-oss-120b smart, gpt-oss-20b fast
+
 ## Reports
 
 Reports are generated in `./reports/` with format:

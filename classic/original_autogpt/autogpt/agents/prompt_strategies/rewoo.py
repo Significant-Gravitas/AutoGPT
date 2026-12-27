@@ -35,17 +35,17 @@ from forge.llm.providers.schema import (
     ChatMessage,
     CompletionModelFunction,
 )
-from forge.models.action import ActionProposal
+from forge.models.action import ActionProposal, ActionResult
 from forge.models.config import UserConfigurable
 from forge.models.json_schema import JSONSchema
 from forge.models.utils import ModelWithSummary
-from forge.utils.exceptions import InvalidAgentResponseError
 
 from .base import (
     BaseMultiStepPromptStrategy,
     BasePromptStrategyConfiguration,
     PlannedStep,
     WorkerExecution,
+    get_called_tools,
 )
 
 VARIABLE_PATTERN = re.compile(r"#E\d+(?![0-9A-Za-z])")
@@ -628,10 +628,7 @@ class ReWOOPromptStrategy(BaseMultiStepPromptStrategy):
             f"{json.dumps(assistant_reply_dict, indent=4)}"
         )
 
-        if not response.tool_calls:
-            raise InvalidAgentResponseError("Assistant did not use a tool")
-
-        assistant_reply_dict["use_tool"] = response.tool_calls[0].function
+        assistant_reply_dict.update(get_called_tools(response))
 
         # Ensure thoughts dict has required fields
         thoughts_dict = assistant_reply_dict.get("thoughts", {})
@@ -901,51 +898,47 @@ class ReWOOPromptStrategy(BaseMultiStepPromptStrategy):
             raw_message=raw_message,
         )
 
-    def record_execution_result(
-        self, variable_name: str, result: str, error: Optional[str] = None
-    ) -> None:
-        """Record the result of a step execution (Worker module output).
+    def record_execution(self, proposal: ActionProposal, result: ActionResult) -> None:
+        """Record what came of a step of the plan (Worker module output)."""
+        if not self.current_plan or self.current_phase != ReWOOPhase.EXECUTING:
+            return
+        if not (step := self.current_plan.get_next_step()):
+            return
+        if result.status == "interrupted_by_human":
+            self._leave_plan(step, result.feedback)
+            return
 
-        Args:
-            variable_name: The variable name (#E1, etc.) for this step
-            result: The raw output from tool execution
-            error: Optional error message if execution failed
-        """
-        if self.current_plan:
-            # Record worker execution if we have the pending step info
-            pending_step = self._pending_step
-            pending_args = self._pending_substituted_args
-            if pending_step is not None and pending_args is not None:
-                self.current_plan.record_worker_execution(
-                    step=pending_step,
-                    substituted_args=pending_args,
-                    output=result,
-                    error=error,
-                )
-                self._pending_step = None
-                self._pending_substituted_args = None
+        # Record worker execution if we have the pending step info
+        output = str(getattr(result, "outputs", result))
+        if self._pending_step and self._pending_substituted_args is not None:
+            self.current_plan.record_worker_execution(
+                step=self._pending_step,
+                substituted_args=self._pending_substituted_args,
+                output=output,
+                error=result.reason if result.status == "error" else None,
+            )
+            self._pending_step = None
+            self._pending_substituted_args = None
 
-            if error:
-                self.current_plan.mark_step_failed(result)
-            else:
-                self.current_plan.mark_step_complete(variable_name, result)
+        if result.status == "error":
+            self.current_plan.mark_step_failed(output)
+        else:
+            self.current_plan.mark_step_complete(step.variable_name, output)
 
-            # Check if we should move to synthesis phase
-            if not self.current_plan.get_next_step():
-                self.current_phase = ReWOOPhase.SYNTHESIZING
+        # Check if we should move to synthesis phase
+        if not self.current_plan.get_next_step():
+            self.current_phase = ReWOOPhase.SYNTHESIZING
 
-    def record_denied_step(self, feedback: str) -> None:
-        """Leave the plan when one of its steps was not allowed to run.
+    def _leave_plan(self, step: PlannedStep, feedback: str) -> None:
+        """Leave the plan, because one of its steps was not allowed to run.
 
         The plan would only propose the same step again, and later steps may need its
         result. Let the model decide how to go on instead. The same goes for users who
         reply instead of approving the step: the plan would not take that into account.
         """
-        if not self.current_plan or self.current_phase != ReWOOPhase.EXECUTING:
-            return
-        if step := self.current_plan.get_next_step():
-            step.status = "failed"
-            step.result = f"Not executed: {feedback}"
+        assert self.current_plan
+        step.status = "failed"
+        step.result = f"Not executed: {feedback}"
         self.current_plan.current_step_index = len(self.current_plan.steps)
         self._pending_step = None
         self._pending_substituted_args = None
