@@ -51,7 +51,6 @@ The code:
   - Without it, the run reads the release at the tag. If a new release has already taken the tag, the run doesn't find the old post.
 - **`check`** runs on a release's `released` and `edited` events, in the release's own run. It holds no secret and only reads. It checks the release notes and fails when they need a person, such as notes with no Highlights section. A passing check says nothing about the Discord post itself: the `post` run's summary says what happened there.
 - **`post`** runs on `master` only. It reads the release fresh from GitHub, renders the message, and posts, edits or removes it through the channel's webhook. Runs for the same release and target go one at a time; the others wait their turn.
-- **`anyway`**, shown as "Ping the role when the team asks", runs only after a `post` run that held its ping back and offered it to the team. It watches the offer until its window closes, and sends one short ping message if the team asks. It never touches the release's post.
 
 The `post` job keeps a record of which Discord message belongs to which release as a GitHub deployment on the release's tag, in the `discord-announcements-record` environment. Each record's "View deployment" link on the repository's Deployments page opens its post.
 
@@ -72,15 +71,17 @@ The same line isn't sent twice in a row for one release, as long as the job can 
 
 A release post pings the role in `DISCORD_PING_ROLE_ID` by itself at most once every 6 days, counted from the job's last ping. Releases can ship several times a day, and a ping for each would be too many.
 
-- **A release the cap holds back** is posted as usual, without the ping line. When offers are on (`DISCORD_OFFER_WEBHOOK_URL` is set), the job also posts an offer in a team channel. To ping the role for that release anyway, react to the offer with 🔔 within 2 hours. The job checks every 30 seconds and acts once the 🔔 is there on two checks in a row: it sends a short message in #announcements that pings the role and links to the release's post, and a line in the team channel that says so.
-- **Within 24 hours of any ping** there is no ping and no offer. The run summary says why.
-- **Each ping is recorded** as a GitHub deployment with the task `discord-release-ping`, in the same record environment. The cap reads those records, and one the job couldn't finish writing counts as a ping. A ping still counts after its release is deleted, so a release published again within the 6 days gets an offer, not a ping.
-- **When the ping records can't be read** before a post that would ping, the release isn't posted and the run fails. The release's next run posts it; a `sync` by hand posts it without the ping. When they can't be read again just after the job reserves the ping, the release is posted without it and the team gets an offer; the run summary says which happened.
-- **An offer ends** when its 2 hours are up, or when its line is deleted. An offer whose line was edited no longer counts. The job reads the offer once more just before it pings, so deleting the line, editing it or taking the 🔔 back stops the ping until that moment.
-- **Taking a release's post down** (deleting or unpublishing the release, or a `remove`) also removes its ping message. If that message can't be removed, the run fails and says so: delete it in #announcements by hand, or run a `remove` again. If a ping may have gone out without a record of its message, a take-down from deleting or unpublishing fails and says so, while a manual `remove` marks that record handled so later take-downs stop reporting it. Either way, check #announcements and delete any leftover by hand. Marking is optional: the record counts for the weekly cap whether or not it's marked. A manual `remove` acts on everything recorded on the tag, including the post of a newer release on the same tag, so if a newer release uses the tag, don't run one just to mark the record.
-- **Re-runs:** for a stopped "Ping the role when the team asks" job, use "Re-run failed jobs" within the 2 hours. "Re-run all jobs" makes no second offer, and the first one is then left with nothing watching it.
-- **To stop pings,** clear `DISCORD_PING_ROLE_ID`, then cancel any running "Ping the role when the team asks" job or delete its offer. A job that is already running keeps the role it started with.
-- Manual runs never ping and make no offer.
+- **Between pings, a release's first post is held** for up to an hour, when holds are on (`DISCORD_OFFER_WEBHOOK_URL` is set). That is once the last ping is more than 24 hours old. A line in a team channel says the release is waiting to be announced, and when it will post. React to it with 🔔 to post it now with the ping, or with 🔕 to post it now without. Deleting the line also posts it now, without the ping. With no answer, it posts without the ping when the hour is up. The job checks the line every 30 seconds and acts on a reaction once it's there on two checks in a row. When the hold ends, the line is changed to say what happened.
+- **Within 24 hours of any ping** a release posts at once, without the ping, and nothing goes to the team. The run summary says why.
+- **A release is held once.** If its post fails after the hold, a later run posts it without the ping.
+- **A newer release ends an older one's hold:** the older one posts at once, without the ping, and then the newer one is held.
+- **Each ping is recorded** as a GitHub deployment with the task `discord-release-ping`, and each hold with the task `discord-release-hold`, in the same record environment. The cap reads the ping records, and one the job couldn't finish writing counts as a ping. A ping still counts after its release is deleted.
+- **When the ping records can't be read** before a first post, the release isn't posted and the run fails. The release's next run posts it; a `sync` by hand posts it without the ping. When they can't be read again just after the job reserves the ping, the release is posted at once without it; the run summary says which happened.
+- **While a release is held, its other runs wait their turn:** an edit's, a delete's, a `sync` or a `remove`. Each then acts on the release as it is by then, and an edit made during the hold is in the post.
+- **A held run that stops** (cancelled, timed out, or its runner lost) is picked up by the release's next run, which goes on reading the same line until the hour is up. "Re-run failed jobs" does the same. A `sync` by hand posts a stopped hold at once, without the ping, and changes its line to say so. If no run comes, the next release's run tells the team that the release may not be announced, and which sync to run.
+- **To stop the ping for a held release,** clear `DISCORD_PING_ROLE_ID`, then delete the line (the release posts at once, without the ping) or cancel the run. A run that is already holding keeps the role it started with; the run that picks up a cancelled hold reads the variable again.
+- **To stop a held announcement,** move the release back to draft, delete it, or take out its Highlights section. Then react 🔕 or delete the line. The job reads the release again when the hold ends and posts nothing. A `remove` doesn't stop a hold: the release posts first, and the `remove` takes it down when its turn comes. Cancelling the run doesn't stop it either: the release's next run picks the hold up.
+- Manual runs never ping and are never held.
 
 ## Setup
 
@@ -88,7 +89,7 @@ Two environments, in the repository's settings:
 
 | Environment | Deployment branches and tags | Holds |
 |---|---|---|
-| `discord-announcements` | Branch `master` only | Secret `DISCORD_WEBHOOK_URL`, the #announcements webhook. Secret `DISCORD_NOTICE_WEBHOOK_URL`, a webhook in a team channel. Optional secret `DISCORD_OFFER_WEBHOOK_URL`, which turns on offers to ping anyway. Optional variable `DISCORD_PING_ROLE_ID` |
+| `discord-announcements` | Branch `master` only | Secret `DISCORD_WEBHOOK_URL`, the #announcements webhook. Secret `DISCORD_NOTICE_WEBHOOK_URL`, a webhook in a team channel. Optional secret `DISCORD_OFFER_WEBHOOK_URL`, which turns on holds. Optional variable `DISCORD_PING_ROLE_ID` |
 | `discord-announcements-test` | Branch `master` only | Secret `DISCORD_WEBHOOK_URL`, a webhook in a private test server. Secret `DISCORD_NOTICE_WEBHOOK_URL`, a webhook in another channel of that server |
 
 The job's first post creates `discord-announcements-record` (or `discord-announcements-test-record`), with no rules, for its records. Leave those empty.
@@ -97,8 +98,8 @@ The job's first post creates `discord-announcements-record` (or `discord-announc
 - **The notice webhook:** make it in a different channel from the post webhook. The job sends nothing through it otherwise.
 - **Existing environments:** if `discord-announcements` or `discord-announcements-test` already exists, check that its only deployment branch is `master` before pasting a secret.
 - **The ping:** set `DISCORD_PING_ROLE_ID` in `discord-announcements` to `1143463625097494538`, the Alert role. A release's first post then pings it, at most about once a week.
-- **The offer webhook (optional):** offers, and every line about one, go through `DISCORD_OFFER_WEBHOOK_URL`, and there are no offers without it: a capped release is then posted without the ping and nothing else. Make it in a channel where only the people who may ask for a ping can add reactions; it can be the notice channel. It must be in a different server from the post webhook, or the job makes no offer.
-- **Before the first offer:** check which channel the offers will go to, that it is in a different server from #announcements, and who can add reactions there.
+- **The hold webhook (optional):** the hold lines go through `DISCORD_OFFER_WEBHOOK_URL`, and there are no holds without it: a release between pings is then posted at once, without the ping. Use a webhook made for this; it can sit in the notice channel. Make it in a channel where only the people who may ask for a ping can add reactions. It must be in a different server from the post webhook, or the job holds nothing and the run fails. Replacing it while a release is held posts that release without the ping.
+- **Before the first hold:** check which channel the hold lines will go to, that it is in a different server from #announcements, and who can add reactions there.
 - **The webhook:** create it in the channel's settings, under Integrations, then Webhooks. Name it "AutoGPT" and give it the server's icon. Paste its URL straight into the secret field and nowhere else.
 - **Mention permission:** in #announcements, deny @everyone the "Mention @everyone, @here and All Roles" permission.
 - **Who can copy the webhook URL:** anyone with Manage Webhooks on the channel. Keep that list short.
@@ -121,6 +122,8 @@ A `sync` of a release with no Highlights section fails and says so. Releases old
 - **A post a moderator deleted** stays deleted until someone runs a `sync`.
 - **A release moved back to draft** starts no run, so its post stays. Run a `remove` for its tag.
 - **A release deleted together with its tag** may not start the workflow. Run a `remove` for that tag. Its record is still found after the release and the tag are both gone.
+- **A team line says a release "may not be announced":** its hold stopped and no run picked it up. Run a `sync` for its tag; it posts without the ping.
+- **A hold line says the announcement needs a person:** the post failed after the hold. The line links the run. A later run posts the release without the ping.
 
 ## The webhook secret
 
@@ -145,8 +148,10 @@ New inputs need defaults.
 - **`ALLOWED_LINKS`:** the link shapes a post may contain. A link survives only if the whole URL matches one of them. Add a shape with a test.
 - **`MIN_VERSION`:** the oldest release the job posts.
 - **`ALLOWED_PING_ROLE_IDS`:** the roles a post may ping, per environment. Setting the environment variable `DISCORD_PING_ROLE_ID` to one of them makes a release's first post ping that role when it goes out by itself within 24 hours of publishing, within the weekly cap. Edits and manual runs never ping.
-- **`PING_GAP`, `ANYWAY_GAP`, `ANYWAY_WINDOW`:** the cap's 6 days, the 24 hours with no ping at all, and the 2 hours an offer stays open.
-- **`ANYWAY_MIN_REACTIONS`, `ANYWAY_CONFIRM_READS`:** how many 🔔 an offer needs, and on how many checks in a row.
+- **`PING_GAP`, `PING_FLOOR`:** the cap's 6 days, and the 24 hours after a ping with no ping and no hold.
+- **`HOLD_WINDOW`, `HOLD_POLL`:** how long a held release waits, an hour, and how often the job checks its line, every 30 seconds.
+- **`HOLD_MIN_REACTIONS`, `HOLD_CONFIRM_READS`:** how many 🔔 a line needs, and on how many checks in a row.
+- **`HOLD_HANDOVER`, `HOLD_GONE_RECHECK`, `HOLD_STALE_AFTER`:** how long a newer release waits for the older holds it ended to close, how soon a line read as deleted is checked again, and how long past its hour a stopped hold is left before the next release's run tells the team.
 
 ## Reddit
 
