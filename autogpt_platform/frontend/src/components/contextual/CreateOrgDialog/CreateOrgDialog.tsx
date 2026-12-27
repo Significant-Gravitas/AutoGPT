@@ -12,6 +12,7 @@ import {
   FormMessage,
 } from "@/components/molecules/Form/Form";
 
+import { useState } from "react";
 import { useCreateOrgDialog } from "./useCreateOrgDialog";
 
 interface Props {
@@ -25,10 +26,23 @@ interface Props {
   about?: string | null;
 }
 
-// A form of its own for each required name, as one can come, go or change
-// while the page is open.
+// A form of its own for each required name and text, as they can come, go or
+// change while the page is open. A new text alone waits until the dialog is
+// closed, so it never replaces what somebody is typing.
 export function CreateOrgDialog(props: Props) {
-  return <CreateOrgForm key={props.requiredName ?? ""} {...props} />;
+  const requiredName = props.requiredName ?? "";
+  const about = props.about ?? "";
+  const [shown, setShown] = useState({ requiredName, about });
+  if (
+    shown.requiredName !== requiredName ||
+    (!props.open && shown.about !== about)
+  ) {
+    setShown({ requiredName, about });
+  }
+
+  return (
+    <CreateOrgForm key={JSON.stringify(shown)} {...props} about={shown.about} />
+  );
 }
 
 function CreateOrgForm({

@@ -421,7 +421,7 @@ describe("onboarding for someone a team organization's plan covers", () => {
     },
   );
 
-  it("leaves a text written after the form opened to the server", async () => {
+  it("leaves a text written after the form opened to the server, and shows it the next time", async () => {
     serveAccount({
       covered: false,
       teamPlanWaiting: true,
@@ -457,6 +457,20 @@ describe("onboarding for someone a team organization's plan covers", () => {
     await waitFor(() => expect(sent).toHaveLength(2));
     expect(sent[1]).toMatchObject({ description: null });
     expect(screen.queryByText(/AutoGPT wrote this/)).toBeNull();
+
+    await waitFor(() => expect(create).toHaveProperty("disabled", false));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Create your organization" }),
+    );
+    expect(
+      await screen.findByLabelText("About Acme (optional)"),
+    ).toHaveProperty("value", "We bake bread.");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Create organization" }),
+    );
+    await waitFor(() => expect(sent).toHaveLength(3));
+    expect(sent[2]).toMatchObject({ description: "We bake bread." });
   });
 
   it("follows the plan while they wait: a new name, a look that fails, then no plan, which lays out the wizard", async () => {

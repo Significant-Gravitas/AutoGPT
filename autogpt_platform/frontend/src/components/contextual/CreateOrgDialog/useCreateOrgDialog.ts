@@ -2,7 +2,6 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 
 import {
@@ -36,9 +35,6 @@ export function useCreateOrgDialog({
   about,
 }: Args) {
   const queryClient = useQueryClient();
-  // As the form opened with it: a text written since isn't in the form, so
-  // leaving that empty says nothing about it.
-  const [shownAbout] = useState(about);
   const { setOrgs } = useOrgTeamStore();
   const { openOrganization } = useOrganizationNavigation();
 
@@ -47,7 +43,7 @@ export function useCreateOrgDialog({
     defaultValues: {
       name: requiredName,
       slug: slugForRequiredName(requiredName),
-      description: shownAbout,
+      description: about,
     },
     mode: "onChange",
   });
@@ -89,7 +85,7 @@ export function useCreateOrgDialog({
           // Null leaves it to the server, which may hold a text AutoGPT wrote
           // that this form didn't show. One it did show and that was emptied
           // stays empty.
-          description: values.description || (shownAbout ? "" : null),
+          description: values.description || (about ? "" : null),
           for_team_plan: forTeamPlan,
         },
       });
@@ -120,7 +116,7 @@ export function useCreateOrgDialog({
   return {
     form,
     name,
-    isPrefilled: !!shownAbout,
+    isPrefilled: !!about,
     isPending,
     handleNameChange,
     handleSubmit,
