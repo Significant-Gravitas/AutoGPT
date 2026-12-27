@@ -1005,8 +1005,9 @@ async def company_context_after_kickoff(
     """What leads the person's words in this turn's model input in a hire's
     opening chat, whose kickoff carries no ``<company_context>``: the block, for
     the first of their messages that finds a company text, and stored with it.
-    ``""`` in every other chat, once a message has it, and while there is no
-    text. Messages sent together may be several rows, so it goes by which rows
+    ``""`` in every other chat, once a message has it, while there is no text,
+    and when it can't be stored, so that the next message is asked instead.
+    Messages sent together may be several rows, so it goes by which rows
     carry the block, never by how many there are."""
     said = [m for m in session_messages if m.role == "user"]
     if len(said) < 2 or not is_expert_kickoff_message(said[0]):
@@ -1020,12 +1021,20 @@ async def company_context_after_kickoff(
     block = await company_context_block(user_id, company_organization_id)
     if block is None:
         return ""
-    await persist_current_user_message(
-        session_id,
-        session_messages,
-        block.text + current,
-        "company_context_after_kickoff",
-    )
+    try:
+        await persist_current_user_message(
+            session_id,
+            session_messages,
+            block.text + current,
+            "company_context_after_kickoff",
+            require_persistence=True,
+        )
+    except Exception as e:
+        logger.warning(
+            f"Could not store the company's text in session {session_id}: "
+            f"{type(e).__name__}"
+        )
+        return ""
     return block.text
 
 

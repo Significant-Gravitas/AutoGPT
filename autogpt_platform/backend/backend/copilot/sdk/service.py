@@ -5014,7 +5014,7 @@ async def _maybe_prepend_company_context(
     session: ChatSession, user_id: str | None, use_resume: bool, query_message: str
 ) -> str:
     """Lead the query with the company's text when it carries a history rebuilt
-    without the chat's first message, which has it. A resumed session holds
+    without the message that has it. A resumed session holds
     that message, or is handed its blocks back after the CLI compacts."""
     if use_resume:
         return query_message
@@ -5022,6 +5022,7 @@ async def _maybe_prepend_company_context(
         await company_context_again(
             user_id,
             session.company_organization_id,
+            [msg.content or "" for msg in session.messages if msg.role == "user"],
             _MESSAGE_START_RE.split(query_message),
         )
         + query_message

@@ -24,11 +24,19 @@ INVISIBLE_CHARACTERS = (
     r"\U000E0000-\U000E0FFF]"
 )
 _INVISIBLE = re.compile(INVISIBLE_CHARACTERS)
+# All but the two that hold an emoji's or a word's parts together, or keep
+# letters apart (U+200D and U+200C): a family of emojis or a Persian word falls
+# to pieces without them.
+_INVISIBLE_BUT_JOINERS = re.compile(
+    rf"(?![\U0000200C\U0000200D]){INVISIBLE_CHARACTERS}"
+)
 
 
-def as_shown(text: str) -> str:
+def as_shown(text: str, *, keep_joiners: bool = False) -> str:
     """*text*, one line of it, as a reader sees it: without the characters that
     show as nothing, then in NFKC, which turns full-width letters and the like
     into plain ones and joins an accent to the letter it now meets. No other
-    character's NFKC form has one that shows as nothing in it."""
-    return unicodedata.normalize("NFKC", _INVISIBLE.sub("", text))
+    character's NFKC form has one that shows as nothing in it. *keep_joiners* is
+    for a text that people are shown: it would look different without them."""
+    invisible = _INVISIBLE_BUT_JOINERS if keep_joiners else _INVISIBLE
+    return unicodedata.normalize("NFKC", invisible.sub("", text))

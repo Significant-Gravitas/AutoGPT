@@ -82,7 +82,6 @@ describe("What a company says about itself", () => {
     expect(box.value).toBe("We make everything");
     expect(screen.getByRole("textbox", { description: NOTE })).toBe(box);
     expect(screen.getByText("18 / 2,000")).toBeDefined();
-    expect(box.maxLength).toBe(2000);
 
     await expectTypingKept(box, " and 日本語", box.value.length);
     await expectTypingKept(box, "In Leeds, ", 0);
@@ -96,15 +95,29 @@ describe("What a company says about itself", () => {
     );
   });
 
-  it("saves a text as long as the counter allows", async () => {
+  it.each(["x", "🍞"])("saves 2,000 of %s", async (character) => {
     const saved = openAs(OWNER_MEMBER);
-    const longest = "x".repeat(2000);
+    const longest = character.repeat(2000);
 
     fireEvent.change(await findBox(), { target: { value: longest } });
     expect(screen.getByText("2,000 / 2,000")).toBeDefined();
     await save();
 
     await waitFor(() => expect(saved).toEqual([{ description: longest }]));
+  });
+
+  it("says so when a text is longer than that, and keeps it", async () => {
+    const saved = openAs(OWNER_MEMBER);
+    const box = await findBox();
+
+    fireEvent.change(box, { target: { value: "x".repeat(2001) } });
+    await save();
+
+    expect(
+      await screen.findByText("Must be 2,000 characters or less"),
+    ).toBeDefined();
+    expect(box.value).toHaveLength(2001);
+    expect(saved).toEqual([]);
   });
 
   it("clears it when the box is emptied", async () => {

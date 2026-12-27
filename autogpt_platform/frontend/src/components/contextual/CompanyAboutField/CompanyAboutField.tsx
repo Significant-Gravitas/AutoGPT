@@ -1,6 +1,6 @@
 import { Input } from "@/components/atoms/Input/Input";
 import { Text } from "@/components/atoms/Text/Text";
-import { COMPANY_ABOUT_MAX_LENGTH, countCharacters } from "./helpers";
+import { countCharacters } from "./helpers";
 
 interface Props {
   id: string;
@@ -32,7 +32,6 @@ export function CompanyAboutField({
         size={size}
         textSize="body-lg"
         hint={countCharacters(value)}
-        maxLength={COMPANY_ABOUT_MAX_LENGTH}
         placeholder="What you do, who your customers are, the tools you use"
         aria-describedby={noteID}
         value={value}

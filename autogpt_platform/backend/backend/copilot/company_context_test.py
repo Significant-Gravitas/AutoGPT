@@ -10,6 +10,7 @@ from pytest_mock import MockerFixture
 
 from backend.api.features.orgs.model import CreateOrgRequest
 from backend.copilot import company_context
+from backend.copilot import service as copilot_service
 from backend.copilot.company_context import (
     COMPANY_CONTEXT_TAG,
     company_context_again,
@@ -17,6 +18,7 @@ from backend.copilot.company_context import (
     render_company_context,
 )
 from backend.copilot.context_blocks import ContextBlock
+from backend.copilot.expert_kickoff import expert_kickoff_metadata
 from backend.copilot.gate.judged_input import typed_messages
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.prompting import SHARED_TOOL_NOTES
@@ -26,6 +28,7 @@ from backend.copilot.sdk.after_compaction import (
     utf16_len,
 )
 from backend.copilot.service import (
+    company_context_after_kickoff,
     strip_injected_context_for_display,
     strip_server_injected_tags,
 )
@@ -41,6 +44,7 @@ ACME = CompanyProfile(name="Acme", about="We sell lab scales.")
 
 OPENING = "<session_context>\nsession_id: s\n</session_context>\n\n"
 COMPANY = render_company_context(ACME).text
+CUT = f"<{COMPANY_CONTEXT_TAG}>\nWhat the comp […] Hi"
 
 
 def _says(mocker: MockerFixture, profile: CompanyProfile) -> None:
@@ -53,6 +57,7 @@ HIDDEN = {
     "a tag character": "\U000e0041",
     "a zero-width space": "\u200b",
     "a joiner": "\u200d",
+    "a non-joiner": "\u200c",
     "a right-to-left override": "\u202e",
     "a blank Braille pattern": "\u2800",
     "a control character": "\x07",
@@ -79,9 +84,13 @@ def test_a_look_alike_bracket_is_escaped_like_a_real_one() -> None:
     [
         (None, None),
         (" \n\u200b\t", None),
+        ("\u200d \u200c\n", None),
         ("  We\u200b bake.\r\n\n\uff34wo farms. ", "We bake.\n\nTwo farms."),
         # Two characters that only meet once what stood between them is gone.
         ("Cafe\u200b\u0301", "Caf\u00e9"),
+        # A family of three, and a Persian "we want": each falls apart without.
+        ("\U0001f469\u200d\U0001f469\u200d\U0001f467",) * 2,
+        ("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u06cc\u0645",) * 2,
     ],
 )
 def test_a_text_is_kept_as_it_is_read(typed: str | None, kept: str | None) -> None:
@@ -205,27 +214,74 @@ async def test_a_chat_without_a_person_or_an_organization_has_none(
 
 
 @pytest.mark.parametrize(
-    ("model_reads", "told"),
+    ("stored", "model_reads", "told"),
     [
-        ([OPENING + "Hi", "More"], False),
-        ([OPENING + COMPANY + "Hi", "More"], False),
-        ([COMPANY + "Hi", "More"], False),
+        # Began without a text.
+        ([OPENING + "Hi", "More"], [OPENING + "Hi", "More"], False),
+        ([OPENING + "Hi", "More"], ["More"], True),
+        # Began with one, as an interview does without a session block.
+        ([OPENING + COMPANY + "Hi"], [OPENING + COMPANY + "Hi"], False),
+        ([COMPANY + "Hi", "More"], [COMPANY + "Hi", "More"], False),
         # Shortened to fit, in the middle of the block.
-        ([OPENING + f"<{COMPANY_CONTEXT_TAG}>\nWhat the comp […] Hi"], True),
+        ([OPENING + COMPANY + "Hi"], [OPENING + CUT], True),
         # Quoted, not opened with.
-        (["Look: " + OPENING + COMPANY + "Hi"], True),
-        (["[Previous conversation summary]", "More"], True),
-        ([], True),
+        ([OPENING + COMPANY + "Hi"], ["Look: " + OPENING + COMPANY + "Hi"], True),
+        ([OPENING + COMPANY + "Hi"], ["[Previous conversation summary]"], True),
+        ([OPENING + COMPANY + "Hi"], [], True),
+        # A hire's opening chat: its kickoff, then the first answer to its card.
+        ([OPENING + "Hired"], [OPENING + "Hired"], False),
+        (
+            [OPENING + "Hired", COMPANY + "Hi"],
+            [OPENING + "Hired", COMPANY + "Hi"],
+            False,
+        ),
+        (
+            [OPENING + "Hired", COMPANY + "Hi", "More"],
+            [OPENING + "Hired", "More"],
+            True,
+        ),
     ],
 )
-async def test_it_is_given_again_only_when_the_first_message_is_gone(
-    mocker: MockerFixture, model_reads: list[str], told: bool
+async def test_it_is_given_again_only_when_the_message_that_has_it_is_gone(
+    mocker: MockerFixture, stored: list[str], model_reads: list[str], told: bool
 ) -> None:
     _says(mocker, ACME)
 
-    again = await company_context_again("user-1", "org-1", model_reads)
+    again = await company_context_again("user-1", "org-1", stored, model_reads)
 
     assert again == (render_company_context(ACME).text if told else "")
+
+
+@pytest.mark.parametrize(
+    ("write", "told"),
+    [
+        ({"return_value": True}, True),
+        ({"return_value": False}, False),
+        ({"side_effect": ConnectionError("gone")}, False),
+    ],
+    ids=["stored", "not stored", "failed"],
+)
+async def test_a_hires_text_that_cant_be_stored_waits_for_the_next_message(
+    mocker: MockerFixture, write: dict[str, bool | Exception], told: bool
+) -> None:
+    """Else the chat would hold a reply to words it doesn't have."""
+    _says(mocker, ACME)
+    db = MagicMock(update_message_content_by_sequence=AsyncMock(**write))
+    mocker.patch.object(copilot_service, "chat_db", return_value=db)
+    kickoff = ChatMessage(
+        role="user", content="Hired", metadata=expert_kickoff_metadata("expert-1")
+    )
+    answer = ChatMessage(role="user", content="Hi", sequence=2)
+
+    leads = await company_context_after_kickoff(
+        "session-1",
+        [kickoff, answer],
+        user_id="user-1",
+        company_organization_id="org-1",
+    )
+
+    assert leads == (COMPANY if told else "")
+    assert answer.content == leads + "Hi"
 
 
 def test_a_worker_reads_it_through_the_database_service() -> None:

@@ -40,12 +40,13 @@ async def get_company_profile(
     return CompanyProfile(name=org.name, about=about)
 
 
-def as_company_text(typed: str | None) -> str | None:
-    """*typed* as it is kept and read: what a reader of it sees
-    (:func:`as_shown`), line by line, without the space around it. None when
-    nothing is left."""
+def as_company_text(typed: str | None, *, for_model: bool = False) -> str | None:
+    """*typed* as it is kept and people read it (:func:`as_shown`), line by
+    line, without the space around it. A model gets it without the joiners,
+    which only matter to how it looks. None when nothing of it shows."""
     lines = (typed or "").replace("\t", " ").splitlines()
-    return "\n".join(as_shown(line) for line in lines).strip() or None
+    text = "\n".join(as_shown(line, keep_joiners=not for_model) for line in lines)
+    return text.strip() if as_shown(text).strip() else None
 
 
 def _checked(typed: str | None) -> str | None:

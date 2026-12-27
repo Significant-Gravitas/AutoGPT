@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { usePatchV2UpdateOrganization } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
-import { COMPANY_ABOUT_MAX_LENGTH } from "@/components/contextual/CompanyAboutField/helpers";
+import { companyAboutSchema } from "@/components/contextual/CompanyAboutField/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useOrgTeamStore } from "@/services/org-team/store";
 
@@ -25,11 +25,7 @@ const orgProfileSchema = z.object({
       /^[a-z0-9]+(?:-[a-z0-9]+)*$/,
       "Lowercase letters, numbers and dashes only",
     ),
-  description: z
-    .string()
-    .trim()
-    .max(COMPANY_ABOUT_MAX_LENGTH, "Must be 2,000 characters or less")
-    .optional(),
+  description: companyAboutSchema.optional(),
 });
 
 export type OrgProfileFormValues = z.infer<typeof orgProfileSchema>;

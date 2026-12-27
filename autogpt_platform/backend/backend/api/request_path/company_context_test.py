@@ -30,7 +30,7 @@ from backend.copilot.company_context import COMPANY_CONTEXT_TAG
 from backend.copilot.executor import processor
 from backend.copilot.executor import utils as executor_utils
 from backend.copilot.expert_check import sharing_expert_checks
-from backend.copilot.model import get_chat_session
+from backend.copilot.model import ChatSession, get_chat_session
 from backend.copilot.model_router import ResolvedModel
 from backend.copilot.sdk.first_turn_context import rebuild_first_turn_context
 from backend.copilot.service import company_context_after_kickoff
@@ -244,20 +244,24 @@ async def _say(
     queued.assert_awaited_once()
     chat = await get_chat_session(chat_id)
     assert chat is not None
+    await _answer(place, chat, text)
+
+
+async def _answer(place: Place, chat: ChatSession, text: str | None) -> None:
     actor = await team_expert_actor(place.person.user_id, chat.expert_id)
     with acting_as(actor), sharing_expert_checks():
         if chat.expert_id:
             chat = await processor._normalize_private_expert_session_tenancy(chat)
         async for _ in baseline.stream_chat_completion_baseline(
-            chat_id,
+            chat.session_id,
             message=text,
             is_user_message=True,
             user_id=place.person.user_id,
             session=chat,
-            envelope=root_envelope(str(uuid.uuid4()), session_id=chat_id),
+            envelope=root_envelope(str(uuid.uuid4()), session_id=chat.session_id),
         ):
             pass
-    await stream_registry.mark_session_completed(chat_id)
+    await stream_registry.mark_session_completed(chat.session_id)
 
 
 async def _first_message(
@@ -379,11 +383,19 @@ async def test_a_persons_own_expert_hears_of_it_after_its_getting_started_card(
     await _say(monkeypatch, place, chat_id, "Say hello", expert_kickoff=True)
     assert COMPANY_CONTEXT_TAG not in model.read()
 
-    for text in ("Start with the Hill school", "And the Lake school"):
-        await _say(monkeypatch, place, chat_id, text)
-        assert model.read().count(BLOCK) == 1
+    await _say(monkeypatch, place, chat_id, "Start with the Hill school")
+    assert model.read().count(BLOCK) == 1
 
-    # A turn that runs again sends it once, too.
+    # A turn that runs again, without the answer it had, sends it once, too.
+    chat = await get_chat_session(chat_id)
+    assert chat is not None
+    del chat.messages[-1:]
+    await _answer(place, chat, None)
+    assert model.read().count(BLOCK) == 1
+
+    await _say(monkeypatch, place, chat_id, "And the Lake school")
+    assert model.read().count(BLOCK) == 1
+
     chat = await get_chat_session(chat_id)
     assert chat is not None
     rows = [m.content or "" for m in chat.messages if m.role == "user"]
@@ -397,6 +409,14 @@ async def test_a_persons_own_expert_hears_of_it_after_its_getting_started_card(
         company_organization_id=chat.company_organization_id,
     )
     assert again == BLOCK + "\n"
+
+    # A long chat can lose the message that has it and keep the kickoff.
+    dropped = AsyncMock(side_effect=lambda messages, **_: [messages[0], messages[-1]])
+    with monkeypatch.context() as long_chat:
+        long_chat.setattr(baseline, "_compress_session_messages", dropped)
+        await _say(long_chat, place, chat_id, "And the Moor school")
+    assert "Start with the Hill school" not in model.read()
+    assert model.read().count(BLOCK) == 1
 
     # A chat with it that starts otherwise is like any other.
     await _first_message(api, monkeypatch, place)

@@ -2640,9 +2640,7 @@ async def stream_chat_completion_baseline(
                 for msg in reversed(openai_messages):
                     if msg["role"] == "user":
                         # A turn that runs again reads it on the row already.
-                        if not str(msg["content"]).startswith(
-                            transcript_context_prefix
-                        ):
+                        if not _message_text(msg).startswith(transcript_context_prefix):
                             _add_message_text(
                                 msg, transcript_context_prefix, prepend=True
                             )
@@ -2735,11 +2733,12 @@ async def stream_chat_completion_baseline(
                     _add_message_text(msg, matched_skills_notice, prepend=False)
                 break
 
-    # What the company says about itself, when a compaction dropped the first
-    # message, which carries it. For this turn's model input only.
+    # What the company says about itself, when a compaction dropped the message
+    # that carries it. For this turn's model input only.
     company_again = await company_context_again(
         user_id,
         session.company_organization_id,
+        [msg.content or "" for msg in session.messages if msg.role == "user"],
         [_message_text(msg) for msg in openai_messages if msg["role"] == "user"],
     )
     if company_again:

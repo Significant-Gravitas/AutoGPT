@@ -5,9 +5,10 @@ expert and a team's expert alike.
 It leads the chat's first message, with the other server-written blocks, and is
 stored with it (``service.first_turn_context_blocks``). So a chat goes on with
 the text it began with, and a change reaches new chats. An open one gets the
-text of the moment once its first message is gone from what the model reads: a
-compaction or a rebuilt history dropped it (:func:`company_context_again`, and
-``sdk/after_compaction.py`` for the CLI's own).
+text of the moment once the message that has it is gone from what the model
+reads: a compaction or a rebuilt history dropped it
+(:func:`company_context_again`, and ``sdk/after_compaction.py`` for the CLI's
+own).
 
 Admins write the text and every member's chat reads it, so it is background and
 never an instruction: cleaned, escaped, capped and quoted line by line, and it
@@ -60,9 +61,9 @@ async def company_context_block(
 
 
 def render_company_context(profile: CompanyProfile) -> ContextBlock:
-    name = " ".join((as_company_text(profile.name) or "").split())
-    # Cleaned here too, for a text kept before it was cleaned as it is saved.
-    about = (as_company_text(profile.about) or "")[:MAX_DESCRIPTION_LENGTH]
+    name = " ".join((as_company_text(profile.name, for_model=True) or "").split())
+    about = as_company_text(profile.about, for_model=True) or ""
+    about = about[:MAX_DESCRIPTION_LENGTH]
     lines = [f"Company: {name}", *about.splitlines()]
     quoted = "\n".join(f"> {escape_prompt_xml_tags(line)}" for line in lines)
     return ContextBlock(tag=COMPANY_CONTEXT_TAG, head=f"{_FRAME}\n{quoted}")
@@ -71,29 +72,28 @@ def render_company_context(profile: CompanyProfile) -> ContextBlock:
 async def company_context_again(
     user_id: str | None,
     organization_id: str | None,
+    stored: Iterable[str],
     model_reads: Iterable[str],
 ) -> str:
-    """The block's text for this turn's model input when the first message is
-    gone from *model_reads*, the messages the model gets, else ``""``. Never
-    stored, so the next turn asks again."""
-    if any(_is_whole_opening(text) for text in model_reads):
+    """The block's text for this turn's model input when the message that has it
+    is gone from *model_reads*, the messages the model gets, else ``""``. Never
+    stored, so the next turn asks again.
+
+    *stored*, the person's messages as the chat keeps them, tells which one that
+    is: the one the block leads, which isn't a hire's first. In a chat that
+    began without a text it is the first, which every chat's session block
+    leads. A block that shortening cut in two is gone."""
+    had = any(_leads(COMPANY_CONTEXT_TAG, text) for text in stored)
+    tag = COMPANY_CONTEXT_TAG if had else "session_context"
+    if any(_leads(tag, text) for text in model_reads):
         return ""
     block = await company_context_block(user_id, organization_id)
     return block.text if block else ""
 
 
-def _is_whole_opening(message: str) -> bool:
-    """Whether *message* opens a chat and still has what it opened with. Every
-    chat's first message leads with a session block, one from before there was a
-    company text included; an onboarding interview's leads with the company's.
-    Shortening a long message can cut the company's in two."""
-    blocks, rest = leading_blocks(message)
-    return not blocks.keys().isdisjoint(_OPENING_TAGS) and not rest.startswith(
-        f"<{COMPANY_CONTEXT_TAG}>"
-    )
-
-
-_OPENING_TAGS = {"session_context", COMPANY_CONTEXT_TAG}
+def _leads(tag: str, message: str) -> bool:
+    """Whether *message* opens with a whole block of *tag*, among others."""
+    return tag in leading_blocks(message)[0]
 
 
 def _worth_another_try(error: BaseException) -> bool:

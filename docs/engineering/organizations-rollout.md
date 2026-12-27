@@ -366,8 +366,10 @@ Every plan change and credit grant writes an `AuditLog` row (`entityType`
 
 **Settings → Organization → About \<name\>** is one text of up to 2,000
 characters, kept in `Organization.description`, without characters that show as
-nothing, so what people read is what the model reads. The owner and admins write it
-(the permission that renames the organization), and every member reads it there.
+nothing, so what people read is what the model reads. The two that hold an emoji
+or a word together (U+200D and U+200C) are kept for people, and the model gets the
+text without them. The owner and admins write it (the permission that renames the
+organization), and every member reads it there.
 **Create organization** and **Set up a customer** have the same field. An empty
 text clears it. Each change writes an `AuditLog` row
 (`ORGANIZATION_ABOUT_CHANGED`) with who made it and the text's length before and
@@ -387,7 +389,7 @@ organization, as a `<company_context>` block (`backend/copilot/company_context.p
   organization.
 - **An open chat** goes on with the text it began with, since its first message
   is stored and sent again with every turn. It gets the text of the moment when a
-  compaction or a rebuilt history drops that message. So a change reaches new
+  compaction or a rebuilt history drops the message that has it. So a change reaches new
   chats at once and long ones when they are compacted.
 - **The person's own answers.** Where there is a company text, the company name,
   industry and size the person gave are left out of `<user_context>`: they may be

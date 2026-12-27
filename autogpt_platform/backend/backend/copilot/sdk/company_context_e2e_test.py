@@ -9,17 +9,21 @@ where there is no CLI.
 import json
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pytest_mock import MockerFixture
 
 from backend.copilot import company_context
+from backend.copilot import service as copilot_service
 from backend.copilot.billing_e2e.ledger import PlatformLedger
 from backend.copilot.billing_e2e.scenarios import SCENARIOS
 from backend.copilot.billing_e2e.sdk_turns import SdkTurns
 from backend.copilot.billing_e2e.thread_billing_test import _config, _session
-from backend.copilot.expert_kickoff import expert_kickoff_metadata
+from backend.copilot.expert_kickoff import (
+    expert_kickoff_metadata,
+    is_expert_kickoff_message,
+)
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.sdk import service as sdk_service
 from backend.copilot.sdk.chat_text_e2e_test import _RecordingProvider
@@ -103,6 +107,29 @@ async def test_messages_sent_together_after_the_card_carry_it_once(
     assert waiting.content == "Start with invoices."
 
 
+@pytest.mark.asyncio(loop_scope="function")
+async def test_an_expert_is_told_again_when_only_the_card_is_still_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: AsyncMock
+) -> None:
+    """A summary can keep the kickoff and not the message that has the text."""
+    kickoff = expert_kickoff_metadata("expert-1")
+    card, answers, later = await _ask(
+        tmp_path,
+        monkeypatch,
+        [
+            ("You were just hired.", kickoff),
+            ("Start with invoices.", None),
+            ("And the receipts.", None),
+        ],
+        sums_up=True,
+    )
+
+    assert BLOCK not in card
+    assert answers.count(BLOCK) == later.count(BLOCK) == 1
+    assert "You were just hired." in later
+    assert "Start with invoices." not in later
+
+
 async def _ask(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -114,6 +141,12 @@ async def _ask(
     """What the model was sent for each of *messages*, one after the other."""
     ledger = PlatformLedger()
     ledger.install(monkeypatch)
+    stores = AsyncMock(return_value=True)
+    monkeypatch.setattr(
+        copilot_service,
+        "chat_db",
+        lambda: MagicMock(update_message_content_by_sequence=stores),
+    )
     [scenario] = [s for s in SCENARIOS if s.id == "sdk-openrouter"]
     async with _RecordingProvider() as provider:
         config = _config(sdk_service.config, scenario, provider)
@@ -126,7 +159,12 @@ async def _ask(
             if rows_before and turn in rows_before:
                 session.messages.append(rows_before[turn])
             session.messages.append(
-                ChatMessage(role="user", content=text, metadata=metadata)
+                ChatMessage(
+                    role="user",
+                    content=text,
+                    metadata=metadata,
+                    sequence=len(session.messages),
+                )
             )
             await run_turn(session, text, new_pod=True)
             await ledger.settle()
@@ -154,7 +192,8 @@ class _FirstMessageWritten(SdkTurns):
         if not self.sums_up:
             return messages, False, None
         summary = ChatMessage(role="assistant", content="They write to schools.")
-        return [summary], True, None
+        kickoff = [m for m in messages if is_expert_kickoff_message(m)]
+        return [*kickoff, summary], True, None
 
 
 def _asked(body: dict[str, Any]) -> str:
