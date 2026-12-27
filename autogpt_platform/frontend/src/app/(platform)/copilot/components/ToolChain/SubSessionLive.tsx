@@ -382,7 +382,10 @@ export function SubSessionPendingCard({
  *  returns. */
 function useDelegatedSessionId(expertId: string | null) {
   const scope = useCopilotTenantScope();
-  const mountedAtRef = useRef(Date.now());
+  const mountedAtRef = useRef<number | null>(null);
+  useEffect(function recordMountTime() {
+    mountedAtRef.current = Date.now();
+  }, []);
   const filters = {
     expert_id: expertId ?? undefined,
     limit: 5,
@@ -403,7 +406,12 @@ function useDelegatedSessionId(expertId: string | null) {
         ),
         refetchInterval: (query) => {
           if (query.state.status === "error") return false;
-          if (Date.now() - mountedAtRef.current > POLL_CAP_MS) return false;
+          if (
+            mountedAtRef.current !== null &&
+            Date.now() - mountedAtRef.current > POLL_CAP_MS
+          ) {
+            return false;
+          }
           const raw = query.state.data;
           const sessions = raw && raw.status === 200 ? raw.data.sessions : [];
           const hasLive = sessions.some(

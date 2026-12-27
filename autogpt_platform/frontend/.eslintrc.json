@@ -220,7 +220,6 @@
     {
       "files": [
         "src/app/(platform)/copilot/components/JobStatsBar/useElapsedTimer.ts",
-        "src/app/(platform)/copilot/components/ToolChain/SubSessionLive.tsx",
         "src/app/(platform)/copilot/useWakeResync.ts"
       ],
       "rules": { "react-hooks/purity": "warn" }
