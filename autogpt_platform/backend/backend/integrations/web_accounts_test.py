@@ -22,7 +22,7 @@ def _providers() -> set[str]:
         for block in blocks
         for info in block.input_schema.get_credentials_fields_info().values()
     ]
-    return {
+    names = {
         str(getattr(provider, "value", provider))
         for provider in (
             *ProviderName,
@@ -30,6 +30,8 @@ def _providers() -> set[str]:
             *(provider for info in fields for provider in info.provider),
         )
     }
+    # The SDK's own tests make some up.
+    return {name for name in names if not name.startswith("test_")}
 
 
 def test_every_service_is_on_a_list() -> None:
