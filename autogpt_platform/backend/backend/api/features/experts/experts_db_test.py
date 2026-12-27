@@ -3444,8 +3444,13 @@ async def test_reinstalling_a_marketplace_workflow_restores_its_deleted_library_
     expert = await experts_db.get_expert(test_user.id, hired.expert.id)
     assert expert is not None
     assert [w.id for w in expert.workflows] == [again.id]
-    # The stale row's job is deleted with it, even if library cleanup missed it.
-    sched.delete_schedule.assert_awaited_once_with("sched-1", user_id=test_user.id)
+    # The stale row's job is deleted with it, even if library cleanup missed it,
+    # bound to the instance removal paused.
+    sched.delete_schedule.assert_awaited_once()
+    deleted = sched.delete_schedule.await_args
+    assert deleted.args == ("sched-1",)
+    assert deleted.kwargs["user_id"] == test_user.id
+    assert deleted.kwargs["paused_by_removal"]
     rows = await prisma.models.ExpertWorkflow.prisma().find_many(
         where={"expertId": hired.expert.id}
     )
