@@ -142,6 +142,7 @@ def load_release(root: Path) -> LoadedRelease:
     manifest = _parse_manifest(manifest_bytes)
     if manifest["schema_version"] == UNHASHED_SCHEMA_VERSION:
         manifest = _with_hashes(root, manifest)
+        manifest_bytes = json.dumps(manifest, sort_keys=True).encode()
     release_key = _require_str(manifest, "release_key")
 
     catalog_bytes = _read_bytes(root / CATALOG_FILE)

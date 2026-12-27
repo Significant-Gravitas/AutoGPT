@@ -228,6 +228,14 @@ def test_without_hashes_a_catalog_with_no_experts_folder_loads(tmp_path: Path):
     assert load_release(tmp_path).experts == []
 
 
+def test_without_hashes_the_manifest_fingerprint_covers_the_files(tmp_path: Path):
+    drop_hashes(write_catalog(tmp_path, {"demo": {"run.py": "print(1)\n"}}))
+    before = load_release(tmp_path).manifest_sha256
+    (tmp_path / "skills/demo/run.py").write_text("print(2)\n", encoding="utf-8")
+
+    assert load_release(tmp_path).manifest_sha256 != before
+
+
 def test_without_hashes_a_linked_package_folder_fails_unread(tmp_path: Path):
     root = tmp_path / "catalog"
     root.mkdir()
