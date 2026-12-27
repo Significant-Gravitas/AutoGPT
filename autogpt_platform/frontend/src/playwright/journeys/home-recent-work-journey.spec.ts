@@ -203,8 +203,10 @@ test.describe("Home recent work journey", () => {
       await waitForHomeToList(page, schedule);
 
       const card = await openHome(page);
+      // Until a builder workflow is named on Home (#17357), its group can take
+      // its schedule's name, so the item is the last match, not the only one.
       await expect(
-        card.getByText(schedule.name, { exact: true }),
+        card.getByText(schedule.name, { exact: true }).last(),
         "Home should list the schedule",
       ).toBeVisible();
       const listedBy = await groupsListing(card, workflow, schedule.name);
@@ -232,7 +234,8 @@ test.describe("Home recent work journey", () => {
       await waitForHomeToList(page, schedule);
       const before = await openHome(page);
       await expect(
-        before.getByText(schedule.name, { exact: true }),
+        // As above: the item, after a group that can take its name.
+        before.getByText(schedule.name, { exact: true }).last(),
         "Home should list the schedule before it is deleted",
       ).toBeVisible();
 
