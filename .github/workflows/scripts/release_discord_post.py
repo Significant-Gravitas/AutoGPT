@@ -1469,7 +1469,8 @@ def remove_pings(ctx: Context, release_id: int | None, post_ids: set[str]) -> No
                     left.append("a ping record without a message id could not be marked handled")
             else:
                 left.append("a ping message may have gone out without a record of its id: check #announcements "
-                            "and delete any leftover by hand, then run a manual remove to mark it handled")
+                            "and delete any leftover by hand. A later manual remove marks its record handled. If a "
+                            "newer release uses this tag, leave it unmarked: it counts for the weekly cap either way")
     if left:
         raise AnnounceError(
             "The post was removed, but not every ping message for it: " + "; ".join(left) + ". "

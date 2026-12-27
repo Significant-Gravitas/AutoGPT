@@ -2653,8 +2653,9 @@ class Anyway(unittest.TestCase):
         # The automatic take-down removes the post, then fails and says what to do.
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="deleted", ANNOUNCE_RELEASE_ID=str(self.release["id"]), **PING), 1)
         self.assertEqual(self.world.messages, {})
-        self.assertIn("check #announcements and delete any leftover by hand, then run a manual remove to mark it handled",
-                      self.runner.out.getvalue())
+        self.assertIn("check #announcements and delete any leftover by hand. A later manual remove marks its record "
+                      "handled. If a newer release uses this tag, leave it unmarked: it counts for the weekly cap "
+                      "either way", self.runner.out.getvalue())
         # A manual remove, run by the person who checked, marks the record handled.
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual", ANNOUNCE_ACTION="remove", **PING), 0)
         self.assertEqual(self.world.newest_state(record), "v1 cleared")
