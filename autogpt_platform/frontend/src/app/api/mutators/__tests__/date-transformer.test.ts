@@ -35,7 +35,7 @@ describe("transformDates", () => {
     expect(item.created_at).toBeInstanceOf(Date);
   });
 
-  it("preserves timestamp-shaped schedule and workflow names for display and resume", () => {
+  it("preserves timestamp-shaped schedule and workflow names for display", () => {
     const name = "2025-03-10T09:30:00Z";
     const [schedule] = transformDates([
       { name, agent_name: name, next_run_time: name },
@@ -46,7 +46,7 @@ describe("transformDates", () => {
     expect(JSON.parse(JSON.stringify(schedule)).name).toBe(name);
   });
 
-  it("keeps a timestamp-shaped credential title intact for resume", () => {
+  it("keeps a timestamp-shaped credential title intact in scheduled inputs", () => {
     const title = "2024-03-10T09:30:00Z";
     const schedule = {
       next_run_time: title,

@@ -20,13 +20,13 @@ export function PausedSchedules({ expert, schedules }: Props) {
           Paused schedules
         </Text>
         <ul aria-label="Paused schedules" className="space-y-2">
-          {paused.map(({ schedule, workflowID, showDetails }) => (
+          {paused.map(({ schedule, workflowID, label }) => (
             <PausedSchedule
               key={schedule.id}
               expertID={expert.id}
               workflowID={workflowID}
               schedule={schedule}
-              showDetails={showDetails}
+              label={label}
             />
           ))}
         </ul>

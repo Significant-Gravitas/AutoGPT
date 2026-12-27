@@ -104,7 +104,7 @@ poetry run direct-benchmark list-strategies
 | `rewoo` | Reasoning with observations |
 | `plan_execute` | Plan then execute |
 | `reflexion` | Self-reflection loop |
-| `tree_of_thoughts` | Multiple reasoning paths (Claude 5 refuses to write these out) |
+| `tree_of_thoughts` | Compare several approaches, and backtrack if one fails |
 
 ## Available Model Presets
 
@@ -127,6 +127,9 @@ poetry run direct-benchmark list-strategies
 
 ### OpenAI Reasoning Models
 - `gpt6-low`, `gpt6-medium`, `gpt6-high`: gpt-6.2-sol with reasoning effort
+
+### Groq
+- `groq`: gpt-oss-120b smart, gpt-oss-20b fast
 
 ## Reports
 

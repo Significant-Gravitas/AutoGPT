@@ -131,9 +131,7 @@ from backend.copilot.tools.skills import (
     invalidate_skills_index_cache,
     skill_name_key,
 )
-from backend.data.db import (
-    execute_raw_with_schema,
-)
+from backend.data.db import execute_raw_with_schema
 from backend.data.db import prisma as db_client
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.expert_access import (
@@ -2916,7 +2914,7 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
         if not await lock.refresh():
             raise ConflictError("Workflow removal lost its lock. Please retry.")
 
-        paused: list[str] = []
+        paused: list[tuple[str, str]] = []
         try:
             try:
                 async with asyncio.timeout(_REMOVAL_SWEEP_BUDGET.total_seconds()):
@@ -2965,8 +2963,16 @@ async def remove_workflow(user_id: str, expert_id: str, workflow_id: str) -> lis
                     )
                     stopped[:0] = [preset["name"] for preset in disabled]
                 await tx.expertworkflow.delete(where={"id": row.id})
-        except Exception:
-            await scheduling.resume_paused_triggers(user_id, paused)
+        except (Exception, asyncio.CancelledError):
+            # Cancellation can also interrupt the unlink. If the transaction
+            # committed but its reply was lost, never restart the removed jobs.
+            try:
+                if paused and await prisma.models.ExpertWorkflow.prisma().find_first(
+                    where={"id": row.id, "expertId": expert_id}
+                ):
+                    await scheduling.resume_paused_triggers(user_id, paused, lock=lock)
+            except Exception:
+                logger.exception("Could not verify workflow removal rollback")
             raise
 
     # The installation is gone. Its install-time schedule is already paused,

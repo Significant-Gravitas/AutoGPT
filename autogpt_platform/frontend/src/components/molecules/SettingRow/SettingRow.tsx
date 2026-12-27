@@ -10,7 +10,10 @@ interface Props {
   label: string;
   description: string;
   checked: boolean;
+  /** It doesn't apply just now, so the whole row is dimmed. */
   disabled?: boolean;
+  /** Somebody else's to change: only the switch is dimmed. */
+  readOnly?: boolean;
   describedBy?: string;
   onCheckedChange: () => void;
 }
@@ -20,18 +23,23 @@ export function SettingRow({
   description,
   checked,
   disabled,
+  readOnly,
   describedBy,
   onCheckedChange,
 }: Props) {
   const switchId = useId();
   const descriptionId = useId();
+  const isLocked = disabled || readOnly;
 
   return (
-    <div className="flex items-center justify-between gap-4">
+    <div
+      data-slot="setting-row"
+      className="flex items-center justify-between gap-4"
+    >
       <div className={cn("flex flex-col", disabled && "opacity-50")}>
         <label
           htmlFor={switchId}
-          className={disabled ? "cursor-not-allowed" : "cursor-pointer"}
+          className={isLocked ? "cursor-not-allowed" : "cursor-pointer"}
         >
           <Text variant="body" weight="medium" as="span">
             {label}
@@ -44,7 +52,7 @@ export function SettingRow({
       <Switch
         id={switchId}
         checked={checked}
-        disabled={disabled}
+        disabled={isLocked}
         onCheckedChange={onCheckedChange}
         aria-describedby={[descriptionId, describedBy]
           .filter(Boolean)

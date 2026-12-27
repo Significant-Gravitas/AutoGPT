@@ -51,6 +51,11 @@ from claude_agent_sdk.types import SystemPromptPreset
 from pydantic import BaseModel
 
 from backend.api.features.local_executor.gating import is_computer_use_enabled
+from backend.api.features.local_executor.organization import (
+    OrganizationRefusedError,
+    require_computers,
+    screens_refused_to_otto,
+)
 from backend.copilot.local_executor import (
     build_folder_update_notice,
     build_local_pc_env_context,
@@ -138,6 +143,7 @@ from backend.util.sandbox_limits import SandboxLimitError
 
 from ..config import ChatConfig, CopilotLLMModel
 from ..constants import (
+    ANOTHER_PERSONS_COMPUTER,
     AUTOPILOT_NAME,
     COPILOT_ERROR_PREFIX,
     COPILOT_RETRYABLE_ERROR_PREFIX,
@@ -330,6 +336,7 @@ from .security_hooks import create_security_hooks
 from .tool_adapter import (
     cap_late_tool_result,
     MCP_TOOL_PREFIX,
+    McpHandler,
     create_copilot_mcp_server,
     get_copilot_tool_names,
     get_sdk_disallowed_tools,
@@ -5026,6 +5033,11 @@ _LOCAL_PC_FOLDER_CHANGED = (
     f"can't be reached, so {AUTOPILOT_NAME} can't work in it. Start a new chat "
     "and pick the folder again."
 )
+# What a Local PC chat says when its turn finds no computer to run on.
+_LOCAL_PC_NOT_CONNECTED = (
+    "Your Local PC executor isn't connected. Start it on your computer, then "
+    "try again."
+)
 
 
 # How long a turn waits for a folder added after the first, to be restored and
@@ -5163,8 +5175,14 @@ async def _setup_local_pc_executor(
     execution_target: LocalExecutionTargetMetadata,
     extra_folders: Sequence[LocalFolder] = (),
     last_named: Sequence[str] = (),
+    *,
+    organization_id: str | None,
 ) -> LocalPCShim | None:
     """Connect the turn to the chat's first folder, then to the others.
+
+    Raises OrganizationRefusedError, with nothing asked of the computer, when
+    *organization_id*, the chat's, doesn't allow its members' own computers or
+    that can't be told.
 
     The first folder is the chat's: without it there is no executor and the
     turn fails. The others connect together. One that cannot be reached (the
@@ -5174,6 +5192,7 @@ async def _setup_local_pc_executor(
     *last_named*, what the model was last told of the folders, already has as
     unreachable.
     """
+    await require_computers(organization_id, in_chat=True)
     shim = await _setup_local_folder_executor(
         session_id, user_id, chat_config, execution_target
     )
@@ -5363,6 +5382,61 @@ async def _detach_turn_local_executor_unshielded(
         )
     finally:
         await shim.kill()
+
+
+class _ScreenTools(BaseModel):
+    """The turn's tools for the screen of the computer it runs on: ``computer_use`` and
+    ``recording`` say which groups Otto gets."""
+
+    # What the computer, the account and the person's answers give the chat, which
+    # is what a call that waited goes by.
+    has_computer_use: bool = False
+    has_recording: bool = False
+    # The chat's organization keeps Otto off the screen, or could not be asked:
+    # the turn has neither group.
+    refused: bool = False
+
+    @property
+    def computer_use(self) -> bool:
+        return self.has_computer_use and not self.refused
+
+    @property
+    def recording(self) -> bool:
+        return self.has_recording and not self.refused
+
+    def held_handlers(
+        self,
+        *,
+        local_pc_computer_tool_names: frozenset[str] | None = None,
+        hidden_tool_names: frozenset[str] = frozenset(),
+    ) -> dict[str, McpHandler]:
+        """What runs a call the user approved after an earlier turn. One the
+        organization refuses by now goes to its handler too, which says why:
+        without one it reads as a tool that no longer exists."""
+        return held_call_handlers(
+            use_local_pc_computer=self.has_computer_use,
+            use_recording=self.has_recording,
+            local_pc_computer_tool_names=local_pc_computer_tool_names,
+            hidden_tool_names=hidden_tool_names,
+        )
+
+
+async def _screen_tools(
+    sandbox: Any | None, session: ChatSession, user_id: str | None
+) -> _ScreenTools:
+    """Each handler asks everything here again at its own call."""
+    if not isinstance(sandbox, LocalPCShim):
+        return _ScreenTools()
+    return _ScreenTools(
+        refused=await screens_refused_to_otto(session.organization_id) is not None,
+        has_computer_use=await _offers_local_pc_computer(sandbox, session, user_id),
+        # Behind its own flag, off by default. The shim connects only for users
+        # the LOCAL_PC_EXECUTOR flag lets in.
+        has_recording="recording" in (sandbox.capabilities or [])
+        and await is_feature_enabled(
+            Flag.WORKFLOW_RECORDING, user_id or "anonymous", default=False
+        ),
+    )
 
 
 async def _offers_local_pc_computer(
@@ -5697,6 +5771,14 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
     # Type narrowing: session is guaranteed ChatSession after the check above
     session = cast(ChatSession, session)
 
+    # Told to the sender only, before anything of the chat changes: its history
+    # and its open question are its creator's too.
+    if session.is_on_someone_elses_computer(user_id):
+        yield StreamError(
+            errorText=ANOTHER_PERSONS_COMPUTER, code="local_pc_is_the_creators"
+        )
+        return
+
     expert_session_suffix = await build_expert_identity_suffix(
         session.user_id,
         session.expert_id,
@@ -6000,11 +6082,13 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         turn_session = session
         e2b_refusal: SandboxLimitError | SandboxUnavailableError | None = None
         local_pc_folder_refused = False
+        organization_refusal: OrganizationRefusedError | None = None
 
         async def _setup_e2b():
             """Set up the turn's executor: the bound Local PC for a Local PC
             chat, otherwise the E2B sandbox if configured. Returns it or None."""
-            nonlocal e2b_sandbox, e2b_refusal, local_pc_folder_refused
+            nonlocal e2b_sandbox, e2b_refusal
+            nonlocal local_pc_folder_refused, organization_refusal
             if execution_target.kind == "local":
                 await _refresh_local_folders(turn_session, user_id)
                 try:
@@ -6021,9 +6105,13 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                             if not folder.is_primary
                         ],
                         turn_session.metadata.folder_notice_roots or [],
+                        organization_id=turn_session.organization_id,
                     )
                 except MachineRootGrantRefusedError:
                     local_pc_folder_refused = True
+                    return None
+                except OrganizationRefusedError as refusal:
+                    organization_refusal = refusal
                     return None
                 return e2b_sandbox
             if not (e2b_api_key := config.active_e2b_api_key):
@@ -6163,12 +6251,24 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             setup_failure = StreamError(
                 errorText=_LOCAL_PC_FOLDER_CHANGED, code="local_pc_folder_changed"
             )
-        elif execution_target.kind == "local" and e2b_sandbox is None:
+        elif organization_refusal is not None:
+            # Starting the computer would not help either: only an owner or
+            # admin can, or, where it could not be checked, another try.
+            _append_error_marker(
+                session,
+                organization_refusal.message,
+                retryable=organization_refusal.unchecked,
+            )
             setup_failure = StreamError(
-                errorText=(
-                    "Your Local PC executor is not connected. Start it for this "
-                    "chat session and try again."
-                ),
+                errorText=organization_refusal.message, code=organization_refusal.code
+            )
+        elif execution_target.kind == "local" and e2b_sandbox is None:
+            # Saved so a reloaded chat still says why the message has no reply.
+            # Retryable because connecting the computer fixes it; the web's
+            # RETRYABLE_ERROR_CODES lists this code for the live card.
+            _append_error_marker(session, _LOCAL_PC_NOT_CONNECTED, retryable=True)
+            setup_failure = StreamError(
+                errorText=_LOCAL_PC_NOT_CONNECTED,
                 code="local_pc_executor_unavailable",
             )
         if setup_failure is not None:
@@ -6276,19 +6376,22 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 "Claude Code CLI subscription (requires `claude login`)."
             )
 
-        # Compute the computer-use gate once — reused for both the MCP-tool
-        # registration (below) and the CLI beta env var (further down).
-        # Conditions: the computer-use flag + a chat that asks on a card or has
-        # the pop-up's yes + the active executor is a LocalPCShim that
-        # advertised the ``computer_use`` capability in HELLO. If any check
-        # fails, the LLM still sees no local_pc_* tools registered, and the CLI
-        # subprocess gets the OpenRouter-safe default env
+        # Compute the computer-use and workflow-recording gates once — reused
+        # for both the MCP-tool registration (below) and the CLI beta env var
+        # (further down). Both need a chat whose organization lets Otto use its
+        # members' screens.
+        # Computer use: its flag + a chat that asks on a card or has the
+        # pop-up's yes + the active executor is a LocalPCShim that advertised
+        # the ``computer_use`` capability in HELLO. If any check fails, the LLM
+        # still sees no local_pc_* tools registered, and the CLI subprocess gets
+        # the OpenRouter-safe default env
         # (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1).
-        use_local_pc_computer = await _offers_local_pc_computer(
-            e2b_sandbox,
-            session,
-            user_id,
-        )
+        # Recording: its flag (default off, per-user rollout) + the shim's
+        # ``recording`` capability.
+        # Handler-level gating fails closed if this is wrong.
+        screen_tools = await _screen_tools(e2b_sandbox, session, user_id)
+        use_local_pc_computer = screen_tools.computer_use
+        use_recording = screen_tools.recording
         local_pc_computer_tool_names: frozenset[str] | None = None
         if use_local_pc_computer and isinstance(e2b_sandbox, LocalPCShim):
             local_pc_computer_tool_names = local_pc_tool_names(
@@ -6296,22 +6399,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     e2b_sandbox.capture_connection_guard(),
                     e2b_sandbox.capability_set,
                 )
-            )
-
-        # Workflow-recording gate — same shape as the computer-use gate, but
-        # behind the WORKFLOW_RECORDING flag (default off, per-user rollout).
-        # Requires the Local PC shim and its `recording` capability (the shim
-        # connects only for users the LOCAL_PC_EXECUTOR flag lets in).
-        # Handler-level gating in recording_tools fails closed if this is wrong.
-        use_recording = bool(
-            isinstance(e2b_sandbox, LocalPCShim)
-            and "recording" in (e2b_sandbox.capabilities or [])
-        )
-        if use_recording:
-            use_recording = await is_feature_enabled(
-                Flag.WORKFLOW_RECORDING,
-                user_id or "anonymous",
-                default=False,
             )
 
         disabled_tool_groups: list[ToolGroup] = []
@@ -6702,9 +6789,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             session,
             unsaved_held.append,
             cap=cap_late_tool_result,
-            mcp_handlers=held_call_handlers(
-                use_local_pc_computer=use_local_pc_computer,
-                use_recording=use_recording,
+            mcp_handlers=screen_tools.held_handlers(
                 local_pc_computer_tool_names=local_pc_computer_tool_names,
                 hidden_tool_names=hidden_tools,
             ),

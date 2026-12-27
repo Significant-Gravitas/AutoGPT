@@ -12,7 +12,6 @@ from backend.util.feature_flag import (
     Flag,
     _env_flag_override,
     evaluate_feature_flag,
-    is_feature_enabled,
 )
 
 # The one refusal both the route checks and the request boundary give.
@@ -61,9 +60,10 @@ async def team_expert_chats_enabled(user_id: str) -> bool:
 
     Only where approvals are enforced for them (`copilot/gate`), which "shadow"
     isn't: how much such an expert may do without asking is its managers' to say,
-    and without approvals it would ask nothing."""
-    return await org_collaboration_enabled(user_id) and await is_feature_enabled(
-        Flag.COPILOT_AUTO_MODE, user_id, default=False
+    and without approvals it would ask nothing. A flag read PostHog couldn't
+    answer, or answered without the account's details, is a no."""
+    return await org_collaboration_enabled(user_id) and await _is_on_for(
+        Flag.COPILOT_AUTO_MODE, user_id
     )
 
 
@@ -128,9 +128,12 @@ def organizations_forced_off() -> bool:
 
 
 async def _flag_on(user_id: str) -> bool:
-    """The rollout flag, on only when PostHog answered for this account (or an
-    env override decided)."""
-    enabled, authoritative = await evaluate_feature_flag(
-        Flag.SHOW_ORG_SETTINGS, user_id
-    )
+    """The rollout flag (`_is_on_for`)."""
+    return await _is_on_for(Flag.SHOW_ORG_SETTINGS, user_id)
+
+
+async def _is_on_for(flag: Flag, user_id: str) -> bool:
+    """On only when PostHog answered for this account, or an env override
+    decided."""
+    enabled, authoritative = await evaluate_feature_flag(flag, user_id)
     return enabled and authoritative

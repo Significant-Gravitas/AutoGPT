@@ -551,7 +551,7 @@ async def test_process_review_action_approve_success(
     mock_get_graph_exec = mocker.patch(
         "backend.api.features.graph_executions.review.service.get_graph_execution_meta"
     )
-    mock_graph_exec_meta = mocker.Mock()
+    mock_graph_exec_meta = mocker.Mock(expert_id=None)
     mock_graph_exec_meta.status = ExecutionStatus.REVIEW
     mock_get_graph_exec.return_value = mock_graph_exec_meta
 
@@ -605,7 +605,7 @@ async def test_process_review_action_reject_success(
     mock_get_graph_exec = mocker.patch(
         "backend.api.features.graph_executions.review.service.get_graph_execution_meta"
     )
-    mock_graph_exec_meta = mocker.Mock()
+    mock_graph_exec_meta = mocker.Mock(expert_id=None)
     mock_graph_exec_meta.status = ExecutionStatus.REVIEW
     mock_get_graph_exec.return_value = mock_graph_exec_meta
 
@@ -755,7 +755,7 @@ async def test_process_review_action_mixed_success(
     mock_get_graph_exec = mocker.patch(
         "backend.api.features.graph_executions.review.service.get_graph_execution_meta"
     )
-    mock_graph_exec_meta = mocker.Mock()
+    mock_graph_exec_meta = mocker.Mock(expert_id=None)
     mock_graph_exec_meta.status = ExecutionStatus.REVIEW
     mock_get_graph_exec.return_value = mock_graph_exec_meta
 
@@ -828,7 +828,7 @@ async def test_process_review_action_review_not_found(
     mock_get_graph_exec = mocker.patch(
         "backend.api.features.graph_executions.review.service.get_graph_execution_meta"
     )
-    mock_graph_exec_meta = mocker.Mock()
+    mock_graph_exec_meta = mocker.Mock(expert_id=None)
     mock_graph_exec_meta.status = ExecutionStatus.REVIEW
     mock_get_graph_exec.return_value = mock_graph_exec_meta
 
@@ -881,7 +881,7 @@ async def test_process_review_action_partial_failure(
     mock_get_graph_exec = mocker.patch(
         "backend.api.features.graph_executions.review.service.get_graph_execution_meta"
     )
-    mock_graph_exec_meta = mocker.Mock()
+    mock_graph_exec_meta = mocker.Mock(expert_id=None)
     mock_graph_exec_meta.status = ExecutionStatus.REVIEW
     mock_get_graph_exec.return_value = mock_graph_exec_meta
 
@@ -932,7 +932,7 @@ async def test_process_review_action_invalid_node_exec_id(
     mock_get_graph_exec = mocker.patch(
         "backend.api.features.graph_executions.review.service.get_graph_execution_meta"
     )
-    mock_graph_exec_meta = mocker.Mock()
+    mock_graph_exec_meta = mocker.Mock(expert_id=None)
     mock_graph_exec_meta.status = ExecutionStatus.REVIEW
     mock_get_graph_exec.return_value = mock_graph_exec_meta
 
@@ -1007,7 +1007,7 @@ async def test_process_review_action_auto_approve_creates_auto_approval_records(
     mock_get_graph_exec = mocker.patch(
         "backend.api.features.graph_executions.review.service.get_graph_execution_meta"
     )
-    mock_graph_exec_meta = mocker.Mock()
+    mock_graph_exec_meta = mocker.Mock(expert_id=None)
     mock_graph_exec_meta.status = ExecutionStatus.REVIEW
     mock_get_graph_exec.return_value = mock_graph_exec_meta
 
@@ -1133,7 +1133,7 @@ async def test_process_review_action_without_auto_approve_still_loads_settings(
     mock_get_graph_exec = mocker.patch(
         "backend.api.features.graph_executions.review.service.get_graph_execution_meta"
     )
-    mock_graph_exec_meta = mocker.Mock()
+    mock_graph_exec_meta = mocker.Mock(expert_id=None)
     mock_graph_exec_meta.status = ExecutionStatus.REVIEW
     mock_get_graph_exec.return_value = mock_graph_exec_meta
 
@@ -1308,7 +1308,7 @@ async def test_process_review_action_auto_approve_only_applies_to_approved_revie
     mock_get_graph_exec = mocker.patch(
         "backend.api.features.graph_executions.review.service.get_graph_execution_meta"
     )
-    mock_graph_exec_meta = mocker.Mock()
+    mock_graph_exec_meta = mocker.Mock(expert_id=None)
     mock_graph_exec_meta.status = ExecutionStatus.REVIEW
     mock_get_graph_exec.return_value = mock_graph_exec_meta
 
@@ -1526,7 +1526,7 @@ async def test_process_review_action_per_review_auto_approve_granularity(
     mock_get_graph_exec = mocker.patch(
         "backend.api.features.graph_executions.review.service.get_graph_execution_meta"
     )
-    mock_graph_exec_meta = mocker.Mock()
+    mock_graph_exec_meta = mocker.Mock(expert_id=None)
     mock_graph_exec_meta.status = ExecutionStatus.REVIEW
     mock_get_graph_exec.return_value = mock_graph_exec_meta
 
@@ -1618,7 +1618,7 @@ async def test_an_answer_on_a_chat_card_wakes_that_chat(
         f"{routes}.get_reviews_by_node_exec_ids",
         return_value={"test_node_123": review},
     )
-    meta = mocker.Mock()
+    meta = mocker.Mock(expert_id=None)
     meta.status = ExecutionStatus.REVIEW
     mocker.patch(f"{routes}.get_graph_execution_meta", return_value=meta)
     mocker.patch(

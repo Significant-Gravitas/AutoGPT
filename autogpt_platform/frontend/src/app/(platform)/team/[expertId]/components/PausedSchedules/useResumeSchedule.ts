@@ -10,7 +10,7 @@ import { resumeErrorMessage } from "./helpers";
 
 export function useResumeSchedule(
   expertID: string,
-  workflowID: string | undefined,
+  workflowID: string,
   schedule: GraphExecutionJobInfo,
   name: string,
 ) {
@@ -36,7 +36,7 @@ export function useResumeSchedule(
   });
 
   function resume() {
-    if (!workflowID || !schedule.fingerprint) return;
+    if (!schedule.fingerprint) return;
     mutate({
       expertId: expertID,
       scheduleId: schedule.id,

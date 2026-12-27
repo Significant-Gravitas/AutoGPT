@@ -255,8 +255,8 @@ async def test_a_schedule_letting_go_paused_without_the_mark_stays_paused(
     chosen = await _schedules(hire)
     assert chosen[first].next_run_time and not chosen[second].next_run_time
 
-    # Even a stale Team page cannot start a job after removal or mistakenly
-    # authorize it against a fresh installation of the same library workflow.
+    # The previous installation ID stays invalid after the same workflow
+    # is installed again.
     await experts_db.remove_workflow(hire.owner_id, hire.expert_id, installed.id)
     await experts_db.install_workflow(
         hire.owner_id, hire.expert_id, library_agent_id=library_agent.id

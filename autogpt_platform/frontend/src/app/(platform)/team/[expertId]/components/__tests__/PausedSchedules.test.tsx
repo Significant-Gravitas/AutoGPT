@@ -13,6 +13,7 @@ import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { expect, test } from "vitest";
+import { getExpertSchedules } from "../../../helpers";
 import { PausedSchedules } from "../PausedSchedules/PausedSchedules";
 import { resumeErrorMessage } from "../PausedSchedules/helpers";
 
@@ -72,6 +73,47 @@ test("same-name schedules show their cadence and timezone in words", () => {
   }
 });
 
+test("identical labels and cadences show which schedule will resume", () => {
+  const other = { ...morning, id: "second", input_data: { channel: "other" } };
+  render(<PausedSchedules expert={expert} schedules={[morning, other]} />);
+  for (const id of ["morning", "second"]) {
+    const label = `Morning report (Every day at 09:00, UTC) · ${id}`;
+    expect(screen.getByText(label)).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: `Resume ${label}` }),
+    ).not.toBeNull();
+  }
+});
+
+test("a typed name cannot shadow a generated schedule label", () => {
+  const duplicate = { ...morning, id: "second" };
+  const collision = {
+    ...morning,
+    id: "third",
+    name: "Morning report (Every day at 09:00, UTC) · morning",
+  };
+  render(
+    <PausedSchedules
+      expert={expert}
+      schedules={[morning, duplicate, collision]}
+    />,
+  );
+  const buttons = screen.getAllByRole("button", { name: /^Resume / });
+  expect(buttons).toHaveLength(3);
+  expect(new Set(buttons.map((b) => b.getAttribute("aria-label"))).size).toBe(
+    3,
+  );
+});
+
+test("legacy installation links do not override another expert's attribution", () => {
+  const legacy = { ...morning, expert_id: null };
+  const reassigned = { ...morning, expert_id: "another-expert" };
+  expect(getExpertSchedules(expert, [legacy, reassigned, weekly])).toEqual([
+    legacy,
+    weekly,
+  ]);
+});
+
 test("only paused recurring workflows get a resume action", () => {
   const { rerender } = render(
     <PausedSchedules expert={expert} schedules={[]} />,
@@ -122,7 +164,7 @@ test("resuming a named schedule refreshes the list and leaves the other one paus
   await waitFor(() => expect(screen.queryByText("Morning report")).toBeNull());
   expect(requests).toEqual(["expert-1/morning"]);
   expect(
-    screen.getByRole("button", { name: "Resume Weekly digest" }),
+    await screen.findByRole("button", { name: "Resume Weekly digest" }),
   ).toBeDefined();
 });
 

@@ -57,6 +57,7 @@ def _expected(info) -> tuple[str, str, str]:
         "lease_lost_at_write",
         "paused_at_write",
         "sibling_removed_during_write",
+        "wrong_workflow",
         "cancelled",
     ],
 )
@@ -89,6 +90,8 @@ async def test_delayed_resume_checks_the_current_installation(
             id="new" if state == "reinstalled" else "install",
             graph_id=selected.graph_id,
         )
+        if state == "wrong_workflow":
+            workflow.graph_id = "other-graph"
         expert = mocker.Mock(
             is_archived=False,
             schedules_paused_at=1 if state == "paused" else None,
@@ -127,6 +130,10 @@ async def test_delayed_resume_checks_the_current_installation(
                 await task
             guard.__aexit__.assert_awaited_once()
             assert stored(scheduler).next_run_time
+        elif state == "wrong_workflow":
+            with pytest.raises(NotFoundError):
+                await resume
+            assert not stored(scheduler).next_run_time
         elif state == "active":
             assert await resume
             assert stored(scheduler).next_run_time
@@ -162,6 +169,36 @@ def test_an_expert_resume_never_changes_a_replacement(tmp_path, change):
         with pytest.raises(NotFoundError):
             scheduler._resume_schedule(selected.id, USER, expected=_expected(selected))
         assert not stored(scheduler).next_run_time
+
+
+@pytest.mark.parametrize(
+    "before", ["running", "archive", "owner", "later-pause", "rename"]
+)
+def test_undo_a_workflow_removal_requires_its_own_receipt(tmp_path, before):
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        if before in ("owner", "archive"):
+            scheduler.pause_execution_schedule(
+                "job-1", USER, for_expert_archive=before == "archive"
+            )
+        # The caller never receives the answer to this RPC.
+        scheduler.pause_execution_schedule("job-1", USER, removal_id="first")
+        assert not stored(scheduler).next_run_time
+        assert not stored(scheduler).paused_by_expert_archive
+        if before == "rename":
+            scheduler.update_graph_execution_schedule("job-1", USER, name="Other name")
+        if before == "later-pause":
+            scheduler.pause_execution_schedule("job-1", USER)
+        assert not scheduler.resume_execution_schedule(
+            "job-1", USER, undo_removal="different"
+        )
+        scheduler.resume_execution_schedule("job-1", USER, undo_removal="first")
+        job = stored(scheduler)
+        assert bool(job.next_run_time) is (before in ("running", "rename"))
+        assert job.paused_by_expert_archive is (before == "archive")
+        assert not scheduler.resume_execution_schedule(
+            "job-1", USER, undo_removal="first"
+        )
 
 
 def test_the_archive_marks_a_running_schedule_it_pauses(tmp_path):

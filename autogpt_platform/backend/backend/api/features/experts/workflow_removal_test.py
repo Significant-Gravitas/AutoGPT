@@ -35,6 +35,7 @@ class _Removal:
     def __init__(self, mocker, *, schedule_id="install", graph_id="graph-1"):
         self.events: list[str] = []
         self.stopped_ids: list[str] = []
+        self.receipts: dict[str, str] = {}
         self.unlinked = False
         self.row = SimpleNamespace(
             id="workflow-1",
@@ -87,17 +88,20 @@ class _Removal:
         self.events.append("list")
         return self.schedules
 
-    async def _pause(self, schedule_id, *, user_id):
+    async def _pause(self, schedule_id, *, user_id, removal_id):
         self.events.append(f"pause {schedule_id}")
         schedule = next(s for s in self.schedules if s.id == schedule_id)
         running = bool(schedule.next_run_time)
         if running:
+            self.receipts[schedule_id] = removal_id
             self.stopped_ids.append(schedule_id)
         schedule.next_run_time = ""
         schedule.paused_by_expert_archive = False
         return running
 
-    async def _resume(self, schedule_id, *, user_id):
+    async def _resume(self, schedule_id, *, user_id, undo_removal):
+        if self.receipts.get(schedule_id) != undo_removal:
+            return False
         self.events.append(f"resume {schedule_id}")
         return True
 
@@ -178,11 +182,21 @@ async def test_removal_pauses_then_unlinks_and_deletes_the_cadence_after_commit(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "failure", ["unlink", "replaced", "lost-before-unlink", "pause", "slow"]
+    "failure",
+    [
+        "unlink",
+        "replaced",
+        "lost-before-unlink",
+        "pause",
+        "slow",
+        "cancel",
+        "cancel-unlink",
+        "reply-lost",
+    ],
 )
 async def test_a_removal_that_does_not_commit_undoes_its_pauses(mocker, failure):
     removal = _Removal(mocker)
-    expected: type[Exception] = ConflictError
+    expected: type[BaseException] = ConflictError
     if failure == "unlink":
         removal.unlink_error = RuntimeError("database went away")
         expected = RuntimeError
@@ -190,14 +204,35 @@ async def test_a_removal_that_does_not_commit_undoes_its_pauses(mocker, failure)
         # The installation changed between the sweep and the unlink.
         removal.current_rows = [[{"id": 1}], []]
     elif failure == "lost-before-unlink":
-        removal.lock.refresh.side_effect = [True, True, True, False]
+        removal.lock.refresh.side_effect = [True, True, True, False, False]
+    elif failure == "cancel-unlink":
+        original_lock = experts_db._lock_installation
+
+        async def cancelled_lock(tx, row):
+            if removal.stopped_ids:
+                raise asyncio.CancelledError
+            await original_lock(tx, row)
+
+        mocker.patch.object(experts_db, "_lock_installation", cancelled_lock)
+        expected = asyncio.CancelledError
+    elif failure == "reply-lost":
+
+        async def lost_reply(schedule_id, **kwargs):
+            await removal._pause(schedule_id, **kwargs)
+            raise TimeoutError
+
+        removal.scheduler.pause_schedule.side_effect = lost_reply
+        expected = ExpertScheduleCleanupError
+    elif failure == "cancel":
+        removal.scheduler.get_execution_schedules.side_effect = asyncio.CancelledError
+        expected = asyncio.CancelledError
     elif failure == "pause":
         original = removal.scheduler.pause_schedule.side_effect
 
-        async def fail_second(schedule_id, *, user_id):
+        async def fail_second(schedule_id, **kwargs):
             if schedule_id == "self-made":
                 raise RuntimeError("scheduler down")
-            return await original(schedule_id, user_id=user_id)
+            return await original(schedule_id, **kwargs)
 
         removal.scheduler.pause_schedule.side_effect = fail_second
         expected = ExpertScheduleCleanupError
@@ -217,9 +252,16 @@ async def test_a_removal_that_does_not_commit_undoes_its_pauses(mocker, failure)
 
     assert not removal.unlinked
     removal.scheduler.delete_schedule.assert_not_awaited()
-    # Everything this removal stopped runs again; nothing else is touched.
+    if failure == "lost-before-unlink":
+        # A successor could already have removed the workflow.
+        removal.scheduler.resume_schedule.assert_not_awaited()
+        assert "rollback" in removal.events
+        return
+    # Only the jobs this removal stopped run again.
     assert removal.stopped_ids == (
-        ["install"] if failure in ("pause", "slow") else ["install", "self-made"]
+        ["install"]
+        if failure in ("pause", "slow", "cancel", "reply-lost")
+        else ["install", "self-made"]
     )
     assert [e for e in removal.events if e.startswith("resume")] == [
         f"resume {schedule_id}" for schedule_id in removal.stopped_ids
@@ -319,3 +361,34 @@ async def test_delayed_removal_reads_under_lease_before_pausing_reinstalled_grap
 
     assert removal.events == ["read", "lease released"]
     removal.lease.assert_called_once_with("owner-1", "expert-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("was_running", [True, False])
+async def test_removal_deadline_during_pause_only_restores_a_running_job(
+    mocker, was_running
+):
+    removal = _Removal(mocker)
+    if not was_running:
+        removal.schedules[0].next_run_time = ""
+    mocker.patch.object(experts_db, "_REMOVAL_SWEEP_BUDGET", timedelta(seconds=0.05))
+
+    async def delayed_reply(schedule_id, **kwargs):
+        changed = await removal._pause(schedule_id, **kwargs)
+        # The scheduler finished the write before our deadline, but its
+        # acknowledgement arrives after the sweep runs out of time.
+        await asyncio.sleep(0.1)
+        return changed
+
+    removal.scheduler.pause_schedule.side_effect = delayed_reply
+    with pytest.raises(ExpertScheduleCleanupError):
+        await removal.remove()
+
+    assert not removal.unlinked
+    removal.scheduler.delete_schedule.assert_not_awaited()
+    removal.scheduler.resume_schedule.assert_awaited_once_with(
+        "install",
+        user_id="owner-1",
+        undo_removal=removal.scheduler.pause_schedule.await_args.kwargs["removal_id"],
+    )
+    assert ("resume install" in removal.events) is was_running

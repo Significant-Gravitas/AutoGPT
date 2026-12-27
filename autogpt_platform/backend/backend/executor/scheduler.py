@@ -261,6 +261,8 @@ config = Config()
 
 # Timeout constants
 SCHEDULER_OPERATION_TIMEOUT_SECONDS = 300  # 5 minutes for scheduler operations
+# Less than the five minutes between two rounds.
+RESUME_ANSWERED_RUNS_TIMEOUT_SECONDS = 4 * 60
 SESSION_FILE_SWEEP_TIMEOUT_SECONDS = 30 * 60
 # A notice's write that loses its compare-and-set to another process's write
 # reads the job again and decides again, this many times in all.
@@ -2937,6 +2939,16 @@ def reconcile_paid_top_ups():
     run_async(_reconcile(), timeout=TOP_UP_RECONCILE_TIMEOUT_SECONDS)
 
 
+def resume_answered_runs():
+    """Pick up runs whose last review was answered but which weren't queued again."""
+
+    async def _resume():
+        db = get_database_manager_async_client()
+        return await db.resume_answered_runs()
+
+    run_async(_resume(), timeout=RESUME_ANSWERED_RUNS_TIMEOUT_SECONDS)
+
+
 def send_trial_last_calls():
     """Queue the one-day reminder for trials set not to renew (SECRT-3324)."""
 
@@ -3739,6 +3751,17 @@ class Scheduler(AppService):
                 trigger="interval",
                 replace_existing=True,
                 seconds=config.execution_late_notification_threshold_secs,
+                jobstore=Jobstores.EXECUTION.value,
+            )
+
+            # Runs whose last answer was saved, but which weren't queued again
+            system_jobs.add_job(
+                resume_answered_runs,
+                id="resume_answered_runs",
+                trigger="interval",
+                minutes=5,
+                replace_existing=True,
+                max_instances=1,
                 jobstore=Jobstores.EXECUTION.value,
             )
 
@@ -4763,8 +4786,13 @@ class Scheduler(AppService):
                     input_data=input_data,
                     input_credentials=input_credentials,
                 )
-                changes: dict[str, Any] = {"kwargs": job_args.model_dump(mode="json")}
-                _check_schedule_size(changes["kwargs"])
+                kwargs = job_args.model_dump(mode="json")
+                # Editing a schedule leaves its pause in place. The receipt
+                # is private job state, so the public model omits it.
+                if "_workflow_removal" in job.kwargs:
+                    kwargs["_workflow_removal"] = job.kwargs["_workflow_removal"]
+                changes: dict[str, Any] = {"kwargs": kwargs}
+                _check_schedule_size(kwargs)
                 if name:
                     changes["name"] = job_args.agent_name
                 if cron is not None or user_timezone:
@@ -4906,7 +4934,11 @@ class Scheduler(AppService):
 
     @expose
     def pause_execution_schedule(
-        self, schedule_id: str, user_id: str, for_expert_archive: bool = False
+        self,
+        schedule_id: str,
+        user_id: str,
+        for_expert_archive: bool = False,
+        removal_id: str | None = None,
     ) -> bool:
         """Suspend a schedule without discarding it.
 
@@ -4933,11 +4965,21 @@ class Scheduler(AppService):
                 marked = for_expert_archive and (
                     running or info.paused_by_expert_archive
                 )
+                # Keep the rollback receipt private to this job, in the same
+                # write as the pause. A later owner action supersedes it.
+                kwargs = dict(job.kwargs)
+                receipt = kwargs.pop("_workflow_removal", None)
+                if removal_id and receipt and receipt[0] == removal_id:
+                    return not receipt[1]
+                if removal_id and (running or info.paused_by_expert_archive):
+                    kwargs["_workflow_removal"] = (
+                        removal_id,
+                        info.paused_by_expert_archive,
+                    )
                 if marked != info.paused_by_expert_archive:
-                    changes["kwargs"] = {
-                        **job.kwargs,
-                        "paused_by_expert_archive": marked,
-                    }
+                    kwargs["paused_by_expert_archive"] = marked
+                if kwargs != job.kwargs:
+                    changes["kwargs"] = kwargs
             if not changes:
                 return False
             logger.info(
@@ -5036,6 +5078,7 @@ class Scheduler(AppService):
         schedule_id: str,
         user_id: str,
         only_if_paused_by_expert_archive: bool = False,
+        undo_removal: str | None = None,
     ) -> bool:
         """Reverse of ``pause_execution_schedule``.
 
@@ -5050,7 +5093,10 @@ class Scheduler(AppService):
         resume clears the mark.
         """
         return self._resume_schedule(
-            schedule_id, user_id, only_if_paused_by_expert_archive
+            schedule_id,
+            user_id,
+            only_if_paused_by_expert_archive,
+            undo_removal=undo_removal,
         )
 
     def _resume_schedule(
@@ -5060,6 +5106,7 @@ class Scheduler(AppService):
         only_if_paused_by_expert_archive: bool = False,
         *,
         expected: tuple[str, str, str] | None = None,
+        undo_removal: str | None = None,
     ) -> bool:
         """*expected* is the expert, graph and fingerprint of a selected
         recurring schedule, compared under the write lock: a deleted
@@ -5080,33 +5127,44 @@ class Scheduler(AppService):
             )
             if only_if_paused_by_expert_archive and not marked:
                 return False
-            # Resuming computes the next fire time from the stored trigger. The
-            # check changes the end date of the trigger it is given, so it gets
-            # a copy, and the next fire time below comes from the stored one.
-            if isinstance(job.trigger, CronTrigger):
-                check_cron_fires(copy.copy(job.trigger), info.cron or "")
-            logger.info(f"Resuming job {schedule_id} (kind={info.kind})")
-            # APScheduler's ``resume_job``, with the mark cleared in the same
-            # write: a trigger with no next fire time removes the job.
-            next_run_time = job.trigger.get_next_fire_time(
-                None, datetime.now(self.scheduler.timezone)
-            )
-            if next_run_time is None:
-                self.scheduler.remove_job(
-                    schedule_id, jobstore=Jobstores.EXECUTION.value
+            kwargs = dict(job.kwargs)
+            receipt = kwargs.pop("_workflow_removal", None)
+            if undo_removal is not None and (not receipt or receipt[0] != undo_removal):
+                return False
+            restore_mark = bool(undo_removal and receipt and receipt[1])
+            if restore_mark:
+                # A re-hire may still be restoring triggers. Give it back
+                # the archive mark without starting this schedule ourselves.
+                kwargs["paused_by_expert_archive"] = True
+                self.scheduler.modify_job(
+                    schedule_id, jobstore=Jobstores.EXECUTION.value, kwargs=kwargs
                 )
             else:
-                changes: dict[str, Any] = {"next_run_time": next_run_time}
-                if marked:
-                    changes["kwargs"] = {
-                        **job.kwargs,
-                        "paused_by_expert_archive": False,
-                    }
-                self.scheduler.modify_job(
-                    schedule_id, jobstore=Jobstores.EXECUTION.value, **changes
+                # Resuming computes the next fire time from the stored trigger. The
+                # check changes the end date of the trigger it is given, so it gets
+                # a copy, and the next fire time below comes from the stored one.
+                if isinstance(job.trigger, CronTrigger):
+                    check_cron_fires(copy.copy(job.trigger), info.cron or "")
+                logger.info(f"Resuming job {schedule_id} (kind={info.kind})")
+                # APScheduler's ``resume_job``, with the mark cleared in the same
+                # write: a trigger with no next fire time removes the job.
+                next_run_time = job.trigger.get_next_fire_time(
+                    None, datetime.now(self.scheduler.timezone)
                 )
+                if next_run_time is None:
+                    self.scheduler.remove_job(
+                        schedule_id, jobstore=Jobstores.EXECUTION.value
+                    )
+                else:
+                    changes: dict[str, Any] = {"next_run_time": next_run_time}
+                    if marked or receipt:
+                        kwargs["paused_by_expert_archive"] = False
+                        changes["kwargs"] = kwargs
+                    self.scheduler.modify_job(
+                        schedule_id, jobstore=Jobstores.EXECUTION.value, **changes
+                    )
         self._invalidate_jobs_cache()
-        return True
+        return not restore_mark
 
     @expose
     def mark_runs_skipped(

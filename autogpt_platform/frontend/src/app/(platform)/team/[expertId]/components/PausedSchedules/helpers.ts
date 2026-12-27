@@ -35,24 +35,42 @@ export function pausedSchedules(
     if (workflow.graph_id && !workflows.has(workflow.graph_id))
       workflows.set(workflow.graph_id, workflow.id);
   }
-  const paused = schedules.filter(
-    (job) =>
-      job.cron &&
-      job.fingerprint &&
-      !job.next_run_time &&
-      job.expert_id === expert.id &&
-      workflows.has(job.graph_id),
-  );
+  const paused = schedules.flatMap((schedule) => {
+    const workflowID = workflows.get(schedule.graph_id);
+    if (
+      !workflowID ||
+      !schedule.cron ||
+      !schedule.fingerprint ||
+      schedule.next_run_time ||
+      schedule.expert_id !== expert.id
+    )
+      return [];
+    return [{ schedule, workflowID }];
+  });
   const names = new Set<string>();
   const duplicates = new Set<string>();
-  for (const schedule of paused) {
+  for (const { schedule } of paused) {
     const name = scheduleName(schedule);
     if (names.has(name)) duplicates.add(name);
     names.add(name);
   }
-  return paused.map((schedule) => ({
-    schedule,
-    workflowID: workflows.get(schedule.graph_id),
-    showDetails: duplicates.has(scheduleName(schedule)),
-  }));
+  const labels = paused.map(({ schedule }) => {
+    const name = scheduleName(schedule);
+    return duplicates.has(name)
+      ? `${name} (${scheduleDetails(schedule)})`
+      : name;
+  });
+  const counts = new Map<string, number>();
+  for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
+  // An owner can also type the entire generated label as a name.
+  const used = new Set<string>();
+  return paused.map(({ schedule, workflowID }, index) => {
+    const details = labels[index];
+    const base =
+      counts.get(details) === 1 ? details : `${details} · ${schedule.id}`;
+    let label = base;
+    for (let n = 2; used.has(label); n++) label = `${base} (${n})`;
+    used.add(label);
+    return { schedule, workflowID, label };
+  });
 }

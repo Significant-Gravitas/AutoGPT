@@ -1,24 +1,23 @@
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import { Text } from "@/components/atoms/Text/Text";
 import { Button } from "@/components/atoms/Button/Button";
-import { scheduleDetails, scheduleName } from "./helpers";
+import { scheduleName } from "./helpers";
 import { useResumeSchedule } from "./useResumeSchedule";
 
 interface Props {
   expertID: string;
-  workflowID: string | undefined;
+  workflowID: string;
   schedule: GraphExecutionJobInfo;
-  showDetails: boolean;
+  label: string;
 }
 
 export function PausedSchedule({
   expertID,
   workflowID,
   schedule,
-  showDetails,
+  label,
 }: Props) {
   const name = scheduleName(schedule);
-  const label = showDetails ? `${name} (${scheduleDetails(schedule)})` : name;
   const { resume, isPending } = useResumeSchedule(
     expertID,
     workflowID,

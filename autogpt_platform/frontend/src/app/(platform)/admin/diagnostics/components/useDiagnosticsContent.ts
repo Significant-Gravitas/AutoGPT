@@ -47,7 +47,9 @@ export function useDiagnosticsContent() {
   const {
     data: memoryResponse,
     isLoading: isLoadingMemory,
+    isFetching: isCheckingMemory,
     isError: isMemoryError,
+    errorUpdateCount: memoryFailures,
     refetch: refetchMemory,
   } = useGetV2GetMemoryHealth(undefined, {
     query: {
@@ -97,7 +99,8 @@ export function useDiagnosticsContent() {
     agentData,
     scheduleData,
     memoryHealth,
-    isLoadingMemory,
+    isLoadingMemory: isLoadingMemory && !memoryFailures,
+    isCheckingMemory,
     isMemoryError,
     isLoading,
     isError,

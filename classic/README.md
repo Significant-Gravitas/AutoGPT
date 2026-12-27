@@ -56,7 +56,7 @@ Configuration uses a layered system:
 Copy the example environment file and add your API keys:
 
 ```bash
-cp .env.example .env
+cp original_autogpt/.env.template .env
 ```
 
 Key environment variables:
@@ -169,7 +169,7 @@ When prompted, users can approve commands with different scopes:
 - **Once** - Allow this one time only
 - **Agent** - Always allow for this agent
 - **Workspace** - Always allow for all agents
-- **Deny** - Block this command
+- **Deny** - Block this command. If the agent called several at once, the others still run, unless you add a comment
 
 ### Default Security
 

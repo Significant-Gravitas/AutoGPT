@@ -15,6 +15,7 @@ from autogpt_libs.auth.models import RequestContext
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
+from backend.api.utils.address_text import AddressText
 from backend.data.db_accessors import LiveResourceAccessRevoked, credit_db
 from backend.data.tenancy import ResourceAccess
 from backend.data.workspace import WorkspaceFile, get_or_create_workspace
@@ -168,7 +169,7 @@ async def create_workspace_folder(
 )
 async def update_workspace_folder(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
-    folder_id: str,
+    folder_id: AddressText,
     payload: WorkspaceFolderUpdateRequest,
 ) -> WorkspaceFolder:
     workspace = await get_or_create_workspace(ctx.user_id)
@@ -200,7 +201,7 @@ async def update_workspace_folder(
 )
 async def delete_workspace_folder(
     ctx: Annotated[RequestContext, fastapi.Security(get_request_context)],
-    folder_id: str,
+    folder_id: AddressText,
 ) -> Response:
     workspace = await get_or_create_workspace(ctx.user_id)
     await _run_scoped(

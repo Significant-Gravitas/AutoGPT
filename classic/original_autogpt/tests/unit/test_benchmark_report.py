@@ -42,3 +42,29 @@ def test_generate_report_single_attempt_unchanged(tmp_path):
 
     assert len(test["results"]) == 1
     assert test["metrics"]["success_percentage"] == 100.0
+
+
+def test_comparison_keeps_every_attempt(tmp_path):
+    results = {
+        config: [
+            ChallengeResult(
+                challenge_name="ReadFile", config_name=config, attempt=i, success=i == 1
+            )
+            for i in (1, 2, 3)
+        ]
+        for config in ("one_shot/claude", "rewoo/claude")
+    }
+
+    path = ReportGenerator(tmp_path).generate_comparison_report(
+        results, datetime.now(timezone.utc)
+    )
+
+    comparison = json.loads(path.read_text())["results"]
+    for config in results:
+        assert comparison[config]["tests_passed"] == 1
+        attempts = comparison[config]["test_results"]["ReadFile"]
+        assert [(a["attempt"], a["success"]) for a in attempts] == [
+            (1, True),
+            (2, False),
+            (3, False),
+        ]
