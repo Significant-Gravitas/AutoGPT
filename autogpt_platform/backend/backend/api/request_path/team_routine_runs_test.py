@@ -231,7 +231,9 @@ async def test_starting_a_repeating_one_doesnt_end_it(
 async def test_one_switched_on_before_the_row_said_when_gets_its_time(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
-    routine = await _on(api, scene)
+    # Hours away, so that its next time can't pass meanwhile.
+    later = datetime.now(UTC) + timedelta(hours=6)
+    routine = await _on(api, scene, {"crons": [f"0 {later.hour} * * *"]})
     expert_id = str(routine.expertId)
     once = await _on(
         api,
