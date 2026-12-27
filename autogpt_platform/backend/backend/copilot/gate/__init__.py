@@ -804,7 +804,8 @@ async def _in_plain_words(
             files = await _files_or_that_they_are_unread(files_of)
             return await plain_words.summarized(args, subject, pc, files)
     except TimeoutError:
-        return plain_words.Summary(missing="timeout")
+        waited = round(_PLAIN_WORDS_S * 1000)
+        return plain_words.Summary(missing="timeout", ms=waited)
     except Exception:
         logger.warning(f"No plain words for a card of {tool_name}", exc_info=True)
         return None

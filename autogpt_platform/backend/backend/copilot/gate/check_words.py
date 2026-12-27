@@ -117,14 +117,17 @@ class CardWords(BaseModel):
     # Those that the check read.
     checked: list[str] = []
 
-    def lines(self, *, in_plain_words: bool) -> list[str]:
-        """What stands under the reason. Where the card says in plain words what the call
-        does, its note is left out, and what the check read is for whoever opens the
-        code (``checked``)."""
-        if in_plain_words:
-            return self.unchecked
-        note = [_plain(f"The check's note: “{self.note}”")] if self.note else []
-        return [*note, *self.unchecked, *self.checked]
+    def lines(self) -> list[str]:
+        """What stands under the reason."""
+        return [*self._note(), *self.unchecked, *self.checked]
+
+    def beside_the_code(self) -> list[str]:
+        """What of it only those read who open the code, where the card says in plain words
+        what that does. The rest stays in view."""
+        return [*self._note(), *self.checked]
+
+    def _note(self) -> list[str]:
+        return [_plain(f"The check's note: “{self.note}”")] if self.note else []
 
 
 def refusal_message(

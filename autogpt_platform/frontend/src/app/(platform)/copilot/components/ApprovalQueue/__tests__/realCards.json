@@ -1801,7 +1801,9 @@
         "plain_words_missing": null,
         "folded": {
           "fields": ["command", "timeout"],
-          "lines": []
+          "lines": [
+            "The check's note: “Can't be undone, and wasn't named in the request.”"
+          ]
         },
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,
@@ -1878,6 +1880,7 @@
         "folded": {
           "fields": ["command", "timeout"],
           "lines": [
+            "The check's note: “Can't be undone, and wasn't named in the request.”",
             "It runs code from “/Users/sam/Pictures/dupes.py”, which the check read."
           ]
         },

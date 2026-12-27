@@ -208,6 +208,7 @@ def review_payload(
     clipped = [key for key in shown if shown[key] is not redacted[key]]
     words = _judges_words(judgement, reason)
     said = summary.words if summary else None
+    folded = names_of_code(args, subject) if said else []
     offered = (
         _rules_offered(tool_name, subject, spend, reason_kind) if offer_rules else []
     )
@@ -232,13 +233,13 @@ def review_payload(
         reason_code=judgement.code if judgement else "",
         check_note=words.note,
         details=[
-            *words.lines(in_plain_words=said is not None),
+            *(words.unchecked if folded else words.lines()),
             *([CUT_SHORT] if clipped and judgement and judgement.tuned else []),
         ],
         plain_words=said,
         plain_words_missing=summary.missing if summary else None,
         folded=(
-            Folded(fields=names_of_code(args, subject), lines=words.checked)
+            Folded(fields=folded, lines=words.beside_the_code() if folded else [])
             if said
             else None
         ),

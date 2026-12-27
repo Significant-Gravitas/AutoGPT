@@ -89,14 +89,16 @@ test("a command's card says what it does, and keeps the command one tap away", a
   expect(screen.getByText(words.title)).toBeDefined();
 });
 
-test("the files a command runs are named with the command", async () => {
+test("the check's note and the files a command runs are with the command", async () => {
   await renderChat(realCard("Command On Your Computer"));
-  const file =
-    "It runs code from “/Users/sam/Pictures/dupes.py”, which the check read.";
+  const lines = [
+    "The check's note: “Can't be undone, and wasn't named in the request.”",
+    "It runs code from “/Users/sam/Pictures/dupes.py”, which the check read.",
+  ];
 
-  expect(screen.queryByText(file)).toBeNull();
+  lines.forEach((line) => expect(screen.queryByText(line)).toBeNull());
   fireEvent.click(screen.getByRole("button", { name: "Show the command" }));
-  expect(screen.getByText(file)).toBeDefined();
+  lines.forEach((line) => expect(screen.getByText(line)).toBeDefined());
 });
 
 test("what nobody has checked is said beside the words, not under the command", async () => {

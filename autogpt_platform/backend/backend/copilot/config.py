@@ -370,7 +370,8 @@ class ChatConfig(BaseSettings):
     gate_second_look_model: str = Field(
         default="anthropic/claude-haiku-5-5",
         description="Model that says what a command on a card does where "
-        "``gate_tuned_llm_model`` refuses to look at it.",
+        "``gate_tuned_llm_model`` gives no summary that can be used, as where it "
+        "refuses to look at the code.",
     )
     read_screen_shadow_sample_rate: float = Field(
         default=1.0,

@@ -77,7 +77,10 @@ async def test_it_takes_the_place_of_the_checks_own_note():
     # For whoever opens the command.
     assert card["folded"] == {
         "fields": ["command"],
-        "lines": ["It runs code from “/home/user/old.sh”, which the check read."],
+        "lines": [
+            "The check's note: “Deletes a folder for good.”",
+            "It runs code from “/home/user/old.sh”, which the check read.",
+        ],
     }
     # Later commands are still compared with a rejected one by it.
     assert card["check_note"] == "Deletes a folder for good."
@@ -279,6 +282,7 @@ async def test_what_sonnet_refuses_to_look_at_haiku_is_asked():
         (SAID.replace("title", "name"), "unparsed"),
         (SAID.replace("everything in it", "it is safe to run"), "vouched"),
         (SAID.replace(WORDS.undo, "You should allow this."), "vouched"),
+        (SAID.replace(WORDS.undo, "Don’t worry about it."), "vouched"),
     ],
 )
 async def test_without_words_the_card_is_as_it_was_and_says_so(written, why):
@@ -315,6 +319,8 @@ async def test_all_of_it_together_holds_the_card_up_only_so_long():
             card = await _card(chat)
 
     assert (card["plain_words"], card["plain_words_missing"]) == (None, "timeout")
+    [event] = chat.events(PostHogEvent.CHAT_GATE_DECISION)
+    assert event["plain_words_ms"] == 50
 
 
 async def test_files_that_could_not_be_read_for_the_judge_are_not_asked_for_again():
@@ -336,6 +342,16 @@ async def test_code_that_is_too_long_is_not_summed_up_by_its_first_part():
     chat = ExplainedChat()
 
     card = await _card(chat, "echo " + "x" * 60_000)
+
+    assert (card["plain_words_missing"], chat.shown) == ("too_long", [])
+
+
+async def test_nor_is_a_script_that_was_read_only_in_part():
+    """Not every character is one byte, so its start can be short enough."""
+    chat = ExplainedChat()
+    chat.shell.files = RunFiles(texts={"/home/user/old.sh": "echo я"}, cut=True)
+
+    card = await _card(chat, "bash old.sh")
 
     assert (card["plain_words_missing"], chat.shown) == ("too_long", [])
 

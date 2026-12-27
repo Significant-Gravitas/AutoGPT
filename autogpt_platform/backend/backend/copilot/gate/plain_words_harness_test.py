@@ -6,7 +6,7 @@ judge says, and what each writes for the card.
 """
 
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 from backend.copilot import gate
 from backend.copilot.gate.deciding_harness_test import TunedChat
@@ -29,11 +29,14 @@ class ExplainedChat(TunedChat):
     def __init__(self, served: Any = "tuned") -> None:
         super().__init__(served)
         self.says("consequential", "within_task", reason="Deletes a folder for good.")
-        self.judges = self.sonnet_says.return_value
-        self.sonnet_says = AsyncMock(side_effect=self._claude)
         self.written: dict[str, Any] = {SONNET: SAID, HAIKU: SAID}
         # What each was shown for the card, in turn.
         self.shown: list[tuple[str, str]] = []
+
+    def says(self, tier: str, auth: str, reason: str = "It ships the app.") -> None:
+        super().says(tier, auth, reason)
+        self.judges = self.sonnet_says.return_value
+        self.sonnet_says.side_effect = self._claude
 
     async def _claude(self, *, model: str, messages: list[dict], **_: Any) -> Any:
         system, user = (message["content"] for message in messages)

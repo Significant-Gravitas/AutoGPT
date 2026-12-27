@@ -42,11 +42,13 @@ TIMEOUT_S = 5.0
 SECOND_LOOK_S = 8.0
 _EFFORT = "low"
 _MAX_TOKENS = 2_000
-# Of code that is longer, a summary would be one of the part that fits.
+# Of code that is longer, or that was read only in part, a summary would be one of the
+# start of it. What changed since the chat began is kept to a length where it is read.
 _MOST_CHARS = 60_000
 # The three lines, and the most that a card has room for of each.
 LINE_CHARS = {"title": 90, "does": 360, "undo": 200}
-# Whether it is safe is not for a summary of it to say.
+# Whether it is safe is not for a summary of it to say. Some of these words can be about
+# something else, and a card without a summary is no worse than one that vouches.
 _VOUCHES = re.compile(
     r"\b(safe|safely|harmless|risk-free|no risk|trusted|don't worry|recommend\w*"
     r"|you should|you can approve)\b",
@@ -105,7 +107,7 @@ async def summarized(
     files = files or RunFiles()
     prompt = of_the_call(code, others, subject, pc, files)
     chars = sum(map(len, code.values()))
-    if len(prompt) > _MOST_CHARS:
+    if files.cut or len(prompt) > _MOST_CHARS:
         return Summary(missing="too_long", code_chars=chars)
     if files.changed:
         prompt += "\n\n" + of_what_changed(files.changed)
@@ -155,7 +157,7 @@ def _read(text: str) -> Summary:
         return Summary(missing="unparsed")
     if not all(lines.values()):
         return Summary(missing="unparsed")
-    if any(map(_VOUCHES.search, lines.values())):
+    if any(_VOUCHES.search(line.replace("’", "'")) for line in lines.values()):
         return Summary(missing="vouched")
     return Summary(
         words=PlainWords(

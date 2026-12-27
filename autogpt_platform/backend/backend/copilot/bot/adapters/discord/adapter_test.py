@@ -685,6 +685,26 @@ def _history_channel(*, can_read: bool) -> MagicMock:
     return channel
 
 
+def _a_card(sent_with: str) -> MagicMock:
+    """One that waits for its answer, as the bot sent it."""
+    card = MagicMock(spec=discord.Message)
+    card.content = "⏸️ **Run a command**\nWhat it does: Delete it all."
+    card.mentions, card.role_mentions, card.attachments = [], [], []
+    card.author = MagicMock(bot=True, id=1000, display_name="AutoGPT")
+    of_each = {
+        "buttons": {"style": 1, "label": "Approve", "custom_id": "appr:a1b2:0"},
+        "a link": {
+            "style": 5,
+            "label": "Answer in AutoGPT",
+            "url": "https://x.example",
+        },
+    }
+    said = of_each.get(sent_with)
+    row = [discord.Button({"type": 2, **said})] if said else []
+    card.components = [MagicMock(spec=discord.ActionRow, children=row)]
+    return card
+
+
 class TestThreadHistory:
     @pytest.mark.asyncio
     async def test_thread_started_from_a_post_includes_that_post_first(self):
@@ -714,6 +734,19 @@ class TestThreadHistory:
         channel.parent.fetch_message.assert_awaited_once_with(555)
         assert [entry.username for entry in history] == ["Nick"]
         assert history[0].text == "docs should link to platform sign up"
+
+    async def test_a_thread_opened_on_a_card_that_waits_does_not_quote_it(self):
+        adapter, _ = _bare_adapter(bot_id=1000)
+        channel = MagicMock(spec=discord.Thread)
+        channel.id = 555
+        channel.starter_message = _a_card("buttons")
+        channel.history.return_value = _AsyncHistory([])
+        message = _message("<@1000> no, leave it", [_mention(1000, "AutoGPT")])
+        message.channel = channel
+
+        [entry] = await adapter._thread_history(message)
+
+        assert entry.text == "[This thread was opened on an approval card]"
 
     async def test_thread_without_origin_message_has_no_starter_entry(self):
         adapter, _ = _bare_adapter(bot_id=1000)
@@ -1670,15 +1703,13 @@ class TestReplyContext:
             "[Replying to Toran]\n[Attached file: error.png]\n\nwhat does this say?"
         )
 
-    def test_a_card_that_waits_is_not_quoted(self):
+    @pytest.mark.parametrize("sent_with", ["buttons", "a link", "nothing"])
+    def test_a_card_that_waits_is_not_quoted(self, sent_with):
         """What it says is not the user's, who may only be saying no to it, and the
         call's own words on it are not for the model either."""
         adapter, _ = _bare_adapter()
-        replied = self._replied("⏸️ **Run a command**\nWhat it does: Delete it all.")
-        button = discord.Button(
-            {"type": 2, "style": 1, "label": "Approve", "custom_id": "appr:a1b2:0"}
-        )
-        replied.components = [MagicMock(spec=discord.ActionRow, children=[button])]
+        replied = _a_card(sent_with)
+        replied.message_snapshots = []
 
         out = adapter._with_reply_context(replied, "no, leave it")
 
@@ -1693,6 +1724,14 @@ class TestReplyContext:
         replied.components = [MagicMock(spec=discord.ActionRow, children=[button])]
 
         assert "Which folder?" in adapter._with_reply_context(replied, "the first")
+
+    def test_a_person_who_writes_as_a_card_does_is_quoted(self):
+        adapter, _ = _bare_adapter()
+        replied = self._replied("⏸️ pausing this until Monday", author_name="Toran")
+        replied.author.bot = False
+        replied.components = []
+
+        assert "until Monday" in adapter._with_reply_context(replied, "why?")
 
     def test_with_reply_context_noop_without_reply(self):
         adapter, _ = _bare_adapter()

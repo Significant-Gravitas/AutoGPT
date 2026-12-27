@@ -13,7 +13,7 @@ from prisma.enums import ReviewStatus
 from pydantic import BaseModel
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
-from backend.copilot.constants import AUTOPILOT_NAME
+from backend.copilot.constants import AUTOPILOT_NAME, CARD_MARK
 from backend.data.db_accessors import review_db
 from backend.util.clients import get_scheduler_client
 
@@ -59,7 +59,7 @@ class CardView(BaseModel):
 def card_for(row: PendingHumanReviewModel) -> CardView:
     payload = row.payload if isinstance(row.payload, dict) else {}
     headline = payload_headline(payload)
-    lines = [f"⏸️ **{headline}**"]
+    lines = [f"{CARD_MARK} **{headline}**"]
     reason = _reason_line(payload)
     if reason:
         lines.append(reason)

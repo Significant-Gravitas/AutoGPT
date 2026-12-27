@@ -9,6 +9,7 @@ import pytest
 from backend.blocks._base import Block
 from backend.blocks.code_executor import ExecuteCodeStepBlock
 from backend.blocks.heygen.avatar_video import CreateHeyGenAvatarVideoBlock
+from backend.blocks.sql_query_block import SQLQueryBlock
 from backend.copilot.gate import check_action
 from backend.copilot.gate.declined_harness_test import playing
 from backend.copilot.gate.plain_words_harness_test import (
@@ -29,6 +30,7 @@ from backend.copilot.sdk.computer_use_approval import (
 from backend.util.posthog_events import PostHogEvent
 
 _OUTSIDE = mcp_subject("https://db.example/mcp", "run_query")
+_NOTE = "The check's note: “Deletes a folder for good.”"
 
 
 @pytest.fixture(autouse=True)
@@ -115,7 +117,19 @@ async def test_only_what_the_words_are_about_is_folded_away(inputs, fields):
     card = await _block_card(ExplainedChat(), ExecuteCodeStepBlock(), inputs)
 
     assert card["plain_words"] == WORDS.model_dump()
-    assert card["folded"] == {"fields": fields, "lines": []}
+    assert (card["folded"], card["details"]) == (
+        {"fields": fields, "lines": [_NOTE]},
+        [],
+    )
+
+
+async def test_where_nothing_is_the_checks_note_stays_in_view():
+    inputs = {"step": {"code": "f()", "sandbox": "sbx"}}
+
+    card = await _block_card(ExplainedChat(), ExecuteCodeStepBlock(), inputs)
+
+    assert card["plain_words"] == WORDS.model_dump()
+    assert (card["folded"], card["details"]) == ({"fields": [], "lines": []}, [_NOTE])
 
 
 async def test_a_script_for_the_apps_there_is_told_whose_computer_it_works():
@@ -208,6 +222,20 @@ async def test_what_an_outside_tool_calls_a_code_can_be_none(inputs):
     card = await _outside_card(chat, inputs)
 
     assert _is_as_it_was(chat, card)
+
+
+async def test_what_the_sql_block_runs_is_explained():
+    chat = ExplainedChat()
+    query = "DELETE FROM orders\nWHERE paid = false"
+
+    card = await _block_card(
+        chat, SQLQueryBlock(), {"query": query, "read_only": False}
+    )
+
+    assert card["plain_words"] == WORDS.model_dump()
+    assert card["folded"] == {"fields": ["query"], "lines": []}
+    [(_, shown)] = chat.shown
+    assert query in shown and "The tool “SQL Query”." in shown
 
 
 async def test_a_text_to_be_read_aloud_is_no_code():

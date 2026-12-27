@@ -2,7 +2,7 @@
 
 By their names, as ``ApprovalFields`` tells which to draw as code, and by whose they are:
 what a video block calls its script is read aloud, and what an outside tool calls a code
-can be a coupon's.
+can be a coupon's. A query is SQL where it reads as that, whoever's it is.
 """
 
 import re
@@ -70,11 +70,10 @@ def _is_code(key: str, value: Any, subject: Subject | None) -> bool:
         or is_computer_use(subject.key)
     ):
         return named
-    if not subject.key.startswith("mcp:"):
-        return False
     start = value[:_START_CHARS]
-    if key == _QUERY and _READS_AS_SQL.search(start):
-        return True
+    is_sql = key == _QUERY and _READS_AS_SQL.search(start) is not None
+    if is_sql or not subject.key.startswith("mcp:"):
+        return is_sql
     return key in _ALWAYS or (
         (named or key == _QUERY) and _READS_AS_CODE.search(start) is not None
     )

@@ -98,6 +98,8 @@ _RANK_ROLE = 2
 _RANK_PREFIX = 3
 # A raw Discord mention token: user ``<@id>`` / ``<@!id>`` or role ``<@&id>``.
 _RAW_MENTION = re.compile(r"<@([!&]?)(\d{15,21})>")
+# In place of the words of one that waits.
+_A_CARD = "an approval card"
 # First word after an @ that is not inside an email, URL or existing token.
 _MENTION_CANDIDATE = re.compile(r"(?<![\w@<])@([A-Za-z0-9_][\w'\-]{0,31})")
 
@@ -858,7 +860,7 @@ class DiscordAdapter(SocketAdapter):
             return message_text
         if choice_ui.is_card(replied):
             # What it says is neither the user's words nor meant for the model.
-            prefix = "[Replying to an approval card]"
+            prefix = f"[Replying to {_A_CARD}]"
             return f"{prefix}\n\n{message_text}" if message_text else prefix
         quoted = _with_attachment_names(self._message_text(replied), replied)
         if not quoted:
@@ -1130,6 +1132,8 @@ class DiscordAdapter(SocketAdapter):
         session produced it, not to this thread's.
         """
         text = _with_attachment_names(self._strip_mentions(starter), starter)
+        if choice_ui.is_card(starter):
+            text = f"[This thread was opened on {_A_CARD}]"
         if not text:
             return None
         return MessageHistoryEntry(

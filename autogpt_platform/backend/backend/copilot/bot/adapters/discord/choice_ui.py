@@ -27,6 +27,7 @@ from backend.copilot.bot.adapters.base import (
 )
 from backend.copilot.bot.bot_backend import BotBackend
 from backend.copilot.bot.choices import QUESTION_KIND, ButtonKind
+from backend.copilot.constants import CARD_MARK
 
 from .location import location_of
 
@@ -75,7 +76,9 @@ def build_choice_view(
 
 def is_card(message: discord.Message) -> bool:
     """Whether it is an approval card that nobody has answered: that takes its buttons
-    and its words away."""
+    and its words away. One whose buttons failed was sent without them."""
+    if message.author.bot and message.content.startswith(CARD_MARK):
+        return True
     rows = [row for row in message.components if isinstance(row, discord.ActionRow)]
     return any(
         isinstance(item, discord.Button)
