@@ -1,0 +1,305 @@
+"""Save refuses a missing or rejected memory key, and still queues on a timeout."""
+
+import asyncio
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import openai
+import pytest
+
+from backend.copilot.graphiti import health
+from backend.copilot.graphiti.health import (
+    USER_KEY_REJECTED,
+    USER_MODEL_NOT_ALLOWED,
+    USER_NO_CREDIT,
+    USER_NOT_SET_UP,
+    ProbeResult,
+)
+from backend.copilot.model import ChatSession
+from backend.copilot.tools.graphiti_store import MemoryStoreTool
+from backend.copilot.tools.models import ErrorResponse, MemoryStoreResponse
+
+
+def _session() -> ChatSession:
+    return ChatSession(
+        session_id="test-session",
+        user_id="test-user",
+        title=None,
+        messages=[],
+        usage=[],
+        credentials={},
+        started_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+
+
+@pytest.fixture(autouse=True)
+def _memory_is_set_up():
+    ok = MagicMock(status="ok", message=None)
+    with (
+        patch(
+            "backend.copilot.tools.graphiti_store.user_setup_problem",
+            return_value=None,
+        ),
+        patch(
+            "backend.copilot.tools.graphiti_store.probe_embedder",
+            new=AsyncMock(return_value=ok),
+        ),
+        patch(
+            "backend.copilot.tools.graphiti_store.probe_llm",
+            new=AsyncMock(return_value=ok),
+        ),
+        patch(
+            "backend.copilot.tools.graphiti_store.resolve_user_name",
+            new_callable=AsyncMock,
+            return_value="Alice",
+        ),
+    ):
+        yield
+
+
+async def _store():
+    return await MemoryStoreTool()._execute(
+        user_id="user-1",
+        session=_session(),
+        name="pref",
+        content="likes python",
+    )
+
+
+@pytest.mark.asyncio
+async def test_store_with_a_rejected_key_says_so_and_queues_nothing():
+    mock_enqueue = AsyncMock(return_value=True)
+    rejected = MagicMock(status="rejected", message="Memory: key rejected.")
+    with (
+        patch(
+            "backend.copilot.tools.graphiti_store.probe_embedder",
+            new=AsyncMock(return_value=rejected),
+        ),
+        patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue),
+    ):
+        result = await _store()
+
+    assert isinstance(result, ErrorResponse)
+    assert result.message == USER_KEY_REJECTED
+    mock_enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_store_with_a_rejected_extraction_key_says_so_and_queues_nothing():
+    mock_enqueue = AsyncMock(return_value=True)
+    rejected = MagicMock(status="rejected", message="Memory: key rejected.")
+    with (
+        patch(
+            "backend.copilot.tools.graphiti_store.probe_llm",
+            new=AsyncMock(return_value=rejected),
+        ),
+        patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue),
+    ):
+        result = await _store()
+
+    assert isinstance(result, ErrorResponse)
+    assert result.message == USER_KEY_REJECTED
+    mock_enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("probe", ["probe_embedder", "probe_llm"])
+@pytest.mark.parametrize(
+    ("code", "says"), [(402, USER_NO_CREDIT), (403, USER_MODEL_NOT_ALLOWED)]
+)
+async def test_store_says_why_when_a_refusal_would_lose_the_memory(probe, code, says):
+    mock_enqueue = AsyncMock(return_value=True)
+    refused = ProbeResult("refused", "for the admin", 0.0, http_status=code)
+    with (
+        patch(
+            f"backend.copilot.tools.graphiti_store.{probe}",
+            new=AsyncMock(return_value=refused),
+        ),
+        patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue),
+    ):
+        result = await _store()
+
+    assert isinstance(result, ErrorResponse)
+    assert result.message == says
+    mock_enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("probe", ["probe_embedder", "probe_llm"])
+@pytest.mark.parametrize("code", [429, 500, 503])
+async def test_store_still_queues_on_a_refusal_that_may_pass(probe, code):
+    mock_enqueue = AsyncMock(return_value=True)
+    refused = ProbeResult("refused", "for the admin", 0.0, http_status=code)
+    with (
+        patch(
+            f"backend.copilot.tools.graphiti_store.{probe}",
+            new=AsyncMock(return_value=refused),
+        ),
+        patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue),
+    ):
+        result = await _store()
+
+    assert isinstance(result, MemoryStoreResponse)
+    mock_enqueue.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_store_still_queues_when_a_probe_cannot_reach_the_provider():
+    mock_enqueue = AsyncMock(return_value=True)
+    unreachable = MagicMock(status="unreachable", message="did not answer")
+    with (
+        patch(
+            "backend.copilot.tools.graphiti_store.probe_embedder",
+            new=AsyncMock(return_value=unreachable),
+        ),
+        patch(
+            "backend.copilot.tools.graphiti_store.probe_llm",
+            new=AsyncMock(return_value=unreachable),
+        ),
+        patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue),
+    ):
+        result = await _store()
+
+    assert isinstance(result, MemoryStoreResponse)
+    mock_enqueue.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_store_without_a_key_says_so_and_queues_nothing():
+    mock_enqueue = AsyncMock(return_value=True)
+    with (
+        patch(
+            "backend.copilot.tools.graphiti_store.user_setup_problem",
+            return_value=USER_NOT_SET_UP,
+        ),
+        patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue),
+    ):
+        result = await _store()
+
+    assert isinstance(result, ErrorResponse)
+    assert result.message == USER_NOT_SET_UP
+    mock_enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_store_asks_both_providers_at_once():
+    asked: list[str] = []
+    both_asked = asyncio.Event()
+
+    def probe(name: str):
+        async def ask():
+            asked.append(name)
+            if len(asked) == 2:
+                both_asked.set()
+            # One after the other, the first would wait here for the second.
+            await both_asked.wait()
+            return MagicMock(status="rejected" if name == "llm" else "ok")
+
+        return ask
+
+    mock_enqueue = AsyncMock(return_value=True)
+    with (
+        patch("backend.copilot.tools.graphiti_store.probe_embedder", probe("embedder")),
+        patch("backend.copilot.tools.graphiti_store.probe_llm", probe("llm")),
+        patch("backend.copilot.tools.graphiti_store._KEY_CHECK_WAIT_SECONDS", 10),
+        patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue),
+    ):
+        result = await _store()
+
+    assert isinstance(result, ErrorResponse)
+    assert result.message == USER_KEY_REJECTED
+    mock_enqueue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_store_does_not_wait_for_a_provider_that_hangs():
+    """The save goes ahead; the check runs on and leaves its answer behind."""
+    release = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def hangs():
+        await release.wait()
+        finished.set()
+        return MagicMock(status="ok")
+
+    mock_enqueue = AsyncMock(return_value=True)
+    with (
+        patch("backend.copilot.tools.graphiti_store.probe_embedder", hangs),
+        patch("backend.copilot.tools.graphiti_store._KEY_CHECK_WAIT_SECONDS", 0.05),
+        patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue),
+    ):
+        result = await asyncio.wait_for(_store(), 10)
+
+    assert isinstance(result, MemoryStoreResponse)
+    mock_enqueue.assert_awaited_once()
+    assert not finished.is_set()
+    release.set()
+    await asyncio.wait_for(finished.wait(), 10)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("probe", ["probe_embedder", "probe_llm"])
+@pytest.mark.parametrize("failure", [RuntimeError("no loop"), asyncio.CancelledError()])
+async def test_store_still_queues_when_a_check_itself_fails(probe, failure):
+    """A check that breaks says nothing about the key."""
+    mock_enqueue = AsyncMock(return_value=True)
+    with (
+        patch(
+            f"backend.copilot.tools.graphiti_store.{probe}",
+            new=AsyncMock(side_effect=failure),
+        ),
+        patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue),
+    ):
+        result = await _store()
+
+    assert isinstance(result, MemoryStoreResponse)
+    mock_enqueue.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_slow_check_that_ends_rejected_stops_the_next_save():
+    """The first save cannot wait for the answer. The next one has it, without
+    asking the provider again."""
+    release = asyncio.Event()
+    asked = 0
+
+    async def answer_late(_request: httpx.Request) -> httpx.Response:
+        nonlocal asked
+        asked += 1
+        await release.wait()
+        return httpx.Response(401, json={"error": {"message": "bad key"}})
+
+    client = openai.AsyncOpenAI(
+        api_key="k",
+        max_retries=0,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer_late)),
+    )
+    config = MagicMock(embedder_model="text-embedding-3-small")
+    config.resolve_embedder_api_key.return_value = "k"
+    mock_enqueue = AsyncMock(return_value=True)
+    health.reset_for_tests()
+    try:
+        with (
+            patch.object(health, "graphiti_config", config),
+            patch.object(health.openai, "AsyncOpenAI", return_value=client),
+            patch(
+                "backend.copilot.tools.graphiti_store.probe_embedder",
+                health.probe_embedder,
+            ),
+            patch("backend.copilot.tools.graphiti_store._KEY_CHECK_WAIT_SECONDS", 0.05),
+            patch("backend.copilot.tools.graphiti_store.enqueue_episode", mock_enqueue),
+        ):
+            first = await _store()
+            release.set()
+            await asyncio.wait_for(health.probe_embedder(), 10)
+            second = await _store()
+    finally:
+        health.reset_for_tests()
+
+    assert isinstance(first, MemoryStoreResponse)
+    assert isinstance(second, ErrorResponse)
+    assert second.message == USER_KEY_REJECTED
+    mock_enqueue.assert_awaited_once()
+    assert asked == 1

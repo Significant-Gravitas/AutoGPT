@@ -20,7 +20,12 @@ export function useExpertOverview(
     { query: { select: okData } },
   );
   const filesQuery = useListWorkspaceFiles(
-    { expert_id: expertId, origin: "generated", limit: OUTPUTS_LIMIT },
+    {
+      expert_id: expertId,
+      origin: "generated",
+      limit: OUTPUTS_LIMIT,
+      include_team_files: true,
+    },
     { query: { select: okData } },
   );
 

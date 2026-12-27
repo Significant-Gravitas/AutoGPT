@@ -1,6 +1,8 @@
 """v2 credential create keeps an API key's expiry and refuses a past one (#16234)."""
 
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Annotated
 from unittest.mock import AsyncMock
@@ -29,6 +31,19 @@ _REQUEST = TypeAdapter(Annotated[CredentialCreateRequest, Body(discriminator="ty
 
 @pytest.fixture
 def create(mocker: pytest_mock.MockFixture) -> AsyncMock:
+    """The store's create, with the route's live check of the caller's role
+    letting it through (`api/request_path/v2_credential_scope_test.py` runs
+    it for real)."""
+
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs) -> AsyncIterator[bool]:
+        yield True
+
+    mocker.patch(
+        "backend.api.external.v2.integrations.credentials"
+        ".live_resource_permission_barrier",
+        allowed,
+    )
     return mocker.patch(
         "backend.api.external.v2.integrations.credentials.creds_manager.create",
         new_callable=AsyncMock,

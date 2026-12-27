@@ -13,6 +13,7 @@ including that nothing a routine's own turn does can create another one.
 """
 
 import logging
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -25,6 +26,7 @@ from backend.data.db_accessors import experts_db
 from backend.util.exceptions import RoutineNotFoundError, RoutineUnansweredAsksError
 
 from .base import BaseTool
+from .capability_gates import SWITCHES_ROUTINES_OFF
 from .expert_scope import RoutineOwner, resolve_routine_owner
 from .models import (
     ErrorResponse,
@@ -108,7 +110,9 @@ class ListRoutinesTool(BaseTool):
         owner = await resolve_routine_owner(user_id, session, expert_id)
         if isinstance(owner, ErrorResponse):
             return owner
-        routines = await experts_db().list_routines(user_id, owner.expert_id)
+        routines = await experts_db().list_routines(
+            user_id, owner.expert_id, organization_id=session.organization_id
+        )
         return RoutinesResponse(
             message=(
                 f"{len(routines)} routine(s); "
@@ -235,6 +239,14 @@ class ScheduleRoutineTool(BaseTool):
             "required": ["enabled"],
         }
 
+    def answers_to(self, args: dict[str, Any] | None) -> tuple[frozenset[str], ...]:
+        """A routine's own run may start none (``ROUTINE_SELF_ESCALATION_TOOLS``).
+        Switching one off is how a run whose work is done ends itself."""
+        own = super().answers_to(args)
+        if args is None or _only_switches_off(args):
+            return (*own, SWITCHES_ROUTINES_OFF)
+        return own
+
     def activity_event(
         self,
         session: ChatSession,
@@ -293,7 +305,14 @@ class ScheduleRoutineTool(BaseTool):
             return credential_pins
         try:
             routine = await self._apply(
-                user_id, owner, routine_id, enabled, pinned, credential_pins, kwargs
+                user_id,
+                owner,
+                routine_id,
+                enabled,
+                pinned,
+                credential_pins,
+                kwargs,
+                session.organization_id,
             )
         except RoutineUnansweredAsksError as e:
             return ErrorResponse(
@@ -360,7 +379,11 @@ class ScheduleRoutineTool(BaseTool):
             if requested == current and in_owner_scope:
                 return requested
             target = await get_chat_session(requested, user_id)
-            if target is None or target.expert_id != owner.expert_id:
+            if (
+                target is None
+                or target.expert_id != owner.expert_id
+                or target.organization_id != session.organization_id
+            ):
                 return ErrorResponse(
                     message=(
                         f"Session {requested} not found, not owned by the "
@@ -412,7 +435,12 @@ class ScheduleRoutineTool(BaseTool):
         existing = None
         grant = kwargs.get("grants_credentials")
         if routine_id:
-            current = await experts_db().get_routine(routine_id)
+            current = await experts_db().get_routine(
+                routine_id,
+                user_id=user_id,
+                expert_id=owner.expert_id,
+                organization_id=session.organization_id,
+            )
             if current is not None and current.expert_id == owner.expert_id:
                 existing = current.credential_pins
                 if grant is None:
@@ -436,6 +464,7 @@ class ScheduleRoutineTool(BaseTool):
         pinned_session_id: str | None,
         credential_pins: CredentialPins | None,
         kwargs: dict[str, Any],
+        organization_id: str | None,
     ) -> ExpertRoutine:
         run_at = _run_at(kwargs.get("delay_seconds"))
         crons = kwargs.get("crons")
@@ -444,6 +473,7 @@ class ScheduleRoutineTool(BaseTool):
             created = await experts_db().create_routine(
                 user_id,
                 owner.expert_id,
+                organization_id=organization_id,
                 title=kwargs.get("title") or "",
                 prompt=kwargs.get("prompt") or "",
                 crons=crons,
@@ -456,6 +486,9 @@ class ScheduleRoutineTool(BaseTool):
                 # default rather than a change to leave alone.
                 grants_credentials=True if grant is None else bool(grant),
                 credential_pins=credential_pins,
+                # Minted once, so a resend after a lost answer finds the
+                # routine this call made.
+                routine_id=str(uuid.uuid4()),
             )
             if not enabled:
                 return created
@@ -466,12 +499,13 @@ class ScheduleRoutineTool(BaseTool):
             crons, run_at = None, None
         if not enabled:
             return await experts_db().disable_routine(
-                user_id, owner.expert_id, routine_id
+                user_id, owner.expert_id, routine_id, organization_id=organization_id
             )
         return await experts_db().enable_routine(
             user_id,
             owner.expert_id,
             routine_id,
+            organization_id=organization_id,
             prompt=kwargs.get("prompt"),
             crons=crons,
             run_at=run_at,
@@ -486,6 +520,11 @@ class ScheduleRoutineTool(BaseTool):
             grants_credentials=grant,
             credential_pins=credential_pins,
         )
+
+
+def _only_switches_off(args: dict[str, Any]) -> bool:
+    """Without a ``routine_id`` the call makes a new routine, switched off or not."""
+    return bool(args.get("routine_id")) and args.get("enabled") is False
 
 
 def _run_at(delay_seconds: int | None) -> datetime | None:

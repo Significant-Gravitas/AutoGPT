@@ -1,7 +1,9 @@
 """The Default voices ElevenLabs switches off on 2026-12-31, and the replacement
 it suggests for each (elevenlabs.io/docs/help-center/product/voices/my-voices/
 what-are-default-voices, read 2026-12-11). Its API lists two more, Adam and
-Bella, which that page doesn't name."""
+Bella, which that page doesn't name. For Callum the page gives
+fs2OqxduwXgp9foh2xjK, which ElevenLabs answers with voice_not_found; the
+Voice Library's "Callum - Husky Trickster" is 5OSluWlAJntR1KG2pWaB."""
 
 from datetime import date, datetime, timezone
 
@@ -16,7 +18,7 @@ _REPLACEMENT_VOICES: dict[str, str] = {
     "FGY2WhTYpPnrIDTdsKH5": "WQP7cQUF5aAS6Axh5yaa",  # Laura -> Elara
     "IKne3meq5aSn9XLyUdCD": "jSuBIjxMKhqIfb0wCK1F",  # Charlie -> Baxter
     "JBFqnCBsd6RMkjVDRZzb": "6WwXjDDEMyNmFG95zycZ",  # George -> Eldrin
-    "N2lVS1w4EtoT3dr4eOWO": "fs2OqxduwXgp9foh2xjK",  # Callum -> Callum (library)
+    "N2lVS1w4EtoT3dr4eOWO": "5OSluWlAJntR1KG2pWaB",  # Callum -> Callum (library)
     "SAz9YHcvj6GT2YYXdXww": "dvbL7qkNGZY1IqPGZAjM",  # River -> Elowen
     "SOYHLrjzK2X1ezoPC6cr": "10NkTYmU7tSz3Kkl3Lex",  # Harry -> Kaelen
     "TX3LPaxmHKxFdv7VOQHJ": "ktkP7Nsj67dw2zcplQYt",  # Liam -> Lawrence

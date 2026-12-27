@@ -256,9 +256,11 @@ async def test_expert_scope_reaches_both_submitters_and_the_owner_pays(trigger):
             "u", expert_id="expert-1", trigger=trigger
         )
 
-    budget.assert_awaited_once_with("u")
-    dream_spy.assert_awaited_once_with("u", expert_id="expert-1", trigger=trigger)
-    rat_spy.assert_awaited_once_with("u", expert_id="expert-1")
+    budget.assert_awaited_once_with("u", org_id=None)
+    dream_spy.assert_awaited_once_with(
+        "u", expert_id="expert-1", organization_id=None, trigger=trigger
+    )
+    rat_spy.assert_awaited_once_with("u", expert_id="expert-1", organization_id=None)
     assert result.expert_id == "expert-1"
 
 
@@ -267,8 +269,10 @@ async def test_account_scope_runs_the_account_graph():
     with _patched_submitters() as (_, dream_spy, rat_spy):
         result = await run_nightly_batch_submit("u")
 
-    dream_spy.assert_awaited_once_with("u", expert_id=None, trigger="cron")
-    rat_spy.assert_awaited_once_with("u", expert_id=None)
+    dream_spy.assert_awaited_once_with(
+        "u", expert_id=None, organization_id=None, trigger="cron"
+    )
+    rat_spy.assert_awaited_once_with("u", expert_id=None, organization_id=None)
     assert result.expert_id is None
 
 
@@ -292,6 +296,36 @@ async def test_skill_learning_runs_once_per_account_never_per_expert(
         learning.assert_awaited_once_with("u", trigger="nightly")
     else:
         learning.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_organizations_scope_runs_its_own_graph_and_no_learning():
+    """A saved organization's memory scope runs the dream and the sweep on
+    that organization's graph; skill learning stays the account's own."""
+    dream_spy = AsyncMock(return_value=_dream_result())
+    rat_spy = AsyncMock(return_value=_ratification_result())
+    learning = AsyncMock()
+    with patch.object(
+        nightly_batch,
+        "check_dream_budget",
+        new=AsyncMock(return_value=(True, None)),
+    ), patch(
+        "backend.copilot.dream.orchestrator.execute_dream_pass", new=dream_spy
+    ), patch.object(
+        nightly_batch, "run_ratification_pass", new=rat_spy
+    ), patch.object(
+        nightly_batch, "is_feature_enabled", new=AsyncMock(return_value=True)
+    ), patch.object(
+        nightly_batch, "run_skill_learning_pass", new=learning
+    ):
+        result = await run_nightly_batch_submit("u", organization_id="org-1")
+
+    dream_spy.assert_awaited_once_with(
+        "u", expert_id=None, organization_id="org-1", trigger="cron"
+    )
+    rat_spy.assert_awaited_once_with("u", expert_id=None, organization_id="org-1")
+    learning.assert_not_awaited()
+    assert result.organization_id == "org-1"
 
 
 @pytest.mark.asyncio

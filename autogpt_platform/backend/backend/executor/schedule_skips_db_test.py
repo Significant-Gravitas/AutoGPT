@@ -2,15 +2,14 @@
 
 The schedule stays and skips its runs, and its owner gets one alert. These
 fire the stored schedule the way APScheduler does, through the job function,
-against the real scheduler service, database and alert engine. Only the email
-queue is stubbed, so what would be sent is what is checked.
+against the real scheduler service, database and alert engine. Only the email's
+delivery is stubbed, so what would be sent is what is checked.
 """
 
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -43,8 +42,6 @@ from backend.notifications import briefing_runner
 from backend.util.clients import get_scheduler_client
 from backend.util.exceptions import NotFoundError
 from backend.util.test import SpinTestServer
-
-QUEUE = "backend.notifications.briefing_runner.queue_notification_async"
 
 
 @pytest.fixture(autouse=True)
@@ -123,7 +120,11 @@ async def test_a_schedule_whose_key_was_removed_is_kept_and_its_owner_told_once(
 
         # One alert reaches its owner, naming the key and opening the schedule.
         [email] = await _flush_alerts(owner)
-        library_agent_id = await get_library_agent_id_by_graph_id(owner, graph.id)
+        # The Library entry in the workspace the schedule runs in.
+        library_agent_id = await get_library_agent_id_by_graph_id(
+            owner, graph.id, schedule.organization_id or None, schedule.team_id
+        )
+        assert library_agent_id is not None
         assert email.data.primary.subject == (
             f"{graph.name} is skipping its scheduled runs: the key it used was "
             "removed"
@@ -584,11 +585,10 @@ async def _fire(owner: str, graph: GraphModel) -> None:
 
 
 async def _flush_alerts(owner: str) -> list:
-    """The alert pass for one owner, past its debounce: the emails it queues."""
-    queue = AsyncMock(return_value=SimpleNamespace(success=True))
-    with patch(QUEUE, queue):
-        await briefing_runner._flush_user_alerts(owner)
-    return [call.args[0] for call in queue.await_args_list]
+    """The alert pass for one owner, past its debounce: the emails it sends."""
+    deliver = AsyncMock(return_value=True)
+    await briefing_runner._flush_user_alerts(owner, f"alerts-{uuid.uuid4()}", deliver)
+    return [call.args[0] for call in deliver.await_args_list]
 
 
 async def _carried_by_a_briefing(owner: str) -> list[str]:

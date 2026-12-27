@@ -1,6 +1,7 @@
 import { convertChatSessionMessagesToUiMessages } from "@/app/(platform)/copilot/helpers/convertChatSessionToUiMessages";
 import { queueFollowUpMessage } from "@/app/(platform)/copilot/helpers/queueFollowUpMessage";
 import { useCopilotPendingChips } from "@/app/(platform)/copilot/useCopilotPendingChips";
+import { useChatDraftAccess } from "@/app/(platform)/copilot/components/ChatInput/useChatDraft";
 import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
 import { useCopilotStream } from "@/app/(platform)/copilot/useCopilotStream";
 import {
@@ -60,6 +61,7 @@ import {
   isEndedStage,
   isInterviewClosedError,
   isTypingRemembered,
+  OPENING_MESSAGES,
   refusalOf,
   refusedMessageOf,
   rememberTyping,
@@ -77,6 +79,10 @@ import {
 type UiMessages = UIMessage<unknown, UIDataTypes, UITools>[];
 
 const HANDED_OFF_STAGE = "handed_off";
+
+// One draft for the person's interview, the same before the server has
+// answered with its session and after.
+const DRAFT_KEY = "onboarding-interview";
 
 // How the interview runs on the step: the choice between a call and typing,
 // the call, or the typed chat.
@@ -105,6 +111,10 @@ export function useInterviewStep() {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [startFailure, setStartFailure] = useState<StartFailure | null>(null);
   const [startedStage, setStartedStage] = useState<string | null>(null);
+  // The typed interview had never been opened when the step was, so it opens
+  // on Otto's question, and the chat can show that before the server answers.
+  const [isUnopened, setIsUnopened] = useState(false);
+  const draft = useChatDraftAccess(DRAFT_KEY);
   const [readStage, setReadStage] = useState<string | null>(null);
   const [hasAskedToFinish, setHasAskedToFinish] = useState(false);
   const [hasTriedToFinish, setHasTriedToFinish] = useState(false);
@@ -153,7 +163,7 @@ export function useInterviewStep() {
     onTypeInstead: openTyped,
     onLeave: (path) => leaveToTeam(path, "voice"),
     onSkip: skip,
-    onCallStarted: () => forgetTyping(userID),
+    onCallStarted: startedACall,
     onMicrophoneRefused: refuseMicrophone,
     onNoCall: openWithoutCall,
     onStartOverRefused: refuseStartOverByCall,
@@ -175,6 +185,12 @@ export function useInterviewStep() {
     (sessionQuery.isError ||
       (!!sessionQuery.data && sessionQuery.data.status !== 200));
   const hasActiveStream = !!session?.active_stream;
+  const sessionTenantScope = session
+    ? {
+        organizationId: session.organization_id ?? null,
+        teamId: session.team_id ?? null,
+      }
+    : undefined;
 
   // A memo, as in the copilot's useChatSession: useCopilotStream's effects
   // depend on this array, and useHydrateOnStreamEnd compares it by reference
@@ -198,7 +214,9 @@ export function useInterviewStep() {
     isReconnecting,
     isFinishProbing,
   } = useCopilotStream({
+    userId: userID,
     sessionId,
+    sessionTenantScope,
     hydratedMessages,
     hasActiveStream,
     refetchSession: sessionQuery.refetch,
@@ -206,6 +224,7 @@ export function useInterviewStep() {
   });
 
   const { queuedMessages, queueMessage } = useCopilotPendingChips({
+    sessionTenantScope,
     sessionId,
     status,
     messages,
@@ -254,10 +273,21 @@ export function useInterviewStep() {
     );
   }, [sessionId, wasOpenHere, isTypedOver, turns]);
 
+  // On its way from a call to an interview never opened, the typed chat shows
+  // while the call ends: all it holds is Otto's question.
+  const isTypedShowing =
+    shown === "type" || (voice.isSwitchingToTyping && isUnopened && !sessionId);
+  const isOpening =
+    isTypedShowing &&
+    isUnopened &&
+    !startFailure &&
+    !session &&
+    !isSessionReadFailed;
+
   const mode: InterviewMode | null =
     shown === null
       ? null
-      : shown === "type"
+      : isTypedShowing
         ? "type"
         : voice.phase === "idle" || voice.phase === "checking"
           ? "choose"
@@ -408,6 +438,7 @@ export function useInterviewStep() {
       microphone.refresh(),
     ]);
     if (typed?.voice_available === false) setIsVoiceUnavailable(true);
+    setIsUnopened(!!typed && !typed.session_id);
     if (
       typed?.is_over ||
       typed?.voice_available === false ||
@@ -499,8 +530,18 @@ export function useInterviewStep() {
     setStartOverFailure(message);
   }
 
+  // The server takes a call after a typed interview that is over only by
+  // setting that one aside: typing from the call opens a fresh one.
+  function startedACall() {
+    forgetTyping(userID);
+    if (isTypedOver) clearTypedInterview();
+  }
+
+  // What the next typed start opens is a fresh interview.
   function clearTypedInterview() {
     endedByPersonRef.current = false;
+    setIsUnopened(true);
+    draft.write("");
     setSessionId(null);
     setStartedStage(null);
     setReadStage(null);
@@ -712,7 +753,7 @@ export function useInterviewStep() {
     if (!trimmed || !sessionId || isOver) return;
     if (isTurnRunning) {
       try {
-        await queueFollowUpMessage(sessionId, trimmed);
+        await queueFollowUpMessage(sessionId, trimmed, sessionTenantScope);
         queueMessage(trimmed);
       } catch (queueError) {
         // The turn ended while the message was on its way: send it instead.
@@ -786,6 +827,8 @@ export function useInterviewStep() {
     !detailsQuery.hasRead &&
     !detailsQuery.isFailed;
 
+  const typedMessages = withoutKickoff(messages);
+
   const details = detailsQuery.data;
   const isTypedSettled =
     isTypedOver &&
@@ -853,7 +896,9 @@ export function useInterviewStep() {
   const isCallPanel = isCallPanelKept ?? !isNarrow;
 
   return {
+    draftKey: DRAFT_KEY,
     mode,
+    isNarrow,
     voice,
     callProgress: {
       panel: isCallPanel ? callProgress : null,
@@ -891,15 +936,22 @@ export function useInterviewStep() {
     retryMicrophone,
     sessionId,
     startFailure,
-    isChatShowing: shown === "type" && !!sessionId && !startFailure,
+    isOpening,
+    // Nothing can be sent before the interview is open.
+    isSendHeld: isOpening,
+    isChatShowing:
+      isTypedShowing && (!!sessionId || isOpening) && !startFailure,
     retryStart: start,
-    messages: withoutKickoff(messages),
+    messages:
+      typedMessages.length === 0 && isUnopened && !isTypedOver
+        ? OPENING_MESSAGES
+        : typedMessages,
     status,
     error: isOver || turnRefusal ? undefined : error,
     stop,
     onSend,
     queuedMessages,
-    isHydrating: !!sessionId && !session,
+    isHydrating: !!sessionId && !session && !isOpening,
     isTurnSettling: isReconnecting || isFinishProbing || hasActiveStream,
     isTurnRunning,
     isOver,

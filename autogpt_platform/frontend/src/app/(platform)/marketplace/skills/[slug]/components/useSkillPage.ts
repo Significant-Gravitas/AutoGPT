@@ -1,20 +1,17 @@
-import {
-  getGetExpertQueryKey,
-  useListExperts,
-} from "@/app/api/__generated__/endpoints/experts/experts";
+import { useOrgConnectionScope } from "@/services/credentials/useOrgConnectionScope";
+import { getGetExpertQueryKey } from "@/app/api/__generated__/endpoints/experts/experts";
+import { useListExperts } from "@/services/experts/scoped-queries";
 import {
   getGetV1ListCredentialsQueryKey,
   useGetV1ListCredentials,
 } from "@/app/api/__generated__/endpoints/integrations/integrations";
-import {
-  getListCopilotSkillsQueryKey,
-  useListCopilotSkills,
-} from "@/app/api/__generated__/endpoints/skills/skills";
+import { getListCopilotSkillsQueryKey } from "@/app/api/__generated__/endpoints/skills/skills";
+import { useListCopilotSkills } from "@/services/skills/scoped-queries";
 import {
   useGetV2GetMarketplaceSkill,
   useGetV2ListMarketplaceSkills,
-  usePostV2InstallMarketplaceSkill,
 } from "@/app/api/__generated__/endpoints/store/store";
+import { usePostV2InstallMarketplaceSkill } from "@/services/skills/marketplace/scoped-mutations";
 import { Expert } from "@/app/api/__generated__/models/expert";
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
@@ -57,9 +54,12 @@ export function useSkillPage(slug: string) {
     (expert) => !expert.is_template && !expert.is_archived,
   );
 
+  const credentialsScope = useOrgConnectionScope("credentials");
   const credentials = useGetV1ListCredentials({
+    request: credentialsScope.request,
     query: {
-      enabled: isLoggedIn,
+      queryKey: credentialsScope.queryKey,
+      enabled: credentialsScope.ready && isLoggedIn,
       select: (response) => okData(response) ?? [],
     },
   });
@@ -121,10 +121,11 @@ export function useSkillPage(slug: string) {
     refetch: query.refetch,
     // Nothing renders before auth, the user's own skills and the
     // roster have all answered, so the button never flashes into "Added" nor
-    // grows its dropdown half under the pointer.
+    // grows its dropdown half under the pointer. Pending, not loading: both
+    // wait for the workspace, and a query that waits reports it isn't loading.
     isReady:
       !isUserLoading &&
-      (!isLoggedIn || (!installedSkills.isLoading && !expertsQuery.isLoading)),
+      (!isLoggedIn || (!installedSkills.isPending && !expertsQuery.isPending)),
     isAdded,
     isAdding,
     experts,

@@ -7,7 +7,7 @@ import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useChatInput } from "../components/ChatInput/useChatInput";
 import { useConnectionPicker } from "../components/ChatInput/components/ConnectionPicker/useConnectionPicker";
-import { useLockedTierFallback } from "../components/ChatInput/components/ConnectionPicker/useLockedTierFallback";
+import { useChatConnections } from "../components/ChatInput/components/ConnectionPicker/useChatConnections";
 import { DEFAULT_PANEL_WIDTH, useCopilotUIStore } from "../store";
 import { useSessionDeletion } from "../useSessionDeletion";
 import { useWorkflowImportAutoSubmit } from "../useWorkflowImportAutoSubmit";
@@ -104,20 +104,23 @@ describe("copilot UI store readers", () => {
     expect(counter.renders).toBe(before);
 
     act(() => {
-      useCopilotUIStore
-        .getState()
-        .setSessionToDelete({ id: "s1", title: "A chat" });
+      useCopilotUIStore.getState().setSessionToDelete({
+        id: "s1",
+        title: "A chat",
+        organizationId: null,
+        teamId: null,
+      });
     });
     expect(result.current.sessionToDelete).toEqual({
       id: "s1",
       title: "A chat",
+      organizationId: null,
+      teamId: null,
     });
   });
 
-  it("useLockedTierFallback ignores unrelated writes", async () => {
-    const { counter } = countHookRenders(() =>
-      useLockedTierFallback(undefined),
-    );
+  it("useChatConnections ignores unrelated writes and follows the model", async () => {
+    const { counter } = countHookRenders(() => useChatConnections());
     await settle();
     const before = counter.renders;
 

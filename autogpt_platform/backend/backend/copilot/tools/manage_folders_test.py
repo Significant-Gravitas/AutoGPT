@@ -1,11 +1,17 @@
 """Tests for folder management copilot tools."""
 
+import uuid
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from backend.api.features.library import db as library_db
 from backend.api.features.library import model as library_model
+from backend.api.features.library.exceptions import (
+    FolderAlreadyExistsError,
+    FolderValidationError,
+)
 from backend.copilot.tools.manage_folders import (
     CreateFolderTool,
     DeleteFolderTool,
@@ -24,6 +30,7 @@ from backend.copilot.tools.models import (
     FolderUpdatedResponse,
 )
 from backend.util.exceptions import NotFoundError
+from backend.util.text_limits import MAX_NAME_LENGTH
 
 from ._test_data import make_session
 
@@ -119,6 +126,27 @@ async def test_create_folder_success(create_tool, session):
     assert isinstance(result, FolderCreatedResponse)
     assert result.folder.name == "New Folder"
     assert "New Folder" in result.message
+
+
+@pytest.mark.asyncio
+async def test_each_folder_create_is_keyed_by_an_id_of_its_own(create_tool, session):
+    """Each create is sent with the new folder's id, minted for it: a resend
+    after a lost answer finds the folder that create made."""
+    with patch("backend.copilot.tools.manage_folders.library_db") as mock_lib:
+        mock_lib.return_value.create_folder = AsyncMock(
+            return_value=_make_folder(name="New Folder")
+        )
+        for _ in range(2):
+            await create_tool._execute(
+                user_id=_TEST_USER_ID, session=session, name="New Folder"
+            )
+
+    keys = [
+        call.kwargs["folder_id"]
+        for call in mock_lib.return_value.create_folder.await_args_list
+    ]
+    assert len(set(keys)) == 2
+    assert all(uuid.UUID(key).version == 4 for key in keys)
 
 
 @pytest.mark.asyncio
@@ -231,9 +259,10 @@ async def test_list_folders_tree_with_agents_includes_root(list_tool, session):
     assert result.tree is not None
     assert result.tree[0].agents is not None
     assert result.tree[0].agents[0].name == "Foldered"
-    # None: a chat sees the whole library; an External API call passes its org.
+    # Root agents are listed in the chat's own organization and team, as are
+    # an External API call's in its key's.
     mock_lib.return_value.get_root_agent_summaries.assert_awaited_once_with(
-        _TEST_USER_ID, None
+        _TEST_USER_ID, session.organization_id, session.team_id
     )
 
 
@@ -585,16 +614,16 @@ async def test_move_agents_message_uses_moved_names_only(move_agents_tool, sessi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "external_caller, organization_id", [(False, None), (True, "org-1")]
-)
+@pytest.mark.parametrize("external_caller", [False, True])
 async def test_move_agents_keeps_an_external_call_in_its_organization(
-    move_agents_tool, session, external_caller, organization_id
+    move_agents_tool, session, external_caller
 ):
-    """A graph ID can name the graph's entries in several organizations; an
-    External API call may only move the ones in its own."""
+    """A graph ID can name the graph's entries in several organizations; a
+    chat, and an External API call alike, moves only the ones in its own
+    organization and team."""
     session.external_caller = external_caller
     session.organization_id = "org-1"
+    session.team_id = "team-1"
     with patch("backend.copilot.tools.manage_folders.library_db") as mock_lib:
         move = mock_lib.return_value.bulk_move_agents_to_folder = AsyncMock(
             return_value=[_make_library_agent(id="a1", name="Agent Alpha")]
@@ -610,8 +639,81 @@ async def test_move_agents_keeps_an_external_call_in_its_organization(
         agent_ids=["graph-1"],
         folder_id="folder-1",
         user_id=_TEST_USER_ID,
-        organization_id=organization_id,
+        organization_id="org-1",
+        team_id_restriction="team-1",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool, call, kwargs, error, shown",
+    [
+        (
+            CreateFolderTool(),
+            "create_folder",
+            {"name": "One too many"},
+            FolderValidationError("You can have at most 1,000 folders."),
+            "You can have at most 1,000 folders.",
+        ),
+        (
+            UpdateFolderTool(),
+            "update_folder",
+            {"folder_id": "folder-1", "name": "Taken"},
+            FolderAlreadyExistsError("A folder with this name already exists"),
+            "A folder with this name already exists",
+        ),
+        (
+            MoveFolderTool(),
+            "move_folder",
+            {"folder_id": "folder-1", "target_parent_id": "folder-2"},
+            FolderValidationError("Folders cannot be nested more than 32 levels"),
+            "Folders cannot be nested more than 32 levels",
+        ),
+        (
+            CreateFolderTool(),
+            "create_folder",
+            {"name": "Reports"},
+            RuntimeError('relation "LibraryFolder" does not exist'),
+            "an internal error",
+        ),
+    ],
+)
+async def test_an_external_caller_is_told_why_a_folder_change_was_refused(
+    session, tool, call, kwargs, error, shown
+):
+    session.external_caller = True
+    with patch("backend.copilot.tools.manage_folders.library_db") as mock_lib:
+        setattr(mock_lib.return_value, call, AsyncMock(side_effect=error))
+        result = await tool._execute(user_id=_TEST_USER_ID, session=session, **kwargs)
+
+    assert isinstance(result, ErrorResponse)
+    assert result.message.endswith(f": {shown}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "supplied, field",
+    [
+        ({"name": "x" * (MAX_NAME_LENGTH + 1)}, "name"),
+        ({"name": "Reports", "color": "red"}, "color"),
+    ],
+    ids=["name too long", "colour not #RRGGBB"],
+)
+async def test_an_external_caller_is_told_which_field_a_folder_write_refused(
+    session, supplied: dict[str, str], field: str
+):
+    """The real write refuses the field against its request model before any
+    query, so this drives that module rather than a double of it."""
+    session.external_caller = True
+    with patch("backend.copilot.tools.manage_folders.library_db", lambda: library_db):
+        result = await CreateFolderTool()._execute(
+            user_id=_TEST_USER_ID, session=session, **supplied
+        )
+
+    assert isinstance(result, ErrorResponse)
+    assert field in result.message
+    assert "an internal error" not in result.message
+    assert supplied[field] not in result.message
 
 
 @pytest.mark.parametrize(

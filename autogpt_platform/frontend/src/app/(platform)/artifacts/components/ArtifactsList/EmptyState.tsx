@@ -18,8 +18,13 @@ interface Props {
 
 export function EmptyState({ content, compact = false }: Props) {
   const shouldReduceMotion = useReducedMotion();
-  const { fileInputRef, isUploading, openFilePicker, handleFilesSelected } =
-    useNewMenu(content.uploadFolderId);
+  const {
+    fileInputRef,
+    isUploading,
+    canUpload,
+    openFilePicker,
+    handleFilesSelected,
+  } = useNewMenu(content.uploadFolderId);
 
   if (compact) {
     return (
@@ -78,7 +83,7 @@ export function EmptyState({ content, compact = false }: Props) {
                 variant="primary"
                 size="large"
                 onClick={openFilePicker}
-                disabled={isUploading}
+                disabled={!canUpload}
                 leftIcon={<Icon icon={Upload03Icon} className="h-4 w-4" />}
               >
                 {isUploading ? "Uploading…" : "Upload a file"}

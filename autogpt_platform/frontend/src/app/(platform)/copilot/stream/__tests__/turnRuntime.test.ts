@@ -26,7 +26,13 @@ import {
   type RuntimeDeps,
   type RuntimeSnapshot,
 } from "../turnRuntime";
-import { tailEndSequence } from "../turnTail";
+import { appendDrainedUserRows, emptyTurnLog } from "../turnLog";
+import {
+  chipKey,
+  newTurnSegment,
+  persistedPromptId,
+  tailEndSequence,
+} from "../turnTail";
 import { fakeBackend, type FakeBackend } from "./fakeBackend";
 import { loadRecordedTurn } from "./recordedTurns";
 
@@ -45,6 +51,7 @@ let runtime: TurnRuntime;
 let toast: Mock<RuntimeDeps["toast"]>;
 let report: Mock<RuntimeDeps["report"]>;
 let tokenFailures = 0;
+let viewer: string | null = null;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -53,6 +60,7 @@ beforeEach(() => {
   toast = vi.fn<RuntimeDeps["toast"]>();
   report = vi.fn<RuntimeDeps["report"]>();
   tokenFailures = 0;
+  viewer = null;
   runtime = new TurnRuntime("session-1", {
     baseUrl: () => "http://backend.test",
     headers: async () => {
@@ -64,6 +72,7 @@ beforeEach(() => {
     },
     fetch: backend.fetch,
     fetchSession: async () => backend.view(),
+    viewerId: () => viewer,
     toast,
     report,
   });
@@ -74,6 +83,32 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   setVisibility("visible");
+});
+
+it("shows a repeated chip until its own drained row replaces it", async () => {
+  runtime.appendLocalUserRows([{ id: "new", text: "mike", drainedBefore: 1 }]);
+  await vi.advanceTimersToNextTimerAsync();
+  const current = snapshot();
+  const render = createTailRenderer("session-1");
+  const saved = (id: string) =>
+    newTurnSegment(
+      id,
+      appendDrainedUserRows(emptyTurnLog(), [
+        { id, content: "mike\n\n[Page URL: https://example.com]" },
+      ]),
+    );
+  const segments = [saved("older"), ...current.segments];
+
+  const waiting = render({ ...current, segments }).messages;
+  expect(waiting).toHaveLength(2);
+  expect(waiting[1].id).toBe(chipKey("new"));
+
+  const after = render({
+    ...current,
+    segments: [...segments, saved("later")],
+  }).messages;
+  expect(after).toHaveLength(2);
+  expect(after.some((message) => message.id === chipKey("new"))).toBe(false);
 });
 
 describe("§1.7 — every disconnect cause is expected but one", () => {
@@ -1032,6 +1067,7 @@ describe("rotation", () => {
         new Promise((resolve) => setTimeout(() => resolve({}), 50)),
       fetch: backend.fetch,
       fetchSession: async () => backend.view(),
+      viewerId: () => viewer,
       toast,
       report,
     });
@@ -1217,6 +1253,96 @@ describe("the end-of-turn reconcile", () => {
     await advance(0);
     expect(turnSegment().lastReplySequence).toBe(3);
   });
+
+  it("does not pair a prompt with another prompt's saved row when persistedId differs", async () => {
+    runtime.observe({
+      user_id: "user-1",
+      messages: [],
+      has_more_messages: false,
+      active_stream: null,
+    });
+    await sendAndPublish(toolTurn.sse.length - 1);
+    backend.publish();
+    const otherTabRows = toolTurn.rows.map((row, sequence) => ({
+      ...row,
+      sequence,
+      ...(sequence === 0 ? { id: "other-tab-row-id" } : {}),
+    }));
+    vi.spyOn(backend, "view").mockImplementation(() => ({
+      user_id: "user-1",
+      messages: otherTabRows,
+      has_more_messages: false,
+      active_stream: null,
+    }));
+    await advance(1_000);
+
+    expect(promptSegment().persistedId).toBeTruthy();
+    expect(promptSegment().sequence).toBeNull();
+  });
+
+  it("gives a lost send its own row when another tab's turn is the one running", async () => {
+    runtime.observe({ user_id: "user-1", messages: [], active_stream: null });
+    backend.respond(({ method }) =>
+      method === "POST" ? "network-error" : "stream",
+    );
+    // The request reached the server, and its answer was lost.
+    runtime.send({ text: "And example.org?" }, undefined).catch(() => {});
+    await advance(0);
+    const ownRow = promptSegment().persistedId;
+    backend.beginRunning();
+    vi.spyOn(backend, "view").mockImplementation(() => ({
+      user_id: "user-1",
+      messages: [
+        { id: ownRow, role: "user", content: "And example.org?", sequence: 0 },
+        { id: "reply", role: "assistant", content: "It's alike.", sequence: 1 },
+        { id: "other-tab", role: "user", content: PROMPT, sequence: 2 },
+      ],
+      has_more_messages: false,
+      active_stream: {
+        turn_id: backend.turnId,
+        checkpoint: { entry_id: "0-0", rows: 0, sequence: 3 },
+      },
+    }));
+    await advance(30_000);
+
+    expect(promptSegment().sequence).toBe(0);
+    expect(snapshot().segments.map((s) => s.kind)).toEqual([
+      "user",
+      "rows",
+      "turn",
+    ]);
+  });
+
+  it("pairs a prompt sent in a chat shared by someone else with the sender's own row", async () => {
+    viewer = "member-2";
+    runtime.observe({
+      user_id: "owner-1",
+      is_multiplayer: true,
+      messages: [],
+      active_stream: null,
+    });
+    await sendAndPublish(toolTurn.sse.length - 1);
+    const { clientMessageId } = promptSegment();
+    const rows = toolTurn.rows.map((row, sequence) => ({ ...row, sequence }));
+    rows[0].id = persistedPromptId("member-2", "session-1", clientMessageId!);
+    vi.spyOn(backend, "view").mockImplementation(() => ({
+      user_id: "owner-1",
+      is_multiplayer: true,
+      messages: rows,
+      has_more_messages: false,
+      active_stream: null,
+    }));
+    backend.publish();
+    await advance(1_000);
+
+    expect(promptSegment().sequence).toBe(0);
+  });
+
+  function promptSegment() {
+    const prompt = snapshot().segments.find((s) => s.kind === "user");
+    if (prompt?.kind !== "user") throw new Error("No prompt in the tail");
+    return prompt;
+  }
 });
 
 describe("recovered terminal errors", () => {
@@ -1464,6 +1590,7 @@ function signOut(isSignedOut: () => boolean, onError = vi.fn()) {
     },
     fetch: backend.fetch,
     fetchSession: async () => backend.view(),
+    viewerId: () => viewer,
     toast,
     report,
   });
@@ -1485,6 +1612,7 @@ function mintToken(succeeds: () => boolean) {
     headers: getCopilotAuthHeaders,
     fetch: backend.fetch,
     fetchSession: async () => backend.view(),
+    viewerId: () => viewer,
     toast,
     report,
   });

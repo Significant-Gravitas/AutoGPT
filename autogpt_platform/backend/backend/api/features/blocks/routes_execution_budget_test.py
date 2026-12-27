@@ -2,10 +2,10 @@
 block's deadline."""
 
 import asyncio
-import gc
 import json
 import os
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -110,6 +110,22 @@ _BLOCKS = {
 
 
 @pytest.fixture(autouse=True)
+def allow_live_scope(mocker: pytest_mock.MockFixture):
+    """These tests pin the run budget, not the live tenancy barrier, whose real
+    database transaction would run on this test's event loop rather than the
+    session's, and leave the shared Prisma client unusable afterwards."""
+
+    @asynccontextmanager
+    async def allowed(*_args, **_kwargs):
+        yield True
+
+    mocker.patch("backend.api.live_auth.live_resource_permission_barrier", allowed)
+    mocker.patch(
+        "backend.api.features.blocks.routes.live_resource_permission_barrier", allowed
+    )
+
+
+@pytest.fixture(autouse=True)
 def setup_app_auth(mock_jwt_user):
     from autogpt_libs.auth.dependencies import get_request_context
     from autogpt_libs.auth.jwt_utils import get_jwt_payload
@@ -138,7 +154,6 @@ def _run_parent(monkeypatch: pytest.MonkeyPatch):
     start_run_parent()
     yield
     stop_run_parent()
-    gc.unfreeze()
 
 
 def _serve_blocks(mocker: pytest_mock.MockFixture) -> Mock:

@@ -15,6 +15,7 @@ from backend.api.features.schedule_visibility import (
 from backend.copilot.model import ChatSession
 from backend.data.activity_event import ActivityEventDraft
 from backend.data.db_accessors import library_db, scheduled_chats_db
+from backend.data.tenancy import ResourceAccess
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
 from backend.util.clients import get_scheduler_client
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
@@ -34,15 +35,18 @@ logger = logging.getLogger(__name__)
 def _is_in_session_scope(
     job: GraphExecutionJobInfo | CopilotTurnJobInfo, session: ChatSession
 ) -> bool:
-    """Personal AutoPilot manages every schedule on the account; an expert
-    only its own, and an External API call only its organization's. None of them
-    sees a chat's resume or send at the budget reset: the user set those from the
-    chat, and cancels them there."""
+    """A schedule is managed only in its own organization and team: Otto
+    manages every one there, an expert only its own, and an External API call
+    only its organization's. None of them sees a chat's resume or send at the
+    budget reset: the user set those from the chat, and cancels them there."""
     if isinstance(job, CopilotTurnJobInfo) and job.purpose != "followup":
         return False
     return (
-        session.expert_id is None or job.expert_id == session.expert_id
-    ) and in_tenant(job.organization_id or None, external_tenant(session))
+        (job.organization_id or None) == session.organization_id
+        and job.team_id == session.team_id
+        and (session.expert_id is None or job.expert_id == session.expert_id)
+        and in_tenant(job.organization_id or None, external_tenant(session))
+    )
 
 
 async def _find_scoped_schedule(
@@ -50,7 +54,12 @@ async def _find_scoped_schedule(
 ) -> GraphExecutionJobInfo | CopilotTurnJobInfo | None:
     # include_paused: a paused expert schedule or fired one-shot must still be
     # reachable — the default listing hides them.
-    jobs = await scheduler.get_execution_schedules(user_id=user_id, include_paused=True)
+    jobs = await scheduler.get_execution_schedules(
+        user_id=user_id,
+        organization_id=session.organization_id,
+        team_ids=[session.team_id] if session.team_id else [],
+        include_paused=True,
+    )
     match = next(
         (
             job
@@ -152,6 +161,10 @@ class ListSchedulesTool(BaseTool):
         return "list_schedules"
 
     @property
+    def resource_access(self) -> ResourceAccess:
+        return "view"
+
+    @property
     def allow_external_use(self):
         return True, [APIKeyPermission.READ_SCHEDULE]
 
@@ -159,8 +172,8 @@ class ListSchedulesTool(BaseTool):
     def description(self) -> str:
         return (
             "List the user's scheduled jobs (agent runs and copilot "
-            "follow-ups). Use before tool:delete_schedule. Pending follow-ups "
-            "for this session are already summarised in <session_context>."
+            "follow-ups). Use before tool:delete_schedule, and to say what is "
+            "pending: <session_context> is only a snapshot."
         )
 
     @property
@@ -205,8 +218,16 @@ class ListSchedulesTool(BaseTool):
         if library_agent_id:
             try:
                 lib_agent = await library_db().get_library_agent(
-                    id=library_agent_id, user_id=user_id
+                    id=library_agent_id,
+                    user_id=user_id,
+                    organization_id=session.organization_id,
+                    team_id_restriction=session.team_id,
                 )
+                if (lib_agent.organization_id, lib_agent.team_id) != (
+                    session.organization_id,
+                    session.team_id,
+                ):
+                    raise NotFoundError("not found")
             except NotFoundError as e:
                 return ErrorResponse(
                     message=f"Library workflow not found: {e}",
@@ -224,6 +245,8 @@ class ListSchedulesTool(BaseTool):
         jobs = await get_scheduler_client().get_execution_schedules(
             graph_id=graph_id,
             user_id=user_id,
+            organization_id=session.organization_id,
+            team_ids=[session.team_id] if session.team_id else [],
             include_paused=True,
         )
 
@@ -273,6 +296,10 @@ class DeleteScheduleTool(BaseTool):
     @property
     def requires_auth(self) -> bool:
         return True
+
+    @property
+    def resource_access(self) -> ResourceAccess:
+        return "delete"
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -338,6 +365,8 @@ class DeleteScheduleTool(BaseTool):
             await scheduler.delete_schedule(
                 schedule_id=schedule_id,
                 user_id=user_id,
+                organization_id=session.organization_id,
+                team_ids=[session.team_id] if session.team_id else [],
             )
         except NotFoundError as e:
             return ErrorResponse(
