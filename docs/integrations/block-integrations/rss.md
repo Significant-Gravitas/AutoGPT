@@ -9,7 +9,7 @@ This block reads entries from a specified RSS feed URL, filters them based on a 
 ## How it works
 The block connects to the provided RSS feed URL, fetches the feed content, and processes each entry. It checks if the entry's publication date falls within the specified time period and, if so, formats and outputs the entry information.
 
-If the feed can't be read, because the address is wrong, the site is down or the feed is larger than 10 MB, the block stops with an error that says why. When it runs continuously, it first skips up to two failed checks in a row, unless it has never read the feed. After it has stopped, run it again to go on watching the feed. Entries published in between are included if they are within the time period.
+If the feed can't be read, because the address is wrong, the site is down or the feed is larger than 100 MB (10 MB if it has errors or unusual markup), the block stops with an error that says why. When it runs continuously, it first skips up to two failed checks in a row, unless it has never read the feed. After it has stopped, run it again to go on watching the feed. Entries published in between are included if they are within the time period.
 
 ## Inputs
 | Input | Description |

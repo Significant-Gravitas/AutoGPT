@@ -2610,15 +2610,19 @@ async def append_expert_run_message(
     organization_id: str,
     team_id: str | None,
     metadata: dict[str, Any] | None = None,
+    session_id: str | None = None,
 ) -> str | None:
     """Post an assistant message into the expert's latest thread, creating a
     thread when none exists — run results land in her workspace, not a void.
+
+    With *session_id*, the message goes into that one chat of theirs with the
+    expert, or nowhere when it is gone.
 
     Deduplicates on *message_id* (deterministic per event at the caller), so
     executor retries and double-fires never produce duplicate posts.
     ``metadata`` rides on the row's JSONB bag so the thread can render a
     structured work card; ``None`` keeps legacy posts rendering as plain text.
-    Returns the session id the message landed in, or None when deduped.
+    Returns the session id the message landed in, or None when none was written.
     """
     if not organization_id:
         raise NotAuthorizedError("Expert messages require an organization scope")
@@ -2627,17 +2631,21 @@ async def append_expert_run_message(
     if existing is not None:
         return None
 
+    where: ChatSessionWhereInput = {
+        "userId": user_id,
+        "expertId": expert_id,
+        "organizationId": organization_id,
+        "teamId": team_id,
+    }
+    if session_id is not None:
+        where["id"] = session_id
     session = await PrismaChatSession.prisma().find_first(
-        where={
-            "userId": user_id,
-            "expertId": expert_id,
-            "organizationId": organization_id,
-            "teamId": team_id,
-        },
-        order={"updatedAt": "desc"},
+        where=where, order={"updatedAt": "desc"}
     )
     if session is not None:
         session_id = session.id
+    elif session_id is not None:
+        return None
     else:
         created = await create_chat_session(
             session_id=str(uuid.uuid4()),

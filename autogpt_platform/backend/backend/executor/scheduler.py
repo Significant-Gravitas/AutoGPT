@@ -254,6 +254,8 @@ config = Config()
 
 # Timeout constants
 SCHEDULER_OPERATION_TIMEOUT_SECONDS = 300  # 5 minutes for scheduler operations
+# Less than the five minutes between two rounds.
+RESUME_ANSWERED_RUNS_TIMEOUT_SECONDS = 4 * 60
 SESSION_FILE_SWEEP_TIMEOUT_SECONDS = 30 * 60
 # A notice's write that loses its compare-and-set to another process's write
 # reads the job again and decides again, this many times in all.
@@ -2930,6 +2932,16 @@ def reconcile_paid_top_ups():
     run_async(_reconcile(), timeout=TOP_UP_RECONCILE_TIMEOUT_SECONDS)
 
 
+def resume_answered_runs():
+    """Pick up runs whose last review was answered but which weren't queued again."""
+
+    async def _resume():
+        db = get_database_manager_async_client()
+        return await db.resume_answered_runs()
+
+    run_async(_resume(), timeout=RESUME_ANSWERED_RUNS_TIMEOUT_SECONDS)
+
+
 def send_trial_last_calls():
     """Queue the one-day reminder for trials set not to renew (SECRT-3324)."""
 
@@ -3712,6 +3724,17 @@ class Scheduler(AppService):
                 trigger="interval",
                 replace_existing=True,
                 seconds=config.execution_late_notification_threshold_secs,
+                jobstore=Jobstores.EXECUTION.value,
+            )
+
+            # Runs whose last answer was saved, but which weren't queued again
+            system_jobs.add_job(
+                resume_answered_runs,
+                id="resume_answered_runs",
+                trigger="interval",
+                minutes=5,
+                replace_existing=True,
+                max_instances=1,
                 jobstore=Jobstores.EXECUTION.value,
             )
 

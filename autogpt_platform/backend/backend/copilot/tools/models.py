@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from backend.copilot.graphiti.memory_model import MemoryForgetFailure
+from backend.copilot.stopped_call import Stopped
 from backend.copilot.tool_image import ImageCarrier
 from backend.copilot.tools.error_codes import declared_error_codes
 from backend.copilot.tools.execution_utils import NodeFailureSummary
@@ -1296,12 +1297,14 @@ class ReviewRequiredResponse(ToolResponseBase):
 
 class ApprovalRequiredResponse(ToolResponseBase):
     """An action the auto-mode gate parked for the user to approve; with a
-    ``review_id`` it mounts the chat's approval card."""
+    ``review_id`` it mounts the chat's approval card. ``stopped`` says why one was
+    sent back to the assistant with no card."""
 
     type: ResponseType = ResponseType.APPROVAL_REQUIRED
     tool_name: str
     reason: str
     review_id: str | None = None
+    stopped: Stopped | None = None
     # The chain row's label, from the same table as the card's headline.
     ask: str | None = None
     object: str | None = None

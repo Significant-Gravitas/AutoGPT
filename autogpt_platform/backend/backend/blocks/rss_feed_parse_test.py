@@ -6,13 +6,14 @@ from pathlib import Path
 import pytest
 from aiohttp import web
 
-from backend.blocks import rss
-from backend.blocks.rss import MAX_FEED_PREAMBLE_BYTES, ReadRSSFeedBlock
+from backend.blocks.rss import ReadRSSFeedBlock
+from backend.util.feed.reader import MAX_FEED_PREAMBLE_BYTES
 from backend.util.request_test_helpers import serve, trust_endpoints
 
-# A path the conversion rewrites to itself (it is an exact declaration) and
-# the bound accepts (it holds "<a"), so only the stream stands behind it.
-LOCAL_PATH = b"<?xml version='1.0' encoding='utf-8'?><a.xml"
+# A body that feedparser is given as this path (its declaration is the one the
+# reader writes, and is followed by a line break) and that the bound accepts (it
+# holds "<a"), so only the stream stands behind it.
+LOCAL_PATH = b"<?xml version='1.0' encoding='utf-8'?>\n<a.xml"
 
 FEED = (
     b'<?xml version="1.0"?><rss version="2.0"><channel><item>'
@@ -42,7 +43,7 @@ async def test_a_body_that_names_a_local_file_is_not_read_from_disk(
     assert Path(LOCAL_PATH.decode()).read_bytes() == FEED
 
     with pytest.raises(ValueError, match="not a valid RSS or Atom feed"):
-        await read_feed(LOCAL_PATH, monkeypatch)
+        await read_feed(LOCAL_PATH.replace(b"\n", b""), monkeypatch)
 
 
 @pytest.mark.parametrize(
@@ -66,15 +67,14 @@ async def test_a_feed_with_a_long_preamble_is_refused(monkeypatch, caplog, pream
     assert f"No element in its first {MAX_FEED_PREAMBLE_BYTES} bytes" in caplog.text
 
 
-@pytest.mark.parametrize(
-    "position, short",
-    [(MAX_FEED_PREAMBLE_BYTES, True), (MAX_FEED_PREAMBLE_BYTES + 1, False)],
-    ids=["at the limit", "one over"],
-)
-def test_the_preamble_limit_is_inclusive(position, short):
-    """The limit's own edge, which no served body can express: the conversion
-    rewrites the declaration, so it moves the first element by its own amount."""
-    assert rss._preamble_is_short(b" " * position + b"<rss>") is short
+async def test_the_preamble_limit_is_inclusive(monkeypatch):
+    feed = FEED[FEED.index(b"<rss") :]
+
+    read = await read_feed(b" " * MAX_FEED_PREAMBLE_BYTES + feed, monkeypatch)
+    assert [entry["title"] for entry in read["entries"]] == ["From the feed"]
+
+    with pytest.raises(ValueError, match="not a valid RSS or Atom feed"):
+        await read_feed(b" " * (MAX_FEED_PREAMBLE_BYTES + 1) + feed, monkeypatch)
 
 
 def test_the_preamble_bound_stays_within_its_measured_budget():

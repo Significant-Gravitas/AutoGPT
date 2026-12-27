@@ -104,6 +104,13 @@ class TestResult:
     run_time: str
     tool_distribution: Counter = field(default_factory=Counter)
     patterns_detected: list[FailurePattern] = field(default_factory=list)
+    attempt: Optional[int] = None  # only set if the test ran several times
+
+    @property
+    def title(self) -> str:
+        if self.attempt is None:
+            return self.test_name
+        return f"{self.test_name} (attempt {self.attempt})"
 
 
 @dataclass
@@ -276,6 +283,7 @@ class FailureAnalyzer:
             total_cost=result.get("cost", 0),
             run_time=result.get("run_time", ""),
             tool_distribution=tool_distribution,
+            attempt=result.get("attempt") if len(test_data["results"]) > 1 else None,
         )
 
         # Detect patterns
@@ -300,21 +308,16 @@ class FailureAnalyzer:
             test.tool_distribution.get(t, 0) for t in execution_tools
         )
 
-        if test.n_steps > 0:
-            planning_ratio = planning_count / test.n_steps
-            if planning_ratio > 0.5 and test.n_steps > 1:
-                patterns.append(FailurePattern.OVER_PLANNING)
+        if len(test.steps) > 1 and planning_count / len(test.steps) > 0.5:
+            patterns.append(FailurePattern.OVER_PLANNING)
 
-        # Pattern 2: Tool loops (same tool used 3+ times consecutively)
-        if len(test.steps) >= 3:
-            for i in range(len(test.steps) - 2):
-                if (
-                    test.steps[i].tool_name
-                    == test.steps[i + 1].tool_name
-                    == test.steps[i + 2].tool_name
-                ):
-                    patterns.append(FailurePattern.TOOL_LOOP)
-                    break
+        # Pattern 2: Tool loops (same tool used in 3+ consecutive steps)
+        tools_by_step: dict[int, set[str]] = defaultdict(set)
+        for step in test.steps:
+            tools_by_step[step.step_num].add(step.tool_name)
+        tools = list(tools_by_step.values())
+        if any(a & b & c for a, b, c in zip(tools, tools[1:], tools[2:])):
+            patterns.append(FailurePattern.TOOL_LOOP)
 
         # Pattern 3: Missing critical action
         # If task mentions "write" or "create" but no write_file was used
@@ -500,7 +503,7 @@ class FailureAnalyzer:
     def _print_test_failure(self, test: TestResult) -> None:
         """Print a single test failure."""
         if RICH_AVAILABLE:
-            tree = Tree(f"[red]{test.test_name}[/red]")
+            tree = Tree(f"[red]{test.title}[/red]")
             tree.add(f"[dim]Task:[/dim] {test.task[:80]}...")
             tree.add(f"[dim]Steps:[/dim] {test.n_steps}")
             tree.add(f"[dim]Cost:[/dim] ${test.total_cost:.4f}")
@@ -517,7 +520,7 @@ class FailureAnalyzer:
 
             self.console.print(tree)
         else:
-            print(f"\n  {test.test_name}")
+            print(f"\n  {test.title}")
             print(f"    Task: {test.task[:80]}...")
             print(f"    Steps: {test.n_steps}, Cost: ${test.total_cost:.4f}")
             print(f"    Patterns: {', '.join(p.value for p in test.patterns_detected)}")
@@ -576,7 +579,8 @@ class FailureAnalyzer:
             self.console.print("  [cyan]list strategies[/cyan] - List strategies")
             self.console.print("  [cyan]quit[/cyan] - Exit")
 
-            cmd = Prompt.ask("\n[bold]>>[/bold]").strip().lower()
+            line = Prompt.ask("\n[bold]>>[/bold]").strip()
+            cmd = line.lower()  # commands ignore case, but names of tests don't
 
             if cmd == "quit" or cmd == "q":
                 break
@@ -591,19 +595,18 @@ class FailureAnalyzer:
                 else:
                     self.console.print(f"[red]Unknown strategy: {strategy}[/red]")
             elif cmd.startswith("test "):
-                test_name = cmd.split(" ", 1)[1]
+                test_name = line.split(" ", 1)[1]
                 self.compare_test(test_name)
             elif cmd.startswith("step "):
-                parts = cmd.split()
-                if len(parts) >= 4:
-                    strategy = parts[1]
-                    test_name = parts[2]
-                    step_num = int(parts[3])
-                    self._show_step_detail(strategy, test_name, step_num)
-                else:
+                try:
+                    _, strategy, test_name, number = line.split()[:4]
+                    step_num = int(number)
+                except ValueError:
                     self.console.print(
                         "[red]Usage: step <strategy> <test> <step_num>[/red]"
                     )
+                else:
+                    self._show_step_detail(strategy.lower(), test_name, step_num)
             elif cmd == "list tests":
                 self._list_tests()
             elif cmd == "list strategies":
@@ -666,18 +669,24 @@ class FailureAnalyzer:
             )
             return
 
-        if step_num < 1 or step_num > len(test.steps):
+        # There are several if the model called several commands at once
+        steps = [step for step in test.steps if step.step_num == step_num]
+        if not steps:
+            last_step = test.steps[-1].step_num if test.steps else 0
             self._print(
-                f"[red]Step {step_num} out of range (1-{len(test.steps)})[/red]"
+                f"[red]Step {step_num} out of range (1-{last_step})[/red]"
                 if RICH_AVAILABLE
-                else f"Step {step_num} out of range (1-{len(test.steps)})"
+                else f"Step {step_num} out of range (1-{last_step})"
             )
             return
 
-        step = test.steps[step_num - 1]
+        for step in steps:
+            self._print_step(test, step)
 
+    def _print_step(self, test: TestResult, step: StepInfo) -> None:
         if RICH_AVAILABLE:
-            self.console.print(Panel(f"[bold]Step {step_num} Details[/bold]"))
+            heading = f"[bold]Step {step.step_num} of {test.title}[/bold]"
+            self.console.print(Panel(heading))
             self.console.print(f"[cyan]Tool:[/cyan] {step.tool_name}")
             self.console.print(
                 f"[cyan]Arguments:[/cyan] {json.dumps(step.tool_args, indent=2)}"
@@ -696,7 +705,7 @@ class FailureAnalyzer:
                 f"\n[cyan]Cumulative Cost:[/cyan] ${step.cumulative_cost:.4f}"
             )
         else:
-            print(f"\n=== Step {step_num} Details ===")
+            print(f"\n=== Step {step.step_num} of {test.title} ===")
             print(f"Tool: {step.tool_name}")
             print(f"Arguments: {json.dumps(step.tool_args, indent=2)}")
             if step.thoughts:
@@ -749,7 +758,7 @@ class FailureAnalyzer:
                 continue
             lines.append(f"\n### {name}\n")
             for test in analysis.failed_tests:
-                lines.append(f"#### {test.test_name}\n")
+                lines.append(f"#### {test.title}\n")
                 lines.append(f"- **Task**: {test.task[:100]}...")
                 lines.append(f"- **Steps**: {test.n_steps}")
                 patterns = ", ".join(p.value for p in test.patterns_detected)

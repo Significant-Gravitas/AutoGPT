@@ -16,6 +16,8 @@ from autogpt.app.config import ConfigBuilder
 
 from forge.file_storage import FileStorageBackendName, get_storage
 from forge.llm.providers import MultiProvider
+from forge.models.action import ActionSuccessResult
+from forge.utils.exceptions import AgentFinished
 
 from .models import BenchmarkConfig, Challenge, ChallengeResult, StepResult
 
@@ -97,7 +99,7 @@ class AgentRunner:
                 success=False,
                 score=0.0,
                 steps=steps,
-                n_steps=len(steps),
+                n_steps=_count_steps(steps),
                 run_time_seconds=(datetime.now() - start_time).total_seconds(),
                 cost=cost,
                 timed_out=True,
@@ -117,7 +119,7 @@ class AgentRunner:
                 success=False,
                 score=0.0,
                 steps=steps,
-                n_steps=len(steps),
+                n_steps=_count_steps(steps),
                 run_time_seconds=(datetime.now() - start_time).total_seconds(),
                 cost=cost,
                 error_message=f"{type(e).__name__}: {e}\n{traceback.format_exc()}",
@@ -256,60 +258,56 @@ class AgentRunner:
                 if self._llm_provider:
                     cumulative_cost = self._llm_provider.get_incurred_cost()
 
-                # Check for finish command - record it and return
-                if proposal.use_tool.name == "finish":
-                    steps.append(
-                        StepResult(
-                            step_num=step_num + 1,
-                            tool_name=proposal.use_tool.name,
-                            tool_args=proposal.use_tool.arguments,
-                            result="Agent finished",
-                            is_error=False,
-                            cumulative_cost=cumulative_cost,
-                        )
-                    )
-                    return True
-
                 # Execute the action
-                result = await agent.execute(proposal)
+                agent_finished = False
+                try:
+                    result = await agent.execute(proposal)
+                except AgentFinished:
+                    agent_finished = True
+                    # There is a result if other commands were called along with it
+                    result = agent.event_history[-1].result or ActionSuccessResult(
+                        outputs="Agent finished"
+                    )
 
                 # Update cost after execution
                 if self._llm_provider:
                     cumulative_cost = self._llm_provider.get_incurred_cost()
 
-                # Get result info
-                result_str = str(getattr(result, "outputs", result))
-                is_error = hasattr(result, "status") and result.status == "error"
+                # Record the result of each command
+                for tool, tool_result in proposal.match_results(result):
+                    result_str = str(getattr(tool_result, "outputs", tool_result))
+                    is_error = tool_result.status == "error"
+                    steps.append(
+                        StepResult(
+                            step_num=step_num + 1,
+                            tool_name=tool.name,
+                            tool_args=tool.arguments,
+                            result=result_str,
+                            is_error=is_error,
+                            cumulative_cost=cumulative_cost,
+                        )
+                    )
 
-                # Record step
-                steps.append(
-                    StepResult(
-                        step_num=step_num + 1,
-                        tool_name=proposal.use_tool.name,
-                        tool_args=proposal.use_tool.arguments,
-                        result=result_str,
-                        is_error=is_error,
-                        cumulative_cost=cumulative_cost,
-                    )
-                )
+                    # Call step callback if provided
+                    if self.step_callback:
+                        # Truncate result for display
+                        result_preview = (
+                            result_str[:100] + "..."
+                            if len(result_str) > 100
+                            else result_str
+                        )
+                        result_preview = result_preview.replace("\n", " ")
+                        self.step_callback(
+                            self.config.config_name,
+                            challenge.name,
+                            step_num + 1,
+                            tool.name,
+                            result_preview,
+                            is_error,
+                        )
 
-                # Call step callback if provided
-                if self.step_callback:
-                    # Truncate result for display
-                    result_preview = (
-                        result_str[:100] + "..."
-                        if len(result_str) > 100
-                        else result_str
-                    )
-                    result_preview = result_preview.replace("\n", " ")
-                    self.step_callback(
-                        self.config.config_name,
-                        challenge.name,
-                        step_num + 1,
-                        proposal.use_tool.name,
-                        result_preview,
-                        is_error,
-                    )
+                if agent_finished:
+                    return True
 
             return False  # Hit max steps
 
@@ -331,10 +329,10 @@ class AgentRunner:
             success=False,  # Will be set by evaluator
             score=0.0,  # Will be set by evaluator
             steps=steps,
-            n_steps=len(steps),
+            n_steps=_count_steps(steps),
             run_time_seconds=run_time,
             cost=cumulative_cost,
-            timed_out=not finished and len(steps) >= self.config.max_steps,
+            timed_out=not finished and _count_steps(steps) >= self.config.max_steps,
             output_files=output_files,
         )
 
@@ -377,3 +375,8 @@ class AgentRunner:
         self._agent = None
         # Note: We don't delete workspace here to preserve results for debugging
         # The harness can clean up workspaces after collecting results
+
+
+def _count_steps(steps: list[StepResult]) -> int:
+    """Count the replies of the model, which can call several commands at once."""
+    return steps[-1].step_num if steps else 0

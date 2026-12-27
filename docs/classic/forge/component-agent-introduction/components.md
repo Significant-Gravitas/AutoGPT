@@ -126,7 +126,7 @@ You can set sensitive variables in the `.json` file as well but it's recommended
     },
     "ImageGeneratorConfiguration": {
         "image_provider": "dalle",
-        "huggingface_image_model": "CompVis/stable-diffusion-v1-4",
+        "huggingface_image_model": "stabilityai/stable-diffusion-3-medium-diffusers",
         "sd_webui_url": "http://localhost:7860"
     },
     "WebSearchConfiguration": {
