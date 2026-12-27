@@ -2,6 +2,8 @@
 
 import unittest
 
+import yaml
+
 import check
 
 
@@ -66,6 +68,47 @@ class ApprovalWaitTests(unittest.TestCase):
             "If the close is not done, say so and wait for the close-done flag."
         )
         self.assertEqual(self.errors(boundaries=allowed), [])
+
+
+class SkillContentSyncTests(unittest.TestCase):
+    """The skill content rules mirror backend/copilot/tools/skills.py, whose
+    validate_skill_content the publisher (skill_catalog_release.py) calls for
+    every package; the catalog gate must neither refuse what the publisher
+    accepts nor accept what it refuses."""
+
+    def errors(self, slug: str, text: str) -> list[str]:
+        found: list[str] = []
+        check._check_skill_md(slug, text, found)
+        return found
+
+    def md(self, slug: str, *, body: str = "Body.", triggers=None) -> str:
+        meta = {"name": slug, "description": "A description."}
+        if triggers is not None:
+            meta["triggers"] = triggers
+        front = yaml.safe_dump(meta, sort_keys=False).strip("\n")
+        return f"---\n{front}\n---\n\n{body}\n"
+
+    def test_the_trigger_cap_matches_the_backend(self):
+        # backend/copilot/tools/skills.py MAX_TRIGGER_CHARS; raising it there
+        # without raising it here makes the gate refuse skills the platform
+        # accepts.
+        self.assertEqual(check.MAX_TRIGGER_CHARS, 512)
+
+    def test_a_trigger_within_the_backend_cap_passes(self):
+        errors = self.errors("demo", self.md("demo", triggers=["t" * 512]))
+        self.assertEqual(errors, [])
+
+    def test_a_trigger_over_the_backend_cap_is_refused(self):
+        errors = self.errors("demo", self.md("demo", triggers=["t" * 513]))
+        self.assertEqual(len(errors), 1)
+        self.assertIn("trigger", errors[0])
+
+    def test_an_empty_body_is_refused(self):
+        # validate_skill_content raises "body is required"; a package the gate
+        # let through would fail at publish time instead.
+        errors = self.errors("demo", self.md("demo", body=""))
+        self.assertEqual(len(errors), 1)
+        self.assertIn("body is required", errors[0])
 
 
 if __name__ == "__main__":

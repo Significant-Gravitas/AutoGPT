@@ -35,7 +35,10 @@ MAX_NAME_CHARS = 64
 MAX_DESCRIPTION_CHARS = 1024
 MAX_BODY_CHARS = 50_000
 MAX_TRIGGERS = 10
-MAX_TRIGGER_CHARS = 64
+# Mirrors backend/copilot/tools/skills.py MAX_TRIGGER_CHARS: the publisher
+# validates every package with validate_skill_content, so a cap here stricter
+# than the backend's refuses skills the platform accepts.
+MAX_TRIGGER_CHARS = 512
 MAX_PACKAGE_FILES = 100
 MAX_PACKAGE_FILE_BYTES = 2 * 1024 * 1024
 MAX_PACKAGE_BYTES = 20 * 1024 * 1024
@@ -207,6 +210,8 @@ def _check_skill_md(slug: str, text: str, errors: list[str]) -> None:
         if len(str(trigger)) > MAX_TRIGGER_CHARS:
             errors.append(f"{slug}: trigger '{trigger}' is over {MAX_TRIGGER_CHARS}")
     body = match.group(2).lstrip("\n")
+    if not body:
+        errors.append(f"{slug}: body is required")
     if len(body) > MAX_BODY_CHARS:
         errors.append(f"{slug}: body is {len(body)} chars, over {MAX_BODY_CHARS}")
 
