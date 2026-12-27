@@ -18,7 +18,17 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Coroutine, Iterator, Optional, TypeVar, cast
+from typing import (
+    Any,
+    BinaryIO,
+    Callable,
+    Coroutine,
+    Iterator,
+    Mapping,
+    Optional,
+    TypeVar,
+    cast,
+)
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
@@ -46,11 +56,14 @@ from acp.schema import (
     ResumeSessionResponse,
     SessionCapabilities,
     SessionCloseCapabilities,
+    SessionConfigOptionSelect,
+    SessionConfigSelectOption,
     SessionInfo,
     SessionInfoUpdate,
     SessionListCapabilities,
     SessionNotification,
     SessionResumeCapabilities,
+    SetSessionConfigOptionResponse,
     TextContentBlock,
     TextResourceContents,
     ToolCallLocation,
@@ -73,7 +86,7 @@ from autogpt.app.utils import get_finish_reason
 from forge.config.ai_profile import AIProfile
 from forge.config.workspace_settings import AgentPermissions, WorkspaceSettings
 from forge.file_storage import FileStorageBackendName, get_storage
-from forge.llm.providers import MultiProvider
+from forge.llm.providers import CHAT_MODELS, ModelName, MultiProvider
 from forge.llm.providers.schema import AssistantFunctionCall
 from forge.models.action import (
     ActionErrorResult,
@@ -115,6 +128,25 @@ KINDS = {
     "read_webpage": "fetch",
 }
 """What a command does, so that the client can show a fitting icon"""
+
+STRATEGIES = {
+    "one_shot": ("One shot", "Decides on one step after the other"),
+    "plan_execute": ("Plan and execute", "Makes a plan, and follows it step by step"),
+    "rewoo": ("ReWOO", "Plans all commands first, which takes the fewest replies"),
+    "reflexion": ("Reflexion", "Learns a lesson from each failure"),
+    "tree_of_thoughts": (
+        "Tree of thoughts",
+        "Compares a few approaches, and goes on with the next if one fails",
+    ),
+    "lats": ("LATS", "Searches through possible steps, and learns from the results"),
+    "multi_agent_debate": ("Debate", "Weighs what several experts would do"),
+}
+EFFORTS = {
+    "default": ("Default", None),
+    "low": ("Low", None),
+    "medium": ("Medium", None),
+    "high": ("High", None),
+}
 
 
 def _text(text: str) -> TextContentBlock:
@@ -188,6 +220,25 @@ def _get_title(task: str) -> str:
     return first_line if len(first_line) <= 80 else f"{first_line[:79]}…"
 
 
+def _select(
+    id: str,
+    name: str,
+    current: str,
+    choices: Mapping[str, tuple[str, Optional[str]]],
+    category: Optional[str] = None,
+) -> SessionConfigOptionSelect:
+    return SessionConfigOptionSelect(
+        id=id,
+        name=name,
+        category=category,
+        current_value=current,
+        options=[
+            SessionConfigSelectOption(value=value, name=label, description=description)
+            for value, (label, description) in choices.items()
+        ],
+    )
+
+
 @dataclass
 class _Call:
     """A command that the agent wants to use"""
@@ -208,13 +259,16 @@ class Session:
     keeps neither the server from answering nor other sessions from working.
     """
 
-    def __init__(self, id: str, config: AppConfig, client: Client):
+    def __init__(
+        self, id: str, config: AppConfig, models: list[ModelName], client: Client
+    ):
         self.id = id
         self.workspace = config.workspace
         self.turn: Optional[asyncio.Future[bool]] = None
         """What the agent is doing about the last message, seen from the server"""
 
         self._config = config
+        self._models = models
         self._client = client
         self._client_loop = asyncio.get_running_loop()
         self._storage = get_storage(
@@ -265,6 +319,40 @@ class Session:
         if question := self._question:
             question.cancel()
         self._loop.call_soon_threadsafe(lambda: self._work and self._work.cancel())
+
+    @property
+    def options(self) -> list[Any]:
+        """What the user can choose for this session."""
+        config = self._config
+        model = CHAT_MODELS[config.smart_llm]
+        models: dict[str, tuple[str, None]] = {n: (n, None) for n in self._models}
+        options = [_select("model", "Model", model.name, models, "model")]
+        if model.supports_reasoning_effort:
+            effort = config.reasoning_effort or "default"
+            options.append(
+                _select("effort", "Reasoning effort", effort, EFFORTS, "thought_level")
+            )
+        options.append(
+            _select("strategy", "Prompt strategy", config.prompt_strategy, STRATEGIES)
+        )
+        return options
+
+    def choose(self, option_id: str, value: Any) -> None:
+        """Change an option, from the next reply of the model on."""
+        option = next((o for o in self.options if o.id == option_id), None)
+        if not option or value not in [choice.value for choice in option.options]:
+            raise ValueError(f"There is no option {option_id} with the value {value}")
+        if value == option.current_value:
+            return
+        if option_id == "effort":
+            self._config.reasoning_effort = None if value == "default" else value
+            return
+        if option_id == "model":
+            self._config.smart_llm = CHAT_MODELS[value].name
+        else:
+            self._config.prompt_strategy = value
+        if self._agent:
+            self._agent.apply_config()
 
     @property
     def is_new(self) -> bool:
@@ -352,9 +440,13 @@ class Session:
 
     async def _load_agent(self) -> None:
         manager = AgentManager(self._storage.clone_with_subroot(".autogpt"))
+        state = manager.load_agent_state(self.id)
+        if state.config.smart_llm in self._models:
+            self._config.smart_llm = state.config.smart_llm
+        state.config.smart_llm = self._config.smart_llm
         self._agent = self._configure(
             configure_agent_with_state(
-                state=manager.load_agent_state(self.id),
+                state=state,
                 app_config=self._config,
                 file_storage=self._storage,
                 llm_provider=MultiProvider(),
@@ -377,8 +469,10 @@ class Session:
 
         if get_finish_reason(history) is not None:
             agent.start_next_task(message)
+        elif not history:
+            agent.state.task += f"\n\n{message}"
         elif not proposal:
-            history.append_user_feedback(message)
+            history.append_user_message(message)
         elif any(tool.name in QUESTION_COMMANDS for tool in proposal.get_tools()):
             await agent.register_result(proposal, _answer_questions(proposal, message))
         else:
@@ -595,6 +689,7 @@ class ACPServer:
     def __init__(self) -> None:
         self._client: Optional[Client] = None
         self._sessions: dict[str, Session] = {}
+        self._models: list[ModelName] = []
         self._initialized = False
         self._disconnected = False
 
@@ -637,7 +732,7 @@ class ACPServer:
         session = await self._open(
             AgentManager.generate_id(AIProfile().ai_name), cwd, mcp_servers
         )
-        return NewSessionResponse(session_id=session.id)
+        return NewSessionResponse(session_id=session.id, config_options=session.options)
 
     async def load_session(
         self,
@@ -649,7 +744,7 @@ class ACPServer:
         session = await self._reopen(session_id, cwd, mcp_servers)
         if not session.is_new:
             await session.replay()
-        return LoadSessionResponse()
+        return LoadSessionResponse(config_options=session.options)
 
     async def resume_session(
         self,
@@ -658,8 +753,8 @@ class ACPServer:
         mcp_servers: Optional[list[Any]] = None,
         **kwargs: Any,
     ) -> ResumeSessionResponse:
-        await self._reopen(session_id, cwd, mcp_servers)
-        return ResumeSessionResponse()
+        session = await self._reopen(session_id, cwd, mcp_servers)
+        return ResumeSessionResponse(config_options=session.options)
 
     async def list_sessions(
         self, cwd: Optional[str] = None, cursor: Optional[str] = None, **kwargs: Any
@@ -684,12 +779,20 @@ class ACPServer:
             await session.close()
         return CloseSessionResponse()
 
+    async def set_config_option(
+        self, config_id: str, session_id: str, value: str | bool, **kwargs: Any
+    ) -> SetSessionConfigOptionResponse:
+        session = self._get_session(session_id)
+        try:
+            session.choose(config_id, value)
+        except ValueError as e:
+            raise acp.RequestError.invalid_params({"details": str(e)}) from e
+        return SetSessionConfigOptionResponse(config_options=session.options)
+
     async def prompt(
         self, session_id: str, prompt: list[Any], **kwargs: Any
     ) -> PromptResponse:
-        self._check_initialized()
-        if not (session := self._sessions.get(session_id)):
-            raise _unknown_session(session_id)
+        session = self._get_session(session_id)
         if session.turn and not session.turn.done():
             raise acp.RequestError.invalid_request(
                 {"details": "AutoGPT is still working on the last message"}
@@ -714,6 +817,12 @@ class ACPServer:
     async def cancel(self, session_id: str, **kwargs: Any) -> None:
         if session := self._sessions.get(session_id):
             session.stop()
+
+    def _get_session(self, session_id: str) -> Session:
+        self._check_initialized()
+        if not (session := self._sessions.get(session_id)):
+            raise _unknown_session(session_id)
+        return session
 
     def _check_initialized(self) -> None:
         if not self._initialized:
@@ -741,7 +850,11 @@ class ACPServer:
                 "which AutoGPT is started.",
             ) from e
         await apply_overrides_to_config(config)
-        session = Session(session_id, config, self._client)
+        if not self._models:
+            models = await MultiProvider().get_available_chat_models()
+            # The newest ones are at the end
+            self._models = [m.name for m in reversed(models) if m.has_function_call_api]
+        session = Session(session_id, config, self._models, self._client)
         self._sessions[session_id] = session
         return session
 

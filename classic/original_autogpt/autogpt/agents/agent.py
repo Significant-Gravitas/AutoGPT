@@ -66,7 +66,6 @@ from forge.models.action import (
 )
 from forge.models.config import Configurable
 from forge.permissions import CommandPermissionManager
-from forge.utils.const import FINISH_COMMAND
 from forge.utils.exceptions import (
     AgentException,
     AgentFinished,
@@ -254,6 +253,12 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         set_ctx = getattr(strategy, "set_execution_context", None)
         if set_ctx is not None:
             set_ctx(self.execution_context)
+
+    def apply_config(self) -> None:
+        """Use the model and the prompt strategy that the app config has now."""
+        self.config.smart_llm = self.app_config.smart_llm
+        self.history.config.max_tokens = self.send_token_limit
+        self.use_prompt_strategy(self._create_prompt_strategy(self.app_config))
 
     def _create_root_execution_context(
         self,
@@ -487,21 +492,16 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
     def start_next_task(self, task: str) -> None:
         """Take on another task of the user, after finishing the last one.
 
-        The history keeps what the last task was, and when the next one came. Otherwise
-        it would look like the agent had done all of it without being asked, or in spite
-        of the next task.
+        The history keeps what the user has asked for and when. Otherwise it would look
+        like the agent had done all of it without being asked.
         """
-        note = (
-            f"The user got this answer. It ended this task: {self.state.task}\n\n"
-            f"Only after that, the user gave you the next task: {task}"
-        )
-        action, result = self.event_history[-1].action, self.event_history[-1].result
-        if not result:  # finish was the only command
-            self.event_history.register_result(ActionSuccessResult(outputs=note))
-        else:
-            for tool, tool_result in action.match_results(result):
-                if tool.name == FINISH_COMMAND and tool_result.status == "success":
-                    tool_result.outputs = note
+        history = self.event_history
+        if not history[-1].result:  # finish was the only command
+            history.register_result(
+                ActionSuccessResult(outputs="The user has read it.")
+            )
+        history.first_task = history.first_task or self.state.task
+        history.append_user_message(task)
 
         self.state.task = task
         # A plan for the last task would be misleading. one_shot has no plan.

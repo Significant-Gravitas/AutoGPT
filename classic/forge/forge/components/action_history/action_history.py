@@ -73,6 +73,8 @@ class ActionHistoryComponent(
                         episode, episode.result
                     )
                     # Insert in reverse order so they appear in correct order
+                    if episode.user_message:
+                        result_messages.append(ChatMessage.user(episode.user_message))
                     for j, result_message in enumerate(result_messages):
                         messages.insert(1 + j, result_message)
                         tokens += self.count_tokens(str(result_message))  # HACK
@@ -83,6 +85,8 @@ class ActionHistoryComponent(
                 step_content = episode.summary
 
             step = f"* Step {n_episodes - i}: {step_content}"
+            if episode.user_message:
+                step += f"\n\n* The user then said: {episode.user_message}"
 
             if self.config.max_tokens and self.count_tokens:
                 step_tokens = self.count_tokens(step)
@@ -91,6 +95,9 @@ class ActionHistoryComponent(
                 tokens += step_tokens
 
             step_summaries.insert(0, step)
+
+        if first_task := self.event_history.first_task:
+            yield ChatMessage.user(f"## The first task\n{first_task}")
 
         if step_summaries:
             step_summaries_fmt = "\n\n".join(step_summaries)

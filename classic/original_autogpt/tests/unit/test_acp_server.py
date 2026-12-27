@@ -5,11 +5,12 @@ import contextlib
 import inspect
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 from pathlib import Path
-from typing import Any, AsyncIterator, Awaitable, Callable
+from typing import Any, AsyncIterator, Awaitable, Callable, get_args
 from unittest.mock import AsyncMock, Mock
 
 import acp
@@ -24,9 +25,13 @@ from acp.schema import (
     TextResourceContents,
 )
 from autogpt.app import acp_server
+from autogpt.app.config import PromptStrategyName
 from tests.unit.test_prompt_strategies import call, tool_calls
 
-from forge.llm.providers import MultiProvider
+from forge.components.action_history import model as action_history
+from forge.llm.providers import CHAT_MODELS, MultiProvider
+from forge.llm.providers.anthropic import AnthropicModelName
+from forge.llm.providers.openai import OpenAIModelName
 from forge.utils.exceptions import InvalidAgentResponseError
 
 FINISH_CALLS = [call("finish", reason="All done")]
@@ -100,16 +105,23 @@ async def say(connection: Any, session_id: str, *content: Any) -> str:
 @pytest.fixture
 def replies(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """What the model replies: messages, errors, or functions to call for one"""
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-dummy")
+    for provider in ("OPENAI", "ANTHROPIC"):
+        monkeypatch.setenv(f"{provider}_API_KEY", "sk-dummy")
     for check in (
         "assert_config_has_required_llm_api_keys",
         "apply_overrides_to_config",
     ):
         monkeypatch.setattr(acp_server, check, AsyncMock())
+    models = [CHAT_MODELS[OpenAIModelName(name)] for name in ("gpt-4o", "gpt-6-luna")]
+    models.append(CHAT_MODELS[AnthropicModelName.CLAUDE_SONNET])
+    available = AsyncMock(return_value=models)
+    monkeypatch.setattr(MultiProvider, "get_available_chat_models", available)
+    monkeypatch.setenv("SMART_LLM", "gpt-6-luna")
     script: list[Any] = []
 
-    async def reply(self, model_prompt, model_name, completion_parser, **_):
+    async def reply(self, model_prompt, model_name, completion_parser, **settings):
         prompts.append("\n".join(f"{m.role}: {m.content}" for m in model_prompt))
+        used.append((model_name, settings.get("reasoning_effort")))
         message = script.pop(0)
         if inspect.iscoroutinefunction(message):
             message = await message()
@@ -117,12 +129,18 @@ def replies(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
             raise message
         return Mock(parsed_result=completion_parser(message))
 
+    # Older steps are summarized by another model
+    summarize = AsyncMock(return_value=("Something was done", []))
+    monkeypatch.setattr(action_history, "summarize_text", summarize)
     prompts.clear()
+    used.clear()
     monkeypatch.setattr(MultiProvider, "create_chat_completion", reply)
     return script
 
 
 prompts: list[str] = []
+used: list[tuple[str, str | None]] = []
+"""The model and the reasoning effort of each reply"""
 
 
 async def test_a_task_from_start_to_end(replies: list[Any], tmp_path: Path) -> None:
@@ -226,19 +244,18 @@ async def test_a_message_after_the_answer_is_the_next_task(
     replies: list[Any], tmp_path: Path
 ) -> None:
     with_result = tool_calls(call("list_folder", folder="."), *FINISH_CALLS)
-    replies += [FINISH, with_result, FINISH]
+    fruits = ("apples", "pears", "plums", "figs", "dates", "limes", "kiwis")
+    replies += [FINISH, with_result, *[FINISH] * 5]
     async with start(Editor()) as connection:
         session = await connection.new_session(cwd=str(tmp_path))
-        for fruit in ("apples", "pears", "plums"):
+        for fruit in fruits:
             await say(connection, session.session_id, f"Count the {fruit}")
 
-    for prompt, fruit in zip(prompts, ("apples", "pears", "plums")):
-        assert f'"""Count the {fruit}"""' in prompt
-        assert prompt.count('"""Count the') == 1
-    # It still knows that the user has asked for what it did before
-    for before, after in (("apples", "pears"), ("pears", "plums")):
-        ended = prompts[2].index(f"ended this task: Count the {before}")
-        assert prompts[2].index(f"the next task: Count the {after}") > ended
+    # In each prompt, it finds all that the user has said, in the right order
+    for i, prompt in enumerate(prompts):
+        assert f'"""Count the {fruits[i]}"""' in prompt
+        said = re.findall(r"^(?:Role.USER: |.* said: )?Count the (\w+)$", prompt, re.M)
+        assert said == ([] if i == 0 else [*fruits[: i + 1]])
 
 
 async def test_mentioned_files(replies: list[Any], tmp_path: Path) -> None:
@@ -270,7 +287,8 @@ async def test_stopping_while_the_model_thinks(
         thinking.set()
         await asyncio.sleep(60)
 
-    replies += [think_for_long, think_for_long, FINISH]
+    look = tool_calls(call("list_folder", folder="."))
+    replies += [think_for_long, look, think_for_long, look, FINISH]
     async with start(Editor()) as connection:
         session = await connection.new_session(cwd=str(tmp_path))
         for message in ("Count the apples", "Only the red ones"):
@@ -281,10 +299,10 @@ async def test_stopping_while_the_model_thinks(
             assert await turn == "cancelled"
         assert await say(connection, session.session_id, "Go on") == "end_turn"
 
-    # It still has the task, and what the user has said since
-    assert '"""Count the apples"""' in prompts[-1]
-    assert "Only the red ones" in prompts[-1]
-    assert "Go on" in prompts[-1]
+    # All of that is still in the last prompt, and not just in the next one
+    task, _, rest = prompts[-1].partition('Only the red ones"""')
+    assert task.endswith('"""Count the apples\n\n')
+    assert "Go on" in rest
 
 
 async def test_stopping_instead_of_giving_permission(
@@ -379,6 +397,65 @@ async def test_a_plan(
     plans = [update for update in editor.shown if update[0] == "plan"]
     assert plans[0] == ("plan", "pending", "pending")
     assert ("plan", "completed", "pending") in plans
+
+
+async def test_options(replies: list[Any], tmp_path: Path) -> None:
+    def summary(response: Any) -> dict[str, str]:
+        return {option.id: option.current_value for option in response.config_options}
+
+    plan = tool_calls()
+    plan.content = "1. Look around\n2. Count the files"
+    look = tool_calls(call("list_folder", folder="."))
+    replies += [look, FINISH, plan, look, FINISH, FINISH]
+    editor = Editor()
+    where = {"cwd": str(tmp_path)}
+    async with start(editor) as connection:
+        session = await connection.new_session(**where)
+        id = {"session_id": session.session_id}
+        model, effort, strategy = session.config_options
+        assert (model.category, effort.category) == ("model", "thought_level")
+        assert [choice.value for choice in model.options] == [
+            "claude-sonnet-5-6",
+            "gpt-6-luna",
+            "gpt-4o",
+        ]
+        assert {choice.value for choice in strategy.options} == set(
+            get_args(PromptStrategyName)
+        )
+        assert summary(session) == {
+            "model": "gpt-6-luna",
+            "effort": "default",
+            "strategy": "one_shot",
+        }
+
+        async def choose(option: str, value: str) -> dict[str, str]:
+            return summary(
+                await connection.set_config_option(config_id=option, value=value, **id)
+            )
+
+        await say(connection, session.session_id, "Count the apples")
+        assert "effort" not in await choose("model", "gpt-4o")
+        await choose("model", "claude-sonnet-5-6")
+        await choose("effort", "high")
+        assert await choose("strategy", "plan_execute") == {
+            "model": "claude-sonnet-5-6",
+            "effort": "high",
+            "strategy": "plan_execute",
+        }
+        await say(connection, session.session_id, "Count the pears")
+        assert used == [("gpt-6-luna", None)] * 2 + [("claude-sonnet-5-6", "high")] * 3
+        assert "plan" in {update[0] for update in editor.shown}
+
+        for option, value in (("model", "gpt-1"), ("colour", "red")):
+            with pytest.raises(acp.RequestError, match="Invalid params"):
+                await choose(option, value)
+
+    # The model belongs to the conversation, so it stays the same
+    async with start(Editor()) as connection:
+        loaded = await connection.load_session(**id, **where)
+        assert summary(loaded)["model"] == "claude-sonnet-5-6"
+        await say(connection, session.session_id, "Count the plums")
+    assert used[-1][0] == "claude-sonnet-5-6"
 
 
 async def test_sessions_dont_wait_for_each_other(

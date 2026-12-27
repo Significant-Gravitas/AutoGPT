@@ -130,14 +130,22 @@ To exit the program, press Ctrl+C
 
 ### `acp` &ndash; in your code editor
 
-With `acp`, AutoGPT works inside another program, like the code editor [Zed](https://zed.dev). You give it tasks there,
+With `acp`, AutoGPT works inside another program, like [T3 Code](https://t3.codes) or the code editor [Zed](https://zed.dev). You give it tasks there,
 see each command and each change to a file, and approve what the
 [permission settings](https://github.com/Significant-Gravitas/AutoGPT/blob/master/classic/README.md#permissions) don't
 already allow. This works with every program that supports the
 [Agent Client Protocol](https://agentclientprotocol.com/get-started/clients) (ACP).
 
-The program starts AutoGPT by itself, so you only need to tell it how. In Zed, add this to `settings.json`, with the path
-of your `classic` folder:
+The program starts AutoGPT by itself, so you only need to tell it how. Use the path of your `classic` folder.
+
+In T3 Code, open **Settings > Providers**, add a provider, and choose **Local ACP command**:
+
+| Field | Value |
+|---|---|
+| Executable | `poetry` |
+| Arguments | `-P`, `/path/to/AutoGPT/classic`, `run`, `autogpt`, `acp` |
+
+In Zed, add this to `settings.json`:
 
 ```json
 {
@@ -153,8 +161,10 @@ of your `classic` folder:
 ```
 
 * **API keys:** put them in `~/.autogpt/.env`, or in `env` above. If your editor starts AutoGPT in a folder that has
-  a `.env` file, AutoGPT reads that one instead. You can set [the model and the prompt strategy](https://github.com/Significant-Gravitas/AutoGPT/blob/master/classic/original_autogpt/.env.template)
-  in the same places.
+  a `.env` file, AutoGPT reads that one instead.
+* **Model, reasoning effort and prompt strategy** can be chosen for each conversation, if your program shows such options.
+  [The settings](https://github.com/Significant-Gravitas/AutoGPT/blob/master/classic/original_autogpt/.env.template) say what
+  they are at the start.
 * **Files:** AutoGPT works in the folder that you have opened, and keeps its data in the `.autogpt` folder there.
 * **Earlier conversations** can be opened again if your program supports that.
 * **Stopping** takes effect right away while AutoGPT waits for the model or for you. A shell command that is already

@@ -29,6 +29,8 @@ class Episode(BaseModel, Generic[AnyProposal]):
     action: AnyProposal
     result: ActionResult | None
     summary: str | None = None
+    user_message: str | None = None
+    """What the user said after this step"""
 
     @model_validator(mode="after")
     def _split_result_of_older_versions(self) -> Episode[AnyProposal]:
@@ -94,6 +96,8 @@ class Episode(BaseModel, Generic[AnyProposal]):
 class EpisodicActionHistory(BaseModel, Generic[AnyProposal]):
     """Utility container for an action history"""
 
+    first_task: str | None = None
+    """The task that this history starts with, if there has been another one since"""
     episodes: list[Episode[AnyProposal]] = Field(default_factory=list)
     cursor: int = 0
     pending_user_feedback: list[str] = Field(default_factory=list)
@@ -130,6 +134,14 @@ class EpisodicActionHistory(BaseModel, Generic[AnyProposal]):
 
         self.current_episode.result = result
         self.cursor = len(self.episodes)
+
+    def append_user_message(self, message: str) -> None:
+        """Keep what the user says after the last step.
+
+        This stays in the history, while feedback is only in the next prompt.
+        """
+        last = self.episodes[-1]
+        last.user_message = "\n\n".join(filter(None, (last.user_message, message)))
 
     def append_user_feedback(self, feedback: str) -> None:
         """Append user feedback to be included in the next prompt.
