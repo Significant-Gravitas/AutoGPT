@@ -54,10 +54,15 @@ interface CodeArgs {
 }
 
 // The server cuts a long one short, and the card then has only its start.
-export function codeBelow({ args, clipped, folded }: CodeArgs) {
-  const keys = folded.fields.length > 0 ? folded.fields : Object.keys(args);
-  const isCut = keys.some((key) => clipped.includes(key));
-  return `${isCut ? "start of the" : "exact"} ${codeName(args)}`;
+export function codeBelow(item: CodeArgs) {
+  const isCut = codeKeys(item).some((key) => item.clipped.includes(key));
+  return `${isCut ? "start of the" : "exact"} ${codeName(item.args)}`;
+}
+
+// With no command and nothing folded, any argument can have the code.
+function codeKeys({ args, folded }: CodeArgs) {
+  if (folded.fields.length > 0) return folded.fields;
+  return codeName(args) === "command" ? ["command"] : Object.keys(args);
 }
 
 export function showCodeLabel({ args, clipped, folded }: CodeArgs) {

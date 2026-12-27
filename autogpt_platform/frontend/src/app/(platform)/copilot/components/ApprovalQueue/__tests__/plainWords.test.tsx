@@ -219,22 +219,21 @@ test.each([
   },
 );
 
-test("so does one that nothing could explain", async () => {
-  await renderChat(
-    heldReview({
-      id: "code",
-      tool: "bash_exec",
-      args: { command: "echo 1" },
-      extra: { plain_words_missing: "too_long", clipped: ["command"] },
-    }),
-  );
+test.each([
+  [{ command: "echo 1", note: "x" }, "command", "start of the command"],
+  [{ command: "echo 1", note: "x" }, "note", "exact command"],
+  // The code can be anywhere in it.
+  [{ input: { sql: "DELETE" } }, "input", "start of the code"],
+])(
+  "so does one that nothing could explain: %j, %s cut short",
+  async (args, cut, below) => {
+    const extra = { plain_words_missing: "too_long", clipped: [cut] };
+    await renderChat(heldReview({ id: "code", tool: "x", args, extra }));
 
-  expect(
-    screen.getByText(
-      "No plain-words summary for this one. The start of the command is below.",
-    ),
-  ).toBeDefined();
-});
+    const none = `No plain-words summary for this one. The ${below} is below.`;
+    expect(screen.getByText(none)).toBeDefined();
+  },
+);
 
 test("in a long list each command's line says what it does", async () => {
   const queue = await renderChat(
