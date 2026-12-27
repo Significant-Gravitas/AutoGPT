@@ -229,11 +229,14 @@ def _with_hashes(root: Path, manifest: dict) -> dict:
         )
     if executable:
         raise CatalogError(f"executable_files not found: {sorted(executable)}")
-    for path in (root / EXPERTS_DIR).glob(f"*{EXPERT_FILE_SUFFIX}"):
+    experts_dir = root / EXPERTS_DIR
+    if experts_dir.is_symlink():
+        raise CatalogError(f"{EXPERTS_DIR}/ is missing")
+    for path in experts_dir.glob(f"*{EXPERT_FILE_SUFFIX}"):
         if path.is_symlink() or not path.is_file():
             raise CatalogError(f"{EXPERTS_DIR}/{path.name} is missing")
     try:
-        roster = load_roster(root) if (root / EXPERTS_DIR).is_dir() else []
+        roster = load_roster(root) if experts_dir.is_dir() else []
     except (RosterError, UnicodeDecodeError) as exc:
         raise CatalogError(str(exc)) from exc
     return {
