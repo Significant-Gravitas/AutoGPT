@@ -117,10 +117,6 @@ if the user has cloned a repository. So it must not decide what AutoGPT may do.
 """
 MAX_MESSAGE_SIZE = 50 * 1024 * 1024
 MAX_UNUSABLE_REPLIES = 3
-STOP_NOTE = (
-    "(I have stopped this. What I say next replaces it, unless I ask you to go on.)"
-)
-"""Small models only leave the stopped task alone if this is clear."""
 TRANSCRIPT = "acp.jsonl"
 """Has everything that a session has shown, to show it again when it is loaded"""
 
@@ -188,6 +184,17 @@ def _read_message(blocks: list[Any]) -> str:
             if isinstance(file, TextResourceContents):
                 text += f":\n{_fence(file.text)}\n"
     return text.strip()
+
+
+def _as_stopped(request: str) -> str:
+    """Quote a request that the user has stopped.
+
+    If it still reads like something to do, small models do it.
+    """
+    return (
+        f'(I had asked you: "{request}"\n'
+        "Then I stopped you. So leave that, unless I ask you to go on with it.)"
+    )
 
 
 def _show_question(tool: AssistantFunctionCall) -> str:
@@ -291,6 +298,7 @@ class _Call:
     id: str
     tool: AssistantFunctionCall
     details: dict[str, Any]
+    ended: bool = False
 
     @property
     def shows_diff(self) -> bool:
@@ -393,7 +401,7 @@ class Session:
         )
         return options
 
-    def choose(self, option_id: str, value: Any) -> None:
+    async def choose(self, option_id: str, value: Any) -> None:
         """Change an option, from the next reply of the model on."""
         option = next((o for o in self.options if o.id == option_id), None)
         if not option or value not in [choice.value for choice in option.options]:
@@ -407,6 +415,8 @@ class Session:
         else:
             self._config.prompt_strategy = value
         self._options_changed = True
+        if not self.turn or self.turn.done():
+            await self._run(self._save())
 
     @property
     def is_new(self) -> bool:
@@ -440,6 +450,7 @@ class Session:
             if not self.turn.done():
                 return
         if self._agent:
+            await self._run(self._save())
             await self._run(self._agent.web_browser.close())
         self._loop.call_soon_threadsafe(self._loop.stop)
         await asyncio.to_thread(self._thread.join)
@@ -464,8 +475,7 @@ class Session:
         await asyncio.wait({self._work})
         if self._work.cancelled():
             await self._note_stop()
-        if self._agent:
-            await self._agent.file_manager.save_state()
+        await self._save()
         if self._work.cancelled():
             return False
         self._work.result()  # raises what went wrong, if anything did
@@ -484,9 +494,7 @@ class Session:
         while answer is None:
             if self._stopped:
                 raise asyncio.CancelledError
-            if self._options_changed:
-                self._options_changed = False
-                self._use_options(self._agent)
+            self._use_options(self._agent)
             try:
                 proposal = await self._agent.propose_action()
             except InvalidAgentResponseError as e:
@@ -542,8 +550,16 @@ class Session:
             agent.load_component_configs(component_config.read_text())
         return agent
 
+    async def _save(self) -> None:
+        if self._agent:
+            self._use_options(self._agent)
+            await self._agent.file_manager.save_state()
+
     def _use_options(self, agent: Agent) -> None:
         """Let the agent work with what the user has chosen since the last step."""
+        if not self._options_changed:
+            return
+        self._options_changed = False
         config = agent.app_config
         config.smart_llm = self._config.smart_llm
         config.reasoning_effort = self._config.reasoning_effort
@@ -622,16 +638,24 @@ class Session:
         """Tell the agent that the user has stopped it."""
         if not (agent := self._agent):
             return
+        result = ActionErrorResult(
+            reason="The user stopped this. It may already have been carried out, "
+            "completely or in part."
+        )
         episode = agent.event_history.current_episode
         if episode and not episode.result:
-            reason = (
-                "The user stopped this. It may already have been carried out, "
-                "completely or in part."
+            await agent.register_result(episode.action, result)
+        for call in self._calls:
+            if not call.ended:
+                # The client may have gone. Then this is only for the transcript.
+                with contextlib.suppress(Exception):
+                    self._report_result(call, result)
+        agent.state.task = _as_stopped(agent.state.task)
+        if history := agent.event_history:
+            request = history[-1].user_message  # if nothing has been done about it yet
+            history[-1].user_message = (
+                _as_stopped(request) if request else "(I stopped you here.)"
             )
-            await agent.register_result(
-                episode.action, ActionErrorResult(reason=reason)
-            )
-        self._add_message(agent, STOP_NOTE)
 
     ##################################
     # What the client gets to see #
@@ -752,6 +776,7 @@ class Session:
             self._tell(ToolCallProgress(tool_call_id=call.id, status="in_progress"))
 
     def _report_result(self, call: _Call, result: ActionResult) -> None:
+        call.ended = True
         if call.tool.name == FINISH_COMMAND:
             return
         if result.status == "success":
@@ -911,7 +936,7 @@ class ACPServer:
     ) -> SetSessionConfigOptionResponse:
         session = self._get_session(session_id)
         try:
-            session.choose(config_id, value)
+            await session.choose(config_id, value)
         except ValueError as e:
             raise acp.RequestError.invalid_params({"details": str(e)}) from e
         return SetSessionConfigOptionResponse(config_options=session.options)

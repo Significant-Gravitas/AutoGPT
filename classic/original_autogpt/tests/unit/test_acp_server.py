@@ -440,12 +440,12 @@ async def test_stopping_while_the_model_thinks(
         assert await say(connection, session.session_id, "Go on") == "end_turn"
 
     # All of that is still in the last prompt, and not just in the next one
-    stop = acp_server.STOP_NOTE
-    said = ["Count the apples", stop, "Only the red ones", stop, "Go on"]
+    first = acp_server._as_stopped("Count the apples")
+    second = acp_server._as_stopped(f"{first}\n\nOnly the red ones")
     task, history = prompts[-1].split('"""')[1:3]
-    assert task == "\n\n".join(said)
+    assert task == f"{second}\n\nGo on"
     # The first step came after the second message
-    assert "\n\n".join(said[3:]) in history and said[2] not in history
+    assert "(I stopped you here.)\n\nGo on" in history and "red" not in history
 
 
 async def test_stopping_the_next_task(replies: list[Any], tmp_path: Path) -> None:
@@ -471,10 +471,12 @@ async def test_stopping_the_next_task(replies: list[Any], tmp_path: Path) -> Non
         await say(connection, session_id, "How many plums are there?")
         await say(connection, session_id, "And how many figs?")
 
-    task = f"Delete the pears\n\n{acp_server.STOP_NOTE}\n\nHow many plums are there?"
-    assert f'"""{task}"""' in prompts[2]
+    stopped = acp_server._as_stopped("Delete the pears")
+    assert f'"""{stopped}\n\nHow many plums are there?"""' in prompts[2]
+    # In the task and in the history
+    assert prompts[2].count("Delete the pears") == prompts[2].count(stopped) == 2
     assert '"""And how many figs?"""' in prompts[3]
-    assert acp_server.STOP_NOTE in prompts[3]
+    assert stopped in prompts[3]
 
 
 async def test_stopping_instead_of_giving_permission(
@@ -491,9 +493,38 @@ async def test_stopping_instead_of_giving_permission(
 
         editor.answers = [stop]
         assert await say(connection, session.session_id, "Clean up") == "cancelled"
+        assert editor.shown[-1] == ("tool_call_update", "call-1", "failed")
         assert await say(connection, session.session_id, "Go on") == "end_turn"
 
     assert (tmp_path / "old.txt").exists()
+    assert "The user stopped this" in prompts[-1]
+
+
+async def test_quitting_instead_of_giving_permission(
+    replies: list[Any], tmp_path: Path
+) -> None:
+    async def wait() -> None:
+        asked.set()
+        await asyncio.sleep(60)
+
+    asked = asyncio.Event()
+    replies += [DELETE, FINISH]
+    editor = Editor()
+    editor.answers = [wait]
+    where = {"cwd": str(tmp_path)}
+    async with start(editor) as connection:
+        session_id = (await connection.new_session(**where)).session_id
+        turn = asyncio.create_task(say(connection, session_id, "Clean up"))
+        await asyncio.wait_for(asked.wait(), 10)
+    with pytest.raises(ConnectionError):
+        await turn
+
+    # The command isn't still waiting, and the agent knows what has happened
+    editor = Editor()
+    async with start(editor) as connection:
+        await connection.load_session(session_id=session_id, **where)
+        assert editor.shown[-1] == ("tool_call_update", "call-1", "failed")
+        await say(connection, session_id, "Go on")
     assert "The user stopped this" in prompts[-1]
 
 
@@ -629,17 +660,18 @@ async def test_options(replies: list[Any], tmp_path: Path) -> None:
         for option, value in (("model", "gpt-1"), ("colour", "red")):
             with pytest.raises(acp.RequestError, match="Invalid params"):
                 await choose(option, value)
+        await choose("effort", "low")
 
     # They belong to the conversation, so they stay the same
     async with start(Editor()) as connection:
         loaded = await connection.load_session(**id, **where)
         assert summary(loaded) == {
             "model": "claude-sonnet-5-6",
-            "effort": "high",
+            "effort": "low",
             "strategy": "plan_execute",
         }
         await say(connection, session.session_id, "Count the plums")
-    assert used[-1] == ("claude-sonnet-5-6", "high")
+    assert used[-1] == ("claude-sonnet-5-6", "low")
 
 
 async def test_a_new_model_goes_on_with_the_plan(
