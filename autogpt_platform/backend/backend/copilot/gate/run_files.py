@@ -206,18 +206,17 @@ class _Reading:
 
     async def read_all(self, targets: list[Target]) -> dict[str, str | None]:
         """Each file's text by its path. None for one that could not be read, which is
-        by its name: it may be in any of the places it is looked for in. A file that is
-        not there is left out: the command makes it, runs it from another folder, or
-        fails."""
+        by its name, as it may be in any of the places it is looked for in, or by its path
+        where another has that name. A file that is not there is left out: the command
+        makes it, runs it from another folder, or fails."""
         await self._ask(path for target in targets for path in target.paths)
         await self._ask(path for target in targets for path in self._then(target))
+        paths = [path for target in targets for path in self.where(target)]
+        read = {path: has for path in paths if isinstance(has := self._has[path], str)}
         texts: dict[str, str | None] = {}
-        for path in (path for target in targets for path in self.where(target)):
-            has = self._has[path]
-            if isinstance(has, str):
-                texts[path] = has
-            else:
-                texts[posixpath.basename(path)] = None
+        for path in paths:
+            name = posixpath.basename(path)
+            texts[path if path in read or name in read else name] = read.get(path)
         return texts
 
     def where(self, target: Target) -> list[str]:

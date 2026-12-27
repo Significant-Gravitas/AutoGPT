@@ -14,6 +14,7 @@ from backend.copilot.gate import (
     changed_on_disk,
     changed_order,
     local_pc_files,
+    run_files,
     shown_before,
 )
 from backend.copilot.gate.changed import Changed
@@ -23,6 +24,19 @@ from backend.copilot.gate.local_pc_files import scripts_there, with_changed_file
 from backend.copilot.gate.local_pc_harness_test import BEGAN, MAC, WINDOWS, Disk
 from backend.copilot.gate.written_in_chat_test import called
 from backend.copilot.model import ChatSession
+
+
+@pytest.fixture(autouse=True)
+def _time_for_all_of_it(monkeypatch):
+    """However busy the machine: only the tests of a limit are about it."""
+    for module, limit in (
+        (changed_on_disk, "_SECONDS"),
+        (changed_on_disk, "_SECONDS_FOR_THE_REST"),
+        (changed_files, "_SECONDS"),
+        (changed_files, "_SECONDS_FOR_TEXTS"),
+        (run_files, "FURTHER_SECONDS"),
+    ):
+        monkeypatch.setattr(module, limit, 60.0)
 
 
 class _Chat:
@@ -216,6 +230,18 @@ async def test_one_that_could_not_be_read_is_named():
     changed = await chat.changed_with("pytest")
 
     assert (changed.shown, changed.left_out) == ({}, ["conftest.py"])
+
+
+async def test_what_an_old_link_leads_to_is_shown():
+    chat = _Chat(Disk().had({"shared/conftest.py": ""}))
+    chat.disk.link("conftest.py", "shared/conftest.py")
+    chat.disk.write("shared/conftest.py", "import shutil")
+    for name in ("shared", "conftest.py"):
+        chat.disk.is_from(name, -30)
+
+    changed = await chat.changed_with("pytest")
+
+    assert changed.shown == {chat.disk.at("conftest.py"): "import shutil"}
 
 
 async def test_a_link_to_somewhere_else_is_named():
@@ -674,6 +700,22 @@ class TestInALongChat:
         assert (same.left_out, same.known) == ([], 1)
         assert (changed.left_out, changed.known) == (["c.py"], 0)
 
+    @pytest.mark.parametrize(
+        "text, left_out",
+        [("x = 2", []), ("import tests.test_app", ["tools/sync.py"])],
+    )
+    async def test_or_that_an_old_test_names_which_one_of_those_does(
+        self, text, left_out
+    ):
+        """The command can have run without that test."""
+        chat = _Chat()
+        chat.disk.write("tools/sync.py", "y" * 61_000)
+        chat.disk.write("tests/test_app.py", "from tools.sync import push")
+        await chat.ran_with("python run.py")
+        chat.disk.write("jobs.py", text)
+
+        assert (await chat.changed_with("python run.py")).left_out == left_out
+
     async def test_a_name_that_no_model_is_shown_counts_all_the_same(self):
         """As one that looks like a key."""
         name = "sk_live_12345678901234567890"
@@ -867,7 +909,10 @@ async def test_what_a_command_ran_with_is_no_more_than_what_it_last_ran_with():
     assert (changed.left_out, changed.known) == (["a.py"], 0)
 
 
-async def test_it_is_told_where_the_folders_could_not_all_be_looked_through():
+async def test_it_is_told_where_the_folders_could_not_all_be_looked_through(
+    monkeypatch,
+):
+    monkeypatch.setattr(changed_on_disk, "_SECONDS", 1.0)
     chat = _Chat()
     chat.writes("app.py")
     chat.disk.silent_on = {chat.disk.root}

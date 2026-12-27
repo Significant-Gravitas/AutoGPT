@@ -77,6 +77,8 @@ def _told(
             ["/tmp/w/pytest.ini"],
         ),
         ('bash -c "/usr/bin/make -f /tmp/w/bin/x"', ["/tmp/w/bin/x"]),
+        ("/usr/bin/bash -c 'pytest /data/w/'", ["/data/w/"]),
+        ("CI=1 '/usr/bin/bash' -c 'pytest /data/w/'", ["/data/w/"]),
         ("X=${HOME}/w /usr/bin/make", ["${HOME}/w"]),
         # A name for where files are kept.
         ("pytest $TMPDIR", ["$TMPDIR"]),
@@ -252,6 +254,7 @@ def test_one_that_reads_like_something_else_is_told(command, places):
         (r"pytest %DIR%", ["? %DIR%"]),
         (r"C:\tmp\w\Scripts\python.exe -m pytest", [r"C:\tmp\w\Scripts\python.exe"]),
         (r"cd C:\tmp\w.exe && pytest", [r"C:\tmp\w.exe"]),
+        (r'C:\Windows\System32\cmd.exe /c "pytest \tmp\w"', [r"\tmp\w"]),
         ("pip install file:///C:/tmp/w", ["C:/tmp/w"]),
         (r"cd %USERPROFILE%\shop\tests && pytest", []),
         (rf"cd {WINDOWS}\tests && pytest", []),
@@ -304,6 +307,18 @@ def test_up_from_a_link_is_not_where_it_reads(command, places):
 )
 def test_a_link_that_leads_outside_is_a_place_outside(command, places):
     assert _told(command, look=Look(ways_out=[f"{MAC}/a"])) == places
+
+
+@pytest.mark.parametrize(
+    "root, is_one", [(MAC, True), (WINDOWS, True), ("/home/sam/shop", False)]
+)
+def test_a_link_is_found_in_another_case_where_that_makes_no_difference(root, is_one):
+    disk = Disk(root)
+    leads_out, is_a_link = Look(ways_out=[disk.at("a")]), Look(links=[disk.at("a")])
+
+    assert _told("cd A && make", root=root, look=leads_out) == (["A"] if is_one else [])
+    up = _told("cd A && make -C ..", root=root, look=is_a_link)
+    assert up == ([".."] if is_one else [])
 
 
 def test_the_files_that_go_with_it_can_go_there_as_well():

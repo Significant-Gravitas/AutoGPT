@@ -83,9 +83,9 @@ async def judgement(
 async def _is_served_the_tuned(
     user_id: str, session: ChatSession, subject: Subject | None
 ) -> bool:
-    """Nobody is for two kinds of call, as the tuned judge is not told yet what sets them
-    apart: one that uses the person's own computer and is no command, and one in a chat
-    that another gave its work."""
+    """Nobody is for two kinds of call, on which the tuned judge was not measured: one that
+    uses the person's own computer and is no command, and one in a chat that another gave
+    its work."""
     if subject is not None and is_computer_use(subject.key):
         return False
     if _works_for_another(session):
@@ -144,7 +144,7 @@ def _not_shown(files: RunFiles | None) -> Judgement:
 async def _answer(
     session_id: str, review_id: str, call: ArmCall, files: RunFiles | None
 ) -> Judgement:
-    typed, made = refused.digest(call.user_messages), refused.digest(call.args)
+    typed, made = refused.digest(call.user_messages), refused.digest(_told_of(call))
     before = await refused.earlier(session_id, review_id)
     if before is not None and (before.typed, before.call) == (typed, made):
         return await _refused_again(session_id, review_id, before)
@@ -182,6 +182,16 @@ async def _answer(
     card = card_words(asks, answered=answered, note=note, files=files)
     asked = known.model_copy(update={"card": card, "state": state})
     return _judgement(asked, held_reason(asks))
+
+
+def _told_of(call: ArmCall) -> Any:
+    """What the judge is told of the call itself: of one on the person's own computer also
+    what it is not shown there."""
+    if call.local_pc is None:
+        return call.args
+    how_that_went = {"look_ms", "by_words", "on_disk"}
+    told = call.local_pc.model_dump(mode="json", exclude={"changed": how_that_went})
+    return [call.args, told]
 
 
 async def _refused_again(session_id: str, review_id: str, before: Refusal) -> Judgement:

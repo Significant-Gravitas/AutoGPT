@@ -83,10 +83,15 @@ class Disk:
         self.links[self.at(name)] = ""
 
     def link(self, name: str, to: str) -> None:
-        """To another folder in it, which the app lists by its own name."""
+        """To another folder or file in it, which the app lists by its own name and with a
+        time of its own."""
         self._minute += 1
-        self._put_folder(self.at(name), self._minute)
-        self.links[self.at(name)] = self.at(to)
+        path, target = self.at(name), self.at(to)
+        if target in self.texts:
+            self._put(path, b"", self._minute)
+        else:
+            self._put_folder(path, self._minute)
+        self.links[path] = target
 
     def is_from(self, name: str, minute: float) -> None:
         """Its time, as `touch -d` or an archive sets it."""
@@ -123,9 +128,10 @@ class Disk:
         await self._work(path)
         if path not in self.texts:
             raise FileNotFoundError(path)
-        if self.texts[path] == b"locked" or path in self.links:
+        text = self.texts.get(self.links.get(path, path), b"locked")
+        if text == b"locked":
             raise PermissionError(path)
-        return self.texts[path][: most + 1]
+        return text[: most + 1]
 
     async def _list(
         self, path: str, *, recursive: bool, include_hidden: bool, max_entries: int
@@ -142,8 +148,7 @@ class Disk:
             {
                 "name": self._path.basename(there),
                 "path": there,
-                "is_file": there in self.texts
-                and there not in self.links
+                "is_file": self.links.get(there, there) in self.texts
                 and there not in self.pipes,
                 "is_dir": there not in self.texts,
                 "is_symlink": there in self.links,
@@ -170,12 +175,11 @@ class Disk:
             raise LocalPCBusyError("at its limit")
         self._at_work += 1
         self.at_once = max(self.at_once, self._at_work)
-        try:
-            if path in self.silent_on:
-                await asyncio.Event().wait()
-            await asyncio.sleep(0)
-        finally:
-            self._at_work -= 1
+        if path in self.silent_on:
+            # The app goes on with it, also once nobody waits for the answer.
+            await asyncio.Event().wait()
+        await asyncio.sleep(0)
+        self._at_work -= 1
 
     def _put(self, path: str, text: bytes, time: float) -> None:
         folder = self._path.dirname(path)

@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from backend.copilot.context import get_workdir, resolve_executor_path
 
-from .changed_on_disk import Look
+from .changed_on_disk import Look, as_compared
 from .command_text import (
     WorkedOut,
     apart,
@@ -253,7 +253,8 @@ class _Chat:
 
     def _names_in(self, path: str) -> list[str]:
         plain = path.replace("\\", "/") if self._path is ntpath else path
-        return [name for name in plain.split("/") if name not in ("", ".")]
+        same = as_compared(plain, self._pc.platform)
+        return [name for name in same.split("/") if name not in ("", ".")]
 
     def _with_the_project(self, text: str) -> str:
         """With the chat's folder where a text asks for the project's, if that is the

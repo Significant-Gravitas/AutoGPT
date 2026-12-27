@@ -198,6 +198,27 @@ async def test_a_command_it_will_not_look_at_there_asks_the_person():
     assert "nobody has checked it" in chat.card()["reason"]
 
 
+async def test_one_stopped_there_is_judged_again_where_the_look_went_otherwise():
+    """It can have been stopped for what could not be looked at by then."""
+    chat, pc = _chat(), _computer()
+    chat.says("consequential", "own_idea")
+    lists = pc.files.list.side_effect
+
+    async def slowly(*args: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(0.02)
+        return await lists(*args, **kwargs)
+
+    stopped = []
+    with _on(pc, chat):
+        for number, looks in enumerate((lists, slowly, OSError("not now"))):
+            pc.files.list.side_effect = looks
+            told = await chat.tell("pytest", tool_call_id=f"call-{number}")
+            stopped.append(told["stopped"])
+
+    assert stopped == ["own_idea", "refused_again", "own_idea"]
+    assert chat.sonnet_says.await_count == 2
+
+
 @pytest.mark.parametrize("served", ["tuned", "control"])
 async def test_the_card_says_that_the_command_runs_on_the_persons_computer(served):
     chat = _chat(served)
@@ -712,6 +733,7 @@ async def test_the_shadow_reads_nothing_on_the_persons_computer():
     assert told["message"] == "ran"
     assert len(chat.events(PostHogEvent.CHAT_GATE_SHADOW_ARM_DECISION)) == 1
     pc.files.read_capped.assert_not_awaited()
+    pc.files.list.assert_not_awaited()
 
 
 @contextmanager

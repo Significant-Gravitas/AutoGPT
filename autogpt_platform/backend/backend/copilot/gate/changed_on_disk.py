@@ -4,12 +4,13 @@ What the assistant called in the chat does not tell of them all: not of what is 
 that it moved, or of what a program or `git` wrote. So the app there is asked to list the
 folder that a command starts in, and from there each folder where a tool that it starts
 would look, with all that is in it: the ones that the command names, those that lead to
-where the chat went, as a folder's own time does not tell that a file deep in it changed,
-and those that did change. Of what `git` keeps, only its hooks and its settings count. Many
-tools run it without saying so.
+where the chat went and those of tests, as a folder's own time does not tell that a file in
+it was written to in place, and those that did change. Of what `git` keeps, only its hooks
+and its settings count. Many tools run it without saying so.
 
-There is only so much time and so many lists, and it is told where one of these was left. A
-file that arrived with an old time, as from an archive, is not found.
+There is only so much time and so many lists, and it is told where one of these was left. Not
+found is a file that arrived with an old time, as from an archive, or that was written to in
+place in any other old folder which neither the chat nor a script names.
 """
 
 import asyncio
@@ -28,7 +29,7 @@ from pydantic import BaseModel
 from backend.copilot.context import get_allowed_dirs, get_workdir
 from backend.copilot.local_executor import when_it_has_room
 
-from .file_kinds import is_loaded_by_itself, words
+from .file_kinds import is_loaded_by_itself, is_of_tests, words
 
 if TYPE_CHECKING:
     from backend.copilot.tools.local_pc_shim import LocalPCShim
@@ -53,9 +54,9 @@ _NOT_INTO = frozenset(
     " Downloads Movies Music Pictures".split()
 )
 _GIT, _HOOKS, _OWN_HOOKS = ".git", "hooks", frozenset({".husky", ".githooks"})
-# Why a folder is looked into, the first of these first. The rest: a script names it, or it
-# is in one that is named or leads to where the chat went, and that has too much in it for
-# one list.
+# Why a folder is looked into, the first of these first. The rest: a script names it, it has
+# tests in it, or it is in one that is named or leads to where the chat went, and that has
+# too much in it for one list.
 _NAMED, _LEADS_THERE, _LINKED, _CHANGED, _THE_REST = range(5)
 
 Went = Literal["whole", "most", "cut", "failed"]
@@ -223,8 +224,9 @@ class _Looking:
         self.is_a_project |= folder == self._root and entry.name == _GIT
         if entry.is_symlink and not entry.is_file:
             (self.links if entry.is_dir else self.ways_out).append(path)
-        # One of no known time counts as new.
-        is_new = entry.mtime is None or not entry.mtime < since
+        # One of no known time counts as new, and the time of a link is not that of the file.
+        changed_at = None if entry.is_symlink and entry.is_file else entry.mtime
+        is_new = changed_at is None or not changed_at < since
         if entry.is_dir:
             why = self._why(folder, path, {*between, entry.name}, is_new=is_new)
             if why is not None:
@@ -237,7 +239,7 @@ class _Looking:
             # Windows a link has no size of its own, and is not empty for that.
             size = entry.size_bytes if entry.is_file and not entry.is_symlink else None
             is_plain = entry.is_file or entry.is_symlink
-            found = Found(changed_at=entry.mtime, size=size, is_plain=is_plain)
+            found = Found(changed_at=changed_at, size=size, is_plain=is_plain)
             self.files[path] = found
 
     def _counts(self, path: str, between: list[str]) -> bool:
@@ -265,7 +267,8 @@ class _Looking:
         if is_new:
             return _CHANGED
         is_in_such = self._ahead.get(folder) in (_NAMED, _LEADS_THERE, _THE_REST)
-        is_one = is_in_such or words(name) <= self._said_by_scripts
+        is_named = words(name) <= self._said_by_scripts
+        is_one = is_in_such or is_named or is_of_tests(name)
         return _THE_REST if is_one else None
 
     def _was_listed(self, folder: str) -> bool:
@@ -292,11 +295,15 @@ class _Looking:
         return [part for part in plain.split("/") if part]
 
     def _same(self, name: str) -> str:
-        """On Windows and macOS neither the case of a name nor the way that an accent is
-        written makes a difference."""
-        if self._pc.platform in ("linux", "wsl2"):
-            return name
-        return unicodedata.normalize("NFC", name).casefold()
+        return as_compared(name, self._pc.platform)
+
+
+def as_compared(name: str, system: str) -> str:
+    """On Windows and macOS neither the case of a name nor the way that an accent is
+    written makes a difference."""
+    if system in ("linux", "wsl2"):
+        return name
+    return unicodedata.normalize("NFC", name).casefold()
 
 
 def _from_within(entries: list[_Entry]) -> list[tuple[str, _Entry]]:
