@@ -197,8 +197,11 @@ class FindInDictionaryBlock(Block):
             check_json_value_count(obj)
             obj = loads(obj)
 
-        if isinstance(obj, dict) and key in obj:
-            yield "output", obj[key]
+        if isinstance(obj, dict):
+            if key in obj:
+                yield "output", obj[key]
+            else:
+                yield "missing", input_data.input
         elif isinstance(obj, list) and isinstance(key, int) and 0 <= key < len(obj):
             yield "output", obj[key]
         elif isinstance(obj, list) and isinstance(key, str):
@@ -235,12 +238,23 @@ class FindInDictionaryBlock(Block):
                 else:
                     yield "missing", input_data.input
             else:
-                found = [getattr(val, key) for val in obj if hasattr(val, key)]
+                # Attribute lookup must not leak callables (e.g. a method
+                # named by the key): they cannot be serialized downstream.
+                found = [
+                    value
+                    for val in obj
+                    if hasattr(val, key)
+                    and not callable(value := getattr(val, key))
+                ]
                 if found:
                     yield "output", found
                 else:
                     yield "missing", input_data.input
-        elif isinstance(obj, object) and isinstance(key, str) and hasattr(obj, key):
+        elif (
+            isinstance(key, str)
+            and hasattr(obj, key)
+            and not callable(getattr(obj, key))
+        ):
             yield "output", getattr(obj, key)
         else:
             yield "missing", input_data.input
