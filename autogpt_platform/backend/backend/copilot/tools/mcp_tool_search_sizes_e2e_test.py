@@ -427,7 +427,7 @@ def _one_tool_text(listed: dict[str, Any], url: str) -> str:
         "{...}})."
     )
     if (
-        len(json.dumps(listed["description"], ensure_ascii=False)) - 2 > 2000
+        len(listed["description"]) > 2000
         or len(json.dumps(listed["inputSchema"])) > 8000
     ):
         text += (

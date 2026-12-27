@@ -383,7 +383,9 @@ async def test_a_hostile_schema_is_cut_to_its_cap(
         assert len(json.dumps(info.input_schema)) <= ONE_TOOL_SCHEMA_MAX_CHARS
     assert len(response.model_dump_json(exclude_none=True)) <= EXPANDED_REPLY_MAX_CHARS
     assert EXPANDED_REPLY_MAX_CHARS == _LARGE_OUTPUT_THRESHOLD
-    assert response.message.endswith(STILL_SHORTENED if expand else MORE_OF_IT)
+    assert response.message.endswith(
+        STILL_SHORTENED if expand else (MORE_OF_IT, STILL_SHORTENED)
+    )
     assert server.calls == []
 
 
@@ -436,6 +438,32 @@ async def test_a_schema_too_deep_to_write_keeps_its_parameters(
     assert info.input_schema is not None
     assert list(info.input_schema["properties"]) == ["query"]
     assert info.input_schema["required"] == ["query"]
+
+
+@pytest.mark.parametrize("era", ERAS)
+@pytest.mark.parametrize("listed", HOSTILE_SCHEMAS, ids=lambda listed: listed["name"])
+async def test_the_default_note_offers_expand_only_when_it_returns_more(
+    account: Account, era: str, listed: dict[str, Any]
+):
+    server = account.servers[era]
+    server.serve(HOSTILE_SCHEMAS)
+    session = make_session(account.user_id)
+
+    default, expanded = [
+        await DescribeCapabilityTool()._execute(
+            account.user_id, session, id=server.url, tool=listed["name"], expand=expand
+        )
+        for expand in (False, True)
+    ]
+
+    assert isinstance(default, MCPToolsDiscoveredResponse)
+    assert isinstance(expanded, MCPToolsDiscoveredResponse)
+    [before], [after] = default.tools, expanded.tools
+    returns_more = (
+        after.description != before.description
+        or after.input_schema != before.input_schema
+    )
+    assert default.message.endswith(MORE_OF_IT if returns_more else STILL_SHORTENED)
 
 
 @pytest.mark.parametrize("era", ERAS)

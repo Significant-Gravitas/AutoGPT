@@ -11,11 +11,13 @@ from .mcp_discovery_messages import shortened_note
 from .mcp_schema_bounds import bounded_schema
 from .models import MCPToolInfo, MCPToolsDiscoveredResponse
 
-# Both description caps count characters as sent, a JSON string's escapes
-# included, so the expanded description is never shorter than the default one.
 ONE_TOOL_DESCRIPTION_MAX_CHARS = 2000
 ONE_TOOL_SCHEMA_MAX_CHARS = 8000
 EXPANDED_DESCRIPTION_MAX_CHARS = 8000
+# An expanded description is also cut where it would take more than this as
+# sent, escapes included, so one of control characters (six each) can't crowd
+# its schema out. It still keeps 6,000 of them, more than the default 2,000.
+EXPANDED_DESCRIPTION_SENT_MAX_CHARS = 36_000
 # With expand=true the schema gets what the rest of the reply leaves under the
 # tool base's 45,000 characters, past which Otto gets a cut preview and a file.
 # The reply is counted as the base counts it: as JSON, escapes included.
@@ -34,23 +36,41 @@ def one_tool_reply(
     """*match*'s description and input schema, cut to fit, with a note on
     *message* when anything was cut. Heavy for a large schema: run it off the
     event loop."""
-    expanded = _sent_prefix(match.description, EXPANDED_DESCRIPTION_MAX_CHARS)
+    expanded = _sent_prefix(
+        match.description[:EXPANDED_DESCRIPTION_MAX_CHARS],
+        EXPANDED_DESCRIPTION_SENT_MAX_CHARS,
+    )
     room = _expanded_room(match.name, expanded, message, server_url, session_id)
     if expand:
         description = expanded
         schema, cut = _schema_within(match.input_schema, room)
     else:
-        description = _sent_prefix(match.description, ONE_TOOL_DESCRIPTION_MAX_CHARS)
+        description = match.description[:ONE_TOOL_DESCRIPTION_MAX_CHARS]
         schema, cut = _schema_within(match.input_schema, ONE_TOOL_SCHEMA_MAX_CHARS)
     if description != match.description or cut:
-        fits_expanded = (
-            not expand
-            and expanded == match.description
-            and _fits_whole(match.input_schema, room)
+        message += (
+            shortened_note(True, False)
+            if expand
+            else _default_note(match, description, expanded, schema, room)
         )
-        message += shortened_note(expand, fits_expanded)
     info = MCPToolInfo(name=match.name, description=description, input_schema=schema)
     return _tool_reply(message, info, server_url, session_id).from_outside(info)
+
+
+def _default_note(
+    match: MCPTool,
+    description: str,
+    expanded: str,
+    schema: dict[str, Any],
+    room: int,
+) -> str:
+    """The note on a default reply that left something out: expand=true
+    returns all of it, more of it, or nothing more."""
+    if expanded == match.description and _fits_whole(match.input_schema, room):
+        return shortened_note(False, True)
+    if expanded != description or _schema_within(match.input_schema, room)[0] != schema:
+        return shortened_note(False, False)
+    return shortened_note(True, False)
 
 
 def _expanded_room(
