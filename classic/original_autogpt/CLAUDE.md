@@ -10,8 +10,8 @@ All commands run from the `classic/` directory (parent of this directory):
 # Run interactive CLI
 poetry run autogpt run
 
-# Run Agent Protocol server (port 8000)
-poetry run serve --debug
+# Run in a code editor, over the Agent Client Protocol (the editor starts this)
+poetry run autogpt acp
 
 # Run tests
 poetry run pytest original_autogpt/tests/
@@ -24,11 +24,11 @@ poetry run pytest -k test_name
 | Command | Entry | Description |
 |---------|-------|-------------|
 | `autogpt run` | `app/cli.py:run()` | Interactive agent mode |
-| `autogpt serve` | `app/cli.py:serve()` | Agent Protocol server (FastAPI) |
+| `autogpt acp` | `app/cli.py:acp()` | Agent for code editors, over the Agent Client Protocol |
 
 Both ultimately call functions in `app/main.py`:
 - `run_auto_gpt()` → `run_interaction_loop(agent)`
-- `run_auto_gpt_server()` → Hypercorn + FastAPI
+- `run_auto_gpt_acp()` → `serve_acp()`: one agent per session, each in a thread of its own
 
 ## Directory Structure
 
@@ -39,7 +39,7 @@ autogpt/
 │   ├── cli.py                     # Click CLI (@cli.command decorators)
 │   ├── main.py                    # run_auto_gpt(), run_interaction_loop()
 │   ├── config.py                  # AppConfig (Pydantic) + ConfigBuilder
-│   ├── agent_protocol_server.py   # FastAPI server for Agent Protocol
+│   ├── acp_server.py              # Agent Client Protocol, for code editors
 │   ├── setup.py                   # Interactive AI profile setup
 │   └── configurator.py            # Config overrides, model validation
 ├── agents/                        # Core agent

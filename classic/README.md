@@ -86,14 +86,14 @@ All commands run from the `classic/` directory:
 # Run forge agent
 poetry run python -m forge
 
-# Run original autogpt server
-poetry run serve --debug
-
 # Run autogpt CLI
 poetry run autogpt
+
+# Run autogpt in a code editor, over the Agent Client Protocol (the editor starts this)
+poetry run autogpt acp
 ```
 
-Agents run on `http://localhost:8000` by default.
+The Forge agent runs on `http://localhost:8000` by default.
 
 ### Benchmarking
 
@@ -117,7 +117,6 @@ Agents operate within a **workspace** directory that contains all agent data and
 {workspace}/
 ├── .autogpt/
 │   ├── autogpt.yaml              # Workspace-level permissions
-│   ├── ap_server.db              # Agent Protocol database (server mode)
 │   └── agents/
 │       └── AutoGPT-{agent_id}/
 │           ├── state.json        # Agent profile, directives, history
@@ -140,6 +139,15 @@ AutoGPT uses a **layered permission system** with pattern matching:
 |------|-------|----------|
 | `autogpt.yaml` | All agents in workspace | `.autogpt/autogpt.yaml` |
 | `permissions.yaml` | Single agent | `.autogpt/agents/{id}/permissions.yaml` |
+
+`autogpt acp` keeps both in `~/.autogpt/acp`, and only follows the deny list in the workspace's own `autogpt.yaml`.
+
+Two rules for the commands that work with files don't depend on these settings:
+
+- The agent can't use the settings files themselves, or the history of agents in `.autogpt/agents`. Lists, searches, copies and archives of a folder leave them out.
+- To change something in a `.git` folder, it needs a permission that names that folder. A copy of a folder with one in it leaves that out, and an archive with one can't be extracted.
+
+Shell commands, Python code and Git itself are not limited to that. So allow them in general only if the agent may do anything.
 
 ### Permission Format
 

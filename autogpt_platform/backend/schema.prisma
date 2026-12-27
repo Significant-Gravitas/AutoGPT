@@ -253,6 +253,7 @@ model User {
 
 
   ExpertRoutines       ExpertRoutine[]
+  RoutinesResponsible  ExpertRoutine[]          @relation("RoutineResponsible")
   DreamPasses          DreamPass[]
   ScheduledChatStreaks ScheduledChatStreak[]
   MemoryScopeSchedules MemoryScopeSchedule[]
@@ -2047,10 +2048,22 @@ model ExpertRoutine {
   // what archiving paused, never one the owner had switched off themselves.
   pausedByExpertArchive Boolean   @default(false)
 
+  // The time zone its `crons` are in for a team's expert: that of whoever set
+  // them, so the hour stays when somebody else becomes responsible. Null for a
+  // person's own expert, whose jobs say it.
+  timezone          String?
+  // For a team's expert, whichever of the managers of the team's experts
+  // switched it on, or last changed what it does while it was on. It runs on
+  // their usage in the organization. Null for a person's own expert, and once
+  // their account is erased.
+  responsibleUserId String?
+  Responsible       User?   @relation("RoutineResponsible", fields: [responsibleUserId], references: [id], onDelete: SetNull)
+
   @@unique([expertId, key])
   @@index([expertId, createdAt, id])
   @@index([userId, createdAt, id])
   @@index([userId, organizationId])
+  @@index([responsibleUserId])
 }
 
 // The runs a scheduled chat (an Expert routine or a follow-up) has failed the

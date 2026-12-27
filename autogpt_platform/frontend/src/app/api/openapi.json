@@ -19244,6 +19244,372 @@
         }
       }
     },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines": {
+      "get": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "List a team expert's routines",
+        "description": "What it does on its own, on or off. For the team, and for the organization's\nowner and admins.",
+        "operationId": "list_team_expert_routines",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertRoutineList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Add a routine to a team's expert",
+        "description": "It starts switched off.",
+        "operationId": "add_team_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddTeamExpertRoutineRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertRoutine" }
+              }
+            }
+          },
+          "400": { "description": "Its times don't work" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}": {
+      "delete": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Remove a team expert's routine",
+        "operationId": "remove_team_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Change a team expert's routine",
+        "description": "New instructions or a new time make the caller responsible for a routine that\nis on.",
+        "operationId": "update_team_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeTeamExpertRoutineRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertRoutine" }
+              }
+            }
+          },
+          "400": { "description": "Its times don't work" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}/disable": {
+      "post": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Switch a team expert's routine off",
+        "description": "Also for the organization's owner and admins, in the team or not.",
+        "operationId": "disable_team_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertRoutine" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/routines/{routine_id}/enable": {
+      "post": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Switch a team expert's routine on",
+        "description": "The caller becomes responsible for it, also when it was on already.",
+        "operationId": "enable_team_expert_routine",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          },
+          {
+            "name": "routine_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Routine Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamExpertRoutineSwitchedOn"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Its times don't work, e.g. one that has passed"
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "409": { "description": "It has questions to answer first" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/spending/approve": {
       "post": {
         "tags": ["v2", "orgs", "experts"],
@@ -25524,6 +25890,53 @@
         "required": ["credentials"],
         "title": "AddSharedCredentialRequest"
       },
+      "AddTeamExpertRoutineRequest": {
+        "properties": {
+          "session_mode": {
+            "type": "string",
+            "const": "FRESH",
+            "title": "Session Mode",
+            "description": "A routine of a team's expert starts a new chat for each run.",
+            "default": "FRESH"
+          },
+          "crons": {
+            "anyOf": [
+              {
+                "items": { "type": "string", "maxLength": 200 },
+                "type": "array",
+                "maxItems": 24,
+                "minItems": 1
+              },
+              { "type": "null" }
+            ],
+            "title": "Crons",
+            "description": "When it repeats: 5-field crons in the caller's time zone, which it keeps. 'H' for the minute picks one."
+          },
+          "run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Run At",
+            "description": "When it runs, for one that runs once."
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "prompt": {
+            "type": "string",
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Prompt"
+          }
+        },
+        "type": "object",
+        "required": ["title", "prompt"],
+        "title": "AddTeamExpertRoutineRequest"
+      },
       "AddTeamExpertWorkflowRequest": {
         "properties": {
           "store_listing_version_id": {
@@ -27617,6 +28030,55 @@
         "required": ["llm_auth_provider"],
         "title": "ChangeSessionConnectionRequest",
         "description": "The connection the rest of this chat should run on."
+      },
+      "ChangeTeamExpertRoutineRequest": {
+        "properties": {
+          "session_mode": {
+            "type": "string",
+            "const": "FRESH",
+            "title": "Session Mode",
+            "description": "A routine of a team's expert starts a new chat for each run.",
+            "default": "FRESH"
+          },
+          "crons": {
+            "anyOf": [
+              {
+                "items": { "type": "string", "maxLength": 200 },
+                "type": "array",
+                "maxItems": 24,
+                "minItems": 1
+              },
+              { "type": "null" }
+            ],
+            "title": "Crons",
+            "description": "When it repeats: 5-field crons in the caller's time zone, which it keeps. 'H' for the minute picks one."
+          },
+          "run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Run At",
+            "description": "When it runs, for one that runs once."
+          },
+          "title": {
+            "anyOf": [
+              { "type": "string", "maxLength": 200, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Title"
+          },
+          "prompt": {
+            "anyOf": [
+              { "type": "string", "maxLength": 20000, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Prompt"
+          }
+        },
+        "type": "object",
+        "title": "ChangeTeamExpertRoutineRequest",
+        "description": "What to change; the rest stays."
       },
       "ChangedCustomerSetup": {
         "properties": {
@@ -46947,7 +47409,7 @@
             "items": { "type": "string" },
             "type": "array",
             "title": "Setup Failures",
-            "description": "Workflows the hire couldn't install; hiring again retries them."
+            "description": "Workflows and routines the hire couldn't install; hiring again retries them."
           }
         },
         "type": "object",
@@ -47119,7 +47581,7 @@
           "can_stop": {
             "type": "boolean",
             "title": "Can Stop",
-            "description": "Pause and archive them."
+            "description": "Pause and archive them, and switch their routines off."
           },
           "can_chat": {
             "type": "boolean",
@@ -47132,6 +47594,100 @@
         "required": ["access", "can_manage", "can_stop"],
         "title": "TeamExpertPermissions",
         "description": "What the caller may do with a team's experts."
+      },
+      "TeamExpertRoutine": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "expert_id": { "type": "string", "title": "Expert Id" },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "title": { "type": "string", "title": "Title" },
+          "prompt": { "type": "string", "title": "Prompt" },
+          "crons": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Crons",
+            "description": "When it repeats, in its time zone. Empty for one that runs once. One from the roster may say 'H' for the minute, which is picked when it is switched on."
+          },
+          "timezone": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Timezone",
+            "description": "The time zone it repeats in: that of whoever set its times. Null for one that runs once, and for one from the roster until it is switched on."
+          },
+          "run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Run At",
+            "description": "When it runs, if only once."
+          },
+          "asks": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Asks",
+            "description": "What it needs to know before it can be switched on. New instructions or a new time answer it."
+          },
+          "from_roster": {
+            "type": "boolean",
+            "title": "From Roster",
+            "description": "It came with the expert, rather than from the team."
+          },
+          "enabled": { "type": "boolean", "title": "Enabled" },
+          "responsible_user_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Responsible User Id",
+            "description": "Who switched it on, or last changed what it does while it was on. It runs on their usage in the organization. Null while it is off, and once their account is erased."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "expert_id",
+          "created_at",
+          "title",
+          "prompt",
+          "crons",
+          "timezone",
+          "run_at",
+          "asks",
+          "from_roster",
+          "enabled",
+          "responsible_user_id"
+        ],
+        "title": "TeamExpertRoutine",
+        "description": "Work a team's expert does on its own, each run in a new chat."
+      },
+      "TeamExpertRoutineList": {
+        "properties": {
+          "routines": {
+            "items": { "$ref": "#/components/schemas/TeamExpertRoutine" },
+            "type": "array",
+            "title": "Routines"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/TeamExpertPermissions"
+          }
+        },
+        "type": "object",
+        "required": ["routines", "permissions"],
+        "title": "TeamExpertRoutineList"
+      },
+      "TeamExpertRoutineSwitchedOn": {
+        "properties": {
+          "routine": { "$ref": "#/components/schemas/TeamExpertRoutine" },
+          "notice": {
+            "type": "string",
+            "title": "Notice",
+            "description": "Whose usage it runs on and who can read its runs, to show whoever switched it on."
+          }
+        },
+        "type": "object",
+        "required": ["routine", "notice"],
+        "title": "TeamExpertRoutineSwitchedOn"
       },
       "TeamMemberResponse": {
         "properties": {

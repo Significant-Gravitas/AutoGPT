@@ -48,6 +48,7 @@ RETRY_FILES = {
     "20261223130000_team_expert_managers": "Team",
     "20261223130100_team_owned_experts": "User",
     "20261225120000_run_human_in_the_loop_safe_mode": "AgentGraphExecution",
+    "20261227060000_team_expert_routines": "User",
 }
 # Each adds what the migrated test database already has, so once it has
 # its lock it fails here on the check that is there; only the case that
@@ -64,6 +65,7 @@ RUN_IN_AN_EARLIER_SCHEMA = {
     "20261223130000_team_expert_managers",
     "20261223130100_team_owned_experts",
     "20261225120000_run_human_in_the_loop_safe_mode",
+    "20261227060000_team_expert_routines",
 }
 _EARLIER_SCHEMA = """
     CREATE TYPE "OwnerType" AS ENUM ('USER', 'TEAM', 'ORG');
@@ -71,6 +73,7 @@ _EARLIER_SCHEMA = """
     CREATE TABLE "User" ("id" TEXT PRIMARY KEY);
     CREATE TABLE "Team" ("id" TEXT PRIMARY KEY);
     CREATE TABLE "AgentGraphExecution" ("id" TEXT PRIMARY KEY);
+    CREATE TABLE "ExpertRoutine" ("id" TEXT PRIMARY KEY);
     CREATE TABLE "Expert" (
         "id" TEXT PRIMARY KEY,
         "isTemplate" BOOLEAN NOT NULL,
@@ -113,7 +116,7 @@ def test_each_file_that_closes_a_table_to_writes_is_one_retry() -> None:
     a lock and raises the last try's error, and nothing in it commits."""
     closes = {
         path.parent.name
-        for files in ("20261222*", "2026122313*", "20261225*")
+        for files in ("20261222*", "2026122313*", "20261225*", "20261227*")
         for path in MIGRATIONS.glob(f"{files}/migration.sql")
         if any(
             word in "\n".join(sql_statements(path.read_text(encoding="utf-8")))

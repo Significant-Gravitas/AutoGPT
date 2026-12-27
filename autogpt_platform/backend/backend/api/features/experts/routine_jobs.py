@@ -182,6 +182,18 @@ def spread_cron(cron: str, *, seed: str) -> str:
     return " ".join(fields)
 
 
+def spread_crons(crons: list[str], *, seed: str) -> list[str]:
+    """`spread_cron` for each of a routine's times. Each distinct cron is one
+    scheduler job; a repeated one adds a job, not a run. Repeats collapse before
+    ``H`` resolves, which picks a minute per position."""
+    return list(
+        dict.fromkeys(
+            spread_cron(cron, seed=f"{seed}:{index}")
+            for index, cron in enumerate(dict.fromkeys(crons))
+        )
+    )
+
+
 async def create_routine_schedules(
     *,
     user_id: str,

@@ -870,7 +870,13 @@ class TestExpertToolGate:
     experts_enabled=False for user_id=None)."""
 
     def test_flag_off_disables_every_team_group(self) -> None:
-        expected = ["experts", "expert_admin", "delegation", "expert_resources"]
+        expected = [
+            "experts",
+            "expert_admin",
+            "delegation",
+            "expert_resources",
+            "routines",
+        ]
         assert (
             expert_tool_disabled_groups(experts_enabled=False, expert_id=None)
             == expected
