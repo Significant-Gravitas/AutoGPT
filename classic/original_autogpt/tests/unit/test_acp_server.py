@@ -26,6 +26,7 @@ from acp.schema import (
 )
 from autogpt.app import acp_server
 from autogpt.app.config import PromptStrategyName
+from tenacity import Future, RetryError
 from tests.unit.test_prompt_strategies import call, tool_calls
 
 from forge.components.action_history import model as action_history
@@ -565,12 +566,14 @@ async def test_sessions_dont_wait_for_each_other(
 async def test_it_says_what_went_wrong(
     replies: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    replies += [ValueError("The model is overloaded"), FINISH]
+    attempt = Future.construct(8, ConnectionError("No connection"), has_exception=True)
+    replies += [ValueError("The model is overloaded"), RetryError(attempt), FINISH]
     replies += [InvalidAgentResponseError("Hm")] * 2 + [FINISH]
     async with start(Editor()) as connection:
         session_id = (await connection.new_session(cwd=str(tmp_path))).session_id
-        with pytest.raises(acp.RequestError, match="The model is overloaded"):
-            await say(connection, session_id, "Count")
+        for reason in ("The model is overloaded", "No connection"):
+            with pytest.raises(acp.RequestError, match=f"could not go on: {reason}"):
+                await say(connection, session_id, "Count")
         assert await say(connection, session_id, "Try again") == "end_turn"
         # The model gets a few chances for a usable reply
         assert await say(connection, session_id, "And again") == "end_turn"

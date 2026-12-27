@@ -83,6 +83,7 @@ from autogpt.app.config import (
 )
 from autogpt.app.configurator import apply_overrides_to_config
 from autogpt.app.utils import get_finish_reason
+from tenacity import RetryError
 
 from forge.config.ai_profile import AIProfile
 from forge.config.workspace_settings import AgentPermissions, WorkspaceSettings
@@ -864,7 +865,10 @@ class ACPServer:
                 got_through = await asyncio.shield(turn)
         except Exception as e:
             logger.exception("AutoGPT could not go on")
-            raise acp.RequestError(-32603, str(e) or type(e).__name__) from e
+            # After several attempts, only the last error says what the problem is
+            cause = e.last_attempt.exception() if isinstance(e, RetryError) else e
+            reason = str(cause) or type(cause).__name__
+            raise acp.RequestError(-32603, f"AutoGPT could not go on: {reason}") from e
         return PromptResponse(stop_reason="end_turn" if got_through else "cancelled")
 
     async def cancel(self, session_id: str, **kwargs: Any) -> None:
