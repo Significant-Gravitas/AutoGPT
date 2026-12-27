@@ -138,7 +138,7 @@ STATUS_RE = re.compile(
 # What a run can leave for the team notice, and the ledger's status forms.
 NOTICE_KINDS = ("waiting", "unusable", "late", "lost")
 LEDGER_RE = re.compile(r"v1 (?:noticed (?:waiting|unusable|late|lost|failed [0-9a-f]{8})|clear)")
-PING_STATUS_RE = re.compile(r"v1 (?:(pinged) ([0-9]{17,20})|(unpinged))")
+PING_STATUS_RE = re.compile(r"v1 (?:(pinged) ([0-9]{17,20})|(unpinged)|(cleared))")
 # The post job's output for `anyway`: the offer's message id, then the post's.
 OFFER_RE = re.compile(r"([0-9]{17,20}),([0-9]{17,20})")
 
@@ -1046,7 +1046,7 @@ class PingRecord:
     tag: str
     release_id: int | None
     created_at: datetime.datetime  # set by GitHub just before the ping's Discord call
-    state: str  # pinged, unpinged, or unknown (no status in a known form)
+    state: str  # pinged, unpinged, cleared (handled by a person, no id), or unknown (no known status)
     message_id: str | None = None
     on_post: bool = False  # the ping rode on the release's post, so it goes when the post goes
 
@@ -1086,7 +1086,10 @@ def _ping_record(github: GitHub, deployment: dict) -> PingRecord | None:
                 continue
             match = PING_STATUS_RE.fullmatch(str(status.get("description") or ""))
             if match:
-                record.state, record.message_id = ("pinged", match.group(2)) if match.group(1) else ("unpinged", None)
+                if match.group(1):
+                    record.state, record.message_id = "pinged", match.group(2)
+                else:
+                    record.state = "unpinged" if match.group(3) else "cleared"
                 return record
         if len(statuses) < 100:
             break
@@ -1451,14 +1454,27 @@ def remove_pings(ctx: Context, release_id: int | None, post_ids: set[str]) -> No
                 ctx.discord.delete(ping.message_id)  # a 404 is fine
                 ctx.say(f"Removed ping message {ping.message_id}.")
             except AnnounceError:
-                left.append(f"ping message {ping.message_id} could not be removed")
+                left.append(f"ping message {ping.message_id} could not be removed: delete it in #announcements "
+                            "by hand, or run a remove again")
         elif ping.state == "unknown" and not ping.on_post:
-            left.append("a ping message may have gone out without a record of its id")
+            if ctx.event == "manual":
+                # A person asked for this removal: say what to check, and mark the record handled. It still
+                # counts for the weekly cap; it just stops asking.
+                try:
+                    write_ping_status(ctx, ping.deployment_id, "v1 cleared")
+                    ctx.say("A ping for this release may have gone out without a record of its message: check "
+                            "#announcements and delete any leftover ping message by hand. Its record is now "
+                            "marked handled.")
+                except AnnounceError:
+                    left.append("a ping record without a message id could not be marked handled")
+            else:
+                left.append("a ping message may have gone out without a record of its id: check #announcements "
+                            "and delete any leftover by hand, then run a manual remove to mark it handled")
     if left:
         raise AnnounceError(
             "The post was removed, but not every ping message for it: " + "; ".join(left) + ". "
-            "Delete the ping message in #announcements by hand. A manual remove also finishes it, but it "
-            "removes everything recorded on the tag, including the post of a newer release on the same tag."
+            "A manual remove acts on everything recorded on the tag, including the post of a newer release on "
+            "the same tag."
         )
 
 
@@ -1794,14 +1810,12 @@ class OfferWebhook(NoticeWebhook):
 
 
 def offer_client(env: Mapping[str, str], transport: Transport, sleep: Callable[[float], None]) -> NoticeWebhook | None:
-    """Offers, and every line about one, go through DISCORD_OFFER_WEBHOOK_URL
-    when it is set, and through the notice webhook otherwise; None with
-    neither. Raises AnnounceError for a secret that isn't a webhook URL."""
+    """Offers, and every line about one, go through DISCORD_OFFER_WEBHOOK_URL;
+    None without it, which keeps offers off. Nothing falls back to the notice
+    webhook: a reaction that pings the public server is turned on by its own
+    secret. Raises AnnounceError for a secret that isn't a webhook URL."""
     offer = env.get("DISCORD_OFFER_WEBHOOK_URL", "").strip()
-    if offer:
-        return OfferWebhook(offer, transport, sleep)
-    notice = env.get("DISCORD_NOTICE_WEBHOOK_URL", "").strip()
-    return NoticeWebhook(notice, transport, sleep) if notice else None
+    return OfferWebhook(offer, transport, sleep) if offer else None
 
 
 def make_offer(ctx: Context, env: Mapping[str, str], transport: Transport, sleep: Callable[[float], None]) -> int:
@@ -1816,7 +1830,7 @@ def make_offer(ctx: Context, env: Mapping[str, str], transport: Transport, sleep
     except AnnounceError as error:
         return _failed(ctx.out, ctx.summary, f"The offer to ping anyway could not be sent. {error}")
     if notifier is None:
-        ctx.say("Posted without the ping, and no offer: there is no offer or notice webhook.")
+        ctx.say("Posted without the ping, and no offer: offers are off (there is no DISCORD_OFFER_WEBHOOK_URL).")
         return 0
     output_path = env.get("GITHUB_OUTPUT")
     if not output_path:
@@ -1833,6 +1847,14 @@ def make_offer(ctx: Context, env: Mapping[str, str], transport: Transport, sleep
         handle.write(f"offer={offer_id},{ctx.offer_post}\n")
     ctx.say("Sent the team an offer to ping anyway.")
     return 0
+
+
+def _ping_line(record: PingRecord | None) -> str:
+    """What the team is told about the ping that stopped this one: only what the record says."""
+    if record is None:
+        return "Alert was pinged recently."
+    when = f"<t:{int(record.created_at.timestamp())}:R>"
+    return f"Alert was pinged {when}." if record.state == "pinged" else f"A ping may have gone out {when}."
 
 
 def _team_line(notifier: NoticeWebhook, text: str, ctx: Context) -> None:
@@ -1933,8 +1955,7 @@ def ping_anyway(ctx: Context, notifier: NoticeWebhook, offer_id: str, post_id: s
     last = newest_counting(recent) if recent is not None else None
     if own or not complete or recent is None or last is not None:
         newest = last or (max(own, key=lambda ping: ping.created_at) if own else None)
-        when = f"<t:{int(newest.created_at.timestamp())}:R>" if newest is not None else "recently"
-        return stop("another ping is too recent, or this release was already pinged.", f"Alert was pinged {when}.")
+        return stop("another ping is too recent, or this release was already pinged.", _ping_line(newest))
     # The team can take the offer back during the checks above: read it once
     # more, just before the ping is reserved and sent.
     try:
@@ -1960,9 +1981,14 @@ def ping_anyway(ctx: Context, notifier: NoticeWebhook, offer_id: str, post_id: s
         raise AnnounceError("The ping records could not be read again after this ping's was made, so nothing was sent.")
     if first is not None:
         _withdraw_ping_record(ctx, ping_id)
-        return stop("another ping was reserved first.", f"Alert was pinged <t:{int(first.created_at.timestamp())}:R>.")
+        return stop("another ping was reserved first.", _ping_line(first))
     # Once more, right before the send: a take-down may have run during the reads above.
-    if not ctx.discord.exists(post_id):
+    try:
+        post_still_there = ctx.discord.exists(post_id)
+    except AnnounceError:
+        _withdraw_ping_record(ctx, ping_id)  # nothing was sent, so the record must not count
+        raise
+    if not post_still_there:
         _withdraw_ping_record(ctx, ping_id)
         return stop("the post was deleted in Discord.", "Its post is no longer in the channel.")
     link_base = f"https://discord.com/channels/{place[0]}/{place[1]}/"
@@ -2049,7 +2075,7 @@ def run_anyway(ctx: Context, env: Mapping[str, str], transport: Transport, sleep
     try:
         notifier = offer_client(env, transport, sleep)
         if notifier is None:
-            raise AnnounceError("There is no offer or notice webhook, so the offer can't be read.")
+            raise AnnounceError("There is no DISCORD_OFFER_WEBHOOK_URL, so the offer can't be read.")
     except AnnounceError as error:
         return _failed(ctx.out, ctx.summary, f"Failed: {error}")
     ctx.say(f"{ctx.tag}: watching the offer to ping anyway, in {ctx.environment}.")

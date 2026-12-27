@@ -51,6 +51,7 @@ NOTIFY = {"DISCORD_NOTICE_WEBHOOK_URL": NOTICE_WEBHOOK}
 OFFER_ID = "823456789012345678"
 OFFER_TOKEN = "0ff3r" + "z" * 63
 OFFER_WEBHOOK = f"https://discord.com/api/webhooks/{OFFER_ID}/{OFFER_TOKEN}"
+OFFERS = {"DISCORD_OFFER_WEBHOOK_URL": OFFER_WEBHOOK}
 BELL = {"reactions": [{"emoji": {"id": None, "name": "\U0001F514"}, "count": 1}]}
 RUN_LINK = "<https://github.com/Significant-Gravitas/AutoGPT/actions/runs/42>"
 NOTES_LINK = "Notes: <https://github.com/Significant-Gravitas/AutoGPT/releases/tag/autogpt-platform-beta-v0.12.1>"
@@ -2057,6 +2058,18 @@ class PingCap(unittest.TestCase):
 
     # Test 41.
 
+    def test_a_record_marked_handled_still_counts_for_the_cap(self):
+        ping_record(self.world, NOW - datetime.timedelta(days=2), "v1 cleared")
+        self.assertEqual(self.runner.run(**PING), 0)
+        self.assertFalse(pinged(self.world))
+
+    def test_without_an_offer_webhook_a_capped_post_makes_no_offer(self):
+        ping_record(self.world, NOW - datetime.timedelta(days=2), "v1 pinged 923456789012345671")
+        self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
+        self.assertFalse(pinged(self.world))
+        self.assertEqual((self.world.notices, self.world.offers, self.runner.outputs), ([], [], {}))
+        self.assertIn("offers are off (there is no DISCORD_OFFER_WEBHOOK_URL)", self.runner.summary)
+
     def test_only_the_workflows_ping_records_count(self):
         day_ago = NOW - datetime.timedelta(days=1)
         for setup in (
@@ -2110,7 +2123,7 @@ class PingCap(unittest.TestCase):
     def test_a_ledger_longer_than_is_read_reads_as_capped_with_no_offer(self):
         for _ in range(rdp.LEDGER_PAGES * 100):
             ping_record(self.world, NOW - datetime.timedelta(days=30), "v1 pinged 923456789012345671")
-        self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
+        self.assertEqual(self.runner.run(**PING, **NOTIFY, **OFFERS), 0)
         self.assertFalse(pinged(self.world))
         self.assertEqual(self.world.notices, [])
         self.assertNotIn("offer", self.runner.outputs)
@@ -2171,11 +2184,11 @@ class PingCap(unittest.TestCase):
     def test_a_capped_post_goes_out_without_the_ping_and_offers_it(self):
         two_days_ago = NOW - datetime.timedelta(days=2)
         ping_record(self.world, two_days_ago, "v1 pinged 923456789012345671")
-        self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
+        self.assertEqual(self.runner.run(**PING, **NOTIFY, **OFFERS), 0)
         [(post_id, message)] = self.world.messages.items()
         self.assertNotIn("<@&", message["content"])
         self.assertEqual(self.world.replies[0]["mention_roles"], [])
-        [offer] = self.world.notices
+        [offer] = self.world.offers
         self.assertEqual(offer["content"], self.offer_text(f"the last ping went out <t:{int(two_days_ago.timestamp())}:R>", post_id))
         self.assertEqual(offer["allowed_mentions"], {"parse": []})
         [offer_id] = [mid for mid, payload in self.world.team_messages.items() if payload is offer]
@@ -2188,23 +2201,23 @@ class PingCap(unittest.TestCase):
                 self.assertNotIn(offer_id, status["description"])
         # The offer is the run's last Discord call.
         discord_calls = [call for call in self.world.calls if not call[1].startswith("github:")]
-        self.assertEqual(discord_calls[-1], ("POST", "notice:?wait=true"))
+        self.assertEqual(discord_calls[-1], ("POST", "offer:?wait=true"))
         self.assertEqual(ping_records(self.world)[1:], [])  # no ping record for a capped post
 
     def test_a_statusless_last_ping_may_have_gone_out(self):
         two_days_ago = NOW - datetime.timedelta(days=2)
         ping_record(self.world, two_days_ago)
-        self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
+        self.assertEqual(self.runner.run(**PING, **NOTIFY, **OFFERS), 0)
         [post_id] = self.world.messages
-        [offer] = self.world.notices
+        [offer] = self.world.offers
         self.assertEqual(offer["content"], self.offer_text(f"a ping may have gone out <t:{int(two_days_ago.timestamp())}:R>", post_id))
 
     def test_runs_that_make_no_offer(self):
         two_days_ago = NOW - datetime.timedelta(days=2)
         for overrides, note in (
-            ({"ANNOUNCE_EVENT": "manual", **PING, **NOTIFY}, None),  # manual runs never ping
+            ({"ANNOUNCE_EVENT": "manual", **PING, **NOTIFY, **OFFERS}, None),  # manual runs never ping
             ({"ANNOUNCE_ENVIRONMENT": "discord-announcements", **NOTIFY}, None),  # no role set
-            (PING, "no offer: there is no offer or notice webhook"),
+            ({**PING, **NOTIFY}, "no offer: offers are off"),
         ):
             world = FakeWorld()
             world.add_release()
@@ -2218,16 +2231,16 @@ class PingCap(unittest.TestCase):
         old.add_release(published_at=hours_ago(25))
         ping_record(old, two_days_ago, "v1 pinged 923456789012345671")
         runner = Runner(old)
-        self.assertEqual(runner.run(ANNOUNCE_EVENT="edited", **PING, **NOTIFY), 0)
+        self.assertEqual(runner.run(ANNOUNCE_EVENT="edited", **PING, **NOTIFY, **OFFERS), 0)
         self.assertEqual((old.messages, runner.outputs), ({}, {}))
 
     # Test 45.
 
     def test_a_ping_record_that_cant_be_made_posts_without_the_ping_and_offers_it(self):
         self.world.ping_record_create_fails = True
-        self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
+        self.assertEqual(self.runner.run(**PING, **NOTIFY, **OFFERS), 0)
         self.assertFalse(pinged(self.world))
-        [offer] = self.world.notices
+        [offer] = self.world.offers
         self.assertIn("The job couldn't record a ping, so it didn't send one.", offer["content"])
         self.assertIn("offer", self.runner.outputs)
 
@@ -2236,7 +2249,7 @@ class PingCap(unittest.TestCase):
     def test_an_offer_that_cant_be_sent_fails_the_run_and_leaves_the_post(self):
         ping_record(self.world, NOW - datetime.timedelta(days=2), "v1 pinged 923456789012345671")
         self.world.notice_mode = "refuse"
-        self.assertEqual(self.runner.run(**PING, **NOTIFY), 1)
+        self.assertEqual(self.runner.run(**PING, **NOTIFY, **OFFERS), 1)
         self.assertEqual(self.runner.outputs, {})
         [post_id] = self.world.messages
         [record] = [d for d in self.world.deployments if d["task"] == rdp.TASK]
@@ -2245,34 +2258,34 @@ class PingCap(unittest.TestCase):
 
     def test_no_job_output_no_offer(self):
         ping_record(self.world, NOW - datetime.timedelta(days=2), "v1 pinged 923456789012345671")
-        self.assertEqual(self.runner.run(GITHUB_OUTPUT="", **PING, **NOTIFY), 1)
+        self.assertEqual(self.runner.run(GITHUB_OUTPUT="", **PING, **NOTIFY, **OFFERS), 1)
         self.assertEqual(self.world.notices, [])
 
     # Re-check 4, S1: the floor.
 
     def test_no_offer_within_the_floor_and_nothing_to_the_team(self):
         ping_record(self.world, NOW - datetime.timedelta(hours=23), "v1 pinged 923456789012345671")
-        self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
+        self.assertEqual(self.runner.run(**PING, **NOTIFY, **OFFERS), 0)
         self.assertFalse(pinged(self.world))
-        self.assertEqual((self.world.notices, self.runner.outputs), ([], {}))
+        self.assertEqual((self.world.offers, self.runner.outputs), ([], {}))
         self.assertIn("no offer to ping anyway: the role was pinged under 24 hours ago", self.runner.summary)
 
     # Test 57: the server rule.
 
     def test_the_server_rule(self):
         for setup in (
-            lambda w: setattr(w, "notice_guild", w.post_guild),
-            lambda w: w.unreadable_webhooks.add("notice"),
+            lambda w: setattr(w, "offer_guild", w.post_guild),
+            lambda w: w.unreadable_webhooks.add("offer"),
             lambda w: w.unreadable_webhooks.add("post"),
-            lambda w: setattr(w, "notice_channel", w.post_channel),
+            lambda w: setattr(w, "offer_channel", w.post_channel),
         ):
             world = FakeWorld()
             world.add_release()
             ping_record(world, NOW - datetime.timedelta(days=2), "v1 pinged 923456789012345671")
             setup(world)
             runner = Runner(world)
-            self.assertEqual(runner.run(**PING, **NOTIFY), 1)
-            self.assertEqual((world.notices, runner.outputs), ([], {}))
+            self.assertEqual(runner.run(**PING, **NOTIFY, **OFFERS), 1)
+            self.assertEqual((world.offers, runner.outputs), ([], {}))
             self.assertEqual(len(world.messages), 1)  # the post is up
 
     # Test 58: where offers go.
@@ -2300,9 +2313,9 @@ class PingCap(unittest.TestCase):
         two_days_ago = NOW - datetime.timedelta(days=2)
         ping_record(self.world, two_days_ago, "v1 pinged 923456789012345671")
         with mock.patch.object(rdp, "ANYWAY_MIN_REACTIONS", 2):
-            self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
+            self.assertEqual(self.runner.run(**PING, **NOTIFY, **OFFERS), 0)
         [post_id] = self.world.messages
-        [offer] = self.world.notices
+        [offer] = self.world.offers
         last = f"the last ping went out <t:{int(two_days_ago.timestamp())}:R>"
         self.assertEqual(offer["content"], self.offer_text(last, post_id, " (2 reactions are needed)"))
         at_one = self.offer_text(last, post_id)
@@ -2325,11 +2338,11 @@ class PingCap(unittest.TestCase):
 
     def test_a_ping_reserved_first_by_another_run_holds_this_one_back(self):
         self.world.before_ping_record = lambda: ping_record(self.world, NOW, "v1 pinged 923456789012345675")
-        self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
+        self.assertEqual(self.runner.run(**PING, **NOTIFY, **OFFERS), 0)
         self.assertFalse(pinged(self.world))
         [ours] = [d for d in ping_records(self.world) if d["ref"] == TAG]
         self.assertEqual(self.world.newest_state(ours["id"]), "v1 unpinged")
-        self.assertEqual((self.world.notices, self.runner.outputs), ([], {}))  # inside the floor: no offer
+        self.assertEqual((self.world.offers, self.runner.outputs), ([], {}))  # inside the floor: no offer
 
     def test_a_ping_reserved_just_after_this_one_doesnt_hold_it_back(self):
         self.world.after_ping_record = lambda: ping_record(self.world, NOW, "v1 pinged 923456789012345675")
@@ -2338,9 +2351,9 @@ class PingCap(unittest.TestCase):
 
     def test_a_ledger_that_cant_be_read_again_holds_the_ping_back_and_offers_it(self):
         self.world.after_ping_record = lambda: setattr(self.world, "ping_ledger_unreadable", True)
-        self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
+        self.assertEqual(self.runner.run(**PING, **NOTIFY, **OFFERS), 0)
         self.assertFalse(pinged(self.world))
-        [offer] = self.world.notices
+        [offer] = self.world.offers
         self.assertIn("The job couldn't record a ping, so it didn't send one.", offer["content"])
 
     def test_a_post_record_written_late_still_records_the_ping_or_the_offer(self):
@@ -2354,8 +2367,8 @@ class PingCap(unittest.TestCase):
         ping_record(capped, NOW - datetime.timedelta(days=2), "v1 pinged 923456789012345671")
         capped.status_write_lost = 1
         runner = Runner(capped)
-        self.assertEqual(runner.run(**PING, **NOTIFY), 0)
-        self.assertEqual(len(capped.notices), 1)
+        self.assertEqual(runner.run(**PING, **NOTIFY, **OFFERS), 0)
+        self.assertEqual(len(capped.offers), 1)
         self.assertIn("offer", runner.outputs)
 
     def test_a_first_posts_ping_is_taken_down_with_its_post(self):
@@ -2404,24 +2417,24 @@ class Anyway(unittest.TestCase):
         self.runner = Runner(self.world)
         self.release = self.world.add_release()
         ping_record(self.world, NOW - datetime.timedelta(days=2), "v1 pinged 923456789012345671")
-        self.assertEqual(self.runner.run(**PING, **NOTIFY), 0)
+        self.assertEqual(self.runner.run(**PING, **NOTIFY, **OFFERS), 0)
         [self.post_id] = self.world.messages
         self.offer = self.runner.outputs["offer"]
         self.offer_id = self.offer.split(",")[0]
-        self.lines_before = len(self.world.notices)
+        self.lines_before = len(self.world.offers)
 
     def go(self, reads, offer: str | None = None, **overrides) -> int:
         self.world.team_reads = list(reads)
-        return self.runner.anyway(offer, **{**PING, **NOTIFY, **overrides})
+        return self.runner.anyway(offer, **{**PING, **NOTIFY, **OFFERS, **overrides})
 
     def ping_messages(self) -> dict:
         return {mid: m for mid, m in self.world.messages.items() if mid != self.post_id}
 
     def lines(self) -> list[str]:
-        return [payload["content"] for payload in self.world.notices[self.lines_before:]]
+        return [payload["content"] for payload in self.world.offers[self.lines_before:]]
 
     def reads(self) -> int:
-        return sum(1 for call in self.world.calls if call == ("GET", "notice:/messages/<id>"))
+        return sum(1 for call in self.world.calls if call == ("GET", "offer:/messages/<id>"))
 
     # Test 48.
 
@@ -2562,6 +2575,19 @@ class Anyway(unittest.TestCase):
         self.assertEqual(self.world.newest_state(ours["id"]), "v1 unpinged")
         self.assertEqual(self.lines(), ["**AutoGPT Platform v0.12.1 wasn't pinged.** Its post is no longer in the channel."])
 
+    def test_a_final_post_check_that_fails_withdraws_the_reservation(self):
+        self.world.after_ping_record = lambda: setattr(self.world, "read_mode", "500")
+        self.assertEqual(self.go([BELL, BELL]), 1)
+        self.assertEqual(self.ping_messages(), {})
+        [ours] = [d for d in ping_records(self.world) if d["ref"] == TAG]
+        self.assertEqual(self.world.newest_state(ours["id"]), "v1 unpinged")
+
+    def test_a_competing_ping_with_no_status_is_described_as_a_maybe(self):
+        self.world.before_ping_record = lambda: ping_record(self.world, NOW, tag="autogpt-platform-beta-v0.12.4")
+        self.assertEqual(self.go([BELL, BELL]), 0)
+        self.assertEqual(self.ping_messages(), {})
+        self.assertTrue(self.lines()[0].startswith("**AutoGPT Platform v0.12.1 wasn't pinged.** A ping may have gone out <t:"))
+
     def test_a_ping_reserved_first_by_another_run_stops_this_one(self):
         self.world.before_ping_record = lambda: ping_record(self.world, NOW, "v1 pinged 923456789012345675",
                                                             tag="autogpt-platform-beta-v0.12.4")
@@ -2621,23 +2647,30 @@ class Anyway(unittest.TestCase):
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual", ANNOUNCE_ACTION="remove", **PING), 0)
         self.assertEqual(self.world.messages, {})
 
-    def test_a_statusless_ping_message_record_is_left_for_a_person_and_the_run_says_so(self):
-        ping_record(self.world, NOW, tag=TAG, release_id=self.release["id"])
-        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual", ANNOUNCE_ACTION="remove", **PING), 1)
-        self.assertEqual(self.world.messages, {})  # the post went first
-        output = self.runner.out.getvalue()
-        self.assertIn("a ping message may have gone out without a record of its id", output)
-        self.assertIn("Delete the ping message in #announcements by hand", output)
+    def test_a_statusless_ping_message_is_left_for_a_person_who_marks_it_handled(self):
+        record = ping_record(self.world, NOW, tag=TAG, release_id=self.release["id"])
+        del self.world.releases[TAG]
+        # The automatic take-down removes the post, then fails and says what to do.
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="deleted", ANNOUNCE_RELEASE_ID=str(self.release["id"]), **PING), 1)
+        self.assertEqual(self.world.messages, {})
+        self.assertIn("check #announcements and delete any leftover by hand, then run a manual remove to mark it handled",
+                      self.runner.out.getvalue())
+        # A manual remove, run by the person who checked, marks the record handled.
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual", ANNOUNCE_ACTION="remove", **PING), 0)
+        self.assertEqual(self.world.newest_state(record), "v1 cleared")
+        self.assertIn("Its record is now marked handled.", self.runner.out.getvalue())
+        # After that, nothing asks again.
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual", ANNOUNCE_ACTION="remove", **PING), 0)
 
     def test_a_ping_message_that_cant_be_removed_fails_the_take_down_and_a_second_remove_finishes(self):
         self.assertEqual(self.go([BELL, BELL]), 0)
         [ping_id] = self.ping_messages()
         self.world.delete_refused = {ping_id}
         del self.world.releases[TAG]
-        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="deleted", ANNOUNCE_RELEASE_ID=str(self.release["id"]), **PING, **NOTIFY), 1)
+        self.assertEqual(self.runner.run(ANNOUNCE_EVENT="deleted", ANNOUNCE_RELEASE_ID=str(self.release["id"]), **PING, **NOTIFY, **OFFERS), 1)
         self.assertEqual(list(self.world.messages), [ping_id])  # the post is gone, the ping message isn't
-        self.assertIn(f"ping message {ping_id} could not be removed", self.runner.out.getvalue())
-        self.assertIn("Delete the ping message in #announcements by hand", self.runner.out.getvalue())
+        self.assertIn(f"ping message {ping_id} could not be removed: delete it in #announcements by hand, or run a remove again",
+                      self.runner.out.getvalue())
         self.assertIn("needs a person", self.world.notices[-1]["content"])
         self.world.delete_refused = set()
         self.assertEqual(self.runner.run(ANNOUNCE_EVENT="manual", ANNOUNCE_ACTION="remove", **PING), 0)
@@ -2721,7 +2754,7 @@ class Anyway(unittest.TestCase):
     # Test 57, at the job's start.
 
     def test_the_server_rule_at_the_start_reads_nothing_and_sends_nothing(self):
-        self.world.notice_guild = self.world.post_guild
+        self.world.offer_guild = self.world.post_guild
         self.assertEqual(self.go([BELL, BELL]), 1)
         self.assertEqual((self.reads(), self.ping_messages(), self.lines()), (0, {}, []))
 

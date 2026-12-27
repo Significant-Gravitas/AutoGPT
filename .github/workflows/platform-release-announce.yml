@@ -14,12 +14,12 @@ name: AutoGPT Platform - Announce releases in Discord
 # release needs a person, such as notes with no Highlights section. `post`
 # runs on master only, and the discord-announcements environments, which hold
 # the webhook, are open to master only. A release post pings the role at most
-# about once a week; when `post` holds a ping back, it offers the team the
-# ping, and `anyway`, in the same run, sends it if the team asks within a set
-# window. Old tags' relays dispatch this file: keep its name, the branch name
-# and the input names stable. Inputs may be added with defaults, never renamed
-# or removed. Old tags' checks run master's script: keep its path and its
-# check-mode variables stable.
+# about once a week; when `post` holds a ping back and offers are on, it
+# offers the team the ping, and `anyway`, in the same run, sends it if the
+# team asks within a set window. Old tags' relays dispatch this file: keep its
+# name, the branch name and the input names stable. Inputs may be added with
+# defaults, never renamed or removed. Old tags' checks run master's script:
+# keep its path and its check-mode variables stable.
 #
 # Nothing posts until the environment has its DISCORD_WEBHOOK_URL secret.
 
