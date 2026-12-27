@@ -130,11 +130,6 @@ async def _skipped(run: TeamRoutineRun, refusal: TurnRefusal) -> None:
     )
     if refusal.transient:
         return
-    if not run.repeats:
-        # Its person is told that it was left out, so it isn't tried again.
-        await get_database_manager_async_client().start_team_routine_once(
-            run.routine_id
-        )
     notice = skip_notice(
         refusal,
         title=run.title,
@@ -153,4 +148,9 @@ async def _skipped(run: TeamRoutineRun, refusal: TurnRefusal) -> None:
             expert_id=None,
             organization_id=run.organization_id,
             team_id=run.team_id,
+        )
+    if not run.repeats:
+        # Its person has been told that it was left out, so it isn't tried again.
+        await get_database_manager_async_client().start_team_routine_once(
+            run.routine_id
         )
