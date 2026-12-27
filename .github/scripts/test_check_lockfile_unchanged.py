@@ -586,6 +586,90 @@ class CheckLockfileUnchangedTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("changed before the snapshots section", stderr.getvalue())
 
+    def test_rejects_concrete_bare_variant_in_direct_cycle_fallback(self) -> None:
+        # A concrete peerless x@1.0.0 snapshot must stop the direct cycle
+        # fallback from matching x@1.0.0 against x@1.0.0(y@1.0.0) via a third
+        # variant x@1.0.0(w@1.0.0)(y@1.0.0), in either expansion direction.
+        def lock(w_ref: str, cycle_w_ref: str) -> str:
+            return (
+                "lockfileVersion: '9.0'\n"
+                "\n"
+                "snapshots:\n"
+                "\n"
+                "  root@1.0.0:\n"
+                "    dependencies:\n"
+                f"      w: {w_ref}\n"
+                "\n"
+                "  w@1.0.0(x@1.0.0):\n"
+                "    dependencies:\n"
+                "      leaf: 1.0.0\n"
+                "\n"
+                "  w@1.0.0(x@1.0.0(y@1.0.0)):\n"
+                "    dependencies:\n"
+                "      leaf: 2.0.0\n"
+                "\n"
+                "  x@1.0.0: {}\n"
+                "  x@1.0.0(y@1.0.0): {}\n"
+                "  x@1.0.0(w@1.0.0)(y@1.0.0):\n"
+                "    dependencies:\n"
+                f"      w: {cycle_w_ref}\n"
+                "\n"
+                "  y@1.0.0: {}\n"
+                "  leaf@1.0.0: {}\n"
+                "  leaf@2.0.0: {}\n"
+            )
+
+        self.assertIsNotNone(
+            compare_lockfiles(
+                lock("1.0.0(x@1.0.0)", "1.0.0(x@1.0.0)"),
+                lock("1.0.0(x@1.0.0(y@1.0.0))", "1.0.0(x@1.0.0)"),
+            )
+        )
+        self.assertIsNotNone(
+            compare_lockfiles(
+                lock("1.0.0(x@1.0.0(y@1.0.0))", "1.0.0(x@1.0.0(y@1.0.0))"),
+                lock("1.0.0(x@1.0.0)", "1.0.0(x@1.0.0(y@1.0.0))"),
+            )
+        )
+
+    def test_rejects_duplicate_transitive_peer_dependencies_section(self) -> None:
+        single = (
+            "lockfileVersion: '9.0'\n"
+            "\n"
+            "snapshots:\n"
+            "\n"
+            "  a@1.0.0:\n"
+            "    transitivePeerDependencies:\n"
+            "      - x\n"
+            "      - y\n"
+        )
+        split = (
+            "lockfileVersion: '9.0'\n"
+            "\n"
+            "snapshots:\n"
+            "\n"
+            "  a@1.0.0:\n"
+            "    transitivePeerDependencies:\n"
+            "      - x\n"
+            "    transitivePeerDependencies:\n"
+            "      - y\n"
+        )
+        trailing_empty = (
+            "lockfileVersion: '9.0'\n"
+            "\n"
+            "snapshots:\n"
+            "\n"
+            "  a@1.0.0:\n"
+            "    transitivePeerDependencies:\n"
+            "      - x\n"
+            "      - y\n"
+            "    transitivePeerDependencies:\n"
+        )
+        with self.assertRaisesRegex(ValueError, "duplicate section"):
+            compare_lockfiles(split, single)
+        with self.assertRaisesRegex(ValueError, "duplicate section"):
+            compare_lockfiles(trailing_empty, single)
+
     def test_parse_dep_node_handles_scoped_and_nested(self) -> None:
         node = parse_dep_node("'@scope/pkg@1.2.3(a@1.0.0(b@2.0.0))(c@3.0.0)'")
         self.assertEqual(node.base, "@scope/pkg@1.2.3")

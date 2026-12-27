@@ -148,6 +148,7 @@ def parse_snapshots(lines: list[str]) -> list[SnapshotEntry]:
         transitive_peers: list[str] = []
         other_lines: list[str] = []
         current_section: str | None = None
+        transitive_seen = False
 
         while i < len(lines):
             body_raw = lines[i]
@@ -168,6 +169,11 @@ def parse_snapshots(lines: list[str]) -> list[SnapshotEntry]:
                     deps[section_name] = {}
                     current_section = section_name
                 elif section_name == "transitivePeerDependencies" and section_val == "":
+                    if transitive_seen:
+                        raise ValueError(
+                            f"duplicate section {section_name!r} in snapshot {raw_key!r}"
+                        )
+                    transitive_seen = True
                     current_section = "transitivePeerDependencies"
                 else:
                     current_section = None
@@ -267,6 +273,8 @@ def _expanded_matches_canonical_minus_cycle(
     allowed_rewrites: dict[tuple[str, str], bool],
 ) -> bool:
     if not ancestor_bases:
+        return False
+    if any(not variant.peers for variant in snapshot_variants.get(expanded.base, ())):
         return False
     next_bases = ancestor_bases | {expanded.base}
     next_variant_keys = ancestor_variant_keys | {_canonical_variant_key(expanded)}
