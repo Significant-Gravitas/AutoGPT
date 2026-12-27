@@ -34,6 +34,7 @@ from tests.unit.test_prompt_strategies import call, tool_calls
 from forge.components.action_history import model as action_history
 from forge.components.file_manager import FileManagerComponent
 from forge.components.user_interaction import UserInteractionComponent
+from forge.file_storage.local import LocalFileStorage
 from forge.llm.providers import CHAT_MODELS, MultiProvider
 from forge.llm.providers.anthropic import AnthropicModelName
 from forge.llm.providers.openai import OpenAIModelName
@@ -360,6 +361,28 @@ async def test_a_folder_cannot_give_itself_more_rights(
     assert {path: path.stat().st_mtime for path in tmp_path.rglob("*")} == before
 
 
+async def test_the_settings_of_a_folder_can_change(
+    replies: list[Any], tmp_path: Path
+) -> None:
+    settings = tmp_path / ".autogpt/autogpt.yaml"
+    settings.parent.mkdir()
+    settings.write_text("permissions: {deny: [")
+    (tmp_path / "a.txt").write_text("Hello")
+    replies += [tool_calls(call("read_file", filename="a.txt")), FINISH] * 2
+    editor = Editor()
+    async with start(editor) as connection:
+        with pytest.raises(acp.RequestError, match="can't read .*autogpt.yaml"):
+            await connection.new_session(cwd=str(tmp_path))
+        settings.unlink()
+        session = await connection.new_session(cwd=str(tmp_path))
+        await say(connection, session.session_id, "Read it")
+        assert ("tool_call_update", "call-1", "completed") in editor.shown
+        settings.write_text("permissions: {deny: ['read_file(**.txt)']}")
+        await say(connection, session.session_id, "Read it again")
+    # The call to finish has an ID, too
+    assert ("tool_call_update", "call-3", "failed") in editor.shown
+
+
 @pytest.mark.parametrize(
     "command, home, editor, expected",
     [
@@ -524,6 +547,42 @@ async def test_stopping_the_next_task(replies: list[Any], tmp_path: Path) -> Non
     assert stopped in prompts[3]
 
 
+async def test_stopping_before_the_next_command(
+    replies: list[Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one that is running gets to its end, but others of that reply don't start."""
+    reading, stopped = threading.Event(), threading.Event()
+    open_file = LocalFileStorage.open_file
+
+    def open_slowly(self: Any, path: Any, *args: Any, **kwargs: Any) -> Any:
+        if str(path) == "slow.txt":
+            reading.set()
+            assert stopped.wait(10)
+        return open_file(self, path, *args, **kwargs)
+
+    monkeypatch.setattr(LocalFileStorage, "open_file", open_slowly)
+    (tmp_path / "slow.txt").write_text("slow")
+    read = call("read_file", filename="slow.txt")
+    write = call("write_file", filename="new.txt", contents="new")
+    replies += [tool_calls(read, write)]
+    editor = Editor()
+    where = {"cwd": str(tmp_path)}
+    async with start(editor) as connection:
+        session_id = (await connection.new_session(**where)).session_id
+        turn = asyncio.create_task(say(connection, session_id, "Copy it"))
+        await asyncio.to_thread(reading.wait, 10)
+        await connection.cancel(session_id=session_id)
+        await connection.list_sessions(**where)  # After this, it has got the stop
+        stopped.set()
+        assert await turn == "cancelled"
+
+    assert not (tmp_path / "new.txt").exists()
+    assert editor.shown[-2:] == [
+        ("tool_call_update", "call-1", "failed"),
+        ("tool_call_update", "call-2", "failed"),
+    ]
+
+
 async def test_stopping_instead_of_giving_permission(
     replies: list[Any], tmp_path: Path
 ) -> None:
@@ -631,6 +690,24 @@ async def test_loading_a_session(replies: list[Any], tmp_path: Path) -> None:
     assert not (tmp_path / "old.txt").exists()
     # No other call has had this ID, not even the hidden one to finish
     assert after.shown[0] == ("tool_call", "call-4", "pending")
+
+
+async def test_loading_a_session_that_was_never_saved(
+    replies: list[Any], tmp_path: Path
+) -> None:
+    """The computer may have crashed right after the first message."""
+    replies += [FINISH, FINISH]
+    where = {"cwd": str(tmp_path)}
+    async with start(Editor()) as connection:
+        session_id = (await connection.new_session(**where)).session_id
+        await say(connection, session_id, "Count the apples")
+    [state] = acp_server.get_data_dir(tmp_path).glob("agents/*/state.json")
+    state.unlink()
+
+    async with start(Editor()) as connection:
+        await connection.load_session(session_id=session_id, **where)
+        assert await say(connection, session_id, "Count the pears") == "end_turn"
+    assert '"""Count the pears"""' in prompts[-1]
 
 
 async def test_closing_a_session_that_cannot_be_saved(

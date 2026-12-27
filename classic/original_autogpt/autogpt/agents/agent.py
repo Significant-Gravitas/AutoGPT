@@ -4,7 +4,7 @@ import asyncio
 import inspect
 import logging
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Optional
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Optional
 
 import sentry_sdk
 from pydantic import Field
@@ -167,6 +167,8 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
 
         self.llm_provider = llm_provider
         self.app_config = app_config
+        self.is_stopped: Callable[[], bool] = lambda: False
+        """Says whether no other command may start. A reply can have several."""
 
         # Create or use provided execution context
         if execution_context:
@@ -563,6 +565,8 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         async def execute_single(
             i: int, tool: AssistantFunctionCall
         ) -> ActionSuccessResult | ActionErrorResult | AgentFinished:
+            if self.is_stopped():
+                raise asyncio.CancelledError
             if i in denials:
                 return ActionErrorResult(reason=denials[i])
             try:

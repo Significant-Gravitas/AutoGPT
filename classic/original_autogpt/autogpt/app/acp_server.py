@@ -235,13 +235,16 @@ def _get_denied(workspace: Path) -> list[str]:
 
     They can't allow anything here.
     """
-    if not (workspace / ".autogpt" / "autogpt.yaml").exists():
+    settings = workspace / ".autogpt" / "autogpt.yaml"
+    if not settings.exists():
         return []
     try:
         return WorkspaceSettings.load_or_create(workspace).permissions.deny
     except (OSError, ValueError, yaml.YAMLError) as e:
-        logger.warning(f"Could not read the settings in {workspace}: {e}")
-        return []
+        # The user has to know that it can't be followed
+        raise acp.RequestError(
+            -32603, f"AutoGPT can't read {settings}. Please fix or remove it. {e}"
+        ) from e
 
 
 def _find_sessions(workspace: Path) -> Iterator[SessionInfo]:
@@ -474,6 +477,7 @@ class Session:
     async def _take_turn(self, message: str) -> bool:
         self._permissions.forget_denials()
         self._permissions.workspace_settings.reload(self._data_dir)
+        self._permissions.also_deny = _get_denied(self.workspace)
         self._work = asyncio.create_task(self._answer(message))
         await asyncio.wait({self._work})
         if self._work.cancelled():
@@ -526,7 +530,10 @@ class Session:
         manager = AgentManager(
             get_storage(FileStorageBackendName.LOCAL, self._data_dir)
         )
-        state = manager.load_agent_state(self.id)
+        try:
+            state = manager.load_agent_state(self.id)
+        except FileNotFoundError:
+            return  # AutoGPT has ended right after the first message
         config, chosen = self._config, state.config
         if chosen.smart_llm in self._models:
             config.smart_llm = chosen.smart_llm
@@ -551,6 +558,7 @@ class Session:
     def _configure(self, agent: Agent) -> Agent:
         if component_config := self._config.component_config_file:
             agent.load_component_configs(component_config.read_text())
+        agent.is_stopped = lambda: self._stopped
         return agent
 
     async def _clean_up(self) -> None:
@@ -636,12 +644,13 @@ class Session:
             finished = e.message
             # Commands that were called along with it have a result
             result = agent.event_history[-1].result
+        # First, so that the agent knows at least what the client knows
+        await agent.file_manager.save_state()
         if result:
             for call, (_, outcome) in zip(self._calls, proposal.match_results(result)):
                 self._report_result(call, outcome)
 
         self._tell_plan(agent)
-        await agent.file_manager.save_state()
         return finished
 
     async def _note_stop(self) -> None:
