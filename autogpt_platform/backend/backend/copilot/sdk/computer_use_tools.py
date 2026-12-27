@@ -7,8 +7,9 @@ tools this computer offers, with full input schemas for the ones named;
 ``local_pc_computer`` calls one. Registering each driver tool as its own MCP
 tool would put ~40 large schemas in every turn; Otto reads the ones it needs.
 
-Every call re-checks that a shim is connected and offers computer use, and how
-this chat asks the user about it (``computer_use_asking``). Where approvals are
+Every call re-checks that the chat's organization lets Otto use its members'
+screens, that a shim is connected and offers computer use, and how this chat
+asks the user about it (``computer_use_asking``). Where approvals are
 enforced, ``local_pc_computer`` runs only on the gate's word on what the call
 acts on (``computer_use_approval``). Elsewhere it needs the pop-up's yes for
 this machine, driver release and tool set, and a call that reaches the disk is
@@ -26,6 +27,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 from backend.api.features.local_executor.gating import is_computer_use_enabled
+from backend.api.features.local_executor.organization import screens_refused_to_otto
 from backend.copilot.context import (
     get_current_sandbox,
     get_execution_context,
@@ -235,6 +237,10 @@ async def _require_computer_use() -> _Use | dict[str, Any]:
             "COMPUTER_USE_DISABLED",
             "Computer control isn't turned on for this account. Skip computer use.",
         )
+    if session is not None:
+        refused = await screens_refused_to_otto(session.organization_id)
+        if refused is not None:
+            return err(*refused)
     sandbox = get_current_sandbox()
     shim = sandbox if is_local_pc_executor(sandbox) else None
     if not isinstance(shim, LocalPCShim):

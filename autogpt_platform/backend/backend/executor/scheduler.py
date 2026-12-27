@@ -254,6 +254,8 @@ config = Config()
 
 # Timeout constants
 SCHEDULER_OPERATION_TIMEOUT_SECONDS = 300  # 5 minutes for scheduler operations
+# Less than the five minutes between two rounds.
+RESUME_ANSWERED_RUNS_TIMEOUT_SECONDS = 4 * 60
 SESSION_FILE_SWEEP_TIMEOUT_SECONDS = 30 * 60
 # A notice's write that loses its compare-and-set to another process's write
 # reads the job again and decides again, this many times in all.
@@ -2937,7 +2939,7 @@ def resume_answered_runs():
         db = get_database_manager_async_client()
         return await db.resume_answered_runs()
 
-    run_async(_resume())
+    run_async(_resume(), timeout=RESUME_ANSWERED_RUNS_TIMEOUT_SECONDS)
 
 
 def send_trial_last_calls():

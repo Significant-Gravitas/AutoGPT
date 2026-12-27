@@ -362,11 +362,11 @@ class TestOnACard:
         assert card.payload["subject"]["name"] == menu
         assert card.instructions == "Use your computer “OFFICE-PC”"
 
-    async def test_an_organization_that_cannot_be_read_still_keeps_its_yes(
+    async def test_an_organization_whose_name_cannot_be_read_still_keeps_its_yes(
         self, scene: Scene
     ):
         """The card goes without its name, and the rule is for it alone."""
-        del scene.organizations[ACME]
+        scene.names_can_be_read = False
         chat = scene.chat(organization=ACME)
         await (await scene.turn(chat)).call(SEE)
         (card,) = scene.cards.waiting()
