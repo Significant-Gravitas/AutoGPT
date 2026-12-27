@@ -127,6 +127,13 @@ async def team_expert_standing(
     )
 
 
+async def manages_team_experts(
+    user_id: str, organization_id: str, team_id: str
+) -> bool:
+    standing = await team_expert_standing(user_id, organization_id, team_id)
+    return standing is not None and standing.may_manage
+
+
 def team_experts_where(standing: TeamExpertStanding) -> ExpertWhereInput:
     """The experts the team of *standing* owns: the rows `expert_access`
     answers for that standing."""

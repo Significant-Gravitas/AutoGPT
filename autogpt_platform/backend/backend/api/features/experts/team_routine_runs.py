@@ -2,7 +2,8 @@
 
 A routine's row says when it runs next. `claim_due_team_routines`, asked once a
 minute, moves that time on and answers whose turn it is, in one update each, so two
-that ask at once never start the same run.
+that ask at once never start the same run. One that is lost between here and its start
+isn't made up for: the routine goes on at its next time.
 
 What a run needs is asked afresh for each, as nobody watches one: a routine is set up
 once and runs for months, while roles, plans and approvals change. A "not now" skips
@@ -34,7 +35,7 @@ from backend.copilot.scheduled_chats.run_log import RESULT, RUN_FINISHED
 from backend.copilot.turn_queue import count_inflight_turns
 from backend.data.activity_event import ActivityEvent
 from backend.data.expert_access import team_expert_at_work_where, team_expert_standing
-from backend.util.cron import validate_cron
+from backend.util.cron import next_run
 
 logger = logging.getLogger(__name__)
 
@@ -92,24 +93,6 @@ class TeamRoutineCheck(BaseModel):
     not_now: NotNow | None = None
 
 
-def next_run(
-    crons: list[str],
-    run_at: datetime | None,
-    timezone: str,
-    *,
-    after: datetime | None = None,
-) -> datetime | None:
-    """When a routine with these times runs next: the first of them after *after*,
-    now without it. None for one that runs a single time, when that has passed."""
-    after = after or datetime.now(UTC)
-    if run_at is not None:
-        return run_at if run_at > after else None
-    times = [
-        validate_cron(cron, timezone).get_next_fire_time(None, after) for cron in crons
-    ]
-    return min((at.astimezone(UTC) for at in times if at is not None), default=None)
-
-
 async def claim_due_team_routines(limit: int) -> list[str]:
     """The ids of the routines that are to start a run now, at most *limit*, the
     longest due first. Each is the caller's alone: its next time has moved on."""
@@ -119,7 +102,7 @@ async def claim_due_team_routines(limit: int) -> list[str]:
             "NOT": [{"enabledAt": None}],
             "firedAt": None,
             "Expert": {"is": {"ownerType": OwnerType.TEAM}},
-            "OR": [{"nextRunAt": None}, {"nextRunAt": {"lte": now}}],
+            "nextRunAt": {"lte": now},
         },
         order={"nextRunAt": "asc"},
         take=limit,
@@ -143,18 +126,15 @@ async def claim_due_team_routines(limit: int) -> list[str]:
 async def _claimed(row: prisma.models.ExpertRoutine, now: datetime) -> bool:
     """Move the row's next time on, and say whether this call is to start a run."""
     was_due = row.nextRunAt
+    if was_due is None:
+        return False
     data: ExpertRoutineUpdateManyMutationInput = {}
     if row.runAt is None:
-        after = now
-        if was_due is not None:
-            # From when it was due, not from now: a late run doesn't move the next one.
-            after = max(now, was_due + SHORTEST_INTERVAL - timedelta(minutes=1))
+        # From when it was due, not from now: a late run doesn't move the next one.
+        after = max(now, was_due + SHORTEST_INTERVAL - timedelta(minutes=1))
         data["nextRunAt"] = next_run(
             row.crons, None, row.timezone or "UTC", after=after
         )
-    elif was_due is None:
-        # Switched on before the row said when: at its time, or at the next check.
-        data["nextRunAt"] = max(row.runAt, now)
     elif now - row.runAt <= LATEST:
         # Its only run hasn't started until `team_routine_started` says so.
         data["nextRunAt"] = now + TRY_AGAIN
@@ -169,9 +149,7 @@ async def _claimed(row: prisma.models.ExpertRoutine, now: datetime) -> bool:
         },
         data=data,
     )
-    if not moved or was_due is None:
-        return False
-    return now - (row.runAt or was_due) <= LATEST
+    return moved > 0 and now - (row.runAt or was_due) <= LATEST
 
 
 async def team_routine_started(routine_id: str) -> None:

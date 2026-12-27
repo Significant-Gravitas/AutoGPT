@@ -185,34 +185,36 @@ async def test_starting_a_repeating_one_doesnt_end_it(
     assert (row.firedAt, row.nextRunAt) == (None, routine.nextRunAt)
 
 
-async def test_one_that_is_on_without_a_next_time_gets_one_and_starts_nothing(
+async def test_one_whose_times_cant_be_read_holds_up_no_other(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
-    """As those switched on before the row said when. One whose times can't be read
-    holds up no other."""
     broken = await _on(api, scene)
     routine = await _on(api, scene, expert_id=str(broken.expertId))
-    await db.expertroutine.update(
-        where={"id": broken.id}, data={"nextRunAt": None, "crons": ["never"]}
-    )
-    await db.expertroutine.update(where={"id": routine.id}, data={"nextRunAt": None})
+    await _due(broken.id, minutes=2)
+    await _due(routine.id, minutes=1)
+    await db.expertroutine.update(where={"id": broken.id}, data={"crons": ["never"]})
 
-    assert routine.id not in await claim_due_team_routines(ALL)
-    assert (await _row(routine.id)).nextRunAt is not None
+    claimed = await claim_due_team_routines(ALL)
+    assert (broken.id in claimed, routine.id in claimed) == (False, True)
     later = (await _row(broken.id)).nextRunAt
     assert later is not None and later > datetime.now(UTC) + timedelta(minutes=50)
 
 
-async def test_its_first_time_may_be_soon(api: httpx.AsyncClient, scene: Scene) -> None:
-    """Nothing has run yet that it would have to keep away from."""
+async def test_one_that_is_resumed_runs_at_its_next_time_however_soon(
+    api: httpx.AsyncClient, scene: Scene
+) -> None:
+    """Nothing has run that it would have to keep away from."""
     routine = await _on(api, scene)
+    lead, keys = scene.lead.user_id, [team_routine_key(routine.id)]
     soon = datetime.now(UTC) + timedelta(minutes=30)
     cron = f"{soon.minute} {soon.hour} * * *"
     await db.expertroutine.update(
         where={"id": routine.id},
-        data={"nextRunAt": None, "crons": [cron], "timezone": "UTC"},
+        data={"crons": [cron], "timezone": "UTC"},
     )
-    await claim_due_team_routines(ALL)
+    assert await pause_jobs(lead, keys) == keys
+    assert (await _row(routine.id)).nextRunAt is None
+    await resume_jobs(lead, keys)
     first = (await _row(routine.id)).nextRunAt
     assert first == soon.replace(second=0, microsecond=0)
 
@@ -442,7 +444,9 @@ async def test_a_result_is_read_only_from_the_routines_own_runs(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
     routine = await _on(api, scene)
-    private = await create_chat_session(scene.lead.user_id, dry_run=False)
+    private = await create_chat_session(
+        scene.lead.user_id, dry_run=False, expert_id=routine.expertId
+    )
     said = await append_and_save_message(
         private.session_id, ChatMessage(role="assistant", content="Private")
     )
@@ -497,6 +501,10 @@ async def test_three_failures_in_a_row_switch_it_off_until_its_manager_resumes_i
     # team's experts, and nobody else does.
     mocker.patch.object(schedule_routes, "get_scheduler_client", _no_jobs)
     seat = {"teamId_userId": {"teamId": scene.squad, "userId": lead}}
+    # Nor does it start again once a login is connected anew.
+    await db.teammember.update(where=seat, data={"isAdmin": False})
+    assert not await scheduled_chats.resume_scheduled_chat(lead, routine.id)
+    assert len(await scheduled_chats.list_paused_scheduled_chats(lead)) == 1
     for person, leads, finds in (
         (scene.lead, False, False),
         (scene.member, True, False),

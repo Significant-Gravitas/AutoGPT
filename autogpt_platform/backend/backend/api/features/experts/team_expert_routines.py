@@ -44,19 +44,18 @@ from backend.api.features.experts.team_expert_writes import (
 from backend.api.features.experts.team_experts import permissions_of, team_standing
 from backend.api.features.experts.team_routine_runs import (
     SHORTEST_INTERVAL,
-    next_run,
 )
 from backend.copilot.scheduled_chats.forget import forget_failures
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.expert_access import (
     ExpertAccess,
     TeamExpertStanding,
-    team_expert_standing,
+    manages_team_experts,
     team_experts_where,
 )
 from backend.data.team_expert_connections import ConnectionPlace, granted_rows
 from backend.data.user import get_user_by_id
-from backend.util.cron import validate_cron
+from backend.util.cron import next_run, validate_cron
 from backend.util.exceptions import (
     NotAuthorizedError,
     NotFoundError,
@@ -104,8 +103,7 @@ async def list_team_routines(
     managers = {
         person
         for person in people
-        if (theirs := await team_expert_standing(person, organization_id, team_id))
-        and theirs.may_manage
+        if await manages_team_experts(person, organization_id, team_id)
     }
     return TeamExpertRoutineList(
         routines=[
@@ -393,6 +391,8 @@ async def switch_team_routine_off(
     ) as change:
         row = await _locked_routine(change, expert_id, routine_id)
         before = row
+        # One its failures switched off still has somebody responsible, who could resume
+        # it; this ends that too.
         if row.enabledAt is None and row.responsibleUserId is None:
             return _seen_by(change.standing, row)
         off: ExpertRoutineUpdateInput = {

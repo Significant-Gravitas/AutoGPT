@@ -99,7 +99,7 @@ An Expert that belongs to a team in a company organization has the same weekly b
 - Its thinking in a chat counts toward the chat allowance of the member who chats, not toward these limits. They count what its workflows and tools cost.
 - The team can add up to 20 routines to one Expert, besides the ones it came with. Another one is refused with `400 Bad Request`.
 - A routine's runs use the chat allowance of the member who is responsible for it: whoever switched it on, or last changed what it does. When that is used up, the run is skipped, and that member is told once for each reset. While that member has 15 tasks running or waiting, a run waits a few minutes.
-- A routine can run once an hour at most. Times closer together are refused with `400 Bad Request`. Two times that only meet on some later day are accepted, and the later of the two is skipped on that day. Neither limit is configurable.
+- A routine can run once an hour at most. Times that come closer together are refused with `400 Bad Request`, looking at the first eight days. Of two that first meet after that, the later one is skipped. Neither limit is configurable.
 
 ### Results posted in an Expert's chat
 

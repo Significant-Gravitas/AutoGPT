@@ -164,8 +164,8 @@ class Turns:
         )
         if failed:
             raise failed[0]
-        [chat] = chats
-        return chat
+        assert chats, "no turn ran"
+        return chats[0]
 
     async def run(self, routine_id: str, play: Play) -> ChatSession:
         return await self.play(await self.start(routine_id), play)
@@ -259,6 +259,19 @@ async def test_a_run_goes_from_its_time_to_a_result_that_the_next_one_is_handed(
     assert "This chat is between you" not in first
     assert "<expert_computer>" not in first
     assert "> Two new ones: &lt;b&gt;A&lt;/b&gt;" in second
+
+
+async def test_its_chat_takes_no_other_turn(
+    api: httpx.AsyncClient, scene: Scene, turns: Turns
+) -> None:
+    routine = await _on(api, scene)
+    entry = await turns.start(routine.id)
+
+    async def tells(_chat: ChatSession) -> str:
+        return "Nothing new."
+
+    with pytest.raises(AssertionError, match="no turn ran"):
+        await turns.play(entry.model_copy(update={"scheduled": None}), tells)
 
 
 async def test_one_that_runs_once_is_done_when_it_has_started(
