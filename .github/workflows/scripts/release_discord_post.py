@@ -2014,11 +2014,11 @@ def run(
             out.write(f"::warning::{text}\n")
             summary.append(text)
         # The offers channel's webhook, when there is one: masked now too.
-        offer_secret = env.get("DISCORD_OFFER_WEBHOOK_URL", "").strip()
-        offer_match = WEBHOOK_RE.fullmatch(offer_secret)
+        offer_url = env.get("DISCORD_OFFER_WEBHOOK_URL", "").strip()
+        offer_match = WEBHOOK_RE.fullmatch(offer_url)
         if offer_match:
             out.write(f"::add-mask::{offer_match.group(2)}\n")
-        elif offer_secret:
+        elif offer_url:
             text = "DISCORD_OFFER_WEBHOOK_URL is not a Discord webhook URL, so offers to ping anyway can't be sent."
             out.write(f"::warning::{text}\n")
             summary.append(text)
