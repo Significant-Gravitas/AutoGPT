@@ -138,7 +138,8 @@ class EpisodicActionHistory(BaseModel, Generic[AnyProposal]):
     def append_user_message(self, message: str) -> None:
         """Keep what the user says after the last step.
 
-        This stays in the history, while feedback is only in the next prompt.
+        This stays in the history, while feedback is only in the next prompt. There has
+        to be a step already.
         """
         last = self.episodes[-1]
         last.user_message = "\n\n".join(filter(None, (last.user_message, message)))

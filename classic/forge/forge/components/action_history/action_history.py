@@ -72,7 +72,6 @@ class ActionHistoryComponent(
                     result_messages = self._make_result_messages(
                         episode, episode.result
                     )
-                    # Insert in reverse order so they appear in correct order
                     if episode.user_message:
                         result_messages.append(ChatMessage.user(episode.user_message))
                     for j, result_message in enumerate(result_messages):

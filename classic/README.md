@@ -140,6 +140,13 @@ AutoGPT uses a **layered permission system** with pattern matching:
 | `autogpt.yaml` | All agents in workspace | `.autogpt/autogpt.yaml` |
 | `permissions.yaml` | Single agent | `.autogpt/agents/{id}/permissions.yaml` |
 
+`autogpt acp` keeps both in `~/.autogpt/acp`, and only follows the deny list in the workspace's own `autogpt.yaml`.
+
+Two rules don't depend on these files:
+
+- The agent has no access to them, or to the history of agents in `.autogpt/agents`.
+- To change something in a `.git` folder, it needs a permission that names that folder.
+
 ### Permission Format
 
 ```yaml

@@ -46,7 +46,7 @@ from forge.components.user_interaction import UserInteractionComponent
 from forge.components.watchdog import WatchdogComponent
 from forge.components.web import WebPlaywrightComponent, WebSearchComponent
 from forge.components.web.playwright_browser import WebPlaywrightConfiguration
-from forge.file_storage.base import FileStorage
+from forge.file_storage import FileStorage, FileStorageBackendName, get_storage
 from forge.llm.prompting.schema import ChatPrompt
 from forge.llm.prompting.utils import dump_prompt
 from forge.llm.providers import (
@@ -130,7 +130,9 @@ logger = logging.getLogger(__name__)
 
 
 class AgentConfiguration(BaseAgentConfiguration):
-    pass
+    prompt_strategy: Optional[str] = None
+    reasoning_effort: Optional[str] = None
+    """What the user chose for this agent, if it is not what the app config says"""
 
 
 class AgentSettings(BaseAgentSettings):
@@ -198,10 +200,16 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         # CLI mode: file storage rooted at workspace (not .autogpt)
         # Agents work directly in cwd; in server mode, they're sandboxed
         cli_mode = file_storage.root == app_config.workspace
+        state_storage = None
+        if app_config.state_dir:
+            state_storage = get_storage(
+                FileStorageBackendName.LOCAL, app_config.state_dir / settings.agent_id
+            )
         self.file_manager = FileManagerComponent(
             file_storage,
             settings,
             workspace_root=app_config.workspace if cli_mode else None,
+            state_storage=state_storage,
         )
         self.code_executor = CodeExecutorComponent(
             self.file_manager.workspace,
@@ -258,7 +266,12 @@ class Agent(BaseAgent[AnyActionProposal], Configurable[AgentSettings]):
         """Use the model and the prompt strategy that the app config has now."""
         self.config.smart_llm = self.app_config.smart_llm
         self.history.config.max_tokens = self.send_token_limit
-        self.use_prompt_strategy(self._create_prompt_strategy(self.app_config))
+        strategy = self._create_prompt_strategy(self.app_config)
+        if type(strategy) is type(self.prompt_strategy):
+            # Keep its plan. Only this depends on the model.
+            self.prompt_strategy.config.use_prefill = strategy.config.use_prefill
+        else:
+            self.use_prompt_strategy(strategy)
 
     def _create_root_execution_context(
         self,

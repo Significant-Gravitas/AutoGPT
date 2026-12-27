@@ -53,6 +53,7 @@ class FileManagerComponent(
         agent_state: BaseAgentSettings,
         config: Optional[FileManagerConfiguration] = None,
         workspace_root: Optional[Path] = None,
+        state_storage: Optional[FileStorage] = None,
     ):
         """Initialise the FileManagerComponent.
         Either `agent_id` or `config` must be provided.
@@ -66,6 +67,8 @@ class FileManagerComponent(
             file_storage is rooted at the workspace directory. Agent files go to
             .autogpt/agents/{id}/ and the workspace is the current directory.
             When None (server mode), uses sandboxed paths under agents/{id}/.
+            state_storage (FileStorage, optional): Where to keep the agent's own files,
+            if not in file_storage.
         """
         if not agent_state.agent_id:
             raise ValueError("Agent must have an ID.")
@@ -91,7 +94,9 @@ class FileManagerComponent(
         else:
             ConfigurableComponent.__init__(self, config)
 
-        self.storage = file_storage.clone_with_subroot(self.config.storage_path)
+        self.storage = state_storage or file_storage.clone_with_subroot(
+            self.config.storage_path
+        )
         """Agent-related files, e.g. state, logs.
         Use `workspace` to access the agent's workspace files."""
         self.workspace = file_storage.clone_with_subroot(self.config.workspace_path)

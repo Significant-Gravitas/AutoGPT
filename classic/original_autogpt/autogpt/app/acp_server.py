@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
+import hashlib
 import importlib.metadata
 import json
 import logging
@@ -34,6 +35,7 @@ from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 import acp
+import yaml
 from acp.interfaces import Client
 from acp.schema import (
     AgentCapabilities,
@@ -74,11 +76,12 @@ from acp.schema import (
     UserMessageChunk,
 )
 from autogpt.agent_factory.configurators import configure_agent_with_state, create_agent
-from autogpt.agents.agent import Agent
+from autogpt.agents.agent import Agent, AgentSettings
 from autogpt.agents.agent_manager import AgentManager
 from autogpt.app.config import (
     AppConfig,
     ConfigBuilder,
+    PromptStrategyName,
     assert_config_has_required_llm_api_keys,
 )
 from autogpt.app.configurator import apply_overrides_to_config
@@ -105,6 +108,12 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
+DATA = Path.home() / ".autogpt" / "acp"
+"""Has the conversations and permissions for each folder.
+
+They are not in the folder itself. What is in there can come from anybody, for example
+if the user has cloned a repository. So it must not decide what AutoGPT may do.
+"""
 MAX_MESSAGE_SIZE = 50 * 1024 * 1024
 MAX_UNUSABLE_REPLIES = 3
 TRANSCRIPT = "acp.jsonl"
@@ -172,7 +181,7 @@ def _read_message(blocks: list[Any]) -> str:
             file = block.resource
             text += _to_path(file.uri)
             if isinstance(file, TextResourceContents):
-                text += f":\n```\n{file.text}\n```\n"
+                text += f":\n{_fence(file.text)}\n"
     return text.strip()
 
 
@@ -201,8 +210,14 @@ def _answer_questions(proposal: ActionProposal, answer: str) -> ActionResult:
     )
 
 
+def get_data_dir(workspace: Path) -> Path:
+    workspace = workspace.resolve()
+    key = hashlib.sha256(str(workspace).encode()).hexdigest()[:12]
+    return DATA / f"{workspace.name}-{key}"
+
+
 def _find_sessions(workspace: Path) -> Iterator[SessionInfo]:
-    for transcript in workspace.glob(f".autogpt/agents/*/{TRANSCRIPT}"):
+    for transcript in get_data_dir(workspace).glob(f"agents/*/{TRANSCRIPT}"):
         try:
             with transcript.open(encoding="utf-8") as f:
                 task = UserMessageChunk.model_validate_json(f.readline()).content
@@ -292,7 +307,8 @@ class Session:
             root_path=self.workspace,
             restrict_to_root=config.restrict_to_workspace,
         )
-        self._folder = self.workspace / ".autogpt" / "agents" / id
+        self._data_dir = get_data_dir(self.workspace)
+        self._folder = self._data_dir / "agents" / id
         self._permissions = CommandPermissionManager(
             workspace=self.workspace,
             agent_dir=self._folder,
@@ -300,8 +316,7 @@ class Session:
             agent_permissions=AgentPermissions.load_or_create(self._folder),
             prompt_fn=self._ask_permission,
             on_auto_approve=lambda _, __, args, ___: self._report_start(args),
-            # A client offers to deny a command once
-            remember_denials=False,
+            settings_dir=self._data_dir,
         )
 
         self._agent: Optional[Agent] = None
@@ -309,6 +324,7 @@ class Session:
         self._call_count = 0
         self._plan: list[PlanEntry] = []
 
+        self._options_changed = False
         self._stopped = False
         self._work: Optional[asyncio.Task[None]] = None
         self._question: Optional[concurrent.futures.Future[Any]] = None
@@ -365,13 +381,11 @@ class Session:
             return
         if option_id == "effort":
             self._config.reasoning_effort = None if value == "default" else value
-            return
-        if option_id == "model":
+        elif option_id == "model":
             self._config.smart_llm = CHAT_MODELS[value].name
         else:
             self._config.prompt_strategy = value
-        if self._agent:
-            self._agent.apply_config()
+        self._options_changed = True
 
     @property
     def is_new(self) -> bool:
@@ -424,6 +438,7 @@ class Session:
     ########################################
 
     async def _take_turn(self, message: str) -> bool:
+        self._permissions.forget_denials()
         self._work = asyncio.create_task(self._answer(message))
         await asyncio.wait({self._work})
         if self._work.cancelled():
@@ -448,6 +463,9 @@ class Session:
         while answer is None:
             if self._stopped:
                 raise asyncio.CancelledError
+            if self._options_changed:
+                self._options_changed = False
+                self._use_options(self._agent)
             try:
                 proposal = await self._agent.propose_action()
             except InvalidAgentResponseError as e:
@@ -473,11 +491,19 @@ class Session:
         )
 
     async def _load_agent(self) -> None:
-        manager = AgentManager(self._storage.clone_with_subroot(".autogpt"))
+        manager = AgentManager(
+            get_storage(FileStorageBackendName.LOCAL, self._data_dir)
+        )
         state = manager.load_agent_state(self.id)
-        if state.config.smart_llm in self._models:
-            self._config.smart_llm = state.config.smart_llm
-        state.config.smart_llm = self._config.smart_llm
+        config, chosen = self._config, state.config
+        if chosen.smart_llm in self._models:
+            config.smart_llm = chosen.smart_llm
+        chosen.smart_llm = config.smart_llm
+        if chosen.prompt_strategy in STRATEGIES:
+            config.prompt_strategy = cast(PromptStrategyName, chosen.prompt_strategy)
+        if chosen.reasoning_effort in EFFORTS:
+            effort = chosen.reasoning_effort
+            config.reasoning_effort = None if effort == "default" else effort  # type: ignore # noqa
         self._agent = self._configure(
             configure_agent_with_state(
                 state=state,
@@ -495,6 +521,13 @@ class Session:
         if component_config := self._config.component_config_file:
             agent.load_component_configs(component_config.read_text())
         return agent
+
+    def _use_options(self, agent: Agent) -> None:
+        agent.apply_config()
+        # For when the session is loaded again
+        chosen = cast(AgentSettings, agent.state).config
+        chosen.prompt_strategy = self._config.prompt_strategy
+        chosen.reasoning_effort = self._config.reasoning_effort or "default"
 
     async def _continue(self, agent: Agent, message: str) -> None:
         """Take a message that follows on earlier work."""
@@ -593,7 +626,9 @@ class Session:
                 old_text=old_text,
                 new_text=str(arguments.get("contents", "")),
             )
+            raw_input = {"filename": arguments["filename"]}  # the diff has the rest
         else:
+            raw_input = arguments
             # In full, because the title of a long command doesn't have all of it
             rest = dict(arguments)
             code = rest.pop("command_line", None) or rest.pop("code", None)
@@ -613,7 +648,7 @@ class Session:
                 "title": title if len(title) <= 100 else f"{title[:99]}…",
                 "name": tool.name,
                 "kind": KINDS.get(tool.name, "other"),
-                "raw_input": arguments,
+                "raw_input": raw_input,
                 "locations": [ToolCallLocation(path=path) for path in paths],
                 "content": [content],
             },
@@ -738,6 +773,8 @@ class ACPServer:
         self._client: Optional[Client] = None
         self._sessions: dict[str, Session] = {}
         self._models: list[ModelName] = []
+        # The models that the settings ask for, and the available ones to use for them
+        self._checked: dict[tuple[str, str], tuple[ModelName, ModelName]] = {}
         self._settings: dict[Path, WorkspaceSettings] = {}
         self._initialized = False
         self._disconnected = False
@@ -899,34 +936,54 @@ class ACPServer:
 
         # The agent compares this with other paths, in which links are resolved
         workspace = workspace.resolve()
-        config = ConfigBuilder.build_config_from_env(workspace=workspace)
+        # It would also look for settings in the workspace
+        config = ConfigBuilder.build_config_from_env(workspace=DATA.parent)
+        config.workspace, config.app_data_dir = workspace, workspace / ".autogpt"
+        config.state_dir = get_data_dir(workspace) / "agents"
         config.noninteractive_mode = False  # The client can always ask the user
         if config.file_storage_backend != FileStorageBackendName.LOCAL:
             logger.warning("AutoGPT works in the client's folder, not in a bucket.")
-        try:
-            await assert_config_has_required_llm_api_keys(config)
-        except ValueError as e:
-            raise acp.RequestError(
-                -32000,
-                f"{e}. Set the API key in ~/.autogpt/.env, or in the settings with "
-                "which AutoGPT is started.",
-            ) from e
-        await apply_overrides_to_config(config)
-        if not self._models:
-            models = await MultiProvider().get_available_chat_models()
-            # The newest ones are at the end
-            self._models = [m.name for m in reversed(models) if m.has_function_call_api]
+        await self._check_models(config)
         settings = self._get_settings(workspace)
         session = Session(session_id, config, self._models, settings, self._client)
         self._sessions[session_id] = session
         return session
 
-    def _get_settings(self, workspace: Path) -> WorkspaceSettings:
-        """Get the settings of a folder.
+    async def _check_models(self, config: AppConfig) -> None:
+        """Make sure that there are API keys, and only use models that are available."""
+        wanted = (config.smart_llm, config.fast_llm)
+        if wanted not in self._checked:
+            try:
+                await assert_config_has_required_llm_api_keys(config)
+            except ValueError as e:
+                raise acp.RequestError(
+                    -32000,
+                    f"{e}. Set the API key in ~/.autogpt/.env, or in the settings with "
+                    "which AutoGPT is started.",
+                ) from e
+            await apply_overrides_to_config(config)
+            self._checked[wanted] = (config.smart_llm, config.fast_llm)
+        config.smart_llm, config.fast_llm = self._checked[wanted]
+        if not self._models:
+            models = await MultiProvider().get_available_chat_models()
+            # The newest ones are at the end
+            self._models = [m.name for m in reversed(models) if m.has_function_call_api]
 
-        All sessions there share them, so what the user allows in one goes for all.
+    def _get_settings(self, workspace: Path) -> WorkspaceSettings:
+        """Get the settings for a folder.
+
+        All sessions there share them, so what the user allows in one goes for all. The
+        settings of `autogpt run`, which are in the folder itself, can only forbid more.
         """
-        saved = WorkspaceSettings.load_or_create(workspace)
+        saved = WorkspaceSettings.load_or_create(get_data_dir(workspace))
+        if (workspace / ".autogpt" / "autogpt.yaml").exists():
+            try:
+                denied = WorkspaceSettings.load_or_create(workspace).permissions.deny
+            except (OSError, ValueError, yaml.YAMLError) as e:
+                logger.warning(f"Could not read the settings in {workspace}: {e}")
+            else:
+                own = saved.permissions.deny
+                saved.permissions.deny = list(dict.fromkeys([*own, *denied]))
         settings = self._settings.setdefault(workspace, saved)
         settings.permissions = saved.permissions
         return settings

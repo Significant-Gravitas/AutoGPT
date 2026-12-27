@@ -757,12 +757,9 @@ class TestCheckCommand:
         assert not result.allowed
         assert len(denied_commands) == 1  # Still 1, no new prompt
 
-        # Unless the user can deny a command just once
-        manager.remember_denials = False
-        manager._session_denied.clear()
-        for prompts in (2, 3):
-            manager.check_command("execute_shell", {"command_line": "bad_cmd"})
-            assert len(denied_commands) == prompts
+        manager.forget_denials()
+        manager.check_command("execute_shell", {"command_line": "bad_cmd"})
+        assert len(denied_commands) == 2
 
 
 class TestApprovalScopes:
@@ -1035,6 +1032,24 @@ class TestDefaultDenyPatterns:
         )
         assert not result.allowed
 
+    def test_is_allowed_never_asks(self, workspace: Path, agent_dir: Path):
+        asked, approved = [], []
+        permissions = PermissionsConfig(allow=["a(**)", "b(**)"], deny=["b(**)"])
+        manager = CommandPermissionManager(
+            workspace=workspace,
+            agent_dir=agent_dir,
+            workspace_settings=WorkspaceSettings(permissions=permissions),
+            agent_permissions=AgentPermissions(),
+            prompt_fn=lambda *args: asked.append(args) or (ApprovalScope.ONCE, None),
+            on_auto_approve=lambda *args: approved.append(args),
+        )
+        assert [manager.is_allowed(name, {"x": "1"}) for name in "abc"] == [
+            True,
+            False,
+            False,
+        ]
+        assert not asked and not approved
+
 
 class TestWorkspaceSettings:
     """Tests for WorkspaceSettings class."""
@@ -1140,3 +1155,103 @@ permissions:
         # Reload and verify persisted
         loaded = AgentPermissions.load_or_create(agent_dir)
         assert "new_agent_pattern(*)" in loaded.permissions.allow
+
+
+class TestOwnData:
+    """The agent can't change what it may do, or look up what has happened before."""
+
+    @pytest.fixture
+    def manager(self, workspace: Path, agent_dir: Path) -> CommandPermissionManager:
+        """The user has allowed everything, in settings from before this rule."""
+        commands = (
+            *("read_file", "write_file", "append_to_file", "delete_file", "copy_file"),
+            *("move_file", "list_folder", "search_in_files", "create_archive"),
+            *("git_add", "execute_python_file", "calculate"),
+        )
+        (workspace / ".autogpt" / "agents").mkdir(parents=True)
+        permissions = PermissionsConfig(allow=[f"{name}(**)" for name in commands])
+        return CommandPermissionManager(
+            workspace=workspace,
+            agent_dir=agent_dir,
+            workspace_settings=WorkspaceSettings(permissions=permissions),
+            agent_permissions=AgentPermissions(),
+        )
+
+    @pytest.mark.parametrize(
+        "command, arguments",
+        [
+            ("read_file", {"filename": ".autogpt/agents/AutoGPT-1/state.json"}),
+            ("write_file", {"filename": ".autogpt/autogpt.yaml", "contents": "x"}),
+            ("write_file", {"filename": "a/../.autogpt/autogpt.yaml"}),
+            ("write_file", {"filename": ".AutoGPT/AUTOGPT.yaml"}),
+            ("write_file", {"filename": "{workspace}/.autogpt/autogpt.yaml"}),
+            ("write_file", {"filename": "link/autogpt.yaml"}),
+            ("append_to_file", {"filename": ".autogpt/autogpt.yaml"}),
+            ("delete_file", {"filename": ".autogpt/autogpt.yaml"}),
+            ("copy_file", {"source": "a", "destination": ".autogpt/autogpt.yaml"}),
+            ("move_file", {"source": ".autogpt", "destination": "b"}),
+            ("list_folder", {"folder": ".autogpt/agents"}),
+            ("search_in_files", {"pattern": "x", "directory": ".autogpt/"}),
+            ("create_archive", {"files": ["a", ".autogpt/agents"]}),
+            ("git_add", {"files": [".autogpt/autogpt.yaml"]}),
+            ("execute_python_file", {"filename": ".autogpt/agents/a.py"}),
+        ],
+    )
+    def test_is_out_of_reach(
+        self,
+        manager: CommandPermissionManager,
+        workspace: Path,
+        command: str,
+        arguments: dict,
+    ):
+        (workspace / "link").symlink_to(workspace / ".autogpt")
+        if "filename" in arguments:
+            name = arguments["filename"].replace("{workspace}", str(workspace))
+            arguments = {**arguments, "filename": name}
+        assert not manager.is_allowed(command, arguments)
+        assert not manager.check_command(command, arguments).allowed
+
+    @pytest.mark.parametrize(
+        "command, arguments",
+        [
+            ("read_file", {"filename": ".autogpt/skills/a/SKILL.md"}),
+            ("write_file", {"filename": "notes.txt", "contents": "a\n.autogpt"}),
+            ("write_file", {"filename": "autogpt.yaml", "contents": "x" * 5000}),
+            ("calculate", {"expression": "1 + 1", "precision": 2}),
+        ],
+    )
+    def test_nothing_else_is(
+        self, manager: CommandPermissionManager, command: str, arguments: dict
+    ):
+        assert manager.check_command(command, arguments).allowed
+
+    def test_in_the_home_folder(
+        self,
+        manager: CommandPermissionManager,
+        workspace: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """The settings for all other workspaces are in there, too."""
+        monkeypatch.setattr("forge.permissions.USER_DATA", workspace / ".autogpt")
+        for name, allowed in (
+            (".autogpt/.env", False),
+            (".autogpt/acp/project-1/.autogpt/autogpt.yaml", False),
+            (".autogpt/skills/a/SKILL.md", True),
+            ("notes.txt", True),
+        ):
+            arguments = {"filename": name, "contents": "x"}
+            assert manager.is_allowed("write_file", arguments) == allowed, name
+
+    def test_changes_to_git_need_a_pattern_of_their_own(
+        self, manager: CommandPermissionManager, workspace: Path
+    ):
+        """Git runs programs that are set up in its folder."""
+        hook = {"filename": "module/.git/hooks/pre-commit", "contents": "x"}
+        assert manager.is_allowed("read_file", hook)
+        assert not manager.is_allowed("write_file", hook)
+        assert not manager.is_allowed("copy_file", {"destination": ".GIT/config"})
+
+        manager.prompt_fn = lambda *_: (ApprovalScope.WORKSPACE, None)
+        assert manager.check_command("write_file", hook).allowed
+        assert manager.is_allowed("write_file", hook)
+        assert not manager.is_allowed("write_file", {"filename": ".git/hooks/other"})

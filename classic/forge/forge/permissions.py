@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from enum import Enum
 from pathlib import Path, PureWindowsPath
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from forge.config.workspace_settings import AgentPermissions, WorkspaceSettings
 from forge.utils.const import FINISH_COMMAND
@@ -18,6 +18,11 @@ FILE_COMMANDS = (
     "list_folder",
 )
 """Commands whose patterns are about the path of a file or folder."""
+
+READING_COMMANDS = ("read_file", "list_folder", "get_file_info", "search_in_files")
+
+USER_DATA = Path.home() / ".autogpt"
+"""Has settings for all workspaces, which matters if the home folder is one, too."""
 
 
 class ApprovalScope(str, Enum):
@@ -67,11 +72,12 @@ class CommandPermissionManager:
     """Manages layered permissions for agent command execution.
 
     Check order (first match wins):
-    1. Agent deny list → block
-    2. Workspace deny list → block
-    3. Agent allow list → allow
-    4. Workspace allow list → allow
-    5. No match → prompt user
+    1. The agent's own data → block
+    2. Agent deny list → block
+    3. Workspace deny list → block
+    4. Agent allow list → allow
+    5. Workspace allow list → allow
+    6. No match → prompt user
     """
 
     def __init__(
@@ -84,7 +90,7 @@ class CommandPermissionManager:
             Callable[[str, str, dict], tuple[ApprovalScope, str | None]] | None
         ) = None,
         on_auto_approve: Callable[[str, str, dict, ApprovalScope], None] | None = None,
-        remember_denials: bool = True,
+        settings_dir: Path | None = None,
     ):
         """Initialize the permission manager.
 
@@ -99,16 +105,16 @@ class CommandPermissionManager:
             on_auto_approve: Callback fired when a command is auto-approved
                 from the allow lists (not prompted). Takes (command_name,
                 args_str, arguments, scope).
-            remember_denials: Whether a denied command stays denied, instead of
-                asking again if the agent proposes exactly the same later.
+            settings_dir: Where to save the workspace settings, if not in the
+                workspace.
         """
         self.workspace = workspace.resolve()
+        self.settings_dir = settings_dir or self.workspace
         self.agent_dir = agent_dir
         self.workspace_settings = workspace_settings
         self.agent_permissions = agent_permissions
         self.prompt_fn = prompt_fn
         self.on_auto_approve = on_auto_approve
-        self.remember_denials = remember_denials
         self._session_denied: set[str] = set()
 
     def check_command(
@@ -126,7 +132,7 @@ class CommandPermissionManager:
         args_str = self._format_args(command_name, arguments)
         perm_string = f"{command_name}({args_str})"
 
-        listed = self._check_lists(command_name, args_str)
+        listed = self._check_lists(command_name, args_str, arguments)
         if listed:
             if listed.allowed and self.on_auto_approve:
                 self.on_auto_approve(command_name, args_str, arguments, listed.scope)
@@ -147,38 +153,81 @@ class CommandPermissionManager:
             # Allow this one time only, don't save anywhere
             return PermissionCheckResult(True, ApprovalScope.ONCE, feedback)
         elif scope == ApprovalScope.WORKSPACE:
-            self.workspace_settings.add_permission(pattern, self.workspace)
+            self.workspace_settings.add_permission(pattern, self.settings_dir)
             return PermissionCheckResult(True, ApprovalScope.WORKSPACE, feedback)
         elif scope == ApprovalScope.AGENT:
             self.agent_permissions.add_permission(pattern, self.agent_dir)
             return PermissionCheckResult(True, ApprovalScope.AGENT, feedback)
         else:
             # Denied - feedback goes to agent instead of execution
-            if self.remember_denials:
-                self._session_denied.add(perm_string)
+            self._session_denied.add(perm_string)
             return PermissionCheckResult(False, ApprovalScope.DENY, feedback)
+
+    def forget_denials(self) -> None:
+        """Ask again about commands that the user has denied before."""
+        self._session_denied.clear()
 
     def is_allowed(self, command_name: str, arguments: dict[str, Any]) -> bool:
         """Whether a command can be used without asking the user."""
         args_str = self._format_args(command_name, arguments)
-        listed = self._check_lists(command_name, args_str)
+        listed = self._check_lists(command_name, args_str, arguments)
         return listed is not None and listed.allowed
 
     def _check_lists(
-        self, command_name: str, args_str: str
+        self, command_name: str, args_str: str, arguments: dict[str, Any]
     ) -> PermissionCheckResult | None:
         """Look a command up in the saved permissions. A deny list always wins."""
+        paths = list(self._get_paths(arguments))
+        if any(map(self._is_own_data, paths)):
+            return PermissionCheckResult(False, ApprovalScope.DENY)
+
         agent = self.agent_permissions.permissions
         workspace = self.workspace_settings.permissions
-        for patterns, allowed, scope in (
-            (agent.deny, False, ApprovalScope.DENY),
-            (workspace.deny, False, ApprovalScope.DENY),
-            (agent.allow, True, ApprovalScope.AGENT),
-            (workspace.allow, True, ApprovalScope.WORKSPACE),
+        for patterns, scope in (
+            (agent.deny, ApprovalScope.DENY),
+            (workspace.deny, ApprovalScope.DENY),
+            (agent.allow, ApprovalScope.AGENT),
+            (workspace.allow, ApprovalScope.WORKSPACE),
         ):
+            allowed = scope != ApprovalScope.DENY
+            if (
+                allowed
+                and command_name not in READING_COMMANDS
+                and any(".git" in path.parts for path in paths)
+            ):
+                # Git runs programs that are set up in there. So allowing changes to the
+                # workspace doesn't include that, unless a pattern says so.
+                patterns = [pattern for pattern in patterns if "/.git/" in pattern]
             if self._matches_patterns(command_name, args_str, patterns):
                 return PermissionCheckResult(allowed, scope)
         return None
+
+    def _get_paths(self, arguments: Any) -> Iterator[Path]:
+        """Get everything that could be a path, for any command."""
+        if isinstance(arguments, dict):
+            arguments = list(arguments.values())
+        if isinstance(arguments, list):
+            for argument in arguments:
+                yield from self._get_paths(argument)
+        elif isinstance(arguments, str) and "\n" not in arguments:
+            try:
+                yield _normalize(self.workspace / arguments)
+            except (OSError, ValueError):
+                pass  # too long, for example
+
+    def _is_own_data(self, path: Path) -> bool:
+        """Whether a path leads to what the agent may do, or to what has happened.
+
+        This doesn't depend on any list, because the agent could change the lists there.
+        """
+        folder = _normalize(self.workspace / ".autogpt")
+        home = _normalize(USER_DATA)
+        return (
+            path in (folder, folder / "autogpt.yaml")
+            or path.is_relative_to(folder / "agents")
+            or path.is_relative_to(home)
+            and not path.is_relative_to(home / "skills")
+        )
 
     def get_allowed_commands(self) -> list[str]:
         """Names of the commands on the allow lists, whatever arguments they allow"""
@@ -355,3 +404,8 @@ class CommandPermissionManager:
 
         # Generic: use ** wildcard to match any arguments including those with /
         return f"{command_name}(**)"
+
+
+def _normalize(path: Path) -> Path:
+    """Make paths comparable, also in file systems that ignore case."""
+    return Path(path.resolve().as_posix().casefold())

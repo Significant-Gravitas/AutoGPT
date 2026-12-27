@@ -46,6 +46,8 @@ class AppConfig(BaseConfig):
     ########################
     workspace: Path = Path.cwd()
     app_data_dir: Path = workspace / ".autogpt"
+    state_dir: Optional[Path] = None
+    """Has a folder for each agent with its state, if that is not in the workspace"""
     skip_news: bool = False
     skip_reprompt: bool = False
     authorise_key: str = UserConfigurable(default="y", from_env="AUTHORISE_COMMAND_KEY")

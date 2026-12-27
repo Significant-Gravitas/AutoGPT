@@ -1,3 +1,4 @@
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -8,17 +9,20 @@ def _load_env_from_locations() -> None:
 
     This allows running autogpt from any directory while still finding credentials.
     Search order:
-        1. Current working directory
+        1. Current working directory, except for `autogpt acp`. Other programs start it
+           in the folder of a project, and what is in there can come from anybody.
         2. User config (~/.autogpt/.env)
         3. XDG config (~/.config/autogpt/.env)
         4. Package installation directory
     """
     env_locations = [
-        Path.cwd() / ".env",  # noqa: F821
         Path.home() / ".autogpt" / ".env",  # noqa: F821
         Path.home() / ".config" / "autogpt" / ".env",  # noqa: F821
         Path(__file__).parent.parent.parent / ".env",  # noqa: F821
     ]
+
+    if sys.argv[1:2] != ["acp"]:  # noqa: F821
+        env_locations.insert(0, Path.cwd() / ".env")  # noqa: F821
 
     for env_path in env_locations:
         if env_path.exists():
@@ -28,4 +32,4 @@ def _load_env_from_locations() -> None:
 
 _load_env_from_locations()
 
-del _load_env_from_locations, load_dotenv, Path
+del _load_env_from_locations, load_dotenv, Path, sys

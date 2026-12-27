@@ -167,14 +167,17 @@ To run your own copy of the repository instead, use `poetry` as the command, wit
 `/path/to/AutoGPT/classic`, `run`, `autogpt` and `acp`.
 
 **3. Set your API key** in `~/.autogpt/.env`, or in the environment variables that your program gives AutoGPT (`env`
-above). If the program starts AutoGPT in a folder that has a `.env` file, AutoGPT reads that one instead.
+above). AutoGPT doesn't read a `.env` file in the folder that you open.
 
 A few things to know:
 
 * **Model, reasoning effort and prompt strategy** can be chosen for each conversation, if your program shows such options.
   [The settings](https://github.com/Significant-Gravitas/AutoGPT/blob/master/classic/original_autogpt/.env.template) say what
   they are at the start.
-* **Files:** AutoGPT works in the folder that you have opened, and keeps its data in the `.autogpt` folder there.
+* **Files:** AutoGPT works in the folder that you have opened.
+* **Permissions and conversations** are kept in `~/.autogpt/acp`, for each folder. They are not in the folder itself, so
+  a project that you have cloned from somebody else can't allow AutoGPT anything. What you allow in `autogpt run` doesn't
+  count here, but what `.autogpt/autogpt.yaml` in the folder denies stays denied.
 * **Earlier conversations** can be opened again if your program supports that.
 * **Stopping** takes effect right away while AutoGPT waits for the model or for you. A shell command that is already
   running gets to its end first.
