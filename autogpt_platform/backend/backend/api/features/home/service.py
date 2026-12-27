@@ -32,6 +32,7 @@ from backend.data.execution_cost_summary import (
 from backend.data.tenancy import get_user_team_ids, is_own_personal_org
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
 from backend.util.clients import get_scheduler_client
+from backend.util.exceptions import NotFoundError
 from backend.util.settings import Settings
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
@@ -372,8 +373,9 @@ async def _without_deleted_schedules(
     Home reads active schedules only, so a row whose schedule isn't among
     them is looked up by its id, paused ones included. A point read neither
     scans the jobstore nor restores parked jobs, as a paused listing would.
-    A read that fails keeps the row: a deleted schedule listed a while longer
-    beats a live one hidden.
+    Only a "not found" drops a row; a read that fails, or a job the scheduler
+    can't read, keeps it: a deleted schedule listed a while longer beats a
+    live one hidden.
     """
     if schedules is None:
         return events
@@ -391,34 +393,30 @@ async def _without_deleted_schedules(
         return events
     # Rows past the cap stay, unchecked, rather than cost each Home load more.
     checked = missing[:_MAX_SCHEDULE_LOOKUPS]
-    client = get_scheduler_client()
     try:
         found = await asyncio.wait_for(
             asyncio.gather(
                 *(
-                    client.get_graph_execution_schedule(
+                    _schedule_exists(
                         schedule_id=schedule_id,
                         user_id=user_id,
                         organization_id=organization_id,
                         team_ids=team_ids,
                     )
                     for schedule_id in checked
-                ),
-                return_exceptions=True,
+                )
             ),
             timeout=settings.config.schedule_read_timeout_seconds,
         )
     except Exception:
-        found = []
-    if len(found) < len(checked) or any(
-        isinstance(result, BaseException) for result in found
-    ):
+        found = [None] * len(checked)
+    if None in found:
         logger.warning(
             "Home could not check every schedule for user %s",
             user_id[:_LOG_ID_CHARS],
         )
     deleted = {
-        schedule_id for schedule_id, result in zip(checked, found) if result is None
+        schedule_id for schedule_id, exists in zip(checked, found) if exists is False
     }
     if not deleted:
         return events
@@ -427,6 +425,30 @@ async def _without_deleted_schedules(
         for event in events
         if not (event.schedule_id in deleted and scheduled_graph_id(event))
     ]
+
+
+async def _schedule_exists(
+    *,
+    schedule_id: str,
+    user_id: str,
+    organization_id: str | None,
+    team_ids: list[str],
+) -> bool | None:
+    """Whether the schedule is still there, paused or not; None when the
+    scheduler can't say. Only a "not found" means it was deleted: a job the
+    scheduler can't read answers with another error and is kept."""
+    try:
+        await get_scheduler_client().get_execution_schedule(
+            schedule_id=schedule_id,
+            user_id=user_id,
+            organization_id=organization_id,
+            team_ids=team_ids,
+        )
+    except NotFoundError:
+        return False
+    except Exception:
+        return None
+    return True
 
 
 def _graph_schedule_ids(

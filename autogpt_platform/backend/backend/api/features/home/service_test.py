@@ -11,6 +11,7 @@ from backend.data.activity_event import ActivityEvent
 from backend.data.execution import ExecutionStatus, GraphExecutionMeta
 from backend.data.execution_cost_summary import UserExecutionCostSummary
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
+from backend.util.exceptions import NotFoundError
 
 from .service import (
     _get_pending_questions,
@@ -796,7 +797,7 @@ def _graph_schedule(schedule_id: str, *, paused: bool = False) -> GraphExecution
 def _scheduler(mocker: MockerFixture, **kwargs) -> MagicMock:
     scheduler = MagicMock()
     scheduler.get_execution_schedules = AsyncMock(**kwargs)
-    scheduler.get_graph_execution_schedule = AsyncMock(return_value=None)
+    scheduler.get_execution_schedule = AsyncMock(return_value=MagicMock())
     mocker.patch(
         "backend.api.features.home.service.get_scheduler_client", return_value=scheduler
     )
@@ -811,8 +812,10 @@ async def test_recent_work_drops_deleted_schedules_and_keeps_paused_ones(
     checked against the schedules that still exist."""
     scheduler = _scheduler(mocker)
     paused = _graph_schedule("paused", paused=True)
-    scheduler.get_graph_execution_schedule.side_effect = lambda schedule_id, **_: (
-        paused if schedule_id == "paused" else None
+    scheduler.get_execution_schedule.side_effect = lambda schedule_id, **_: (
+        _raise(NotFoundError(f"Job #{schedule_id} not found."))
+        if schedule_id == "deleted"
+        else paused
     )
     events = [
         _schedule_event("active"),
@@ -840,9 +843,9 @@ async def test_recent_work_drops_deleted_schedules_and_keeps_paused_ones(
     # Only the rows missing from the active list are looked up, one by one.
     assert sorted(
         call.kwargs["schedule_id"]
-        for call in scheduler.get_graph_execution_schedule.await_args_list
+        for call in scheduler.get_execution_schedule.await_args_list
     ) == ["deleted", "paused"]
-    scheduler.get_graph_execution_schedule.assert_any_await(
+    scheduler.get_execution_schedule.assert_any_await(
         schedule_id="deleted",
         user_id="user-1",
         organization_id="org-1",
@@ -866,7 +869,7 @@ async def test_recent_work_looks_up_no_schedule_that_is_active(
     )
 
     assert [event.id for event in kept] == ["event-active"]
-    scheduler.get_graph_execution_schedule.assert_not_awaited()
+    scheduler.get_execution_schedule.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -885,7 +888,7 @@ async def test_recent_work_keeps_schedules_when_the_scheduler_did_not_answer(
     )
 
     assert kept == events
-    scheduler.get_graph_execution_schedule.assert_not_awaited()
+    scheduler.get_execution_schedule.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -893,10 +896,10 @@ async def test_recent_work_keeps_a_schedule_whose_lookup_fails(
     mocker: MockerFixture,
 ):
     scheduler = _scheduler(mocker)
-    scheduler.get_graph_execution_schedule.side_effect = lambda schedule_id, **_: (
+    scheduler.get_execution_schedule.side_effect = lambda schedule_id, **_: (
         _raise(RuntimeError("scheduler unavailable"))
         if schedule_id == "unknown"
-        else None
+        else _raise(NotFoundError(f"Job #{schedule_id} not found."))
     )
     events = [_schedule_event("unknown"), _schedule_event("deleted")]
 
@@ -915,6 +918,9 @@ async def test_recent_work_keeps_a_schedule_whose_lookup_fails(
 async def test_recent_work_caps_the_schedule_lookups(mocker: MockerFixture):
     scheduler = _scheduler(mocker)
     events = [_schedule_event(f"deleted-{index:02}") for index in range(25)]
+    scheduler.get_execution_schedule.side_effect = lambda schedule_id, **_: _raise(
+        NotFoundError(f"Job #{schedule_id} not found.")
+    )
 
     kept = await _without_deleted_schedules(
         user_id="user-1",
@@ -924,7 +930,7 @@ async def test_recent_work_caps_the_schedule_lookups(mocker: MockerFixture):
         schedules=[],
     )
 
-    assert scheduler.get_graph_execution_schedule.await_count == 20
+    assert scheduler.get_execution_schedule.await_count == 20
     # The rows past the cap are kept, unchecked.
     assert [event.id for event in kept] == [
         f"event-deleted-{index:02}" for index in range(20, 25)
@@ -949,7 +955,7 @@ async def test_recent_work_leaves_schedules_from_other_workspaces(
     )
 
     assert kept == events
-    scheduler.get_graph_execution_schedule.assert_not_awaited()
+    scheduler.get_execution_schedule.assert_not_awaited()
 
 
 def _raise(error: Exception):
