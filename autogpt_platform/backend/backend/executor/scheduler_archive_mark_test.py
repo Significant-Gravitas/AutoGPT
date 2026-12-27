@@ -274,10 +274,121 @@ def test_a_removal_never_takes_over_another_installations_receipt(tmp_path, inst
         )
 
         assert not stored(scheduler).next_run_time
+        kwargs = scheduler.scheduler.get_job("job-1", jobstore=STORE).kwargs
+        assert kwargs["_workflow_removal"][0] == "committed"
         if install:
             with pytest.raises(ConflictError):
                 resume(scheduler)
             assert not stored(scheduler).next_run_time
+
+
+@pytest.mark.parametrize("install", [False, True])
+def test_a_removal_keeps_another_installations_receipt_for_its_undo(tmp_path, install):
+    """A removal of one installation failed, and its undo arrives only after
+    a removal of another installation of the graph swept the job. The sweep
+    leaves the first removal's receipt, and on its install-time job its
+    marker, so that late undo still restarts the job; the second removal's
+    undo does not."""
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        assert scheduler.pause_execution_schedule(
+            "job-1",
+            USER,
+            removal_id="first",
+            removing_install=install,
+            removal_workflow="wf-a",
+        )
+        receipt = scheduler.scheduler.get_job("job-1", jobstore=STORE).kwargs[
+            "_workflow_removal"
+        ]
+
+        assert not scheduler.pause_execution_schedule(
+            "job-1", USER, removal_id="second", removal_workflow="wf-b"
+        )
+
+        kwargs = scheduler.scheduler.get_job("job-1", jobstore=STORE).kwargs
+        assert not stored(scheduler).next_run_time
+        assert kwargs["_workflow_removal"] == receipt
+        assert stored(scheduler).removal_pending is install
+        assert not scheduler.resume_execution_schedule(
+            "job-1", USER, undo_removal="second"
+        )
+        assert not stored(scheduler).next_run_time
+        assert stored(scheduler).removal_pending is install
+        assert scheduler.resume_execution_schedule("job-1", USER, undo_removal="first")
+        assert stored(scheduler).next_run_time
+        assert not stored(scheduler).removal_pending
+
+
+@pytest.mark.parametrize("outcome", ["committed", "undone"])
+def test_another_installations_late_undo_leaves_an_install_job_mid_removal(
+    tmp_path, outcome
+):
+    """A failed removal of one installation paused the install-time job of
+    another, whose own removal then marks it. That removal decides the job:
+    the late undo hands it the receipt, so the job is deleted once the unlink
+    commits and restarted if its undo comes instead."""
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        assert scheduler.pause_execution_schedule(
+            "job-1", USER, removal_id="other", removal_workflow="wf-a"
+        )
+        assert not scheduler.pause_execution_schedule(
+            "job-1",
+            USER,
+            removal_id="own",
+            removing_install=True,
+            removal_workflow="wf-b",
+        )
+
+        assert not scheduler.resume_execution_schedule(
+            "job-1", USER, undo_removal="other"
+        )
+        assert not stored(scheduler).next_run_time
+        assert stored(scheduler).removal_pending
+        if outcome == "committed":
+            scheduler.delete_graph_execution_schedule(
+                "job-1",
+                USER,
+                paused_by_removal="own",
+                generation=stored(scheduler).generation,
+            )
+            assert scheduler.scheduler.get_job("job-1", jobstore=STORE) is None
+        else:
+            assert scheduler.resume_execution_schedule(
+                "job-1", USER, undo_removal="own"
+            )
+            assert stored(scheduler).next_run_time
+            assert not stored(scheduler).removal_pending
+
+
+def test_a_committed_removal_deletes_its_install_job_under_another_receipt(
+    tmp_path,
+):
+    """Another installation's removal paused the install-time job first, and
+    its undo has not come. Once this removal's unlink commits, its delete
+    still removes the job it marked."""
+    with sqlite_scheduler(tmp_path) as scheduler:
+        add_graph_job(scheduler)
+        assert scheduler.pause_execution_schedule(
+            "job-1", USER, removal_id="other", removal_workflow="wf-a"
+        )
+        scheduler.pause_execution_schedule(
+            "job-1",
+            USER,
+            removal_id="own",
+            removing_install=True,
+            removal_workflow="wf-b",
+        )
+
+        scheduler.delete_graph_execution_schedule(
+            "job-1",
+            USER,
+            paused_by_removal="own",
+            generation=stored(scheduler).generation,
+        )
+
+        assert scheduler.scheduler.get_job("job-1", jobstore=STORE) is None
 
 
 def test_a_removal_retry_leaves_a_job_someone_else_paused(tmp_path):
