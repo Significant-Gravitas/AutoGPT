@@ -408,7 +408,8 @@ def _routine_line(routine: ExpertRoutineModel) -> str:
 
 
 def render_team_expert_workflows_block(expert: Expert) -> ContextBlock:
-    workflows = _workflow_lines(expert)
+    # One line each, whatever their names hold: ``_listed_workflows`` reads them back.
+    workflows = tuple(" ".join(line.split()) for line in _workflow_lines(expert))
     given = "Workflows your team gave you. Run one with `run_agent` and the ids below; `tool:view_agent_output` shows what a run made. Each run is private to the user, uses your team's connections and counts toward your spending limits, which the whole team shares. You can't run, change, schedule or add any other: someone who manages the team's experts adds them on your page."
     return ContextBlock(
         tag="expert_workflows",
@@ -468,15 +469,9 @@ def _listed_workflows(contents: Iterable[str]) -> set[str] | None:
 
 def _workflow_lines(expert: Expert) -> tuple[str, ...]:
     return tuple(
-        f"- {_one_line(w.name or 'Unnamed workflow')} (library_agent_id: {w.library_agent_id}, graph_id: {w.graph_id}): {_one_line(w.description or 'No description')}"
+        f"- {escape_prompt_xml_tags(w.name or 'Unnamed workflow')} (library_agent_id: {w.library_agent_id}, graph_id: {w.graph_id}): {escape_prompt_xml_tags(w.description or 'No description')}"
         for w in expert.workflows
     )
-
-
-def _one_line(text: str) -> str:
-    """Escaped, and on one line: each line of the list is one workflow, which
-    ``_listed_workflows`` counts on."""
-    return " ".join(escape_prompt_xml_tags(text).split())
 
 
 def render_expert_workflows_block(expert: Expert) -> ContextBlock:
