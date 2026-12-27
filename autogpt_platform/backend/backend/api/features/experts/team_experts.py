@@ -2,9 +2,10 @@
 
 Everyone who may see the team reads them; who may do more is
 `TeamExpertStanding`. A member chats with them where approvals are enforced
-(`team_expert_chats`). They have no memory, skills, routines or runs yet: all of
-those still belong to a person, so what serves them asks for the person's own
-expert and doesn't find a team's.
+(`team_expert_chats`), and whoever manages them sets up their routines
+(`team_expert_routines`). They have no memory or skills yet: those still belong to
+a person, so what serves them asks for the person's own expert and doesn't find a
+team's.
 
 Every write raises NotFoundError for a team or an expert the caller may not
 see, and NotAuthorizedError when they may see it and their role refuses.
@@ -185,9 +186,9 @@ async def pause(
 async def archive(
     user_id: str, organization_id: str, team_id: str, expert_id: str
 ) -> None:
-    """Archive the expert and take its connections away, as nobody can while
-    it's archived. Hiring its template for the team again brings it back, without
-    them. One already archived stays so."""
+    """Archive the expert, take its connections away, as nobody can while it's
+    archived, and switch its routines off. Hiring its template for the team again
+    brings it back like that. One already archived stays so."""
     async with changing_team_experts(
         user_id, organization_id, team_id, "stop"
     ) as change:
@@ -202,6 +203,9 @@ async def archive(
         )
         if archived:
             await change.tx.expertcredential.delete_many(where={"expertId": expert_id})
+            await change.tx.expertroutine.update_many(
+                where={"expertId": expert_id}, data={"enabledAt": None}
+            )
             await change.record("TEAM_EXPERT_ARCHIVED", expert_id)
             return
         if not await change.tx.expert.count(

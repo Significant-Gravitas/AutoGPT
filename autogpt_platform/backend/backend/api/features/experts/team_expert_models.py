@@ -1,13 +1,16 @@
 """What the API takes and answers for the experts a team owns."""
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 import prisma.models
+from prisma.enums import ExpertRoutineSource
 from pydantic import (
     AfterValidator,
+    AwareDatetime,
     BaseModel,
     Field,
+    StringConstraints,
     field_validator,
     model_validator,
 )
@@ -16,6 +19,7 @@ from backend.api.features.experts.avatar_catalog import is_builtin_avatar_url
 from backend.api.features.experts.experts_db import to_model
 from backend.api.features.experts.models import (
     EXPERT_AVATAR_URL_MAX_LENGTH,
+    MAX_ROUTINE_CRONS,
     ExpertSetupStatus,
     ExpertWorkflowRef,
     RaisedExpertProfile,
@@ -30,6 +34,7 @@ from backend.integrations.service_identity import (
     credential_display_name,
     service_for_credential,
 )
+from backend.util.cron import MAX_CRON_LENGTH
 
 
 def _builtin(url: str | None) -> str | None:
@@ -47,6 +52,15 @@ BuiltinAvatarUrl = Annotated[
 ]
 
 
+RoutineTitle = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+]
+RoutinePrompt = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20_000)
+]
+RoutineCron = Annotated[str, StringConstraints(max_length=MAX_CRON_LENGTH)]
+
+
 class TeamExpertPermissions(BaseModel):
     """What the caller may do with a team's experts."""
 
@@ -54,7 +68,9 @@ class TeamExpertPermissions(BaseModel):
         description="In the team as its admin or a member, or only looking at it."
     )
     can_manage: bool = Field(description="Hire, change and resume its experts.")
-    can_stop: bool = Field(description="Pause and archive them.")
+    can_stop: bool = Field(
+        description="Pause and archive them, and switch their routines off."
+    )
     can_chat: bool = Field(
         default=False, description="Start a chat with one of its experts."
     )
@@ -127,7 +143,8 @@ class TeamExpert(BaseModel):
     paused_at: datetime | None
     setup_status: ExpertSetupStatus
     setup_failures: list[str] = Field(
-        description="Workflows the hire couldn't install; hiring again retries them."
+        description="Workflows and routines the hire couldn't install; hiring again "
+        "retries them."
     )
 
     @staticmethod
@@ -234,6 +251,121 @@ class TeamExpertConnectionList(BaseModel):
 
 class GiveTeamExpertConnectionRequest(BaseModel):
     credential_id: str = Field(min_length=1, max_length=128)
+
+
+class TeamExpertRoutine(BaseModel):
+    """Work a team's expert does on its own, each run in a new chat."""
+
+    id: str
+    expert_id: str
+    created_at: datetime
+    title: str
+    prompt: str
+    crons: list[str] = Field(
+        description="When it repeats, in its time zone. Empty for one that runs "
+        "once. One from the roster may say 'H' for the minute, which is picked when "
+        "it is switched on."
+    )
+    timezone: str | None = Field(
+        description="The time zone it repeats in: that of whoever set its times. Null "
+        "for one that runs once, and for one from the roster until it is switched on."
+    )
+    run_at: datetime | None = Field(description="When it runs, if only once.")
+    asks: list[str] = Field(
+        description="What it needs to know before it can be switched on. New "
+        "instructions or a new time answer it."
+    )
+    from_roster: bool = Field(
+        description="It came with the expert, rather than from the team."
+    )
+    enabled: bool
+    responsible_user_id: str | None = Field(
+        description="Who switched it on, or last changed what it does while it was "
+        "on. It runs on their usage in the organization. Null while it is off, and "
+        "once their account is erased."
+    )
+
+    @staticmethod
+    def of(row: prisma.models.ExpertRoutine) -> "TeamExpertRoutine":
+        if row.expertId is None:
+            raise ValueError(f"Routine #{row.id} is not an expert's")
+        enabled = row.enabledAt is not None and row.firedAt is None
+        return TeamExpertRoutine(
+            id=row.id,
+            expert_id=row.expertId,
+            created_at=row.createdAt,
+            title=row.title,
+            prompt=row.prompt,
+            crons=row.crons,
+            timezone=row.timezone,
+            run_at=row.runAt,
+            asks=row.asks,
+            from_roster=row.source == ExpertRoutineSource.TEMPLATE,
+            enabled=enabled,
+            responsible_user_id=row.responsibleUserId if enabled else None,
+        )
+
+
+class TeamExpertRoutineList(BaseModel):
+    routines: list[TeamExpertRoutine]
+    permissions: TeamExpertPermissions
+
+
+class TeamExpertRoutineSwitchedOn(BaseModel):
+    routine: TeamExpertRoutine
+    notice: str = Field(
+        description="Whose usage it runs on and who can read its runs, to show whoever "
+        "switched it on."
+    )
+
+
+class _RoutineRequest(BaseModel):
+    session_mode: Literal["FRESH"] = Field(
+        default="FRESH",
+        description="A routine of a team's expert starts a new chat for each run.",
+    )
+    crons: list[RoutineCron] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_ROUTINE_CRONS,
+        description="When it repeats: 5-field crons in the caller's time zone, "
+        "which it keeps. 'H' for the minute picks one.",
+    )
+    run_at: AwareDatetime | None = Field(
+        default=None, description="When it runs, for one that runs once."
+    )
+
+    @model_validator(mode="after")
+    def one_kind_of_time(self) -> Self:
+        if self.crons is not None and self.run_at is not None:
+            raise ValueError("Give times it repeats at or a single time, not both")
+        return self
+
+
+class AddTeamExpertRoutineRequest(_RoutineRequest):
+    title: RoutineTitle
+    prompt: RoutinePrompt
+
+    @model_validator(mode="after")
+    def has_a_time(self) -> Self:
+        if self.crons is None and self.run_at is None:
+            raise ValueError("Say when it runs: times it repeats at, or a single time")
+        return self
+
+
+class ChangeTeamExpertRoutineRequest(_RoutineRequest):
+    """What to change; the rest stays."""
+
+    title: RoutineTitle | None = None
+    prompt: RoutinePrompt | None = None
+
+    @property
+    def changed(self) -> list[str]:
+        return [
+            name
+            for name in ("title", "prompt", "crons", "run_at")
+            if getattr(self, name) is not None
+        ]
 
 
 class HireForTeamRequest(BaseModel):

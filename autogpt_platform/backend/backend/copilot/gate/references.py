@@ -9,13 +9,20 @@ from urllib.parse import quote, urlencode
 
 from pydantic import BaseModel, field_serializer
 
-from backend.api.features.experts.models import Expert, ExpertTemplate
+from backend.api.features.experts.models import Expert, ExpertRoutine, ExpertTemplate
+from backend.api.features.experts.team_expert_models import TeamExpertRoutine
 from backend.api.features.library.model import LibraryAgent, LibraryFolder
 from backend.copilot.context import get_workspace_manager
 from backend.copilot.model import ChatSession, get_chat_session_metadata
-from backend.data.db_accessors import experts_db, library_db, store_db
+from backend.data.db_accessors import (
+    experts_db,
+    library_db,
+    store_db,
+    team_expert_routines_db,
+)
 from backend.data.redis_client import get_redis_async
 from backend.executor.scheduler_models import GraphExecutionJobInfo
+from backend.integrations.credential_scope import acting_team_expert
 from backend.integrations.creds_manager import IntegrationCredentialsManager
 from backend.integrations.expert_connections import (
     TeamExpertConnections,
@@ -347,6 +354,12 @@ async def _team_connection(
 
 async def _routine(routine_id: str, call: _Call) -> _Found | None:
     # get_routine is unscoped, so the owner's own listing is the lookup.
+    if (team := acting_team_expert()) is not None:
+        listed = await team_expert_routines_db().list_team_routines(
+            team.user_id, team.organization_id, team.team_id, team.expert_id
+        )
+        theirs = next((r for r in listed.routines if r.id == routine_id), None)
+        return _routine_found(theirs) if theirs else None
     expert_id = call.args.get("expert_id") or call.session.expert_id
     routines = await experts_db().list_routines(
         call.user_id, expert_id, organization_id=call.session.organization_id
@@ -354,10 +367,17 @@ async def _routine(routine_id: str, call: _Call) -> _Found | None:
     routine = next((r for r in routines if r.id == routine_id), None)
     if routine is None:
         return None
+    href = _team_href(routine.expert_id) if routine.expert_id else None
+    return _routine_found(routine, href=href)
+
+
+def _routine_found(
+    routine: ExpertRoutine | TeamExpertRoutine, *, href: str | None = None
+) -> _Found:
     return _Found(
         kind="Routine",
         name=routine.title,
-        href=_team_href(routine.expert_id) if routine.expert_id else None,
+        href=href,
         description=routine.prompt,
         meta=[
             *(_cron(cron) for cron in routine.crons),

@@ -35,8 +35,9 @@ ROLE_REFUSES = (
     "Your role in this team doesn't let you manage its experts. Ask one of its admins."
 )
 
-# "stop" is pausing or archiving one, which the organization's owner and
-# admins may do from outside the team; "manage" is everything else.
+# "stop" is pausing or archiving one, or switching a routine of its off, which
+# the organization's owner and admins may do from outside the team; "manage" is
+# everything else.
 Need = Literal["manage", "stop"]
 Action = Literal[
     "TEAM_EXPERT_HIRED",
@@ -50,6 +51,11 @@ Action = Literal[
     "TEAM_EXPERT_ARCHIVED",
     "TEAM_EXPERT_BUDGET_RESET",
     "TEAM_EXPERT_SPENDING_APPROVED",
+    "TEAM_EXPERT_ROUTINE_ADDED",
+    "TEAM_EXPERT_ROUTINE_CHANGED",
+    "TEAM_EXPERT_ROUTINE_SWITCHED_ON",
+    "TEAM_EXPERT_ROUTINE_SWITCHED_OFF",
+    "TEAM_EXPERT_ROUTINE_REMOVED",
 ]
 
 
