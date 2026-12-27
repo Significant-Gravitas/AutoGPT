@@ -147,10 +147,12 @@ async def _claimed(row: prisma.models.ExpertRoutine, now: datetime) -> bool:
     was_due = row.nextRunAt
     data: ExpertRoutineUpdateManyMutationInput = {}
     if row.runAt is None:
-        # From when it was due, not from now: a late run doesn't move the next one.
-        soonest = (was_due or now) + SHORTEST_INTERVAL - timedelta(minutes=1)
+        after = now
+        if was_due is not None:
+            # From when it was due, not from now: a late run doesn't move the next one.
+            after = max(now, was_due + SHORTEST_INTERVAL - timedelta(minutes=1))
         data["nextRunAt"] = next_run(
-            row.crons, None, row.timezone or "UTC", after=max(now, soonest)
+            row.crons, None, row.timezone or "UTC", after=after
         )
     elif was_due is None:
         # Switched on before the row said when: at its time, or at the next check.

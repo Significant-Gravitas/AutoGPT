@@ -203,6 +203,20 @@ async def test_one_that_is_on_without_a_next_time_gets_one_and_starts_nothing(
     assert later is not None and later > datetime.now(UTC) + timedelta(minutes=50)
 
 
+async def test_its_first_time_may_be_soon(api: httpx.AsyncClient, scene: Scene) -> None:
+    """Nothing has run yet that it would have to keep away from."""
+    routine = await _on(api, scene)
+    soon = datetime.now(UTC) + timedelta(minutes=30)
+    cron = f"{soon.minute} {soon.hour} * * *"
+    await db.expertroutine.update(
+        where={"id": routine.id},
+        data={"nextRunAt": None, "crons": [cron], "timezone": "UTC"},
+    )
+    await claim_due_team_routines(ALL)
+    first = (await _row(routine.id)).nextRunAt
+    assert first == soon.replace(second=0, microsecond=0)
+
+
 async def test_only_what_is_on_and_a_teams_is_claimed(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
