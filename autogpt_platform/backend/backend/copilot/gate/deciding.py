@@ -17,12 +17,11 @@ import logging
 import time
 from typing import Any, Awaitable, Callable
 
-from backend.copilot.context import get_current_sandbox, is_local_pc_executor
 from backend.copilot.model import ChatSession
 from backend.copilot.stopped_call import Stopped
 from backend.util.feature_flag import Flag, get_flag_variant
 
-from . import refused
+from . import refused, shown_before
 from .arms.call import judged_call
 from .arms.prompt import ArmCall
 from .arms.tuned import Judged, judged
@@ -31,7 +30,7 @@ from .check_words import Asks, card_words, held_reason, stopped_reason
 from .classifier import Judgement
 from .executed_files import RunFiles
 from .judged_input import judged_args, typed_messages
-from .policy import Effect
+from .policy import Effect, is_computer_use
 from .refused import Refusal
 from .shadow_copy import rows_before
 from .subject import Subject
@@ -60,28 +59,36 @@ _MOST_TRIES = 5
 _ASKS_WITHOUT_AN_ANSWER: dict[str, Asks] = {
     "too_long": "too_long",
     "judge_refused": "unanswered",
+    # A fault of ours, not an outage of the judge's.
+    "judge_failed": "unanswered",
 }
 
 
 async def judgement(
     user_id: str,
     session: ChatSession,
+    subject: Subject | None,
     own: Callable[[], Awaitable[Judgement]],
     tuned: Callable[[], Awaitable[Judgement]],
 ) -> Judgement:
     """The answer of the judge that decides this person's calls. The gate's own does
     wherever the flag says anything but "tuned", or could not be read."""
     started = time.monotonic()
-    answer = await (tuned if await _is_served_the_tuned(user_id, session) else own)()
+    is_tuned = await _is_served_the_tuned(user_id, session, subject)
+    answer = await (tuned if is_tuned else own)()
     judge_ms = round((time.monotonic() - started) * 1000)
     return answer.model_copy(update={"judge_ms": judge_ms})
 
 
-async def _is_served_the_tuned(user_id: str, session: ChatSession) -> bool:
-    """Nobody is in two kinds of chat, for the tuned judge is not told yet what sets them
-    apart: where commands run on the person's own computer, and where another chat gave
-    the work."""
-    if is_local_pc_executor(get_current_sandbox()) or _works_for_another(session):
+async def _is_served_the_tuned(
+    user_id: str, session: ChatSession, subject: Subject | None
+) -> bool:
+    """Nobody is for two kinds of call, as the tuned judge is not told yet what sets them
+    apart: one that uses the person's own computer and is no command, and one in a chat
+    that another gave its work."""
+    if subject is not None and is_computer_use(subject.key):
+        return False
+    if _works_for_another(session):
         return False
     served = await get_flag_variant(Flag.COPILOT_GATE_JUDGE, user_id)
     return served is True or served == TUNED
@@ -102,22 +109,36 @@ async def tuned_judgement(
     subject: Subject | None,
     effect: Effect,
     context_of: Callable[[], Awaitable[RunFiles | None]] | None,
+    *,
     tool_call_id: str,
     review_id: str,
 ) -> Judgement:
     """The tuned judge's, on what ``shadow_arms`` shows it of the same call.
     ``review_id`` names the call."""
-    files = await context_of() if context_of is not None else None
-    call = judged_call(
-        tool_name=tool_name,
-        args=judged_args(args, files),
-        user_messages=typed_messages(session),
-        rows=rows_before(session.messages, tool_name, tool_call_id),
-        subject=subject,
-        effect=effect,
-        files=files,
-    )
+    files = None
+    try:
+        files = await context_of() if context_of is not None else None
+        call = judged_call(
+            tool_name=tool_name,
+            args=judged_args(args, files),
+            user_messages=typed_messages(session),
+            rows=rows_before(session.messages, tool_name, tool_call_id),
+            subject=subject,
+            effect=effect,
+            files=files,
+        )
+    except Exception:
+        logger.warning(f"The tuned judge could not be shown {tool_name}", exc_info=True)
+        return _not_shown(files)
     return await _answer(session.session_id, review_id, call, files)
+
+
+def _not_shown(files: RunFiles | None) -> Judgement:
+    """A card, as there was nothing for the judge to look at."""
+    verdict = ArmVerdict(verdict="error", reason_code="inputs_failed")
+    card = card_words("unanswered", answered=False, files=files)
+    answer = TunedAnswer(verdict=verdict, card=card)
+    return _judgement(answer, held_reason("unanswered"))
 
 
 async def _answer(
@@ -131,13 +152,17 @@ async def _answer(
     answer = await _in_time(call, deadline_s)
     verdict = answer.verdict
     after_reply = before is not None and before.typed != typed
+    changed = files.changed if files and files.changed else None
     known = TunedAnswer(
         verdict=verdict,
         deadline_s=deadline_s,
         refused_before=before.times if before else 0,
         after_reply=after_reply,
+        changed=changed.counts() if changed else {},
     )
+    state = changed.state if changed else {}
     if verdict.verdict == "run":
+        await shown_before.keep(session_id, state)
         return _judgement(known, allowed=True, reason="Allowed.")
     stopped = _why_stopped(verdict)
     if stopped is None:
@@ -155,7 +180,8 @@ async def _answer(
     note = "" if verdict.tier_raised else answer.note
     answered = verdict.reason_code == "table"
     card = card_words(asks, answered=answered, note=note, files=files)
-    return _judgement(known.model_copy(update={"card": card}), held_reason(asks))
+    asked = known.model_copy(update={"card": card, "state": state})
+    return _judgement(asked, held_reason(asks))
 
 
 async def _refused_again(session_id: str, review_id: str, before: Refusal) -> Judgement:
@@ -203,7 +229,8 @@ def _judgement(answer: TunedAnswer, reason: str, *, allowed: bool = False) -> Ju
         allowed=allowed,
         reason=reason,
         decided_by=None if by == "policy" else by,
-        code=verdict.reason_code if verdict else "refused_again",
+        # With no verdict it was stopped again from memory.
+        code=verdict.reason_code if verdict else answer.stopped or "",
         tuned=answer,
     )
 

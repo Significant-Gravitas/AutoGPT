@@ -1695,7 +1695,7 @@
         "check_note": "Publishes the site, though only a preview was asked for.",
         "details": [
           "The check's note: “Publishes the site, though only a preview was asked for.”",
-          "It runs code from /home/user/app/deploy.sh, which the check read."
+          "It runs code from “/home/user/app/deploy.sh”, which the check read."
         ],
         "chat_rules_allowed": ["allow", "judge"],
         "approve_covers_chat": false,

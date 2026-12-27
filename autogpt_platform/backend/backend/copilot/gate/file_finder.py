@@ -118,12 +118,12 @@ def shortened(names: list[str]) -> list[str]:
     return [*names[:_MAX_SHOWN], f"… and {more} more"]
 
 
-async def run_targets_in_time(command: str) -> RunTargets:
+async def run_targets_in_time(command: str, shell: Shell | None = None) -> RunTargets:
     """``run_targets`` off the event loop, and unclear should it ever take too long. Its
     thread then goes on, for as long as ``_MAX_CHARS_READ`` take to read."""
     try:
         return await asyncio.wait_for(
-            asyncio.to_thread(run_targets, command), _MAX_SECONDS
+            asyncio.to_thread(run_targets, command, shell), _MAX_SECONDS
         )
     except TimeoutError:
         return RunTargets(unclear=[_shown(command)])

@@ -209,13 +209,19 @@ _EFFECTS: dict[str, Effect] = {
     **{name: Effect.UNGATED for name in _UNGATED},
 }
 
+# What a rule on the person's own computer names, before the ``@`` that says which one
+# (``sdk/computer_use_approval``): that it is there, and commands. ``bash_exec`` alone is
+# the sandbox's, so a rule on commands in one place says nothing of another.
+LOCAL_PC = "local_pc_computer"
+LOCAL_PC_SHELL = f"{LOCAL_PC}:shell"
+
 # The policy a recorded verdict was reached under: ``chat_gate_shadow_decision``
 # carries it beside the supervisor's ``rubric_version``, so verdicts from two
 # policies are never counted as one. Raise it with any change to what the gate
 # decides for some call: this table, an effect, what can be parked, or a step
 # of ``check_action``. ``policy_test.py`` fails a change to this table until
 # the version moves with it.
-POLICY_VERSION = 5
+POLICY_VERSION = 6
 
 _MODE_VERDICTS: dict[AutopilotMode, dict[Effect, Verdict]] = {
     # Work in the chat's own sandbox never asks; the supervisor still holds a
@@ -273,8 +279,15 @@ def effect_for(tool_name: str) -> Effect:
 
 def is_shell(rule_key: str) -> bool:
     """Whether a rule on this subject would be one on the shell: on every command there
-    is, as the shell has no subject but the tool."""
-    return effect_for(rule_key) is Effect.SHELL
+    is, in the sandbox or on the person's own computer."""
+    what, _, _ = rule_key.partition("@")
+    return what == LOCAL_PC_SHELL or effect_for(rule_key) is Effect.SHELL
+
+
+def is_computer_use(rule_key: str) -> bool:
+    """Whether a rule on this subject would be one on the person's own computer, but not
+    on commands there."""
+    return rule_key.startswith(f"{LOCAL_PC}:") and not is_shell(rule_key)
 
 
 def verdict_for(mode: AutopilotMode, tool_name: str) -> Verdict:

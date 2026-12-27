@@ -134,6 +134,7 @@ class Chat(Stage):
             f"{_GATE}.declined.datetime": self.clock,
             f"{_GATE}.repeat.datetime": self.clock,
             f"{_GATE}.held.get_redis_async": redis,
+            f"{_GATE}.shown_before.get_redis_async": redis,
             f"{_GATE}.held.review_db": lambda: self.cards,
             f"{_GATE}.review.review_db": lambda: self.cards,
             f"{_GATE}.review.resolve_references": AsyncMock(return_value=[]),
@@ -204,6 +205,12 @@ class _Redis:
         found = dict(self.hashes.get(key, {}))
         await self.let_others(key)
         return found
+
+    async def hlen(self, key: str) -> int:
+        return len(self.hashes.get(key, {}))
+
+    async def delete(self, key: str) -> None:
+        self.hashes.pop(key, None)
 
     async def hdel(self, key: str, *fields: str) -> int:
         found = self.hashes.get(key, {})

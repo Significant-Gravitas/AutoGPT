@@ -5,9 +5,11 @@ from typing import Any
 
 from backend.blocks import get_block_definition
 from backend.copilot.gate.executed_files import RunFiles
+from backend.copilot.gate.local_pc import runs_on_local_pc
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.subject import Subject
 
+from . import local_pc
 from .facts import OUTSIDE, least_tier
 from .prompt import ArmCall, BlockFacts, Row
 
@@ -24,6 +26,8 @@ def judged_call(
 ) -> ArmCall:
     """``args`` are the call's own as the gate's judge reads them, with the text of
     the files it runs. ``rows`` are the chat before the call."""
+    if files and files.changed and files.changed.shown:
+        args = args | {local_pc.CHANGED_KEY: files.changed.shown}
     return ArmCall(
         tool_name=tool_name,
         args=_detached(args),
@@ -36,6 +40,7 @@ def judged_call(
         unreadable=tuple(files.unreadable) if files else (),
         unclear=tuple(files.unclear) if files else (),
         too_many=bool(files and (files.too_many or files.cut)),
+        local_pc=local_pc.on_local_pc(runs_on_local_pc(tool_name), files),
     )
 
 

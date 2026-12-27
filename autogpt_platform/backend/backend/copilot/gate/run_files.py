@@ -30,6 +30,7 @@ from .file_finder import (
     run_targets_in_time,
 )
 from .package_scripts import scripts_code
+from .shell_commands import Shell
 
 logger = logging.getLogger(__name__)
 # The start of the file at a path, None for one that is not there; raises when that
@@ -59,10 +60,21 @@ _MAX_CHARS_READ_ON = 64_000
 _SHELL_SCRIPT = re.compile(r"#![ \t]*\S*/bin/(env[ \t]+(-S[ \t]*)?)?(ba|da)?sh(?!\S)")
 
 
-async def read_run_files(command: str, read: Read) -> RunFiles:
-    """The files ``command`` runs, as the supervisor reads them."""
+async def read_run_files(
+    command: str, read: Read, shell: Shell | None = None
+) -> RunFiles:
+    """The files ``command`` runs, as the supervisor reads them. In the sandbox's shell,
+    or the ``shell`` that reads it."""
     started = asyncio.get_running_loop().time()
-    found = await run_targets_in_time(command)
+    found = await run_targets_in_time(command, shell)
+    return await read_targets(command, found, read, started)
+
+
+async def read_targets(
+    command: str, found: RunTargets, read: Read, started: float | None = None
+) -> RunFiles:
+    """The files that were found in ``command``, since the time ``started``."""
+    started = started or asyncio.get_running_loop().time()
     if found.too_many:  # Held, whatever is in them.
         return RunFiles(unclear=found.unclear, too_many=True)
     reading = _Reading(read)

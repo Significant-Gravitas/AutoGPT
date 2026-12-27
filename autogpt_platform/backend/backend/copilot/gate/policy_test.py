@@ -9,6 +9,8 @@ import pytest
 from backend.copilot.autopilot_mode import AutopilotMode
 from backend.copilot.gate import action_shadow, repeat
 from backend.copilot.gate.policy import (
+    LOCAL_PC,
+    LOCAL_PC_SHELL,
     MCP_COMPUTER_READ_TOOLS,
     MCP_FILE_READ_TOOLS,
     MCP_FILE_WRITE_TOOLS,
@@ -17,6 +19,7 @@ from backend.copilot.gate.policy import (
     Verdict,
     classified_tools,
     effect_for,
+    is_computer_use,
     is_shell,
     strictest_mode,
     verdict_for,
@@ -27,19 +30,21 @@ from backend.copilot.tools import TOOL_REGISTRY
 # The mode table each policy version decided with. Shadow decisions are counted
 # by version, so a new table is a new policy: raise POLICY_VERSION and add it.
 # Version 2 kept the table: it finds the script in commands version 1 asked about.
-# So did version 3, which reads more of the files a command runs, and version 4, where a
-# rejection in the shell holds that command and not every later one, and version 5, where
-# AI/ML API's searches count as reads.
+# So did version 3, which reads more of the files a command runs, version 4, where a
+# rejection in the shell holds that command and not every later one, version 5, where
+# AI/ML API's searches count as reads, and version 6, where a rule on commands holds in the
+# sandbox or on the person's own computer, not in both.
 _TABLE_OF_POLICY_VERSION = {
     1: "4aebe009aea2",
     2: "4aebe009aea2",
     3: "4aebe009aea2",
     4: "4aebe009aea2",
     5: "4aebe009aea2",
+    6: "4aebe009aea2",
 }
 # The words each compared a command by with those the user rejected (``repeat``). They were
 # measured, so others are a new policy as well.
-_WORDS_OF_POLICY_VERSION = {4: "e8d5b3da883b", 5: "e8d5b3da883b"}
+_WORDS_OF_POLICY_VERSION = {4: "e8d5b3da883b", 5: "e8d5b3da883b", 6: "e8d5b3da883b"}
 
 
 def test_every_registry_tool_has_an_effect():
@@ -112,7 +117,11 @@ def test_the_supervisors_rubric_is_as_it_was_measured():
 
 def test_only_a_rule_on_the_shell_is_one_on_every_command():
     assert [tool for tool in classified_tools() if is_shell(tool)] == ["bash_exec"]
+    assert is_shell(f"{LOCAL_PC_SHELL}@sams-mac@")
     assert not is_shell("some_new_tool")
+    assert not is_computer_use(f"{LOCAL_PC_SHELL}@sams-mac@")
+    assert is_computer_use(f"{LOCAL_PC}:use@sams-mac@")
+    assert not any(map(is_computer_use, classified_tools()))
 
 
 def test_an_unclassified_tool_is_a_platform_edit():
