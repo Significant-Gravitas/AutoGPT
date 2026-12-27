@@ -284,6 +284,13 @@ class TeamExpertRoutine(BaseModel):
         "on. It runs on their usage in the organization. Null while it is off, and "
         "once their account is erased."
     )
+    stopped_by: Literal["nobody_responsible", "not_a_manager"] | None = Field(
+        default=None,
+        description="Why it doesn't run although it is on, in the list: whoever was "
+        "responsible has no account any more, or doesn't manage the team's experts "
+        "now. Switching it on makes the caller responsible. A run can also be left out "
+        "for another reason, such as an organization without a plan.",
+    )
 
     @staticmethod
     def of(row: prisma.models.ExpertRoutine) -> "TeamExpertRoutine":
@@ -309,6 +316,14 @@ class TeamExpertRoutine(BaseModel):
 class TeamExpertRoutineList(BaseModel):
     routines: list[TeamExpertRoutine]
     permissions: TeamExpertPermissions
+
+
+class TeamExpertRoutineChanged(BaseModel):
+    routine: TeamExpertRoutine
+    notice: str | None = Field(
+        description="Whose usage it runs on and who can read its runs, where the change "
+        "made the caller responsible for it."
+    )
 
 
 class TeamExpertRoutineSwitchedOn(BaseModel):

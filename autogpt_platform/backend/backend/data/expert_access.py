@@ -28,7 +28,11 @@ from prisma.enums import (
     TeamExpertManagers,
 )
 from prisma.models import Expert
-from prisma.types import ExpertWhereInput, OrgMemberWhereInput
+from prisma.types import (
+    ExpertRoutineUpdateManyMutationInput,
+    ExpertWhereInput,
+    OrgMemberWhereInput,
+)
 from pydantic import BaseModel
 
 from backend.data import ownership
@@ -42,6 +46,15 @@ class ExpertAccess(str, Enum):
     TEAM_ADMIN = "team_admin"
     TEAM_MEMBER = "team_member"
     VIEW = "view"
+
+
+# What archiving a team's expert, by hand or with its team, leaves of its routines:
+# they are off, and nobody is responsible for them.
+ROUTINES_WHEN_ARCHIVED: ExpertRoutineUpdateManyMutationInput = {
+    "enabledAt": None,
+    "nextRunAt": None,
+    "responsibleUserId": None,
+}
 
 
 class TeamExpertStanding(BaseModel):
