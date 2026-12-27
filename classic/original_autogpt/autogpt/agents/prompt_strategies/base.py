@@ -33,13 +33,21 @@ from forge.llm.providers.schema import (
     AssistantFunctionCall,
     CompletionModelFunction,
 )
-from forge.models.action import ActionProposal
+from forge.models.action import ActionProposal, ActionResult
 from forge.models.config import SystemConfiguration, UserConfigurable
 from forge.models.utils import ModelWithSummary
-from forge.utils.exceptions import InvalidAgentResponseError
+from forge.utils.exceptions import AgentFinished, InvalidAgentResponseError
 
 if TYPE_CHECKING:
     pass
+
+
+def get_called_tools(response: AssistantChatMessage) -> dict[str, Any]:
+    """Get the tools that a reply calls, as the fields of an ActionProposal."""
+    if not response.tool_calls:
+        raise InvalidAgentResponseError("Assistant did not use a tool")
+    tools = [tool_call.function for tool_call in response.tool_calls]
+    return {"use_tool": tools[0], "use_tools": tools if len(tools) > 1 else None}
 
 
 class PromptStrategyType(str, enum.Enum):
@@ -482,20 +490,17 @@ class BaseMultiStepPromptStrategy(ABC):
             # Propose next action
             proposal = await agent.propose_action()
 
-            # Check for finish command
-            if proposal.use_tool.name == "finish":
-                # Extract result from finish arguments
-                result = proposal.use_tool.arguments.get("reason", "")
-                handle.summary = result[:200] if result else "Task completed"
-                return result
-
             # Execute the action
-            result = await agent.execute(proposal)
+            try:
+                await agent.execute(proposal)
+            except AgentFinished as e:
+                handle.summary = e.message[:200] or "Task completed"
+                return e.message
 
             # Log progress
             self.logger.debug(
                 f"Sub-agent {handle.agent_id} cycle {cycle + 1}: "
-                f"{proposal.use_tool.name}"
+                + ", ".join(tool.name for tool in proposal.get_tools())
             )
 
         # Hit max cycles
@@ -600,6 +605,9 @@ class BaseMultiStepPromptStrategy(ABC):
     def parse_response_content(self, response: AssistantChatMessage) -> ActionProposal:
         """Parse the LLM response into an action proposal."""
         ...
+
+    def record_execution(self, proposal: ActionProposal, result: ActionResult) -> None:
+        """Take note of what came of an action. The agent calls this after each one."""
 
     def read_reply(
         self, response: AssistantChatMessage, thoughts: type[ModelWithSummary]

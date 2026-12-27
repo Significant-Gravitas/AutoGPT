@@ -196,7 +196,7 @@ OpenAIModelName.GPT6_3_ASTRA, GPT6_2_SOL, GPT6_1_TERRA, GPT6_LUNA
 AnthropicModelName.CLAUDE_OPUS, CLAUDE_SONNET, CLAUDE_HAIKU  # the latest of each
 
 # Groq
-GroqModelName.LLAMA3_8B, LLAMA3_70B, MIXTRAL_8X7B
+GroqModelName.GPT_OSS_120B, GPT_OSS_20B
 ```
 
 ### Key Types

@@ -2090,9 +2090,9 @@ def graph_in_library_filter(
 ) -> LibraryAgentWhereInput:
     """Non-owner read access: version in the user's library AND submitted.
 
-    Theirs is also the entry a team of theirs keeps for a marketplace workflow
-    its experts have. Their membership is part of the query: a caller that names
-    a team hasn't always checked it.
+    Theirs is also any entry a team of theirs owns, such as the one it keeps for a
+    marketplace workflow its experts have. Their membership is part of the query: a
+    caller that names a team hasn't always checked it.
 
     With no ``organization_id``, the entry must be in one of
     ``personal_organization_ids``: every entry carries an organization, and a
