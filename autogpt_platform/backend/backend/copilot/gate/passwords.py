@@ -111,6 +111,7 @@ _NO_KEY = (
 _NONE_IN_CODE = re.compile(_NO_KEY, re.IGNORECASE)
 _NONE_IN_DATA = re.compile(rf"{_NO_KEY}|^\$\w+$", re.IGNORECASE)
 _NONE_TO_A_SHELL = re.compile(rf"{_NO_KEY}|\$[\w{{]", re.IGNORECASE)
+_WORD = re.compile(r"[^\s\"'`=:;,&|()<>\[\]{}@/\\]{4,}")
 # Settings in which a `$` is a letter like any other, and a value no command.
 _IS_DATA = re.compile(r"\.(json\w?|ya?ml|toml|ini|cfg|conf(ig)?|properties|xml)$", re.I)
 
@@ -147,8 +148,18 @@ def without_secrets(path: str, text: str, *, runs: bool = False) -> str:
 
 
 def has_a_key(text: str) -> bool:
-    """Whether a sentence has a key or a password in it."""
+    """Whether a sentence has a key or a password in it, as far as it says so itself."""
     return without_secrets("", text) != text
+
+
+def repeats_a_key(said: str, shown: str) -> bool:
+    """Whether it has a word in it that ``shown`` has only as a key or a password."""
+    keys = _words(shown) - _words(without_secrets("", shown))
+    return not keys.isdisjoint(_words(said))
+
+
+def _words(text: str) -> set[str]:
+    return {word.strip(".!?") for word in _WORD.findall(text)}
 
 
 def without_usual_keys(text: str, stands_for_one: str = HIDDEN) -> str:

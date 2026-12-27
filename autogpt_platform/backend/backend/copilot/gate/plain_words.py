@@ -30,7 +30,7 @@ from .arms.stages import ask_claude
 from .code_arguments import code_and_others
 from .executed_files import RunFiles
 from .local_pc import LocalPC
-from .passwords import has_a_key
+from .passwords import has_a_key, repeats_a_key
 from .plain_words_input import WORDS, of_the_call, of_what_changed
 from .subject import Subject
 
@@ -82,6 +82,9 @@ class PlainWords(BaseModel):
     does: str
     undo: str
 
+    def lines(self) -> list[str]:
+        return [self.title, self.does, self.undo]
+
 
 class Summary(BaseModel):
     """The words, or why there are none."""
@@ -119,6 +122,8 @@ async def summarized(
         prompt += "\n\n" + of_what_changed(files.changed)
     started = time.monotonic()
     answer = await _asked(prompt)
+    if answer.words and repeats_a_key("\n".join(answer.words.lines()), prompt):
+        answer = Summary(missing="unparsed", second_look=answer.second_look)
     ms = round((time.monotonic() - started) * 1000)
     return answer.model_copy(update={"ms": ms, "code_chars": chars})
 

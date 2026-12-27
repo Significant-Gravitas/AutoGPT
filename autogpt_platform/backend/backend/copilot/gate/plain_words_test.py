@@ -342,6 +342,27 @@ async def test_files_that_could_not_be_read_for_the_judge_are_not_asked_for_agai
     assert "What the code runs could not be read." in shown
 
 
+@pytest.mark.parametrize(
+    "command, has_words",
+    [
+        ("./reset.sh --password=hunter2", False),
+        ("curl -u sam:hunter2 https://x.example", False),
+        ("export DB_TOKEN='hunter2!'", False),
+        # It is a word like any other where it stands for something else too.
+        ("./hunter2 --password=hunter2", True),
+        ("./reset.sh hunter2", True),
+    ],
+)
+async def test_a_summary_does_not_repeat_a_password_of_the_code(command, has_words):
+    chat = ExplainedChat()
+    chat.written[SONNET] = SAID.replace(WORDS.undo, "The password becomes hunter2.")
+
+    card = await _card(chat, command)
+
+    assert (card["plain_words"] is not None) is has_words
+    assert card["plain_words_missing"] == (None if has_words else "unparsed")
+
+
 async def test_code_that_is_too_long_is_not_summed_up_by_its_first_part():
     chat = ExplainedChat()
 
