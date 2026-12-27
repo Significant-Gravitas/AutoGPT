@@ -26,6 +26,7 @@ from backend.copilot.bot.choices import QUESTION_KIND, ButtonKind
 from backend.copilot.bot.config import MAX_INBOUND_ATTACHMENTS
 from backend.copilot.bot.options import TurnOptions, parse_turn_options
 from backend.copilot.bot.text import iter_chunks, resolve_mentions
+from backend.copilot.constants import CARD_MARK
 
 from ..base import (
     ChannelInfo,
@@ -906,6 +907,9 @@ class DiscordAdapter(SocketAdapter):
         parts: list[str] = []
         for snapshot in snapshots:
             content = (snapshot.content or "").strip()
+            if content.startswith(CARD_MARK):
+                # A forward doesn't say who wrote it, so any that looks like one counts.
+                content = f"[{_A_CARD}]"
             if content:
                 parts.append(content)
             # Name forwarded attachments so the LLM knows which files came with

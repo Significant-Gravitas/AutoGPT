@@ -187,6 +187,15 @@ class TestMessageText:
         assert result.startswith("[Forwarded message]")
         assert "Just the forwarded text" in result
 
+    def test_a_forwarded_card_is_not_quoted(self):
+        adapter, _ = _bare_adapter(bot_id=1000)
+        msg = _message("why this?", [])
+        msg.message_snapshots = [_snapshot(_a_card("nothing").content)]
+
+        said = adapter._message_text(msg)
+
+        assert said == "why this?\n\n[Forwarded message]\n[an approval card]"
+
     def test_forward_notes_attachment_filenames(self):
         adapter, _ = _bare_adapter(bot_id=1000)
         msg = _message("look at this", [])
