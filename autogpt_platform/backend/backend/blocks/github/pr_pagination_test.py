@@ -133,6 +133,23 @@ class TestReadPrChangesPagination:
         assert "--- removed.py" in changes
         assert [r["page"] for r in api.requests] == ["1", "2", "2"]
 
+    async def test_a_page_of_deletions_that_changes_on_recheck_is_refused(self):
+        files = [_file(n) for n in range(101)]
+        files[-1] = {"filename": "removed.py", "status": "removed", "patch": "-old"}
+        api = _PagedApi(files)
+        original_get = api.get
+
+        async def get(url, **kwargs):
+            # The recheck of page two sees a different deletion.
+            if len(api.requests) == 2:
+                api.items = files[:-1] + [{**files[-1], "patch": "-other"}]
+            return await original_get(url, **kwargs)
+
+        api.get = get
+        with pytest.raises(ValueError, match="changed while"):
+            await _read_pr_changes(api)
+        assert [r["page"] for r in api.requests] == ["1", "2", "2"]
+
     async def test_oversized_changes_are_refused(self):
         api = _PagedApi([_file(1), _file(2)])
         with (

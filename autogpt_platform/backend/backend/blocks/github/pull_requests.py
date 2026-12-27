@@ -381,6 +381,8 @@ class GithubReadPullRequestBlock(Block):
             )
             # The files endpoint pages by PR number, not revision. Check both
             # ends of the comparison before sending any outputs downstream.
+            # This rejects changes still visible at this read; one reverted
+            # before it is not detected (see read_pr_changes).
             latest = await self.read_pr(credentials, input_data.pr_url)
             for side in ("head", "base"):
                 sha = (pull_request.get(side) or {}).get("sha")
@@ -433,6 +435,14 @@ class GithubReadPullRequestBlock(Block):
         # surviving file's content link identifies the revision of its page.
         # Deletions link to the old contents, so recheck any page consisting
         # entirely of deletions when joining multiple pages.
+        #
+        # These checks catch most changes made during the read, but they are
+        # not an atomic snapshot. The deletion-page recheck compares two
+        # responses with each other, not with head_sha, so a force-push that
+        # is reverted before the final metadata read (A to B to A) can still
+        # pass if both responses come from B. A base retarget that is undone
+        # before that read can pass the same way. A successful result is not
+        # proof that every page came from one revision.
         for start in range(0, len(files), _PR_PAGE_SIZE):
             page = files[start : start + _PR_PAGE_SIZE]
             surviving = [f for f in page if f.get("status") != "removed"]
