@@ -119,6 +119,9 @@ poetry run direct-benchmark state reset --challenge ThreeSum
 ### OpenAI Reasoning Models
 - `gpt6-low`, `gpt6-medium`, `gpt6-high` - gpt-6.2-sol with reasoning effort
 
+### Groq
+- `groq` - gpt-oss-120b smart, gpt-oss-20b fast
+
 ## Directory Structure
 
 ```

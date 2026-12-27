@@ -7321,7 +7321,7 @@
       "get": {
         "tags": ["experimental", "local-executor", "copilot"],
         "summary": "List Local Executors",
-        "description": "List this user's currently connected persistent Local PC executors.",
+        "description": "List this user's currently connected persistent Local PC executors, or\nsay that the organization they are in doesn't allow members' computers.",
         "operationId": "getExperimentalListLocalExecutors",
         "responses": {
           "200": {
@@ -18779,6 +18779,69 @@
         }
       }
     },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/budget/reset": {
+      "post": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Reset one of a team expert's spending limits",
+        "description": "The limit counts from zero again, and the weekly one also ends the pause\nit caused. Billing is unaffected.",
+        "operationId": "reset_team_expert_budget_window",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ExpertBudgetReset" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertDetail" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          },
+          "503": { "description": "Could not reach the spend counter" }
+        }
+      }
+    },
     "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/connections": {
       "get": {
         "tags": ["v2", "orgs", "experts"],
@@ -19131,6 +19194,7 @@
       "post": {
         "tags": ["v2", "orgs", "experts"],
         "summary": "Resume a team's expert",
+        "description": "Its limits count from zero again, as for one's own expert.",
         "operationId": "resume_team_expert",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -19177,6 +19241,61 @@
               }
             }
           }
+        }
+      }
+    },
+    "/api/orgs/{org_id}/workspaces/{ws_id}/experts/{expert_id}/spending/approve": {
+      "post": {
+        "tags": ["v2", "orgs", "experts"],
+        "summary": "Let a team's expert spend past the approval threshold",
+        "description": "For every member's work with it, until the week or day the threshold\ncounts ends. Its limits still hold.",
+        "operationId": "approve_team_expert_spending",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "org_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Org Id" }
+          },
+          {
+            "name": "ws_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Ws Id" }
+          },
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TeamExpertDetail" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": { "description": "The caller's role refuses it" },
+          "404": {
+            "description": "No such team or expert, or not one the caller may see"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          },
+          "503": { "description": "Could not reach the spend counter" }
         }
       }
     },
@@ -30176,6 +30295,18 @@
             "title": "Memory Hold Buffer",
             "default": true
           },
+          "members_computers_allowed": {
+            "type": "boolean",
+            "title": "Members Computers Allowed",
+            "description": "Whether members may use their own computers in this organization's chats. A personal organization always allows it.",
+            "default": true
+          },
+          "members_screens_allowed": {
+            "type": "boolean",
+            "title": "Members Screens Allowed",
+            "description": "Whether Otto may see and control the screens of members' computers there. Never while members_computers_allowed is false.",
+            "default": true
+          },
           "default_team": {
             "anyOf": [
               { "$ref": "#/components/schemas/TeamResponse" },
@@ -32055,6 +32186,11 @@
             "enum": ["pending", "approved", "denied"],
             "title": "Computer Use Consent"
           },
+          "computer_use_asks_on_a_card": {
+            "type": "boolean",
+            "title": "Computer Use Asks On A Card",
+            "default": false
+          },
           "platform": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Platform"
@@ -32106,6 +32242,13 @@
               { "type": "null" }
             ],
             "title": "Recording Routes"
+          },
+          "organization_refusal": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/OrganizationRefusal" },
+              { "type": "null" }
+            ],
+            "description": "What the chat's organization doesn't allow: the computer, which then reads as none, or only its screen."
           }
         },
         "type": "object",
@@ -32118,6 +32261,13 @@
             "items": { "$ref": "#/components/schemas/ExecutorMachine" },
             "type": "array",
             "title": "Executors"
+          },
+          "organization_refusal": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/OrganizationRefusal" },
+              { "type": "null" }
+            ],
+            "description": "Set, and no computer listed, where the organization the request names doesn't allow members' own computers."
           }
         },
         "type": "object",
@@ -37842,7 +37992,7 @@
               { "type": "null" }
             ],
             "title": "Input Schema",
-            "description": "Full input schema. Omitted in discovery responses to keep them small; the execution error path returns the failed tool's full schema on demand."
+            "description": "The tool's input schema; filled only when one tool is described."
           }
         },
         "type": "object",
@@ -37902,6 +38052,27 @@
             "items": { "$ref": "#/components/schemas/MCPToolInfo" },
             "type": "array",
             "title": "Tools"
+          },
+          "listing": {
+            "type": "string",
+            "enum": ["all", "names", "search", "tool"],
+            "title": "Listing",
+            "default": "all"
+          },
+          "total_tools": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Total Tools"
+          },
+          "tool_names": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Tool Names"
+          },
+          "query": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Query"
           }
         },
         "type": "object",
@@ -39977,6 +40148,18 @@
             "type": "boolean",
             "title": "Memory Hold Buffer",
             "default": true
+          },
+          "members_computers_allowed": {
+            "type": "boolean",
+            "title": "Members Computers Allowed",
+            "description": "Whether members may use their own computers in this organization's chats. A personal organization always allows it.",
+            "default": true
+          },
+          "members_screens_allowed": {
+            "type": "boolean",
+            "title": "Members Screens Allowed",
+            "description": "Whether Otto may see and control the screens of members' computers there. Never while members_computers_allowed is false.",
+            "default": true
           }
         },
         "type": "object",
@@ -40077,6 +40260,30 @@
         "type": "object",
         "required": ["id", "name"],
         "title": "OrganizationOption"
+      },
+      "OrganizationRefusal": {
+        "properties": {
+          "organization": {
+            "type": "string",
+            "title": "Organization",
+            "description": "Its name, as the page shows it."
+          },
+          "refuses": {
+            "type": "string",
+            "enum": ["computers", "screens"],
+            "title": "Refuses",
+            "description": "The computer altogether, or only its screen."
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "description": "What the page tells the person."
+          }
+        },
+        "type": "object",
+        "required": ["organization", "refuses", "message"],
+        "title": "OrganizationRefusal",
+        "description": "What an organization doesn't allow of its members' own computers."
       },
       "OrphanedScheduleDetail": {
         "properties": {
@@ -46841,6 +47048,12 @@
           "expert": { "$ref": "#/components/schemas/TeamExpert" },
           "permissions": {
             "$ref": "#/components/schemas/TeamExpertPermissions"
+          },
+          "waits_for_spend_approval": {
+            "type": "boolean",
+            "title": "Waits For Spend Approval",
+            "description": "It reached the approval threshold: its paid work is refused until someone who manages the team's experts approves more.",
+            "default": false
           }
         },
         "type": "object",
@@ -48448,6 +48661,16 @@
           "memory_hold_buffer": {
             "anyOf": [{ "type": "boolean" }, { "type": "null" }],
             "title": "Memory Hold Buffer"
+          },
+          "members_computers_allowed": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Members Computers Allowed",
+            "description": "Whether members may use their own computers in this team organization's chats. Left out, it stays as it is."
+          },
+          "members_screens_allowed": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Members Screens Allowed",
+            "description": "Whether Otto may see and control the screens of members' computers there. Left out, it stays as it is."
           }
         },
         "type": "object",

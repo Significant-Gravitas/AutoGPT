@@ -79,7 +79,7 @@ Each Expert you hire has a weekly budget for the work it runs on its own: its sc
 
 You can also give an Expert a daily limit, a 5-hour limit, or both. Neither is set unless you set it, and both count the same spend as the weekly budget.
 
-- When one is used up, the Expert says so in its chat, and its new runs are skipped until that limit resets; starting one of its runs by hand is refused with `409 Conflict`. A run that has already started isn't held up, so one waiting for your review or approval goes ahead as soon as you approve it. Its schedules aren't paused, so they carry on by themselves after the reset. If the weekly budget is used up as well, the Expert pauses as for the weekly budget, and you resume it to continue.
+- When one is used up, the Expert says so in its chat, and its new runs are skipped until that limit resets; starting one of its runs by hand is refused with `409 Conflict`. A run that has already started isn't held up, so one waiting for your review or approval goes ahead as soon as you approve it. An Expert's limits, the weekly budget included, are checked when a run starts and nothing is set aside for it, so runs that are going at the same time can take the Expert past a limit by what they cost. Its schedules aren't paused, so they carry on by themselves after the reset. If the weekly budget is used up as well, the Expert pauses as for the weekly budget, and you resume it to continue.
 - The daily limit resets at 00:00 UTC. The 5-hour limit resets every five hours, counted from 00:00 UTC on 1 January 1970, so its reset times move through the day. The Expert's page shows when each one resets.
 - The Expert's page shows what each limit has used, with a Reset button that starts its count over at once.
 
@@ -89,9 +89,17 @@ Where spending approval is enabled, an Expert that has spent $2.50 in a week ask
 
 **Self-hosting:** approval needs the credit system on (`ENABLE_CREDIT=true`). `EXPERT_SPEND_APPROVAL_THRESHOLD_DEFAULT` sets the amount in credits (default `250`; `0` turns it off), and `EXPERT_SPEND_APPROVAL_WINDOW` counts it per `week` (the default) or per UTC `day`.
 
+### Limits of an Expert a team owns
+
+An Expert that belongs to a team in a company organization has the same weekly budget, daily and 5-hour limits and spending approval, and they count the work of all the team's members together.
+
+- When its weekly budget is used up, it pauses for the whole team.
+- When it needs approval to spend more, its new work is refused until someone approves; nothing waits for review.
+- Only the people who manage the team's Experts can set, reset and approve its limits, and resume it.
+
 ### Results posted in an Expert's chat
 
-An Expert posts the result of each finished run in its chat, up to 10 a day per Expert (UTC). Later results that day appear only in your activity feed. Not configurable.
+An Expert posts the result of each finished run in its chat, up to 10 a day per Expert (UTC). Later results that day appear only in your activity feed. For an Expert a team owns, each member has 10 a day of their own, and a result goes into the chat the run was started from. Not configurable.
 
 ### Avatar generation
 
@@ -212,6 +220,8 @@ Loading your plan, previewing a plan change, and every request about a free tria
 ### Free trial places
 
 AutoGPT Cloud may limit how many free trials run at the same time. When every place is taken, the trial isn't offered, and starting one is refused with `409 Conflict` and "The trial is full right now. Please check back later."
+
+Opening the card page keeps a place for you for 30 minutes. If a prepaid card is refused there, your place is kept for another 30 minutes while you try a different card.
 
 ## Onboarding
 

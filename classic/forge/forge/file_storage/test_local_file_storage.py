@@ -201,6 +201,18 @@ async def test_copy_file(storage: LocalFileStorage):
 
 
 @pytest.mark.asyncio
+async def test_copy_and_rename_create_missing_folders(storage: LocalFileStorage):
+    await storage.write_file("test_file.txt", "test content")
+
+    storage.copy("test_file.txt", "new_dir/sub_dir/copied.txt")
+    storage.rename("test_file.txt", "other_dir/sub_dir/moved.txt")
+
+    assert storage.read_file("new_dir/sub_dir/copied.txt") == "test content"
+    assert storage.read_file("other_dir/sub_dir/moved.txt") == "test content"
+    assert not storage.exists("test_file.txt")
+
+
+@pytest.mark.asyncio
 async def test_copy_dir(storage: LocalFileStorage):
     storage.make_dir("dir")
     storage.make_dir("dir/sub_dir")

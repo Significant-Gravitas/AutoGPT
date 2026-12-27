@@ -30,6 +30,7 @@ from backend.api.features.experts.avatar_catalog import (
 )
 from backend.api.features.experts.errors import ACTIVE_EXPERT_LIMIT
 from backend.api.features.experts.tenancy import require_expert_request_scope
+from backend.api.features.library import db as library_db
 from backend.api.features.library import shared_entries
 from backend.api.request_path.conftest import Account, Accounts
 from backend.api.request_path.route_requests import BODY, request_for
@@ -40,6 +41,7 @@ from backend.data.graph import assert_graph_deletable
 from backend.data.org_plan import forget_org_plan
 from backend.data.profile import ensure_profile
 from backend.util.exceptions import GraphInUseError
+from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -480,13 +482,25 @@ async def test_a_hires_name_is_trimmed_and_never_blank(
         assert hired.json()["expert"]["name"] == saved
 
 
-@pytest.mark.parametrize("change", ["is_hidden", "is_favorite", "is_archived"])
-async def test_only_who_manages_the_experts_shows_or_hides_their_workflow(
-    api: httpx.AsyncClient, scene: Scene, change: str
+@pytest.mark.parametrize(
+    ("wanted", "back"),
+    [
+        ({"is_hidden": True}, {"is_hidden": False}),
+        ({"is_favorite": True}, {"is_favorite": False}),
+        ({"is_archived": True}, {"is_archived": False}),
+        ({"auto_update_version": True}, {"auto_update_version": False}),
+        (
+            {"settings": {"human_in_the_loop_safe_mode": False}},
+            {"settings": {"human_in_the_loop_safe_mode": True}},
+        ),
+    ],
+)
+async def test_only_who_manages_the_experts_changes_their_workflows_entry(
+    api: httpx.AsyncClient, scene: Scene, wanted: dict[str, Any], back: dict[str, Any]
 ) -> None:
     expert = (await _hire(api, scene)).json()["expert"]
     entry_id = expert["workflows"][0]["library_agent_id"]
-    body = {change: change != "is_hidden"}
+    body = wanted
 
     async def patch(person: Account) -> httpx.Response:
         return await api.patch(
@@ -497,6 +511,12 @@ async def test_only_who_manages_the_experts_shows_or_hides_their_workflow(
 
     before = await prisma.libraryagent.find_unique_or_raise(where={"id": entry_id})
     refused = await patch(scene.member)
+    newer = await api.patch(
+        f"/api/library/agents/{entry_id}",
+        json={"graph_version": before.agentGraphVersion + 1},
+        headers=scene.member.headers(scene.org_id, scene.squad),
+    )
+    assert newer.status_code == 403, newer.text
     after = await prisma.libraryagent.find_unique_or_raise(where={"id": entry_id})
     assert refused.status_code == 403, refused.text
     assert "One of the team's experts has this workflow" in refused.text
@@ -508,7 +528,7 @@ async def test_only_who_manages_the_experts_shows_or_hides_their_workflow(
     await prisma.team.update(
         where={"id": scene.squad}, data={"expertManagers": "MEMBERS"}
     )
-    body = {change: change == "is_hidden"}
+    body = back
     assert (await patch(scene.member)).status_code == 200
 
     # No live expert has it any more.
@@ -518,8 +538,61 @@ async def test_only_who_manages_the_experts_shows_or_hides_their_workflow(
     await api.delete(
         scene.experts(f"/{expert['id']}"), headers=scene.headers(scene.lead)
     )
-    body = {change: change != "is_hidden"}
+    body = wanted
     assert (await patch(scene.member)).status_code == 200
+
+
+@pytest.mark.parametrize("asked", ["version", "settings"])
+async def test_asking_for_what_the_entry_has_already_undoes_nobodys_change(
+    api: httpx.AsyncClient, scene: Scene, monkeypatch: pytest.MonkeyPatch, asked: str
+) -> None:
+    """A member's request that changes nothing isn't refused. A manager changes the
+    entry right after it was compared."""
+    expert = (await _hire(api, scene)).json()["expert"]
+    entry_id = expert["workflows"][0]["library_agent_id"]
+    before = await prisma.libraryagent.update(
+        where={"id": entry_id},
+        data={"settings": SafeJson({"human_in_the_loop_safe_mode": True})},
+    )
+    assert before is not None
+    body = {
+        "version": {"graph_version": before.agentGraphVersion},
+        "settings": {"settings": {"human_in_the_loop_safe_mode": True}},
+    }[asked]
+    compared, read_entry = library_db._changes_settings, library_db.get_library_agent
+    managers: list[asyncio.Task[Any]] = []
+
+    async def manager() -> None:
+        await prisma.libraryagent.update(
+            where={"id": entry_id},
+            data={
+                "settings": SafeJson({"human_in_the_loop_safe_mode": False}),
+                "updatedAt": before.createdAt,
+            },
+        )
+
+    def then_a_manager(*args: Any) -> bool:
+        differs = compared(*args)
+        managers.append(asyncio.create_task(manager()))
+        return differs
+
+    async def after_the_manager(*args: Any, **kwargs: Any) -> Any:
+        await asyncio.gather(*managers)
+        return await read_entry(*args, **kwargs)
+
+    monkeypatch.setattr(library_db, "_changes_settings", then_a_manager)
+    monkeypatch.setattr(library_db, "get_library_agent", after_the_manager)
+    answer = await api.patch(
+        f"/api/library/agents/{entry_id}",
+        json=body,
+        headers=scene.member.headers(scene.org_id, scene.squad),
+    )
+
+    assert answer.status_code == 200, answer.text
+    after = await prisma.libraryagent.find_unique_or_raise(where={"id": entry_id})
+    assert after.settings == {"human_in_the_loop_safe_mode": False}
+    # Nothing was written after the manager's change.
+    assert after.updatedAt == before.createdAt
 
 
 async def test_a_member_still_shows_and_hides_the_teams_other_workflows(
@@ -580,14 +653,14 @@ async def test_deleting_the_team_archives_its_experts(
     )
 
 
-async def test_a_workflow_the_team_removed_comes_back_hidden(
+async def test_a_workflow_the_team_removed_comes_back(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
     expert = (await _hire(api, scene)).json()["expert"]
     entry_id = expert["workflows"][0]["library_agent_id"]
     await prisma.libraryagent.update(
         where={"id": entry_id},
-        data={"isDeleted": True, "isHidden": False, "isArchived": True},
+        data={"isDeleted": True, "isHidden": True, "isArchived": True},
     )
 
     added = await api.post(
@@ -600,7 +673,7 @@ async def test_a_workflow_the_team_removed_comes_back_hidden(
         entry_id
     ]
     entry = await prisma.libraryagent.find_unique_or_raise(where={"id": entry_id})
-    assert (entry.isDeleted, entry.isHidden, entry.isArchived) == (False, True, False)
+    assert not (entry.isDeleted or entry.isHidden or entry.isArchived)
 
 
 async def test_an_open_teams_experts_are_read_by_the_organization(
@@ -859,8 +932,8 @@ async def test_whoever_made_a_workflow_a_team_keeps_cant_delete_it(
 async def test_a_hire_makes_nothing_of_the_hirers_own(
     api: httpx.AsyncClient, scene: Scene
 ) -> None:
-    """Its workflow's library entry is the team's, and out of sight until
-    members can run it; nothing is scheduled, granted or remembered."""
+    """Its workflow's library entry is the team's, for its members to see;
+    nothing is scheduled, granted or remembered."""
     expert_id = (await _hire(api, scene)).json()["expert"]["id"]
 
     entry = await prisma.libraryagent.find_first_or_raise(
@@ -873,7 +946,7 @@ async def test_a_hire_makes_nothing_of_the_hirers_own(
         None,
         OwnerType.TEAM,
         scene.squad,
-        True,
+        False,
     )
     assert (installed.scheduleCron, installed.scheduleId) == ("0 9 * * 1", None)
     assert not await prisma.expertcredential.count(where={"expertId": expert_id})
